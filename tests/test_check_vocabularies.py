@@ -53,6 +53,8 @@ def test_a_vocabulary_put_back_into_python_fails(src):
     "const KEYS = 'one two three four'.split(' ');",
     "const re = new RegExp('quota|credit|limit|payment');",
     "const KEY_POSITIONS = { en: \"`qwertyuiop[]asdfghjkl;'zxcvbnm,.\", ru: 'ёйцукенгшщзхъфывапролджэячсмитьбю' };",
+    # a word table hidden behind a menu path (setup/src/paths.js menu()) is still a word table
+    "const KIND = { a: `x ${menu('Settings', 'A')}`, b: 'two', c: 'three', d: 'four' };",
 ])
 def test_a_vocabulary_put_back_into_javascript_fails(src):
     assert js(src), src

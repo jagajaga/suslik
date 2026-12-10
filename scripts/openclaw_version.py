@@ -7,7 +7,9 @@ opens it, and an older OpenClaw refuses it ("state database uses newer schema ve
 may put an older OpenClaw under the gateway's image name than the state was written by, and no image
 may carry a version in its tag that it does not contain. The version an image holds is read from the
 image (upstream's `org.opencontainers.image.version` label, which a derived image inherits), never
-from its tag or from a setting.
+from its tag or from a setting; and that label must name the OpenClaw the image really holds (its
+/app/package.json), or the image is refused: a label that is missing or names something else (CI's
+metadata once stamped `main` over it) would leave the downgrade guard nothing true to compare.
 
 What the state was written by, the highest of:
   - openclaw.json `meta.lastTouchedVersion` in the assistant's home (OpenClaw writes it itself);
@@ -20,11 +22,14 @@ What the state was written by, the highest of:
     openclaw_version.py verify IMAGE OLD_ID after a build: refuse a downgrade, a wrong tag or a rebuilt
                                             hand-named image; puts OLD_ID back under IMAGE and exits 1
     openclaw_version.py check IMAGE         exit 1 when IMAGE may not run on this state (nothing changed)
+    openclaw_version.py inside IMAGE        print the OpenClaw IMAGE holds (its /app/package.json); exit 1 without
+    openclaw_version.py label IMAGE         exit 1 unless IMAGE's version label names the OpenClaw inside it
+    openclaw_version.py label-pushed REF VERSION  exit 1 unless every platform of a pushed image is labelled VERSION
     openclaw_version.py doctor              the running gateway against the state; exit 1 when lower
     openclaw_version.py record VERSION IMAGE  write openclaw-version.json (the OpenClaw update calls it)
 
 Users: scripts/stack (around every build), scripts/installer.py (doctor), selfadmin/selfupdate.py,
-scripts/updates/openclaw.sh. Stdlib only.
+scripts/updates/openclaw.sh, .github/workflows/images.yml (labels every OpenClaw image it builds). Stdlib only.
 """
 from __future__ import annotations
 
@@ -75,10 +80,48 @@ def image_id(image: str, docker=_docker) -> str:
     return docker(["image", "inspect", "-f", "{{.Id}}", image]) if image else ""
 
 
+def raw_label(image: str, docker=_docker) -> str:
+    """An image's version label as it is, whatever it says."""
+    return docker(["image", "inspect", "-f", '{{index .Config.Labels "' + LABEL + '"}}', image]) if image else ""
+
+
 def image_version(image: str, docker=_docker) -> str:
     """The OpenClaw version inside an image (by name or ID), from its label; '' when unknown."""
-    out = docker(["image", "inspect", "-f", '{{index .Config.Labels "' + LABEL + '"}}', image]) if image else ""
+    out = raw_label(image, docker)
     return out if parse(out) else ""
+
+
+def inside_version(image: str, docker=_docker) -> str:
+    """The OpenClaw an image really holds, read from its own package.json by running it (no network); '' when
+    that cannot be read."""
+    out = docker(["run", "--rm", "--network", "none", "--entrypoint", "node", image, "-p",
+                  "require('/app/package.json').version"], timeout=180) if image else ""
+    return out if parse(out) else ""
+
+
+def label_problems(image: str, label: str, inside: str) -> list[str]:
+    """Why IMAGE's version label (LABEL) cannot be trusted: missing, or not the OpenClaw inside it (INSIDE)."""
+    if not inside:
+        return [f"{image}: the OpenClaw inside it cannot be read (/app/package.json)"]
+    if not parse(label):
+        return [f"{image} carries no OpenClaw version label ({LABEL}{': ' + repr(label) if label else ''}); "
+                f"it holds {inside}"]
+    if parse(label) != parse(inside):
+        return [f"{image} is labelled OpenClaw {label} but holds {inside}"]
+    return []
+
+
+def pushed_labels(ref: str, docker=_docker) -> dict[str, str]:
+    """platform -> version label of every platform of a pushed image (REF by digest), from the registry."""
+    out = docker(["buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"], timeout=180)
+    try:
+        data = json.loads(out) if out else {}
+    except ValueError:
+        return {}
+    if isinstance(data, dict) and "config" in data:      # a single-platform image
+        data = {"": data}
+    return {p: str(((c or {}).get("config") or {}).get("Labels", {}).get(LABEL, "")) for p, c in data.items()
+            if isinstance(c, dict)}
 
 
 def running_image(project: str, docker=_docker) -> str:
@@ -189,7 +232,9 @@ def verify(ctx: Context, image: str, old_id: str) -> list[str]:
     if old_id and image != own_image():
         found.append(f"{image} is named by OPENCLAW_IMAGE, so it is built by the OpenClaw update (docs/UPDATES.md), "
                      "never by a stack build")
-    found += problems(image, image_version(new_id, ctx.docker), ctx.floor())
+    raw = raw_label(new_id, ctx.docker)
+    found += label_problems(image, raw, inside_version(new_id, ctx.docker))
+    found += problems(image, raw if parse(raw) else "", ctx.floor())
     if found:
         if old_id:
             ctx.docker(["tag", old_id, image])
@@ -248,6 +293,31 @@ def main(argv: list[str]) -> int:
         found = problems(argv[1], image_version(argv[1]), ctx.floor())
         for line in found:
             print(f"openclaw: refused: {line}", file=sys.stderr)
+        return 1 if found else 0
+    if cmd == "inside" and len(argv) == 2:
+        version = inside_version(argv[1])
+        if not version:
+            print(f"openclaw: {argv[1]}: the OpenClaw inside it cannot be read (/app/package.json)", file=sys.stderr)
+            return 1
+        print(version)
+        return 0
+    if cmd == "label" and len(argv) == 2:
+        raw = raw_label(argv[1])
+        found = label_problems(argv[1], raw, inside_version(argv[1]))
+        for line in found:
+            print(f"openclaw: refused: {line}", file=sys.stderr)
+        if not found:
+            print(f"{argv[1]}: {LABEL}={raw}")
+        return 1 if found else 0
+    if cmd == "label-pushed" and len(argv) == 3:
+        labels = pushed_labels(argv[1])
+        found = [] if labels else [f"{argv[1]}: no image config could be read from the registry"]
+        for platform, raw in sorted(labels.items()):
+            found += label_problems(f"{argv[1]} {platform}".strip(), raw, argv[2])
+        for line in found:
+            print(f"openclaw: refused: {line}", file=sys.stderr)
+        if not found:
+            print(f"{argv[1]}: {LABEL}={argv[2]} on {', '.join(sorted(labels))}")
         return 1 if found else 0
     if cmd == "doctor":
         ok, line, fix = doctor(Context())

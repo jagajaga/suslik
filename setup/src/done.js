@@ -4,7 +4,8 @@
 // helpers (links.js, ui.js, resume.js) as `deps`, so this module imports only qr.js and keys.js's
 // catalog.
 import { qrMatrix, qrSvg } from './qr.js';
-import { APP_CONNECTIONS, KEYS_ADD_LATER, featuresOff } from './keys.js';
+import { APP_CONNECTIONS, APP_SECRETS, KEYS_ADD_LATER, featuresOff } from './keys.js';
+import { menu } from './paths.js';
 import { backupLine, mediaLine } from './backups.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
@@ -37,12 +38,12 @@ export const DONE_TOKEN_CONSOLE_TEXT = { hetzner: 'Open the Hetzner Console', di
 // The same words as the terminal's (scripts/setup_terminal.py UNCHECKED_TEXT).
 export function doneKeyUnchecked(who) {
   const name = String(who).slice(0, 40);
-  return `Your ${name} API key is not checked yet: this server could not reach ${name} during setup. If the assistant does not answer, check that this server reaches the internet, and the key in the app: Settings ▸ Secrets.`;
+  return `Your ${name} API key is not checked yet: this server could not reach ${name} during setup. If the assistant does not answer, check that this server reaches the internet, and the key in the app: ${APP_SECRETS}.`;
 }
 export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key or a Claude subscription.';
 export const DONE_TOKEN_STEPS = {
-  hetzner: ['Open the Hetzner Console and the project you made for Suslik.', 'In the menu on the left: Security ▸ API tokens.', 'In the row of the token named Suslik, open the menu (⋯) and choose Delete.'],
-  digitalocean: ['Open DigitalOcean: API ▸ Tokens.', 'In the row of the token named Suslik, open More and choose Delete.', 'Confirm with Delete Token.'],
+  hetzner: ['Open the Hetzner Console and the project you made for Suslik.', `In the menu on the left: ${menu('Security', 'API tokens')}.`, 'In the row of the token named Suslik, open the menu (⋯) and choose Delete.'],
+  digitalocean: [`Open DigitalOcean: ${menu('API', 'Tokens')}.`, 'In the row of the token named Suslik, open More and choose Delete.', 'Confirm with Delete Token.'],
 };
 export const DONE_TOKEN_TEXT = 'Delete the token you gave this page. Your server does not need it, and it can still create and delete servers in your account. Your server keeps running.';
 export const DONE_GRAPH_SMALL_TEXT = 'Memory graph stays off: it needs a server with 4 GB of memory or more.';

@@ -2,7 +2,7 @@
 // The page's promise about the user's keys, verbatim, with a link to the proof and how to re-check it.
 import { anchor } from './links.js';
 
-export const CLAIM_TEXT = 'Your browser lets this page connect only to the Hetzner and DigitalOcean APIs and to addresses of the form <ip>.sslip.io or <ip>.nip.io, which is how your new server is reached. Which key may go to which of those is decided by a gate whose rules are proven in Lean; the rest of the page is built and checked so that it cannot send anything itself.';
+export const CLAIM_TEXT = 'Your keys can go only to your cloud provider and your new server: the one part of this page that sends anything is a gate whose rules are proven in Lean.';
 
 // The proof and the commands that re-check it: setup/gate at the commit this page was built from.
 export function claimUrl(commit) {

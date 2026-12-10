@@ -5,6 +5,7 @@ import { newNamePrefix, newSetupCode } from './base32.js';
 import { defaultSize, doCatalog, hetznerCatalog, parseBody, sizesIn } from './catalog.js';
 import { clearResume, loadResume, saveResume } from './resume.js';
 import { anchor } from './links.js';
+import { menu } from './paths.js';
 import { optionButton } from './steps.js';
 import { block, button, card, codeBlock, field, message, para, selectField, setOptions } from './ui.js';
 
@@ -68,13 +69,13 @@ export const CLOUD_TOKEN_HOW = {
   hetzner: { site: 'Hetzner Console', url: 'https://console.hetzner.cloud/projects', steps: [
     'Sign in, or sign up and add a payment card. A new account may wait a few minutes for approval.',
     'Click + New project, name it Suslik, and open it.',
-    'In the menu on the left: Security ▸ API tokens ▸ Generate API token.',
+    `In the menu on the left: ${menu('Security', 'API tokens', 'Generate API token')}.`,
     'Name it Suslik, choose Read & Write, and click Generate API token.',
     'Copy the token. Hetzner shows it only once.',
   ] },
   digitalocean: { site: 'DigitalOcean', url: 'https://cloud.digitalocean.com/account/api/tokens', steps: [
     'Sign in, or sign up and add a payment card.',
-    'In the menu on the left: API ▸ Tokens ▸ Generate New Token.',
+    `In the menu on the left: ${menu('API', 'Tokens', 'Generate New Token')}.`,
     'Name it Suslik, choose Full Access (read and write), and click Generate Token.',
     'Copy the token. DigitalOcean shows it only once.',
   ] },

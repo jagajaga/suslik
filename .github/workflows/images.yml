@@ -173,6 +173,19 @@ jobs:
           BASE: ${{ matrix.image.base }}
           SCAN_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
         run: scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"
+      # The OpenClaw it really holds (its own /app/package.json), for org.opencontainers.image.version below: the
+      # downgrade guard reads that label on every server (scripts/openclaw_version.py). Never a setting or the ref:
+      # the metadata action stamped the branch name (`main`) over upstream's label on the v1.0.0 draft.
+      - name: The OpenClaw inside, read from the built image
+        id: openclaw
+        if: matrix.image.args.OPENCLAW_BASE
+        env:
+          SCAN_IMAGE: scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          version="$(python3 scripts/openclaw_version.py inside "$SCAN_IMAGE")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "OpenClaw inside \`$NAME\`: **$version**" >> "$GITHUB_STEP_SUMMARY"
       - name: Remove this run's scan image
         if: always()
         timeout-minutes: 2
@@ -195,6 +208,18 @@ jobs:
           labels: |
             org.opencontainers.image.title=${{ matrix.image.name }}
             me.jagajaga.suslik.keep=true
+            ${{ steps.openclaw.outputs.version && format('org.opencontainers.image.version={0}', steps.openclaw.outputs.version) || '' }}
+      # Before anything is built or pushed: an OpenClaw image's labels name the OpenClaw inside, not the ref.
+      - name: The OpenClaw version label is the OpenClaw inside
+        if: matrix.image.args.OPENCLAW_BASE
+        env:
+          VERSION: ${{ steps.openclaw.outputs.version }}
+          META: ${{ steps.meta.outputs.json }}
+        run: |
+          set -euo pipefail
+          label="$(python3 -c 'import json, os; print(json.loads(os.environ["META"])["labels"].get("org.opencontainers.image.version", ""))')"
+          [ -n "$VERSION" ] && [ "$label" = "$VERSION" ] \
+            || { echo "::error::$NAME would be labelled OpenClaw '$label', but holds '$VERSION'" >&2; exit 1; }
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -259,6 +284,14 @@ jobs:
             type=gha,scope=${{ matrix.image.name }}-amd64
             type=gha,scope=${{ matrix.image.name }}-multi
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-multi
+
+      # What the registry now holds, every platform: labelled with the OpenClaw inside, or the release stops here.
+      - name: The pushed image's OpenClaw version label
+        if: env.PUBLISH == 'true' && matrix.image.args.OPENCLAW_BASE
+        env:
+          VERSION: ${{ steps.openclaw.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest || steps.build-again.outputs.digest }}
+        run: python3 scripts/openclaw_version.py label-pushed "$IMAGE@$DIGEST" "$VERSION"
 
       # 4. Signed attestations (GitHub's attestation store and the registry): who built this
       #    digest from which commit, and what is inside it. GitHub refuses them for a user-owned

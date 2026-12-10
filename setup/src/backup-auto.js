@@ -12,7 +12,7 @@
 // until the box is ready (or has failed), at most BOX_WAIT_MS. Nothing here fails setup: a box or key that could not
 // be made leaves backups off, and the server and the done screen say so.
 
-import { hetznerBoxLocationFor, spacesRegionFor } from './backups.js';
+import { APP_BACKUPS, hetznerBoxLocationFor, spacesRegionFor } from './backups.js';
 
 export const BOX_POLL_MS = 5000;
 export const BOX_WAIT_MS = 10 * 60 * 1000;
@@ -65,10 +65,10 @@ export function spacesKeyOf(body) {
 export const AUTO_TEXT = {
   boxMaking: 'Making your Storage Box at Hetzner…',
   boxReady: 'Your Storage Box is ready.',
-  boxFailed: 'The Storage Box could not be made at Hetzner; setup goes on without backups. Set them up later in the Suslik app: Settings ▸ Backups.',
+  boxFailed: 'The Storage Box could not be made at Hetzner; setup goes on without backups. Set them up later in the Suslik app: ' + APP_BACKUPS + '.',
   keyMaking: 'Making the key for your backups at DigitalOcean…',
   keyReady: 'The key for your backups is ready.',
-  keyFailed: 'DigitalOcean did not make a key for backups; setup goes on without them. Set them up later in the Suslik app: Settings ▸ Backups.',
+  keyFailed: 'DigitalOcean did not make a key for backups; setup goes on without them. Set them up later in the Suslik app: ' + APP_BACKUPS + '.',
 };
 
 /**

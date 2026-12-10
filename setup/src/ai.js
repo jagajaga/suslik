@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The AI step and the owner fields: what is asked, what is refused. Pure; rendering is elsewhere.
+import { menu } from './paths.js';
 export const AI_WARNING = "Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.";
 // Claude's subscription: memory runs on it, both what the assistant saves while you chat and the import of chats and
 // mail, under one share of the week (scripts/installer.py graph_defaults). The optional OpenAI key moves the chat saves
@@ -44,9 +45,9 @@ export const AI_CHOICE_HINTS = {
 // Where each key is made, in the words of that site, and the page that opens there (links.js allows it).
 export const AI_KEY_HOW = {
   'anthropic-key': { site: 'Anthropic Console', checker: 'Anthropic', url: 'https://console.anthropic.com/settings/keys',
-    steps: ['Sign in, or make an account and add a payment method under Billing.', 'Open Settings ▸ API keys ▸ Create key.', 'Name it Suslik, create it, and copy the key.'] },
+    steps: ['Sign in, or make an account and add a payment method under Billing.', `Open ${menu('Settings', 'API keys', 'Create key')}.`, 'Name it Suslik, create it, and copy the key.'] },
   'openai-key': { site: 'OpenAI Platform', checker: 'OpenAI', url: 'https://platform.openai.com/api-keys',
-    steps: ['Sign in, or make an account and add a payment method under Billing.', 'Open API keys ▸ Create new secret key.', 'Name it Suslik, create it, and copy the key.'] },
+    steps: ['Sign in, or make an account and add a payment method under Billing.', `Open ${menu('API keys', 'Create new secret key')}.`, 'Name it Suslik, create it, and copy the key.'] },
 };
 export const AI_LIMIT_LINKS = {
   'anthropic-key': 'https://console.anthropic.com/settings/limits',

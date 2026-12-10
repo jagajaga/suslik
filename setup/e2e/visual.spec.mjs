@@ -613,6 +613,63 @@ for (const state of ['progress', 'refused', 'silent', 'signin', 'deleted']) {
   }
 }
 
+// Menu paths ("Settings ▸ Secrets", src/paths.js) on a phone: a path that fits on a line is on one line, and
+// one wider than its line breaks only right after a ▸, never inside an item ("Settings ▸" / "Secrets" at 360
+// on the done screen once). Every ▸ shown belongs to such a path. Returns [problems, paths measured].
+function pathProblems() {
+  const problems = [];
+  const tops = (el) => new Set([...el.getClientRects()].filter((q) => q.width > 0).map((q) => Math.round(q.top)));
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+    if (!t.data.includes('▸') || t.parentElement.closest('.ui-path, script, style')) continue;
+    const r = document.createRange();
+    r.selectNodeContents(t);
+    if (r.getClientRects().length) problems.push(`a ▸ outside a kept path: "${t.data.trim().slice(0, 60)}"`);
+  }
+  let measured = 0;
+  for (const path of document.querySelectorAll('.ui-path')) {
+    if (!path.getClientRects().length || getComputedStyle(path).visibility === 'hidden') continue;
+    measured += 1;
+    const text = path.textContent;
+    for (const item of path.querySelectorAll('.ui-path-item')) {
+      if (tops(item).size > 1) problems.push(`"${item.textContent}" breaks inside, in "${text}"`);
+    }
+    const lines = new Set([...path.querySelectorAll('.ui-path-item')].map((i) => [...tops(i)][0]));
+    if (lines.size > 1) {
+      const host = path.parentElement;
+      const cs = getComputedStyle(host);
+      const room = host.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      path.style.whiteSpace = 'nowrap';
+      path.style.maxWidth = 'none';
+      const natural = path.getBoundingClientRect().width;
+      path.style.whiteSpace = '';
+      path.style.maxWidth = '';
+      if (natural <= room) problems.push(`"${text}" fits on a line (${Math.round(natural)} of ${Math.round(room)} px) but is broken over ${lines.size}`);
+    }
+  }
+  return [problems, measured];
+}
+
+for (const width of [320, 360]) {
+  for (const state of Object.keys(STATES)) {
+    if (!pictured(state)) continue;
+    test(`${state} at ${width}: menu paths are not broken inside`, async ({ page, browserName }) => {
+      await page.setViewportSize({ width, height: 780 });
+      await holdMotion(page);
+      await STATES[state](page);
+      await releaseMotion(page);
+      await page.evaluate(() => document.fonts.ready);
+      // open every collapsed section, so the paths in it are laid out and measured too
+      await page.evaluate(() => { for (const d of document.querySelectorAll('details')) d.open = true; });
+      const [problems, measured] = await page.evaluate(pathProblems);
+      if (measured && browserName === 'chromium') await shoot(page, `${state}-paths-${width}`);
+      expect(problems).toEqual([]);
+      // the screens known to show paths show them (else this would pass on a page that dropped them)
+      if (['done-unchecked', 'keys-open', 'token', 'backups-hetzner', 'step-key'].includes(state)) expect(measured).toBeGreaterThan(0);
+    });
+  }
+}
+
 // One frame of the background, the same every run: a fake clock paused at a fixed time and reduced
 // motion, so coaurora draws a single frame (dithered as every frame is) at a known instant.
 async function frozenBackground(browser, width, extraHeight = 0) {
@@ -780,7 +837,7 @@ whole('card glass has no banding', async ({ browser, browserName }) => {
 });
 
 test('the claim about the keys is stated verbatim and links the proof', async ({ page }) => {
-  const CLAIM = 'Your browser lets this page connect only to the Hetzner and DigitalOcean APIs and to addresses of the form <ip>.sslip.io or <ip>.nip.io, which is how your new server is reached. Which key may go to which of those is decided by a gate whose rules are proven in Lean; the rest of the page is built and checked so that it cannot send anything itself.';
+  const CLAIM = 'Your keys can go only to your cloud provider and your new server: the one part of this page that sends anything is a gate whose rules are proven in Lean.';
   for (const width of WIDTHS) {
     await page.setViewportSize(viewport(width));
     await ready(page);
