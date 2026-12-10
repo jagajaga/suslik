@@ -29,8 +29,9 @@ HAND = "mybot/openclaw-browser:2026.11.4"
 class Docker:
     """`docker` for the module: image names to IDs, IDs to the OpenClaw they hold, the running container."""
 
-    def __init__(self, ids=None, versions=None, running=""):
+    def __init__(self, ids=None, versions=None, running="", inside=None):
         self.ids, self.versions, self.running, self.calls = dict(ids or {}), dict(versions or {}), running, []
+        self.inside = dict(versions or {}, **(inside or {}))    # what each image really holds; its label by default
 
     def __call__(self, argv, timeout=60):
         self.calls.append(argv)
@@ -40,6 +41,8 @@ class Docker:
             return self.versions.get(self.ids.get(argv[4], argv[4]), "")
         if argv[:2] == ["container", "inspect"]:
             return self.running
+        if argv[0] == "run":
+            return self.inside.get(self.ids.get(argv[6], argv[6]), "")
         if argv[0] == "tag":
             self.ids[argv[2]] = argv[1]
             return ""
@@ -145,6 +148,45 @@ def test_a_first_bad_build_with_nothing_before_it_is_removed(tmp_path, monkeypat
     assert own not in docker.ids
 
 
+@pytest.mark.parametrize("label", ["", "main", "nightly"])
+def test_a_build_whose_version_label_is_missing_is_refused_not_passed(tmp_path, monkeypatch, label):
+    """A rebuilt gateway image without a true version label (CI's metadata once stamped `main` over upstream's) leaves
+    the downgrade check nothing to compare: it is refused and the old image goes back, never let through."""
+    monkeypatch.setenv("IMAGE_PREFIX", "mybot")
+    monkeypatch.setenv("IMAGE_TAG", "latest")
+    own = "mybot/openclaw:latest"
+    docker = Docker(ids={own: BAD}, versions={GOOD: "2026.11.4", BAD: label}, inside={BAD: "2026.12.1"}, running=GOOD)
+    found = ov.verify(ctx_for(tmp_path, docker, last_touched="2026.11.4"), own, GOOD)
+    assert any("carries no OpenClaw version label" in f and "holds 2026.12.1" in f for f in found), found
+    assert docker.ids[own] == GOOD
+
+
+def test_a_build_labelled_with_another_openclaw_than_it_holds_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("IMAGE_PREFIX", "mybot")
+    monkeypatch.setenv("IMAGE_TAG", "latest")
+    own = "mybot/openclaw:latest"
+    docker = Docker(ids={own: BAD}, versions={GOOD: "2026.11.4", BAD: "2026.12.1"}, inside={BAD: "2026.10.2"},
+                    running=GOOD)
+    found = ov.verify(ctx_for(tmp_path, docker, last_touched="2026.11.4"), own, GOOD)
+    assert any("labelled OpenClaw 2026.12.1 but holds 2026.10.2" in f for f in found) and docker.ids[own] == GOOD
+    docker = Docker(ids={own: BAD}, versions={GOOD: "2026.11.4", BAD: "2026.12.1"}, inside={BAD: ""}, running=GOOD)
+    assert any("cannot be read" in f for f in ov.verify(ctx_for(tmp_path, docker), own, GOOD))
+
+
+def test_the_label_of_a_pushed_image_is_checked_on_every_platform():
+    def registry(labels):
+        cfg = {p: {"config": {"Labels": ({ov.LABEL: v} if v is not None else {})}} for p, v in labels.items()}
+        return lambda argv, timeout=60: json.dumps(cfg)
+    ok = ov.pushed_labels("r@sha256:x", registry({"linux/amd64": "2026.11.4", "linux/arm64": "2026.11.4"}))
+    assert ok == {"linux/amd64": "2026.11.4", "linux/arm64": "2026.11.4"}
+    bad = ov.pushed_labels("r@sha256:x", registry({"linux/amd64": "2026.11.4", "linux/arm64": "main"}))
+    found = [f for p, v in bad.items() for f in ov.label_problems(p, v, "2026.11.4")]
+    assert found == ["linux/arm64 carries no OpenClaw version label (org.opencontainers.image.version: 'main'); "
+                     "it holds 2026.11.4"]
+    gone = ov.pushed_labels("r@sha256:x", registry({"linux/amd64": None}))
+    assert ov.label_problems("linux/amd64", gone["linux/amd64"], "2026.11.4")
+
+
 def test_doctor_flags_a_gateway_older_than_its_state(tmp_path):
     docker = Docker(versions={BAD: "2026.10.2"}, running=BAD)
     ok, line, fix = ov.doctor(ctx_for(tmp_path, docker, last_touched="2026.11.4"))
@@ -194,6 +236,8 @@ elif a[:2] == ["image", "inspect"]:
     out = st["versions"].get(st["ids"].get(a[4], a[4]), "")
 elif a[:2] == ["container", "inspect"]:
     out = st["ids"].get("running", "")
+elif a[0] == "run":
+    out = st["versions"].get(st["ids"].get(a[6], a[6]), "")
 elif a[0] == "tag":
     st["ids"][a[2]] = a[1]
 json.dump(st, open(state_path, "w"))
@@ -407,3 +451,33 @@ def test_the_two_pins_of_the_gateways_openclaw_are_one_version():
     a = re.search(r"OPENCLAW_BASE: \$\{OPENCLAW_BASE_IMAGE:-([^}]+)\}", compose).group(1)
     b = re.search(r"^ARG OPENCLAW_BASE=(\S+)$", docker, re.M).group(1)
     assert a == b and "@sha256:" in a
+
+
+# -- CI: every OpenClaw image it builds carries the OpenClaw inside as its version label ---------------------------
+
+def test_every_openclaw_image_ci_builds_is_labelled_with_the_openclaw_read_from_inside_it():
+    """images.yml (the release's and the nightly's images) reads the version from the built image, puts it in the
+    label over the metadata action's ref-named one, checks it before building and, when publishing, on every pushed
+    platform. The v1.0.0 draft's gateway image carried `main` there, so no server could check it against its state."""
+    import yaml
+    wf = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "images.yml"), encoding="utf-8"))
+    steps = wf["jobs"]["build"]["steps"]
+    by_id = {s.get("id"): s for s in steps if s.get("id")}
+    names = [s.get("name", "") for s in steps]
+    reader = by_id["openclaw"]
+    assert "openclaw_version.py inside" in reader["run"] and "OPENCLAW_BASE" in reader["if"]
+    assert names.index(reader["name"]) < names.index("Remove this run's scan image")      # the scan image still exists
+    labels = by_id["meta"]["with"]["labels"]
+    assert "org.opencontainers.image.version={0}', steps.openclaw.outputs.version" in labels
+    for s in (by_id["build"], by_id["build-again"]):
+        assert s["with"]["labels"] == "${{ steps.meta.outputs.labels }}"
+    pre = next(s for s in steps if "label is the OpenClaw inside" in s.get("name", ""))
+    assert names.index(pre["name"]) < names.index(by_id["build"]["name"]) and "OPENCLAW_BASE" in pre["if"]
+    post = next(s for s in steps if "label-pushed" in s.get("run", ""))
+    assert names.index(by_id["build-again"]["name"]) < names.index(post["name"]) < names.index("Record the digest")
+    assert "PUBLISH == 'true'" in post["if"] and "OPENCLAW_BASE" in post["if"]
+    # every image built on upstream OpenClaw names its base OPENCLAW_BASE, which is what the steps above key on
+    images = json.loads(subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "pins.py"), "images"],
+                                       capture_output=True, text=True, check=True, cwd=ROOT).stdout)
+    openclaw = [i for i in images if "openclaw/openclaw" in i.get("base", "") or "OPENCLAW_BASE" in i.get("args", {})]
+    assert openclaw and all("OPENCLAW_BASE" in i["args"] for i in openclaw)
