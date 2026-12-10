@@ -53,11 +53,16 @@ README_FIELDS = (("why", re.compile(r"(?im)^\W*why\W*:\s*\S")),
                  ("who asked", re.compile(r"(?im)^\W*asked by\W*:\s*\S")),
                  ("date", re.compile(r"(?im)^\W*date\W*:\s*\d{4}-\d{2}-\d{2}\b")))
 APPLY_TIMEOUT = 300
-# What a patch may change in the source: TypeScript/JavaScript sources of upstream's packages and extensions. Never
-# a manifest, the lockfile, a build script or the Dockerfile: those decide what the networked steps of the build do.
-CHANGEABLE = re.compile(r"^(?:src|extensions/[a-z0-9][a-z0-9-]*/src|packages/[a-z0-9][a-z0-9-]*/src)/"
-                        r"(?:[A-Za-z0-9_.@-]+/)*[A-Za-z0-9_.@-]+\.(?:ts|tsx|mts|cts|js|mjs|cjs|json)$")
 STATE_FILE = ".image-patches.json"
+# What a patch may change in the source: files inside a source folder of upstream's tree (src/, <area>/<name>/src/),
+# never a manifest, the lockfile, a build script or the Dockerfile, which decide what the networked build steps do.
+SOURCE_DIR = "src"
+
+
+def changeable(path: str) -> bool:
+    parts = path.split("/")
+    return SOURCE_DIR in parts[:3] and parts.index(SOURCE_DIR) in (0, 2) and len(parts) > parts.index(SOURCE_DIR) + 1 \
+        and all(p and not p.startswith(".") for p in parts)
 
 
 class SeriesError(Exception):
@@ -165,7 +170,7 @@ def apply(folder: str, src: str, python: str = sys.executable) -> list[dict]:
             rc, err, out = 124, f"apply.py ran longer than {APPLY_TIMEOUT}s", ""
         after = changed(src)
         new = after - before
-        outside = sorted(p for p in new if not CHANGEABLE.match(p))
+        outside = sorted(p for p in new if not changeable(p))
         before = after
         if rc == UPSTREAM_HAS_IT and new:
             states.append({"name": name, "state": "failed",

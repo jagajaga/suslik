@@ -18,7 +18,7 @@
 # How, and where the network is:
 #   1. the source of exactly BASE's commit, fetched with git (upstream's content only; cached per commit);
 #   2. every patch in order, in a container made from BASE with no network, no capabilities, only the copy of the
-#      source writable. A patch may only change source files (image_patches.py CHANGEABLE), never a manifest, the
+#      source writable. A patch may only change source files (image_patches.py changeable), never a manifest, the
 #      lockfile or a build script, so the steps below that install dependencies do what upstream's do;
 #   3. upstream's own Dockerfile up to its `runtime-assets` stage (the dist and extensions its image ships), with
 #      every RUN that can see patched source cut off from the network (image_patches.py dockerfile), plus one stage
