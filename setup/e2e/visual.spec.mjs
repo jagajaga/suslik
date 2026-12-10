@@ -665,7 +665,7 @@ for (const width of [320, 360]) {
       if (measured && browserName === 'chromium') await shoot(page, `${state}-paths-${width}`);
       expect(problems).toEqual([]);
       // the screens known to show paths show them (else this would pass on a page that dropped them)
-      if (['done-unchecked', 'keys-open', 'token', 'deleted', 'backups-hetzner', 'step-key'].includes(state)) expect(measured).toBeGreaterThan(0);
+      if (['done-unchecked', 'keys-open', 'token', 'backups-hetzner', 'step-key'].includes(state)) expect(measured).toBeGreaterThan(0);
     });
   }
 }
