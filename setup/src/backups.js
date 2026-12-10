@@ -7,6 +7,7 @@
 // The four values are "More features"-style keys (Gate/Wire.lean FeatureKey codes 26-29): the gate sends them only to
 // the new server, once it asks, never to the provider. The server checks the bucket itself (scripts/backup_dest.py:
 // writes, reads back and deletes a test object; makes the bucket when none is named) before it says backups are on.
+import { menu } from './paths.js';
 
 // The server's names for them (stack/setup/status.py BACKUP_KEYS, scripts/backup_dest.py KEYS).
 // The first four are an S3-compatible bucket; then the kind ('s3' or 'storagebox') and a Hetzner Storage
@@ -15,7 +16,7 @@ export const BACKUP_KEY_NAMES = ['BACKUP_S3_ENDPOINT', 'BACKUP_S3_BUCKET', 'BACK
   'BACKUP_KIND', 'BACKUP_SFTP_HOST', 'BACKUP_SFTP_USER'];
 
 // Where the apps change it later (suslik-android, suslik-mac: Settings ▸ Backups).
-export const APP_BACKUPS = 'Settings ▸ Backups';
+export const APP_BACKUPS = menu('Settings', 'Backups');
 
 // Hetzner Object Storage's locations and DigitalOcean's Spaces regions: <id>.your-objectstorage.com,
 // <id>.digitaloceanspaces.com.
@@ -40,7 +41,7 @@ export const BACKUP_HOW = {
     linkText: 'Open the Hetzner Console',
     steps: [
       'In the Hetzner Console open your project (the one your server token is in).',
-      'In the menu on the left: Security ▸ S3 Credentials ▸ Generate credentials.',
+      `In the menu on the left: ${menu('Security', 'S3 Credentials', 'Generate credentials')}.`,
       'Name them Suslik backups, then copy the access key and the secret key. Hetzner shows the secret key only once.',
     ],
     cost: 'Hetzner bills Object Storage by the hour, at most about €6.50 a month plus VAT, while a bucket exists.',
@@ -51,7 +52,7 @@ export const BACKUP_HOW = {
     url: 'https://cloud.digitalocean.com/spaces/access_keys',
     linkText: 'Open Spaces access keys at DigitalOcean',
     steps: [
-      'In DigitalOcean open Spaces Object Storage ▸ Access Keys ▸ Create Access Key.',
+      `In DigitalOcean open ${menu('Spaces Object Storage', 'Access Keys', 'Create Access Key')}.`,
       'Choose Full Access, name it Suslik backups, and click Create Access Key.',
       'Copy the access key and the secret key. DigitalOcean shows the secret key only once.',
     ],

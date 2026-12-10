@@ -26,12 +26,15 @@ import { clearResume, loadResume } from './resume.js';
 import { stepReady, stepHint } from './ai.js';
 import { stepCard, stepper, wizardMemory } from './steps.js';
 import { block, button, card, codeBlock, field, line, message, para } from './ui.js';
+import { watchPaths } from './paths.js';
 
 const MAIN_ADDRESS_SETTLE_MS = 600;
 
 
 const info = JSON.parse(document.getElementById('build-info').textContent);
 const root = document.documentElement;
+// Menu paths ("Settings ▸ Secrets") never break inside, on every screen (paths.js).
+watchPaths(document.body);
 root.dataset.build = info.release === null ? 'dev' : 'release';
 root.dataset.lockdownMissed = lockdownMissed.join(' ');
 // The landing page's aurora (site/aurora.js, the same options: setup/test/look.test.mjs holds them

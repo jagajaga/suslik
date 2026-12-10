@@ -167,10 +167,9 @@ on the same done screen:
   Lean 4 and compiled to WebAssembly (`setup/gate/`). Its properties are Lean theorems, re-checked on
   every build ([setup/gate/README.md](../setup/gate/README.md)).
 - **CSP.** The page carries a hash-pinned Content-Security-Policy whose `connect-src` is generated
-  from the gate's allowlist. The page says: "Your browser lets this page connect only to the Hetzner
-  and DigitalOcean APIs and to addresses of the form <ip>.sslip.io or <ip>.nip.io, which is how your
-  new server is reached. Which key may go to which of those is decided by a gate whose rules are
-  proven in Lean; the rest of the page is built and checked so that it cannot send anything itself."
+  from the gate's allowlist: the Hetzner and DigitalOcean APIs and the new server's `<ip>.sslip.io` or
+  `<ip>.nip.io` address. The page says: "Your keys can go only to your cloud provider and your new
+  server: the one part of this page that sends anything is a gate whose rules are proven in Lean."
 - **On the server.** `setup.sh` installs Docker if needed, downloads the release tarball (checked
   against a checksum baked into the script) and hands over to `scripts/setup_boot.py`. That driver
   gets a certificate, installs the stack from the answers, waits for the services, signs in to a

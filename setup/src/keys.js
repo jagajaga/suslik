@@ -11,11 +11,12 @@
 // Features that need a sign-in no key can replace (a phone login, a Google consent screen) are
 // `later` lines: where in the Suslik app to connect them once the server is up, never a field and
 // never a command (the person may never have seen a terminal; test/no-commands.test.mjs).
+import { menu } from './paths.js';
 
 // Where the apps connect accounts and set keys (Settings ▸ Connections and Settings ▸ Secrets in
 // suslik-android and suslik-mac; the server side is suslik/src/connect.js).
-export const APP_CONNECTIONS = 'Settings ▸ Connections';
-export const APP_SECRETS = 'Settings ▸ Secrets';
+export const APP_CONNECTIONS = menu('Settings', 'Connections');
+export const APP_SECRETS = menu('Settings', 'Secrets');
 export const KEYS_ADD_LATER = `Add or change a key later in the Suslik app: ${APP_SECRETS}.`;
 
 export const KEY_GROUPS = [
@@ -60,7 +61,7 @@ export const KEY_GROUPS = [
       },
     ],
     later: [
-      `Then connect your Google account in the Suslik app: ${APP_CONNECTIONS} ▸ Gmail and Calendar. Google asks for your consent in the browser; a key cannot replace it.`,
+      `Then connect your Google account in the Suslik app: ${menu('Settings', 'Connections', 'Gmail and Calendar')}. Google asks for your consent in the browser; a key cannot replace it.`,
     ],
   },
   {
@@ -98,7 +99,7 @@ export const KEY_GROUPS = [
         unlocks: 'Decrypts your WhatsApp backup so your chats become notes.',
         link: null,
         linkText: null,
-        where: 'On your phone: WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup.',
+        where: `On your phone: ${menu('WhatsApp', 'Settings', 'Chats', 'Chat backup', 'End-to-end encrypted backup')}.`,
         skip: 'Skip it and WhatsApp chats are not imported.',
         hexChars: 64,
       },
@@ -107,7 +108,7 @@ export const KEY_GROUPS = [
         label: 'Telegram api_id',
         unlocks: 'Lets the Telegram backup fetch your contacts and media.',
         link: 'https://my.telegram.org/apps',
-        linkText: 'Get it at my.telegram.org ▸ API development tools',
+        linkText: `Get it at ${menu('my.telegram.org', 'API development tools')}`,
         skip: 'Skip it and the Telegram backup has no contacts or media.',
         pair: 'TG_API_HASH',
         numeric: true,
@@ -132,7 +133,7 @@ export const KEY_GROUPS = [
     ],
     later: [
       `Both imports are optional; nothing is imported until you turn one on in the Suslik app (${APP_CONNECTIONS}).`,
-      "Telegram: import your Telegram chats into Suslik's memory. Suslik signs in as one more device on your account; you can remove it anytime in Telegram ▸ Settings ▸ Devices.",
+      `Telegram: import your Telegram chats into Suslik's memory. Suslik signs in as one more device on your account; you can remove it anytime in ${menu('Telegram', 'Settings', 'Devices')}.`,
       "WhatsApp: import your WhatsApp chats from your Google Drive backup into Suslik's memory. Needs your backup's 64-character key and a Google sign-in; nothing is sent to WhatsApp.",
     ],
   },
@@ -142,8 +143,8 @@ export const KEY_GROUPS = [
     blurb: 'Sign-ins that no key can replace',
     keys: [],
     later: [
-      `Telegram bot chat: make a bot with @BotFather, then paste its token in the Suslik app: ${APP_CONNECTIONS} ▸ Telegram bot, and send the bot a message.`,
-      `Tailscale: switch it on in the Suslik app, ${APP_CONNECTIONS} ▸ Tailscale, then sign in to Tailscale.`,
+      `Telegram bot chat: make a bot with @BotFather, then paste its token in the Suslik app: ${menu('Settings', 'Connections', 'Telegram bot')}, and send the bot a message.`,
+      `Tailscale: switch it on in the Suslik app, ${menu('Settings', 'Connections', 'Tailscale')}, then sign in to Tailscale.`,
     ],
   },
 ];

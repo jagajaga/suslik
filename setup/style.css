@@ -69,6 +69,9 @@ body { margin: 0; background: transparent; min-height: 100vh; }
 /* Pieces with <wbr> between them (ui.js codeBlock breaks): wrap there, never at the hyphen of
    "suslik-setup.sh". */
 .code-block pre.wraps-at-breaks span.nowrap { white-space: nowrap; }
+/* A menu path (src/paths.js): moves to the next line whole; one wider than the line breaks only after a ▸. */
+.ui-path { display: inline-block; max-width: 100%; text-indent: 0; }
+.ui-path-item { white-space: nowrap; }
 /* A phone's card holds 33 of these characters: a quote and half a checksum. */
 @media (max-width: 400px) { .code-block pre.wraps-at-breaks { font-size: 0.8rem; } }
 code { font-family: var(--font-mono); }
