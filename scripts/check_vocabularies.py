@@ -730,11 +730,36 @@ def _text(node, src: bytes) -> str:
     return src[node.start_byte:node.end_byte].decode("utf-8", "replace")
 
 
+def _js_menu(node, src: bytes) -> str | None:
+    """The text of `menu('A', 'B')` (setup/src/paths.js: a menu path, interface text) with literal items, else None."""
+    if node.type != "call_expression":
+        return None
+    fn, args = node.child_by_field_name("function"), node.child_by_field_name("arguments")
+    if fn is None or args is None or _text(fn, src) != "menu":
+        return None
+    items = [c for c in args.named_children if c.type != "comment"]
+    if not items or any(c.type != "string" for c in items):
+        return None
+    return " \u25B8 ".join(_text(c, src)[1:-1] for c in items)
+
+
 def _js_string(node, src: bytes) -> str | None:
     if node.type == "string":
         return _text(node, src)[1:-1]
-    if node.type == "template_string" and not any(c.type == "template_substitution" for c in node.children):
-        return _text(node, src)[1:-1]
+    m = _js_menu(node, src)
+    if m is not None:
+        return m
+    if node.type == "template_string":
+        # literal text, or text around menu paths: `Open ${menu('Settings', 'Secrets')}.`
+        out = _text(node, src)[1:-1]
+        for c in node.children:
+            if c.type == "template_substitution":
+                inner = [k for k in c.named_children if k.type != "comment"]
+                m = _js_menu(inner[0], src) if len(inner) == 1 else None
+                if m is None:
+                    return None
+                out = out.replace(_text(c, src), m, 1)
+        return out
     return None
 
 
