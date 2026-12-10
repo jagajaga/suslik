@@ -206,6 +206,16 @@ const STATES = {
     await page.clock.fastForward('05:10');
     await expect(page.getByTestId('progress-late')).toBeVisible({ timeout: 30_000 });
   },
+  // Backups chosen off: the "First backup" row is skipped (a dash), not ticked; the last step still runs.
+  'progress-no-backups': async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { backup: { state: 'off' } })]);
+    await expect(page.getByTestId('progress-step-backups')).toHaveAttribute('data-state', 'skipped', { timeout: 30_000 });
+  },
+  // The server never reached the AI's provider to check the key: the done screen says so, with what to do.
+  'done-unchecked': async (page) => {
+    await created(page, [status(['running']), doneStatus(SERVER_URL, {}, { key_unchecked: 'OpenAI', features_off: ['ELEVENLABS_API_KEY', 'WHATSAPP_DECRYPTION_KEY'] })]);
+    await expect(page.getByTestId('done-key-unchecked')).toBeVisible({ timeout: 60_000 });
+  },
   done: async (page) => {
     await created(page, [status(['running']), doneStatus(SERVER_URL)]);
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });

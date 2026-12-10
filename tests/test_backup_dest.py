@@ -387,3 +387,19 @@ def test_a_remote_made_by_hand_is_described_from_its_section_and_never_its_keys(
     everything = json.dumps([d(r) for r in ("hand:b-1", "aws:b-1", "box:x", "mine:x", "db:x", "gd:x", "sealed:", "odd:x")])
     for secret in (SECRET, "INVENTEDACCESS01", "invented-pass-0001", "invented-token-0001", "invented-0001"):
         assert secret not in everything
+
+
+def test_a_host_name_that_does_not_exist_is_said_in_words():
+    def unknown(host):
+        raise __import__("socket").gaierror(-2, "Name or service not known")
+    with pytest.raises(bd.Problem) as e:
+        bd.public_only("s3.example.invalid", resolve=unknown)
+    assert str(e.value) == ("Suslik could not find s3.example.invalid: no server has that name. Check the endpoint "
+                            "for typos.")
+    assert "Errno" not in str(e.value)
+
+    def down(host):
+        raise OSError("Network is unreachable")
+    with pytest.raises(bd.Problem) as e:
+        bd.public_only("s3.example.com", resolve=down)
+    assert "Network is unreachable" in str(e.value)

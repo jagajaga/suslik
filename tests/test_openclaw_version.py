@@ -154,6 +154,13 @@ def test_doctor_flags_a_gateway_older_than_its_state(tmp_path):
     assert ok and line == "OpenClaw version: 2026.11.4 (state written by 2026.11.4)"
 
 
+def test_doctor_tells_a_stopped_gateway_from_an_image_without_a_version(tmp_path):
+    ok, line, _ = ov.doctor(ctx_for(tmp_path, Docker(versions={GOOD: "2026.11.4"}), last_touched="2026.11.4"))
+    assert ok and line == "OpenClaw version: the gateway is not running"
+    ok, line, _ = ov.doctor(ctx_for(tmp_path, Docker(versions={}, running=GOOD), last_touched="2026.11.4"))
+    assert ok and line == "OpenClaw version: the gateway's image does not say which it is"
+
+
 def test_doctor_core_runs_the_version_check(monkeypatch):
     seen = []
     monkeypatch.setattr(ov, "doctor", lambda c: seen.append(c) or (False, "OpenClaw version: older", "fix"))

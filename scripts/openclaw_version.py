@@ -210,10 +210,14 @@ def record(home: str, version: str, image: str, by: str) -> None:
 
 def doctor(ctx: Context) -> tuple[bool, str, str]:
     """(ok, line, what to do) for `./install doctor`: the running gateway's OpenClaw against the state's."""
-    running = image_version(running_image(ctx.project, ctx.docker), ctx.docker)
+    image = running_image(ctx.project, ctx.docker)
+    running = image_version(image, ctx.docker)
     floor = ctx.floor(with_running=False)
+    if not image:
+        return True, "OpenClaw version: the gateway is not running", ""
     if not running:
-        return True, "OpenClaw version: the gateway is not running, or its image carries no version", ""
+        # a running gateway said "not running, or ..." on every fresh install: its image has no version label
+        return True, "OpenClaw version: the gateway's image does not say which it is", ""
     if floor[0] and parse(running) < parse(floor[0]):
         return (False, f"OpenClaw version: the gateway runs {running}, older than the {floor[0]} the state was written "
                        f"by ({floor[1]})",

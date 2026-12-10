@@ -40,7 +40,7 @@ export function renderAiStep(deps = {}) {
   ]);
   const intro = para(deps.cloud
     // In the Cloud path the key rides in the server's cloud-init, which the provider stores.
-    ? 'A key goes only to your server provider (inside the new server\'s setup) and to your new server.'
+    ? 'Your key goes only to your new server, inside its setup data, which your cloud provider also keeps.'
     : 'A key goes only to your new server.', 'note');
   const think = block('ai-think', [choices, subscriptions, keys, intro]);
   const you = block('ai-you', [owner, memoryImport]);

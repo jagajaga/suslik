@@ -362,7 +362,7 @@ test('the AI step says where the key goes on each path', async ({ page, mocks })
   const m = await mocks();
   await m.open();
   await page.getByTestId('path-cloud').click();
-  await expect(page.getByText('A key goes only to your server provider (inside the new server\'s setup) and to your new server.')).toBeVisible();
+  await expect(page.getByText('Your key goes only to your new server, inside its setup data, which your cloud provider also keeps.')).toBeVisible();
   await page.getByTestId('step-back').click();
   await page.getByTestId('path-linux').click();
   await expect(page.getByText('A key goes only to your new server.')).toBeVisible();
@@ -877,7 +877,7 @@ test('digitalocean: the page makes a Spaces key and gives its halves to the serv
 
 test('linux: no backups is a choice the person makes, with a warning, and the done screen says backups are off', async ({ page, mocks }) => {
   const answered = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/answers'));
-  const backup = { state: 'off', where: null, first: null, message: 'No place for backups was given, so backups are off. Backups are off until you set them up in the Suslik app: Settings ▸ Backups.' };
+  const backup = { state: 'off', where: null, first: null, message: 'You chose no backups. Set them up any time in the Suslik app: Settings ▸ Backups.' };
   const m = await mocks({
     ip: '203.0.113.9',
     statuses: (log) => (!answered(log) ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'answers' } })
@@ -895,6 +895,6 @@ test('linux: no backups is a choice the person makes, with a warning, and the do
   await page.getByTestId('linux-continue').click();
   await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 40_000 });
-  await expect(page.getByTestId('done-backup')).toHaveText(/^Backups: off\. No place for backups was given/);
+  await expect(page.getByTestId('done-backup')).toHaveText('Backups: off. You chose no backups. Set them up any time in the Suslik app: Settings ▸ Backups.');
   expect(m.requests('POST', '/setup/keys')).toHaveLength(0);
 });

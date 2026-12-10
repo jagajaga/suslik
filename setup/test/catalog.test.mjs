@@ -15,7 +15,9 @@ test('hetzner regions carry id and label', () => {
 test('hetzner catalog prices are gross monthly for the location', () => {
   const c = hz();
   assert.equal(sizesIn(c.sizes, 'nbg9').find((s) => s.id === 'm4').label, '4 GB · 2 vCPU · €7.49/month');
-  assert.equal(sizesIn(c.sizes, 'hel9').find((s) => s.id === 'm4').label, '4 GB · 2 vCPU · €8.21/month');
+  assert.equal(c.sizes.find((s) => s.id === 'm4').priceByRegion.hel9, 8.21);
+  // in hel9 the same 4 GB · 2 vCPU costs less as hel-only-4, so m4 is not offered there
+  assert.deepEqual(sizesIn(c.sizes, 'hel9').map((s) => s.id), ['s2', 'hel-only-4', 'l8']);
 });
 
 test('sizes under 2 GB and deprecated ones are hidden and 2-4 GB are labelled minimum', () => {
@@ -52,4 +54,16 @@ test('catalogs accept the gate\'s raw bytes', () => {
   const bytes = (name) => new TextEncoder().encode(readFileSync(new URL('./fixtures/' + name, import.meta.url), 'utf8'));
   const c = hetznerCatalog(bytes('hetzner-locations.json'), bytes('hetzner-server-types.json'));
   assert.equal(c.regions.length, 2);
+});
+
+// The live Hetzner list of 2026-12 had 20 sizes, three of them "4 GB · 2 vCPU" at €5.49, €5.99 and €19.49, and a
+// 2 GB "minimum" at €11.49, dearer than the 4 GB default: only sizes nothing beats are offered.
+test('a size another beats on memory, vCPUs and price is not offered', () => {
+  const at = (id, memGb, vcpus, price) => ({ id, memGb, vcpus, priceMonthly: price, priceByRegion: null, label: id, regions: ['r'] });
+  const sizes = [at('cx23', 4, 2, 5.49), at('cax11', 4, 2, 5.99), at('cx33', 8, 4, 8.49), at('cpx12', 2, 1, 11.49),
+    at('cpx22', 4, 2, 19.49), at('ccx13', 8, 2, 42.99), at('ccx43', 64, 16, 275.99), at('twin', 4, 2, 5.49)];
+  assert.deepEqual(sizesIn(sizes, 'r').map((s) => s.id), ['cx23', 'cx33', 'ccx43']);
+  assert.equal(defaultSize(sizes, 'r'), 'cx23');
+  // a 2 GB size cheaper than every 4 GB one stays: it is the minimum, for less
+  assert.deepEqual(sizesIn([at('s2', 2, 1, 3.79), at('m4', 4, 2, 5.49)], 'r').map((s) => s.id), ['s2', 'm4']);
 });

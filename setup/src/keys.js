@@ -211,7 +211,8 @@ export function groupCount(group, values = {}) {
 export function featuresOff(namesOff) {
   if (!Array.isArray(namesOff)) return [];
   const off = new Set(namesOff.filter((n) => typeof n === 'string'));
-  return KEY_GROUPS.filter((g) => g.keys.some((k) => off.has(k.name))).map((g) => ({
+  // Chat imports is never "off": its keys only add to the imports, which are turned on in the app (DONE_HISTORY_TEXT).
+  return KEY_GROUPS.filter((g) => g.id !== 'imports' && g.keys.some((k) => off.has(k.name))).map((g) => ({
     title: g.title,
     keys: g.keys.filter((k) => off.has(k.name)).map((k) => k.name),
   }));

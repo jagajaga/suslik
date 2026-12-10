@@ -137,6 +137,7 @@ code { font-family: var(--font-mono); }
   border: 2px solid var(--field-edge); font-size: 0.7rem; font-weight: 700; line-height: 0.85rem; text-align: center;
 }
 .progress-steps li[data-state="done"]::before { content: "✓"; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.progress-steps li[data-state="skipped"]::before { content: "–"; color: var(--ink-soft); border-color: var(--ink-faint); font-size: 0.95rem; line-height: 0.8rem; }
 .progress-steps li[data-state="running"] { color: var(--ink); font-weight: 600; }
 .progress-steps li[data-state="running"]::before { border-color: var(--accent); border-right-color: transparent; animation: spin 1s linear infinite; }
 .progress-steps li[data-state="failed"] { color: var(--warn-ink); font-weight: 600; }

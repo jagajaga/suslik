@@ -5,7 +5,7 @@ export const AI_WARNING = "Subscription sign-in is not an officially supported w
 // mail, under one share of the week (scripts/installer.py graph_defaults). The optional OpenAI key moves the chat saves
 // to OpenAI, so they take nothing from the week and never wait for its reset; it also draws the chats' pictures.
 export const AI_OPENAI_OPTIONAL_LABEL = 'OpenAI API key (optional)';
-export const AI_OPENAI_OPTIONAL_SUMMARY = 'Chat memory off your weekly limit';
+export const AI_OPENAI_OPTIONAL_SUMMARY = 'Saves chat memory without using your Claude limit';
 export const AI_OPENAI_OPTIONAL_NOTE = 'Not needed: your subscription also remembers what you tell Suslik in chat. With this key, OpenAI does that part instead, for a few cents, so it takes nothing from your weekly limit and never waits for it to reset. It also draws pictures for your chats.';
 // A key is not checked here: the page talks only to your server provider and your new server (its gate, setup/gate).
 // The new server checks it with the AI's provider in its first minutes (scripts/setup_boot.py, before anything is
@@ -146,8 +146,8 @@ export function aiModel(choice, fields = {}) {
   if (name !== '' && !valueOk(name)) errors.name = BAD_CHARS_MESSAGE;
   else if (name !== '' && !ownerNameOk(name)) errors.name = BAD_NAME_MESSAGE;
   if (tz !== '' && !AI_TZ_RE.test(tz)) errors.tz = 'Use a time zone name like Europe/Berlin.';
-  if (anthropicKey !== '' && !AI_ANTHROPIC_KEY_RE.test(anthropicKey)) errors.anthropicKey = "That doesn't look like an Anthropic API key (it starts with sk-ant-).";
-  if (openaiKey !== '' && !AI_OPENAI_KEY_RE.test(openaiKey)) errors.openaiKey = "That doesn't look like an OpenAI API key (it starts with sk-).";
+  if (anthropicKey !== '' && !AI_ANTHROPIC_KEY_RE.test(anthropicKey)) errors.anthropicKey = "That doesn't look like an Anthropic API key: those start with sk-ant-.";
+  if (openaiKey !== '' && !AI_OPENAI_KEY_RE.test(openaiKey)) errors.openaiKey = "That doesn't look like an OpenAI API key: those start with sk-.";
   if (keyChoice && monthlyLimit !== '' && !AI_LIMIT_RE.test(monthlyLimit)) errors.monthlyLimit = 'Enter whole US dollars, for example 50.';
   const memoryImport = importModel(choice, fields);
   if (memoryImport?.error) errors.importUsd = memoryImport.error;

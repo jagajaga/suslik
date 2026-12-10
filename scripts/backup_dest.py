@@ -199,6 +199,10 @@ def public_only(host: str, resolve: Callable[[str], list[str]] | None = None) ->
     way to reach this server's own network."""
     try:
         addrs = (resolve or _resolve)(host)
+    except socket.gaierror:
+        # "[Errno -2] Name or service not known" said nothing to the owner (the terminal setup's end-to-end run)
+        raise Problem("unreachable", f"Suslik could not find {host}: no server has that name. Check the "
+                                     "endpoint for typos.") from None
     except OSError as e:
         raise Problem("unreachable", f"Suslik could not find {host}: {_reason(e)}.") from None
     if not addrs:
