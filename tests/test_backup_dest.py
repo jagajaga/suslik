@@ -375,8 +375,8 @@ def test_a_remote_made_by_hand_is_described_from_its_section_and_never_its_keys(
         "[odd]\ntype = something-new\n")
     s = {"DATA_DIR": str(data)}
     d = lambda remote: bd.describe({**s, "BACKUP_REMOTE": remote})   # noqa: E731
-    assert d("hand:jagajaga-bot-backup") == {"kind": "s3", "provider": "hetzner", "host": "nbg1.your-objectstorage.com",
-                                             "bucket": "jagajaga-bot-backup"}
+    assert d("hand:example-backup") == {"kind": "s3", "provider": "hetzner", "host": "nbg1.your-objectstorage.com",
+                                             "bucket": "example-backup"}
     assert d("aws:b-1/restic") == {"kind": "s3", "provider": "aws", "host": "s3.eu-central-1.amazonaws.com", "bucket": "b-1"}
     assert d("box:suslik") == {"kind": "storagebox", "host": "u123456.your-storagebox.de"}
     assert d("mine:backups") == {"kind": "remote", "label": "An SFTP server (backup.example.net)"}

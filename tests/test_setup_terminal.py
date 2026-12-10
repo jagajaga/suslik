@@ -23,7 +23,7 @@ ANTHROPIC = "sk-ant-api03-" + "a" * 40
 ANTHROPIC2 = "sk-ant-api03-" + "b" * 40
 OPENAI = "sk-proj-" + "c" * 40
 PUBLIC_IP = "203.0.113.7"          # TEST-NET-3: ipaddress says it is not global; the tests use a global one
-GLOBAL_IP = "95.217.1.2"
+GLOBAL_IP = "93.184.216.34"   # example.com: a global address that belongs to no one here
 ZONES = {"Europe/Berlin", "America/New_York", "UTC", "Etc/UTC", "Europe/London", "Asia/Tokyo"}
 
 
@@ -188,7 +188,7 @@ def test_domain_check(text, ok):
     assert (T.domain_problem(text) is None) is ok
 
 
-@pytest.mark.parametrize("ip,public", [("95.217.1.2", True), ("10.0.0.5", False), ("192.168.1.2", False),
+@pytest.mark.parametrize("ip,public", [("93.184.216.34", True), ("10.0.0.5", False), ("192.168.1.2", False),
                                        ("172.16.0.1", False), ("100.64.0.1", False), ("127.0.0.1", False),
                                        ("", False), ("nonsense", False), ("2a01:4f8::1", False)])
 def test_public_addresses(ip, public):
@@ -198,7 +198,7 @@ def test_public_addresses(ip, public):
 def test_the_automatic_address_is_setup_boots():
     boot = open(os.path.join(ROOT, "scripts", "setup_boot.py"), encoding="utf-8").read()
     assert 'return f"{prefix}-{dashed}.sslip.io"' in boot
-    assert T.sslip_name("95.217.1.2", "abcdef") == "abcdef-95-217-1-2.sslip.io"
+    assert T.sslip_name("93.184.216.34", "abcdef") == "abcdef-93-184-216-34.sslip.io"
     assert re.fullmatch(r"[a-z2-7]{6}", T.new_prefix())
     assert re.fullmatch(r"[A-Z2-7]{52}", T.new_code())
 
@@ -217,7 +217,7 @@ def test_detect_tz_order():
 
 
 def test_public_ip_discovery_takes_only_a_public_address():
-    assert T.discover_public_ipv4(lambda url: "95.217.1.2\n") == "95.217.1.2"
+    assert T.discover_public_ipv4(lambda url: "93.184.216.34\n") == "93.184.216.34"
     assert T.discover_public_ipv4(lambda url: "10.0.0.1") == ""
     assert T.discover_public_ipv4(lambda url: "<html>") == ""
 
@@ -309,8 +309,8 @@ def test_public_server_gets_the_automatic_address():
     T.ask_address(term, answers, FakeNet())
     prefix = answers["SUSLIK_NAME_PREFIX"]
     assert "SUSLIK_PUBLIC_NAME" not in answers                 # setup_boot names it from the prefix and the address
-    assert answers["_ADDRESS"] == f"{prefix}-95-217-1-2.sslip.io"
-    assert f"https://{prefix}-95-217-1-2.sslip.io" in term.text
+    assert answers["_ADDRESS"] == f"{prefix}-93-184-216-34.sslip.io"
+    assert f"https://{prefix}-93-184-216-34.sslip.io" in term.text
     assert "Ports 80 and 443 must be open" in term.text
 
 
@@ -328,14 +328,14 @@ def test_own_domain_can_be_given_up_for_the_automatic_one():
     term = Script(["suslik.example.com", "auto"])
     answers = {"SUSLIK_NAME_PREFIX": "abcdef"}
     T.ask_address(term, answers, FakeNet())
-    assert "SUSLIK_PUBLIC_NAME" not in answers and answers["_ADDRESS"] == "abcdef-95-217-1-2.sslip.io"
+    assert "SUSLIK_PUBLIC_NAME" not in answers and answers["_ADDRESS"] == "abcdef-93-184-216-34.sslip.io"
 
 
 def test_behind_nat_names_the_public_address_and_the_ports_to_forward():
     term = Script(["", "", "y"])
     answers = {"SUSLIK_NAME_PREFIX": "abcdef"}
     T.ask_address(term, answers, FakeNet(local="192.168.1.20", public=GLOBAL_IP))
-    assert answers["SUSLIK_PUBLIC_NAME"] == "abcdef-95-217-1-2.sslip.io"
+    assert answers["SUSLIK_PUBLIC_NAME"] == "abcdef-93-184-216-34.sslip.io"
     assert f"TCP 80   from {GLOBAL_IP}  to 192.168.1.20:80" in term.text
     assert f"TCP 443  from {GLOBAL_IP}  to 192.168.1.20:443" in term.text
 
@@ -344,7 +344,7 @@ def test_behind_nat_without_discovery_asks_for_the_address():
     term = Script(["10.1.1.1", GLOBAL_IP, "", "y"])
     answers = {}
     T.ask_address(term, answers, FakeNet(local="10.0.0.2", public=""))
-    assert answers["SUSLIK_PUBLIC_NAME"].endswith("-95-217-1-2.sslip.io")
+    assert answers["SUSLIK_PUBLIC_NAME"].endswith("-93-184-216-34.sslip.io")
     assert "Type a public IPv4 address" in term.text
 
 
@@ -571,10 +571,10 @@ def test_the_answers_pass_the_installer_and_setup_boot(tmp_path):
     answers = {"OWNER_NAME": "Alex Example", "OWNER_TZ": "Europe/Berlin", "AI_PROVIDER": "anthropic-key",
                "ANTHROPIC_API_KEY": ANTHROPIC, "MEMORY_IMPORT_CAP": "5/day", "SUSLIK_NAME_PREFIX": "abcdef",
                "ELEVENLABS_API_KEY": "eleven", "AUTO_UPDATE": "on"}
-    merged = boot.merge_answers(T.status_mod.parse_env(T.answers_text(answers)), "abcdef-95-217-1-2.sslip.io", "https://p")
+    merged = boot.merge_answers(T.status_mod.parse_env(T.answers_text(answers)), "abcdef-93-184-216-34.sslip.io", "https://p")
     options, settings, secrets = T.installer.split_answers(merged)
     assert secrets == {"ANTHROPIC_API_KEY": ANTHROPIC, "ELEVENLABS_API_KEY": "eleven"}
-    assert settings["AUTO_UPDATE"] == "on" and settings["SUSLIK_PUBLIC_NAME"] == "abcdef-95-217-1-2.sslip.io"
+    assert settings["AUTO_UPDATE"] == "on" and settings["SUSLIK_PUBLIC_NAME"] == "abcdef-93-184-216-34.sslip.io"
     assert "SUSLIK_NAME_PREFIX" not in settings
 
 
@@ -614,7 +614,7 @@ def _progress(state, *lines):
 
 
 def _result(state, now):
-    return {"server_url": "https://abcdef-95-217-1-2.sslip.io", "pair_code": "PAIRCODE2345", "pair_expires": now + 900,
+    return {"server_url": "https://abcdef-93-184-216-34.sslip.io", "pair_code": "PAIRCODE2345", "pair_expires": now + 900,
             "owner": {"username": "owner", "password": "pw-Secret-123",
                       "totp_uri": "otpauth://totp/Suslik:owner?secret=JBSWY3DPEHPK3PXP&issuer=Suslik"},
             "graph": "on", "features_off": ["SERPAPI_KEY"]}
@@ -757,8 +757,8 @@ def test_done_screen_has_the_qr_the_links_and_the_sign_in(tmp_path):
     result = _result(str(tmp_path), 1000000)
     T.done_screen(term, result, 1000000, backup_key="abcd1234 efgh5678 ijkl9012 mnop3456")
     text = "\n".join(term.seen)
-    assert "open: https://abcdef-95-217-1-2.sslip.io/pair?code=PAIRCODE2345" in text
-    assert "suslik://pair?server=https%3A%2F%2Fabcdef-95-217-1-2.sslip.io&code=PAIRCODE2345" in text
+    assert "open: https://abcdef-93-184-216-34.sslip.io/pair?code=PAIRCODE2345" in text
+    assert "suslik://pair?server=https%3A%2F%2Fabcdef-93-184-216-34.sslip.io&code=PAIRCODE2345" in text
     for url in (T.ANDROID_URL, T.MAC_URL, T.IPHONE_URL):
         assert url in text
     assert text.count("pw-Secret-123") == 1 and "Authenticator code: JBSWY3DPEHPK3PXP" in text
@@ -781,7 +781,7 @@ def test_done_screen_qr_is_the_landing_link(tmp_path):
     img = tmp_path / "done.pgm"
     img.write_bytes(b"P5 %d %d 255\n" % (w * scale, h * scale) + pix)
     out = subprocess.run(["zbarimg", "--raw", "-q", str(img)], capture_output=True, text=True).stdout.strip()
-    assert out == "https://abcdef-95-217-1-2.sslip.io/pair?code=PAIRCODE2345"
+    assert out == "https://abcdef-93-184-216-34.sslip.io/pair?code=PAIRCODE2345"
 
 
 def test_done_screen_after_the_code_expired(tmp_path):
