@@ -1136,3 +1136,142 @@ def test_a_one_off_run_is_never_a_stack_problem(env):
     assert any("com.docker.compose.oneoff" in a for a in ps)
     rows[0] = rows[0].replace("(healthy)", "(unhealthy)")
     assert execute.stack_problems(env.host) == {execute.container("graph-tools")}
+
+
+# ----------------------------------------------------------------------------- image patches (selfadmin/imagepatch.py)
+
+@pytest.mark.parametrize("path,ok", [
+    ("openclaw-browser/patches/telegram-managed-bots/apply.py", True),
+    ("openclaw-browser/patches/series", True),
+    ("openclaw-browser/patches/streaming.mjs", True),
+    ("openclaw-browser/patches/apply-patches.mjs", False),
+    ("openclaw-browser/Dockerfile", False),
+    ("openclaw-browser/build.sh", False),
+    ("scripts/image_patches.py", False),
+    ("scripts/updates/openclaw-source-patches.sh", False),
+    ("tests/test_image_patches.py", False),
+])
+def test_image_patches_may_be_proposed_but_not_their_runner(path, ok):
+    assert (codeprop.path_verdict(path) == "") is ok
+
+
+IMG_README = "# p\n\nWhy: x.\nAsked by: requested by the owner.\nDate: 2026-12-10\n"
+
+
+@pytest.fixture
+def imgrepo(repo, monkeypatch):
+    from selfadmin import imagepatch, selfupdate
+    patches = repo.root / "openclaw-browser" / "patches"
+    (patches / "old").mkdir(parents=True)
+    (patches / "series").write_text("old\n")
+    (patches / "old" / "README.md").write_text(IMG_README)
+    (patches / "old" / "apply.py").write_text("print('ok')\n")
+    (patches / "old" / "tests.txt").write_text("extensions/x/src/old.test.ts\n")
+    (patches / "streaming.mjs").write_text("export const patches = [];\n")
+    (patches / "old" / "apply.py.bak-2026").write_text("leftover\n")
+    (repo.root / "openclaw-browser" / "build.sh").write_text("#!/bin/sh\n")
+    for name in ("image_patches.py", "jobs.py"):
+        shutil.copy(os.path.join(ROOT, "scripts", name), repo.root / "scripts" / name)
+    # The live host keeps openclaw-browser/ out of git (.git/info/exclude); the scripts are public commits.
+    (repo.root / ".git" / "info" / "exclude").write_text("/openclaw-browser/\n")
+    g = ["git", "-C", str(repo.root), "-c", "user.name=A", "-c", "user.email=a@example.com"]
+    subprocess.run(g + ["add", "scripts"], check=True)
+    subprocess.run(g + ["commit", "-qm", "chore: add the image patch rules"], check=True)
+    subprocess.run(g + ["push", "-q", "origin", "master"], check=True)
+    subprocess.run(g + ["fetch", "-q", "origin"], check=True)
+    checked = []
+    monkeypatch.setattr(imagepatch, "check", lambda ops, wt, version: checked.append((wt, version)) or {
+        "ok": True, "ran": ["image build"], "patches": [], "output": ""})
+    monkeypatch.setattr(imagepatch, "check_version", lambda ops, requested: requested or "2026.11.4")
+    monkeypatch.setattr(selfupdate, "env_get", lambda key: "mybot/openclaw-browser:2026.11.4")
+    repo.checked, repo.patches = checked, patches
+    return repo
+
+
+def new_patch_files(name="new", readme=IMG_README):
+    files = {f"openclaw-browser/patches/{name}/apply.py": "print('ok')\n",
+             f"openclaw-browser/patches/{name}/tests.txt": f"extensions/x/src/{name}.test.ts\n",
+             "openclaw-browser/patches/series": f"old\n{name}\n"}
+    if readme is not None:
+        files[f"openclaw-browser/patches/{name}/README.md"] = readme
+    return files
+
+
+def test_an_image_patch_is_proposed_on_the_running_patches_and_built_not_pytested(imgrepo, monkeypatch):
+    monkeypatch.setattr(codeprop, "run_tests", lambda *a: pytest.fail("an image patch is tested by the image build"))
+    pid, res = send(imgrepo, "code.propose", {"title": "feat(telegram): add managed bots", "files": new_patch_files()})
+    assert res["state"] == "done", res["message"]
+    assert set(res["data"]["files"]) == {"openclaw-browser/patches/new/apply.py", "openclaw-browser/patches/new/tests.txt",
+                                         "openclaw-browser/patches/new/README.md", "openclaw-browser/patches/series"}
+    assert imgrepo.checked[0][1] == "2026.11.4" and "changes the OpenClaw image" in res["data"]["risk"][0]
+    wt = os.path.join(codeprop.prop_dir(pid), "wt")
+    assert os.path.isfile(os.path.join(wt, "openclaw-browser/patches/old/apply.py"))       # the running layer is there
+    assert not os.path.exists(os.path.join(wt, "openclaw-browser/patches/old/apply.py.bak-2026"))
+    assert not (imgrepo.patches / "new").exists()                                        # nothing live changed
+
+
+@pytest.mark.parametrize("files,needle", [
+    ({**new_patch_files(), "docs/NOTES.md": "x\n"}, "proposed on its own"),
+    (new_patch_files(readme="# nothing\n"), "does not meet the rules"),
+    ({"openclaw-browser/patches/series": "new\n", **{k: v for k, v in new_patch_files().items() if "series" not in k}},
+     "never remove one"),
+])
+def test_image_patch_proposals_that_break_the_rules_are_refused(imgrepo, files, needle):
+    pid, res = send(imgrepo, "code.propose", {"title": "feat(telegram): add managed bots", "files": files})
+    assert res["state"] == "failed" and needle in res["message"], res["message"]
+    assert imgrepo.checked == []
+
+
+def deletion_patch(repo):
+    old = repo.patches / "old"
+    lines = ["diff --git a/openclaw-browser/patches/series b/openclaw-browser/patches/series",
+             "--- a/openclaw-browser/patches/series", "+++ b/openclaw-browser/patches/series", "@@ -1 +0,0 @@", "-old"]
+    for f in ("README.md", "apply.py", "tests.txt"):
+        body = (old / f).read_text().splitlines()
+        lines += [f"diff --git a/openclaw-browser/patches/old/{f} b/openclaw-browser/patches/old/{f}", "deleted file mode 100644",
+                  f"--- a/openclaw-browser/patches/old/{f}", "+++ /dev/null", f"@@ -1,{len(body)} +0,0 @@"] + ["-" + b for b in body]
+    return "\n".join(lines) + "\n"
+
+
+def test_a_patch_is_deleted_only_once_upstream_has_it(imgrepo):
+    from selfadmin import selfupdate
+    res = send(imgrepo, "code.propose", {"title": "chore(telegram): drop the old patch", "patch": deletion_patch(imgrepo)})[1]
+    assert res["state"] == "failed" and "never remove one" in res["message"]
+    store.save_json(selfupdate.udir("patches.json"), {"patches": [{"name": "old", "state": "skipped-upstream-has-it"}]})
+    res = send(imgrepo, "code.propose", {"title": "chore(telegram): drop the old patch", "patch": deletion_patch(imgrepo)})[1]
+    assert res["state"] == "done", res["message"]
+
+
+def test_applying_an_image_patch_puts_it_in_place_and_rebuilds_or_puts_the_old_back(imgrepo, monkeypatch):
+    from selfadmin import selfupdate
+    started = []
+    monkeypatch.setattr(selfupdate, "require_free", lambda ops: None)
+    monkeypatch.setattr(selfupdate, "start_patches", lambda ops, rid, version, keep, title: started.append(
+        (version, keep, title)) or {"to": version})
+    pid, _ = send(imgrepo, "code.propose", {"title": "feat(telegram): add managed bots", "files": new_patch_files()})
+    rid, res = send(imgrepo, "code.apply", {"proposal": pid})
+    assert res["state"] == "pending"
+    res = decide(imgrepo, rid)
+    assert res["state"] == "done", res.get("message")
+    assert (imgrepo.patches / "new" / "apply.py").is_file() and (imgrepo.patches / "series").read_text() == "old\nnew\n"
+    assert (imgrepo.patches / "old" / "apply.py.bak-2026").is_file()                     # leftovers are not touched
+    version, keep, title = started[0]
+    assert version == "2026.11.4" and (open(os.path.join(keep, "series")).read() == "old\n")
+    # the rebuild failed: the run puts the patches from before back
+    run = selfupdate.Run(imgrepo, {"id": "ab" * 10, "kind": "patches", "from": "2026.11.4", "to": "2026.11.4",
+                                   "started": 1, "restore": keep, "title": title})
+    run.restore_patches()
+    assert not (imgrepo.patches / "new").exists() and (imgrepo.patches / "series").read_text() == "old\n"
+    assert run.new_image == "mybot/openclaw-browser:2026.11.4-pabababab"
+
+
+def test_a_proposal_is_refused_once_the_image_patches_moved(imgrepo, monkeypatch):
+    from selfadmin import selfupdate
+    monkeypatch.setattr(selfupdate, "require_free", lambda ops: None)
+    monkeypatch.setattr(selfupdate, "start_patches", lambda *a: pytest.fail("must not start"))
+    pid, _ = send(imgrepo, "code.propose", {"title": "feat(telegram): add managed bots", "files": new_patch_files()})
+    (imgrepo.patches / "old" / "apply.py").write_text("print('changed by hand')\n")
+    rid, _ = send(imgrepo, "code.apply", {"proposal": pid})
+    res = decide(imgrepo, rid)
+    assert res["state"] == "failed" and "propose again" in res["message"]
+    assert not (imgrepo.patches / "new").exists()

@@ -4,7 +4,8 @@
   openclaw.update [version]   start an update to the latest stable release (or the stable version
                               named). Answers at once: "started X -> Y" or "already on X".
   openclaw.update.status      what runs now, the last outcome, what is behind and where the
-                              release notes are.
+                              release notes are, and the image's patches with each one's state at the
+                              last build: applied, skipped-upstream-has-it or failed (and why).
 
 The owner's rule: "let me control the agent from the agent" - no code, no panel, no
 command he has to type. So the gate is not an approval step. It is a check the host makes by
@@ -28,6 +29,9 @@ The container cannot rebuild its own image, so the work is done here, by a detac
   pin        the version that runs is the setting OPENCLAW_IMAGE; nothing is committed to the checkout.
   report     a result file, an audit line, and a note that wakes the assistant in the chat that
              asked, so it tells the owner "updated X -> Y" or "failed, rolled back: why".
+
+The same run rebuilds the running version (or updates to a newer one) when the owner approved a change to
+the image's patches (selfadmin/imagepatch.py, code.apply): then a failure also puts the patches back.
 
 Everything before `switch` leaves the running gateway untouched. Nothing here takes a word from
 the request to a shell: the only argument is a version, matched against the list of releases.
@@ -258,7 +262,8 @@ def public_status(now: float) -> dict:
     st = status()
     if not st:
         return {"state": "never", "note": "no self-update has run yet"}
-    out = {k: st[k] for k in ("state", "phase", "from", "to", "outcome", "why", "downtime_s") if st.get(k) is not None}
+    out = {k: st[k] for k in ("state", "phase", "from", "to", "outcome", "why", "downtime_s", "kind", "title")
+           if st.get(k) is not None}
     for k in ("started", "finished"):
         if st.get(k):
             out[k] = time.strftime("%Y-%m-%d %H:%M", time.localtime(st[k]))
@@ -356,17 +361,32 @@ def cron_difference(before: list | None, after: list | None) -> str:
     return "scheduled jobs changed during the update (names or on/off)"
 
 
+def patch_rules():
+    spec = importlib.util.spec_from_file_location("suslik_image_patches",
+                                                  os.path.join(store.ROOT, "scripts", "image_patches.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def build_failure(output: str) -> str:
     """Why the image build failed, in one sentence a person can act on."""
     lines = [execute.ANSI.sub("", ln).strip() for ln in (output or "").splitlines()]
     lines = [re.sub(r"^#\d+ [\d.]+ ", "", ln) for ln in lines]
+    rules = patch_rules()
+    source = [m for m in (rules.LINE.search(ln) for ln in lines) if m and m.group(2) == "failed"]
+    if source:
+        p = {"name": source[0].group(1), "why": source[0].group(3)}
+        return (f"patch {p['name']}: {p.get('why') or 'it does not apply'}. Fix it with code.propose "
+                f"(openclaw-browser/patches/{p['name']}/, openclaw: the release to build against)")
     patches = [re.sub(r"^PATCH FAILED ", "", ln).split(": anchor")[0] for ln in lines if ln.startswith("PATCH FAILED")]
     if patches:
         return ("a local patch no longer applies to this release (" + "; ".join(sorted(set(patches))[:6]) +
                 "). Someone has to update openclaw-browser/patches for it")
     tests = [ln for ln in lines if re.match(r"^FAIL\b", ln) or re.search(r"\bchecks? failed\b|AssertionError", ln)]
     if tests:
-        return "a patch test failed on this release (" + "; ".join(tests[:3])[:400] + ")"
+        return ("a patch test failed on this release (" + "; ".join(tests[:3])[:400] + "). Fix the patch with "
+                "code.propose (openclaw-browser/patches/, openclaw: the release to build against)")
     last = [ln for ln in lines if ln][-1:] or ["no output"]
     return "the image build failed (" + last[0][:300] + ")"
 
@@ -445,8 +465,10 @@ class Run:
     def __init__(self, ops, job: dict, rehearse_only: bool = False):
         self.ops, self.host, self.job, self.rehearse_only = ops, ops.host, job, rehearse_only
         self.frm, self.to = job["from"], job["to"]
+        self.kind = job.get("kind") or "update"
         self.old_image = ""
-        self.new_image = f"{IMAGE}:{self.to}" + ("-rehearsal" if rehearse_only else "")
+        self.new_image = f"{IMAGE}:{self.to}" + ("-rehearsal" if rehearse_only else
+                                                 f"-p{job['id'][:8]}" if self.kind == "patches" else "")
         self.dockerfile_before: str | None = None
         self.backup = ""
         self.switched = False
@@ -456,7 +478,9 @@ class Run:
     # -- bookkeeping
     def phase(self, name: str) -> None:
         store.save_json(udir("status.json"), {"state": "running", "phase": name, "id": self.job["id"], "pid": os.getpid(),
-                                              "from": self.frm, "to": self.to, "started": self.job["started"]})
+                                              "from": self.frm, "to": self.to, "started": self.job["started"],
+                                              **({"kind": "patches", "title": self.job.get("title", "")}
+                                                 if self.kind == "patches" else {})})
         self.log(f"phase: {name}")
 
     def log(self, text: str) -> None:
@@ -470,6 +494,26 @@ class Run:
         if self.dockerfile_before is not None:
             with open(self.dockerfile(), "w", encoding="utf-8") as f:
                 f.write(self.dockerfile_before)
+
+    def restore_patches(self) -> None:
+        """A run for a change of the image's patches: the patches from before it come back."""
+        keep = self.job.get("restore")
+        if self.kind == "patches" and keep and os.path.isdir(keep):
+            from . import imagepatch
+            try:
+                imagepatch.restore(keep)
+                self.log("the image's patches from before the change are back")
+            except OSError as e:
+                self.log(f"putting the image's patches back failed: {type(e).__name__}")
+
+    def record_patches(self, output: str, ok: bool) -> None:
+        """Each patch's state at this build, for openclaw.update.status."""
+        try:
+            states = patch_rules().states_from_output(execute.ANSI.sub("", output or ""))
+        except (OSError, ImportError, SyntaxError):
+            return
+        store.save_json(udir("patches.json"), {"at": int(self.ops.now()), "version": self.to, "image": self.new_image,
+                                               "build": "ok" if ok else "failed", "patches": states})
 
     # -- steps
     def build(self) -> None:
@@ -491,6 +535,7 @@ class Run:
             f.write(FROM_LINE.sub(f"FROM {UPSTREAM}:{self.to}", text))
         rc, out = self.host.run(["env", f"CHROMIUM_FROM_IMAGE={self.old_image}", f"OPENCLAW_IMAGE={self.new_image}",
                                  os.path.join(store.ROOT, "openclaw-browser", "build.sh")], timeout=3600)
+        self.record_patches(out, rc == 0)
         if rc != 0:
             self.log("build output (tail):\n" + cap(execute.ANSI.sub("", out)[-3000:], 3000))
             raise Stop(build_failure(out))
@@ -684,15 +729,21 @@ class Run:
             self.verify()
         except Stop as e:
             self.restore_dockerfile()
+            self.restore_patches()
             return self.outcome("failed", str(e))
         except Broken as e:
-            return self.outcome("rolled_back" if self.rollback() else "rollback_failed", str(e))
+            back = self.rollback()
+            self.restore_patches()
+            return self.outcome("rolled_back" if back else "rollback_failed", str(e))
         except Exception as e:                              # a bug here must not leave a half-made switch
             self.log(f"unexpected {type(e).__name__}: {e}")
             if self.switched:
-                return self.outcome("rolled_back" if self.rollback() else "rollback_failed",
+                back = self.rollback()
+                self.restore_patches()
+                return self.outcome("rolled_back" if back else "rollback_failed",
                                     f"an internal error during the update ({type(e).__name__})")
             self.restore_dockerfile()
+            self.restore_patches()
             return self.outcome("failed", f"an internal error before anything was switched ({type(e).__name__})")
         # No commit: the version that runs is a setting (OPENCLAW_IMAGE, written at the switch) and the checkout stays a
         # public commit (docs/UPDATES.md "Your own changes").
@@ -703,6 +754,8 @@ class Run:
     def outcome(self, kind: str, why: str) -> dict:
         out = {"state": "done", "outcome": kind, "why": why, "id": self.job["id"], "from": self.frm, "to": self.to,
                "started": self.job["started"], "finished": int(self.ops.now()), "downtime_s": self.downtime}
+        if self.kind == "patches":
+            out.update(kind="patches", title=self.job.get("title", ""))
         store.save_json(udir("status.json"), out)
         self.log(f"outcome: {kind} {why}")
         return out
@@ -721,6 +774,16 @@ def record_version(version: str, image: str) -> None:
 def sentence(out: dict) -> str:
     """The outcome in words, for the assistant to pass on."""
     frm, to, why = out["from"], out["to"], out.get("why", "")
+    if out.get("kind") == "patches":
+        what = f"the image patch change \"{out.get('title', '')}\""
+        if out["outcome"] == "updated":
+            return (f"Rebuilt OpenClaw {to} with {what}. Every check passed (version, health, Telegram, Suslik, "
+                    "scheduled jobs, a test turn).")
+        if out["outcome"] == "failed":
+            return f"{what[0].upper() + what[1:]} was not installed: {why}. Nothing was changed; the patches are as before."
+        if out["outcome"] == "rolled_back":
+            return (f"{what[0].upper() + what[1:]} failed after the switch and was rolled back: {why}. The old image "
+                    "and the old patches are back.")
     if out["outcome"] == "updated":
         return f"Updated: OpenClaw {frm} -> {to}. Every check passed (version, health, Telegram, Suslik, scheduled jobs, a test turn)."
     if out["outcome"] == "rehearsed":
@@ -745,6 +808,8 @@ def report(ops, job: dict, out: dict) -> None:
                   f"{out['from']} -> {out['to']} {out.get('why', '')}")
     key = job.get("session_key")
     if not key:
+        if job.get("kind") == "patches":                    # approved in the app: he hears the outcome there
+            ops.notify(("✅ " if ok else "⚠️ ") + text, [])
         return
     if out["outcome"] == "rollback_failed":                 # the assistant may not be there to say it
         ops.notify("⛔ " + text, [])
@@ -860,9 +925,29 @@ def v_update(ops, args):
          "whats_new": [notes_url(v) for v in job["passes"][-5:]]}, None
 
 
+def patches_status() -> dict:
+    """The image's patches and each one's state at the last build (or 'not built yet' for a patch added since)."""
+    last = store.load_json(udir("patches.json"), {})
+    out = {"at_last_build": [], "how": ("applied: in the image; skipped-upstream-has-it: upstream has it now, propose "
+                                        "removing the patch (code.propose deleting its folder and its series line); "
+                                        "failed: fix it with code.propose (openclaw-browser/patches/)")}
+    if last:
+        out.update(at_last_build=last.get("patches") or [], version=last.get("version"), build=last.get("build"),
+                   when=time.strftime("%Y-%m-%d %H:%M", time.localtime(last.get("at", 0))))
+    folder = os.path.join(store.ROOT, "openclaw-browser", "patches")
+    try:
+        names = patch_rules().series(folder)
+    except Exception:                                       # no image of our own, or a series that does not parse
+        names = []
+    known = {p.get("name") for p in out["at_last_build"]}
+    out["source_patches"] = names
+    out["not_built_yet"] = [n for n in names if n not in known]
+    return out
+
+
 def v_status(ops, args):
     now = ops.now()
-    out: dict = {"last_or_running": public_status(now)}
+    out: dict = {"last_or_running": public_status(now), "patches": patches_status()}
     running = running_version(ops.host)
     stable = stable_versions()
     out["running"] = vstr(running) if running else None
@@ -877,16 +962,75 @@ def v_status(ops, args):
     return "", out, None
 
 
+def require_free(ops) -> None:
+    if not switched_on():
+        raise Refused("rebuilding my own image is switched off on this installation (SELFADMIN_SELF_UPDATE=off)")
+    if execute.layout() != "legacy":
+        raise Refused("on this layout a human rebuilds the gateway (docs/UPDATES.md)")
+    busy = running_now(ops.now())
+    if busy:
+        raise Refused(f"an update to OpenClaw {busy.get('to')} is running (step: {busy.get('phase')}); wait for it")
+
+
+def start_patches(ops, rid: str, version: str, restore: str, title: str) -> dict:
+    """The run for an approved change of the image's patches: build OpenClaw `version` (the running one, or the
+    release a fixed patch was made for) with them, rehearse, switch, verify; on failure the image and the patches
+    from before (`restore`) come back. The owner's approval of code.apply is what allows it."""
+    require_free(ops)
+    running = running_version(ops.host)
+    target = parse_version(version)
+    if not running or not target or target < running:
+        raise Refused(f"OpenClaw {version} is older than the one that runs ({vstr(running)}); nothing was changed")
+    now = ops.now()
+    job = {"id": rid, "kind": "patches", "from": vstr(running), "to": vstr(target), "started": int(now),
+           "passes": [], "restore": restore, "title": title[:120], "by": "owner:approved"}
+    store.save_json(udir("job.json"), job)
+    store.save_json(udir("status.json"), {"state": "running", "phase": "starting", "id": rid, "pid": None,
+                                          "from": job["from"], "to": job["to"], "started": job["started"],
+                                          "kind": "patches", "title": job["title"]})
+    if not launch(ops.host, rid):
+        store.save_json(udir("status.json"), {"state": "done", "outcome": "failed", "why": "the host could not start the run",
+                                              "id": rid, "from": job["from"], "to": job["to"], "started": job["started"],
+                                              "finished": int(ops.now()), "kind": "patches", "title": job["title"]})
+        raise Refused("the host could not start the rebuild (systemd-run failed); nothing was changed")
+    ops.audit(rid, job["by"], "image_patches_rebuild_started", "code.apply", f"{job['from']} -> {job['to']} {title}"[:300])
+    return job
+
+
 TABLE = {"openclaw.update": v_update, "openclaw.update.status": v_status}
 
 
 def shell(ops, argv: list[str]) -> int:
     """`scripts/selfadmin update [VERSION|latest] [--rehearse-only]`: the same run from the host's
-    shell, in the foreground. Being logged in there is the proof; no chat is asked."""
+    shell, in the foreground. Being logged in there is the proof; no chat is asked.
+    `update --rebuild [--restore=DIR]`: rebuild the running version with the image's patches as they are now (after
+    a human changed them) and switch through the same rehearsal and checks; on failure the old image comes back,
+    and the patches folder DIR (a copy taken before the change) too."""
     import secrets
     rehearse = "--rehearse-only" in argv
     words = [a for a in argv if not a.startswith("--")]
     now = ops.now()
+    if "--rebuild" in argv:
+        restore = next((a.split("=", 1)[1] for a in argv if a.startswith("--restore=")), "")
+        try:
+            require_free(ops)
+            running = running_version(ops.host)
+            if not running:
+                raise Refused("the gateway does not answer with its version")
+            if restore and not os.path.isfile(os.path.join(restore, "series")) and not os.path.isdir(restore):
+                raise Refused(f"--restore: {restore} is not a patches folder")
+        except Refused as e:
+            print(e, file=sys.stderr)
+            return 1
+        job = {"id": secrets.token_hex(10), "kind": "patches", "from": vstr(running), "to": vstr(running),
+               "started": int(now), "passes": [], "restore": restore, "title": "rebuild from the host's shell",
+               "by": "owner:host-shell"}
+        store.save_json(udir("job.json"), job)
+        print(f"OpenClaw {job['to']}: rebuild with the image's patches; log: {udir('log.txt')}", flush=True)
+        out = Run(ops, job).go()
+        report(ops, job, out)
+        print(sentence(out))
+        return 0 if out["outcome"] == "updated" else 1
     try:
         if rehearse:                    # may name the running version: "would today's tree still build and start?"
             if running_now(now):

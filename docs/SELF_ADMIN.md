@@ -174,7 +174,8 @@ because the gateway checks and migrates it before it listens.
 
 From the server's shell, without any chat: `scripts/selfadmin update [VERSION]`, and
 `scripts/selfadmin update --rehearse-only` to see whether today's tree still builds and starts
-without switching anything.
+without switching anything; `scripts/selfadmin update --rebuild [--restore=DIR]` rebuilds the running version
+after a human changed the image's patches and switches through the same checks.
 
 ## What you see
 
@@ -200,7 +201,8 @@ and is listed with a Revoke button on the same page (`scripts/selfadmin grants |
 (`type(scope): lowercase imperative phrase`). The host
 
 1. refuses it if any path is outside `openclaw/skills/`, `proactive/`, `graph-tools/`,
-   `scripts/`, `docs/`, `tests/`, the config examples - or inside the protected paths, which win:
+   `scripts/`, `docs/`, `tests/`, the config examples, the OpenClaw image's patches
+   (`openclaw-browser/patches/`, see "Image patches" below) - or inside the protected paths, which win:
    `selfadmin/`, `scripts/selfadmin`, `scripts/updates/`, `scripts/patches.py`, the `self-admin` skill,
    `secrets-panel/`, `stack/`, `deploy/`, the installer, the secrets and stack scripts, the
    backup, the guard tests (`test_selfadmin*`, `test_stack`,
@@ -232,6 +234,32 @@ a day.
 
 **Read the diff.** An approved change to `scripts/` or `proactive/` runs as your user on the
 host. The tests passing says nothing about intent.
+
+## Image patches
+
+An installation that builds its own OpenClaw image keeps that image's patches in
+`openclaw-browser/patches/`: a layer over upstream, applied anew at every build, never an edit of
+upstream's code in place. A source patch is a folder listed in the `series` file, with a
+`README.md` (lines `Why:`, `Asked by:`, `Date:`), an `apply.py` that finds its places by anchors,
+changes nothing on a second run, exits 3 when upstream already has the capability and fails loudly
+otherwise, and a `tests.txt` naming at least one build-time test (`scripts/image_patches.py`).
+A patch may change only source files, never a manifest, the lockfile or a build script.
+
+`code.propose` takes an image patch on its own (no other paths in the same proposal) and refuses
+one that breaks these rules. Its test is the build itself (`scripts/updates/openclaw-source-patches.sh`):
+the source of exactly the OpenClaw version that runs (or, with `openclaw: <version>`, the newer
+release an update waits for), every patch in order, upstream's own Dockerfile with no network for
+any step that can see patched source, each applied patch's tests and the tests of every extension
+the patches touched. A patch may be changed, never deleted, unless the last build found that
+upstream has it (`skipped-upstream-has-it`). After your approval, `code.apply` puts the patches in
+place and runs the OpenClaw update's own steps for the same (or the named) version: build,
+rehearsal on a copy of the data, the switch at a quiet moment, the checks, and the old image and
+the old patches back on any failure. An OpenClaw update that a patch blocks is not installed; the
+reason names the patch ("patch X: anchor Y is gone"). `openclaw.update.status` lists every patch
+with its state at the last build: applied, skipped-upstream-has-it or failed.
+
+Modules, plugins and skills are not touched by image patches; they keep their own paths
+(`module.build` / `module.update`).
 
 ## Undo, lock, kill switch
 
