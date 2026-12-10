@@ -131,7 +131,7 @@ def test_images_are_pushed_only_by_digest_for_a_full_release():
     assert again["if"] == "env.PUBLISH == 'true' && steps.build.outcome == 'failure'"
     assert [s.get("name") for _j, s in _steps(wf) if "continue-on-error" in s] == [multi["name"]]
     assert "steps.build.outputs.digest }}" not in text
-    assert text.count("${{ steps.build.outputs.digest || steps.build-again.outputs.digest }}") == 4
+    assert text.count("${{ steps.build.outputs.digest || steps.build-again.outputs.digest }}") == 5   # attest x2, label check, record, summary
     for push in (multi, again):
         # by digest, never a tag: a release cannot move an earlier release's images
         assert push["with"].get("push") is None and push["with"].get("tags") is None
