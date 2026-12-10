@@ -148,7 +148,10 @@ VERBS: dict[str, Verb] = {
                                      "patch": Arg(kind="text", required=False, max_len=400_000),
                                      "files": Arg(kind="files", required=False),
                                      # a rework of the declared local change an update waits for (scripts/patches.py)
-                                     "replaces": Arg(r"^\d{2,3}-[a-z0-9][a-z0-9-]{0,48}$", required=False)},
+                                     "replaces": Arg(r"^\d{2,3}-[a-z0-9][a-z0-9-]{0,48}$", required=False),
+                                     # an image patch (openclaw-browser/patches/): the OpenClaw release to build and
+                                     # test it against when an update waits for it; default the running version
+                                     "openclaw": Arg(r"^\d{4}\.\d{1,2}\.\d{1,3}$", required=False)},
                          say="prepare a code change \"{title}\" in a sandbox"),
     # -- low
     "job.run": Verb("low", {"name": Arg(choices="jobs")}, say="run the job {name} now", kind_arg="name"),

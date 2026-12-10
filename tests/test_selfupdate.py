@@ -617,3 +617,44 @@ def test_an_image_that_does_not_hold_the_version_its_tag_names_is_removed_and_no
     assert "stop" not in steps(upd)
     assert f"OPENCLAW_IMAGE={OLD_IMAGE}" in read(upd, ".env")
     assert not os.path.exists(upd.root / "openclaw" / "openclaw-version.json")
+
+
+# ----------------------------------------------------------------------------- the image's patches
+
+def test_a_source_patch_that_no_longer_applies_names_itself_and_how_to_fix_it(upd):
+    out = ("#20 1.2 IMAGE-PATCH telegram-managed-bots: failed: bot-core.ts: raw update logger middleware not found\n"
+           "IMAGE-PATCH series: failed: x\n")
+    why = selfupdate.build_failure(out)
+    assert why.startswith("patch telegram-managed-bots: bot-core.ts: raw update logger middleware not found")
+    assert "code.propose" in why
+
+
+def test_status_lists_every_patch_with_its_state_at_the_last_build(upd):
+    folder = upd.root / "openclaw-browser" / "patches"
+    folder.mkdir()
+    (folder / "series").write_text("telegram-managed-bots\nnew-one\n")
+    os.makedirs(os.path.join(str(upd.root), "scripts"), exist_ok=True)
+    run = selfupdate.Run(upd, job_for(upd))
+    run.record_patches("patched [streaming] defer in a.mjs\nIMAGE-PATCH telegram-managed-bots: applied\n", True)
+    st = selfupdate.patches_status()
+    assert st["at_last_build"] == [{"name": "streaming", "state": "applied"},
+                                   {"name": "telegram-managed-bots", "state": "applied"}]
+    assert st["source_patches"] == ["telegram-managed-bots", "new-one"] and st["not_built_yet"] == ["new-one"]
+    assert st["version"] == NEW and st["build"] == "ok"
+    res = send(upd, "openclaw.update.status")[1]
+    assert res["data"]["patches"]["at_last_build"][1]["name"] == "telegram-managed-bots"
+
+
+def test_a_failed_patch_rebuild_puts_the_patches_back_and_says_so(upd):
+    folder = upd.root / "openclaw-browser" / "patches"
+    keep = upd.root / "kept"
+    folder.mkdir()
+    keep.mkdir()
+    (folder / "series").write_text("broken\n")
+    (keep / "series").write_text("\n")
+    upd.world.fail.add("build")
+    job = job_for(upd, kind="patches", **{"from": OLD, "to": OLD}, restore=str(keep), title="feat(x): add y")
+    out = selfupdate.Run(upd, job).go()
+    assert out["outcome"] == "failed" and (folder / "series").read_text() == "\n"
+    assert read(upd, ".env") == ENV_FILE
+    assert selfupdate.sentence(out).startswith('The image patch change "feat(x): add y" was not installed')

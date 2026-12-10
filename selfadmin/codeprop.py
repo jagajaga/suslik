@@ -20,10 +20,21 @@ changes. A rework (`replaces` a declared change that holds an update back) is ma
 release that waits instead, with the other declared changes on it, and is kept as that
 change's next version for the update; nothing live changes when it is applied.
 
-Paths: an allow-list (skills, proactive, graph-tools, scripts, docs, tests, config examples)
-with a list of protected paths on top that always wins - secrets, this service, the approval page, the
-socket proxy, the stack and unit files, the guard tests, the installer. A change there is
+Paths: an allow-list (skills, proactive, graph-tools, scripts, docs, tests, config examples, the OpenClaw
+image's patches) with a list of protected paths on top that always wins - secrets, this service, the approval
+page, the socket proxy, the stack and unit files, the guard tests, the installer. A change there is
 refused with a message that says a human has to make it.
+
+Image patches (openclaw-browser/patches/, on an installation that builds its own OpenClaw image) are proposed on
+their own, never together with other paths. Each source patch must meet the rules of scripts/image_patches.py
+(README with why / who asked / date, an idempotent apply.py by anchors that fails loudly, a build-time test). The
+copy is the image's patches as they are plus the proposal; the test is the image build itself, from the source of
+exactly the OpenClaw version that runs (or the release named in `openclaw`, for a patch an update needs fixed),
+with every patch applied in order and their tests and the touched extensions' tests run without network. A patch
+may be changed, never deleted - unless the last build found that upstream has it (skipped-upstream-has-it).
+code.apply puts the patches in place and rebuilds through the OpenClaw update (selfadmin/selfupdate.py): build,
+rehearsal on a copy of the data, the switch at a quiet moment, the checks, and the old image and patches back if
+anything fails.
 """
 from __future__ import annotations
 
@@ -35,16 +46,20 @@ import re
 import shutil
 import subprocess
 
-from . import store
+from . import imagepatch, store
 from .execute import Refused, _wait_running, cap, container, layout, project, stack_problems, ANSI
 
-ALLOW = ("openclaw/skills/", "proactive/", "graph-tools/", "scripts/", "docs/", "tests/")
+IMAGE_PATCHES = "openclaw-browser/patches/"
+ALLOW = ("openclaw/skills/", "proactive/", "graph-tools/", "scripts/", "docs/", "tests/", IMAGE_PATCHES)
 ALLOW_GLOBS = ("config/*.example.env", "config/rules/*.example.json")
 DENY: list[tuple[str, str]] = [
     ("selfadmin/", "the self-administration service"),
     ("scripts/selfadmin*", "the self-administration service"),
     ("scripts/updates/", "the upgrade procedures"),
     ("scripts/patches.py", "the list of local changes"),
+    ("scripts/image_patches.py", "the rules and the runner of the image's patches"),
+    ("tests/test_image_patches.py", "the tests of the image's patches"),
+    ("openclaw-browser/patches/apply-patches.mjs", "the runner of the image's patches"),
     ("tests/test_patches.py", "the tests of the list of local changes"),
     ("openclaw/skills/self-admin/", "my own self-administration instructions"),
     ("openclaw/skills/logins/", "my login and payment instructions"),
@@ -104,7 +119,8 @@ def path_verdict(path: str) -> str:
             return f"belongs to {what}: only a human (or the coordinator) can change it"
     if path.startswith(ALLOW) or any(fnmatch.fnmatchcase(path, g) for g in ALLOW_GLOBS):
         return ""
-    return "is outside the paths I may propose changes to (skills, proactive, graph-tools, scripts, docs, tests, config examples)"
+    return ("is outside the paths I may propose changes to (skills, proactive, graph-tools, scripts, docs, tests, "
+            "config examples, the OpenClaw image's patches in openclaw-browser/patches/)")
 
 
 def select_tests(paths: list[str], tree: str) -> list[str]:
@@ -343,6 +359,18 @@ def v_propose(ops, args):
         raise Refused("the live code is not the public code plus its declared changes; a human has to look: "
                       + "; ".join(guard["problems"])[:600])
     replaces = args.get("replaces", "")
+    wanted = list(args["files"]) if "files" in args else (patch_paths(args.get("patch", "")) or [])
+    image = imagepatch.touches(wanted)
+    version = ""
+    if image:
+        imagepatch.require_alone(wanted)
+        imagepatch.require_available()
+        if replaces:
+            raise Refused("replaces is for the declared changes of the checkout; an image patch an update needs fixed "
+                          "is proposed with openclaw: <the release the update waits for>")
+        version = imagepatch.check_version(ops, args.get("openclaw"))
+    elif args.get("openclaw"):
+        raise Refused("openclaw (the version to build against) is only for image patches (openclaw-browser/patches/)")
     waiting = (mod.status().get("waiting") or {}) if replaces else {}
     if replaces and waiting.get("patch") != replaces:
         raise Refused(f"{replaces} is not the declared change an update waits for; only that one can be reworked")
@@ -361,6 +389,8 @@ def v_propose(ops, args):
                 reason=str(ops.current.get("reason") or "")[:600])
     try:
         _lay_in_copy(ops, mod, wt, skip=replaces, three_way=bool(replaces))
+        if image:
+            imagepatch.lay_live(ops, wt, _git, _identity(ops))
         if "files" in args:
             for path, content in args["files"].items():
                 verdict = path_verdict(path)
@@ -404,6 +434,11 @@ def v_propose(ops, args):
                 raise Refused(f"{item['path']!r} {verdict}")
             if item["new_mode"] not in ("100644", "100755", "000000"):
                 raise Refused(f"{item['path']!r} would not be a plain file")
+        imagepatch.require_alone([i["path"] for i in items])
+        if imagepatch.touches([i["path"] for i in items]) != image:
+            raise Refused("the change touches the image's patches only partly as named; send it again")
+        if image:
+            imagepatch.guard(ops, wt, "HEAD", items, _git)
         rc, numstat = _git(ops, wt, "diff", "--cached", "--numstat", "--no-renames")
         added = removed = 0
         stats = {}
@@ -421,7 +456,7 @@ def v_propose(ops, args):
         commit = _git(ops, wt, "rev-parse", "HEAD")[1].strip()
         base = _git(ops, wt, "rev-parse", "HEAD~1")[1].strip()
         paths = [i["path"] for i in items]
-        tests = run_tests(ops, wt, paths)
+        tests = imagepatch.check(ops, wt, version) if image else run_tests(ops, wt, paths)
         rc, diff = _git(ops, wt, "diff", f"{base}..{commit}")
         diff_path = os.path.join(store.panel_dir(), "diffs", f"{pid}.diff")
         fd = os.open(diff_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -429,7 +464,10 @@ def v_propose(ops, args):
             f.write(diff[:DIFF_CAP] + ("\n[diff cut]\n" if len(diff) > DIFF_CAP else ""))
         prop.update(state="proposed", commit=commit, base=base, files=paths, stats=stats, added=added,
                     removed=removed, tests_ok=tests["ok"], tests_ran=tests["ran"],
-                    risk=_risk_notes(items, added, removed))
+                    risk=(imagepatch.risk() if image else []) + _risk_notes(items, added, removed))
+        if image:
+            prop.update(image=True, openclaw=version, image_fingerprint=imagepatch.fingerprint(),
+                        patch_states=tests.get("patches", []))
         store.save_json(os.path.join(base_dir, "proposal.json"), prop)
     except Exception:
         cleanup(ops, pid)
@@ -487,6 +525,8 @@ def v_apply(ops, args):
     rc, tip = _git(ops, wt, "rev-parse", "HEAD")
     if rc != 0 or tip.strip() != prop["commit"]:
         raise Refused("the proposal's copy is not at the commit that was tested; propose again")
+    if prop.get("image"):
+        return _apply_image(ops, pid, prop, wt)
     rc, diff = _git(ops, wt, "diff", "--binary", f"{prop['base']}..{prop['commit']}")
     if rc != 0 or not diff.strip():
         raise Refused("could not read the proposal's change back")
@@ -528,9 +568,51 @@ def v_apply(ops, args):
     return f"applied as the local change {meta['id']}: {prop['title']}", {"patch": meta["id"], "files": prop["files"]}, undo
 
 
+def _apply_image(ops, pid: str, prop: dict, wt: str):
+    """The approved image patch in place, then the rebuild through the OpenClaw update; it puts the patches back
+    itself when the build, the rehearsal or a check fails."""
+    from . import selfupdate
+    if imagepatch.fingerprint() != prop.get("image_fingerprint"):
+        raise Refused("the image's patches or the running image changed since this proposal was made; propose again")
+    selfupdate.require_free(ops)
+    keep = os.path.join(prop_dir(pid), "patches-before")
+    imagepatch.put_in_place(wt, keep)
+    try:
+        job = selfupdate.start_patches(ops, ops.current["id"], prop["openclaw"], keep, prop["title"])
+    except Exception:
+        imagepatch.restore(keep)
+        raise
+    prop.update(state="applied")
+    store.save_json(os.path.join(prop_dir(pid), "proposal.json"), prop)
+    cleanup(ops, pid)
+    undo = {"kind": "code", "image": True, "keep": keep, "files": prop["files"], "title": prop["title"],
+            "openclaw": prop["openclaw"]}
+    return (f"The image patch is in place. The host now rebuilds OpenClaw {job['to']} with it (every patch, their "
+            "tests), rehearses it on a copy of the data and switches at a moment when no turn runs; on any failure "
+            "the old image and the old patches come back. openclaw.update.status shows where it is."), \
+        {"image_patch": prop["files"], "openclaw": job["to"], "outcome": "started"}, undo
+
+
 def revert(ops, undo: dict) -> None:
     """Takes the declared change off the files and out of the list (scripts/patches.py remove), then the same
-    redeploy. An undo recorded before local changes were declared (a commit) is reverted as a commit."""
+    redeploy. An undo recorded before local changes were declared (a commit) is reverted as a commit. An image
+    patch: the patches as they were come back and the image is rebuilt the same way."""
+    if undo.get("image"):
+        from . import selfupdate
+        selfupdate.require_free(ops)
+        if not os.path.isdir(undo.get("keep") or ""):
+            raise Refused("the image's patches from before this change are no longer kept; a human has to look")
+        now_kept = undo["keep"] + ".undo"
+        shutil.rmtree(now_kept, ignore_errors=True)
+        imagepatch.copy_tree(imagepatch.live(), now_kept)
+        imagepatch.restore(undo["keep"])
+        try:
+            selfupdate.start_patches(ops, ops.current["id"], selfupdate.vstr(selfupdate.running_version(ops.host)),
+                                     now_kept, "undo: " + undo.get("title", ""))
+        except Exception:
+            imagepatch.restore(now_kept)
+            raise
+        return
     if undo.get("patch"):
         mod = patches()
         try:
