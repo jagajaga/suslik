@@ -895,3 +895,30 @@ test('the view says when setup stops and when it goes on again (deps.onStopped)'
   assert.equal(progressStopped(null), false);
   assert.equal(progressStopped({ done: { x: 1 }, failure: { kind: 'step' } }), false);
 });
+
+// The Hetzner run of 2026-12-10 showed "Database 4 s" while it ran and "2 s" once done: the running time was the
+// page's clock minus the server's `started`, two clocks a few seconds apart.
+test('a step the page saw start counts on the page clock, so its time never shrinks when it finishes', () => {
+  let m = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
+  const at = T0 / 1000 + 2;                                    // the server's clock is 2 s ahead of the page's
+  m = progressModel(m, status({ steps: [{ id: 'install', state: 'running', started: at - 50 }, { id: 'database', state: 'pending' }] }), T0);
+  m = progressModel(m, status({ steps: [{ id: 'install', state: 'done', started: at - 50, finished: at }, { id: 'database', state: 'running', started: at + 1 }] }), T0 + 1000);
+  m = progressModel(m, status({ steps: [{ id: 'install', state: 'done', started: at - 50, finished: at }, { id: 'database', state: 'running', started: at + 1 }] }), T0 + 3000);
+  assert.equal(row(m, 'database').elapsed, 2);                 // seen start at T0+1000: 2 s on the page's clock
+  m = progressModel(m, status({ steps: [{ id: 'install', state: 'done', started: at - 50, finished: at }, { id: 'database', state: 'done', started: at + 1, finished: at + 4 }] }), T0 + 4000);
+  assert.equal(row(m, 'database').elapsed, 3);
+  // already running when the page came (a reload): only the server's start to go by
+  assert.equal(row(m, 'install').elapsed, 50);
+  let r = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
+  r = progressModel(r, status({ steps: [{ id: 'install', state: 'running', started: T0 / 1000 - 30 }] }), T0);
+  assert.equal(row(r, 'install').elapsed, 30);
+});
+
+test('backups the owner chose not to have are shown skipped, not ticked', () => {
+  let m = progressModel(progressModel(null, { type: 'start', mode: 'linux' }, T0), server, T0);
+  m = progressModel(m, status({ steps: [{ id: 'backups', state: 'done' }], backup: { state: 'off' } }), T0);
+  assert.equal(row(m, 'backups').state, 'skipped');
+  assert.equal(row(m, 'backups').note, 'Backups are off.');
+  m = progressModel(m, status({ steps: [{ id: 'backups', state: 'done' }], backup: { state: 'on', first: 'ok' } }), T0);
+  assert.equal(row(m, 'backups').state, 'done');
+});

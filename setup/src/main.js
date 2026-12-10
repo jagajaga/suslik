@@ -250,7 +250,7 @@ function runPage(gate) {
       const v = stepCard({
         path, at: 2,
         title: 'A little about you',
-        lede: 'So Suslik greets you by name and knows when your morning is. Everything under it is optional: skip it, or change it later in the app.',
+        lede: 'So Suslik greets you by name and knows when your morning is. Everything below the time zone is optional: skip it, or change it later in the app.',
         time: 'about 1 minute',
         body: [ai.parts.you, extra.element, keys.element],
         next: { label: 'Continue', onClick: () => { if (youReady()) { shown = null; onReady(); } }, testid: nextTestid },

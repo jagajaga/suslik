@@ -54,6 +54,11 @@ class Script(T.Term):
     def text(self):
         return "\n".join(self.seen + self.prompts)
 
+    @property
+    def flat(self):
+        """What was shown, its lines wrapped back together: one space between words."""
+        return " ".join(self.text.split())
+
 
 class FakeNet:
     def __init__(self, local=GLOBAL_IP, public=GLOBAL_IP, dns=None):
@@ -229,7 +234,7 @@ def test_subscription_is_the_default_and_asks_for_no_key():
     answers = {}
     T.ask_ai(term, http_by_key({}), answers)
     assert answers == {"AI_PROVIDER": "claude-subscription"}
-    assert "(recommended)" in term.text and T.AI_WARNING in term.text
+    assert "(recommended)" in term.text and T.AI_WARNING in term.flat
     assert term.hidden_prompts == ["  OpenAI API key (Enter to skip): "]
 
 
@@ -239,7 +244,7 @@ def test_anthropic_key_is_checked_for_shape_then_with_anthropic():
     answers = {}
     T.ask_ai(term, http, answers)
     assert answers == {"AI_PROVIDER": "anthropic-key", "ANTHROPIC_API_KEY": ANTHROPIC2, "AI_MONTHLY_LIMIT_USD": "50"}
-    assert "That doesn't look like an Anthropic API key (it starts with sk-ant-)." in term.text
+    assert "That doesn't look like an Anthropic API key: those start with sk-ant-." in term.flat
     assert "Anthropic refused this key" in term.text
     assert "Enter whole US dollars, for example 50." in term.text
     assert [k for _, k in http.calls] == [ANTHROPIC, ANTHROPIC2]
@@ -248,11 +253,34 @@ def test_anthropic_key_is_checked_for_shape_then_with_anthropic():
 
 
 def test_a_key_that_cannot_be_checked_is_kept_with_a_note():
-    term = Script(["3", OPENAI, ""])
+    term = Script(["3", OPENAI, "", ""])        # choice, key, keep it: Enter, limit: Enter
     answers = {}
     T.ask_ai(term, lambda url, h: 0, answers)
     assert answers == {"AI_PROVIDER": "openai-key", "OPENAI_API_KEY": OPENAI}
-    assert "Could not reach OpenAI to check it" in term.text
+    # says what happens next: tried again, a refusal asks again, no answer finishes anyway and says so
+    assert "OpenAI did not answer, so the key could not be checked now." in term.flat
+    assert "setup tries it again when it starts the assistant" in term.flat
+    assert "If OpenAI refuses it then, setup asks you for a new key." in term.flat
+    assert "setup finishes anyway and says so" in term.flat
+    assert "Keep this key and go on? [Y/n]:" in term.prompts[2]
+
+
+def test_an_unchecked_key_can_be_replaced_at_once():
+    http = http_by_key({OPENAI: 0})
+    other = "sk-proj-" + "d" * 40
+    term = Script(["3", OPENAI, "n", other, ""])
+    answers = {}
+    T.ask_ai(term, http, answers)
+    assert answers == {"AI_PROVIDER": "openai-key", "OPENAI_API_KEY": other}
+    assert [k for _, k in http.calls] == [OPENAI, other]
+
+
+def test_an_optional_key_that_cannot_be_checked_says_where_to_fix_it():
+    term = Script(["", OPENAI, ""])
+    answers = {}
+    T.ask_ai(term, lambda url, h: 0, answers)
+    assert answers["OPENAI_API_KEY"] == OPENAI
+    assert "Settings ▸ Secrets" in term.flat and "when it starts the assistant" not in term.flat
 
 
 def test_optional_openai_key_refused_then_skipped():
@@ -336,8 +364,8 @@ def test_behind_nat_names_the_public_address_and_the_ports_to_forward():
     answers = {"SUSLIK_NAME_PREFIX": "abcdef"}
     T.ask_address(term, answers, FakeNet(local="192.168.1.20", public=GLOBAL_IP))
     assert answers["SUSLIK_PUBLIC_NAME"] == "abcdef-93-184-216-34.sslip.io"
-    assert f"TCP 80   from {GLOBAL_IP}  to 192.168.1.20:80" in term.text
-    assert f"TCP 443  from {GLOBAL_IP}  to 192.168.1.20:443" in term.text
+    assert f"{GLOBAL_IP} port 80   ->  192.168.1.20 port 80   (TCP)" in term.text
+    assert f"{GLOBAL_IP} port 443  ->  192.168.1.20 port 443  (TCP)" in term.text
 
 
 def test_behind_nat_without_discovery_asks_for_the_address():
@@ -392,7 +420,7 @@ def test_hetzner_backups_are_checked_and_the_made_bucket_is_kept():
     assert answers["BACKUP_S3_ENDPOINT"] == "fsn1.your-objectstorage.com"
     assert answers["BACKUP_S3_BUCKET"] == "suslik-backup-made12345"            # the driver must not make a second one
     assert answers["BACKUP_S3_SECRET_KEY"] == "secret-two" and "BACKUP" not in answers
-    assert "The storage refused the keys." in term.text and "Hetzner Object Storage, bucket suslik-backup-made12345" in term.text
+    assert "The storage refused the keys." in term.flat and "Hetzner Object Storage, bucket suslik-backup-made12345" in term.flat
     assert "secret-one" not in "\n".join(term.seen) and "  Secret key (typed hidden): " in term.hidden_prompts
 
 
@@ -418,7 +446,7 @@ def test_skipping_backups_warns_and_says_skip():
     answers = {"BACKUP_S3_BUCKET": "x"}
     T.ask_backups(term, answers, FakeDest([]))
     assert answers == {"_BACKUP_KIND": "none", "BACKUP": "skip"}
-    assert "if it is lost, your notes and memory" in term.text
+    assert "if it is lost, your notes and memory" in term.flat
 
 
 def test_giving_up_on_a_bucket_means_no_backups():
@@ -636,7 +664,7 @@ def test_follow_shows_each_step_once_and_returns_the_result(tmp_path):
     assert result["pair_code"] == "PAIRCODE2345"
     lines = [line for line in term.seen if line.startswith("  ✓") or line.startswith("  …")]
     assert lines[0] == "  …  Getting an HTTPS certificate" and "  ✓  Getting an HTTPS certificate (13 s)" in lines
-    assert "  …  Installing Suslik (downloads a few GB: 5 to 15 minutes)" in lines
+    assert "  …  Installing Suslik (downloads a few GB: up to 10 minutes)" in lines
     assert "  ✓  Installing Suslik (4 min 47 s)" in lines
     assert len(lines) == len(set(lines))
 
@@ -761,7 +789,7 @@ def test_done_screen_has_the_qr_the_links_and_the_sign_in(tmp_path):
     assert "suslik://pair?server=https%3A%2F%2Fabcdef-93-184-216-34.sslip.io&code=PAIRCODE2345" in text
     for url in (T.ANDROID_URL, T.MAC_URL, T.IPHONE_URL):
         assert url in text
-    assert text.count("pw-Secret-123") == 1 and "Authenticator code: JBSWY3DPEHPK3PXP" in text
+    assert text.count("pw-Secret-123") == 1 and "Setup key: JBSWY3DPEHPK3PXP" in text
     assert "15 minutes" in text and "Flight search" in text and "abcd1234 efgh5678" in text
     assert "▀" in text or "▄" in text
 
@@ -865,7 +893,7 @@ def test_go_without_complete_answers_says_what_is_missing(tmp_path):
     path.write_text("OWNER_NAME=Alex\n")
     term = Script([])
     rc = T.main(["go", "--answers", str(path), "--state", str(tmp_path / "s"), "--no-input"], term, Deps())
-    assert rc == 1 and "lacks OWNER_TZ, AI_PROVIDER" in term.text
+    assert rc == 1 and "lacks OWNER_TZ, AI_PROVIDER" in term.flat
 
 
 def test_done_after_consumption_says_so(tmp_path):
@@ -1065,7 +1093,7 @@ def test_password_logins_off_only_with_a_key_and_a_yes():
     assert answers == {}
     term = Script([])                                                     # no key: never asked, never turned off
     T.ask_ssh(term, answers, {"passwords": True, "key_users": []})
-    assert answers == {} and "Once you log in with an ssh key" in term.text
+    assert answers == {} and "Once you log in with an ssh key" in term.flat
     term = Script([])
     T.ask_ssh(term, answers, {"passwords": False, "key_users": ["root"]})
     assert answers == {} and term.seen == []
@@ -1082,3 +1110,95 @@ def test_the_interview_asks_about_ssh_only_where_setup_sh_can_do_it(monkeypatch,
     deps.ssh = None
     term = Script(lines)
     assert "SSH_KEYS_ONLY" not in T.ask_all(term, deps)
+
+
+# ============================================================================ 80 columns and plain words
+
+def _too_wide(lines):
+    """Lines over 80 columns that could have been wrapped (a line of one unbreakable word, a link, may be longer)."""
+    return [line for line in lines if len(line) > 80 and len(line.split()) > 1 and
+            not (len(line.split()) == 2 and line.split()[1].startswith(("https://", "suslik://")))]
+
+
+def test_every_question_and_the_done_screen_fit_80_columns(monkeypatch, tmp_path):
+    monkeypatch.setattr(T, "ROOT", str(tmp_path))
+    deps = Deps()
+    deps.net = FakeNet(local="10.0.2.15", public=GLOBAL_IP)
+    deps.backup = FakeDest([])
+    term = Script(["3", OPENAI, "", "", "Alex Example", "Berlin", "", "", "", "4",
+                   "y", "key-1", "n", "n", "y", "", "", "", "", "", "", "y"])
+    T.ask_all(term, deps)
+    T.done_screen(term, _result(str(tmp_path), 1000000), 1000000)
+    shown = "\n".join(term.seen).split("\n") + [p.rstrip() for p in term.prompts]
+    assert _too_wide(shown) == []
+    assert "  1) My Claude subscription (Pro or Max)  (recommended)" in shown     # a title, its hint below
+    assert "\n     Best if you already pay for Claude." in "\n".join(term.seen)
+
+
+def test_wrap_keeps_the_indent_and_never_breaks_a_link():
+    line = "  1) " + "word " * 30
+    out = T.wrap(line).split("\n")
+    assert all(len(x) <= 80 for x in out) and all(x.startswith("     ") for x in out[1:])
+    link = "https://example.com/" + "a" * 90
+    assert "  " + link in T.wrap("  Open: " + link).split("\n")
+    assert T.wrap("short") == "short"
+
+
+def test_a_long_question_is_said_and_its_last_line_asked():
+    term = Script(["y"])
+    assert term.yes("  Gmail and Calendar: your mail and calendar, through a Google app of your own. Add it now?", False)
+    assert len(term.prompts[0]) <= 81 and term.prompts[0].startswith("  ") and term.seen
+
+
+def test_a_problem_is_indented_under_its_question():
+    term = Script(["12", ""])
+    term.ask("    WhatsApp backup key", "", check=lambda v: None if not v else "That is not 64 digits.")
+    assert "      That is not 64 digits." in term.seen
+
+
+def test_backups_keep_the_recommendation_on_hetzner_after_a_retry():
+    backup = FakeDest([("unreachable", "Suslik could not find s3.example.invalid.")])
+    term = Script(["3", "s3.example.invalid", "b", "AK", "SK", "y", "4"])
+    T.ask_backups(term, {}, backup)
+    marked = [line for line in term.seen if "(recommended)" in line]
+    assert len(marked) == 2 and all("Hetzner Object Storage" in line for line in marked)
+    assert term.prompts[-1].startswith("Where should backups go [3]")    # the last answer is the default
+
+
+def test_the_summary_says_the_import_cap_in_words():
+    assert T.import_cap_text("5/month") == "$5 a month" and T.import_cap_text("20%") == "20% of your weekly limit"
+    term = Script([])
+    T.summary(term, {"AI_PROVIDER": "openai-key", "OWNER_NAME": "A", "OWNER_TZ": "UTC", "MEMORY_IMPORT_CAP": "5/day"})
+    assert "  Memory import cap:  $5 a day" in term.seen
+
+
+def test_chat_imports_are_never_listed_as_off_their_keys_are_optional():
+    names = ["ELEVENLABS_API_KEY", "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH", "DEEPSEEK_API_KEY",
+             "TRAVELPAYOUTS_TOKEN"]
+    assert T.features_off(names) == ["Voice"]
+    assert T.features_off(["GOOGLE_OAUTH_CLIENT_SECRET", "SERPAPI_KEY"]) == ["Gmail and Calendar", "Flight search"]
+
+
+def test_done_screen_says_when_the_key_was_never_checked(tmp_path):
+    term = Script([])
+    r = _result(str(tmp_path), 0)
+    T.done_screen(term, r, 0)
+    assert "not checked yet" not in term.flat
+    r["key_unchecked"] = "OpenAI"
+    T.done_screen(term, r, 0)
+    assert "Your OpenAI API key is not checked yet: this server could not reach OpenAI during setup." in term.flat
+
+
+def test_feature_keys_say_where_to_get_them_once_and_are_typed_hidden():
+    term = Script(["y", "key-1", "n", "n", "n"])
+    answers = {}
+    T.ask_keys(term, answers)
+    assert answers == {"ELEVENLABS_API_KEY": "key-1"}
+    assert "    Get it at https://elevenlabs.io/app/settings/api-keys" in term.seen
+    assert term.hidden_prompts == ["    ElevenLabs API key (typed hidden): "]
+
+
+def test_a_menu_path_is_never_split_across_lines():
+    out = T.wrap("  Without backups, everything lives on this one server: if it is lost, your notes and memory "
+                 "are gone. Turn them on any time in the Suslik app: Settings ▸ Backups.")
+    assert "Settings ▸ Backups." in out.split("\n")[-1] and all(len(x) <= 80 for x in out.split("\n"))

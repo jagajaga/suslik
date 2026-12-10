@@ -32,6 +32,13 @@ export const DONE_TOKEN_CONSOLES = {
   hetzner: 'https://console.hetzner.cloud/projects',
   digitalocean: 'https://cloud.digitalocean.com/account/api/tokens',
 };
+// The console button's words, named like the steps above it.
+export const DONE_TOKEN_CONSOLE_TEXT = { hetzner: 'Open the Hetzner Console', digitalocean: 'Open DigitalOcean' };
+// The same words as the terminal's (scripts/setup_terminal.py UNCHECKED_TEXT).
+export function doneKeyUnchecked(who) {
+  const name = String(who).slice(0, 40);
+  return `Your ${name} API key is not checked yet: this server could not reach ${name} during setup. If the assistant does not answer, check that this server reaches the internet, and the key in the app: Settings ▸ Secrets.`;
+}
 export const DONE_GRAPH_OFF_TEXT = 'Memory graph stays off without an Anthropic or OpenAI API key or a Claude subscription.';
 export const DONE_TOKEN_STEPS = {
   hetzner: ['Open the Hetzner Console and the project you made for Suslik.', 'In the menu on the left: Security ▸ API tokens.', 'In the row of the token named Suslik, open the menu (⋯) and choose Delete.'],
@@ -90,6 +97,9 @@ export function doneModel(result, nowMs, provider = null) {
     iphoneUrl: DONE_IPHONE_URL,
     tokenConsole: DONE_TOKEN_CONSOLES[provider] || null,
     tokenSteps: DONE_TOKEN_STEPS[provider] || null,
+    tokenConsoleText: DONE_TOKEN_CONSOLE_TEXT[provider] || 'Open the provider console',
+    // the server could not reach the AI's provider to check the key (scripts/setup_boot.py check_key)
+    keyUnchecked: typeof result.key_unchecked === 'string' && result.key_unchecked !== '' ? doneKeyUnchecked(result.key_unchecked) : null,
     // the server's `features_off` (key names it has no value for); absent from an older server
     featuresOff: featuresOff(result.features_off),
     // where backups go and how the first one went (result.backup; an older server says nothing: no section)
@@ -232,7 +242,7 @@ export function renderDone(model, deps) {
     totpMatrix = null; // too long for a QR: the text below still works
   }
   // The authenticator: what it is in one sentence, where to get one, then its QR beside how to add it.
-  signinSection.appendChild(doneEl('p', 'Authenticator code', null, 'done-subhead'));
+  signinSection.appendChild(doneEl('p', 'Authenticator app', null, 'done-subhead'));
   signinSection.appendChild(doneEl('p', DONE_TOTP_TEXT, 'done-totp-what'));
   const where = doneEl('p', DONE_TOTP_APPS_TEXT, 'done-totp-apps');
   const forIphone = deps.anchor('Google Authenticator for iPhone', DONE_TOTP_IPHONE_URL);
@@ -250,8 +260,8 @@ export function renderDone(model, deps) {
     totpRow.appendChild(totp);
   }
   const totpText = doneEl('div');
-  totpText.appendChild(doneEl('p', totpMatrix ? 'In the authenticator app, add an account and scan this, or type the code below.' : 'In the authenticator app, add an account and type this code.'));
-  const secret = doneEl('p', 'Code to type: ', 'done-totp-text');
+  totpText.appendChild(doneEl('p', totpMatrix ? 'In the authenticator app, add an account and scan this, or type the setup key below.' : 'In the authenticator app, add an account and type this setup key.'));
+  const secret = doneEl('p', 'Setup key: ', 'done-totp-text');
   secret.appendChild(doneEl('code', model.owner.totpSecret || model.owner.totpUri));
   totpText.appendChild(secret);
   totpRow.appendChild(totpText);
@@ -267,6 +277,7 @@ export function renderDone(model, deps) {
   }
 
   const finish = doneEl('div', null, null, 'done-section');
+  if (model.keyUnchecked) finish.appendChild(doneEl('p', model.keyUnchecked, 'done-key-unchecked', 'message warn'));
   if (model.graphOff) finish.appendChild(doneEl('p', model.graphOffText, 'done-graph-off', 'message info'));
   if (model.featuresOff.length) {
     const off = doneEl('div', null, 'done-features-off', 'message info done-off');
@@ -283,7 +294,7 @@ export function renderDone(model, deps) {
     const list = doneEl('ol', null, null, 'click-path');
     for (const step of model.tokenSteps) list.appendChild(doneEl('li', step));
     revoke.appendChild(list);
-    const consoleLink = deps.anchor('Open the provider console', model.tokenConsole);
+    const consoleLink = deps.anchor(model.tokenConsoleText, model.tokenConsole);
     if (consoleLink) {
       consoleLink.setAttribute('class', 'button quiet open-site');
       revoke.appendChild(consoleLink);

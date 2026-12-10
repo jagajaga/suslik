@@ -310,7 +310,11 @@ function progressApplyStatus(m, body, now) {
   for (const s of m.steps) {
     const id = s.id;
     if (s.state === 'running') {
-      if (m.runningSince[id] === undefined) m.runningSince[id] = typeof s.started === 'number' ? s.started * 1000 : now;
+      // From this page's own clock when it saw the step start: the server's `started` is on the server's clock, and
+      // a few seconds of skew made "Database 4 s" turn into "2 s" once done. A step already running when the page
+      // came (a reload) has only the server's time to go by.
+      const sawStart = m.seenStates[id] !== undefined && m.seenStates[id] !== 'running';
+      if (m.runningSince[id] === undefined) m.runningSince[id] = sawStart || typeof s.started !== 'number' ? now : s.started * 1000;
     }
     else delete m.runningSince[id];
   }
@@ -376,7 +380,9 @@ function progressRows(m, now) {
     const said = id === 'backups' && state !== 'pending' ? backupProgress(m.backup) : null;
     const note = state !== 'failed' ? said
       : m.failure && m.failure.answers && m.failure.step === id ? PROGRESS_TEXT.stoppedForAnswers : PROGRESS_TEXT.stopped;
-    rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state, elapsed: note ? null : elapsed, note });
+    // Backups the owner chose not to have are skipped, not done: no tick beside "First backup".
+    const shown = id === 'backups' && state === 'done' && m.backup && m.backup.state === 'off' ? 'skipped' : state;
+    rows.push({ id: s.id, label: PROGRESS_LABELS[id] || String(id), state: shown, elapsed: note ? null : elapsed, note });
   }
   return rows;
 }

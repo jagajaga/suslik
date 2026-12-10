@@ -199,7 +199,7 @@ MEDIA_LOCAL = ("Photos and files from your chats are kept on this server's disk,
                "a long chat history can fill it. Choose a bucket in the Suslik app (Settings ▸ Backups) before you turn "
                "an import on, and they are kept there instead.")
 BACKUP_OFF = {"state": "off", "where": None, "first": None, "media": MEDIA_LOCAL,
-              "message": "No place for backups was given, so backups are off. " + BACKUP_LATER}
+              "message": "You chose no backups. Set them up any time in the Suslik app: Settings ▸ Backups."}
 BACKUP_RETRY = "Try again in the Suslik app: Settings ▸ Backups ▸ Back up now."
 
 
@@ -418,6 +418,7 @@ class Boot:
         self.key_check = key_check or real_key_check
         self.model_http = model_http or installer.ai_models.real_http
         self.no_model: str = ""                       # why the key can use no model (the assistant step says it)
+        self.key_unchecked: str = ""                  # the provider never answered the key check (the done screens say it)
         self.spawn = spawn or _spawn
         self.systemd_dir = systemd_dir or auto_update_mod.SYSTEMD
         self.prefetching: list[threading.Event] | None = None   # one per image being pulled ahead
@@ -851,6 +852,7 @@ class Boot:
         known = {**_read_env(os.path.join(self.root, "config", "instance.env")),
                  **_read_env(os.path.join(self.root, "secrets.env")), **(self.given or {})}
         check = KEY_CHECKS.get(known.get("AI_PROVIDER", ""))
+        self.key_unchecked = ""
         if check is None:
             return
         env, name, url, headers = check
@@ -871,6 +873,7 @@ class Boot:
             if attempt + 1 < KEY_TRIES:
                 self.sleep(KEY_RETRY)
         self._log(f"could not check the {name} API key ({f'HTTP {status}' if status else 'no answer'}); going on")
+        self.key_unchecked = name             # the done screens say so (result["key_unchecked"])
 
     def _admin(self, sub: str) -> tuple[int, dict]:
         rc, out = self.run([self.stack, "exec", "-T", "suslik-gateway", "suslik-admin", sub])
@@ -946,6 +949,8 @@ class Boot:
             "features_off": [k for k in status_mod.FEATURE_KEYS if k not in have and k not in status_mod.BACKUP_KEYS],
             "backup": dict(self.backup or BACKUP_OFF),
         }
+        if self.key_unchecked:
+            result["key_unchecked"] = self.key_unchecked
         updates = self.auto_update(settings)
         if updates:
             result["auto_update"] = updates

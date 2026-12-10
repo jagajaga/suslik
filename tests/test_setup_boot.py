@@ -865,12 +865,15 @@ def test_a_provider_that_does_not_answer_is_tried_again_then_setup_goes_on(tmp_p
     assert len(w.key_checks) == sb.KEY_TRIES
     log = (w.private / "logs" / "assistant.log").read_text()
     assert "could not check the Anthropic API key (no answer); going on" in log and ANTHROPIC not in log
+    # the done screens say the key is unchecked: setup going on is not the key being good
+    assert w.setup.status(0)["result"]["key_unchecked"] == "Anthropic"
 
 
 def test_a_key_that_answers_on_a_later_try_passes(tmp_path):
     w = World(tmp_path, cloud=ANSWERS, key_status=(0, 200))
     w.boot.run_from("certificate")
     assert w.setup.status(0)["done"] is True and len(w.key_checks) == 2
+    assert "key_unchecked" not in w.setup.status(0)["result"]
 
 
 def test_a_refused_key_is_asked_again_from_the_install(tmp_path):

@@ -37,6 +37,7 @@ import secrets as _secrets
 import socket
 import subprocess
 import sys
+import textwrap
 import time
 import urllib.error
 import urllib.parse
@@ -63,6 +64,8 @@ STATE = "/var/lib/suslik-setup"
 UNIT = "suslik-setup"
 REPO = "jagajaga/suslik"
 POLL = 2
+WIDTH = 80                      # the terminal's columns: every line is wrapped to fit (an 80-column ssh window)
+PROMPT_ROOM = 10                # a question's last line leaves this much room for the answer
 STILL_EVERY = 120
 CODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 PREFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
@@ -89,8 +92,11 @@ KEY_HOW = {
 }
 KEY_ENV = {"anthropic-key": "ANTHROPIC_API_KEY", "openai-key": "OPENAI_API_KEY"}
 KEY_RE = {"anthropic-key": re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}"), "openai-key": re.compile(r"sk-[A-Za-z0-9_-]{20,}")}
-KEY_SHAPE = {"anthropic-key": "That doesn't look like an Anthropic API key (it starts with sk-ant-).",
-             "openai-key": "That doesn't look like an OpenAI API key (it starts with sk-)."}
+KEY_SHAPE = {"anthropic-key": "That doesn't look like an Anthropic API key: those start with sk-ant-.",
+             "openai-key": "That doesn't look like an OpenAI API key: those start with sk-."}
+# Where the provider's own spending limit is set (the limit asked here only warns).
+KEY_BILLING = {"anthropic-key": "https://console.anthropic.com/settings/limits",
+               "openai-key": "https://platform.openai.com/settings/organization/limits"}
 KEY_PROVIDER = {"anthropic-key": "Anthropic", "openai-key": "OpenAI"}
 # (URL, headers) to list the models: costs nothing, needs only a valid key (setup_boot.KEY_CHECKS has the same).
 KEY_CHECK = {
@@ -116,14 +122,14 @@ KEY_GROUPS = [
         ("GOOGLE_OAUTH_CLIENT_SECRET", "Google OAuth client secret", "it comes with the client ID", "")]),
     ("Flight search", "live flight prices and cheapest-day calendars", [
         ("SERPAPI_KEY", "SerpApi key", "https://serpapi.com/manage-api-key (100 free searches a month)", ""),
-        ("TRAVELPAYOUTS_TOKEN", "Travelpayouts API token (optional)", "https://app.travelpayouts.com/profile/api-token",
+        ("TRAVELPAYOUTS_TOKEN", "Travelpayouts API token, for cached prices", "https://app.travelpayouts.com/profile/api-token",
          "optional")]),
     ("Chat imports", "your WhatsApp and Telegram history in your notes", [
-        ("WHATSAPP_DECRYPTION_KEY", "WhatsApp backup key, 64 digits (optional)",
+        ("WHATSAPP_DECRYPTION_KEY", "WhatsApp backup key, 64 digits",
          "on your phone: WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ End-to-end encrypted backup", "digits64"),
-        ("TG_API_ID", "Telegram api_id (optional)", "https://my.telegram.org/apps ▸ API development tools", "number"),
+        ("TG_API_ID", "Telegram api_id", "https://my.telegram.org/apps ▸ API development tools", "number"),
         ("TG_API_HASH", "Telegram api_hash", "it comes with the api_id", "pair:TG_API_ID"),
-        ("DEEPSEEK_API_KEY", "DeepSeek API key (optional; reads imports for less)", "https://platform.deepseek.com/api_keys",
+        ("DEEPSEEK_API_KEY", "DeepSeek API key, to read imports for less", "https://platform.deepseek.com/api_keys",
          "optional")]),
 ]
 # A group's keys that must come together (the page's `pair`).
@@ -136,10 +142,14 @@ MAC_URL = "https://github.com/jagajaga/suslik-mac/releases/latest/download/Susli
 IPHONE_URL = "https://testflight.apple.com/join/ABY4YEQX"
 GRAPH_OFF_TEXT = "Memory graph stays off without an Anthropic or OpenAI API key."
 GRAPH_SMALL_TEXT = "Memory graph stays off: it needs a server with 4 GB of memory or more."
+# The driver could not reach the AI's provider to check the key (setup_boot.check_key: result["key_unchecked"]).
+UNCHECKED_TEXT = ("Your {who} API key is not checked yet: this server could not reach {who} during setup. If the "
+                  "assistant does not answer, check that this server reaches the internet, and the key in the app: "
+                  "Settings ▸ Secrets.")
 
 STEP_WORDS = {
     "certificate": "Getting an HTTPS certificate",
-    "install": "Installing Suslik (downloads a few GB: 5 to 15 minutes)",
+    "install": "Installing Suslik (downloads a few GB: up to 10 minutes)",
     "database": "Starting the memory database",
     "assistant": "Starting the assistant",
     "backups": "Making the first backup and testing that it restores",
@@ -154,51 +164,81 @@ class Quit(Exception):
 # ============================================================================ the terminal
 
 class Term:
-    """Questions and output. `read(prompt)` and `secret(prompt)` return a line (EOFError on Ctrl-D)."""
+    """Questions and output. `read(prompt)` and `secret(prompt)` return a line (EOFError on Ctrl-D).
+    Every line said or asked is wrapped to WIDTH columns, keeping its indent."""
 
-    def __init__(self, read=None, secret=None, write=None):
+    def __init__(self, read=None, secret=None, write=None, width: int = WIDTH):
         self.read = read or input
         self.secret = secret or getpass.getpass
         self.write = write or (lambda text: print(text, flush=True))
+        self.width = width
 
     def say(self, text: str = "") -> None:
-        self.write(text)
+        self.write("\n".join(wrap(line, self.width) for line in text.split("\n")))
+
+    def _prompt(self, question: str) -> str:
+        """A long question: all but its last wrapped line are said, the last is the prompt."""
+        lines = wrap(question, self.width - PROMPT_ROOM).split("\n")
+        if len(lines) > 1:
+            self.write("\n".join(lines[:-1]))
+        return lines[-1] + " "
 
     def ask(self, question: str, default: str = "", check=None, hidden: bool = False) -> str:
         """A line, the default on Enter, asked again until `check` (text -> problem or None) passes."""
+        indent = " " * (len(question) - len(question.lstrip()) + 2)
         while True:
             shown = f" [{default}]" if default and not hidden else ""
             try:
-                value = (self.secret if hidden else self.read)(f"{question}{shown}: ").strip()
+                value = (self.secret if hidden else self.read)(self._prompt(f"{question}{shown}:")).strip()
             except EOFError:
                 raise Quit("stopped") from None
             value = value or default
             problem = check(value) if check else None
             if not problem:
                 return value
-            self.say(f"  {problem}")
+            self.say(f"{indent}{problem}")
 
     def yes(self, question: str, default: bool = True) -> bool:
+        indent = " " * (len(question) - len(question.lstrip()) + 2)
         while True:
             try:
-                answer = self.read(f"{question} [{'Y/n' if default else 'y/N'}]: ").strip().lower()
+                answer = self.read(self._prompt(f"{question} [{'Y/n' if default else 'y/N'}]:")).strip().lower()
             except EOFError:
                 raise Quit("stopped") from None
             if not answer:
                 return default
             if answer in ("y", "yes", "n", "no"):
                 return answer.startswith("y")
-            self.say("  Please answer y or n.")
+            self.say(f"{indent}Please answer y or n.")
 
-    def choose(self, question: str, options: list[tuple[str, str]], default: str) -> str:
-        """options: (id, text). Shown numbered; the number or Enter for the default."""
+    def choose(self, question: str, options: list[tuple[str, str]], default: str, recommended: str | None = None) -> str:
+        """options: (id, text); a text's second line, if any, is its explanation. Shown numbered; the number, or
+        Enter for the default (the last answer, when there is one). `recommended` (the default when not given) is
+        marked, wherever the default is."""
+        recommended = default if recommended is None else recommended
+        pad = " " * (len(question) - len(question.lstrip()))
         for i, (oid, text) in enumerate(options, 1):
-            self.say(f"  {i}) {text}{'  (recommended)' if oid == default else ''}")
+            title, _, more = text.partition("\n")
+            self.say(f"{pad}  {i}) {title}{'  (recommended)' if oid == recommended else ''}")
+            if more:
+                self.say(f"{pad}     {more}")
         ids = [oid for oid, _ in options]
         n = self.ask(question, str(ids.index(default) + 1),
                      check=lambda v: None if v.isdigit() and 1 <= int(v) <= len(ids) else
                      f"Type a number from 1 to {len(ids)}.")
         return ids[int(n) - 1]
+
+
+def wrap(line: str, width: int = WIDTH) -> str:
+    """One line wrapped to `width` columns: the continuation keeps its indent, and hangs under the text of a
+    numbered option ("  1) ") or a mark ("  ✓  "). Words longer than a line (a link) are never broken."""
+    if len(line) <= width:
+        return line
+    m = re.match(r"\s*(?:\d+\)\s+|[✓✗…–]\s+)?", line)
+    hang = " " * len(m.group(0))
+    kept = line.replace(" ▸ ", "\u00a0▸\u00a0")         # a menu path (Settings ▸ Backups) stays on one line
+    return "\n".join(textwrap.wrap(kept, width, subsequent_indent=hang, break_long_words=False,
+                                   break_on_hyphens=False)).replace("\u00a0▸\u00a0", " ▸ ") or line
 
 
 def heading(term: Term, n: int, total: int, title: str) -> None:
@@ -223,7 +263,7 @@ def name_problem(text: str) -> str | None:
     if not value_ok(text):
         return "This can't contain \" $ \\ ` or a line break."
     if "," in text or "=" in text:
-        return "This can't contain \" $ \\ ` , = or a line break."
+        return "A name can't have a comma or an = in it. Type it without them."
     return None
 
 
@@ -378,8 +418,9 @@ def import_cap_problem(cap: str, choice: str) -> str | None:
 def ask_ai(term: Term, http, answers: dict[str, str]) -> None:
     """How Suslik thinks: the choice, its key (checked against the provider), the monthly limit."""
     term.say("Suslik needs an AI to think with. Pick one; you can change it later in the apps.")
-    options = [(c, f"{AI_TITLES[c]}: {AI_HINTS[c]}") for c in AI_ORDER]
-    answers["AI_PROVIDER"] = term.choose("Your choice", options, answers.get("AI_PROVIDER") or "claude-subscription")
+    options = [(c, f"{AI_TITLES[c]}\n{AI_HINTS[c]}") for c in AI_ORDER]
+    answers["AI_PROVIDER"] = term.choose("Your choice", options, answers.get("AI_PROVIDER") or "claude-subscription",
+                                         "claude-subscription")
     choice = answers["AI_PROVIDER"]
     for env in KEY_ENV.values():
         if KEY_ENV.get(choice) != env and not (choice == "claude-subscription" and env == "OPENAI_API_KEY"):
@@ -410,22 +451,36 @@ def ask_ai(term: Term, http, answers: dict[str, str]) -> None:
                      check=lambda v: None if not v or LIMIT_RE.fullmatch(v) else "Enter whole US dollars, for example 50.")
     if limit:
         answers["AI_MONTHLY_LIMIT_USD"] = limit
-        term.say("  Set the same limit in the provider's console too; Suslik warns you before it is reached.")
+        term.say(f"  Suslik warns you as you near it, but only {KEY_PROVIDER[choice]} can stop the spending: set the same "
+                 f"limit there too, at {KEY_BILLING[choice]}")
     else:
         answers.pop("AI_MONTHLY_LIMIT_USD", None)
 
 
 def _verify_key(term: Term, http, choice: str, key: str, answers: dict[str, str], optional: bool = False) -> bool:
-    term.say(f"  Checking the key with {KEY_PROVIDER[choice]}...")
+    """The key checked with its provider: True to keep it, False to ask for another. When the provider does not
+    answer, the person is told what happens to an unchecked key and chooses."""
+    who = KEY_PROVIDER[choice]
+    term.say(f"  Checking the key with {who}...")
     verdict = check_key(choice, key, http)
     if verdict == "refused":
-        term.say(f"  {KEY_PROVIDER[choice]} refused this key. Check that you copied all of it, or make a new one.")
+        term.say(f"  {who} refused this key. Check that you copied all of it, or make a new one.")
         if optional and not term.yes("  Try another OpenAI key?", True):
             answers.pop(KEY_ENV[choice], None)
             return True
         return False
     if verdict == "unknown":
-        term.say(f"  Could not reach {KEY_PROVIDER[choice]} to check it; setup checks it again before it finishes.")
+        term.say(f"  {who} did not answer, so the key could not be checked now. This server may not reach the "
+                 f"internet yet, or {who} may be down.")
+        if optional:
+            term.say(f"  If you keep it and it turns out wrong, the assistant's chat memory waits until you replace it "
+                     f"in the Suslik app: {APP_SECRETS}.")
+        else:
+            term.say(f"  If you keep it, setup tries it again when it starts the assistant. If {who} refuses it "
+                     f"then, setup asks you for a new key. If {who} still does not answer, setup finishes anyway "
+                     f"and says so, and the assistant answers once this server can reach {who}.")
+        if not term.yes("  Keep this key and go on?", True):
+            return False
     else:
         term.say("  The key works.")
     answers[KEY_ENV[choice]] = key
@@ -437,8 +492,8 @@ def ask_you(term: Term, answers: dict[str, str], detected_tz: str, known: set[st
                                      answers.get("OWNER_NAME", ""), check=name_problem).strip()
     default_tz = answers.get("OWNER_TZ") or detected_tz
     if default_tz in ("UTC", "Etc/UTC", ""):
-        term.say("  This server's clock is set to UTC. Type your own time zone (a city works: Berlin, New York),")
-        term.say("  or press Enter to keep UTC.")
+        term.say("  This server's clock is set to UTC. Type your own time zone (a city works: Berlin, New York), "
+                 "or press Enter to keep UTC.")
         default_tz = "UTC"
     zone = term.ask("Your time zone", default_tz,
                     check=lambda v: None if tz_resolve(v, known) else
@@ -456,8 +511,9 @@ def ask_address(term: Term, answers: dict[str, str], net) -> None:
     behind_nat = not is_public(local)
     if behind_nat:
         found = net.public_ip()
-        term.say(f"This machine's own address, {local or 'unknown'}, is private: it is behind a router or a cloud's NAT.")
-        term.say("Phones and the certificate service reach it through the network's public address.")
+        term.say(f"This machine's own address, {local or 'unknown'}, is a private one: the machine is behind a router "
+                 "(or a cloud's NAT). Your phone, and the service that gives Suslik its HTTPS certificate, reach it "
+                 "through the network's public address.")
         public = term.ask("The public IPv4 address" + ("" if found else " (your router or cloud console shows it)"),
                           found, check=lambda v: None if is_public(v) else "Type a public IPv4 address, like 203.0.113.7.")
     else:
@@ -484,10 +540,10 @@ def ask_address(term: Term, answers: dict[str, str], net) -> None:
         answers.pop("SUSLIK_PUBLIC_NAME", None)
     if behind_nat:
         term.say("")
-        term.say("Before setup goes on, forward these ports to this machine (router: 'port forwarding';")
-        term.say("cloud: the NAT or load balancer rules):")
-        term.say(f"      TCP 80   from {public}  to {local}:80")
-        term.say(f"      TCP 443  from {public}  to {local}:443")
+        term.say("Before setup goes on, forward these two ports to this machine (on a router: 'port forwarding'; "
+                 "in a cloud: its NAT or load balancer rules):")
+        term.say(f"      {public} port 80   ->  {local} port 80   (TCP)")
+        term.say(f"      {public} port 443  ->  {local} port 443  (TCP)")
         term.say("  A firewall in front of it must let both in too. Nothing else needs to be open.")
         if not term.yes("Are both ports forwarded?", True):
             raise Quit("Forward ports 80 and 443 to this machine, then run the setup command again.")
@@ -512,25 +568,26 @@ def ask_backups(term: Term, answers: dict[str, str], dest) -> None:
     if dest is None:
         term.say("Backups are set up later in the Suslik app: Settings ▸ Backups.")
         return
-    term.say("Suslik backs up your notes, memory and settings every night, encrypted on this server before they")
-    term.say("leave it, and tests each backup by restoring it. They go to an S3-compatible storage bucket; the")
-    term.say("storage provider sees only encrypted data. You can change where they go later in the apps.")
+    term.say("Suslik backs up your notes, memory and settings every night, encrypted on this server before they "
+             "leave it, and tests each backup by restoring it. They go to an S3-compatible storage bucket; the "
+             "storage provider sees only encrypted data. You can change where they go later in the apps.")
     options = [("hetzner", "Hetzner Object Storage"), ("digitalocean", "DigitalOcean Spaces"),
                ("other", "Another S3-compatible storage (Amazon S3, Backblaze B2, Cloudflare R2, ...)"),
                ("none", "No backups for now")]
     while True:
-        kind = term.choose("Where should backups go", options, answers.get("_BACKUP_KIND", "hetzner"))
+        kind = term.choose("Where should backups go", options, answers.get("_BACKUP_KIND", "hetzner"), "hetzner")
         answers["_BACKUP_KIND"] = kind
         if kind == "none":
-            term.say("  Without backups, everything lives on this one server: if it is lost, your notes and memory")
-            term.say("  are gone. Turn them on any time in the Suslik app: Settings ▸ Backups.")
+            term.say("  Without backups, everything lives on this one server: if it is lost, your notes and memory "
+                     "are gone. Turn them on any time in the Suslik app: Settings ▸ Backups.")
             _clear_backup(answers, dest.KEYS)
             answers[dest.SKIP] = "skip"
             return
         answers.pop(dest.SKIP, None)
         if kind == "hetzner":
             term.say("  In the Hetzner Console (https://console.hetzner.com/projects) open your project, then")
-            term.say("  Security ▸ S3 Credentials ▸ Generate credentials. Copy both keys: Hetzner shows the secret only once.")
+            term.say("  Security ▸ S3 Credentials ▸ Generate credentials. Copy both keys: Hetzner shows the secret "
+                     "only once.")
             term.say("  Hetzner charges for Object Storage from about €5 a month.")
             loc = term.choose("  Location", [(c, f"{n} ({c})") for c, n in HETZNER_LOCATIONS], "fsn1")
             endpoint = f"{loc}.your-objectstorage.com"
@@ -559,7 +616,7 @@ def ask_backups(term: Term, answers: dict[str, str], dest) -> None:
             d = dest.check(d)
         except dest.Problem as p:
             term.say(f"  {p}")
-            if term.yes("  Try again?", True):
+            if term.yes("  Try again with other details?", True):
                 continue
             term.say("  No backups for now. Turn them on any time in the Suslik app: Settings ▸ Backups.")
             _clear_backup(answers, dest.KEYS)
@@ -575,8 +632,8 @@ def ask_backups(term: Term, answers: dict[str, str], dest) -> None:
 
 
 def ask_keys(term: Term, answers: dict[str, str]) -> None:
-    term.say("Optional features need a key of their own. Skip any of them: you can add them later in the")
-    term.say(f"Suslik app ({APP_SECRETS}), and connect accounts there too ({APP_CONNECTIONS}).")
+    term.say("Optional features need a key of their own. Skip any of them: you can add them later in the "
+             f"Suslik app ({APP_SECRETS}), and connect accounts there too ({APP_CONNECTIONS}).")
     for title, unlocks, keys in KEY_GROUPS:
         have = any(answers.get(k[0]) for k in keys)
         if not term.yes(f"  {title}: {unlocks}. Add it now?", have):
@@ -588,8 +645,8 @@ def ask_keys(term: Term, answers: dict[str, str]) -> None:
             if pair_of and not answers.get(pair_of):
                 continue                                  # its partner was skipped
             optional = kind in ("optional", "digits64", "number")
-            term.say(f"    {label}: {where}")
-            value = term.ask(f"    {label}" + (" (Enter to skip)" if optional else ""), "", hidden=True,
+            term.say(f"    {where_text(where)}")
+            value = term.ask(f"    {label} (typed hidden" + ("; Enter to skip)" if optional else ")"), "", hidden=True,
                              check=lambda v, n=name, k=kind, o=optional:
                              ("Paste it, or answer no above to skip this feature." if not v and not o else
                               None if not v else feature_problem(n, k, feature_value(k, v))))
@@ -604,20 +661,37 @@ def ask_keys(term: Term, answers: dict[str, str]) -> None:
                 answers.pop(b, None)
 
 
+def where_text(where: str) -> str:
+    """Where to get a key, as a sentence: a link is "Get it at <link>"."""
+    if where.startswith("https://"):
+        return "Get it at " + where
+    return where[:1].upper() + where[1:] + ("" if where.endswith(".") else ".")
+
+
+def import_cap_text(cap: str) -> str:
+    """The import cap as the summary says it: "$5 a day", "20% of your weekly limit"."""
+    if cap.endswith("%"):
+        return f"{cap} of your weekly limit"
+    usd, _, period = cap.partition("/")
+    return f"${usd} a {period}" if usd and period else cap
+
+
 def ask_import_cap(term: Term, answers: dict[str, str]) -> None:
     choice = answers["AI_PROVIDER"]
     by = {"anthropic-key": "Claude", "openai-key": "OpenAI", "claude-subscription": "your Claude subscription"}[choice]
-    term.say(f"Once you connect Telegram, WhatsApp or mail, your server reads their whole history into your memory with {by}.")
+    term.say(f"Once you connect Telegram, WhatsApp or mail, your server reads their whole history into your memory "
+             f"with {by}.")
     if choice == "claude-subscription":
-        term.say("That uses your plan's weekly limit, so the import takes at most this share of the week and goes on")
-        term.say("when the week resets. The assistant keeps the rest.")
+        term.say("That uses your plan's weekly limit, so the import takes at most this share of the week and goes on "
+                 "when the week resets. The assistant keeps the rest.")
         current = answers.get("MEMORY_IMPORT_CAP", "").rstrip("%")
         current = current if current in IMPORT_SHARES else "20"
         share = term.ask("Share of the week for the import, in percent (10, 20, 35 or 50)", current,
                          check=lambda v: None if v.rstrip("%") in IMPORT_SHARES else "Type 10, 20, 35 or 50.")
         answers["MEMORY_IMPORT_CAP"] = share.rstrip("%") + "%"
         return
-    term.say("That costs tokens, so it stops at the cap you set here and goes on the next day (or month).")
+    term.say(f"That is paid for on your {by} key, so the import stops at the cap you set here and goes on when the "
+             "next day (or month) starts.")
     cur = answers.get("MEMORY_IMPORT_CAP", "")
     cur = cur if not import_cap_problem(cur, choice) and "/" in cur else "5/day"
     usd, _, period = cur.partition("/")
@@ -685,8 +759,8 @@ def ask_updates(term: Term, answers: dict[str, str], root: str | None = None) ->
         term.say("This server runs from a git checkout, so it updates with `git pull && sudo ./install`, not by itself.")
         answers["AUTO_UPDATE"] = "off"
         return
-    term.say("Suslik can install its own updates: it checks every night, after the backup, and updates only to a")
-    term.say("published release. The apps show what changed (Settings ▸ Updates).")
+    term.say("Suslik can install its own updates: it checks every night, after the backup, and updates only to a "
+             "published release. The apps show what changed (Settings ▸ Updates).")
     answers["AUTO_UPDATE"] = "on" if term.yes("Install updates automatically?", answers.get("AUTO_UPDATE", "on") != "off") else "off"
 
 
@@ -700,7 +774,7 @@ def summary(term: Term, answers: dict[str, str]) -> None:
         ("Address", "https://" + answers.get("_ADDRESS", "")),
         ("Backups", answers.get("_BACKUP_TEXT", "off")),
         ("Extra features", ", ".join(keys) or "none (add them later in the apps)"),
-        ("Memory import cap", answers.get("MEMORY_IMPORT_CAP", "")),
+        ("Memory import cap", import_cap_text(answers.get("MEMORY_IMPORT_CAP", ""))),
         ("Automatic updates", answers.get("AUTO_UPDATE", "on")),
     ]
     if answers.get("SSH_KEYS_ONLY") == "yes":
@@ -719,7 +793,8 @@ def ask_all(term: Term, deps, answers: dict[str, str] | None = None) -> dict[str
     backup = deps.backup
     total = 7 if backup is not None else 6
     term.say("Suslik setup")
-    term.say("A few questions, then setup runs by itself (about 15 minutes). Enter takes the answer in [brackets].")
+    term.say("A few questions, then setup runs by itself (usually 5 to 10 minutes). Enter takes the answer in "
+             "[brackets].")
     while True:
         n = 1
         heading(term, n, total, "How Suslik thinks")
@@ -879,8 +954,9 @@ class Follower:
         clock, sleep = self.deps.clock, self.deps.sleep
         deadline = clock() + timeout
         self.term.say("")
-        self.term.say("Setting up. This takes about 15 minutes; you can leave it running.")
-        self.term.say(f"  (Closed by mistake? Setup goes on; run the same command again to come back. Log: journalctl -u {UNIT} -f)")
+        self.term.say("Setting up. This usually takes 5 to 10 minutes; you can leave it running.")
+        self.term.say("  If this window closes, setup goes on: run the same command again to come back to it.")
+        self.term.say(f"  Its log, for the curious: sudo journalctl -u {UNIT} -f")
         while clock() < deadline:
             st = self.setup.status(int(clock()))
             for step in st["steps"]:
@@ -1009,7 +1085,8 @@ def done_screen(term: Term, result: dict, now: float, backup_key: str = "") -> N
         term.say(f"  Or open: {landing}")
         term.say(f"  The code works for {max(1, left // 60)} minutes. After that, sign in in the app with the details below.")
     else:
-        term.say("  The pairing code has expired: sign in in the app with the username, password and authenticator code below.")
+        term.say("  The pairing code has expired: sign in in the app with the username, password and authenticator "
+                 "app below.")
     term.say("")
     term.say("Get the apps")
     term.say(f"  Android:  {ANDROID_URL}")
@@ -1021,12 +1098,13 @@ def done_screen(term: Term, result: dict, now: float, backup_key: str = "") -> N
     term.say(f"  Server:    {server}")
     term.say(f"  Username:  {owner.get('username', '')}")
     term.say(f"  Password:  {owner.get('password', '')}")
-    term.say("  Authenticator app (Google Authenticator, 1Password, ...): scan this, or type the code below it.")
+    term.say("  Authenticator app (Google Authenticator, 1Password, ...): add Suslik to it by scanning this, or by "
+             "typing the setup key below it.")
     try:
         term.say(qr_text.render(qr_text.matrix(owner.get("totp_uri", ""))))
     except qr_text.TooLong:
         pass
-    term.say(f"  Authenticator code: {totp_secret}")
+    term.say(f"  Setup key: {totp_secret}")
     term.say("")
     note = result.get("backup") or {}
     if note.get("state") == "on" and note.get("first") == "ok":
@@ -1042,19 +1120,30 @@ def done_screen(term: Term, result: dict, now: float, backup_key: str = "") -> N
     graph = result.get("graph", "on")
     if graph != "on":
         term.say(GRAPH_SMALL_TEXT if graph == "off-small-machine" else GRAPH_OFF_TEXT)
-    off_keys = set(result.get("features_off") or [])
-    off = [title for title, _, keys in KEY_GROUPS if any(k[0] in off_keys for k in keys)]
+    unchecked = result.get("key_unchecked")
+    if unchecked:
+        term.say(UNCHECKED_TEXT.format(who=unchecked))
+    off = features_off(result.get("features_off") or [])
     if off:
         term.say(f"Off until you add their keys in the app ({APP_SECRETS}): {', '.join(off)}.")
     term.say(f"Want your Telegram or WhatsApp chats in Suslik's memory? Turn the import on in the app: {APP_CONNECTIONS}.")
     term.say("Everything else is set from the apps.")
 
 
+def features_off(names_off: list[str]) -> list[str]:
+    """The features that stay off: a group with a key it needs (not one marked optional) missing. Chat imports has
+    only optional keys: the imports themselves are turned on in the app."""
+    off = set(names_off)
+    return [title for title, _, keys in KEY_GROUPS
+            if any(name in off for name, _, _, kind in keys if kind not in ("optional", "digits64", "number")
+                   and not kind.startswith("pair:"))]
+
+
 def confirm_saved(term: Term, backup_key: str = "", record=None) -> None:
     """The person says the sign-in is saved; with a backup key, types three of its groups back (as the apps' Backups
     page asks), and `record(typed)` keeps that it is confirmed (scripts/backup_key.py confirm), so the apps do not ask
     again."""
-    while not term.yes("Have you saved the password and the authenticator code?", False):
+    while not term.yes("Have you saved the password and added Suslik to your authenticator app?", False):
         term.say("  Save them first: they are not shown again.")
     if backup_key:
         groups = backup_key.split()

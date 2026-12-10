@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Provider catalogs, as the gate hands them over (two JSON bodies per provider).
 //   {regions: [{id, label}], sizes: [{id, label, memGb, vcpus, priceMonthly, currency, regions}]}
-// Sizes under 2 GB and deprecated or unavailable ones are dropped; 2-4 GB are labelled "minimum".
+// Sizes under 2 GB and deprecated or unavailable ones are dropped; 2-4 GB are labelled "minimum". A region's list
+// (sizesIn) leaves out a size another beats on memory, vCPUs and price.
 
 export function parseBody(body) {
   if (typeof body === 'string') return JSON.parse(body);
@@ -98,5 +99,14 @@ export function sizesIn(sizes, region) {
     if (own === null || own === undefined) return s;
     return { ...s, priceMonthly: own, label: sizeLabel(s.memGb, s.vcpus, s.currency, own) };
   });
-  return here.sort(byPrice);
+  return undominated(here.sort(byPrice));
+}
+
+// Drops a size another one beats: as much memory and as many vCPUs or more, for no more money (Hetzner lists one
+// size four times over, as shared Intel, Arm, AMD and dedicated: "4 GB · 2 vCPU" at €5.49, €5.99 and €19.49 read as
+// the same thing at three prices). Of sizes that are equal in all three, the first (by price) stays.
+function undominated(sorted) {
+  const beats = (t, s) => t.memGb >= s.memGb && t.vcpus >= s.vcpus && t.priceMonthly <= s.priceMonthly;
+  return sorted.filter((s, i) => !sorted.some((t, j) => j !== i && beats(t, s)
+    && (j < i || t.memGb > s.memGb || t.vcpus > s.vcpus || t.priceMonthly < s.priceMonthly)));
 }

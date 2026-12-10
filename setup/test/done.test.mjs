@@ -227,3 +227,29 @@ test('deleting the cloud token is spelled out click by click, for each provider'
   assert.match(DONE_TOKEN_STEPS.hetzner.join(' '), /Security ▸ API tokens/);
   assert.match(DONE_TOKEN_STEPS.digitalocean.join(' '), /API ▸ Tokens/);
 });
+
+// ---- the rough edges of the 2026-12-10 end-to-end runs --------------------------------------------------------------
+import { doneKeyUnchecked, DONE_TOKEN_CONSOLE_TEXT } from '../src/done.js';
+import { featuresOff } from '../src/keys.js';
+
+test('the console button names the console its steps name', () => {
+  assert.equal(doneModel(result(), 0, 'hetzner').tokenConsoleText, 'Open the Hetzner Console');
+  assert.equal(doneModel(result(), 0, 'digitalocean').tokenConsoleText, 'Open DigitalOcean');
+  assert.ok(DONE_TOKEN_STEPS.hetzner[0].startsWith(DONE_TOKEN_CONSOLE_TEXT.hetzner));
+});
+
+test('a key the server could not check is said to be unchecked, with what to do', () => {
+  assert.equal(doneModel(result(), 0).keyUnchecked, null);
+  const m = doneModel(result({ key_unchecked: 'OpenAI' }), 0);
+  assert.equal(m.keyUnchecked, doneKeyUnchecked('OpenAI'));
+  assert.match(m.keyUnchecked, /^Your OpenAI API key is not checked yet: this server could not reach OpenAI during setup\..*Settings ▸ Secrets\.$/);
+  // the terminal says the same words
+  const py = readFileSync(new URL('../../scripts/setup_terminal.py', import.meta.url), 'utf8');
+  const words = py.match(/UNCHECKED_TEXT = \(([\s\S]*?)\)\n/)[1].match(/"([^"]*)"/g).map((s) => s.slice(1, -1)).join('');
+  assert.equal(words.replaceAll('{who}', 'OpenAI'), doneKeyUnchecked('OpenAI'));
+});
+
+test('chat imports are never listed as off: their keys only add to the imports', () => {
+  const off = featuresOff(['ELEVENLABS_API_KEY', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'DEEPSEEK_API_KEY']);
+  assert.deepEqual(off.map((g) => g.title), ['Voice']);
+});
