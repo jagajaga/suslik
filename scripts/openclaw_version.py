@@ -124,12 +124,56 @@ def _docker_loud(argv: list[str], timeout: int = 60) -> str:
     return r.stdout.strip()
 
 
-def pushed_labels(ref: str, docker=_docker_loud, tries: int = 5, wait: float = 15) -> dict[str, str]:
+def _imagetools(ref: str) -> str:
+    return _docker_loud(["buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"], timeout=180)
+
+
+def registry_images(ref: str, user: str, token: str) -> str:
+    """`docker buildx imagetools inspect REF --format '{{json .Image}}'`, read straight from the registry's HTTP API with
+    USER and TOKEN (CI's own token: a docker login made by another step is not always the one docker reads here).
+    Attestation manifests (platform unknown/unknown) are left out, as imagetools leaves them out."""
+    import base64
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    host, _, rest = ref.partition("/")
+    name, _, digest = rest.partition("@")
+    try:
+        auth = base64.b64encode(f"{user}:{token}".encode()).decode()
+        q = urllib.parse.urlencode({"scope": f"repository:{name}:pull", "service": host})
+        req = urllib.request.Request(f"https://{host}/token?{q}", headers={"Authorization": f"Basic {auth}"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            bearer = json.load(r)["token"]
+
+        def get(kind: str, ref_: str, accept: str) -> dict:
+            req = urllib.request.Request(f"https://{host}/v2/{name}/{kind}/{ref_}",
+                                         headers={"Authorization": f"Bearer {bearer}", "Accept": accept})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return json.load(r)
+
+        lists = ("application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, "
+                 "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
+        top = get("manifests", digest, lists)
+        out = {}
+        for m in top.get("manifests") or [{"digest": digest, "platform": None}]:
+            plat = m.get("platform") or {}
+            key = f"{plat.get('os')}/{plat.get('architecture')}" if plat else ""
+            if key == "unknown/unknown":
+                continue
+            man = top if m.get("platform") is None else get("manifests", m["digest"], lists)
+            out[key] = get("blobs", man["config"]["digest"], "application/octet-stream")
+        return json.dumps(out[""] if list(out) == [""] else out)
+    except (OSError, ValueError, KeyError, urllib.error.URLError) as e:
+        print(f"openclaw: reading {ref} from the registry: {e}", file=sys.stderr)
+        return ""
+
+
+def pushed_labels(ref: str, read=_imagetools, tries: int = 5, wait: float = 15) -> dict[str, str]:
     """platform -> version label of every platform of a pushed image (REF by digest), from the registry. Tried a few
     times: right after a push by digest the registry may not serve the manifest yet."""
     out = ""
     for i in range(tries):
-        out = docker(["buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"], timeout=180)
+        out = read(ref)
         if out:
             break
         if i < tries - 1:
@@ -330,7 +374,8 @@ def main(argv: list[str]) -> int:
             print(f"{argv[1]}: {LABEL}={raw}")
         return 1 if found else 0
     if cmd == "label-pushed" and len(argv) == 3:
-        labels = pushed_labels(argv[1])
+        token, user = os.environ.get("REGISTRY_TOKEN", ""), os.environ.get("REGISTRY_USER", "")
+        labels = pushed_labels(argv[1], (lambda ref: registry_images(ref, user, token)) if token else _imagetools)
         found = [] if labels else [f"{argv[1]}: no image config could be read from the registry"]
         for platform, raw in sorted(labels.items()):
             found += label_problems(f"{argv[1]} {platform}".strip(), raw, argv[2])
