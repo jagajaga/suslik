@@ -575,8 +575,11 @@ export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIG
     {location: 'nbg1', price_hourly: {net: '0.0050', gross: '0.0060'}, price_monthly: {net: '3.00', gross: '3.57'}},
     {location: 'hel1', price_hourly: {net: '0.0050', gross: '0.0060'}, price_monthly: {net: '3.00', gross: '3.57'}}];
   const cheap = prices.map((p) => ({...p, price_hourly: {net: '0.0030', gross: '0.0036'}}));
+  // A monthly price that goes with the hourly one: the page offers only sizes no other beats on memory, vCPUs and
+  // monthly price, so a 256 GB type at the 4 GB type's monthly price would be the only one left, and preselected.
+  const monthly = (gross) => prices.map((p) => ({...p, price_monthly: {net: (Number(gross) / 1.19).toFixed(2), gross}}));
   const serverTypes = [{id: 22, name: 'cx22', description: 'CX22', cores: 2, memory: 4, disk: 40, architecture: 'x86', deprecated: false, deprecation: null, prices},
-    {id: 23, name: 'cx32', description: 'CX32', cores: 4, memory: 8, disk: 80, architecture: 'x86', deprecated: false, deprecation: null, prices},
+    {id: 23, name: 'cx32', description: 'CX32', cores: 4, memory: 8, disk: 80, architecture: 'x86', deprecated: false, deprecation: null, prices: monthly('6.53')},
     // cheaper, but never the reference type: an ARM type, and one announced as deprecated
     {id: 45, name: 'cax11', description: 'CAX11', cores: 2, memory: 4, disk: 40, architecture: 'arm', deprecated: false, deprecation: null, prices: cheap},
     {id: 46, name: 'cx21-old', description: 'old', cores: 2, memory: 4, disk: 40, architecture: 'x86', deprecated: false,
@@ -587,7 +590,7 @@ export async function startFakeHetzner({markerKey = true, pageOrigin = PAGE_ORIG
     // for the tests: too small for the product, and far over any sane cap
     {id: 90, name: 'cx-tiny', description: 'tiny', cores: 1, memory: 1, disk: 20, architecture: 'x86', deprecated: false, deprecation: null, prices},
     {id: 91, name: 'cx-huge', description: 'huge', cores: 64, memory: 256, disk: 800, architecture: 'x86', deprecated: false, deprecation: null,
-      prices: prices.map((p) => ({...p, price_hourly: {net: '4.0000', gross: '4.7600'}}))}];
+      prices: monthly('3474.80').map((p) => ({...p, price_hourly: {net: '4.0000', gross: '4.7600'}}))}];
 
   const locations = [{id: 1, name: 'fsn1', description: 'Falkenstein DC Park 1', country: 'DE', city: 'Falkenstein'},
     {id: 2, name: 'nbg1', description: 'Nuremberg DC Park 1', country: 'DE', city: 'Nuremberg'},
