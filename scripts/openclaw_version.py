@@ -111,9 +111,29 @@ def label_problems(image: str, label: str, inside: str) -> list[str]:
     return []
 
 
-def pushed_labels(ref: str, docker=_docker) -> dict[str, str]:
-    """platform -> version label of every platform of a pushed image (REF by digest), from the registry."""
-    out = docker(["buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"], timeout=180)
+def _docker_loud(argv: list[str], timeout: int = 60) -> str:
+    """_docker, but a failure says why on stderr (a registry read in CI must not fail silently)."""
+    try:
+        r = subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"openclaw: docker {' '.join(argv[:3])}: {e}", file=sys.stderr)
+        return ""
+    if r.returncode != 0:
+        print(f"openclaw: docker {' '.join(argv[:3])}: {r.stderr.strip()[-500:]}", file=sys.stderr)
+        return ""
+    return r.stdout.strip()
+
+
+def pushed_labels(ref: str, docker=_docker_loud, tries: int = 5, wait: float = 15) -> dict[str, str]:
+    """platform -> version label of every platform of a pushed image (REF by digest), from the registry. Tried a few
+    times: right after a push by digest the registry may not serve the manifest yet."""
+    out = ""
+    for i in range(tries):
+        out = docker(["buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"], timeout=180)
+        if out:
+            break
+        if i < tries - 1:
+            time.sleep(wait)
     try:
         data = json.loads(out) if out else {}
     except ValueError:
