@@ -183,6 +183,12 @@ def test_the_label_of_a_pushed_image_is_checked_on_every_platform():
     found = [f for p, v in bad.items() for f in ov.label_problems(p, v, "2026.11.4")]
     assert found == ["linux/arm64 carries no OpenClaw version label (org.opencontainers.image.version: 'main'); "
                      "it holds 2026.11.4"]
+    calls = []
+    def late(argv, timeout=60):                     # the registry serves the manifest only on the third read
+        calls.append(argv)
+        return registry({"linux/amd64": "2026.11.4"})(argv) if len(calls) >= 3 else ""
+    assert ov.pushed_labels("r@sha256:x", late, wait=0) == {"linux/amd64": "2026.11.4"} and len(calls) == 3
+    assert ov.pushed_labels("r@sha256:x", lambda a, timeout=60: "", tries=2, wait=0) == {}
     gone = ov.pushed_labels("r@sha256:x", registry({"linux/amd64": None}))
     assert ov.label_problems("linux/amd64", gone["linux/amd64"], "2026.11.4")
 
@@ -476,6 +482,7 @@ def test_every_openclaw_image_ci_builds_is_labelled_with_the_openclaw_read_from_
     post = next(s for s in steps if "label-pushed" in s.get("run", ""))
     assert names.index(by_id["build-again"]["name"]) < names.index(post["name"]) < names.index("Record the digest")
     assert "PUBLISH == 'true'" in post["if"] and "OPENCLAW_BASE" in post["if"]
+    assert post["env"]["BUILDX_BUILDER"] == "${{ steps.buildx.outputs.name }}"     # the job's builder, not the shared one
     # every image built on upstream OpenClaw names its base OPENCLAW_BASE, which is what the steps above key on
     images = json.loads(subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "pins.py"), "images"],
                                        capture_output=True, text=True, check=True, cwd=ROOT).stdout)
