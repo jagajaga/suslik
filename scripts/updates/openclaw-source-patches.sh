@@ -108,7 +108,7 @@ RUN --network=none xargs -a .suslik-patch-tests.txt node_modules/.bin/vitest run
 FROM runtime-assets AS suslik-patched
 COPY --from=suslik-patch-tests /tmp/suslik-patch-tests-passed /tmp/suslik-patch-tests-passed
 EOF
-docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create -q --name "$BUILDER" --driver docker-container \
+docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create --name "$BUILDER" --driver docker-container \
   --driver-opt "memory=$MEMORY" --driver-opt "memory-swap=$MEMORY" \
   --driver-opt "cpu-period=100000" --driver-opt "cpu-quota=$((CPUS * 100000))" >/dev/null
 ASSETS="mybot/openclaw-patched-assets:$VERSION-$HASH"
