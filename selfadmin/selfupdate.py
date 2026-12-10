@@ -1002,11 +1002,35 @@ TABLE = {"openclaw.update": v_update, "openclaw.update.status": v_status}
 
 def shell(ops, argv: list[str]) -> int:
     """`scripts/selfadmin update [VERSION|latest] [--rehearse-only]`: the same run from the host's
-    shell, in the foreground. Being logged in there is the proof; no chat is asked."""
+    shell, in the foreground. Being logged in there is the proof; no chat is asked.
+    `update --rebuild [--restore=DIR]`: rebuild the running version with the image's patches as they are now (after
+    a human changed them) and switch through the same rehearsal and checks; on failure the old image comes back,
+    and the patches folder DIR (a copy taken before the change) too."""
     import secrets
     rehearse = "--rehearse-only" in argv
     words = [a for a in argv if not a.startswith("--")]
     now = ops.now()
+    if "--rebuild" in argv:
+        restore = next((a.split("=", 1)[1] for a in argv if a.startswith("--restore=")), "")
+        try:
+            require_free(ops)
+            running = running_version(ops.host)
+            if not running:
+                raise Refused("the gateway does not answer with its version")
+            if restore and not os.path.isfile(os.path.join(restore, "series")) and not os.path.isdir(restore):
+                raise Refused(f"--restore: {restore} is not a patches folder")
+        except Refused as e:
+            print(e, file=sys.stderr)
+            return 1
+        job = {"id": secrets.token_hex(10), "kind": "patches", "from": vstr(running), "to": vstr(running),
+               "started": int(now), "passes": [], "restore": restore, "title": "rebuild from the host's shell",
+               "by": "owner:host-shell"}
+        store.save_json(udir("job.json"), job)
+        print(f"OpenClaw {job['to']}: rebuild with the image's patches; log: {udir('log.txt')}", flush=True)
+        out = Run(ops, job).go()
+        report(ops, job, out)
+        print(sentence(out))
+        return 0 if out["outcome"] == "updated" else 1
     try:
         if rehearse:                    # may name the running version: "would today's tree still build and start?"
             if running_now(now):

@@ -13,6 +13,7 @@ The invariants:
 """
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -98,7 +99,8 @@ class World:
             return 0, ""
         if argv[:3] == ["docker", "image", "inspect"] and selfupdate.VERSION_LABEL in argv[4]:
             # what the build put in the image: the version asked for, or (a stale base) the old one
-            return 0, (OLD if "stale-base" in self.fail else argv[5].rsplit(":", 1)[1].replace("-rehearsal", "")) + "\n"
+            tag = re.sub(r"-(rehearsal|p[0-9a-f]{8})$", "", argv[5].rsplit(":", 1)[1])
+            return 0, (OLD if "stale-base" in self.fail else tag) + "\n"
         if argv[:2] == ["docker", "inspect"]:
             if argv[2:4] == ["-f", "{{.State.Running}}"]:
                 return 0, "true\n"
@@ -658,3 +660,11 @@ def test_a_failed_patch_rebuild_puts_the_patches_back_and_says_so(upd):
     assert out["outcome"] == "failed" and (folder / "series").read_text() == "\n"
     assert read(upd, ".env") == ENV_FILE
     assert selfupdate.sentence(out).startswith('The image patch change "feat(x): add y" was not installed')
+
+
+def test_the_host_shell_rebuilds_the_running_version_with_the_patches_and_switches_through_the_checks(upd, capsys):
+    rc = selfupdate.shell(upd, ["--rebuild"])
+    assert rc == 0, capsys.readouterr()
+    assert selfupdate.env_get("OPENCLAW_IMAGE").startswith(f"{selfupdate.IMAGE}:{OLD}-p")
+    assert steps(upd)[:3] == ["pull", "build", "rehearse"] and "up" in steps(upd)
+    assert "Rebuilt OpenClaw " + OLD in capsys.readouterr().out

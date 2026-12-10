@@ -594,7 +594,7 @@ USAGE = """usage: scripts/selfadmin <command>
   undo REQUEST-ID        put back what one request changed
   lock | unlock          refuse everything / accept requests again
   audit [N]              the last N audit lines
-  update [VERSION] [--rehearse-only]
+  update [VERSION] [--rehearse-only] | update --rebuild [--restore=DIR]
                          update the gateway (OpenClaw) to the latest stable release or VERSION, in the
                          foreground: build with the patches, rehearse on a copy, switch when idle,
                          verify, roll back on failure. --rehearse-only stops before the switch

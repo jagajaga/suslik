@@ -39,7 +39,7 @@ CPUS="${OPENCLAW_PATCH_BUILD_CPUS:-4}"
 die() { echo "IMAGE-PATCH series: failed: $1" >&2; exit 1; }
 
 # An empty layer: upstream's image as it is.
-if [ -z "$(python3 "$RULES" validate "$PATCHES" 2>&1 >/dev/null; sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$PATCHES/series" 2>/dev/null)" ]; then
+if [ -z "$(sed -e 's/#.*//' -e '/^[[:space:]]*$/d' "$PATCHES/series" 2>/dev/null)" ]; then
   echo "$BASE"; exit 0
 fi
 python3 "$RULES" validate "$PATCHES" >&2 || die "a patch does not meet the rules (above)"
@@ -51,6 +51,17 @@ VERSION="$(label org.opencontainers.image.version)"
 [[ $REV =~ ^[0-9a-f]{40}$ ]] || die "$BASE names no source commit (org.opencontainers.image.revision)"
 [[ $VERSION =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$ ]] || die "$BASE names no version"
 BUILT_AT="$(docker run --rm --network none --entrypoint node "$BASE" -p 'require("/app/dist/build-info.json").builtAt' 2>/dev/null || true)"
+
+# The same commit, patches and rules give the same image: built before (here, or elsewhere and loaded), it is used.
+HASH="$( (echo "$REV"; sha256sum "$RULES" "$HERE/$(basename "$0")" | cut -d' ' -f1
+          cd "$PATCHES" && find . -type f ! -name '*.bak-*' ! -name '*~' ! -name '*.orig' -print0 | sort -z | xargs -0 sha256sum) \
+  | sha256sum | cut -c1-12)"
+PATCHED="mybot/openclaw-patched:$VERSION-$HASH"
+if [ "$CHECK" != "--check" ] && docker image inspect "$PATCHED" >/dev/null 2>&1 \
+    && [ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$PATCHED")" = "$REV" ]; then
+  docker run --rm --network none --entrypoint cat "$PATCHED" /app/.suslik-image-patches.txt   # the states it was built with
+  echo "$PATCHED"; exit 0
+fi
 
 # 1. The source of exactly that commit.
 mkdir -p "$CACHE"
@@ -78,8 +89,8 @@ sandbox() {
     --entrypoint python3 "$BASE" /rules/image_patches.py "$@"
 }
 set +e
-sandbox apply /patches /src
-applied=$?
+sandbox apply /patches /src | tee "$WORK/states.txt"
+applied=${PIPESTATUS[0]}
 set -e
 [ "$applied" -eq 0 ] || exit 1
 if ! grep -q '"state": "applied"' "$WORK/src/.image-patches.json"; then
@@ -100,8 +111,6 @@ EOF
 docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create -q --name "$BUILDER" --driver docker-container \
   --driver-opt "memory=$MEMORY" --driver-opt "memory-swap=$MEMORY" \
   --driver-opt "cpu-period=100000" --driver-opt "cpu-quota=$((CPUS * 100000))" >/dev/null
-HASH="$( (echo "$REV"; cd "$PATCHES" && find . -type f ! -name '*.bak-*' ! -name '*~' -print0 | sort -z | xargs -0 sha256sum) \
-  | sha256sum | cut -c1-12)"
 ASSETS="mybot/openclaw-patched-assets:$VERSION-$HASH"
 OUT=(--output type=cacheonly)
 [ "$CHECK" = "--check" ] || OUT=(--load -t "$ASSETS")
@@ -113,8 +122,8 @@ docker buildx build --builder "$BUILDER" --progress plain -f "$WORK/src/Dockerfi
 [ "$CHECK" = "--check" ] && { echo "$BASE"; exit 0; }
 
 # 4. Upstream's image with the patched dist and extensions.
-PATCHED="mybot/openclaw-patched:$VERSION-$HASH"
 mkdir -p "$WORK/final"
+grep -h '^IMAGE-PATCH ' "$WORK/states.txt" > "$WORK/final/image-patches.txt"
 cat > "$WORK/final/Dockerfile" <<EOF
 FROM $ASSETS AS assets
 FROM $BASE
@@ -122,6 +131,7 @@ USER root
 RUN rm -rf /app/dist /app/extensions
 COPY --from=assets --chown=node:node /app/dist /app/dist
 COPY --from=assets --chown=node:node /app/extensions /app/extensions
+COPY image-patches.txt /app/.suslik-image-patches.txt
 USER node
 EOF
 docker build -q --network none -t "$PATCHED" "$WORK/final" >/dev/null || die "could not put the patched build into $BASE"

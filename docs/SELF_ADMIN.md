@@ -174,7 +174,8 @@ because the gateway checks and migrates it before it listens.
 
 From the server's shell, without any chat: `scripts/selfadmin update [VERSION]`, and
 `scripts/selfadmin update --rehearse-only` to see whether today's tree still builds and starts
-without switching anything.
+without switching anything; `scripts/selfadmin update --rebuild [--restore=DIR]` rebuilds the running version
+after a human changed the image's patches and switches through the same checks.
 
 ## What you see
 
