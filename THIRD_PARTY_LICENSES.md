@@ -51,7 +51,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `ghcr.io/openclaw/openclaw` | 2026.11.4 | MIT | base of the gateway image | https://github.com/openclaw/openclaw |
 | `golang` | 1.27.4-bookworm | BSD-3-Clause | build stage only; not in a final image | https://github.com/golang/go |
 | `memgraph/memgraph` | 3.14.0 | BUSL-1.1 | graph database service (Community), over Bolt; see docs/LICENSING.md | https://github.com/memgraph/memgraph |
-| `node` | 24.22.3-alpine | MIT | base of the Suslik gateway image (Alpine underneath) | https://github.com/nodejs/docker-node |
+| `node` | 24.24.0-alpine | MIT | base of the Suslik gateway image (Alpine underneath) | https://github.com/nodejs/docker-node |
 | `public.ecr.aws/docker/library/python` | 3.12.15-slim-trixie | PSF-2.0 | base of the Suslik meetings image (Docker's python image, via AWS ECR Public) | https://github.com/docker-library/python |
 | `python` | 3.12.16-slim-bookworm, 3.12.16-slim-trixie | PSF-2.0 | base image (Debian underneath) | https://github.com/docker-library/python |
 | `rclone` | 1.75.2 | MIT | binary in the telegram-backup image | https://github.com/rclone/rclone |
