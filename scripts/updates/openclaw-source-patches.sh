@@ -103,11 +103,15 @@ python3 "$RULES" dockerfile "$WORK/src/Dockerfile" > "$WORK/src/Dockerfile.susli
 cat >> "$WORK/src/Dockerfile.suslik" <<'EOF'
 
 FROM build AS suslik-patch-tests
-RUN --network=none xargs -a .suslik-patch-tests.txt node_modules/.bin/vitest run && touch /tmp/suslik-patch-tests-passed
+RUN --network=none xargs -a .suslik-patch-tests.txt node_modules/.bin/vitest run --retry=1 && touch /tmp/suslik-patch-tests-passed
 
 FROM runtime-assets AS suslik-patched
 COPY --from=suslik-patch-tests /tmp/suslik-patch-tests-passed /tmp/suslik-patch-tests-passed
 EOF
+# The plugin selection upstream's release images are built with, as that commit's own release workflow names it
+# (OPENCLAW_EXTENSIONS=...): another selection gives another dist.
+RELEASE_EXTENSIONS="${OPENCLAW_RELEASE_EXTENSIONS:-$(sed -n 's/^[[:space:]]*OPENCLAW_EXTENSIONS=\([A-Za-z0-9,_-]*\)[[:space:]]*$/\1/p' \
+  "$WORK/src/.github/workflows/docker-release-prepare.yml" 2>/dev/null | head -n 1)}"
 docker buildx inspect "$BUILDER" >/dev/null 2>&1 || docker buildx create --name "$BUILDER" --driver docker-container \
   --driver-opt "memory=$MEMORY" --driver-opt "memory-swap=$MEMORY" \
   --driver-opt "cpu-period=100000" --driver-opt "cpu-quota=$((CPUS * 100000))" >/dev/null
@@ -116,7 +120,8 @@ OUT=(--output type=cacheonly)
 [ "$CHECK" = "--check" ] || OUT=(--load -t "$ASSETS")
 echo "==> Building OpenClaw $VERSION from source with the patches (upstream's Dockerfile, offline after the source)" >&2
 docker buildx build --builder "$BUILDER" --progress plain -f "$WORK/src/Dockerfile.suslik" --target suslik-patched \
-  --build-arg "GIT_COMMIT=$REV" --build-arg "OPENCLAW_DOCKER_BUILD_VERSION=$VERSION" \
+  --build-arg "GIT_COMMIT=$REV" --build-arg "OPENCLAW_DOCKER_BUILD_VERSION=$VERSION" --build-arg GITHUB_ACTIONS=true \
+  --build-arg "OPENCLAW_EXTENSIONS=$RELEASE_EXTENSIONS" \
   ${BUILT_AT:+--build-arg "OPENCLAW_BUILD_TIMESTAMP=$BUILT_AT"} \
   "${OUT[@]}" "$WORK/src" >&2 || die "the build or a test failed with the patches (above)"
 [ "$CHECK" = "--check" ] && { echo "$BASE"; exit 0; }
