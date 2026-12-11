@@ -31,6 +31,11 @@
 # the tag of a pre-release made here. A draft has no tag until someone publishes it; published by a
 # person, the tag push starts them, and release.yml then only rewrites the notes (it never uploads or
 # replaces assets and keeps the draft state and the pre-release flag of a release that exists).
+#
+# Channels (docs/UPDATES.md "Channels"): upstream=true is an upstream build, made for every green push to main by
+# test.yml. It is built exactly as a full release (images, images.lock, the page naming the public setup.sh) and
+# published at once as a GitHub pre-release that never becomes "latest". promote.yml later makes such a release
+# stable (a full release, latest) without building anything again.
 name: release-draft
 
 on:
@@ -43,6 +48,24 @@ on:
       prerelease:
         description: "Publish at once as a pre-release (false: create a draft)"
         required: true
+        type: boolean
+        default: false
+      upstream:
+        description: "An upstream build: a full release's assets, published at once as a pre-release (never latest)"
+        required: false
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      prerelease:
+        required: false
+        type: boolean
+        default: false
+      upstream:
+        required: false
         type: boolean
         default: false
 
@@ -86,6 +109,7 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       PRERELEASE: ${{ inputs.prerelease }}
+      UPSTREAM: ${{ inputs.upstream }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GH_REPO: ${{ github.repository }}
       # Where the setup page is served: its origin is baked into setup.sh, the one origin a new server
@@ -100,6 +124,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^[0-9][0-9A-Za-z.+_-]*$ ]] || { echo "version must look like 1.2.3 (no leading v)" >&2; exit 1; }
+          if [ "$UPSTREAM" = true ]; then
+            [ "$PRERELEASE" != true ] || { echo "an upstream build is built as a full release: prerelease must be false" >&2; exit 1; }
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "an upstream build has a plain version (1.2.3)" >&2; exit 1; }
+          fi
           # a lookup that fails for any reason but "not found" fails the run: never treat an error as "free"
           releases="$(gh release list --limit 1000 --json tagName --jq '.[].tagName')"
           if grep -qxF "v$VERSION" <<<"$releases"; then
@@ -290,6 +318,15 @@ jobs:
           # the published tag must be the commit the assets were built from
           tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)"
           [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag v$VERSION is $tagged, not $GITHUB_SHA" >&2; exit 1; }
+      # upstream=true: published now as a pre-release, never latest; promote.yml makes it stable later.
+      - name: Publish the upstream build (a pre-release, never latest)
+        if: env.UPSTREAM == 'true'
+        run: |
+          set -euo pipefail
+          gh release edit "v$VERSION" --draft=false --prerelease --latest=false
+          tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)"
+          [ "$tagged" = "$GITHUB_SHA" ] || { echo "tag v$VERSION is $tagged, not $GITHUB_SHA" >&2; exit 1; }
+          echo "Upstream build v$VERSION published as a pre-release (promote.yml makes it stable)." >> "$GITHUB_STEP_SUMMARY"
       # A run that fails after it made its draft leaves no half release behind (the version check of the
       # next run would refuse it). Only this run's draft: never a release that existed before (the
       # version check fails on one, and that failure must not delete it), never a published one.

@@ -103,7 +103,7 @@ test('GET /api/v1/updates lists the devices, the asking one marked', async () =>
   macIndex(f.dir, 3);
   const m = f.device('MacBook Pro', mac('2.1.135'), T0 + 5 * H);
   let handler;
-  registerUpdates({ get: (_p, h) => { handler = h; }, post: () => {} }, { connect: null, appDir: f.dir, db: f.db });
+  registerUpdates({ get: (_p, h) => { handler = h; }, post: () => {}, put: () => {} }, { connect: null, appDir: f.dir, db: f.db });
   const reply = { header () { return this; }, code () { return this; }, send (b) { return b; } };
   const out = await handler({ device: { id: m, user_id: 1 } }, reply);
   assert.deepEqual(out.devices.map((d) => [d.name, d.self, d.state, d.behind]), [['MacBook Pro', true, 'stuck', 3]]);

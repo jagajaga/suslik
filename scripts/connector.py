@@ -16,6 +16,8 @@ suslik/docs/API.md "Connections".
     GET    /v1/state                    keys (set, last 4), modules, the running switch, sign-ins, accounts, and the
                                            connections that cannot be switched on here (`unavailable`)
     GET    /v1/updates                  Settings > Updates: running and newest release, change logs (scripts/updates_view.py)
+    GET    /v1/updates/channel          {channel}: stable or upstream, which releases this server and its apps take
+    PUT    /v1/updates/channel {channel}   switch it (UPDATE_CHANNEL in config/instance.env; read by the next check)
     POST   /v1/updates/local/<id> {action: drop|rework}   the owner's answer to a declared change that holds an update
                                            back (scripts/patches.py): update without it, or mark it for rework
     PUT    /v1/keys          {id, changes: {KEY: value | null}, by}     secrets.env, then the services that read them
@@ -128,6 +130,12 @@ sys.path.insert(0, ROOT)
 
 def _int_or(v, default: int) -> int:
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else default
+
+
+def update_channel(settings: dict) -> str:
+    """stable or upstream (docs/UPDATES.md "Channels"): anything else in the file reads as stable."""
+    ch = settings.get("UPDATE_CHANNEL") or "stable"
+    return ch if ch in installer.UPDATE_CHANNELS else "stable"
 
 
 def local_change(pid: str, action: str) -> tuple[int, dict]:
@@ -2816,7 +2824,18 @@ def make_handler(conn: Connector, token: callable):
                 if method == "GET" and path == "/v1/state":
                     return self._send(200, conn.state())
                 if method == "GET" and path == "/v1/updates" and updates_view:
-                    return self._send(200, updates_view.view(ROOT, updates_view.load_status(updates_view.status_file())))
+                    view = updates_view.view(ROOT, updates_view.load_status(updates_view.status_file()))
+                    return self._send(200, {**view, "channel": update_channel(conn.host.settings())})
+                if path == "/v1/updates/channel":
+                    if method == "GET":
+                        return self._send(200, {"channel": update_channel(conn.host.settings())})
+                    if method == "PUT":
+                        want = str(self._body().get("channel") or "")
+                        if want not in installer.UPDATE_CHANNELS:
+                            return self._send(400, {"error": "channel must be stable or upstream", "code": "bad_channel"})
+                        if update_channel(conn.host.settings()) != want:
+                            conn.host.set_settings({"UPDATE_CHANNEL": want})
+                        return self._send(200, {"channel": want})
                 if parts[:3] == ["v1", "updates", "local"] and len(parts) == 4 and method == "POST" and patches_mod:
                     return self._send(*local_change(parts[3], str(self._body().get("action") or "")))
                 if parts[:2] == ["v1", "keys"]:

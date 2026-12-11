@@ -176,3 +176,17 @@ def test_backup_running_reads_the_backup_state(tmp_path):
     assert A.backup_running(str(root)) is False
     (state / "backup-status.json").write_text(json.dumps({"running_since": 123}))
     assert A.backup_running(str(root)) is True
+
+
+def test_an_upstream_server_takes_the_newest_release_pre_releases_included(tmp_path):
+    rel = lambda tag, **kw: {"tag_name": tag, "assets": [{"name": "setup.sh"}], **kw}
+    listing = [rel("v1.0.10", prerelease=True), rel("v1.0.9"), rel("v1.0.11", draft=True),
+               {"tag_name": "v1.0.12", "assets": []}, rel("public-models-v1")]
+    assert A.latest_setup_url("o/r", "upstream", lambda url: listing) == "https://github.com/o/r/releases/download/v1.0.10/setup.sh"
+    assert A.latest_setup_url("o/r", "stable", lambda url: 1 / 0) == "https://github.com/o/r/releases/latest/download/setup.sh"
+    with pytest.raises(ValueError):
+        A.latest_setup_url("o/r", "upstream", lambda url: [])
+    (tmp_path / "config").mkdir()
+    assert A.channel(str(tmp_path)) == "stable"
+    (tmp_path / "config" / "instance.env").write_text("UPDATE_CHANNEL=upstream\n")
+    assert A.channel(str(tmp_path)) == "upstream"

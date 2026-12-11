@@ -127,7 +127,9 @@ if (connectClient.enabled) setInterval(() => connect.checkLiveness().catch((e) =
 // Telegram signed the server out: one Inbox item that opens Settings ▸ Connections (connect.js checkSignins)
 if (connectClient.enabled) setInterval(() => connect.checkSignins().catch((e) => log(`connect: sign-in check failed: ${e.message}`)), 10 * 60_000).unref();
 // The apps' updates: read from their GitHub releases at start and every 10 minutes, served from /app/ (app-releases.js).
-createAppReleases({ config, log }).start();
+const appReleases = createAppReleases({ config, log, channel: async () => (connectClient.enabled
+  ? (await connectClient.call('GET', '/v1/updates/channel'))?.channel : 'stable') });
+appReleases.start();
 const connectors = new Connectors({ client: connectClient, callback: oauthCallback(config.publicOrigin, config.basePath), dataDir: config.dataDir, log, notify: (userId, body) => notify(userId, body) });
 // The owner's add-ons' messages (scripts/addons.py outbox): each an Inbox item of its own, never a chat the assistant reads.
 if (connectClient.enabled) setInterval(() => connectors.deliverAddonMessages().catch((e) => log(`connectors: add-on messages: ${e.message}`)), 60_000).unref();

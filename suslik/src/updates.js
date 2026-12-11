@@ -147,18 +147,23 @@ export function appBuilds (appDir) {
   };
 }
 
-/** GET /api/v1/updates for the owner's signed-in devices. */
-export function registerUpdates (api, { connect, appDir, bridge = null, db = null }) {
+export const CHANNELS = ['stable', 'upstream'];
+
+/** GET /api/v1/updates and the owner's answers. `onChannel(channel)` hears a switch of the update channel. */
+export function registerUpdates (api, { connect, appDir, bridge = null, db = null, onChannel = null }) {
   api.get('/api/v1/updates', async (req, reply) => {
     reply.header('cache-control', 'no-store');
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner sees updates', code: 'owner_only' });
     let server = null;
+    let channel = null;   // stable | upstream (docs/UPDATES.md "Channels"); null: the connector does not say (older)
     // why `server` is null: this server does not report updates (no connector, or an older one: 404), or it does but
     // did not answer now (anything else). The two read differently in the apps.
     let serverProblem = connect?.enabled ? null : 'not_reported';
     if (connect?.enabled) {
       try {
-        server = shapeServer(await connect.client.call('GET', '/v1/updates'));
+        const raw = await connect.client.call('GET', '/v1/updates');
+        server = shapeServer(raw);
+        channel = CHANNELS.includes(raw?.channel) ? raw.channel : null;
       } catch (e) {
         if (!(e instanceof ConnectError)) throw e;
         server = null;
@@ -167,7 +172,24 @@ export function registerUpdates (api, { connect, appDir, bridge = null, db = nul
     }
     // Each signed-in app's version against its releases (update-health.js); `self` marks the one asking.
     const devices = db ? deviceUpdates(db, req.device.user_id, appDir, { selfId: req.device.id }) : [];
-    return { server, serverProblem, apps: appBuilds(appDir), appProblems: appProblems(appDir), devices };
+    return { server, serverProblem, channel, apps: appBuilds(appDir), appProblems: appProblems(appDir), devices };
+  });
+
+  // The update channel of this server, which its apps follow: stable (full releases) or upstream (every build of main).
+  api.put('/api/v1/updates/channel', async (req, reply) => {
+    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Only the owner chooses the update channel', code: 'owner_only' });
+    const want = String(req.body?.channel || '');
+    if (!CHANNELS.includes(want)) return reply.code(400).send({ error: 'channel is stable or upstream', code: 'bad_channel' });
+    if (!connect?.enabled) return reply.code(503).send({ error: 'This server does not report updates', code: 'connector_unreachable' });
+    let r;
+    try {
+      r = await connect.client.call('PUT', '/v1/updates/channel', { channel: want });
+    } catch (e) {
+      if (!(e instanceof ConnectError)) throw e;
+      return reply.code(e.status === 404 ? 503 : e.status).send({ error: e.message, code: e.status === 404 ? 'connector_unreachable' : e.code });
+    }
+    onChannel?.(r?.channel ?? want);
+    return { channel: r?.channel ?? want };
   });
 
   // The owner's answer to a local change that holds an update back (docs/UPDATES.md "Your own changes"): update without

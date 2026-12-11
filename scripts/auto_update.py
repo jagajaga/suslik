@@ -7,8 +7,9 @@
     auto_update.py status               on or off, and the last run's result
     auto_update.py run                  what the timer runs: update to the newest release, if there is one
 
-`run` downloads the newest published release's setup.sh (github.com/<repo>/releases/latest/download/setup.sh:
-never a draft or a pre-release) and runs it with `update`. That setup.sh carries its own release's tarball
+`run` downloads the newest release's setup.sh of the server's channel (UPDATE_CHANNEL, docs/UPDATES.md "Channels"):
+stable, github.com/<repo>/releases/latest/download/setup.sh (never a draft or a pre-release); upstream, the newest
+published release, pre-releases (every build of main) included. It runs it with `update`. That setup.sh carries its own release's tarball
 checksum; it updates only to a newer release, refuses on a changed release file, waits for nothing that is
 running, and keeps the way back (scripts/update_release.py, docs/INSTALL.md "Updating"). Nothing happens when the
 server already runs the newest release. A backup that is still running is waited for (up to BACKUP_WAIT): the
@@ -113,8 +114,28 @@ def enabled(run) -> bool:
     return rc == 0
 
 
-def latest_setup_url(repo: str = REPO) -> str:
-    return f"https://github.com/{repo}/releases/latest/download/setup.sh"
+def latest_setup_url(repo: str = REPO, channel: str = "stable", get_json=None) -> str:
+    if channel != "upstream":
+        return f"https://github.com/{repo}/releases/latest/download/setup.sh"
+    releases = (get_json or _get_json)(f"https://api.github.com/repos/{repo}/releases?per_page=30")
+    tags = [r["tag_name"] for r in releases if isinstance(r, dict) and not r.get("draft")
+            and re.fullmatch(r"v\d+\.\d+\.\d+", str(r.get("tag_name", "")))
+            and any(a.get("name") == "setup.sh" for a in r.get("assets") or [] if isinstance(a, dict))]
+    if not tags:
+        raise ValueError("no release with setup.sh")
+    newest = max(tags, key=lambda t: tuple(int(x) for x in t[1:].split(".")))
+    return f"https://github.com/{repo}/releases/download/{newest}/setup.sh"
+
+
+def _get_json(url: str):
+    req = urllib.request.Request(url, headers={"User-Agent": "suslik-auto-update", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read(4 << 20))
+
+
+def channel(root: str) -> str:
+    """stable or upstream (UPDATE_CHANNEL in config/instance.env); anything else is stable."""
+    return "upstream" if _env(os.path.join(root, "config", "instance.env")).get("UPDATE_CHANNEL") == "upstream" else "stable"
 
 
 def real_download(url: str, path: str) -> None:
@@ -153,7 +174,7 @@ def update_once(root: str, run, download=real_download, clock=time.time, private
     os.close(fd)
     try:
         try:
-            download(latest_setup_url(), script)
+            download(latest_setup_url(channel=channel(root)), script)
         except (urllib.error.URLError, OSError, ValueError) as e:
             result.update(outcome="failed", reason=f"could not download the newest release ({type(e).__name__})")
             return _keep(result, private)

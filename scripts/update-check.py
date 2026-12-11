@@ -137,7 +137,20 @@ def own_release(root: str) -> dict:
     such as the server's own edits, do not count) against the newest one published. Read from the
     checkout's origin with git, so a private repository needs no token here; the GitHub releases
     when git cannot reach it."""
-    return {"suslik": {"git": root, "remote": "origin", "github": SUSLIK_REPO}}
+    return {"suslik": {"git": root, "remote": "origin", "github": SUSLIK_REPO, "channel": update_channel()}}
+
+
+def update_channel(get=settings.get) -> str:
+    """stable (the full releases) or upstream (every build of main, GitHub pre-releases): docs/UPDATES.md "Channels"."""
+    return "upstream" if get("UPDATE_CHANNEL", "stable") == "upstream" else "stable"
+
+
+def stable_latest(repo: str) -> tuple[int, ...] | None:
+    """The newest full release: where github.com/<repo>/releases/latest leads (never a pre-release or a draft;
+    no API rate limit). Upstream builds share the vX.Y.Z tags, so a tag alone does not say which channel it is in."""
+    req = urllib.request.Request(f"{GITHUB_WEB}/{repo}/releases/latest", method="HEAD", headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return parse_version(r.geturl().rstrip("/").rsplit("/", 1)[-1])
 
 
 # The host's own Caddy exists only where one is installed (the first host's front door).
@@ -511,6 +524,9 @@ def check_component(name: str, spec: dict, prev: dict, now: float) -> dict:
     if "git" in spec:              # Suslik itself; a checkout before the first release is "untagged"
         running = checkout_release(spec["git"])
         releases = own_releases(spec)
+        if spec.get("channel", "stable") == "stable":   # only up to the newest full release: never an upstream build
+            top = stable_latest(spec["github"])
+            releases = [r for r in releases if top and (v := parse_version(r.get("tag_name", ""))) and cmp_key(v) <= cmp_key(top)]
         latest = newest(stable_release_versions(releases))
         c["running"] = vstr(running) if running else "untagged"
         c["latest"] = vstr(latest)

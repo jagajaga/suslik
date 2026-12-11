@@ -7,6 +7,34 @@ watches both and never upgrades anything: a published advisory against a running
 through the health monitor (`scripts/healthcheck.py`), and whatever is merely behind becomes one
 "Updates:" line in the Monday summary.
 
+## Channels: stable and upstream
+
+Every release is on one of two channels, and the GitHub release kind says which:
+
+- **upstream**: every push to main that CI passed is released at once (`test.yml`'s `upstream` job runs
+  `release-draft.yml` with `upstream=true`): the server's images by digest, `images.lock`, `setup.sh` and the setup
+  page, as for any release, published as a **pre-release** that never becomes "latest". The apps do the same for
+  every build of their main branch.
+- **stable**: changes only when the owner says. **Promote to stable** (`promote.yml` in each repository, `gh
+  workflow run promote.yml`, optionally `-f tag=vX.Y.Z`; the newest upstream build by default) turns an upstream
+  build that is already published into a full release and "latest". Nothing is built again: the bytes that ran
+  upstream are the stable ones. v1.0.0 is the first stable release.
+
+The public links follow stable: `releases/latest` and its downloads, `setup.sh`, the setup page, the landing page's
+download buttons and new installs. A server chooses with `UPDATE_CHANNEL` (`stable` by default): `./install set
+UPDATE_CHANNEL=upstream`, or the apps' **Settings ▸ Updates ▸ Update channel**, which sets the same through the
+connector. It decides:
+
+- the nightly automatic update of a release install (`scripts/auto_update.py`): stable takes
+  `releases/latest/download/setup.sh`, upstream the newest published release's;
+- the daily check (`scripts/update-check.py`) and Settings ▸ Updates: "latest" is the newest release of the channel;
+- the app builds the server offers its apps (`suslik/src/app-releases.js`): pre-releases are taken only on upstream,
+  so the Mac appcast and the Android update follow the server's channel. Switching back to stable never takes an app
+  or a server back to an older build: it waits until stable passes it.
+
+A server run from a git checkout and updated with `scripts/ship-release origin/main` is upstream by nature; set its
+channel to upstream too, so its apps follow.
+
 ## Suslik: a release onto the server
 
 The server runs the hardened layout (`STACK_LAYOUT=hardened`, `stack/compose.yml`) from a checkout

@@ -61,8 +61,9 @@ function setup (env = {}) {
     SUSLIK_MAC_ED_PUBLIC_KEY: PUB64, SUSLIK_RELEASES_TOKEN_FILE: path.join(dir, 'no-token'), ...env });
   const gh = fakeGitHub();
   const lines = [];
-  const rel = createAppReleases({ config, fetchImpl: gh.fetch, log: (l) => lines.push(l) });
-  return { dir, config, gh, rel, lines };
+  const ch = { now: 'stable' };
+  const rel = createAppReleases({ config, fetchImpl: gh.fetch, log: (l) => lines.push(l), channel: async () => ch.now });
+  return { dir, config, gh, rel, lines, ch };
 }
 
 const apk = (n = 3000) => Buffer.concat([Buffer.from('PK\x03\x04'), crypto.randomBytes(n)]);
@@ -157,7 +158,7 @@ test('a Mac zip signed with another key, or not the bytes sparkle.json describes
   assert.deepEqual(fs.readdirSync(path.join(dir, 'mac')).filter((n) => n.startsWith('.')), []);
 });
 
-test('drafts and pre-releases are never taken', async () => {
+test('drafts are never taken, nor pre-releases on the stable channel', async () => {
   const { dir, gh, rel } = setup();
   const b = apk();
   gh.release('o/android', 'v9.9.9', { 'suslik.apk': b, 'update.json': JSON.stringify({ versionCode: 99, versionName: '9.9.9', sha256: sha(b), size: b.length }) }, { draft: true });
@@ -248,4 +249,20 @@ test('every installable release seen is kept in the release index, beyond the fi
   assert.deepEqual(index.mac.map((r) => r.version), ['1.0.7', '1.0.6', '1.0.5', '1.0.4', '1.0.3', '1.0.2', '1.0.1']);
   assert.deepEqual(index.android.map((r) => r.version), ['2.0.2', '2.0.1']);
   assert.equal(index.mac[0].publishedAt, Date.parse('2026-12-04T10:00:00Z') / 1000);
+});
+
+test('an upstream server takes the pre-releases too; switching back keeps what it serves (never goes back)', async () => {
+  const { dir, gh, rel, ch } = setup();
+  androidRelease(gh, 'v2.1.1', 11);
+  const pre = apk();
+  gh.release('o/android', 'v2.1.2', { 'suslik.apk': pre, 'update.json': JSON.stringify({ versionCode: 12, versionName: '2.1.2', sha256: sha(pre), size: pre.length }) }, { prerelease: true });
+  await rel.sync();
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'))).versionCode, 11, 'stable: the full release');
+  ch.now = 'upstream';
+  await rel.sync();
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'))).versionCode, 12, 'upstream: the pre-release, at once');
+  ch.now = 'stable';
+  assert.match((await rel.sync()).android, /kept 2\.1\.2/);
+  ch.now = null;   // a connector that does not answer keeps the channel
+  assert.notEqual((await rel.sync()).android, undefined);
 });

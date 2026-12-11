@@ -40,15 +40,15 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_thirteen_workflows_exist():
-    assert NAMES == ["cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "janitor.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+def test_the_fourteen_workflows_exist():
+    assert NAMES == ["cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_every_action_is_pinned_to_a_commit_with_its_version_noted(name):
     uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)(.*)$", _text(name), re.M)
-    assert uses or name in ("release.yml", "cancel-closed.yml")
+    assert uses or name in ("release.yml", "cancel-closed.yml", "promote.yml")
     for ref, rest in uses:
         if re.fullmatch(r"\./\.github/workflows/[\w-]+\.yml", ref):     # a workflow of this repository, at this commit
             assert os.path.basename(ref) in NAMES, ref
@@ -82,6 +82,10 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                                       # only names the release's pushed digests vX.Y.Z and latest
                                       "tags": {"packages"}},
                        "release.yml": {"release": {"contents"}},
+                       # contents: write only to turn an upstream pre-release into the stable (latest) release
+                       "promote.yml": {"promote": {"contents"}},
+                       # the upstream build of a green main: what release-draft.yml, which it calls, needs
+                       "test.yml": {"upstream": {"contents", "packages", "id-token", "attestations"}},
                        # contents: write to create the release (and its tag) and attach the assets;
                        # images: what images.yml's build job needs, which it calls for a full release
                        "release-draft.yml": {"assets": {"contents"},
@@ -177,9 +181,11 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
         if name != "images.yml":
             text = _text(name)
             assert "login-action" not in text and "docker push" not in text and "imagetools" not in text, name
-            # release-draft.yml grants it only to the job that calls images.yml
+            # release-draft.yml grants it only to the job that calls images.yml; test.yml only to the job that
+            # calls release-draft.yml (the upstream build of a green main)
             jobs = {j for j, spec in _load(name)["jobs"].items() if "packages" in spec.get("permissions", {})}
-            assert jobs == ({"images"} if name == "release-draft.yml" else set()), name
+            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"}}.get(name, set()), name
+    assert _load("test.yml")["jobs"]["upstream"]["uses"] == "./.github/workflows/release-draft.yml"
 
 
 def test_the_install_test_is_quick_on_pull_requests_and_full_nightly_and_on_tags():
@@ -341,7 +347,12 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     jobs = wf["jobs"]
     verdict = jobs["verdict"]
     assert verdict["name"] == "CI verdict" and verdict["if"] == GUARD + " && always()"
-    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved"}
+    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream"}
+    # the upstream build: only after a green verdict of a push to main, one at a time, never for a pull request
+    up = jobs["upstream"]
+    assert up["needs"] == "verdict" and "needs.verdict.result == 'success'" in up["if"]
+    assert "github.event_name == 'push'" in up["if"] and "refs/heads/main" in up["if"]
+    assert up["with"]["upstream"] is True and up["concurrency"]["cancel-in-progress"] is False
     assert '("failure", "cancelled")' in verdict["steps"][0]["run"]
     # suslik/ and the install test run inside this run, so the verdict covers them
     assert jobs["suslik"]["uses"] == "./.github/workflows/suslik.yml"
@@ -578,8 +589,9 @@ def test_the_sweep_is_the_backstop_every_2_h_without_the_enable_switch():
 
 def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads_nothing():
     wf, text = _load("release-draft.yml"), _text("release-draft.yml")
-    assert set(wf["on"]) == {"workflow_dispatch"}                       # no push, no pull_request
-    assert set(wf["on"]["workflow_dispatch"]["inputs"]) == {"version", "prerelease"}
+    assert set(wf["on"]) == {"workflow_dispatch", "workflow_call"}      # no push, no pull_request
+    assert set(wf["on"]["workflow_dispatch"]["inputs"]) == set(wf["on"]["workflow_call"]["inputs"]) == {"version", "prerelease", "upstream"}
+    assert wf["on"]["workflow_dispatch"]["inputs"]["upstream"]["default"] is False
     assert wf["on"]["workflow_dispatch"]["inputs"]["prerelease"]["default"] is False
     assert "upload-artifact" not in text
     job = wf["jobs"]["assets"]
@@ -588,7 +600,7 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     assert not re.search(r"\$\{\{\s*inputs\.", "\n".join(s.get("run", "") for s in job["steps"]))
     check = _step(wf, "Check the version, refuse an existing release or tag")["run"]
     assert "^[0-9][0-9A-Za-z.+_-]*$" in check                           # the regex of release-assets.sh
-    assert 'grep -qxF "v$VERSION"' in check and "git/ref/tags/v$VERSION" in check and check.count("exit 1") == 5
+    assert 'grep -qxF "v$VERSION"' in check and "git/ref/tags/v$VERSION" in check and check.count("exit 1") == 7   # 2: an upstream build
     build = _step(wf, "Build setup.sh, the tarball and SHA256SUMS")["run"]
     assert 'scripts/release-assets.sh "$VERSION" dist' in [line.strip() for line in build.splitlines()]
     with open(os.path.join(ROOT, "scripts", "release-assets.sh"), encoding="utf-8") as f:
@@ -628,7 +640,11 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     publish = _step(wf, "Publish the pre-release")
     assert publish["if"] == "env.PRERELEASE == 'true'"
     assert 'gh release edit "v$VERSION" --draft=false --prerelease' in publish["run"]
-    assert sum("--draft=false" in s.get("run", "") for s in job["steps"]) == 1
+    # ... and an upstream build, as a pre-release that never becomes latest (promote.yml makes it stable)
+    up = _step(wf, "Publish the upstream build (a pre-release, never latest)")
+    assert up["if"] == "env.UPSTREAM == 'true'"
+    assert 'gh release edit "v$VERSION" --draft=false --prerelease --latest=false' in up["run"]
+    assert sum("--draft=false" in s.get("run", "") for s in job["steps"]) == 2
     assert "scripts/changelog.py" in _step(wf, "Notes")["run"]
     # a failed run deletes its draft, and only a draft
     drop = _step(wf, "Delete the unfinished draft")
