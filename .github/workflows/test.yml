@@ -505,3 +505,24 @@ jobs:
           if bad:
               raise SystemExit(f"not passed: {', '.join(sorted(set(bad)))}")
           PY
+
+  # Upstream (docs/UPDATES.md "Channels"): every push to main that CI passed is released at once as an upstream build,
+  # a GitHub pre-release that never becomes "latest" (release-draft.yml, upstream=true): the same assets a full release
+  # has (images by digest, images.lock, setup.sh, the page). Its version is 1.0.<this run's number>, so two pushes
+  # never take the same one. promote.yml later makes one of them stable without building it again.
+  upstream:
+    name: upstream build
+    needs: verdict
+    if: github.repository_owner == 'jagajaga' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verdict.result == 'success'
+    concurrency:
+      group: upstream-release
+      cancel-in-progress: false
+    uses: ./.github/workflows/release-draft.yml
+    permissions:
+      contents: write        # create the release and its tag (release-draft.yml's assets job)
+      packages: write        # push the images by digest (images.yml's build job, through release-draft.yml)
+      id-token: write
+      attestations: write
+    with:
+      version: ${{ vars.UPSTREAM_SERIES || '1.0' }}.${{ github.run_number }}
+      upstream: true

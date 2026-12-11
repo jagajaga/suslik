@@ -232,12 +232,15 @@ def test_only_full_releases_count_as_suslik_releases():
 
 
 def test_suslik_is_checked_on_every_installation():
-    assert uc.COMPONENTS["suslik"] == {"git": uc.ROOT, "remote": "origin", "github": "jagajaga/suslik"}
+    assert uc.COMPONENTS["suslik"] == {"git": uc.ROOT, "remote": "origin", "github": "jagajaga/suslik",
+                                       "channel": uc.update_channel()}
     assert os.path.isfile(os.path.join(uc.ROOT, "scripts", "ship-release"))
 
 
-def _suslik(monkeypatch, describe, ls_remote=LS_REMOTE, rc=0):
+def _suslik(monkeypatch, describe, ls_remote=LS_REMOTE, rc=0, top=(99, 0, 0), channel="stable"):
     calls = []
+    monkeypatch.setattr(uc, "stable_latest", lambda repo: top)
+    monkeypatch.setattr(uc, "update_channel", lambda: channel)
     monkeypatch.setattr(uc, "sh", lambda cmd, timeout=60: calls.append(cmd) or describe)
 
     class R:
@@ -255,6 +258,20 @@ def test_a_checkout_behind_the_newest_release_is_reported(monkeypatch):
     assert "suslik 1.2.0→1.10.0" in uc.weekly_line({"components": {"suslik": c}})
     c, _ = _suslik(monkeypatch, "v1.10.0\n")
     assert c["behind"] is False and uc.weekly_line({"components": {"suslik": c}}) is None
+
+
+def test_the_channel_is_stable_unless_set_to_upstream():
+    assert uc.update_channel(lambda k, d="": "upstream") == "upstream"
+    assert uc.update_channel(lambda k, d="": "nightly") == uc.update_channel(lambda k, d="": d) == "stable"
+
+
+def test_a_stable_server_sees_the_newest_full_release_and_an_upstream_one_every_build(monkeypatch):
+    c, _ = _suslik(monkeypatch, "v1.2.0\n", top=(1, 2, 0))          # v1.10.0 is an upstream build (a pre-release)
+    assert (c["latest"], c["behind"]) == ("1.2.0", False)
+    c, _ = _suslik(monkeypatch, "v1.2.0\n", top=None)               # no full release known: nothing is newer
+    assert c["behind"] is False
+    c, _ = _suslik(monkeypatch, "v1.2.0\n", top=(1, 2, 0), channel="upstream")
+    assert (c["latest"], c["behind"]) == ("1.10.0", True)
 
 
 def test_a_checkout_before_the_first_release(monkeypatch):

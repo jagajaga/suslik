@@ -11,6 +11,9 @@
 //     edSignature, minimumSystemVersion, sha256, notes}. The zip must have that length and SHA-256, and its EdDSA
 //     signature must verify with the pinned Sparkle key (SUSLIK_MAC_ED_PUBLIC_KEY), as the app itself will check.
 //
+// Channel: a stable server reads full releases only; an upstream one (UPDATE_CHANNEL=upstream, docs/UPDATES.md
+// "Channels") reads the pre-releases too, which every build of main publishes. `channel()` says which, at every check.
+//
 // Settings: SUSLIK_APP_RELEASES=off turns it off; SUSLIK_ANDROID_RELEASES_REPO / SUSLIK_MAC_RELEASES_REPO name the
 // repositories (owner/name, empty = that app off); SUSLIK_RELEASES_TOKEN(_FILE) is a read-only token for releases
 // that are not public; SUSLIK_APP_RELEASES_EVERY_S the interval. GitHub sees this server's address and nothing else.
@@ -115,17 +118,18 @@ export function storeMac (appDir, builds, base) {
   return kept;
 }
 
-export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log = () => {} }) {
+export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log = () => {}, channel = async () => 'stable' }) {
   const rc = config.appReleases;
   const api = rc.api.replace(/\/+$/, '');
   const pages = new Map();   // per page of a releases list: its ETag and releases, so unchanged pages cost no rate limit
   const base = () => config.publicOrigin + config.basePath;
   let running = null;
+  let upstream = false;      // the channel of the last check: pre-releases count too
 
   const headers = (accept) => ({ accept, 'user-agent': 'suslik-server', 'x-github-api-version': '2022-11-28',
     ...(rc.token ? { authorization: `Bearer ${rc.token}` } : {}) });
 
-  /** The repository's published releases (no drafts, no pre-releases), newest first, read page by page until
+  /** The repository's published releases of this server's channel (no drafts; pre-releases on upstream), newest first, read page by page until
    *  `enough(list)` or the list ends (at most RELEASE_PAGES pages); null when every page read is unchanged since the
    *  last remembered read. Drafts count towards GitHub's pages: CI's draft releases can fill the first ones. */
   async function releases (repo, enough) {
@@ -143,13 +147,13 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
         got = { etag: r.headers.get('etag'), count: raw.length, list: raw.filter(published).map(slim) };
         fresh.push([url, got]);
       }
-      list.push(...got.list);
+      list.push(...got.list.filter((x) => upstream || !x.prerelease));
       if (got.count < RELEASE_PAGE || enough(list)) break;
     }
     return fresh.length ? { list, fresh } : null;
   }
-  const published = (x) => x && !x.draft && !x.prerelease && Array.isArray(x.assets);
-  const slim = (x) => ({ tag_name: x.tag_name, published_at: x.published_at,
+  const published = (x) => x && !x.draft && Array.isArray(x.assets);
+  const slim = (x) => ({ tag_name: x.tag_name, published_at: x.published_at, prerelease: Boolean(x.prerelease),
     assets: x.assets.filter((a) => a && typeof a.name === 'string').map((a) => ({ id: a.id, name: a.name })) });
   const remember = (repo, got) => { for (const [url, p] of got?.fresh || []) if (p.etag) pages.set(url, p); };
   const asset = (rel, name) => rel.assets.find((a) => a.name === name);
@@ -269,6 +273,13 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
     if (running) return running;
     running = (async () => {
       const out = {};
+      // the channel now (a connector that does not answer keeps the last one); a switch reads every page again
+      const ch = await Promise.resolve().then(channel).catch(() => null);
+      if ((ch === 'upstream' || ch === 'stable') && (ch === 'upstream') !== upstream) {
+        upstream = ch === 'upstream';
+        pages.clear();
+        log(`app releases: channel ${ch}`);
+      }
       for (const [app, repo, fn] of [['android', rc.androidRepo, syncAndroid], ['mac', rc.macRepo, syncMac]]) {
         if (!repo) continue;
         try {

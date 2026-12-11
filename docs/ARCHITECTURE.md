@@ -267,7 +267,8 @@ Every workflow, generated from its header comment and triggers:
 | `images.yml` | push, schedule, workflow_dispatch, workflow_call | Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only for a full release — publish it. |
 | `install.yml` | workflow_call, push, schedule, workflow_dispatch | The from-scratch install test (scripts/e2e-install-test.sh): a nested Docker daemon with nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and the model, … |
 | `janitor.yml` | schedule, workflow_dispatch | The build server's janitor (scripts/ci-janitor.sh): what this repository's CI left on the box's shared Docker daemon, by its label suslik.ci, older than 6 hours; and a red run when the daemon's disk … |
-| `release-draft.yml` | workflow_dispatch | Build the setup assets of a release, once (contract §6), by hand. |
+| `promote.yml` | workflow_dispatch | Promote to stable (docs/UPDATES.md "Channels"): the one action that changes the stable channel. |
+| `release-draft.yml` | workflow_dispatch, workflow_call | Build the setup assets of a release, once (contract §6), by hand. |
 | `release.yml` | push | A release: push a tag `vX.Y.Z` and this writes the GitHub release — "What's new" for people, then a changelog from the conventional commit subjects since the previous tag (scripts/changelog.py) and a … |
 | `setup-e2e-sweep.yml` | schedule, workflow_dispatch | Backstop for setup-e2e: deletes whatever is left in the dedicated test project (servers, keys) and every `v*-e2e.*` pre-release older than the limit, in case a run was killed before its own cleanup. |
 | `setup-e2e.yml` | schedule, workflow_dispatch | The real end-to-end run of the setup page: creates servers in the dedicated test project, runs the whole flow headless, and deletes everything, however the run ends (the last step runs … |

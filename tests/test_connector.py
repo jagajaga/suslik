@@ -1004,6 +1004,13 @@ def test_the_http_side_wants_the_bearer_and_answers_errors_as_json(host, conn):
         assert call("GET", "/v1/updates", token="wrong")[0] == 401
         status, up = call("GET", "/v1/updates")          # Settings > Updates (scripts/updates_view.py)
         assert status == 200 and {"running", "latest", "newer", "checkedAt", "changes", "updateNow"} <= set(up)
+        assert up["channel"] == "stable"                  # the default when UPDATE_CHANNEL is unset
+        assert call("PUT", "/v1/updates/channel", {"channel": "nightly"}) == (
+            400, {"error": "channel must be stable or upstream", "code": "bad_channel"})
+        assert call("PUT", "/v1/updates/channel", {"channel": "upstream"}) == (200, {"channel": "upstream"})
+        assert host._settings["UPDATE_CHANNEL"] == "upstream"
+        assert call("GET", "/v1/updates/channel") == (200, {"channel": "upstream"})
+        assert call("GET", "/v1/updates")[1]["channel"] == "upstream"
     finally:
         srv.shutdown()
 

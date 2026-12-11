@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Promote to stable (docs/UPDATES.md "Channels"): the one action that changes the stable channel. It takes an upstream
+# build that is already published (a pre-release made by test.yml through release-draft.yml) and makes it a full
+# release and "latest". Nothing is built or uploaded: the bytes that ran upstream become stable. The public links
+# (releases/latest, setup.sh, the setup page, the landing page), new installs and every stable server's update follow.
+#
+#   gh workflow run promote.yml -R jagajaga/suslik                  # the newest upstream build
+#   gh workflow run promote.yml -R jagajaga/suslik -f tag=v1.0.412  # a given one
+name: promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The upstream build to make stable, e.g. v1.0.412 (empty: the newest)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: promote to stable
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 10
+    permissions:
+      contents: write   # edit the release: pre-release off, latest on
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Make the upstream build stable
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            TAG="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.draft | not) | select(.prerelease) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | last // empty')"
+            [ -n "$TAG" ] || { echo "no upstream build to promote" >&2; exit 1; }
+          fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not an upstream build's tag: $TAG" >&2; exit 1; }
+          read -r draft pre < <(gh release view "$TAG" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          [ "$draft" = false ] || { echo "$TAG is a draft, not a published upstream build" >&2; exit 1; }
+          [ "$pre" = true ] || echo "::notice::$TAG is already a full release; making it latest"
+          gh release edit "$TAG" --prerelease=false --latest
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          [ "$latest" = "$TAG" ] || { echo "latest is $latest, not $TAG" >&2; exit 1; }
+          echo "Stable is now **$TAG**." >> "$GITHUB_STEP_SUMMARY"

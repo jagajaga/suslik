@@ -1450,6 +1450,8 @@ offers. Read only: nothing here updates anything.
 
 ```
 GET /api/v1/updates → { server: Server | null, serverProblem: null | "not_reported" | "unreachable",
+  channel: "stable" | "upstream" | null,        // which releases this server and its apps take (docs/UPDATES.md
+                                                // "Channels"); null: an older server, show no channel row
   apps: { android: AppBuild | null, mac: AppBuild | null }, appProblems: { android: Problem, mac: Problem },
   devices: [Device] }                           // every signed-in device of this account; [] from none
 // serverProblem: why server is null. not_reported: this server does not report updates (no connector, or an older
@@ -1485,6 +1487,11 @@ Local = { changes: [{ id: "01-gmail-retry", title: text, reason: text,  // in th
                                                 // never blocked, and the update waits for nothing). The server keeps it, so every
                                                 // device shows the same; a new release that waits starts with none
   drift: bool }                                 // code changed outside the list (health is red): say so in one line
+
+PUT /api/v1/updates/channel { channel: "stable" | "upstream" }   (owner only)
+  → 200 { channel }   the server's channel now; its app builds follow at the next check (minutes)
+  400 bad_channel, 403 owner_only, 503 connector_unreachable (no connector, or an older one); 404: an older server
+  stable: the tested releases (GitHub full releases); upstream: every build of main (GitHub pre-releases)
 
 POST /api/v1/updates/local/<id> { action: "drop" | "rework" }   (owner only)
   drop   → 200 { ok }   update without this change: it stays until the next update, then it is left out

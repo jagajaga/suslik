@@ -263,6 +263,10 @@ def fresh_settings(root: str, data_root: str, uid: int, gid: int, docker_gid: st
     }
 
 
+# Which releases this server takes (docs/UPDATES.md "Channels"): stable (full releases) or upstream (every build of main).
+UPDATE_CHANNELS = ("stable", "upstream")
+
+
 def validate_settings(s: dict[str, str]) -> list[str]:
     """Problems that would make the stack unsafe or unable to start."""
     errors = []
@@ -277,6 +281,8 @@ def validate_settings(s: dict[str, str]) -> list[str]:
     mode, bind = s.get("AUTH_MODE", "local"), s.get("EDGE_BIND", "127.0.0.1")
     if mode not in ("local", "domain"):
         errors.append("AUTH_MODE must be local or domain")
+    if s.get("UPDATE_CHANNEL", "stable") not in UPDATE_CHANNELS:
+        errors.append("UPDATE_CHANNEL must be stable or upstream")
     if bind not in ("127.0.0.1", "::1", "localhost") and mode != "domain":
         errors.append("EDGE_BIND other than 127.0.0.1 needs AUTH_MODE=domain: local mode is one "
                       "password over plain HTTP and must not face a network")

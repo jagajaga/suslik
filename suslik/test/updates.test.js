@@ -20,7 +20,7 @@ const ANSWER = {
 
 function route (connect, appDir) {
   let handler;
-  registerUpdates({ get: (p, h) => { assert.equal(p, '/api/v1/updates'); handler = h; }, post: () => {} }, { connect, appDir });
+  registerUpdates({ get: (p, h) => { assert.equal(p, '/api/v1/updates'); handler = h; }, post: () => {}, put: () => {} }, { connect, appDir });
   return async (userId = 1) => {
     const reply = { status: 200, headers: {}, body: undefined,
       header (k, v) { this.headers[k] = v; return this; }, code (c) { this.status = c; return this; }, send (b) { this.body = b; return this; } };
@@ -112,6 +112,7 @@ test('GET /api/v1/updates: owner only, no-store, server null without a connector
   assert.equal(ok.body.server.latest, 'v1.3.0');
   assert.deepEqual(ok.body.apps, { android: null, mac: null });
   assert.deepEqual(calls, ['GET /v1/updates']);
+  assert.equal(ok.body.channel, null, 'a connector that does not say its channel (older)');
   const other = await get(2);
   assert.equal(other.status, 403);
   assert.equal(other.body.code, 'owner_only');
@@ -143,7 +144,7 @@ test('local changes reach the apps in the documented shape only', () => {
 
 function postRoute (connect, bridge = null) {
   let handler;
-  registerUpdates({ get: () => {}, post: (p, h) => { assert.equal(p, '/api/v1/updates/local/:id'); handler = h; } }, { connect, appDir: null, bridge });
+  registerUpdates({ get: () => {}, put: () => {}, post: (p, h) => { assert.equal(p, '/api/v1/updates/local/:id'); handler = h; } }, { connect, appDir: null, bridge });
   return async (id, action, userId = 1) => {
     const reply = { status: 200, body: undefined, code (c) { this.status = c; return this; }, send (b) { this.body = b; return this; } };
     const out = await handler({ device: { user_id: userId }, params: { id }, body: { action } }, reply);
@@ -186,4 +187,31 @@ test('a rework he asked for is the server\'s to say: asked or ready, with when; 
   assert.deepEqual(local({ state: 'ready', at: null }), { state: 'ready', at: null });
   assert.deepEqual(local({ state: 'asked', at: '2026-12-05' }), { state: 'asked', at: null });
   for (const bad of [undefined, null, 'asked', { state: 'working', at: 1 }, { at: 1 }]) assert.equal(local(bad), null);
+});
+
+test('the update channel: GET says it, PUT switches it through the connector; owner only, stable or upstream', async () => {
+  const calls = [];
+  const connect = { enabled: true, client: { call: async (m, p, b) => {
+    calls.push(`${m} ${p}${b ? ` ${b.channel}` : ''}`);
+    return p === '/v1/updates' ? { ...ANSWER, channel: 'upstream' } : { channel: b.channel };
+  } } };
+  assert.equal((await route(connect, null)()).body.channel, 'upstream');
+  let handler;
+  const heard = [];
+  registerUpdates({ get: () => {}, post: () => {}, put: (p, h) => { assert.equal(p, '/api/v1/updates/channel'); handler = h; } },
+    { connect, appDir: null, onChannel: (c) => heard.push(c) });
+  const put = async (channel, userId = 1, conn = connect) => {
+    const reply = { status: 200, body: undefined, code (c) { this.status = c; return this; }, send (b) { this.body = b; return this; } };
+    if (conn !== connect) registerUpdates({ get: () => {}, post: () => {}, put: (_p, h) => { handler = h; } }, { connect: conn, appDir: null });
+    const out = await handler({ device: { user_id: userId }, body: { channel } }, reply);
+    return { status: reply.status, body: out === reply ? reply.body : out };
+  };
+  assert.deepEqual(await put('stable'), { status: 200, body: { channel: 'stable' } });
+  assert.deepEqual(heard, ['stable']);
+  assert.equal((await put('nightly')).body.code, 'bad_channel');
+  assert.equal((await put('upstream', 2)).body.code, 'owner_only');
+  assert.deepEqual(calls, ['GET /v1/updates', 'PUT /v1/updates/channel stable'], 'nothing refused reaches the connector');
+  assert.equal((await put('upstream', 1, null)).status, 503);
+  const old = { enabled: true, client: { call: async () => { throw new ConnectError(404, 'not_found', 'not found'); } } };
+  assert.deepEqual(await put('upstream', 1, old), { status: 503, body: { error: 'not found', code: 'connector_unreachable' } });
 });
