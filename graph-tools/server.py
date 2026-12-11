@@ -345,6 +345,9 @@ def context_pointers(text: str) -> str:
 # A plain HTTP route next to /mcp, for the Suslik gateway only (it joins this compose network and
 # serves them as /api/v1/graphs/*, owner only). Not an MCP tool: the bot draws with graph_view.
 _GRAPHS = _graphs_api.Graphs(ENG, _VAULT_DIR)
+# Built at start and kept warm while the apps look; a request is served the last answer at once (graphs_api).
+if os.environ.get("GRAPHS_BACKGROUND", "1") != "0":
+    _GRAPHS.start_background()
 
 
 @mcp.custom_route("/graphs/{view}", methods=["GET"])

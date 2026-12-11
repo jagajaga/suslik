@@ -9,7 +9,8 @@
 // docs/API.md "Graphs".
 //
 // The views take seconds to build (measured live 2026-11-26: network 4–5 s, pulse 5 s, health 3.5–7.5 s, issues up to
-// 9 s), so an answer past its life is still served (`stale: true`) for up to a day while a fresh one loads behind it,
+// 9 s; 2026-12-11 on 366k facts: network 20 s, issues 15 s). graph-tools now keeps them built and answers at once with
+// its last build (`builtAt`, which becomes `cachedAt` here), and an answer past its life is still served (`stale: true`) for up to a day while a fresh one loads behind it,
 // and the section's own views (not one person's or a path) are kept in a file, so a restart of the gateway starts
 // with them instead of seconds of waiting. A fix of the people registry (forget) drops every answer and builds the
 // ones that were kept again at once, so the next request waits only for what is left of that.
@@ -171,7 +172,8 @@ export class Graphs {
       this.load(view, q, key).catch((e) => this.log(`graphs: refresh ${view}: ${e.message}`));
       return this.dress(view, hit, true);
     }
-    return this.dress(view, await this.load(view, q, key), false);
+    const fresh = await this.load(view, q, key);
+    return this.dress(view, fresh, this.now() - fresh.at >= ttl);
   }
 
   /**
@@ -206,7 +208,10 @@ export class Graphs {
     if (this.pending.has(key)) return this.pending.get(key);
     const generation = this.generation;
     const p = this.fetchView(view, q).then((body) => {
-      const entry = { at: this.now(), body, view, q };
+      // graph-tools serves its last answer at once while it builds a fresh one (`builtAt`): the answer is as old as
+      // that build, so it is shown as stale and asked for again, never passed off as new.
+      const built = Date.parse(body?.builtAt);
+      const entry = { at: Number.isFinite(built) ? Math.min(this.now(), built) : this.now(), body, view, q };
       if (generation !== this.generation) return entry; // asked before a fix: answers its own request only
       this.cache.delete(key);
       this.cache.set(key, entry);

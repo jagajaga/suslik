@@ -482,8 +482,10 @@ from Memgraph and the people registry, cached here (`src/graphs.js`: network/per
 30 min, health 1 min, issues 5 min; a copy up to a day older is served with `stale: true` while a fresh one loads,
 an older one is waited for; the section's own views (network, meetings, pulse, health, issues) are kept in
 `<data>/graphs-cache.json`, so they survive a restart of the gateway; a change to the people registry through
-`/api/v1/meetings/v1/people/…` drops them all and builds the kept ones again at once). Every answer
-carries `cachedAt` (ISO) and `stale`. Errors are `{ error, … }`: 400 bad parameter, 404 unknown person, 409 ambiguous
+`/api/v1/meetings/v1/people/…` drops them all and builds the kept ones again at once). graph-tools keeps the section's views built (at
+start, then while the apps ask for them) and answers at once with its last build while a fresh one is made behind it;
+its `builtAt` is the answer's age. Every answer carries `cachedAt` (ISO: when it was built, never later than now) and
+`stale` (older than the view's life above: an app shows it and says it is updating). Errors are `{ error, … }`: 400 bad parameter, 404 unknown person, 409 ambiguous
 name (`candidates: [{id, name, hint}]`), 502 graph query failed, 503 graph unreachable.
 
 | Endpoint | Parameters | Answer |
