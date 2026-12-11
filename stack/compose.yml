@@ -389,6 +389,7 @@ services:
       CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
       SLACK_API_ROOT: ${SLACK_API_ROOT:-}        # empty: Slack's own; the install test's stand-in otherwise (add-ons' reader)
+      ADDON_MAIL_URL: http://google-actions.addonmail:8000   # the add-ons' Gmail (google-actions on addonmail only)
       PYTHONUNBUFFERED: "1"
     working_dir: ${PROJECT_ROOT}
     volumes:
@@ -883,6 +884,7 @@ services:
       CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       TZ: ${OWNER_TZ:-UTC}
       SLACK_API_ROOT: ${SLACK_API_ROOT:-}        # empty: Slack's own; the install test's stand-in otherwise (add-ons' reader)
+      ADDON_MAIL_URL: http://google-actions.addonmail:8000   # the add-ons' Gmail (google-actions on addonmail only)
       PYTHONUNBUFFERED: "1"
     working_dir: ${PROJECT_ROOT}
     volumes:
@@ -1036,10 +1038,14 @@ services:
     cap_drop:
       - ALL
     networks:
-      - mcp
-      - egress
-      - contacts
-      - addonmail
+      mcp:
+      egress:
+      contacts:
+      # The add-ons' side reaches it by this alias, which exists on `addonmail` only: plain `google-actions` may resolve
+      # to its `egress` address, where containers cannot reach each other.
+      addonmail:
+        aliases:
+          - google-actions.addonmail
     command: ["python3", "/app/sidecar.py"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3).status==200 else 1)"]

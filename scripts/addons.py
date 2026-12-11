@@ -68,7 +68,7 @@ FILES = ("addon.py", "addon_test.py")
 SAMPLE_RE = re.compile(r"^samples/(slack|vault|gmail)\.json$")
 # Gmail: read and forwarded through the google-actions service (openclaw/skills/google-actions/addonmail.py), which
 # answers only the add-ons' trusted side, on its own network.
-MAIL_URL = "http://google-actions:8000"
+MAIL_URL = "http://google-actions.addonmail:8000"   # its alias on addonmail alone (stack/compose.yml)
 FORWARDS_A_DAY = 50                  # mailForward's perDay when the description does not say
 FORWARD_LEDGER = "trusted/forwarded.json"
 FORWARD_LOG = "trusted/forward-log.jsonl"

@@ -700,6 +700,11 @@ def test_networks_are_split():
     # the add-ons' trusted side reaches google-actions' add-on mail operations, and only those (google-actions/addonmail.py);
     # never the assistant, never a sandbox
     assert members("addonmail") == {"google-actions", "scheduler", "suslik-connect"}
+    # by an alias on that network alone: plain google-actions can resolve to its egress address, which nobody reaches
+    assert SERVICES["google-actions"]["networks"]["addonmail"]["aliases"] == ["google-actions.addonmail"]
+    for name in ("scheduler", "suslik-connect"):
+        assert SERVICES[name]["environment"]["ADDON_MAIL_URL"] == "http://google-actions.addonmail:8000"
+    assert '"http://google-actions.addonmail:8000"' in open(os.path.join(ROOT, "scripts", "addons.py")).read()
     assert SERVICES["google-actions"]["environment"]["GOOGLE_ACTIONS_ADDON_NET"] == \
         nets["addonmail"]["ipam"]["config"][0]["subnet"]
 
