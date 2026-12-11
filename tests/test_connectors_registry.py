@@ -152,6 +152,20 @@ def test_oura_connected_by_a_token_shows_its_last_run_and_memory(parts):
     assert oura["needsSignin"] is True and oura["state"] == "failed" and "sign in again" in oura["detail"]
 
 
+def test_ready_is_what_waits_never_what_is_already_in_memory(parts):
+    # The engine's status.json `ready` counts every note it knows, the ones in memory too. Added to `episodes` by the
+    # apps, a connector all in memory read "N of 2N days imported" (a second, contradicting row for one source).
+    parts.reg.set_token("oura", TOKEN)
+    out = parts.root / "oura" / "out"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "status.json").write_text(json.dumps({"at": "2026-11-27T10:00:00Z", "result": "ok", "requests": 3, "items": 9,
+                                                  "episodes": 0, "ready": 30}))
+    parts.sources.memory["cx-oura"] = True
+    for in_memory, waits in ((0, 30), (28, 2), (30, 0), (31, 0)):
+        parts.reg.episodes = lambda source, n=in_memory: n
+        assert parts.reg.memory("oura") == {"on": True, "episodes": in_memory, "ready": waits}
+
+
 def test_a_pasted_token_is_checked_sealed_and_never_answered(parts):
     for bad in ("", "short", 5, "x" * 21 + " y"):
         with pytest.raises(R.Refused) as e:

@@ -732,8 +732,13 @@ class Registry:
     def memory(self, cid: str) -> dict:
         st = orch.read_status(os.path.join(self.base(cid), "out", "status.json")) or {}
         source = source_of(self.find(cid)[0])
-        return {"on": self.sources.memory_on(source), "episodes": max(0, int(self.episodes(source) or 0)),
-                "ready": st.get("ready", 0)}
+        # `ready` is what waits to go in (docs/API.md). The engine's status.json `ready` is every note it knows
+        # (seen.json), those already in memory included: the apps add it to `episodes`, so a connector all in memory
+        # read "945 of 1,891 days imported". What waits is what it knows less what is in memory.
+        episodes = max(0, int(self.episodes(source) or 0))
+        known = st.get("ready", 0)
+        known = known if isinstance(known, int) and not isinstance(known, bool) else 0
+        return {"on": self.sources.memory_on(source), "episodes": episodes, "ready": max(0, known - episodes)}
 
     def extras(self, cid: str) -> dict:
         """The fields of spec §10 for one connector: source, auth, on, memory, lastRun, needsSignin, summary (and the

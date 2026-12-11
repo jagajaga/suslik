@@ -414,7 +414,25 @@ test('connectors are sources: cx-<id> with memory off, a switch, and their own c
   assert.ok(by['cx-oura'] && by.garmin, 'the catalog connectors and Garmin are listed too');
   assert.equal(by.garmin.memory.on, false, 'Garmin\'s memory is off by default like every connector');
   assert.equal(by.garmin.backup.word, 'sync');
-  assert.equal(Object.keys(by).filter((id) => id === 'garmin').length, 1, 'Garmin once');
+});
+
+// Each source is one row in the apps, saying one thing: the list never has an id twice, nor two sources for one
+// connector (its `more:<id>` sign-in), whichever of the host's status, the graph's catalog and the strays lists it.
+test('every source is listed once, and every connector is one source', async () => {
+  const garminInGraph = { id: 'garmin', label: 'Garmin', status: 'ok', episodes: 948, oldest: '', newest: '', how: 'x' };
+  const graphs = [
+    fakeGraphs(),
+    fakeGraphs({ health: { ...HEALTH, catalog: [...HEALTH.catalog, garminInGraph] } }),
+    fakeGraphs({ health: { ...HEALTH, catalog: [...HEALTH.catalog, garminInGraph, { ...garminInGraph, id: 'cx-garmin' }, { ...garminInGraph, id: 'cx-oura' }] } }),
+  ];
+  for (const [n, g] of graphs.entries()) {
+    const list = (await new Sources({ dir: dir(CONNECTORS_STATUS), graphs: g, clock: () => NOW }).list()).sources;
+    const ids = list.map((x) => x.id);
+    assert.deepEqual(ids, [...new Set(ids)], `case ${n}: no source twice`);
+    const links = list.map((x) => x.connection?.id).filter((id) => id?.startsWith('more:'));
+    assert.deepEqual(links, [...new Set(links)], `case ${n}: no connector behind two sources`);
+    assert.equal(ids.filter((id) => /garmin/.test(id)).length, 1, `case ${n}: Garmin once`);
+  }
 });
 
 test('PUT memory on a connector flips it and the host reads it from settings.json', async () => {
