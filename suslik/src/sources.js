@@ -80,6 +80,14 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
 const isDay = (v) => typeof v === 'string' && DATE.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
 const day = (iso) => (typeof iso === 'string' && DATE.test(iso.slice(0, 10)) ? iso.slice(0, 10) : '');
 const ts = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? t / 1000 : null; };
+/** A sentence ends once: "It failed." stays so, "It failed" gets its period, "It failed.." loses one. */
+const sentence = (text) => { const t = String(text || '').trim().replace(/[.\s]+$/, ''); return t ? `${t}.` : ''; };
+/** Why the memory import is paused (src/memory-import.js paused_reason), in the owner's words. */
+const PAUSED_WHY = {
+  subscription: 'this week\'s share of your subscription for memory imports is used up',
+  cap: 'your import cap is reached',
+  'monthly-limit': 'your monthly AI limit is reached',
+};
 // What one counted thing in memory is (its spec's `unit`; scripts/sources.py unit_of_source): a chat's day is a
 // conversation; a connector's entry is a day; anything else an item. The apps say it with their own plural words.
 export const unitOf = (id, spec) => spec?.unit || (isConnector(id, spec) ? 'day' : 'item');
@@ -150,7 +158,7 @@ export function stateOf (s, { spec, host, cat, now, checkedAt, imp = null, trans
   if (backlog && (backlog.sending || (backlog.continuous && backlog.state === 'importing'))) {
     return set('running', `${share(backlog)}; the rest is being read in now.`);
   }
-  if (lastRun && !lastRun.ok) return set('failed', `The last run failed. ${lastRun.reason}`, s.memory.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null);
+  if (lastRun && !lastRun.ok) return set('failed', `The last run failed. ${sentence(lastRun.reason)}`, s.memory.canFeedNow ? { action: 'feed-now', label: 'Feed now' } : null);
   if (s.upload && cat?.status === 'stale') return set('behind', 'The last Timeline export you sent is not in memory yet.', null);
   if (!out.count) {
     if (s.upload) return set('upload', 'Waiting for a Timeline export from your phone.', null);
@@ -371,12 +379,12 @@ export class Sources {
     for (const id of Object.keys(status.sources || {})) if (isConnector(id, this.specOf(id, status)) && !ids.includes(id) && this.specOf(id, status)) ids.push(id);
     const other = (health?.sources || []).find((s) => s.id === 'other');
     if ((other?.episodes || strays.length) && this.specOf('other', status)) ids.push('other');
-    const sources = ids.map((id) => this.shape(id, { status, health, strays }));
+    let imp = null;
+    try { imp = this.memoryImport?.view() || null; } catch (e) { this.log(`sources: memory import: ${e.message}`); }
+    const sources = ids.map((id) => this.shape(id, { status, health, strays, imp }));
     const now = Math.floor(this.clock() / 1000);
     const checkedAt = ts(health?.generatedAt || '');
     const transcription = await this.transcriptionState();
-    let imp = null;
-    try { imp = this.memoryImport?.view() || null; } catch (e) { this.log(`sources: memory import: ${e.message}`); }
     for (const s of sources) {
       s.state = stateOf(s, { spec: this.specOf(s.id, status), host: (status.sources || {})[s.id], cat: (health?.catalog || []).find((c) => c.id === s.id), now, checkedAt, imp, transcription });
       // apps released before `state` read "behind": the same decision, in its words (deprecated with it)
@@ -393,7 +401,7 @@ export class Sources {
     return s;
   }
 
-  shape (id, { status, health, strays }) {
+  shape (id, { status, health, strays, imp = null }) {
     const spec = this.specOf(id, status);
     const host = (status.sources || {})[id] || {};
     const set = this.settings(id, status);
@@ -447,12 +455,21 @@ export class Sources {
         ...(Array.isArray(b.accounts) ? { accounts: b.accounts.map((a) => String(a.email || a.label || '')) } : {}),
       };
     }
-    out.behind = cat?.status === 'stale' && out.status !== 'waiting' ? this.behind(out, host) : null;
+    out.behind = cat?.status === 'stale' && out.status !== 'waiting' ? this.behind(out, host, imp) : null;
     return out;
   }
 
   /** Why a source the graph calls behind is behind, in one sentence, and the one fix that helps (or none). */
-  behind (s, host) {
+  behind (s, host, imp = null) {
+    const b = this.behindWhy(s, host, imp);
+    // a backup that did part of its work says which part it left (WhatsApp: "Imported 2 of 3 phones; +0303's backup
+    // is still uploading from the phone."): the owner's step, named where he looks
+    const last = s.backup?.lastRun;
+    const partial = last && last.ok !== false && !last.running ? sentence(last.message) : '';
+    return partial ? { ...b, text: `${b.text} The last ${s.backup.word}: ${partial}` } : b;
+  }
+
+  behindWhy (s, host, imp) {
     const now = this.clock() / 1000;
     const graphNewest = ts(s.newest ? `${s.newest}T23:59:59Z` : '');
     if (s.memory && s.memory.on === false) {
@@ -461,9 +478,17 @@ export class Sources {
     if (s.backup && !s.backup.on) {
       return { reason: 'backup-off', text: `The ${s.backup.word} is paused, so there is nothing new to feed.`, fix: { action: 'backup-on', label: `Resume the ${s.backup.word}` } };
     }
+    // the memory import waits (its cap, or the subscription's share): nothing goes in until then, whatever the backup did
+    // (2026-12-10: WhatsApp read "the last backup failed" while two phones had imported and the feed waited a week)
+    const backlog = backlogOf(s.id, imp);
+    if (backlog && backlog.state === 'paused' && imp?.paused_until) {
+      const why = PAUSED_WHY[imp.paused_reason] || 'it waits for its cap';   // when: `until` (the apps say it in local time)
+      return { reason: 'paused', text: `Feeding into memory is paused: ${why}. What is backed up goes in by itself when it resumes.`, fix: null, until: imp.paused_until };
+    }
     const last = s.backup?.lastRun;
     if (last && !last.ok && !last.running) {
-      return { reason: 'backup-failed', text: `The last ${s.backup.word} failed${last.message ? `: ${last.message}` : ''}.`, fix: { action: 'backup-now', label: `${s.backup.word === 'sync' ? 'Sync' : 'Back up'} now` } };
+      const said = sentence(last.message);
+      return { reason: 'backup-failed', text: `The last ${s.backup.word} failed${said ? `: ${said}` : '.'}`, fix: { action: 'backup-now', label: `${s.backup.word === 'sync' ? 'Sync' : 'Back up'} now` } };
     }
     if (s.id === 'whatsapp') {
       const phones = (s.backup?.phones || []).filter((p) => !p.needsKey && p.backupDate);

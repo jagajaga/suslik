@@ -650,3 +650,26 @@ test('meetings row: no meetings service, or it fails, never breaks Data health',
   assert.equal(stateOf({ id: 'meetings', memory: { on: true } }, { spec: LEGACY_SPEC.meetings, now: NOW / 1000, transcription: { outOfCredits: true, waiting: 1 } }).why,
     'Transcription has run out of credits: 1 recording waits and is tried again every hour, so new meetings come in once credits are topped up.');
 });
+
+test('WhatsApp behind (2026-12-10): a paused feed says so; a failure ends with one period; a partial import names its phone', async () => {
+  const wa = (backup) => dir({ ...STATUS, sources: { ...STATUS.sources, whatsapp: { ...STATUS.sources.whatsapp, backup: { ...STATUS.sources.whatsapp.backup, ...backup } } } });
+  const failed = { last: { at: 1, ok: false, running: false, message: 'It stopped with an error.' } };
+  const paused = { view: () => ({ state: 'paused', paused_until: NOW / 1000 + 5 * 86_400, paused_reason: 'subscription', continuous: false,
+    live: { sending: [] }, sources: [{ id: 'whatsapp', total: 51325, done: 47149 }] }) };
+  const one = (d, memoryImport = null) => new Sources({ dir: d, graphs: fakeGraphs(), memoryImport, clock: () => NOW }).one('whatsapp');
+  let s = await one(wa(failed), paused);
+  assert.equal(s.behind.reason, 'paused', 'the feed waits: that is why memory is behind, not the backup');
+  assert.equal(s.behind.text, 'Feeding into memory is paused: this week\'s share of your subscription for memory imports is used up. What is backed up goes in by itself when it resumes.');
+  assert.equal(s.behind.until, NOW / 1000 + 5 * 86_400, 'the time goes as a field');
+  assert.equal(s.behind.fix, null, 'no button pretends to fix a cap');
+  assert.equal(s.state.why, s.behind.text);
+  s = await one(wa(failed));
+  assert.equal(s.behind.text, 'The last backup failed: It stopped with an error.');
+  s = await one(wa({ last: { at: 1, ok: false, running: false, message: 'It failed' } }));
+  assert.equal(s.behind.text, 'The last backup failed: It failed.');
+  s = await one(wa({ last: { at: 1, ok: false, running: false, message: '' } }));
+  assert.equal(s.behind.text, 'The last backup failed.');
+  s = await one(wa({ last: { at: 1, ok: true, running: false, message: 'Imported 2 of 3 phones; +0303\'s backup is still uploading from the phone.' } }), paused);
+  assert.match(s.behind.text, /^Feeding into memory is paused: .* The last backup: Imported 2 of 3 phones; \+0303's backup is still uploading from the phone\.$/);
+  for (const x of [s]) assert.doesNotMatch(x.behind.text, /\.\./);
+});
