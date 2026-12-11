@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The server's side of building the OpenClaw image on a build machine (selfadmin/remotebuild.py says why).
+
+The build machine's worker logs in with a key whose authorized_keys line runs only this script:
+
+    command="<checkout>/scripts/updates/openclaw-build-broker",restrict ssh-ed25519 AAAA... build-worker
+
+and the word it sends is read from SSH_ORIGINAL_COMMAND (or argv, from a shell):
+
+    next          the oldest open request as one JSON line, or {}; records the worker's heartbeat
+    fetch ID      a tar of what that request's build needs: openclaw-browser/ (Dockerfile, build.sh, README.md and
+                  the request's patches as openclaw-browser/patches), scripts/image_patches.py,
+                  scripts/updates/openclaw-source-patches.sh, config/instance_settings.{sh,py}. Nothing else: no
+                  setting, no secret, no state.
+    export IMAGE  `docker save` of the image a request names as the one to take Chromium from (only that one)
+    load ID       stdin is `docker save` of the image the request asked for; loaded, then refused (removed) unless
+                  it holds the OpenClaw version asked for
+    done ID       stdin is {ok, output}: the request's result, for the run that waits for it
+
+Stdlib only.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+ID = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
+IMAGE = re.compile(r"^mybot/openclaw-browser:[0-9A-Za-z._-]{1,80}$")
+RETAKE_S = 4 * 3600                       # a request taken this long ago by a worker that never answered is open again
+OUTPUT_CAP = 200_000
+VERSION_LABEL = "org.opencontainers.image.version"
+
+
+class Refused(Exception):
+    pass
+
+
+def selfadmin_dir() -> str:
+    sys.path.insert(0, os.path.join(ROOT, "scripts"))
+    import openclaw_version  # noqa: PLC0415
+    settings = openclaw_version._settings()
+    values = {k: settings.get(k) or "" for k in ("DATA_DIR",)}
+    for d in reversed(openclaw_version.selfadmin_dirs(values)):   # the data folder's, as the stack's service uses
+        if os.path.isdir(d):
+            return d
+    raise Refused("no self-administration state on this server")
+
+
+def bdir(*parts: str) -> str:
+    return os.path.join(os.environ.get("OPENCLAW_BUILD_DIR") or os.path.join(selfadmin_dir(), "openclaw-build"), *parts)
+
+
+def load(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path: str, data: dict) -> None:
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.tmp-{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, path)
+
+
+def request(rid: str) -> dict:
+    if not ID.match(rid or ""):
+        raise Refused("not a request id")
+    req = load(bdir("requests", f"{rid}.json"))
+    if req.get("id") != rid:
+        raise Refused("no such request")
+    return req
+
+
+def cmd_next(now: float) -> dict:
+    save(bdir("worker.json"), {"seen": int(now)})
+    try:
+        names = sorted(os.listdir(bdir("requests")))
+    except OSError:
+        return {}
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        req = load(bdir("requests", name))
+        taken = float(req.get("taken") or 0)
+        if not ID.match(str(req.get("id") or "")) or (taken and now - taken < RETAKE_S):
+            continue
+        req["taken"] = int(now)
+        save(bdir("requests", name), req)
+        return {k: req.get(k, "") for k in ("id", "kind", "version", "image", "chromium_from")}
+    return {}
+
+
+def allowed_patches(path: str) -> str:
+    """The request's patches folder: the live one, or a proposal's copy in the self-administration state."""
+    real = os.path.realpath(path or "")
+    roots = [os.path.realpath(os.path.join(ROOT, "openclaw-browser", "patches")),
+             os.path.realpath(os.path.join(selfadmin_dir(), "proposals"))]
+    if not os.path.isdir(real) or not any(real == r or real.startswith(r + os.sep) for r in roots):
+        raise Refused("the request's patches are not the image's patches or a proposal's")
+    return real
+
+
+def _skip(name: str) -> bool:
+    return name.startswith(".") or ".bak-" in name or name.endswith(("~", ".orig", ".rej", ".pyc")) or name == "__pycache__"
+
+
+def cmd_fetch(rid: str, out) -> None:
+    req = request(rid)
+    patches = allowed_patches(req.get("patches", ""))
+    files = [("openclaw-browser/" + n, os.path.join(ROOT, "openclaw-browser", n)) for n in ("Dockerfile", "build.sh", "README.md")]
+    files += [(p, os.path.join(ROOT, p)) for p in ("scripts/image_patches.py", "scripts/updates/openclaw-source-patches.sh",
+                                                  "config/instance_settings.sh", "config/instance_settings.py")]
+    for d, dirs, names in os.walk(patches):
+        dirs[:] = sorted(x for x in dirs if not _skip(x) and not os.path.islink(os.path.join(d, x)))
+        for n in sorted(names):
+            full = os.path.join(d, n)
+            if not _skip(n) and os.path.isfile(full) and not os.path.islink(full):
+                files.append(("openclaw-browser/patches/" + os.path.relpath(full, patches), full))
+    with tarfile.open(fileobj=out, mode="w|") as tar:
+        for arc, full in files:
+            if os.path.isfile(full) and not os.path.islink(full):
+                info = tar.gettarinfo(full, arcname=arc)
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                with open(full, "rb") as f:
+                    tar.addfile(info, f)
+
+
+def docker(*words: str, stdin=None, stdout=None) -> int:
+    return subprocess.run(["docker", *words], stdin=stdin, stdout=stdout, check=False).returncode
+
+
+def cmd_export(image: str) -> None:
+    if not IMAGE.match(image or ""):
+        raise Refused("only the gateway's own images")
+    asked = [load(bdir("requests", n)).get("chromium_from") for n in os.listdir(bdir("requests")) if n.endswith(".json")]
+    if image not in asked:
+        raise Refused("no open request takes Chromium from that image")
+    if docker("save", image, stdout=sys.stdout.buffer) != 0:
+        raise Refused("docker save failed")
+
+
+def cmd_load(rid: str, stdin) -> None:
+    req = request(rid)
+    image = str(req.get("image") or "")
+    if req.get("kind") != "build" or not IMAGE.match(image):
+        raise Refused("this request builds no image")
+    r = subprocess.run(["docker", "load"], stdin=stdin, capture_output=True, text=True, check=False)
+    loaded = re.findall(r"Loaded image: (\S+)", r.stdout)
+    if r.returncode != 0 or loaded != [image]:
+        for name in loaded:
+            docker("rmi", "-f", name, stdout=subprocess.DEVNULL)
+        raise Refused(f"the stream did not hold exactly {image}")
+    held = subprocess.run(["docker", "image", "inspect", "-f", '{{index .Config.Labels "' + VERSION_LABEL + '"}}', image],
+                          capture_output=True, text=True, check=False).stdout.strip()
+    if held != req.get("version"):
+        docker("rmi", "-f", image, stdout=subprocess.DEVNULL)
+        raise Refused(f"{image} holds OpenClaw {held or 'of no known version'}, not {req.get('version')}; removed")
+    print(f"loaded {image}")
+
+
+def cmd_done(rid: str, stdin) -> None:
+    req = request(rid)
+    try:
+        got = json.loads(stdin.read(OUTPUT_CAP * 2 + 10_000) or "{}")
+    except ValueError:
+        got = {}
+    ok = bool(got.get("ok"))
+    image = str(req.get("image") or "")
+    if ok and req.get("kind") == "build" and docker("image", "inspect", image, stdout=subprocess.DEVNULL) != 0:
+        ok, got["output"] = False, str(got.get("output") or "") + f"\nthe image {image} never reached this server"
+    save(bdir("results", f"{rid}.json"), {"id": rid, "ok": ok, "output": str(got.get("output") or "")[-OUTPUT_CAP:],
+                                          "image": image if ok else "", "at": int(time.time())})
+
+
+def main(argv: list[str]) -> int:
+    words = shlex.split(os.environ.get("SSH_ORIGINAL_COMMAND", "")) or argv
+    try:
+        if words == ["next"]:
+            print(json.dumps(cmd_next(time.time())))
+        elif len(words) == 2 and words[0] == "fetch":
+            cmd_fetch(words[1], sys.stdout.buffer)
+        elif len(words) == 2 and words[0] == "export":
+            cmd_export(words[1])
+        elif len(words) == 2 and words[0] == "load":
+            cmd_load(words[1], sys.stdin.buffer)
+        elif len(words) == 2 and words[0] == "done":
+            cmd_done(words[1], io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace"))
+        else:
+            raise Refused("usage: next | fetch ID | export IMAGE | load ID | done ID")
+    except Refused as e:
+        print(f"openclaw-build-broker: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

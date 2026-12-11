@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# The build machine's side of building the OpenClaw image for a server on the hardened layout, which never builds it
+# itself (selfadmin/remotebuild.py). Run it every minute (a systemd timer or cron) as a user of its own that may use
+# Docker; one pass takes at most one request:
+#
+#   openclaw-build-worker SERVER       SERVER: an ssh destination whose key on the server runs only
+#                                      scripts/updates/openclaw-build-broker (docs/UPDATES.md)
+#
+#   1. asks the broker for the next request (and so tells the server a build machine is there);
+#   2. fetches the request's build inputs: the Dockerfile, build.sh, the patches, the patch rules - nothing else;
+#   3. build: the gateway image with openclaw-browser/build.sh (the source patches, their tests and the derived
+#      image), Chromium taken from the image the server runs now, fetched from the server when not here;
+#      check: an image patch proposal's patches applied, built and tested (BUILD_TARGET=patched), no image;
+#   4. hands the image back (the broker loads it and checks its version) and then the result and the output.
+#
+# Builds run in a BuildKit builder of their own with capped memory and CPU (scripts/updates/openclaw-source-patches.sh;
+# OPENCLAW_PATCH_BUILD_MEMORY, OPENCLAW_PATCH_BUILD_CPUS), and the whole pass under nice.
+set -euo pipefail
+
+SERVER="${1:?usage: openclaw-build-worker SERVER}"
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=20 "$SERVER")
+LOCK="${XDG_RUNTIME_DIR:-/tmp}/openclaw-build-worker.lock"
+exec 9>"$LOCK"
+flock -n 9 || exit 0                                    # the previous pass is still building
+
+job="$("${SSH[@]}" next)"
+field() { python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get(sys.argv[2], ""))' "$job" "$1"; }
+id="$(field id)"
+[ -n "$id" ] || exit 0
+kind="$(field kind)" version="$(field version)" image="$(field image)" chromium_from="$(field chromium_from)"
+[[ $id =~ ^[A-Za-z0-9_-]{6,64}$ && $version =~ ^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,3}$ ]] || { echo "bad request" >&2; exit 1; }
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-build.XXXXXX")"
+helper="openclaw-build-chromium-$id"
+# shellcheck disable=SC2329  # the EXIT trap runs it
+cleanup() { docker rm -f "$helper" >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+"${SSH[@]}" fetch "$id" | tar -x -C "$WORK" --no-same-owner --no-same-permissions
+chmod +x "$WORK/openclaw-browser/build.sh" "$WORK/scripts/updates/openclaw-source-patches.sh"
+
+rc=0
+env=(OPENCLAW_FROM="ghcr.io/openclaw/openclaw:$version" BUILD_CTX="$WORK/ctx")
+if [ "$kind" = check ]; then
+  env+=(BUILD_TARGET=patched OPENCLAW_IMAGE="mybot/openclaw-patch-check:$id")
+else
+  if ! docker image inspect "$chromium_from" >/dev/null 2>&1; then
+    "${SSH[@]}" export "$chromium_from" | docker load >/dev/null || rc=1
+  fi
+  # build.sh fixes Chromium's helper bits in a running gateway first; here that is a stopped copy of the old image.
+  [ "$rc" -ne 0 ] || docker run -d --name "$helper" --network none --entrypoint sleep "$chromium_from" 7200 >/dev/null || rc=1
+  env+=(CHROMIUM_FROM_IMAGE="$chromium_from" OPENCLAW_IMAGE="$image" OPENCLAW_CONTAINER="$helper")
+fi
+if [ "$rc" -eq 0 ]; then
+  env "${env[@]}" nice -n 10 bash "$WORK/openclaw-browser/build.sh" > "$WORK/output.txt" 2>&1 || rc=$?
+else
+  echo "could not get the image to take Chromium from ($chromium_from)" > "$WORK/output.txt"
+fi
+if [ "$rc" -eq 0 ] && [ "$kind" = build ]; then
+  docker save "$image" | "${SSH[@]}" load "$id" >> "$WORK/output.txt" 2>&1 || rc=$?
+  # keep the image just built: the next update takes its Chromium from it; older gateway images go
+  docker images --format '{{.Repository}}:{{.Tag}}' 'mybot/openclaw-browser' | grep -vxF "$image" \
+    | xargs -r docker rmi >/dev/null 2>&1 || true
+fi
+python3 -c 'import json,sys; print(json.dumps({"ok": sys.argv[1] == "0", "output": open(sys.argv[2], errors="replace").read()[-200000:]}))' \
+  "$rc" "$WORK/output.txt" | "${SSH[@]}" "done" "$id"
+exit "$rc"

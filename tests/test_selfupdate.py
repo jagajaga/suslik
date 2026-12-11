@@ -696,3 +696,76 @@ def test_on_the_hardened_layout_the_switch_goes_through_the_stack_entry_point(up
     run.up()
     assert any(c[:2] == ["docker", "exec"] and c[3:6] == ["scripts/stack", "up", "-d"] and c[-1] == "openclaw-gateway"
                for c in upd.host.calls)
+
+
+# ----------------------------------------------------------------------------- the hardened layout
+
+@pytest.fixture
+def hard(upd, monkeypatch):
+    """The hardened layout: the image setting in config/instance.env, the build on the build machine."""
+    from selfadmin import remotebuild
+    monkeypatch.setenv("STACK_LAYOUT", "hardened")
+    store.settings.reload()
+    selfupdate.env_set("OPENCLAW_IMAGE", OLD_IMAGE)
+    store.save_json(remotebuild.bdir("worker.json"), {"seen": int(upd.clock[0])})
+    answers = {}
+
+    def sleep(seconds):                     # the build machine answers while the run waits
+        for name in os.listdir(remotebuild.bdir("requests")):
+            req = store.load_json(remotebuild.bdir("requests", name), {})
+            if req.get("id") and not os.path.exists(remotebuild.bdir("results", name)):
+                answers[req["id"]] = req
+                ok = "build" not in upd.world.fail
+                out = ("IMAGE-PATCH telegram-managed-bots: applied\n" if ok else
+                       "IMAGE-PATCH telegram-managed-bots: failed: bot-core.ts: anchor X is gone\n")
+                store.save_json(remotebuild.bdir("results", name), {"id": req["id"], "ok": ok, "output": out})
+    upd.host.sleep = sleep
+    upd.answers = answers
+    return upd
+
+
+def test_hardened_keeps_the_image_setting_where_the_stack_reads_it(hard):
+    assert selfupdate.env_get("OPENCLAW_IMAGE") == OLD_IMAGE
+    assert f"OPENCLAW_IMAGE={OLD_IMAGE}" in open(os.environ["MYBOT_INSTANCE_ENV"]).read()
+    assert read(hard, ".env") == ENV_FILE                                   # .env is not touched
+
+
+def test_hardened_update_builds_on_the_build_machine_and_switches_through_the_stack(hard):
+    job = job_for(hard)
+    out = selfupdate.Run(hard, job).go()
+    assert out["outcome"] == "updated", out
+    req = hard.answers[job["id"]]
+    assert req["kind"] == "build" and req["version"] == NEW and req["chromium_from"] == OLD_IMAGE
+    assert req["image"] == f"{selfupdate.IMAGE}:{NEW}"
+    assert not hard.host.ran("env")                                          # nothing was built on this server
+    assert selfupdate.env_get("OPENCLAW_IMAGE") == f"{selfupdate.IMAGE}:{NEW}"
+    run = next(c for c in hard.host.calls if c[:2] == ["docker", "run"])
+    assert "no-new-privileges:true" in run and f"com.docker.compose.project={execute.project()}" in run
+    assert any(c[:2] == ["docker", "exec"] and "scripts/stack" in c for c in hard.host.calls)
+    assert selfupdate.patches_status()["at_last_build"] == [{"name": "telegram-managed-bots", "state": "applied"}]
+
+
+def test_hardened_build_failure_names_the_patch_and_changes_nothing(hard):
+    hard.world.fail.add("build")
+    out = selfupdate.Run(hard, job_for(hard)).go()
+    assert out["outcome"] == "failed" and out["why"].startswith("patch telegram-managed-bots: bot-core.ts: anchor X is gone")
+    assert selfupdate.env_get("OPENCLAW_IMAGE") == OLD_IMAGE
+
+
+def test_hardened_rollback_puts_the_setting_back(hard):
+    hard.world.fail.add("turn")
+    out = selfupdate.Run(hard, job_for(hard)).go()
+    assert out["outcome"] == "rolled_back" and selfupdate.env_get("OPENCLAW_IMAGE") == OLD_IMAGE
+
+
+def test_hardened_needs_a_build_machine_and_starts_the_run_in_the_scheduler(hard):
+    from selfadmin import remotebuild
+    store.save_json(remotebuild.bdir("worker.json"), {"seen": 0})
+    with pytest.raises(Refused, match="no build machine"):
+        selfupdate.require_free(hard)
+    store.save_json(remotebuild.bdir("worker.json"), {"seen": int(hard.clock[0])})
+    selfupdate.require_free(hard)
+    assert selfupdate.launch(hard.host, "ab" * 10)
+    call = hard.host.calls[-1]
+    assert call[:4] == ["docker", "exec", "-d", "-w"] and call[5] == execute.container("scheduler")
+    assert call[-1] == "ab" * 10 and call[-2].endswith("scripts/updates/openclaw-self-update")
