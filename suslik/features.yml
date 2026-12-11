@@ -68,6 +68,17 @@ features:
     mac: done
     ios: done
     notes: "Mac: Archive place in the sidebar, Ctrl-Cmd-A"
+  - id: chats.tidy_now
+    title: "Tidy chats now: the chat list menu previews what Suslik would archive (reasons, Keep per chat), one tap archives, Undo for 10 s"
+    android: done
+    mac: done
+    ios: done
+    notes: "Mac: chat list toolbar menu and Cmd-Shift-T"
+  - id: chats.auto_archive_level
+    title: "Auto-archive level: Gentle, Normal or Aggressive (Settings, Chats)"
+    android: done
+    mac: done
+    ios: done
   - id: chats.actions
     title: "Per-chat menu: pin, rename, mute, mark read/unread, archive, delete"
     android: done

@@ -877,8 +877,18 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     });
     api.post('/api/v1/organiser/undo', async (req) => {
       const b = req.body || {};
-      return b.filed ? needOrganiser().undoFiled(req.device.user_id, b.filed) : needOrganiser().undo(req.device.user_id, { run: b.run, chatId: b.chatId });
+      return b.filed ? needOrganiser().undoFiled(req.device.user_id, b.filed) : needOrganiser().undo(req.device.user_id, { run: b.run, chatId: b.chatId, job: b.job === true });
     });
+    // "Tidy chats now": a fresh preview at his level (nothing is archived before approve).
+    api.post('/api/v1/organiser/tidy', async (req) => needOrganiser().tidy(req.device.user_id));
+    // Settings ▸ Chats ▸ Auto-archive: gentle | normal | aggressive.
+    api.put('/api/v1/organiser/level', async (req) => {
+      const v = needOrganiser().setLevel(req.device.user_id, String((req.body || {}).level || ''));
+      if (!v) throw new BridgeError(400, 'level is one of gentle, normal, aggressive');
+      return v;
+    });
+    // What a level would archive now, as counts only (no titles).
+    api.get('/api/v1/organiser/dry-run', async (req) => needOrganiser().dryRun(req.device.user_id, String(req.query?.level || '')));
     api.put('/api/v1/organiser/keep/:chatId', async (req) => needOrganiser().keepVisible(req.device.user_id, req.params.chatId, true));
     api.delete('/api/v1/organiser/keep/:chatId', async (req) => needOrganiser().keepVisible(req.device.user_id, req.params.chatId, false));
     api.get('/api/v1/folders/suggestions', async (req) => ({ suggestions: needFolders().suggestionsJson(req.device.user_id) }));

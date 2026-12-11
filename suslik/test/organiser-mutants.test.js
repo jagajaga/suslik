@@ -10,6 +10,7 @@ import { guards } from './organiser-guards.js';
 
 const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const O = 'organiser.js';
+const R = 'archive-rules.js';
 const MUTANTS = [
   ['hard guards hold whatever the model says', O, "if (chat.pin_rank > 0) return 'pinned';", ''],
   ['hard guards hold whatever the model says', O, "if (this.db.prepare('SELECT 1 FROM messages WHERE chat_id = ? AND favourite_at > 0').get(chat.id)) return 'favourite message';", ''],
@@ -39,6 +40,43 @@ const MUTANTS = [
   ['a failure half way is told as it is', O, "this.setJob(userId, { ...job, error: clip(e.message || String(e), 80) });", 'job.left.shift(); job.done++; this.setJob(userId, job); continue;'],
   ['a failure half way is told as it is', O, 'const r = await this.archiveItems(userId, [it], job.run);', 'const r = await this.archiveItems(userId, [it]);'],
   ['a restart carries on the archiving', O, 'if (job && !job.error) this.startJob(u);', ''],
+  // The smart levels.
+  ['open-loop chats are never archived', O, "return 'inbox';", "return '';"],
+  ['open-loop chats are never archived', O, "if (sendAction(JSON.parse(k.spec))) return 'send card';", 'void k;'],
+  ['open-loop chats are never archived', O, "if (cards.some((k) => (k.message_id || last.id) > hisLast)) return 'card';", ''],
+  ['open-loop chats are never archived', O, "if (last.role === 'user') return 'his last word';", ''],
+  ['open-loop chats are never archived', O, "last.id > Math.max(hisLast, chat.last_read_id || 0)) return 'unread reply';", "false) return 'unread reply';"],
+  ['open-loop chats are never archived', O, "{ add('question'); continue; }", '{ void 0; }'],
+  ['open-loop chats are never archived', O, "} else if (a) { add(a === 'promise' ? 'his promise' : 'waits for him'); continue; }", '}'],
+  ['open-loop chats are never archived', O, 'p.archive = await this.withoutLoops(userId, p.archive, p.counts);', ''],
+  ['open-loop chats are never archived', O, "out.set(id, c.waits === false && c.promise === false ? '' : c.promise === true && c.waits !== true ? 'promise' : 'waits');", "out.set(id, c.waits === true ? 'waits' : '');"],
+  ['his own markers are never archived', O, "if (chat.marked_unread) return 'marked unread';", ''],
+  ['his own markers are never archived', O, "AND f.origin = 'manual'\").get(chat.id)) return 'his own folder';", "AND f.origin = 'manual'\").get(chat.id)) return '';"],
+  ['his own markers are never archived', O, "if (st && this.seriesHeads(chat.user_id).get(st)?.id === chat.id) return 'newest of a series';", ''],
+  ['a chat goes by its own rhythm', R, 'if (quiet < Math.max(c.mult * s.rhythm, c.floor) * k) return null;', 'if (quiet < c.floor * k) return null;'],
+  ['a chat goes by its own rhythm', R, 'aggressive: { feed: 2, muted: 2, oneOff: 5, mult: 2.5, floor: 4, noRhythm: 14 },', 'aggressive: { feed: 2, muted: 2, oneOff: 5, mult: 2.5, floor: 21, noRhythm: 14 },'],
+  ['feeds go fast unless he reads them', R, 'if ((s.opensRecent || 0) >= ACTIVE_OPENS) return null; // a feed he reads', ''],
+  ['feeds go fast unless he reads them', R, 'if (s.telegram) {', 'if (false) {'],
+  ['feeds go fast unless he reads them', R, "if (bound || series || eng.writes === 0) return 'feed';", "if (bound || series) return 'feed';"],
+  ['feeds go fast unless he reads them', R, 'const startsTurn = !prev || m.date - prev.date > TURN_GAP;', "const startsTurn = !prev || (prev.role !== 'user' && m.date - prev.date > TURN_GAP);"],
+  ['clocks count his active days', R, 'const active = s.active ||', 'const active = null ||'],
+  ['people and what is coming up keep a chat', O, '>= CLOSE_RANK)) { counts.people++; continue; }', '>= 2)) { counts.people++; continue; }'],
+  ['people and what is coming up keep a chat', O, 'if (soon) { counts.upcoming++; continue; }', ''],
+  ['people and what is coming up keep a chat', O, 'if (unchecked) { counts.upcomingUnchecked++; continue; }', ''],
+  ['people and what is coming up keep a chat', R, ".split(' ').filter(Boolean).length >= 2 &&", ".split(' ').filter(Boolean).length >= 1 &&"],
+  ['reference chats stay unless he tidies', O, 'if (reference && !manual) { counts.reference++; continue; }', ''],
+  ['a kept reason never comes back', O, 'if (kept.length && !manual) { counts.keptByHim++; continue; }', ''],
+  ['a kept reason never comes back', R, 'const go = (code, reason) => (kept.has(code) ? null : { code, reason });', 'const go = (code, reason) => ({ code, reason });'],
+  ['a kept reason never comes back', O, '        else this.rejectReason(it.chatId, it.code);', ''],
+  ['a kept reason never comes back', O, "    this.rejectReason(id, meta.code);\n    this.emit(chat.user_id);", '    this.emit(chat.user_id);'],
+  ['a kept reason never comes back', O, '        this.rejectReason(r.chat_id, m.code);', ''],
+  ['the model is asked only within the memory share', O, 'if (!this.shareLeft()) {', 'if (false) {'],
+  ['the model is asked only within the memory share', O, 'if (meta.loop_msg === lastId) out.set(x.chat.id, meta.loop);', 'if (false) out.set(x.chat.id, meta.loop);'],
+  ['the model is asked only within the memory share', O, 'if (Number(st.total) >= HARD_STOP) return false;', ''],
+  ['a raised level previews first', O, 'if (levelRank(st.level) > levelRank(st.level_ok)) {', 'if (false) {'],
+  ['tidy undo puts back its own run', O, 'if (this.cancelled.has(userId)) {', 'if (false) {'],
+  ['tidy undo puts back its own run', O, "if (teach) for (const it of j.left || []) this.rejectReason(it.chatId, it.code);", ''],
+  ['every archive has a plain reason', O, 'reason: clip(x.d.reason, 60),', "reason: `${x.d.reason} since 2026-01-01`,"],
 ];
 
 for (const [guard, file, from, to] of MUTANTS) {
