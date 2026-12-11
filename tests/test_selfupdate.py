@@ -668,3 +668,31 @@ def test_the_host_shell_rebuilds_the_running_version_with_the_patches_and_switch
     assert selfupdate.env_get("OPENCLAW_IMAGE").startswith(f"{selfupdate.IMAGE}:{OLD}-p")
     assert steps(upd)[:3] == ["pull", "build", "rehearse"] and "up" in steps(upd)
     assert "Rebuilt OpenClaw " + OLD in capsys.readouterr().out
+
+
+def test_status_takes_the_source_patches_from_the_running_image_however_it_was_switched(upd):
+    folder = upd.root / "openclaw-browser" / "patches"
+    folder.mkdir()
+    (folder / "series").write_text("telegram-managed-bots\n")
+    world = upd.world
+
+    def script(argv):
+        if argv[:2] == ["docker", "exec"] and argv[3:] == ["cat", selfupdate.RUNNING_STATES]:
+            return 0, "IMAGE-PATCH telegram-managed-bots: applied\n"
+        return world(argv)
+    upd.host.script = script
+    st = selfupdate.patches_status(upd.host)                 # no build record at all: switched by hand
+    assert st["at_last_build"] == [{"name": "telegram-managed-bots", "state": "applied"}]
+    assert st["not_built_yet"] == [] and st["in_running_image"][0]["state"] == "applied"
+    res = send(upd, "openclaw.update.status")[1]
+    assert res["data"]["patches"]["not_built_yet"] == []
+    upd.host.script = world                                  # an image without the record: nothing claimed
+    assert selfupdate.patches_status(upd.host)["not_built_yet"] == ["telegram-managed-bots"]
+
+
+def test_on_the_hardened_layout_the_switch_goes_through_the_stack_entry_point(upd, monkeypatch):
+    monkeypatch.setattr(execute, "layout", lambda: "hardened")
+    run = selfupdate.Run(upd, job_for(upd))
+    run.up()
+    assert any(c[:2] == ["docker", "exec"] and c[3:6] == ["scripts/stack", "up", "-d"] and c[-1] == "openclaw-gateway"
+               for c in upd.host.calls)

@@ -602,7 +602,12 @@ class Run:
                 os.chmod(os.path.join(self.backup, name), 0o600)
 
     def up(self) -> bool:
-        rc, out = self.host.run(["docker-compose", "up", "-d", "--no-deps", SERVICE], timeout=600)
+        if execute.layout() == "hardened":                  # the stack's own entry point, in the scheduler
+            argv = ["docker", "exec", execute.container("scheduler"), "scripts/stack", "up", "-d", "--no-build",
+                    "--no-deps", SERVICE]
+        else:
+            argv = ["docker-compose", "up", "-d", "--no-deps", SERVICE]
+        rc, out = self.host.run(argv, timeout=600)
         return rc == 0 and execute._wait_running(self.host, gateway(), HEALTH_LIMIT)
 
     def switch(self) -> None:
@@ -925,8 +930,26 @@ def v_update(ops, args):
          "whats_new": [notes_url(v) for v in job["passes"][-5:]]}, None
 
 
-def patches_status() -> dict:
-    """The image's patches and each one's state at the last build (or 'not built yet' for a patch added since)."""
+RUNNING_STATES = "/app/.suslik-image-patches.txt"    # written into the image by openclaw-source-patches.sh
+
+
+def running_image_patches(host) -> list[dict] | None:
+    """The source patches the running gateway's image was built with, read from the image itself; None when the
+    gateway does not answer. However the image got there (this update, the host's shell, a hand switch), this is
+    what runs."""
+    rc, out = host.run(["docker", "exec", gateway(), "cat", RUNNING_STATES], timeout=30)
+    if rc != 0:
+        rc, _ = host.run(["docker", "exec", gateway(), "true"], timeout=30)
+        return [] if rc == 0 else None                      # an image without source patches says nothing
+    try:
+        return patch_rules().states_from_output(out)
+    except (OSError, ImportError, SyntaxError):
+        return None
+
+
+def patches_status(host=None) -> dict:
+    """The image's patches and each one's state at the last build (or 'not built yet' for a patch added since).
+    With `host`, the running image's own record wins for the source patches it names."""
     last = store.load_json(udir("patches.json"), {})
     out = {"at_last_build": [], "how": ("applied: in the image; skipped-upstream-has-it: upstream has it now, propose "
                                         "removing the patch (code.propose deleting its folder and its series line); "
@@ -939,6 +962,12 @@ def patches_status() -> dict:
         names = patch_rules().series(folder)
     except Exception:                                       # no image of our own, or a series that does not parse
         names = []
+    running = running_image_patches(host) if host is not None else None
+    if running:
+        out["in_running_image"] = running
+        merged = {p.get("name"): p for p in out["at_last_build"]}
+        merged.update({p["name"]: p for p in running})
+        out["at_last_build"] = list(merged.values())
     known = {p.get("name") for p in out["at_last_build"]}
     out["source_patches"] = names
     out["not_built_yet"] = [n for n in names if n not in known]
@@ -947,7 +976,7 @@ def patches_status() -> dict:
 
 def v_status(ops, args):
     now = ops.now()
-    out: dict = {"last_or_running": public_status(now), "patches": patches_status()}
+    out: dict = {"last_or_running": public_status(now), "patches": patches_status(ops.host)}
     running = running_version(ops.host)
     stable = stable_versions()
     out["running"] = vstr(running) if running else None
