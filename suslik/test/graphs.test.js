@@ -122,6 +122,32 @@ test('answers are cached per view and query, served stale while a fresh one load
   assert.equal(up.calls.length, 5);
 });
 
+test('an answer graph-tools built earlier is as old as its build: stale, asked again, never passed off as new', async () => {
+  let now = Date.parse('2026-12-11T12:00:00Z');
+  let builtAt = '2026-12-11T11:40:00Z';                 // graph-tools served its 20-minute-old build at once
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    return new Response(JSON.stringify({ view: 'health', builtAt }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const g = new Graphs({ url: 'http://g', fetchImpl, now: () => now });
+  const first = await g.get('health');
+  assert.equal(first.cachedAt, '2026-12-11T11:40:00.000Z');
+  assert.equal(first.stale, true);
+  builtAt = '2026-12-11T12:00:00Z';                     // meanwhile it built a fresh one
+  assert.equal((await g.get('health')).stale, true);    // still the old one, asked for again behind it
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(calls.length, 2);
+  const next = await g.get('health');
+  assert.equal(next.stale, false);
+  assert.equal(next.cachedAt, '2026-12-11T12:00:00.000Z');
+  builtAt = '2026-12-11T12:05:00Z';                     // a clock ahead of the gateway's never makes it newer than now
+  now += 2 * 60_000;
+  await g.get('health');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await g.get('health')).cachedAt, new Date(now).toISOString());
+});
+
 test('the section\'s views survive a restart (cache file); a person\'s ties do not; a broken file is an empty cache', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-graphs-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

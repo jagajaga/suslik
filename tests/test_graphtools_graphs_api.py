@@ -600,3 +600,156 @@ def test_a_connector_fed_but_empty_is_waiting_not_manual(tmp_path):
     assert (cat["garmin"]["status"], cat["garmin"]["memoryOn"]) == ("waiting", True)
     assert cat["garmin"]["note"].startswith("Not in memory yet: feeding is on.")
     assert (cat["cx-oura"]["status"], cat["cx-oura"]["memoryOn"]) == ("off", False)
+
+
+# ── the page never waits on a rebuild: stale-while-revalidate, one build per key, warm views ─────────
+# Measured live 2026-12-11 (366k facts): a cold network took 20 s (who shares which chat: 14 s re-reading the chat
+# notes), issues 15 s, health 4-13 s every minute. A built view is now served at once and rebuilt behind it.
+
+class _Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def _swr(monkeypatch, background=True):
+    clock = _Clock()
+    monkeypatch.setattr(GA.time, "monotonic", clock)
+    gr = _graphs(NW.PersonGraph())
+    gr._not_people = lambda: frozenset()
+    if background:
+        gr._behind = GA.queue.Queue()                  # the worker's queue, drained by hand below
+    return gr, clock
+
+
+def _drain(gr):
+    gr._tl.behind = True
+    try:
+        while not gr._behind.empty():
+            key, ttl, build = gr._behind.get_nowait()
+            gr._queued.discard(key)
+            gr._cached(key, ttl, build)
+    finally:
+        gr._tl.behind = False
+
+
+def test_an_expired_view_is_served_at_once_and_rebuilt_behind_it(monkeypatch):
+    gr, clock = _swr(monkeypatch)
+    built = []
+    build = lambda: built.append(1) or f"v{len(built)}"                      # noqa: E731
+    assert gr._cached("health", 60, build) == "v1"                             # never built: the caller waits once
+    clock.t += 61
+    assert gr._cached("health", 60, build) == "v1" and built == [1]            # expired: the old one, no waiting
+    assert gr._cached("health", 60, build) == "v1" and gr._behind.qsize() == 1  # queued once, not per request
+    _drain(gr)
+    assert built == [1, 1] and gr._cached("health", 60, build) == "v2"
+
+
+def test_without_the_worker_an_expired_view_is_built_by_the_caller(monkeypatch):
+    gr, clock = _swr(monkeypatch, background=False)
+    n = []
+    assert gr._cached("k", 60, lambda: n.append(1) or len(n)) == 1
+    clock.t += 61
+    assert gr._cached("k", 60, lambda: n.append(1) or len(n)) == 2
+
+
+def test_concurrent_requests_for_a_cold_view_share_one_build(monkeypatch):
+    import threading
+    gr = _graphs(NW.PersonGraph())
+    gr._not_people = lambda: frozenset()
+    started, release, builds = threading.Event(), threading.Event(), []
+
+    def build():
+        builds.append(1)
+        started.set()
+        release.wait(5)
+        return "net"
+    out = []
+    first = threading.Thread(target=lambda: out.append(gr._cached("network", 600, build)))
+    first.start()
+    assert started.wait(5)
+    second = threading.Thread(target=lambda: out.append(gr._cached("network", 600, build)))
+    second.start()
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert out == ["net", "net"] and builds == [1]
+
+
+def test_a_failed_build_reaches_every_waiter_and_is_tried_again(monkeypatch):
+    gr, _ = _swr(monkeypatch, background=False)
+
+    def boom():
+        raise RuntimeError("graph down")
+    with pytest.raises(RuntimeError):
+        gr._cached("k", 60, boom)
+    assert gr._cached("k", 60, lambda: "ok") == "ok" and gr._flights == {}
+
+
+def test_every_answer_says_when_it_was_built_not_when_it_was_served(monkeypatch):
+    gr, clock = _swr(monkeypatch)
+    wall = [1_800_000_000.0]
+    monkeypatch.setattr(GA.time, "time", lambda: wall[0])
+    gr.health = lambda: gr._cached("health", 60, lambda: {"view": "health"})
+    first = gr.handle("health", {})
+    assert first["builtAt"] == "2027-01-15T08:00:00Z" and "builtAt" not in gr._cache["health"][1]
+    clock.t += 30
+    wall[0] += 30
+    assert gr.handle("health", {})["builtAt"] == "2027-01-15T08:00:00Z"   # still fresh: as old as it is
+    clock.t -= 30
+    wall[0] -= 30
+    clock.t += 600
+    wall[0] += 600
+    later = gr.handle("health", {})                                           # served stale, 10 minutes old
+    assert later["builtAt"] == "2027-01-15T08:00:00Z"
+    _drain(gr)
+    assert gr.handle("health", {})["builtAt"] == "2027-01-15T08:10:00Z"
+
+
+def test_nested_values_do_not_make_a_view_look_older(monkeypatch):
+    gr, clock = _swr(monkeypatch, background=False)
+    gr._cached("history", 3600, lambda: 1)                                  # an hour-long count, built long ago
+    clock.t += 1000
+    gr._tl.built = None
+    gr._cached("health", 60, lambda: gr._cached("history", 3600, lambda: 2))
+    assert gr._tl.built == clock.t
+
+
+def test_the_worker_keeps_the_asked_views_warm_and_rests_when_nobody_looks(monkeypatch):
+    gr, clock = _swr(monkeypatch)
+    seen = []
+    monkeypatch.setattr(GA.Graphs, "_view", lambda self, view, q: seen.append((view, q)) or {})
+    gr.handle("network", {"limit": "250"})
+    gr.handle("person", {"id": "p_1"})                                       # one person's view is not kept warm
+    seen.clear()
+    assert gr.warm(idle=3600) == ["network"] and seen == [("network", {"limit": "250"})]
+    clock.t += 3601
+    seen.clear()
+    assert gr.warm(idle=3600) == [] and seen == []
+
+
+def test_start_background_builds_the_section_s_views_at_start(monkeypatch):
+    gr = _graphs(NW.PersonGraph())
+    done = __import__("threading").Event()
+    seen = []
+
+    def view(self, v, q):
+        seen.append(v)
+        if len(seen) == len(GA.WARM_VIEWS):
+            done.set()
+        return {}
+    monkeypatch.setattr(GA.Graphs, "_view", view)
+    gr.start_background(warm_every=3600)
+    assert done.wait(5) and sorted(seen) == sorted(GA.WARM_VIEWS)
+
+
+def test_health_counts_recent_writes_per_namespace_as_the_rows_did():
+    now = datetime(2026, 11, 19, 6, 0, tzinfo=timezone.utc)
+    rows = [{"g": "gmail_a", "c": 5, "newest": "2026-11-18T07:00:00Z", "written": "2026-11-18T12:00:00Z"}]
+    each = [{"g": "gmail_a", "at": "2026-11-18T12:00:00Z"}, {"g": "gmail_a", "at": "2026-11-13T12:00:00Z"}]
+    summed = [{"g": "gmail_a", "n": 2, "n24": 1}]
+    a, b = (GA.health_from(rows, r, set(), now, {}, {}, None, None, modules={"gmail"}) for r in (each, summed))
+    pick = lambda h: next((s["written7d"], s["written24h"]) for s in h["sources"] if s["id"] == "email")  # noqa: E731
+    assert pick(a) == pick(b) == (2, 1)

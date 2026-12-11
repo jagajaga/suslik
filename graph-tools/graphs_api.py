@@ -28,7 +28,9 @@ from __future__ import annotations
 import json
 import math
 import os
+import queue
 import re
+import sys
 import threading
 import time
 from collections import Counter, defaultdict
@@ -47,6 +49,20 @@ CIRCLE_LEADS = 2                   # network: each circle's most important peopl
 MAX_GROUPS = 8                     # colour slots; circles past these are grey (group -1)
 LABEL_MAX = 24
 VIEWS = ("network", "person", "path", "meetings", "pulse", "health", "issues")
+# the Graphs section's own views (not one person's or a path): built at start and kept warm while the apps look
+WARM_VIEWS = tuple(v for v in VIEWS if v not in ("person", "path"))   # person, path: one question each
+WARM_EVERY_S = 120.0               # how often the worker rebuilds what expired of them
+WARM_IDLE_S = 2 * 3600.0           # ... while the apps asked for them this recently
+
+
+class _Flight:
+    """One build of a cached value that other callers wait for."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.value = None
+        self.error: BaseException | None = None
+        self.at = 0.0
 
 
 class ApiError(Exception):
@@ -586,7 +602,6 @@ class Graphs:
 
     PULSE_TTL = 1800.0
     ISSUES_TTL = 600.0
-    HEALTH_TTL = 60.0
     MEETINGS_TTL = 300.0
 
     CONTEXTS_TTL = 600.0
@@ -613,6 +628,13 @@ class Graphs:
         self._totals: dict = {}
         # facts removed from the review of dates, one JSON line each, so they can be put back (next to the people db)
         self.removed_file = os.environ.get("GRAPHS_REMOVED_FACTS", "/people-db/removed-facts.jsonl")
+        # Stale-while-revalidate (start_background): a request never waits on a rebuild once a view was built;
+        # one worker thread rebuilds what expired, and keeps the views the apps asked for warm.
+        self._flights: dict = {}                # key -> _Flight: one build per key, the others wait for it
+        self._behind: queue.Queue | None = None
+        self._queued: set = set()
+        self._asked: dict = {}                  # (view, query) -> when the apps last asked (monotonic)
+        self._tl = threading.local()
 
     # ── who actually shares a place with whom (evidence.py) ───────────────────────────────────────
     def contexts(self) -> _ev.Contexts:
@@ -827,8 +849,23 @@ class Graphs:
 
     # one answer per view; ApiError for 4xx/5xx
     def handle(self, view: str, q: dict) -> dict:
+        """One view's answer, with `builtAt`: when it was built (a cached answer is served at once while a fresh
+        one is built behind it, so the gateway and the apps can say how old it is)."""
         if view not in VIEWS:
             raise ApiError(404, "there is no such memory view", views=list(VIEWS))
+        if view in WARM_VIEWS:
+            with self._lock:
+                self._asked[(view, tuple(sorted(q.items())))] = time.monotonic()
+        self._tl.built = None
+        body = self._view(view, q)
+        built = self._tl.built
+        out = dict(body)
+        out["builtAt"] = datetime.fromtimestamp(
+            time.time() - (time.monotonic() - built if built is not None else 0), tz=timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return out
+
+    def _view(self, view: str, q: dict) -> dict:
         self.eng.reload_if_changed()
         if view == "network":
             return self.network(q.get("limit"))
@@ -852,17 +889,100 @@ class Graphs:
             return frozenset()
 
     def _cached(self, key, ttl: float, build):
+        """`build()`'s value, kept for `ttl` seconds. Past that, with the background worker on (start_background), a
+        request gets the old value at once and the worker builds a new one; without it (tests, tools), or for a value
+        never built, the caller builds it. One build per key at a time: concurrent callers wait for the same build."""
         gone = self._not_people()
+        tl = self.__dict__.setdefault("_tl", threading.local())
+        flights = self.__dict__.setdefault("_flights", {})
         with self._lock:
             if self._cache.get("_not_people") != gone:   # the owner marked or unmarked a "person": every view changes
                 self._cache = {"_not_people": gone}
             hit = self._cache.get(key)
             if hit and time.monotonic() - hit[0] < ttl:
+                tl.built = hit[0]               # the outermost call returns last: its time is the answer's
                 return hit[1]
-        value = build()
+            if hit and self.__dict__.get("_behind") is not None and not getattr(tl, "behind", False):
+                self._enqueue(key, ttl, build)
+                tl.built = hit[0]
+                return hit[1]
+            flight = flights.get(key)
+            own = flight is None
+            if own:
+                flight = flights[key] = _Flight()
+        if not own:
+            flight.done.wait()
+            if flight.error is not None:
+                raise flight.error
+            tl.built = flight.at
+            return flight.value
+        try:
+            flight.value = build()
+            flight.at = time.monotonic()
+            with self._lock:
+                self._cache[key] = (flight.at, flight.value)
+        except BaseException as e:
+            flight.error = e
+            raise
+        finally:
+            with self._lock:
+                flights.pop(key, None)
+            flight.done.set()
+        tl.built = flight.at
+        return flight.value
+
+    # ── the background worker: rebuilds expired views, keeps the asked ones warm ─────────────────────
+    def start_background(self, warm_every: float = WARM_EVERY_S, idle: float = WARM_IDLE_S) -> threading.Thread:
+        """Starts the one worker thread: it builds the apps' views at once (so the first request after a restart does
+        not wait), rebuilds every expired value a request was served stale, and every `warm_every` seconds rebuilds
+        the views the apps asked for within `idle` seconds (none while nobody looks: no load for nothing)."""
         with self._lock:
-            self._cache[key] = (time.monotonic(), value)
-        return value
+            if self._behind is not None:
+                return self._worker
+            self._behind = queue.Queue()
+            start = time.monotonic()
+            for view in WARM_VIEWS:
+                self._asked.setdefault((view, ()), start)
+        self._worker = threading.Thread(target=self._work, args=(warm_every, idle), name="graphs-warm", daemon=True)
+        self._worker.start()
+        return self._worker
+
+    def _enqueue(self, key, ttl, build) -> None:     # under self._lock
+        if key not in self._queued:
+            self._queued.add(key)
+            self._behind.put((key, ttl, build))
+
+    def _work(self, warm_every: float, idle: float) -> None:
+        self._tl.behind = True                       # here an expired value is built, never served stale
+        next_warm = 0.0
+        while True:
+            try:
+                key, ttl, build = self._behind.get(timeout=max(0.05, next_warm - time.monotonic()))
+            except queue.Empty:
+                self.warm(idle)
+                next_warm = time.monotonic() + warm_every
+                continue
+            with self._lock:
+                self._queued.discard(key)
+            try:
+                self._cached(key, ttl, build)
+            except Exception as e:  # noqa: BLE001 - the old value stays served; the next request asks again
+                print(f"graphs: rebuild {key!r}: {type(e).__name__}: {e}", file=sys.stderr)
+
+    def warm(self, idle: float = WARM_IDLE_S) -> list:
+        """Builds what expired of the views the apps asked for within `idle` seconds (in the calling thread)."""
+        now = time.monotonic()
+        with self._lock:
+            asked = [k for k, at in self._asked.items() if now - at < idle]
+        done = []
+        for view, q in asked:
+            try:
+                self._tl.built = None
+                self._view(view, dict(q))
+                done.append(view)
+            except Exception as e:  # noqa: BLE001 - a view that cannot be built now is tried at the next round
+                print(f"graphs: warm {view}: {type(e).__name__}: {e}", file=sys.stderr)
+        return done
 
     def _net(self) -> dict:
         net = self.eng._network()
@@ -1564,27 +1684,51 @@ class Graphs:
     def health(self) -> dict:
         return self._cached("health", self.HEALTH_TTL, self._health)
 
+    HEALTH_TTL = 120.0
+    COUNTS_TTL = 900.0
+
+    def _ns_rows(self) -> list[dict]:
+        """Every namespace's size, dates and last write: one pass over all episodes (about a second on a large
+        graph), shared by health and the stray-namespace issues."""
+        def build():
+            with self.eng.driver.session() as s:
+                return [r.data() for r in s.run(
+                    "MATCH (e:Episodic) RETURN e.group_id AS g, count(e) AS c, max(e.valid_at) AS newest, "
+                    "min(e.valid_at) AS oldest, max(e.created_at) AS written")]
+        return self._cached("ns_rows", self.HEALTH_TTL, build)
+
+    def _counts(self) -> dict:
+        """The graph's size and its facts' dates: full scans of every fact, which change slowly: counted every
+        COUNTS_TTL, not on each health."""
+        def build():
+            now = self.now()
+            with self.eng.driver.session() as s:
+                ent = s.run("MATCH (n:Entity) RETURN count(n) AS n, count(n.person_id) AS linked").single()
+                facts = s.run("MATCH ()-[e:RELATES_TO]->() RETURN count(e) AS n").single()["n"]
+                bare = s.run("MATCH (n:Entity) WHERE NOT (n)-[:RELATES_TO]-() RETURN count(n) AS n").single()["n"]
+                dates = s.run(
+                    "MATCH ()-[e:RELATES_TO]->() RETURN "
+                    "sum(CASE WHEN e.valid_at > $soon THEN 1 ELSE 0 END) AS future, "
+                    "sum(CASE WHEN e.valid_at < $old THEN 1 ELSE 0 END) AS before1990, "
+                    "sum(CASE WHEN e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL AND e.invalid_at < e.valid_at "
+                    "THEN 1 ELSE 0 END) AS invalidBeforeValid, "
+                    "sum(CASE WHEN e.valid_at IS NULL THEN 1 ELSE 0 END) AS undated",
+                    soon=now + timedelta(days=1), old=datetime(1990, 1, 1, tzinfo=timezone.utc)).single()
+            return {"graph": {"entities": ent["n"], "linkedEntities": ent["linked"], "facts": facts,
+                              "entitiesWithoutFacts": bare}, "dates": dict(dates.data())}
+        return self._cached("counts", self.COUNTS_TTL, build)
+
     def _health(self) -> dict:
         from engine import ASSISTANT_NAMESPACES
         now = self.now()
+        ns_rows = self._ns_rows()
         with self.eng.driver.session() as s:
-            ns_rows = [r.data() for r in s.run(
-                "MATCH (e:Episodic) RETURN e.group_id AS g, count(e) AS c, max(e.valid_at) AS newest, "
-                "min(e.valid_at) AS oldest, max(e.created_at) AS written")]
+            # counted in the graph per namespace, not one row per episode (18k rows a week took 1.4 s to fetch)
             recent = [r.data() for r in s.run(
-                "MATCH (e:Episodic) WHERE e.created_at >= $since RETURN e.group_id AS g, e.created_at AS at",
-                since=now - timedelta(days=7))]
-            ent = s.run("MATCH (n:Entity) RETURN count(n) AS n, count(n.person_id) AS linked").single()
-            facts = s.run("MATCH ()-[e:RELATES_TO]->() RETURN count(e) AS n").single()["n"]
-            bare = s.run("MATCH (n:Entity) WHERE NOT (n)-[:RELATES_TO]-() RETURN count(n) AS n").single()["n"]
-            dates = s.run(
-                "MATCH ()-[e:RELATES_TO]->() RETURN "
-                "sum(CASE WHEN e.valid_at > $soon THEN 1 ELSE 0 END) AS future, "
-                "sum(CASE WHEN e.valid_at < $old THEN 1 ELSE 0 END) AS before1990, "
-                "sum(CASE WHEN e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL AND e.invalid_at < e.valid_at "
-                "THEN 1 ELSE 0 END) AS invalidBeforeValid, "
-                "sum(CASE WHEN e.valid_at IS NULL THEN 1 ELSE 0 END) AS undated",
-                soon=now + timedelta(days=1), old=datetime(1990, 1, 1, tzinfo=timezone.utc)).single()
+                "MATCH (e:Episodic) WHERE e.created_at >= $since RETURN e.group_id AS g, count(e) AS n, "
+                "sum(CASE WHEN e.created_at >= $day THEN 1 ELSE 0 END) AS n24",
+                since=now - timedelta(days=7), day=now - timedelta(days=1))]
+        counts = self._counts()
         # the past plans take seconds to count (each fact's first message): counted once an hour, not each minute
         history = self._cached("history", self.HISTORY_TTL, lambda: self._history_now(now))
         registry = self._registry_stats()
@@ -1593,9 +1737,8 @@ class Graphs:
             network = {"people": len(net["g"].nodes), "ties": len(net["g"].w), "circles": len(net["circles"])}
         except ApiError:
             network = None
-        out = health_from(ns_rows, recent, ASSISTANT_NAMESPACES, now, {
-            "entities": ent["n"], "linkedEntities": ent["linked"], "facts": facts, "entitiesWithoutFacts": bare,
-        }, dict(dates.data()), registry, network, modules=_modules(),
+        out = health_from(ns_rows, recent, ASSISTANT_NAMESPACES, now, counts["graph"], counts["dates"], registry,
+                          network, modules=_modules(),
             extra=_extra_sources(), exports=self._cached("exports", self.EXPORTS_TTL, self._exports),
             connectors=connector_sources(), described=described_health())
         out["history"] = history
@@ -1785,13 +1928,18 @@ class Graphs:
         """Namespaces outside the known sources: facts written there are found by no per-chat question. The same
         rule as health's "other" (source_of): WhatsApp's wa_ / wachat_ and the assistant's own chat are sources."""
         from engine import ASSISTANT_NAMESPACES
-        with self.eng.driver.session() as s:
-            rows = [r.data() for r in s.run(
-                "MATCH (e:Episodic) WITH e ORDER BY e.created_at DESC "
-                "RETURN e.group_id AS g, count(e) AS c, max(e.created_at) AS last, collect(e.name)[..3] AS names")]
-        out = []
         known = described_health()
-        for r in strays_of(rows, ASSISTANT_NAMESPACES, None if known is None else source_table(known)):
+        # the namespaces from health's one pass (cached); the example names only for the few that are strays
+        rows = strays_of([{"g": r["g"], "c": r["c"], "last": r["written"]} for r in self._ns_rows()],
+                         ASSISTANT_NAMESPACES, None if known is None else source_table(known))
+        if rows:
+            with self.eng.driver.session() as s:
+                names = {r["g"]: r["names"] for r in (x.data() for x in s.run(
+                    "UNWIND $gs AS g MATCH (e:Episodic {group_id: g}) WITH g, e ORDER BY e.created_at DESC "
+                    "WITH g, collect(e.name) AS names RETURN g, names[..3] AS names", gs=[r["g"] for r in rows]))}
+            rows = [{**r, "names": names.get(r["g"]) or []} for r in rows]
+        out = []
+        for r in rows:
             ns = r["g"] or "(none)"
             out.append(issue(
                 "stray_namespace", ns, "medium" if r["c"] else "low",
@@ -2403,6 +2551,10 @@ def health_from(ns_rows, recent, assistant, now: datetime, counts: dict, dates: 
     day_ago = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     for r in recent:
         a = agg[source_of(r["g"], assistant, table)]
+        if "n" in r:            # counted per namespace in the graph: {g, n (last 7 days), n24 (last day)}
+            a["written7d"] += int(r["n"] or 0)
+            a["written24h"] += int(r["n24"] or 0)
+            continue
         a["written7d"] += 1
         if iso_time(r["at"]) >= day_ago:
             a["written24h"] += 1
