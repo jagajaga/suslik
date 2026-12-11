@@ -50,7 +50,7 @@ MAX_GROUPS = 8                     # colour slots; circles past these are grey (
 LABEL_MAX = 24
 VIEWS = ("network", "person", "path", "meetings", "pulse", "health", "issues")
 # the Graphs section's own views (not one person's or a path): built at start and kept warm while the apps look
-WARM_VIEWS = ("network", "health", "issues", "pulse", "meetings")
+WARM_VIEWS = tuple(v for v in VIEWS if v not in ("person", "path"))   # person, path: one question each
 WARM_EVERY_S = 120.0               # how often the worker rebuilds what expired of them
 WARM_IDLE_S = 2 * 3600.0           # ... while the apps asked for them this recently
 
