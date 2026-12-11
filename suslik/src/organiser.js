@@ -417,15 +417,16 @@ export class Organiser {
    * confidence, comeBack, lastUse, bound, reference }], counts, level }. Open loops are taken out at every level.
    * `manual`: a Tidy he asked for, which may also offer reference chats and chats he kept for another reason.
    */
-  async plan (userId, { level = null, manual = false } = {}) {
+  async plan (userId, { level = null, manual = false, cachedOnly = false } = {}) {
     const lv = isLevel(level) ? level : (isLevel(this.state(userId).level) ? this.state(userId).level : 'gentle');
     this.headsMemo = {};
+    this.cachedOnly = cachedOnly;
     try {
       const p = lv === 'gentle' ? await this.planGentle(userId) : await this.planRules(userId, lv, { manual });
       p.archive = await this.withoutLoops(userId, p.archive, p.counts);
       p.level = lv;
       return p;
-    } finally { this.headsMemo = null; }
+    } finally { this.headsMemo = null; this.cachedOnly = false; }
   }
 
   /** Gentle: the guards and prefilters decide what they can; the rest is judged by the model (cached). */
@@ -620,6 +621,7 @@ export class Organiser {
       if (meta.loop_msg === lastId) out.set(x.chat.id, meta.loop);
       else todo.push({ ...x, lastId });
     }
+    if (this.cachedOnly) return out; // a Tidy he waits for: the rule decides what was never asked
     for (let i = 0; i < todo.length; i += LOOP_BATCH) {
       if (!this.shareLeft()) { this.log('organiser: the memory share is used up; open loops by rule'); break; }
       if (!this.loopBudget.take()) { this.log('organiser: open-loop checks used up today; open loops by rule'); break; }
@@ -679,6 +681,7 @@ export class Organiser {
       if (meta.judged_hash === h && this.now() - meta.judged_at < JUDGE_TTL && meta.judged) { out.set(m.c.id, JSON.parse(meta.judged)); continue; }
       todo.push({ m, line, h });
     }
+    if (this.cachedOnly) return out; // a Tidy he waits for: what was never judged stays
     const chats = this.store.chats(userId).filter((c) => !c.deleted);
     const week = chats.filter((c) => this.now() - this.usage(c).lastUse < 7 * DAY).length;
     const month = chats.filter((c) => this.now() - this.usage(c).lastUse < 30 * DAY).length;
@@ -766,7 +769,9 @@ export class Organiser {
   /** "Tidy chats now": a fresh preview at his level, shown at once, archived only when he approves it. */
   async tidy (userId) {
     if (this.job(userId) && !this.job(userId).error) return this.view(userId); // his last approval is still being archived
-    const p = await this.plan(userId, { manual: true });
+    // He is waiting on the screen: only what is cached and the rules, never a model call (a batch takes 10-20 s and
+    // the app gives up long before a whole Gentle judgement). The daily runs keep the cache filled.
+    const p = await this.plan(userId, { manual: true, cachedOnly: true });
     const items = this.savePreview(userId, p, 'manual');
     this.log(`organiser: user ${userId} tidy preview of ${items.length} at ${p.level}`);
     this.emit(userId);

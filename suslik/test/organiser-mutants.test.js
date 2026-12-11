@@ -76,6 +76,8 @@ const MUTANTS = [
   ['a raised level previews first', O, 'if (levelRank(st.level) > levelRank(st.level_ok)) {', 'if (false) {'],
   ['tidy undo puts back its own run', O, 'if (this.cancelled.has(userId)) {', 'if (false) {'],
   ['tidy undo puts back its own run', O, "if (teach) for (const it of j.left || []) this.rejectReason(it.chatId, it.code);", ''],
+  ['tidy answers at once without a model call', O, '    if (this.cachedOnly) return out; // a Tidy he waits for: the rule decides what was never asked\n', ''],
+  ['tidy answers at once without a model call', O, '    if (this.cachedOnly) return out; // a Tidy he waits for: what was never judged stays\n', ''],
   ['every archive has a plain reason', O, 'reason: clip(x.d.reason, 60),', "reason: `${x.d.reason} since 2026-01-01`,"],
 ];
 

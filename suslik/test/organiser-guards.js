@@ -654,4 +654,27 @@ Object.assign(guards, {
       assert.ok(a.code, 'with its code');
     }
   },
+
+  /** "Tidy chats now" answers at once: he waits on the screen, so it never waits for a model; cached answers count. */
+  async 'tidy answers at once without a model call' (m) {
+    for (const level of ['gentle', 'aggressive']) {
+      const { org, mk, ids } = setupLevels(m);
+      mk('One-off', [['user', 20, 'Question'], ['assistant', 20, 'Answer']]);
+      org.setLevel(1, level);
+      let asked = 0;
+      const base = org.ask;
+      org.ask = async (...a) => { asked++; await new Promise(() => {}); return base(...a); }; // a model that never answers
+      const v = await Promise.race([org.tidy(1), new Promise((r) => setTimeout(() => r('still waiting'), 500))]);
+      assert.notEqual(v, 'still waiting', `${level}: the Tidy answers without waiting for the model`);
+      assert.equal(asked, 0, `${level}: no model call while he waits`);
+      void ids;
+    }
+    // Gentle with a cached judgement: the cached answer is used.
+    const { org, store, ids } = setup(m);
+    await org.plan(1, { level: 'gentle' }); // the daily run judged and cached
+    org.ask = async () => { throw new Error('no call expected'); };
+    const v = await org.tidy(1);
+    assert.ok(v.preview && v.preview.items.some((i) => i.chatId === ids.stale), 'the cached judgement still archives');
+    void store;
+  },
 });
