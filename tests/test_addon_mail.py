@@ -308,10 +308,12 @@ def test_the_code_may_forward_only_an_email_it_was_given():
 # ── stop ─────────────────────────────────────────────────────────────────────────────────────────
 def test_a_pause_stops_it_at_once(parts, mail):
     cid, _ = install(parts)
+    other, _ = install(parts, lambda d: d.update(id="my-mail-other"))      # another fast add-on keeps `fast` going
     due_now(parts, cid)
     parts.reg.set_on(cid, False)
     mail.box.append(email("m1", START * 1000 + 10))
-    assert orch.fast(0.5, env=parts.env, sleep=lambda s: None) == []
+    assert cid not in [c for c, _ in orch.fast(0.5, env=parts.env, sleep=lambda s: None)]
+    parts.reg.set_on(other, False)
     later = dt.datetime.fromtimestamp(START + 3600, dt.timezone.utc)
     assert orch.tick(parts.env, now=later) == [] and mail.forwarded == []
 
