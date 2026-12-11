@@ -12,7 +12,8 @@ its description names hosts, GET requests to those hosts through cx-egress (and 
 writes anywhere itself: `ctx.write`, `ctx.message` and `ctx.did` are collected, checked here, and left in /out for
 Suslik's trusted writers, which check them again and put them only where the description says.
 
-/out/addon.json = {"writes": [{"path", "sha256", "bytes"}], "messages": [text], "did": sentence, "counts": {name: n}}
+/out/addon.json = {"writes": [{"path", "sha256", "bytes"}], "messages": [text], "forwards": [email id], "did": sentence,
+"counts": {name: n}}
 with each written file under /out/addon/<path>. A proof leaves /out/proof.json = {"tests": {"passed", "failed",
 "names", "failure"}, "dryRun": {"ok", "did", "files", "messages", "why"}} and the trial's notes as a run leaves them
 (the trusted side lists those itself: what the code reports about itself is not taken as proof).
@@ -39,6 +40,7 @@ MAX_FILE = 1024 * 1024            # bytes of one note
 MAX_TOTAL = 64 * 1024 * 1024      # bytes of a run's notes together
 MAX_MESSAGES = 3
 MAX_MESSAGE = 4000
+MAX_FORWARDS = 50                 # emails a run may ask to forward (the trusted side also keeps the cap a day)
 MAX_DID = 200
 MAX_COUNTS = 6
 MAX_PART = 120
@@ -47,7 +49,7 @@ MAX_PATH = 300
 MAX_TESTS = 50
 MAX_REQUESTS = 2000
 SUFFIXES = (".md", ".txt")
-INPUTS = ("slack", "vault")
+INPUTS = ("slack", "vault", "gmail")
 _PART = re.compile(r"[^\x00-\x1f/\\:*?\"<>|]+")
 _COUNT = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
@@ -83,8 +85,10 @@ class Context:
         self._token = any(x["kind"] == "token" for x in defn.get("auth", []))
         self._vault = next((o["vault"]["folder"] for o in a["outputs"] if "vault" in o), None)
         self._message = any("message" in o for o in a["outputs"])
+        self._forward = any("mailForward" in o for o in a["outputs"])
         self.written: dict[str, str] = {}
         self.messages: list[str] = []
+        self.forwards: list[str] = []
         self.said: str = ""
         self.counts: dict[str, int] = {}
         self._bytes = 0
@@ -141,6 +145,21 @@ class Context:
             raise Failed(f"the add-on sent more than {MAX_MESSAGES} messages in one run.")
         self.messages.append(text.strip()[:MAX_MESSAGE])
 
+    def forward(self, email) -> None:
+        """Forward one email Suslik read for it (an item of ctx.inputs["gmail"], or its id), whole with its
+        attachments, to the addresses its description names. Suslik forwards each email once, whatever runs ask."""
+        if not self._forward:
+            raise Failed("the add-on forwarded an email, but its description does not say it forwards any.")
+        mid = email.get("id") if isinstance(email, dict) else email
+        given = {m.get("id") for m in self.inputs.get("gmail") or [] if isinstance(m, dict)}
+        if not isinstance(mid, str) or mid not in given:
+            raise Failed("the add-on forwarded an email Suslik did not read for it in this run.")
+        if mid in self.forwards:
+            return
+        if len(self.forwards) >= MAX_FORWARDS:
+            raise Failed(f"the add-on forwarded more than {MAX_FORWARDS} emails in one run.")
+        self.forwards.append(mid)
+
     def did(self, sentence: str, **counts) -> None:
         """What this run did, in one plain sentence ("Saved 1,240 messages from 14 channels."), and its numbers."""
         if not isinstance(sentence, str) or not sentence.strip():
@@ -156,7 +175,8 @@ class Context:
 
 # ── inputs ───────────────────────────────────────────────────────────────────────────────────────
 def load_inputs(directory: Path, defn: dict) -> dict:
-    """The inputs as `run(ctx)` reads them: ctx.inputs["slack"] a list of channels, ["vault"] {path: text}. Each is /in/<name>.json (written by Suslik's reader, or a proof's sample); only the
+    """The inputs as `run(ctx)` reads them: ctx.inputs["slack"] a list of channels, ["vault"] {path: text},
+    ["gmail"] a list of emails ({id, from, sender, to, cc, subject, date, at, text, attachments, account}). Each is /in/<name>.json (written by Suslik's reader, or a proof's sample); only the
     inputs the description names are read."""
     names = [k for e in defn["addon"].get("inputs", []) for k in e]
     got = {}
@@ -170,6 +190,8 @@ def load_inputs(directory: Path, defn: dict) -> dict:
             got[name] = {} if name == "vault" else []
         except (OSError, ValueError):
             raise Failed(f"the {name} input could not be read.") from None
+        if name == "gmail" and not (isinstance(got[name], list) and all(isinstance(m, dict) for m in got[name])):
+            raise Failed("the gmail input is not a list of emails.")
     return got
 
 
@@ -215,8 +237,8 @@ def leave(outdir: Path, ctx: Context) -> None:
         out.write_text(base / rel, text)
         writes.append({"path": rel, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                        "bytes": len(text.encode("utf-8"))})
-    out.write_json(outdir / "addon.json", {"writes": writes, "messages": ctx.messages, "did": ctx.said,
-                                           "counts": ctx.counts})
+    out.write_json(outdir / "addon.json", {"writes": writes, "messages": ctx.messages, "forwards": ctx.forwards,
+                                           "did": ctx.said, "counts": ctx.counts})
 
 
 def read_secret(stream, defn: dict) -> dict:
@@ -313,7 +335,7 @@ def proof(args, defn: dict) -> dict:
         refuse_secret(ctx, ("sample-key",))
         leave(Path(args.out), ctx)             # the trusted side lists the trial's notes from these files itself
         d.update(ok=True, did=ctx.said, files=sorted(ctx.written)[:5], messages=len(ctx.messages),
-                 count=len(ctx.written))
+                 count=len(ctx.written), forwards=len(ctx.forwards))
         if ctx.messages:
             d["message"] = ctx.messages[0][:400]
     except Failed as e:

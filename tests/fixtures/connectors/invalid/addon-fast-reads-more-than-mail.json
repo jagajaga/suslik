@@ -1,0 +1,37 @@
+{
+  "id": "my-mail-forward",
+  "version": 1,
+  "title": "Airline mail forward",
+  "blurb": "Every new email from the airline, forwarded with its attachments to a second address.",
+  "addon": {
+    "schedule": {
+      "every": "30s"
+    },
+    "inputs": [
+      {
+        "gmail": {
+          "account": "personal",
+          "from": [
+            "@airline.example.com"
+          ]
+        }
+      },
+      {
+        "vault": {
+          "folder": "Gmail"
+        }
+      }
+    ],
+    "outputs": [
+      {
+        "mailForward": {
+          "account": "personal",
+          "to": [
+            "second@example.net"
+          ],
+          "perDay": 50
+        }
+      }
+    ]
+  }
+}

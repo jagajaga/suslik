@@ -95,7 +95,11 @@ Three parts, and only one of them is the add-on's own code:
   UTC days that have something new, at most 5,000 messages and 5 minutes a run, the rest next run) and `vault` (a copy
   of one top-level vault folder: plain `.md`/`.txt` notes, nothing reached through a link, no hidden files, at most
   2,000 notes and 50 MB). They are written fresh for each run into `connectors/<id>/in/`, which only this side writes;
-  the sandbox sees it read-only at `/in`. **The add-on never gets your Slack sign-in.**
+  the sandbox sees it read-only at `/in`. **The add-on never gets your Slack sign-in.** `gmail` (one linked Google
+  account, `from` the senders it names or anyone) hands over the emails that came since the last run (the first run
+  starts at your approval; with `existing`, also the newest 200 already there), at most 50 a run, through the
+  `google-actions` service, which answers these operations only to the scheduler and the connector on their own
+  `addonmail` network. **The add-on never gets your Google sign-in.**
 - **The step** is its `addon.py`, one function `run` of standard library Python of at most 32 KB, run by the engine
   (`connectors/engine/addon.py`) in the same sandbox as connectors: no capabilities, 256 MB, 64 processes, read-only
   root, ten minutes. It has **no network** unless its description names hosts (`domains`), and an add-on that reads
@@ -105,7 +109,13 @@ Three parts, and only one of them is the add-on's own code:
   (a note you edited is never replaced, nothing is ever deleted; what Obsidian would run is defused: a fenced block's
   language, `=`/`$=` inline queries, Templater tags), read from what the run left without following any link; at most
   512 MB an add-on. `message` puts up to 3 messages a run (12 a day) in your Inbox as "From your add-on <title>",
-  links to other hosts removed. The notes feeder never feeds `Add-ons/` (memory stays off).
+  links to other hosts removed. The notes feeder never feeds `Add-ons/` (memory stays off). `mailForward` forwards,
+  whole with their text and attachments, the emails the run asks for with `ctx.forward`: only emails its `gmail` input
+  handed it this run, from a sender that input names (google-actions checks the sender again), only to the one to
+  five addresses the description names, each email once (an id is written in the add-on's ledger before it is sent,
+  so even a crash never sends one twice), at most `perDay` (default 50) a day. With more waiting past that, Suslik
+  pauses the add-on and puts a notice in your Inbox; the emails left come when you turn it on again. Each forward is
+  logged (when, which email id). Sending must be on (`GOOGLE_ACTIONS_SEND=on`).
 
 **Before you approve.** The proposal brings `addon_test.py` and invented `samples/`. Suslik runs the tests and a trial
 of `run(ctx)` on the samples in a sandbox of its own (`connectors/proof-<proposal>/`, no network, no key, under the
@@ -117,7 +127,9 @@ signed `connector.approve` for the digest of the definition, the code, the tests
 the proof passed for exactly that digest.
 
 **After.** It runs on its schedule (`at` in your time zone, optionally `on` some weekdays; or `every` 30 minutes to 7
-days) from the `connectors` job. Settings ▸ Connections ▸ Your add-ons shows each one: what its last run did ("Saved
+days; an add-on that reads only mail, `every` 30 seconds and up, run as soon as it is due by the same job's `fast` step) from the `connectors`
+job. When you say stop in chat, the assistant pauses it (`addons.py pause`; pausing needs no signature, turning on
+again is yours). Settings ▸ Connections ▸ Your add-ons shows each one: what its last run did ("Saved
 1,240 Slack messages from 14 channels") or why it failed, its next run, Run now, Pause, Change in chat, Roll back
 (signed `addon.rollback`: the version before its last update, kept in `previous/`) and Remove (signed
 `connector.delete`; the notes it wrote stay). A pause during a run writes nothing of that run. The health monitor

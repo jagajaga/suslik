@@ -9,13 +9,18 @@ module is everything around it, and never runs the add-on's code itself:
   schedule   when it is due and when it runs next (at HH:MM, on weekdays, every N; in the owner's TZ)
   card       what the approval sheet and the apps say it reads, writes, when, and what it can reach, from the
              description's structure only (the title is the only text of the assistant's that is shown as its own)
-  inputs     the readers: Slack (read methods only, the workspaces it names; the token never enters the sandbox) and
-             a vault folder (a copy: regular files only, no links, capped). They write connectors/<id>/in/ fresh for
-             every run; the sandbox sees it read-only at /in.
+  inputs     the readers: Slack (read methods only, the workspaces it names; the token never enters the sandbox), a
+             vault folder (a copy: regular files only, no links, capped) and Gmail (the emails that came to one linked
+             account since the last run, from the senders it names, through the google-actions service: no Google
+             credential here or in the sandbox). They write connectors/<id>/in/ fresh for every run; the sandbox sees it
+             read-only at /in.
   outputs    the writers: the notes the run left under out/addon/ (walked here without following any link, regular
              files only, hashes computed here) go into the vault under Add-ons/<folder>/ through owned_notes (nothing
              the owner edited is replaced, nothing is deleted), defused of what Obsidian would run; messages are
-             queued for the gateway, which shows them as Inbox items "From your add-on <title>".
+             queued for the gateway, which shows them as Inbox items "From your add-on <title>"; emails the run asks
+             to forward (mailForward) go only to the addresses its description names, only emails its gmail input
+             handed it this run, each once (a ledger of ids), at most perDay a day: past that the add-on is paused and
+             the owner told (a notice in his Inbox, in Suslik's words).
   proof      before approval: the proposal's tests and a dry run on its samples, in a sandbox of its own
              (connectors/proof-<proposal>/), with no network and no key.
   rollback   the version before the last approved update is kept in previous/ and can be put back.
@@ -60,7 +65,14 @@ TOTAL_MAX = 512 * 1024 * 1024        # notes an add-on may keep in the vault, to
 CODE_MAX = 32 * 1024                 # addon.py, addon_test.py
 SAMPLES_MAX = 256 * 1024             # all samples together
 FILES = ("addon.py", "addon_test.py")
-SAMPLE_RE = re.compile(r"^samples/(slack|vault)\.json$")
+SAMPLE_RE = re.compile(r"^samples/(slack|vault|gmail)\.json$")
+# Gmail: read and forwarded through the google-actions service (openclaw/skills/google-actions/addonmail.py), which
+# answers only the add-ons' trusted side, on its own network.
+MAIL_URL = "http://google-actions:8000"
+FORWARDS_A_DAY = 50                  # mailForward's perDay when the description does not say
+FORWARD_LEDGER = "trusted/forwarded.json"
+FORWARD_LOG = "trusted/forward-log.jsonl"
+LEDGER_IDS = 5000
 # Slack: the only methods the reader may call (read-only). A test holds this list to the read scopes.
 SLACK_METHODS = ("auth.test", "conversations.list", "conversations.history", "conversations.replies", "users.info")
 SLACK_API = "https://slack.com/api/"
@@ -106,9 +118,13 @@ def owner_tz() -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
+def _every_seconds(every: str) -> int:
+    from connectors.engine.definition import addon_every_seconds  # noqa: PLC0415 - one reading of an interval
+    return int(addon_every_seconds(every) or 0)
+
+
 def _every_minutes(every: str) -> int:
-    n, unit = int(every[:-1]), every[-1]
-    return n * {"m": 1, "h": 60, "d": 1440}[unit]
+    return _every_seconds(every) // 60
 
 
 def schedule_words(defn: dict) -> str:
@@ -116,8 +132,11 @@ def schedule_words(defn: dict) -> str:
     if "after" in s:
         return "After the nightly backup"
     if "every" in s:
+        seconds = _every_seconds(s["every"])
+        if seconds % 60:
+            return f"Every {seconds} seconds"
         from connectors_registry import every_words  # noqa: PLC0415 - one wording for intervals
-        return every_words(_every_minutes(s["every"]))
+        return every_words(seconds // 60)
     days = s.get("on")
     if not days or len(days) == 7:
         return f"Every day at {s['at']}"
@@ -134,7 +153,7 @@ def due(defn: dict, last: dt.datetime | None, now: dt.datetime, tz: ZoneInfo | N
     if last is None:
         return True
     if "every" in s:
-        return now - last >= dt.timedelta(minutes=_every_minutes(s["every"]))
+        return now - last >= dt.timedelta(seconds=_every_seconds(s["every"]))
     tz = tz or owner_tz()
     hh, mm = map(int, s["at"].split(":"))
     days = set(s.get("on") or DAYS)
@@ -157,7 +176,7 @@ def scheduled_next(defn: dict, last: dt.datetime | None, now: dt.datetime, tz: Z
     if due(defn, last, now, tz):
         return now
     if "every" in s:
-        return last + dt.timedelta(minutes=_every_minutes(s["every"]))
+        return last + dt.timedelta(seconds=_every_seconds(s["every"]))
     tz = tz or owner_tz()
     hh, mm = map(int, s["at"].split(":"))
     days = set(s.get("on") or DAYS)
@@ -180,7 +199,10 @@ def schedule_parts(defn: dict, now: dt.datetime | None = None, tz: ZoneInfo | No
     if "after" in s:
         return {"kind": "after"}
     if "every" in s:
-        return {"kind": "every", "minutes": _every_minutes(s["every"])}
+        seconds = _every_seconds(s["every"])
+        if seconds % 60:            # under a minute: no app says seconds from parts, so they show `schedule`'s words
+            return {"kind": "seconds", "seconds": seconds}
+        return {"kind": "every", "minutes": seconds // 60}
     now = now or dt.datetime.now(dt.timezone.utc)
     tz = tz or owner_tz()
     hh, mm = map(int, s["at"].split(":"))
@@ -216,6 +238,13 @@ def card(defn: dict) -> dict:
                          "every channel and conversation you're in, read only. The add-on never gets your Slack sign-in.")
         if "vault" in e:
             reads.append(f"A copy of your vault folder {e['vault']['folder']}/, read only.")
+        if "gmail" in e:
+            g = e["gmail"]
+            who = f"from {_join(g['from'])}" if g.get("from") else "from anyone"
+            since = ("the emails already there (the newest 200) and each new one" if g.get("existing")
+                     else "each new email from now on")
+            reads.append(f"Your Gmail account {g['account']}: {since} {who}, read only. The add-on never gets your "
+                         "Google sign-in.")
     for o in a["outputs"]:
         if "vault" in o:
             writes.append(f"Notes in your vault folder {ADDONS_FOLDER}/{o['vault']['folder']}/. Nothing you edited is "
@@ -224,8 +253,15 @@ def card(defn: dict) -> dict:
             writes.append("Short messages to you, in your Inbox (at most 3 a run).")
         if "backupCopy" in o:
             writes.append("A copy of your encrypted backup, in the place you sign in to.")
+        if "mailForward" in o:
+            f = o["mailForward"]
+            writes.append(f"Forwards emails from your Gmail account {f['account']}, whole with their attachments, only "
+                          f"to {_join(f['to'])}: only emails it read as above, each one once, at most "
+                          f"{forwards_a_day(f)} a day. Past that it pauses and tells you.")
     if recipe_of(defn):
         reach.append("The place you sign in to, through Suslik's backup copying tool.")
+    elif any("mailForward" in o for o in a["outputs"]):
+        reach.append("Nothing on the internet. Suslik sends the forwards from your Gmail, to the addresses above only.")
     elif defn.get("domains"):
         reach.append(f"Only {_join(sorted(defn['domains']))}, to read (no other site).")
     else:
@@ -276,7 +312,7 @@ def check_files(defn: dict, files) -> dict[str, str]:
     for name in files:
         if name not in FILES and not SAMPLE_RE.match(name):
             raise Refused(f"{name[:60]} is not a file an add-on has (addon.py, addon_test.py, samples/slack.json, "
-                          "samples/vault.json).")
+                          "samples/vault.json, samples/gmail.json).")
     for name in FILES:
         if not files.get(name, "").strip():
             raise Refused(f"An add-on comes with {name}.")
@@ -302,6 +338,9 @@ def check_files(defn: dict, files) -> dict[str, str]:
             raise Refused(f"{n} is a list of channels, as the Slack reader gives them.")
         if kind == "vault" and not (isinstance(v, dict) and all(isinstance(x, str) for x in v.values())):
             raise Refused(f"{n} is an object of note paths and their text, as the vault reader gives them.")
+        if kind == "gmail" and not (isinstance(v, list) and all(isinstance(m, dict) and isinstance(m.get("id"), str)
+                                                                for m in v)):
+            raise Refused(f"{n} is a list of emails, each with its id, as the Gmail reader gives them.")
     for kind in inputs:
         if f"samples/{kind}.json" not in files:
             raise Refused(f"An add-on that reads {kind} comes with samples/{kind}.json: invented data its tests and "
@@ -520,8 +559,58 @@ def slack_tokens(slack_dir: str) -> dict[str, str]:
     return got
 
 
+class MailRefused(Refused):
+    """The google-actions service said no. `permanent`: it refused this email for good (its sender, its size), so a
+    next run would be refused the same; otherwise (Gmail down, a token to refresh) the next run tries again."""
+
+    def __init__(self, sentence: str, permanent: bool = False):
+        super().__init__(sentence)
+        self.permanent = permanent
+
+
+class Gmail:
+    """New mail and forwards through the google-actions service (addonmail.py), which holds the Google credentials and
+    answers only this side. `call(path, payload) -> dict` is the transport (tests give a fake)."""
+
+    def __init__(self, call=None):
+        self._call = call or self._http
+
+    @staticmethod
+    def _http(path: str, payload: dict) -> dict:
+        url = (os.environ.get("ADDON_MAIL_URL") or MAIL_URL).rstrip("/") + path
+        req = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                return json.loads(r.read(64 * 1024 * 1024))
+        except urllib.error.HTTPError as e:
+            try:
+                why = str(json.loads(e.read(64 * 1024)).get("error") or "")
+            except (ValueError, AttributeError, OSError):
+                why = ""
+            e.close()
+            raise MailRefused(f"Gmail through Suslik said: {why or f'HTTP {e.code}'}"[:300],
+                              permanent=why.startswith("refused:")) from None
+        except (urllib.error.URLError, OSError, ValueError):
+            raise MailRefused("Suslik's Google service could not be reached (is Gmail on in Connections?).") from None
+
+    def new(self, account: str, senders: list, cursor: dict, existing: bool) -> dict:
+        got = self._call("/addon/mail/new", {"account": account, "from": list(senders), "after": int(cursor.get("after") or 0),
+                                              "seen": list(cursor.get("seen") or []), "existing": bool(existing)})
+        if not isinstance(got, dict) or not isinstance(got.get("messages"), list):
+            raise MailRefused("Suslik's Google service gave an answer that is not a list of emails.")
+        return got
+
+    def forward(self, account: str, mid: str, to: list, senders: list) -> dict:
+        return self._call("/addon/mail/forward", {"account": account, "id": mid, "to": list(to), "from": list(senders)})
+
+
+def forwards_a_day(f: dict) -> int:
+    return int(f.get("perDay") or FORWARDS_A_DAY)
+
+
 def build_inputs(cid: str, defn: dict, base: str, *, vault: str | None, slack_dir: str, slack: Slack | None = None,
-                 now: dt.datetime | None = None) -> str:
+                 now: dt.datetime | None = None, gmail: Gmail | None = None) -> str:
     """connectors/<id>/in/, written fresh for this run from the description's inputs. Returns a note for the run's
     result when something was left for the next run ('' when all of it was read)."""
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -553,6 +642,27 @@ def build_inputs(cid: str, defn: dict, base: str, *, vault: str | None, slack_di
                     note = "More Slack messages are waiting; they come in the next runs."
             put_json(d, "slack.json", channels)
             pending_cursors(base, cursors)
+    mail = [e["gmail"] for e in defn["addon"].get("inputs", []) if "gmail" in e]
+    if mail:
+        cur_path = os.path.join(base, "trusted", "gmail-cursors.json")
+        try:
+            cursors = json.loads(Path(cur_path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cursors = {}
+        reader = gmail or Gmail()
+        emails = []
+        for g in mail:
+            # the first run starts now, or (existing) with what is already there; later runs go on from the cursor
+            cur = cursors.get(g["account"]) or {"after": 0 if g.get("existing") else int(now.timestamp() * 1000),
+                                                "seen": []}
+            got = reader.new(g["account"], g.get("from") or [], cur, bool(g.get("existing")) and not cursors.get(g["account"]))
+            emails += [dict(m, account=g["account"]) for m in got["messages"] if isinstance(m, dict)]
+            cursors[g["account"]] = {"after": int(got.get("after") or cur["after"]), "seen": list(got.get("seen") or [])[-500:]}
+            if got.get("more"):
+                note = "More emails are waiting; they come in the next runs."
+        put_json(d, "gmail.json", emails)
+        from connectors.engine import out as engine_out  # noqa: PLC0415
+        engine_out.write_json(Path(base) / "trusted" / "gmail-cursors.next.json", cursors)
     return note
 
 
@@ -563,15 +673,20 @@ def pending_cursors(base: str, cursors: dict) -> None:
     engine_out.write_json(Path(base) / "trusted" / "slack-cursors.next.json", cursors)
 
 
+CURSORS = ("slack-cursors", "gmail-cursors")
+
+
 def commit_cursors(base: str) -> None:
-    nxt = Path(base) / "trusted" / "slack-cursors.next.json"
-    if nxt.exists():
-        os.replace(nxt, Path(base) / "trusted" / "slack-cursors.json")
+    for name in CURSORS:
+        nxt = Path(base) / "trusted" / f"{name}.next.json"
+        if nxt.exists():
+            os.replace(nxt, Path(base) / "trusted" / f"{name}.json")
 
 
 def drop_cursors(base: str) -> None:
-    with contextlib.suppress(OSError):
-        os.unlink(Path(base) / "trusted" / "slack-cursors.next.json")
+    for name in CURSORS:
+        with contextlib.suppress(OSError):
+            os.unlink(Path(base) / "trusted" / f"{name}.next.json")
 
 
 # ── outputs ──────────────────────────────────────────────────────────────────────────────────────
@@ -715,6 +830,109 @@ def queue_messages(cid: str, defn: dict, base: str, messages: list, now: float) 
     return n
 
 
+def queue_notice(cid: str, defn: dict, base: str, body: str, now: float) -> None:
+    """A message of Suslik's own about the add-on (it paused it, and why), for his Inbox: not the add-on's words, and
+    not counted against its messages a day."""
+    box = os.path.join(base, OUTBOX)
+    os.makedirs(box, mode=0o700, exist_ok=True)
+    rec = {"id": cid, "title": defn["title"][:60], "body": body[:4000], "at": int(now), "notice": True}
+    fd = os.open(os.path.join(box, f"{int(now * 1000)}-{secrets.token_hex(4)}.json"),
+                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(rec, f, ensure_ascii=False)
+
+
+def _ledger(base: str) -> dict:
+    try:
+        v = json.loads(Path(base, FORWARD_LEDGER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        v = {}
+    ids = v.get("ids") if isinstance(v, dict) and isinstance(v.get("ids"), dict) else {}
+    days = v.get("days") if isinstance(v, dict) and isinstance(v.get("days"), dict) else {}
+    return {"ids": ids, "days": days}
+
+
+def _save_ledger(base: str, ledger: dict) -> None:
+    from connectors.engine import out as engine_out  # noqa: PLC0415
+    ids = ledger["ids"]
+    if len(ids) > LEDGER_IDS:                       # the oldest go first; mail that old is not handed over again
+        ids = dict(sorted(ids.items(), key=lambda kv: kv[1].get("at", 0))[-LEDGER_IDS:])
+    days = dict(sorted(ledger["days"].items())[-14:])
+    engine_out.write_json(Path(base) / FORWARD_LEDGER, {"ids": ids, "days": days})
+
+
+def _log_forward(base: str, rec: dict) -> None:
+    """One line per forward: when, which email (its id), what became of it. No address, subject or text."""
+    p = Path(base) / FORWARD_LOG
+    os.makedirs(p.parent, mode=0o700, exist_ok=True)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def forward_mail(cid: str, defn: dict, base: str, ids: list, now: float, *, gmail: Gmail | None = None,
+                 tz: ZoneInfo | None = None) -> dict:
+    """The emails the run asked to forward, forwarded by its description's mailForward only: emails its gmail input
+    handed it this run (in/gmail.json, written here), to the addresses the description names, each email once (the
+    ledger: an id is written down before it is sent, so a crash never sends it twice), at most perDay a day. The day's
+    cap reached with more to send: the add-on is paused (its `on` removed, as the app's Pause does) and he gets a
+    notice. Returns {forwarded, again, refused, paused}."""
+    done = dict(forwarded=0, again=0, refused=0, paused=False)
+    if not ids:
+        return done
+    a = defn["addon"]
+    f = next((o["mailForward"] for o in a["outputs"] if "mailForward" in o), None)
+    if f is None:
+        raise Refused("It asked to forward emails, but its description does not say it forwards any.")
+    senders = next((e["gmail"].get("from") or [] for e in a.get("inputs", [])
+                    if "gmail" in e and e["gmail"]["account"] == f["account"]), None)
+    if senders is None:
+        raise Refused("It forwards mail of an account it does not read.")
+    try:
+        given = json.loads(Path(base, "in", "gmail.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        given = []
+    given = {m.get("id") for m in given if isinstance(m, dict) and m.get("account") == f["account"]}
+    cap = forwards_a_day(f)
+    day = dt.datetime.fromtimestamp(now, tz or owner_tz()).strftime("%Y-%m-%d")
+    ledger = _ledger(base)
+    reader = gmail or Gmail()
+    for mid in ids:
+        if not isinstance(mid, str) or mid not in given:
+            raise Refused("It asked to forward an email Suslik did not read for it in this run, so nothing more was "
+                          "forwarded.")
+        if mid in ledger["ids"]:
+            done["again"] += 1
+            continue
+        if int(ledger["days"].get(day, 0)) >= cap:
+            done["paused"] = True
+            break
+        ledger["ids"][mid] = {"at": int(now), "state": "pending"}
+        _save_ledger(base, ledger)
+        try:
+            reader.forward(f["account"], mid, f["to"], senders)
+        except MailRefused as e:
+            if not e.permanent:
+                del ledger["ids"][mid]                  # it did not go out: the next run tries it again
+                _save_ledger(base, ledger)
+                raise Refused(f"A forward failed and is tried again next run. {e.sentence}") from None
+            ledger["ids"][mid] = {"at": int(now), "state": "refused"}
+            done["refused"] += 1
+        else:
+            ledger["ids"][mid] = {"at": int(now), "state": "sent"}
+            ledger["days"][day] = int(ledger["days"].get(day, 0)) + 1
+            done["forwarded"] += 1
+        _save_ledger(base, ledger)
+        _log_forward(base, {"at": int(now), "id": mid, "state": ledger["ids"][mid]["state"]})
+    if done["paused"]:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(base, "on"))
+        queue_notice(cid, defn, base, f"Suslik paused this add-on: it forwarded {cap} emails today, as many as it may "
+                     "in a day, and more were waiting. Nothing more is forwarded until you turn it on again in Settings "
+                     "▸ Connections ▸ Your add-ons; the emails still waiting are forwarded then.", now)
+    return done
+
+
 def take_messages(root: str, limit: int = 20) -> list[dict]:
     """The queued messages of every add-on, oldest first, removed as they are handed over (the gateway's pull)."""
     got = []
@@ -736,7 +954,8 @@ def take_messages(root: str, limit: int = 20) -> list[dict]:
                     continue
                 if isinstance(rec, dict) and isinstance(rec.get("body"), str):
                     got.append({"id": str(rec.get("id")), "title": str(rec.get("title", ""))[:60],
-                                "body": rec["body"][:4000], "at": int(rec.get("at") or 0)})
+                                "body": rec["body"][:4000], "at": int(rec.get("at") or 0),
+                                **({"notice": True} if rec.get("notice") is True else {})})
     return got
 
 

@@ -154,20 +154,36 @@ export class Connectors {
   async addonMessages () {
     const r = await this.client.call('POST', '/v1/connectors/addon-messages', {});
     return (Array.isArray(r.messages) ? r.messages : []).filter((m) => m && MORE_ID.test(String(m.id)) && typeof m.body === 'string')
-      .map((m) => ({ id: String(m.id), title: text(m.title, 60), body: text(m.body, 4000), at: Number(m.at) || 0 }));
+      .map((m) => ({ id: String(m.id), title: text(m.title, 60), body: text(m.body, 4000), at: Number(m.at) || 0, notice: m.notice === true }));
   }
 
-  /** Every minute: each add-on message as an Inbox item "From your add-on <title>" (never into a chat the assistant reads). */
+  /**
+   * Every minute: each add-on message as an Inbox item "From your add-on <title>" (never into a chat the assistant reads).
+   * A notice is Suslik's own word about the add-on (it paused it, and why): "Your add-on <title>", a little louder.
+   */
   async deliverAddonMessages () {
     if (!this.enabled || !this.notify) return 0;
     const got = await this.addonMessages();
     for (const m of got) {
       await this.notify(1, {
-        title: `From your add-on ${m.title}`, body: m.body, kind: 'addon', priority: 'normal',
+        title: m.notice ? `Your add-on ${m.title}` : `From your add-on ${m.title}`, body: m.body, kind: 'addon', priority: m.notice ? 'high' : 'normal',
         target: 'suslik://settings/connections', dedupeKey: `addon-message:${m.id}:${m.at}:${crypto.createHash('sha256').update(m.body).digest('hex').slice(0, 12)}`,
       }).catch((e) => this.log(`connectors: an add-on message could not be shown: ${e.message}`));
     }
     return got.length;
+  }
+
+  /**
+   * Pause one of his add-ons (the assistant's "stop it", when he says so in chat). Off only takes power away, so it
+   * needs no signature; turning it on again is his signed tap in Settings ▸ Connections ▸ Your add-ons. Only his own
+   * add-ons (my-…), never a catalog connector.
+   */
+  async pause (id) {
+    const cid = Connectors.cid(id);
+    if (!cid.startsWith('my-')) throw new ConnectError(400, 'bad_request', 'Only his own add-ons are paused here; he pauses a connector in the app.');
+    const row = await this.client.call('PUT', `/v1/connectors/${cid}`, { on: false });
+    this.log(`connectors: ${cid} paused by the assistant`);
+    return { ok: true, id: cid, on: row?.on === true };
   }
 
   async reject (id) {
@@ -372,4 +388,6 @@ export function registerBotConnectors (app, connectors, post) {
   }));
   app.get('/internal/connectors/proposals/:id', (req) => gate(() => connectors.proposalState(req.params.id)));
   app.get('/internal/connectors', (req) => gate(() => connectors.brief()));
+  // "stop forwarding …": the assistant pauses one of his add-ons at his word (never turns one on: that is his signed tap)
+  app.post('/internal/connectors/:id/pause', (req) => gate(() => connectors.pause(req.params.id)));
 }

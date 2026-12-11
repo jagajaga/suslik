@@ -73,7 +73,7 @@ for containers the scheduler starts).
 | `graph-tools` | core | graph, suslik |
 | `embedder` | `embedder` | graph |
 | `graph-tools-proxy` | core | graph, mcp |
-| `scheduler` | core | egress, control |
+| `scheduler` | core | egress, control, addonmail |
 | `docker-proxy` | core | control |
 | `edge` | `auth` | gateway, edge |
 | `public-edge` | `public` | public |
@@ -86,11 +86,11 @@ for containers the scheduler starts).
 | `media-proxy` | `media` | edge, egress |
 | `meeting-sync` | `meetings` | edge, egress, suslik |
 | `suslik-gateway` | `suslik` | suslik, public, connect |
-| `suslik-connect` | `suslik` | connect, control, egress |
+| `suslik-connect` | `suslik` | connect, control, egress, addonmail |
 | `cx-egress` | `suslik` | cx-sandbox, egress |
 | `connectors-proxy` | `suslik` | mcp |
 | `ts-openclaw` | `tailnet` | browser |
-| `google-actions` | `google` | mcp, egress, contacts |
+| `google-actions` | `google` | mcp, egress, contacts, addonmail |
 | `selfadmin` | `selfadmin` | egress, control |
 | `telegram-backup` | `jobs` | egress, contacts |
 | `whatsapp-importer` | `jobs` | egress |

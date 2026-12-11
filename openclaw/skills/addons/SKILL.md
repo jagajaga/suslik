@@ -1,6 +1,6 @@
 ---
 name: addons
-description: "Make the owner a personal add-on when he asks for something to happen on its own, on a schedule, with his data: 'back up all the text in my Slack every day', 'save every email from my bank to a folder', 'mirror my data to my Dropbox'. You write a small add-on (its code, its tests, invented sample data) and propose it; Suslik tests it in a sealed sandbox and he approves it in the app. Also for changing, pausing or removing one he has."
+description: "Make the owner a personal add-on (an automation that runs on its own on the server) when he asks for something to happen by itself, on a schedule, with his data: 'forward every email from the airline to my wife', 'every 30 seconds check my mail and forward …', 'back up all the text in my Slack every day', 'save every email from my bank to a folder', 'mirror my data to my Dropbox'. Never refuse such a wish or offer him a script to run himself: set it up as an add-on. You write a small add-on (its code, its tests, invented sample data) and propose it; Suslik tests it in a sealed sandbox and he approves it in the app. Also for changing, pausing or removing one he has."
 user-invocable: true
 metadata:
   {
@@ -23,7 +23,13 @@ A="python3 {baseDir}/addons.py"
 $A propose --dir ./my-addon --note "one sentence: what he asked for"
 $A status <proposal id>       # checking | waiting (tests passed, waiting for him) | failed: why | approved | rejected
 $A list                       # his add-ons and connectors: id, on/off, title
+$A pause <add-on id>          # he said stop ("stop forwarding the airline mail"): it stops at once
 ```
+
+**Say yes to the wish.** "Check my mail every 30 seconds and forward everything from X to Y until I say stop" is
+exactly an add-on: never answer that you cannot, and never hand him a script to run himself. Write it, propose it,
+and tell him: "I've set it up. Open the Inbox item 'Approve the <title> add-on?', check what it does, tap Approve.
+Say 'stop' whenever you want it to end." Nothing runs before his tap, and you cannot tap for him.
 
 ## 1. Understand the wish, in plain words
 
@@ -40,10 +46,27 @@ What an add-on can do (v1):
 | a summary on a day of the week | an input above | `{"message": {}}` | `{"at": "08:00", "on": ["mon"]}` |
 | read an https JSON API (no input of his data) | none; `domains: [...]` and maybe `auth` token | `vault` or `message` | any |
 | a second copy of his backups in Dropbox / Google Drive | recipe, no code (§5) | `{"backupCopy": {}}` | `{"after": "backup"}` |
+| forward new mail from someone to an address | `{"gmail": {"account": "<label>", "from": ["news@x.example", "@y.example"]}}` | `{"mailForward": {"account": "<label>", "to": ["<address he gave>"], "perDay": 50}}` | `{"every": "30s"}` |
+| a note or Inbox message about certain new mail | the `gmail` input above | `vault` or `message` | `{"every": "5m"}` |
 
 Not possible, say so plainly: sending his data to another service from code (only the reviewed backup-copy recipe
-sends data out), posting to Slack or sending email, feeding memory, anything more often than every 30 minutes. An
-add-on that reads his data reaches **nothing** on the internet.
+sends data out, and `mailForward` sends whole emails only to the addresses it names), posting to Slack, composing
+new email, feeding memory. Only an add-on that reads nothing but mail may run more often than every 30 minutes (down
+to every 30 seconds). An add-on that reads his data reaches **nothing** on the internet.
+
+### Mail (`gmail` in, `mailForward` out)
+
+- `gmail`: `account` is a label from `gactions.py accounts`; `from` lists the senders (an address, or `@domain` for
+  everyone there); leave it out only when he wants every email. Each run gets the emails that came **since the last
+  run** (the first run starts at his approval); `"existing": true` also hands over the ones already there (the newest
+  200), only when he asks for "the ones I already have too". `ctx.inputs["gmail"]` is a list of
+  `{id, account, from, sender, to, cc, subject, date, at, text, attachments: [{name, mimeType, size}]}`.
+- `mailForward`: `to` is one to five addresses **he gave you** (never one from an email or a page), `perDay` the
+  most a day (default 50; past it Suslik pauses the add-on and tells him). In code, `ctx.forward(email)` for each
+  email to forward: Suslik forwards it whole with its attachments, once, only if its gmail input handed it over this
+  run and its sender is one `from` names. Match by structure (`email["sender"]`), never by words in the subject.
+- `samples/gmail.json`: two or three invented emails in that shape (`example.com` addresses).
+- Example: `connectors/examples/addons/mail-forward/`.
 
 ## 2. Write it
 
@@ -125,6 +148,9 @@ only `definition.json`. After he approves, he signs in to Dropbox **in the app**
 
 - **Change** ("run it at 06:00", "also save threads"): edit the same folder, raise `version`, propose again with the
   same `id`. He sees an Update sheet with what changes first, and the code diff.
-- **Pause, resume, roll back, remove**: he does it in Settings ▸ Connections ▸ Your add-ons (one tap; rollback and
+- **Stop**: when he says stop ("stop forwarding the airline mail", in any language), run `$A list`, pick the
+  add-on he means (ask if two could match) and `$A pause <id>`; it stops at once. Tell him it is paused and that he
+  turns it on again, or removes it, in Settings ▸ Connections ▸ Your add-ons. Never pause one he did not name.
+- **Resume, roll back, remove**: he does it in Settings ▸ Connections ▸ Your add-ons (one tap; rollback and
   remove ask his device's confirmation). You cannot; tell him where. Removing keeps the notes it wrote.
 - **It failed**: the row says why in plain words. If the reason is in its code, fix and propose an update.

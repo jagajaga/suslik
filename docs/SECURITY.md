@@ -91,6 +91,7 @@ Settings that remove these limits, and what each costs:
 | `GATEWAY_TRUSTED_PROXIES=<subnet>` | any container on that subnet can claim to be the signed-in owner |
 | `GOOGLE_ACTIONS_INVITES=on` | the assistant can cause e-mail to arbitrary addresses |
 | `GOOGLE_ACTIONS_SEND=on` | the assistant can send mail: a draft first, then that draft. An injected instruction that gets both steps past it reaches any address |
+| `GOOGLE_ACTIONS_SEND=on` with a mail add-on you approved | the add-on forwards emails from the senders its sheet names to the addresses it names, at most its daily limit. The assistant proposes such an add-on but cannot approve it, widen it or forward through it: only your signed Approve of exactly that description does, and google-actions answers the forward operation only on the add-ons' own network |
 | `LOGINS=on` | the browser can be signed in to the sites in your `Bot` vault; with a shell in the gateway (`EXEC_MODE=full`) an injection can act on those sessions, including paying where a card is already on file at the site |
 
 Ingestion has the same problem one step removed: the feeders send chat and mail text to an

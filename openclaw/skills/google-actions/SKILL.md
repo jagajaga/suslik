@@ -85,6 +85,13 @@ python3 {baseDir}/gactions.py draft-delete --account personal --draft-id DRAFT_I
   Only drafts: an id that is not a draft is refused, and sent mail can never be deleted. Gmail
   deletes a draft at once; it does not go to Trash.
 
+## Standing jobs ("keep forwarding …", "every 30 seconds check my mail and …")
+
+Anything that should keep happening by itself after this conversation (forward every email from someone to an
+address until he says stop, watch for certain mail) is an **add-on**: read the `addons` skill and set it up there.
+Never refuse it and never give him a script to run himself. `send` here is for one email he has seen; an add-on is
+approved once, on its own sheet, for exactly the senders, addresses and daily limit it shows, and runs on the server.
+
 ## When an access is missing: a button to the app page, never the server
 
 The owner grants every Google access in the Suslik app. Nothing about it needs the server, a

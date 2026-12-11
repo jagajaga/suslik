@@ -306,10 +306,13 @@ systemd = "proactive-promises"
 # Runs every connector that is switched on and due, each in its own sandbox container with enforced egress
 # (scripts/connectors_run.py, docs/SECURITY.md). A tick that finds nothing due does nothing. Garmin is one of them
 # (it also moves a plain login of the older layout into the vault first, scripts/garmin_run.py); on the first
-# host its own user timer (garmin-sync/garmin-sync.timer) runs the same entry, with no sandbox.
+# host its own user timer (garmin-sync/garmin-sync.timer) runs the same entry, with no sandbox. Each connector keeps
+# its own schedule, so a tick every minute runs nothing more often than it asks. When one of the owner's add-ons
+# runs every 30 seconds to a few minutes (only one that reads only mail may), the tick then spends the rest of the
+# minute running each as soon as it is due (connectors_run.py fast); with none, it ends at once.
 [jobs.connectors]
 module = "suslik"
-every = "5m"
+every = "1m"
 run = ["python3 scripts/connectors_run.py tick"]
 timeout = "30m"
 
