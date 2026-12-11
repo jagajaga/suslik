@@ -1326,13 +1326,13 @@ def is_fast(defn: dict) -> bool:
 
 
 def fast(seconds: float = 50, env: Env | None = None, sleep=time.sleep) -> list[tuple[str, RunResult]]:
-    """For `seconds`, run each fast add-on that is on as soon as it is due (the `connectors` job runs this after its
-    tick, every minute). The tick runs them too; whichever comes first runs it, the other finds it not due. A run already
+    """For `seconds`, run each fast add-on that is on as soon as it is due (`tick` on the command line, the `connectors`
+    job every minute, runs this after the tick; with no fast add-on on it returns at once). The tick runs them too; whichever comes first runs it, the other finds it not due. A run already
     in progress (any connector's) is waited out, not queued."""
     env = env or default_env()
     end = time.monotonic() + seconds
     done = []
-    while True:
+    while any_fast_on(env):
         try:
             names = sorted(os.listdir(env.paths.root))
         except OSError:
@@ -1360,6 +1360,21 @@ def fast(seconds: float = 50, env: Env | None = None, sleep=time.sleep) -> list[
         if time.monotonic() + FAST_TICK_S >= end:
             return done
         sleep(FAST_TICK_S)
+    return done
+
+
+def any_fast_on(env: Env) -> bool:
+    """Whether one of his add-ons that is on runs faster than the tick (nothing to wait for otherwise)."""
+    try:
+        names = os.listdir(env.paths.root)
+    except OSError:
+        return False
+    for cid in names:
+        if ID_RE.fullmatch(cid) and cid.startswith("my-") and os.path.isfile(os.path.join(env.paths.root, cid, "on")):
+            with contextlib.suppress(Exception):
+                if is_fast(load_definition(cid, env.paths)):
+                    return True
+    return False
 
 
 def write_registry(env: Env) -> None:
@@ -1586,6 +1601,7 @@ def main(argv=None) -> int:
         return 0
     if argv[:1] == ["tick"] and len(argv) == 1:
         tick()
+        fast()                  # the rest of the minute, for the add-ons that run every 30 seconds; none: returns at once
         return 0
     if argv[:1] == ["fast"] and len(argv) == 1:
         fast()
