@@ -405,6 +405,7 @@ services:
     networks:
       - egress
       - control
+      - addonmail       # the add-ons' Gmail reader and forwards, through google-actions (scripts/addons.py)
     command: ["python3", "stack/scheduler/scheduler.py"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import os,sys,time; p=os.path.join(os.environ['MYBOT_STATE_DIR'],'scheduler','heartbeat'); sys.exit(0 if time.time()-os.path.getmtime(p) < 180 else 1)"]
@@ -900,6 +901,7 @@ services:
       - connect
       - control
       - egress
+      - addonmail       # an add-on's first run after approval reads and forwards mail like the scheduler's
     command: ["python3", "scripts/connector.py", "serve"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import os,sys,time; p=os.path.join(os.environ['MYBOT_STATE_DIR'],'connect','heartbeat'); sys.exit(0 if time.time()-os.path.getmtime(p) < 120 else 1)"]
@@ -1022,6 +1024,8 @@ services:
       GOOGLE_MAIL_TOOL: ${GOOGLE_MAIL_TOOL:-on}
       # callers from here get the add-only contacts operations and nothing else (contacts.py)
       GOOGLE_ACTIONS_CONTACTS_NET: ${STACK_NET:-10.213.7}.16/28
+      # callers from here (the add-ons' trusted side) get the add-on mail operations and nothing else (addonmail.py)
+      GOOGLE_ACTIONS_ADDON_NET: ${STACK_NET:-10.213.7}.104/29
       TZ: ${OWNER_TZ:-UTC}
       PYTHONUNBUFFERED: "1"
     volumes:
@@ -1035,6 +1039,7 @@ services:
       - mcp
       - egress
       - contacts
+      - addonmail
     command: ["python3", "/app/sidecar.py"]
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz',timeout=3).status==200 else 1)"]
@@ -1417,6 +1422,14 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.16/28
+  # The add-ons' trusted side (scheduler, suslik-connect) <-> google-actions, whose add-on mail operations alone answer
+  # callers from here (new mail since a cursor, forwarding one email to the addresses an approved add-on names). The
+  # assistant is not on it, nor is any sandbox. No route out.
+  addonmail:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.104/29
   # Auth proxy <-> gateway, nothing else.
   gateway:
     ipam:

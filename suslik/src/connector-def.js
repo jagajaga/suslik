@@ -19,6 +19,9 @@ const CUSTOM_PREFIX = 'my-';
 const EVERY_MIN_MINUTES = 30;
 const EVERY_MAX_MINUTES = 7 * 24 * 60;
 const RUN_EVERY_MIN_MINUTES = 1; // a catalog run's schedule.every; the owner's own: EVERY_MIN_MINUTES
+// An add-on that reads only mail may run every 30 seconds (twin of definition.py ADDON_FAST_MIN_SECONDS).
+const ADDON_FAST_MIN_SECONDS = 30;
+const FAST_INPUTS = ['gmail'];
 const MIN_WORDS = 4;
 // Top-level names that end a host name only on a private network (see the engine).
 const PRIVATE_SUFFIXES = ['local', 'internal', 'localhost'];
@@ -403,6 +406,13 @@ function everyMinutes (every) {
   return m ? Number(m[1]) * UNIT_MINUTES[m[2]] : null;
 }
 
+/** An add-on's schedule.every in seconds (twin of definition.py addon_every_seconds). */
+function addonEverySeconds (every) {
+  const m = DURATION.exec(every);
+  if (!m) return null;
+  return Number(m[1]) * (m[2] === 's' ? 1 : 60 * UNIT_MINUTES[m[2]]);
+}
+
 const marked = (props, annotation) => Object.entries(props).filter(([, p]) => p[annotation]).map(([k]) => k);
 
 /** The memory namespace a connector owns: cx_ and its id, dashes as underscores (twin of namespace_for). */
@@ -608,8 +618,13 @@ function addonRules (d, out) {
   if (has(s, 'on') && !has(s, 'at')) out.push('addon.schedule.on needs at: the time of day it runs on those days.');
   if (has(s, 'on') && new Set(s.on).size !== s.on.length) out.push('addon.schedule.on names a day twice.');
   if (has(s, 'every')) {
-    const minutes = everyMinutes(s.every);
-    if (minutes === null || minutes < EVERY_MIN_MINUTES || minutes > EVERY_MAX_MINUTES) out.push(`addon.schedule.every is ${s.every}; it must be between 30m and 7d.`);
+    const seconds = addonEverySeconds(s.every);
+    const read = (a.inputs || []).flatMap((e) => Object.keys(e));
+    const fast = read.length > 0 && read.every((k) => FAST_INPUTS.includes(k));
+    const floor = fast ? ADDON_FAST_MIN_SECONDS : EVERY_MIN_MINUTES * 60;
+    if (seconds === null || seconds < floor || seconds > EVERY_MAX_MINUTES * 60) {
+      out.push(`addon.schedule.every is ${s.every}; it must be between 30m and 7d (30s for an add-on that reads only mail).`);
+    }
   }
   for (const name of ['inputs', 'outputs']) {
     (a[name] || []).forEach((e, i) => {
@@ -633,6 +648,13 @@ function addonRules (d, out) {
     if (has(a, 'with')) out.push('addon.with belongs to a recipe.');
     if (has(s, 'after')) out.push('addon.schedule.after is for a recipe; an add-on of its own runs at a time or every so often.');
     if (kinds.includes('backupCopy')) out.push('addon.outputs backupCopy is the backup-copy recipe\'s.');
+  }
+  const mailInputs = (a.inputs || []).filter((e) => has(e, 'gmail'));
+  const mail = new Set(mailInputs.map((e) => e.gmail.account));
+  if (mail.size !== mailInputs.length) out.push('addon.inputs reads the same gmail account twice: name each account once.');
+  for (const e of a.outputs || []) {
+    if (has(e, 'mailForward') && !mail.has(e.mailForward.account)) out.push('addon.outputs mailForward forwards mail of an account its gmail input does not read: it may forward only the emails Suslik read for it.');
+    if (has(e, 'mailForward') && new Set(e.mailForward.to.map((t) => t.toLowerCase())).size !== e.mailForward.to.length) out.push('addon.outputs mailForward names an address twice.');
   }
   if ((a.inputs || []).length && (d.domains || []).length) out.push('domains has no place beside addon.inputs: an add-on that reads your data does not reach the internet, so nothing it reads can leave.');
   (d.auth || []).forEach((au, i) => {

@@ -33,6 +33,11 @@ in the drafts folder before it went out.
 Whoever can reach this port on the `mcp` network can use these verbs; only the gateway and its two tool proxies
 can (docs/SECURITY.md).
 
+A caller on the `addonmail` network (GOOGLE_ACTIONS_ADDON_NET: the scheduler and the connector, which run the owner's
+add-ons' trusted side) gets the two add-on mail operations of addonmail.py (new mail since a cursor; forwarding one
+email, whole, to the addresses an approved add-on names) and nothing else; nobody else gets those, the assistant
+included: it reaches this service on `mcp`.
+
 A caller on the `contacts` network (GOOGLE_ACTIONS_CONTACTS_NET: the daily Telegram backup's container) gets
 the three add-only Google Contacts operations of contacts.py and nothing else; nobody else gets those.
 """
@@ -50,6 +55,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gactions  # noqa: E402
 import contacts  # noqa: E402
+import addonmail  # noqa: E402
 
 # The gmail skill's module does the API calls and owns the refusals (no send, no permanent
 # delete), so the service and the direct path cannot drift apart.
@@ -169,9 +175,8 @@ def drive_write_args(cmd: str, payload) -> argparse.Namespace:
     return argparse.Namespace(**{k: payload.get(k, "") for k in allowed})
 
 
-def contacts_caller(address: str) -> bool:
-    """Whether a request comes from the contacts network (GOOGLE_ACTIONS_CONTACTS_NET; unset: nobody does)."""
-    net = os.environ.get("GOOGLE_ACTIONS_CONTACTS_NET", "").strip()
+def _on_network(address: str, setting: str) -> bool:
+    net = os.environ.get(setting, "").strip()
     if not net:
         return False
     try:
@@ -180,12 +185,31 @@ def contacts_caller(address: str) -> bool:
         return False
 
 
-def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False) -> tuple[int, object]:
+def contacts_caller(address: str) -> bool:
+    """Whether a request comes from the contacts network (GOOGLE_ACTIONS_CONTACTS_NET; unset: nobody does)."""
+    return _on_network(address, "GOOGLE_ACTIONS_CONTACTS_NET")
+
+
+def addon_caller(address: str) -> bool:
+    """Whether a request comes from the add-ons' trusted side (GOOGLE_ACTIONS_ADDON_NET; unset: nobody does)."""
+    return _on_network(address, "GOOGLE_ACTIONS_ADDON_NET")
+
+
+def handle(method: str, path: str, raw: bytes, *, from_contacts: bool = False, from_addons: bool = False) -> tuple[int, object]:
     """(status, JSON-able answer) for one request. Everything unknown is 404. A caller from the contacts network
-    gets the contacts operations only; everyone else gets everything but those."""
+    gets the contacts operations only, one from the add-ons' network the add-on mail operations only; everyone else
+    gets everything but those."""
     try:
         if method == "GET" and path == "/healthz":
             return 200, {"ok": True}
+        if from_addons:
+            if method == "POST" and path in addonmail.OPERATIONS:
+                try:
+                    payload = json.loads(raw or b"{}")
+                except ValueError:
+                    return 400, {"error": "the request body is not JSON"}
+                return 200, addonmail.OPERATIONS[path](payload)
+            return 404, {"error": "no such operation here; there are only " + ", ".join(addonmail.OPERATIONS)}
         if from_contacts:
             if method == "POST" and path in contacts.OPERATIONS:
                 try:
@@ -241,7 +265,8 @@ class Handler(BaseHTTPRequestHandler):
             status, out = 413, {"error": "request too large"}
         else:
             status, out = handle(self.command, self.path.split("?")[0], self.rfile.read(length) if length else b"",
-                                 from_contacts=contacts_caller(self.client_address[0]))
+                                 from_contacts=contacts_caller(self.client_address[0]),
+                                 from_addons=addon_caller(self.client_address[0]))
         body = json.dumps(out, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

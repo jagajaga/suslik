@@ -35,6 +35,10 @@ PATTERN_MAX = 200                               # a field's pattern is checked a
 EVERY_MIN_MINUTES = 30
 EVERY_MAX_MINUTES = 7 * 24 * 60
 RUN_EVERY_MIN_MINUTES = 1                       # a catalog run's schedule.every; the owner's own: EVERY_MIN_MINUTES
+# An add-on that reads only mail (its gmail input, nothing else) may run as often as every 30 seconds: a run reads only
+# the mail that came since the last, so a short interval is cheap. Every other add-on keeps EVERY_MIN_MINUTES.
+ADDON_FAST_MIN_SECONDS = 30
+FAST_INPUTS = ("gmail",)
 # Top-level names that end a host name only on a private network: never reachable through the
 # egress proxy, so never allowed in a definition.
 PRIVATE_SUFFIXES = ("local", "internal", "localhost")
@@ -462,6 +466,14 @@ def _every_minutes(every: str) -> int | None:
     return int(m.group(1)) * _UNIT_MINUTES[m.group(2)] if m else None
 
 
+def addon_every_seconds(every: str) -> int | None:
+    """An add-on's schedule.every in seconds (30s, 5m, 6h, 1d), or None when it is not one."""
+    m = _DURATION.match(every)
+    if not m:
+        return None
+    return int(m.group(1)) * (1 if m.group(2) == "s" else 60 * _UNIT_MINUTES[m.group(2)])
+
+
 def _marked(props: dict, annotation: str) -> list[str]:
     """The top-level fields the schema marks with `annotation` (x-catalog, x-custom, x-engine)."""
     return [k for k, p in props.items() if p.get(annotation)]
@@ -678,9 +690,13 @@ def _addon_rules(d: dict, out: list[str]) -> None:
     if "on" in s and len(set(s["on"])) != len(s["on"]):
         out.append("addon.schedule.on names a day twice.")
     if "every" in s:
-        minutes = _every_minutes(s["every"])
-        if minutes is None or not EVERY_MIN_MINUTES <= minutes <= EVERY_MAX_MINUTES:
-            out.append(f"addon.schedule.every is {s['every']}; it must be between 30m and 7d.")
+        seconds = addon_every_seconds(s["every"])
+        read = [k for e in a.get("inputs", []) for k in e]
+        fast = bool(read) and all(k in FAST_INPUTS for k in read)
+        floor = ADDON_FAST_MIN_SECONDS if fast else EVERY_MIN_MINUTES * 60
+        if seconds is None or not floor <= seconds <= EVERY_MAX_MINUTES * 60:
+            out.append(f"addon.schedule.every is {s['every']}; it must be between 30m and 7d "
+                       "(30s for an add-on that reads only mail).")
     for name in ("inputs", "outputs"):
         for i, e in enumerate(a.get(name, [])):
             if len(e) != 1:
@@ -708,6 +724,15 @@ def _addon_rules(d: dict, out: list[str]) -> None:
             out.append("addon.schedule.after is for a recipe; an add-on of its own runs at a time or every so often.")
         if "backupCopy" in kinds:
             out.append("addon.outputs backupCopy is the backup-copy recipe's.")
+    mail = {e["gmail"]["account"] for e in a.get("inputs", []) if "gmail" in e}
+    if len(mail) != len([e for e in a.get("inputs", []) if "gmail" in e]):
+        out.append("addon.inputs reads the same gmail account twice: name each account once.")
+    for e in a.get("outputs", []):
+        if "mailForward" in e and e["mailForward"]["account"] not in mail:
+            out.append("addon.outputs mailForward forwards mail of an account its gmail input does not read: it may "
+                       "forward only the emails Suslik read for it.")
+        if "mailForward" in e and len({t.lower() for t in e["mailForward"]["to"]}) != len(e["mailForward"]["to"]):
+            out.append("addon.outputs mailForward names an address twice.")
     if a.get("inputs") and d.get("domains"):
         out.append("domains has no place beside addon.inputs: an add-on that reads your data does not reach the "
                    "internet, so nothing it reads can leave.")

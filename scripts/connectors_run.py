@@ -553,6 +553,7 @@ class Env:
     said: set = dataclasses.field(default_factory=set, repr=False)      # pauses already printed
     clock: object = dataclasses.field(default=time.time)
     slack: object = None                        # add-ons' Slack reader (scripts/addons.py Slack); None: Slack over HTTPS
+    gmail: object = None                        # add-ons' Gmail (scripts/addons.py Gmail); None: the google-actions service
 
     def exchange(self, url: str, form: dict) -> tuple[int, dict]:
         if self.post_form is not None:
@@ -965,7 +966,8 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(os.path.join(base, "out", "addon.json"))
         note = addons.build_inputs(cid, defn, base, vault=paths.setting("VAULT_HOST_DIR"),
-                                   slack_dir=os.path.join(os.path.dirname(paths.root), "slack"), slack=env.slack)
+                                   slack_dir=os.path.join(os.path.dirname(paths.root), "slack"), slack=env.slack,
+                                   gmail=env.gmail, now=dt.datetime.fromtimestamp(started, dt.timezone.utc))
         if not os.path.isfile(os.path.join(base, "addon.py")):
             raise addons.Refused("The add-on's code is missing.")
         line = secret_line(cid, defn, env) if defn.get("domains") else b"\n"
@@ -980,6 +982,11 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
         report = out.read_json(Path(base) / "out" / "addon.json", {})
         if not os.path.isfile(os.path.join(base, "on")):
             raise addons.Refused("It was paused while it ran, so nothing was written.")
+        # forwards first: a run the day's cap pauses writes nothing else, and its emails come again when he turns it on
+        asked = report.get("forwards") if isinstance(report.get("forwards"), list) else []
+        fwd = addons.forward_mail(cid, defn, base, asked[:100], env.clock(), gmail=env.gmail)
+        if fwd["paused"]:
+            raise addons.Refused(f"Paused after forwarding {fwd['forwarded']} emails: it reached its limit for the day.")
         notes = addons.walk_out(os.path.join(base, "out", "addon"))
         wrote = addons.write_notes(cid, defn, base, paths.setting("VAULT_HOST_DIR") or "", notes) if notes else \
             {"wrote": 0, "kept": 0, "unchanged": 0}
@@ -987,11 +994,15 @@ def _addon_locked(cid: str, defn: dict, reason: str, env: Env) -> RunResult:
                                      env.clock())
         addons.commit_cursors(base)
         did = str(report.get("did") or "")[:200] or f"Wrote {wrote['wrote']} notes."
+        if fwd["forwarded"] or fwd["refused"]:
+            did += f" Forwarded {fwd['forwarded']} email{'s' if fwd['forwarded'] != 1 else ''}."
+            if fwd["refused"]:
+                did += f" {fwd['refused']} could not be forwarded (Gmail refused them)."
         if wrote["kept"]:
             did += f" {wrote['kept']} note{'s' if wrote['kept'] != 1 else ''} you changed were left as you made them."
         if note:
             did += " " + note
-        rec.update(ok=True, did=did, wrote=wrote["wrote"], sent=sent,
+        rec.update(ok=True, did=did, wrote=wrote["wrote"], sent=sent, forwarded=fwd["forwarded"],
                    counts={k: v for k, v in (report.get("counts") or {}).items() if isinstance(v, int)})
         result = RunResult("ok", 0, requests, counted=True)
     except addons.Refused as e:
@@ -1018,7 +1029,8 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
     paths = env.paths
     cid = check_id(addons.PROOF_PREFIX + pid)
     result = {"state": "failed", "tests": {"passed": 0, "failed": 0, "names": [], "failure": ""},
-              "dryRun": {"ok": False, "did": "", "files": [], "count": 0, "messages": 0, "why": ""}, "at": int(env.clock())}
+              "dryRun": {"ok": False, "did": "", "files": [], "count": 0, "messages": 0, "forwards": 0, "why": ""},
+              "at": int(env.clock())}
     with flocked(os.path.join(paths.root, ".run.lock"), wait=True, timeout=TIMEOUT_S + 120):
         base = prepare(cid, paths)
         try:
@@ -1051,7 +1063,8 @@ def proof(pid: str, defn: dict, files: dict, *, env: Env | None = None) -> dict:
                                    "failure": str(t.get("failure") or "")[:400]}
                 result["dryRun"].update(ok=bool(d.get("ok")), did=str(d.get("did") or "")[:200],
                                         messages=int(d.get("messages") or 0), why=str(d.get("why") or "")[:300],
-                                        message=str(d.get("message") or "")[:400])
+                                        message=str(d.get("message") or "")[:400],
+                                        forwards=int(d.get("forwards") or 0))
                 try:
                     notes = addons.walk_out(os.path.join(base, "out", "addon"))
                     folder = addons.vault_folder(defn)
@@ -1302,6 +1315,53 @@ def tick(env: Env | None = None, now: dt.datetime | None = None) -> list[tuple[s
     return done
 
 
+FAST_TICK_S = 2                                # how often `fast` looks for a due add-on
+
+
+def is_fast(defn: dict) -> bool:
+    """An add-on that may run more often than the 5-minute tick: an `every` under 5 minutes (only one that reads
+    only mail may: connectors/engine/definition.py)."""
+    s = (defn.get("addon") or {}).get("schedule") or {}
+    return "every" in s and (definition.addon_every_seconds(s["every"]) or 3600) < 300
+
+
+def fast(seconds: float = 55, env: Env | None = None, sleep=time.sleep) -> list[tuple[str, RunResult]]:
+    """For `seconds`, run each fast add-on that is on as soon as it is due (the `addons-fast` job starts this every
+    minute). The 5-minute tick runs them too; whichever comes first runs it, the other finds it not due. A run already
+    in progress (any connector's) is waited out, not queued."""
+    env = env or default_env()
+    end = time.monotonic() + seconds
+    done = []
+    while True:
+        try:
+            names = sorted(os.listdir(env.paths.root))
+        except OSError:
+            names = []
+        now = out.utc_now()
+        for cid in names:
+            if time.monotonic() >= end:
+                break
+            try:
+                if not ID_RE.fullmatch(cid) or not cid.startswith("my-") or not os.path.isfile(os.path.join(env.paths.root, cid, "on")):
+                    continue
+                defn = load_definition(cid, env.paths)
+                if not is_fast(defn) or not due(cid, defn, env.paths, now):
+                    continue
+                result = run(cid, reason="schedule", env=env, wait=False)
+            except Busy:
+                break
+            except (NotEngine, ValueError):
+                continue
+            except Exception as e:                              # noqa: BLE001
+                print(f"connectors: {cid}: failed with {e.__class__.__name__}", file=sys.stderr)
+                continue
+            done.append((cid, result))
+            print(f"connectors: {cid}: {result.state}")
+        if time.monotonic() + FAST_TICK_S >= end:
+            return done
+        sleep(FAST_TICK_S)
+
+
 def write_registry(env: Env) -> None:
     """registry.json beside the connectors, for the feeder, the sources page and the memory import (a switch the owner
     flipped in the apps shows up here at the next tick at the latest). Never stops a tick. The platform's parts and
@@ -1527,6 +1587,9 @@ def main(argv=None) -> int:
     if argv[:1] == ["tick"] and len(argv) == 1:
         tick()
         return 0
+    if argv[:1] == ["fast"] and len(argv) == 1:
+        fast()
+        return 0
     if len(argv) == 2 and argv[0] == "run":
         try:
             result = run(argv[1], reason="manual")
@@ -1537,7 +1600,7 @@ def main(argv=None) -> int:
         if result.state == "ok" and result.counted:
             print(f"RESULT {result.episodes} item")        # what a run asked for now did (scripts/action_outcome.py)
         return 0 if result.state == "ok" else 1
-    print("usage: connectors_run.py tick | run <id> | registry", file=sys.stderr)
+    print("usage: connectors_run.py tick | fast | run <id> | registry", file=sys.stderr)
     return 2
 
 

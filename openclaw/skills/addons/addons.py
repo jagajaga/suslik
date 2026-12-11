@@ -6,13 +6,15 @@ Usage:
   addons.py propose --dir FOLDER [--note "why, in your own words"]
   addons.py status <proposal id>
   addons.py list
+  addons.py pause <add-on id>     only when he asks to stop it ("stop forwarding …"): it stops at once
 
-FOLDER holds definition.json, addon.py, addon_test.py and samples/<input>.json (slack.json, vault.json): the
+FOLDER holds definition.json, addon.py, addon_test.py and samples/<input>.json (slack.json, vault.json, gmail.json): the
 invented data its tests and trial use. A recipe add-on (definition with addon.recipe) has only definition.json.
 
 A proposal changes nothing by itself: Suslik runs the add-on's tests and a trial on the samples in a sealed sandbox,
 puts "Approve the <title> add-on?" in the owner's Inbox, and nothing runs until he approves it in the app (where he
-also pastes any key, which this script never sees). Talks to the bot-only listener with the same bearer as
+also pastes any key, which this script never sees). `pause` only takes power away: turning it on again is his tap in
+the app. Talks to the bot-only listener with the same bearer as
 suslik-notify. Stdlib only.
 
 Prints one line on success, or "⚠️ …" and the reasons Suslik gave. Exit 0 on success, 1 on a refusal or no
@@ -28,7 +30,8 @@ import urllib.request
 BASE = os.environ.get("SUSLIK_CONNECTORS_URL", "http://suslik-gateway:8002/internal/connectors/proposals").rsplit("/proposals", 1)[0]
 TOKEN_FILE = os.environ.get("SUSLIK_NOTIFY_TOKEN_FILE", os.path.expanduser("~/.openclaw/credentials/suslik-notify.token"))
 ID_RE = re.compile(r"^p[a-f0-9]{16}$")
-FILES = ("addon.py", "addon_test.py", "samples/slack.json", "samples/vault.json")
+ADDON_RE = re.compile(r"^my-[a-z0-9-]{2,21}$")
+FILES = ("addon.py", "addon_test.py", "samples/slack.json", "samples/vault.json", "samples/gmail.json")
 
 
 def _read(path):
@@ -77,9 +80,14 @@ def main(argv):
     st = sub.add_parser("status")
     st.add_argument("id")
     sub.add_parser("list")
+    pa = sub.add_parser("pause")
+    pa.add_argument("id")
     a = p.parse_args(argv)
     if a.cmd == "status" and not ID_RE.match(a.id):
         print("⚠️ that is not a proposal id")
+        return 2
+    if a.cmd == "pause" and not ADDON_RE.match(a.id):
+        print("⚠️ that is not one of his add-ons' ids (my-…); `list` shows them")
         return 2
     body = None
     if a.cmd == "propose":
@@ -109,6 +117,10 @@ def main(argv):
             if out.get("why"):
                 line += f": {out['why']}"
             print(line)
+        elif a.cmd == "pause":
+            out = _call("POST", f"{BASE}/{a.id}/pause", {}, token)
+            print(f"⏸ {a.id} is paused: it does nothing more until he turns it on again in Settings ▸ Connections ▸ "
+                  "Your add-ons" if not out.get("on") else f"⚠️ {a.id} is still on")
         else:
             out = _call("GET", BASE, None, token)
             for c in out if isinstance(out, list) else []:

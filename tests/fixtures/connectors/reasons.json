@@ -1,4 +1,10 @@
 {
+  "addon-fast-reads-more-than-mail.json": [
+    "addon.schedule.every is 30s; it must be between 30m and 7d (30s for an add-on that reads only mail)."
+  ],
+  "addon-forwards-an-account-it-does-not-read.json": [
+    "addon.outputs mailForward forwards mail of an account its gmail input does not read: it may forward only the emails Suslik read for it."
+  ],
   "addon-inputs-with-domains.json": [
     "domains has no place beside addon.inputs: an add-on that reads your data does not reach the internet, so nothing it reads can leave."
   ],

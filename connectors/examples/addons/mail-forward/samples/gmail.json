@@ -1,0 +1,11 @@
+[
+  {"id": "18c0000000000a01", "threadId": "18c0000000000a01", "account": "personal",
+   "from": "Example Airline <news@airline.example.com>", "sender": "news@airline.example.com",
+   "to": "alex@example.com", "cc": "", "subject": "Your booking ABC123", "date": "Mon, 07 Dec 2026 09:00:00 +0000",
+   "at": 1796634000000, "text": "Dear Alex Example, your booking ABC123 is confirmed.",
+   "attachments": [{"name": "itinerary.pdf", "mimeType": "application/pdf", "size": 48213}]},
+  {"id": "18c0000000000a02", "threadId": "18c0000000000a02", "account": "personal",
+   "from": "Example Airline <checkin@airline.example.com>", "sender": "checkin@airline.example.com",
+   "to": "alex@example.com", "cc": "", "subject": "Check-in is open", "date": "Tue, 08 Dec 2026 07:30:00 +0000",
+   "at": 1796715000000, "text": "Check in now for your flight on 10 December.", "attachments": []}
+]

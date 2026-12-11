@@ -313,6 +313,14 @@ every = "5m"
 run = ["python3 scripts/connectors_run.py tick"]
 timeout = "30m"
 
+# The owner's add-ons that run more often than the tick above (every 30 seconds to a few minutes: only one that reads
+# only mail may): for 55 seconds, each runs as soon as it is due (connectors_run.py fast). Nothing due: it only looks.
+[jobs.addons-fast]
+module = "suslik"
+every = "1m"
+run = ["python3 scripts/connectors_run.py fast"]
+timeout = "3m"
+
 # Episodes of the connectors whose memory the owner turned on -> the knowledge graph (connectors_feeder.py), each pass
 # taken from the memory-import cap first (scripts/memory_import.py). Fetching never feeds: nothing runs for a connector
 # until its memory switch is on.

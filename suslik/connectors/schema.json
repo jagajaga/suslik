@@ -557,19 +557,24 @@
     },
     "addonFolder": {"type": "string", "x-form": "a folder name: letters, digits, spaces, _ or -, up to 40, starting with a letter or digit",
                     "pattern": "^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$"},
+    "googleAccount": {"type": "string", "x-form": "a linked Google account's label, such as personal", "pattern": "^[a-z0-9_]{1,40}$"},
+    "mailAddress": {"type": "string", "maxLength": 254, "x-form": "an email address such as someone@example.com",
+                    "pattern": "^[^@\\s\"<>,;]{1,64}@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,24}$"},
+    "mailSender": {"type": "string", "maxLength": 254, "x-form": "an email address such as news@example.com, or @example.com for anyone there",
+                   "pattern": "^([^@\\s\"<>,;]{1,64})?@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,24}$"},
     "addon": {
       "type": "object", "additionalProperties": false, "required": ["schedule", "outputs"],
       "properties": {
-        "schedule": {"description": "Exactly one of at (every day at HH:MM in the owner's time zone; with on, only on those weekdays), every (30m to 7d) or after (a recipe only: after the nightly backup).",
+        "schedule": {"description": "Exactly one of at (every day at HH:MM in the owner's time zone; with on, only on those weekdays), every (30m to 7d; 30s to 7d for an add-on that reads only mail) or after (a recipe only: after the nightly backup).",
                      "type": "object", "additionalProperties": false,
                      "properties": {
                        "at": {"type": "string", "x-form": "a time of day such as 03:00", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
                        "on": {"type": "array", "minItems": 1, "maxItems": 7, "x-identifiers": true,
                               "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}},
-                       "every": {"type": "string", "x-form": "an interval such as 30m, 6h or 1d", "pattern": "^[0-9]{1,4}[mhd]$"},
+                       "every": {"type": "string", "x-form": "an interval such as 30s, 30m, 6h or 1d", "pattern": "^[0-9]{1,4}[smhd]$"},
                        "after": {"type": "string", "enum": ["backup"]}
                      }},
-        "inputs": {"description": "What Suslik reads for it, each by a reader of the checkout: slack (the messages of the linked workspaces it names, by label; the add-on never gets a Slack sign-in), vault (a copy of one top-level folder of the vault, read-only).",
+        "inputs": {"description": "What Suslik reads for it, each by a reader of the checkout: slack (the messages of the linked workspaces it names, by label; the add-on never gets a Slack sign-in), vault (a copy of one top-level folder of the vault, read-only), gmail (the emails that came to one linked Google account since the last run, from the senders it names or from anyone, read-only).",
                    "type": "array", "maxItems": 4,
                    "items": {"type": "object", "additionalProperties": false, "maxProperties": 1,
                              "properties": {
@@ -580,16 +585,30 @@
                                            "days": {"type": "integer", "minimum": 1, "maximum": 365}
                                          }},
                                "vault": {"type": "object", "additionalProperties": false, "required": ["folder"],
-                                         "properties": {"folder": {"$ref": "#/$defs/addonFolder"}}}
+                                         "properties": {"folder": {"$ref": "#/$defs/addonFolder"}}},
+                               "gmail": {"type": "object", "additionalProperties": false, "required": ["account"],
+                                         "properties": {
+                                           "account": {"$ref": "#/$defs/googleAccount"},
+                                           "from": {"type": "array", "minItems": 1, "maxItems": 20, "x-identifiers": true,
+                                                    "items": {"$ref": "#/$defs/mailSender"}},
+                                           "existing": {"type": "boolean"}
+                                         }}
                              }}},
-        "outputs": {"description": "Where Suslik writes what it made, each by a writer of the checkout: vault (notes in its own folder under Add-ons/ in the vault; nothing the owner edited is replaced, nothing deleted), message (up to 3 short messages a run to the owner), backupCopy (the backup-copy recipe only).",
-                    "type": "array", "minItems": 1, "maxItems": 2,
+        "outputs": {"description": "Where Suslik writes what it made, each by a writer of the checkout: vault (notes in its own folder under Add-ons/ in the vault; nothing the owner edited is replaced, nothing deleted), message (up to 3 short messages a run to the owner), backupCopy (the backup-copy recipe only), mailForward (forwards, from the account its gmail input reads, emails that input handed it, whole with their attachments, only to the addresses named here, each email once, at most perDay a day).",
+                    "type": "array", "minItems": 1, "maxItems": 3,
                     "items": {"type": "object", "additionalProperties": false, "maxProperties": 1,
                               "properties": {
                                 "vault": {"type": "object", "additionalProperties": false, "required": ["folder"],
                                           "properties": {"folder": {"$ref": "#/$defs/addonFolder"}}},
                                 "message": {"type": "object", "additionalProperties": false, "properties": {}},
-                                "backupCopy": {"type": "object", "additionalProperties": false, "properties": {}}
+                                "backupCopy": {"type": "object", "additionalProperties": false, "properties": {}},
+                                "mailForward": {"type": "object", "additionalProperties": false, "required": ["account", "to"],
+                                                "properties": {
+                                                  "account": {"$ref": "#/$defs/googleAccount"},
+                                                  "to": {"type": "array", "minItems": 1, "maxItems": 5, "x-identifiers": true,
+                                                         "items": {"$ref": "#/$defs/mailAddress"}},
+                                                  "perDay": {"type": "integer", "minimum": 1, "maximum": 200}
+                                                }}
                               }}},
         "params": {"description": "Values its code reads (ctx.params), shown on the approval sheet.",
                    "type": "object", "maxProperties": 12, "propertyNames": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
