@@ -578,8 +578,10 @@ Source = {
              "phones": [{"phone": "…0101", "backupDate": "2026-11-21", "needsKey": false}],   (WhatsApp)
              "accounts": ["me@example.org"]},                                                (Gmail)
   "scope": [{"id", "label", "value", "rule"?, "items"?: [string], "counts"?: [{"reason", "threads"}]}],   view only
-  "behind": null | {"reason": "memory-off" | "backup-off" | "backup-failed" | "phone-backup" | "priority" | "not-fed" | "nothing-new" | "waiting",
-                    "text": "<one sentence>", "fix": null | {"action": "memory-on" | "backup-on" | "backup-now" | "feed-now", "label"}},
+  "behind": null | {"reason": "memory-off" | "backup-off" | "paused" | "backup-failed" | "phone-backup" | "priority" | "not-fed" | "nothing-new" | "waiting",
+                    "text": "<one sentence; a backup that did part of its work adds what it left>",
+                    "fix": null | {"action": "memory-on" | "backup-on" | "backup-now" | "feed-now", "label"},
+                    "until"?: <unix>},   (paused: the memory import's cap holds the feed until then)
   "connection": null | {"id": "telegram" | "whatsapp" | "google" | "meetings", "title"},   (Settings ▸ Connections)
   "upload": null | {"kind": "timeline", "help": "<where the export is on the phone>"},      (send it with /api/v1/uploads)
   "notes": ["<what is not offered here, and why>"],

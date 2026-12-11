@@ -118,9 +118,9 @@ def test_a_store_that_does_not_read_back_fails(tmp_path):
 def test_the_import_summary_names_the_phone_that_needs_its_key():
     ok, key = {"state": "ok"}, {"state": "needs_key", "why": "crypt14"}
     assert whatsapp_summary.summary({"15550000101": ok, "15550000202": ok, "15550000303": key}) == \
-        "Imported 2 of 3 phones; +0303 needs its key."
+        "Imported 2 of 3 phones; +0303 needs its own backup key."
     assert whatsapp_summary.summary({"15550000101": ok, "15550000202": key, "15550000303": key}) == \
-        "Imported 1 of 3 phones; +0202 and +0303 need their keys."
+        "Imported 1 of 3 phones; +0202 and +0303 need their own backup keys."
     assert whatsapp_summary.summary({"15550000101": ok, "15550000202": ok}) is None          # all imported
     assert whatsapp_summary.summary({"15550000101": ok, "15550000303": key, "15550000202": {"state": "failed"}}) is None
     assert whatsapp_summary.summary({}) is None
@@ -147,20 +147,20 @@ def test_an_import_whose_only_trouble_is_a_keyless_phone_is_partial_not_failed(t
     out = _daily(tmp_path, {"15550000101": {"state": "ok", "why": ""}, "15550000202": {"state": "ok", "why": ""},
                             "15550000303": {"state": "needs_key", "why": "crypt14"}})
     assert out.returncode == 0
-    assert "partial: Imported 2 of 3 phones; +0303 needs its key." in out.stdout.splitlines(), out.stdout
+    assert "partial: Imported 2 of 3 phones; +0303 needs its own backup key." in out.stdout.splitlines(), out.stdout
     # the scheduler keeps that line; doctor, the apps and the health monitor read it the same way
     s = _scheduler(tmp_path, monkeypatch)
     monkeypatch.setattr(s, "notify", lambda m: None)
-    line = "partial: Imported 2 of 3 phones; +0303 needs its key."
+    line = "partial: Imported 2 of 3 phones; +0303 needs its own backup key."
     job = s.manifest._job("whatsapp-import", {"module": "whatsapp", "run": [f"echo '{line}'"], "cron": ["30 16 * * *"]})
     assert s.run_job(job) == "success"
     st = s.read_state("whatsapp-import")
     now = st["last_end"] + 3600
-    assert ins.job_report(st, now) == ("todo", "last run 60 min ago: imported 2 of 3 phones; +0303 needs its key")
+    assert ins.job_report(st, now) == ("todo", "last run 60 min ago: imported 2 of 3 phones; +0303 needs its own backup key")
     monkeypatch.setattr(sources, "systemd_host", lambda: False)
     last = sources.last_run("whatsapp-import", None, {})
     assert last["ok"] is True and last["running"] is False
-    assert last["message"] == "Imported 2 of 3 phones; +0303 needs its key."
+    assert last["message"] == "Imported 2 of 3 phones; +0303 needs its own backup key."
     hc = _healthcheck(monkeypatch, tmp_path)
     assert hc.scheduler_problems({"whatsapp-import": job}, {"whatsapp-import": st}, now, now) == []
 
@@ -183,8 +183,10 @@ def _healthcheck(monkeypatch, tmp_path):
     return mod
 
 
-def _importer(tmp_path, *, status: dict | None, on_disk: str | None, own_key: bool):
-    """whatsapp-importer/import.sh for a phone whose download fails (its backup mid-upload on Drive)."""
+def _importer(tmp_path, *, status: dict | None, on_disk: str | None, own_key: bool, said_uploading: bool = False,
+              download: bool = False):
+    """whatsapp-importer/import.sh for a phone whose download fails (its backup mid-upload on Drive; said_uploading:
+    wabdd said so in the download's own log), or (download) whose download works and whose decrypt fails."""
     wa = tmp_path / "wa"
     (wa / "tokens").mkdir(parents=True)
     (wa / "tokens" / "me@example.org_master.txt").write_text("t")
@@ -198,8 +200,12 @@ def _importer(tmp_path, *, status: dict | None, on_disk: str | None, own_key: bo
     (tmp_path / "import.sh").write_text(script)
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    for name, body in (("python", 'if [ -n "${LIST_ONLY:-}" ]; then echo "clients/wa/backups/$WHATSAPP_BACKUP_NAME uploading"; fi\nexit 1'),
-                       ("sleep", "exit 0")):
+    said = 'echo "Backup clients/wa/backups/$WHATSAPP_BACKUP_NAME is still uploading, skipping"\n' if said_uploading else ""
+    py = ("exit 0" if download else
+          said + 'if [ -n "${LIST_ONLY:-}" ]; then echo "clients/wa/backups/$WHATSAPP_BACKUP_NAME uploading"; exit 0; fi\nexit 1')
+    # wabdd decrypt: "MAC does not match" on the database, as the shared key gives on a phone with its own
+    wabdd = 'echo "Error: MAC does not match" >&2\nexit 1'
+    for name, body in (("python", py), ("sleep", "exit 0"), ("wabdd", wabdd)):
         (bin_ / name).write_text("#!/usr/bin/env bash\n" + body + "\n")
         (bin_ / name).chmod(0o755)
     env = {"PATH": f"{bin_}:{os.environ['PATH']}", "WHATSAPP_BACKUP_EMAIL": "me@example.org",
@@ -223,6 +229,59 @@ def test_a_keyless_phone_whose_download_fails_still_needs_its_key(tmp_path):
                      own_key=True)[0] == 1
     assert _importer(tmp_path / "d", status={"state": "ok", "why": "", "at": 1}, on_disk="msgstore.db.crypt15",
                      own_key=False)[0] == 1
+
+
+def test_a_phone_whose_backup_is_still_uploading_is_not_a_failed_import(tmp_path):
+    """2026-12-09/10: +6107's backup stayed mid-upload on Drive ("is still uploading, skipping") and the whole import
+    read "failed": "It stopped with an error". The phone has to finish its backup; what it imported before stays."""
+    assert _importer(tmp_path / "a", status={"state": "ok", "why": "", "at": 1}, on_disk="msgstore.db.crypt15",
+                     own_key=False, said_uploading=True) == (6, "uploading")
+    assert _importer(tmp_path / "b", status=None, on_disk=None, own_key=True, said_uploading=True) == (6, "uploading")
+    # mid-upload by the listing alone, wabdd never said so: not known, a failure as before
+    assert _importer(tmp_path / "c", status={"state": "ok", "why": "", "at": 1}, on_disk="msgstore.db.crypt15",
+                     own_key=False)[0] == 1
+    ok, up = {"state": "ok"}, {"state": "uploading", "why": "uploading"}
+    assert whatsapp_summary.summary({"15550000101": ok, "15550000202": ok, "15550000303": up}) == \
+        "Imported 2 of 3 phones; +0303's backup is still uploading from the phone."
+    assert whatsapp_summary.summary({"15550000101": ok, "15550000202": {"state": "needs_key"}, "15550000303": up}) == \
+        "Imported 1 of 3 phones; +0202 needs its own backup key; +0303's backup is still uploading from the phone."
+    out = _daily(tmp_path / "d", {"15550000101": {"state": "ok", "why": ""}, "15550000202": {"state": "ok", "why": ""},
+                                  "15550000303": up})
+    assert "partial: Imported 2 of 3 phones; +0303's backup is still uploading from the phone." in out.stdout.splitlines()
+
+
+def test_the_shared_key_that_does_not_open_a_keyless_phone_means_it_needs_its_own(tmp_path):
+    """A phone without a key of its own is tried with the shared one; "MAC does not match" means it needs its own key
+    (partial, "needs its own backup key"), not a failed import. A phone's own key that does not open it is a failure."""
+    assert _importer(tmp_path / "a", status=None, on_disk="msgstore.db.crypt15", own_key=False, download=True) == \
+        (4, "wrong_key")
+    assert _importer(tmp_path / "b", status=None, on_disk="msgstore.db.crypt15", own_key=True, download=True) == \
+        (1, "decrypt_failed")
+
+
+def test_a_failed_import_names_the_phone_and_why_never_a_bare_error(tmp_path, monkeypatch):
+    ok = {"state": "ok", "why": ""}
+    assert whatsapp_summary.failure({"15550000101": ok, "15550000303": {"state": "failed", "why": "not_found"}}) == \
+        "Imported 1 of 2 phones; +0303 did not import: its backup is not on Google Drive."
+    assert whatsapp_summary.failure({"15550000101": ok, "15550000303": {"state": "failed", "why": ""},
+                                     "15550000202": {"state": "needs_key", "why": "wrong_key"}}) == \
+        "Imported 1 of 3 phones; +0303 did not import: its import failed; +0202 needs its own backup key."
+    assert whatsapp_summary.failure({"15550000101": ok}) is None
+    data = tmp_path / "wa"
+    data.mkdir()
+    (data / ".status.15550000101.json").write_text(json.dumps({"state": "ok", "why": "", "at": 200}))
+    (data / ".status.15550000303.json").write_text(json.dumps({"state": "failed", "why": "increments_unread", "at": 200}))
+    (data / ".status.15550000404.json").write_text(json.dumps({"state": "failed", "why": "", "at": 50}))   # an old run's
+    sched = tmp_path / "state" / "scheduler"
+    sched.mkdir(parents=True)
+    (sched / "whatsapp-import.json").write_text(json.dumps({"last_start": 100, "last_end": 300, "result": "failed"}))
+    monkeypatch.setenv("MYBOT_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(sources, "systemd_host", lambda: False)
+    last = sources.last_run("whatsapp-import", None, {"WHATSAPP_DATA_DIR": str(data)})
+    assert last["ok"] is False
+    assert last["message"] == "Imported 1 of 2 phones; +0303 did not import: its daily backups could not be read."
+    (sched / "whatsapp-import.json").write_text(json.dumps({"last_start": 400, "last_end": 500, "result": "failed"}))
+    assert sources.last_run("whatsapp-import", None, {"WHATSAPP_DATA_DIR": str(data)})["message"] == "It stopped with an error."
 
 
 # ----------------------------------------------------------------------------- 3. paused, and never a stale "running"
@@ -332,3 +391,23 @@ def test_the_apps_read_paused_and_stopped_from_the_scheduler(tmp_path, monkeypat
     (sched / "heartbeat").write_text(str(int(now - 3600)))
     last = sources.last_run("telegram-incremental", None, {})
     assert last["running"] is False and last["ok"] is False and "did not finish" in last["message"]
+
+
+def test_the_host_import_keeps_a_phone_still_uploading_out_of_its_failures():
+    """scripts/whatsapp-import.sh: the importer's exit 6 is the phone's "uploading", not a failed number, and the run
+    does not fail for it (the daily job says it as "partial: …"); the health monitor says what the owner does."""
+    text = (ROOT / "scripts" / "whatsapp-import.sh").read_text()
+    branch = text[text.index('elif [ "$rc" = 6 ]; then'):text.index('elif [ "$rc" != 0 ]; then')]
+    assert 'status "$N" uploading' in branch and "FAILED=" not in branch and "continue" in branch
+    fails = next(line for line in text.splitlines() if line.startswith("if [ -n \"$FAILED\" ]"))
+    assert "UPLOADING" not in fails
+    hc = _healthcheck_module()
+    (p,) = hc.whatsapp_number_problems(["15550000303"], {"15550000303": {"state": "uploading", "why": "uploading", "at": 1}}, 2)
+    assert p.key == "whatsapp:15550000303:uploading" and "still uploading from the phone" in p.msg and "Back up" in p.msg
+
+
+def _healthcheck_module():
+    sp = importlib.util.spec_from_file_location("healthcheck_status_truth_2", ROOT / "scripts" / "healthcheck.py")
+    mod = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(mod)
+    return mod

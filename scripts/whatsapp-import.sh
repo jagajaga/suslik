@@ -74,9 +74,10 @@ PRIMARY="${WHATSAPP_PRIMARY:-${WHATSAPP_NUMBERS%% *}}"     # its notes stay at W
 FAILED=""                                                  # numbers whose download/parse failed
 NEEDS_KEY=""                                               # crypt14 / no key: owner action needed
 SIGNIN=""                                                  # its Google account needs a sign-in
+UPLOADING=""                                               # its backup is still uploading from the phone
 STALE=""                                                   # backup much newer than newest message
 # This run's result for one number, read by scripts/healthcheck.py (whatsapp_number_problems):
-# state ok | needs_key | signin | failed | stale, and the importer's one-word reason.
+# state ok | needs_key | signin | uploading | failed | stale, and the importer's one-word reason.
 status() {
   local why; why="$(tr -dc 'a-z_' 2>/dev/null < "$WA_DATA/.reason.$1" || true)"
   printf '{"state": "%s", "why": "%s", "at": %s}\n' "$2" "$why" "$(date +%s)" > "$WA_DATA/.status.$1.json.tmp" \
@@ -95,6 +96,10 @@ for N in $WHATSAPP_NUMBERS; do
   elif [ "$rc" = 5 ]; then
     echo "[$N] SKIPPED — its Google account needs a sign-in (see message above)" >&2
     SIGNIN="$SIGNIN $N"; status "$N" signin
+    continue
+  elif [ "$rc" = 6 ]; then
+    echo "[$N] SKIPPED — its backup is still uploading from the phone; what was imported before stays" >&2
+    UPLOADING="$UPLOADING $N"; status "$N" uploading
     continue
   elif [ "$rc" != 0 ]; then
     echo "[$N] import step FAILED (rc=$rc) — skipping this number, continuing with the rest" >&2
@@ -177,6 +182,7 @@ fi
 # so systemd's OnFailure -> Telegram alert fires. (Previously a failed download still exited 0 ->
 # "complete" was misleading and you weren't alerted — e.g. an expired wabdd token.)
 [ -z "$NEEDS_KEY" ] || echo "ℹ️ WhatsApp import: not imported, owner must provide a 64-character backup key for:$NEEDS_KEY" >&2
+[ -z "$UPLOADING" ] || echo "ℹ️ WhatsApp import: not imported, the backup is still uploading from the phone for:$UPLOADING" >&2
 [ -z "$SIGNIN" ] || echo "ℹ️ WhatsApp import: not imported, the Google account needs a sign-in (./install module login whatsapp --number <n>) for:$SIGNIN" >&2
 if [ -n "$FAILED" ] || [ -n "$STALE" ] || [ -n "$SIGNIN" ]; then
   [ -z "$FAILED" ] || echo "⚠️ WhatsApp import: download/parse FAILED for:$FAILED (vault re-rendered from cached data, NOT refreshed)" >&2

@@ -25,8 +25,9 @@ WHATSAPP_KEEP_LOCAL=1 scripts/whatsapp-import.sh
 rc=$?
 # what this run saved, for the apps' "Back up now" line (scripts/action_outcome.py): the messages it added
 [ "$rc" = 0 ] && after=$(count_messages) && echo "RESULT $(( after > before ? after - before : 0 )) message" >&3
-# a phone still without its own key: "partial: Imported 2 of 3 phones; +0303 needs its key." (not a failure: the
-# apps, ./install doctor and the health monitor all say it so; scripts/whatsapp_summary.py)
+# a phone still without its own key, or whose backup is still uploading: "partial: Imported 2 of 3 phones; +0303 needs
+# its own backup key." (not a failure: the apps, ./install doctor and the health monitor all say it so;
+# scripts/whatsapp_summary.py)
 [ "$rc" = 0 ] && python3 scripts/whatsapp_summary.py --since "$began" whatsapp-importer/data >&3
 echo "===== $(date '+%F %T') done (rc=$rc) ====="
 exit $rc   # F-030: propagate the import's exit code so systemd OnFailure alerts actually fire

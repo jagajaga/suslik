@@ -388,6 +388,16 @@ def plain_end(result) -> str:
     return "It stopped with an error."
 
 
+def specific_end(name: str, st: dict, s: dict[str, str]) -> str:
+    """Why a job's last run failed when the job itself says more than its exit status ("" when it does not): the
+    WhatsApp import names each phone that did not import and why (scripts/whatsapp_summary.py)."""
+    if name != "whatsapp-import" or st.get("result") != "failed":
+        return ""
+    import whatsapp_summary                     # here: the jobs' own `sources.py allowed` needs nothing more
+    since = float(st.get("last_start") or 0)
+    return " ".join((whatsapp_summary.failure(whatsapp_summary.read_statuses(str(whatsapp_home(s)), since)) or "").split())[:300]
+
+
 def allowed(kind: str, source: str, d: Path | None = None, now: float | None = None) -> tuple[bool, str]:
     cfg = settings(d)
     if source not in cfg:
@@ -541,7 +551,7 @@ def last_run(name: str, job, s: dict[str, str]) -> dict | None:
     elif v["status"] == "partial":
         message = " ".join(str(told.get("partial")).split())[:200]
     else:
-        message = "" if ok else plain_end(st.get("result"))
+        message = "" if ok else (specific_end(name, st, s) or plain_end(st.get("result")))
     num = lambda v: int(v) if isinstance(v, (int, float)) else None  # noqa: E731
     out = {"at": int(st.get("last_end") or st.get("last_start")), "ok": ok, "running": v["status"] == "running",
            "started": num(st.get("last_start")), "ended": num(st.get("last_end")), "message": message}

@@ -649,6 +649,8 @@ WA_PROBLEM = {
                "or ./install secret WHATSAPP_DECRYPTION_KEY_{n})",
     "wrong_key": "not imported: the default key does not open its backup; it needs its own "
                  "(add it in the app: Settings ▸ Secrets; or ./install secret WHATSAPP_DECRYPTION_KEY_{n})",
+    "uploading": "not imported: its backup is still uploading from the phone; what was imported before stays (on the "
+                 "phone: WhatsApp ▸ Settings ▸ Chats ▸ Chat backup ▸ Back up, and let it finish)",
     "signin": "not imported: its Google account needs a sign-in (./install module login whatsapp --number {n})",
     "failed": "the last import failed (download or parse; daily-<date>.log)",
     "stale": "its backup on Drive is much newer than the newest imported message (daily-<date>.log)",

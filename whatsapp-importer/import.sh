@@ -3,7 +3,8 @@
 # Runs INSIDE the importer container for ONE number: download -> decrypt -> parse.
 # Usage: import.sh <phone-number>.  Produces /wa/result.<N>.json and /wa/.media-dir.<N>.
 # The host orchestrator (scripts/whatsapp-import.sh) loops numbers, then does S3 upload + render.
-# Exit 4: the owner must give this number a key; 5: its Google account needs a sign-in. Either way
+# Exit 4: the owner must give this number a key; 5: its Google account needs a sign-in; 6: its backup is still
+# uploading from the phone (wabdd skips it until the phone finishes). Each way
 # /wa/.reason.<N> names why in one word (the host turns it into this number's health status).
 set -euo pipefail
 WA=/wa
@@ -89,10 +90,13 @@ for attempt in $(seq 1 8); do
 done
 if [ "$ok" != "1" ]; then
   # diagnose: is the backup simply MID-UPLOAD on Drive (incomplete) vs genuinely gone?
+  uploading=0
   if WHATSAPP_BACKUP_NAME="$N" WHATSAPP_APP="$APP" LIST_ONLY=1 python /work/whatsapp-importer/wabdd_download.py \
        --master-token "$MASTER" --output "$OUT" --include-uploading 2>&1 | grep -q "$N"; then
     echo "[$N] backup is MID-UPLOAD/incomplete on Drive (wabdd skips partial backups). Not downloaded —"
     echo "     finish a WhatsApp backup on that phone (Settings→Chats→Backup→Back up), then it'll sync."
+    # wabdd said so itself: the phone has not finished uploading it (not a failure of the import)
+    grep -q "backups/$N is still uploading" "$DLLOG" && uploading=1
   else
     echo "[$N] backup NOT FOUND on Drive (removed, WhatsApp backup disabled on that phone, or it backs up"
     echo "     to another Google account: set $EMAILVAR)."
@@ -113,6 +117,12 @@ if [ "$ok" != "1" ]; then
     echo "[$N] still needs its own 64-character key, as before: ./install secret $KEYVAR"
     because "$was"
     exit 4
+  fi
+  # 2026-12-09: +6107's backup stayed mid-upload for days and the whole import read "failed" ("It stopped with an
+  # error"), though the other phones imported and its earlier messages stay. The phone has to finish it: say that.
+  if [ "$uploading" = 1 ]; then
+    because uploading
+    exit 6
   fi
   exit 1
 fi
