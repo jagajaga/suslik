@@ -48,7 +48,7 @@ import sys
 import time
 import urllib.request
 
-from . import execute, payments, store, understand
+from . import execute, payments, remotebuild, store, understand
 from .execute import Refused
 from .redact import cap
 
@@ -66,6 +66,7 @@ IDLE_LIMIT = 30 * 60              # how long to wait for a moment without a runn
 HEALTH_LIMIT = 15 * 60            # a start that migrates the databases takes minutes
 QUIET_S = 180                     # without the gateway's own counters: this long without a transcript write
 MIN_FREE_GB = 10
+BUILD_LIMIT = 3 * 3600            # the build machine's build, source patches and their tests included
 KEEP_BACKUPS = 2
 STALE_RUN_S = 3 * 3600
 # Parts of the state a rehearsal does not need, or must not see (requests the assistant wrote).
@@ -393,7 +394,16 @@ def build_failure(output: str) -> str:
 
 # ----------------------------------------------------------------------------- files
 
+def hardened() -> bool:
+    return execute.layout() == "hardened"
+
+
 def env_get(key: str) -> str:
+    """The gateway's image setting. On the hardened layout it is a setting in config/instance.env, the file both this
+    service and scripts/stack read and write; on the older layout a line of .env."""
+    if hardened():
+        store.settings.reload()
+        return store.settings.get(key) or ""
     try:
         with open(os.path.join(store.ROOT, ".env"), encoding="utf-8") as f:
             m = re.search(rf"(?m)^{re.escape(key)}=(.*)$", f.read())
@@ -404,6 +414,10 @@ def env_get(key: str) -> str:
 
 def env_set(key: str, value: str) -> None:
     """Replace one KEY=value line of .env; every other line, the secrets too, stays as it is."""
+    if hardened():
+        execute.write_setting(key, value)
+        store.settings.reload()
+        return
     path = os.path.join(store.ROOT, ".env")
     with open(path, encoding="utf-8") as f:
         lines = f.read().split("\n")
@@ -523,9 +537,10 @@ class Run:
             raise Stop("the image the gateway runs now is not in the local cache, so there would be nothing to roll back to")
         if free_gb(store.ROOT) < MIN_FREE_GB:
             raise Stop(f"less than {MIN_FREE_GB} GB of disk is free; an update needs room for the image and the copies")
-        rc, out = self.host.run(["docker", "pull", "-q", f"{UPSTREAM}:{self.to}"], timeout=1800)
-        if rc != 0:
-            raise Stop(f"the release image {self.to} could not be pulled")
+        if not hardened():
+            rc, out = self.host.run(["docker", "pull", "-q", f"{UPSTREAM}:{self.to}"], timeout=1800)
+            if rc != 0:
+                raise Stop(f"the release image {self.to} could not be pulled")
         with open(self.dockerfile(), encoding="utf-8") as f:
             text = f.read()
         if len(FROM_LINE.findall(text)) != 1:
@@ -533,8 +548,14 @@ class Run:
         self.dockerfile_before = text
         with open(self.dockerfile(), "w", encoding="utf-8") as f:
             f.write(FROM_LINE.sub(f"FROM {UPSTREAM}:{self.to}", text))
-        rc, out = self.host.run(["env", f"CHROMIUM_FROM_IMAGE={self.old_image}", f"OPENCLAW_IMAGE={self.new_image}",
-                                 os.path.join(store.ROOT, "openclaw-browser", "build.sh")], timeout=3600)
+        if hardened():                      # on the build machine; the broker loads the image here
+            remotebuild.request(self.job["id"], "build", self.to, self.new_image, self.old_image,
+                                os.path.join(store.ROOT, "openclaw-browser", "patches"))
+            got = remotebuild.wait(self.job["id"], self.host.sleep, BUILD_LIMIT)
+            rc, out = (0 if got["ok"] else 1), got["output"]
+        else:
+            rc, out = self.host.run(["env", f"CHROMIUM_FROM_IMAGE={self.old_image}", f"OPENCLAW_IMAGE={self.new_image}",
+                                     os.path.join(store.ROOT, "openclaw-browser", "build.sh")], timeout=3600)
         self.record_patches(out, rc == 0)
         if rc != 0:
             self.log("build output (tail):\n" + cap(execute.ANSI.sub("", out)[-3000:], 3000))
@@ -554,7 +575,8 @@ class Run:
             copy_state(store.settings.openclaw_home(store.ROOT), os.path.join(scratch, "openclaw"))
             self.host.run(["docker", "rm", "-f", REHEARSAL], timeout=60)
             argv = ["docker", "run", "-d", "--name", REHEARSAL, "--network", "none", "--init",
-                    "-u", f"{os.getuid()}:{os.getgid()}"]
+                    "-u", f"{os.getuid()}:{os.getgid()}", "--security-opt", "no-new-privileges:true",
+                    "--label", f"com.docker.compose.project={execute.project()}"]
             for k, v in GATEWAY_ENV.items():
                 argv += ["-e", f"{k}={v}"]
             argv += ["-v", f"{os.path.join(store.ROOT, 'config')}:/opt/mybot/config:ro",
@@ -694,8 +716,7 @@ class Run:
                 for name, dst in (("openclaw.json", os.path.join(state, "openclaw.json")), ("env", os.path.join(store.ROOT, ".env"))):
                     if os.path.isfile(os.path.join(self.backup, name)):
                         shutil.copy2(os.path.join(self.backup, name), dst)
-            else:
-                env_set("OPENCLAW_IMAGE", self.old_image)
+            env_set("OPENCLAW_IMAGE", self.old_image)     # the setting, whichever file holds it
             self.restore_dockerfile()
         except OSError as e:
             self.log(f"rollback: restoring files failed: {type(e).__name__}")
@@ -866,7 +887,12 @@ def switched_on() -> bool:
 
 
 def launch(host, rid: str) -> bool:
-    """Start the run outside this service, so it survives it and the gateway's restart."""
+    """Start the run outside this service, so it survives it and the gateway's restart: in the scheduler on the
+    hardened layout (a detached exec there), as a transient user unit on the older one."""
+    if hardened():
+        rc, _ = host.run(["docker", "exec", "-d", "-w", store.ROOT, execute.container("scheduler"), "python3",
+                          os.path.join(store.ROOT, "scripts", "updates", "openclaw-self-update"), rid], timeout=60)
+        return rc == 0
     rc, _ = host.run(["systemd-run", "--user", "--collect", "--quiet", f"--unit=openclaw-self-update-{rid[:8]}",
                       "--property=RuntimeMaxSec=3h", "--setenv=PATH=/usr/local/bin:/usr/bin:/bin",
                       f"--working-directory={store.ROOT}", sys.executable,
@@ -893,8 +919,8 @@ def v_update(ops, args):
     if not switched_on():
         raise Refused("updating myself is switched off on this installation (SELFADMIN_SELF_UPDATE=off in "
                       "config/instance.env). Only the owner changes that, on the host. Tell him plainly.")
-    if execute.layout() != "legacy":
-        raise Refused("on this layout a human updates the gateway (docs/UPDATES.md)")
+    if hardened():
+        remotebuild.require_worker(ops.now())
     busy = running_now(ops.now())
     if busy:
         raise Refused(f"an update to OpenClaw {busy.get('to')} is already running (step: {busy.get('phase')}). "
@@ -994,8 +1020,8 @@ def v_status(ops, args):
 def require_free(ops) -> None:
     if not switched_on():
         raise Refused("rebuilding my own image is switched off on this installation (SELFADMIN_SELF_UPDATE=off)")
-    if execute.layout() != "legacy":
-        raise Refused("on this layout a human rebuilds the gateway (docs/UPDATES.md)")
+    if hardened():
+        remotebuild.require_worker(ops.now())
     busy = running_now(ops.now())
     if busy:
         raise Refused(f"an update to OpenClaw {busy.get('to')} is running (step: {busy.get('phase')}); wait for it")

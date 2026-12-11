@@ -205,8 +205,10 @@ advisories against it, and whether it drifted from the version the tree pins.
 
 - **OpenClaw (the gateway)**: on the older layout `scripts/updates/openclaw.sh` (plan, backup,
   apply, verify, rollback) and the self-administration service run it. On the hardened layout the
-  gateway image is `OPENCLAW_IMAGE`, built and named by hand. Neither `scripts/ship-release` nor a
-  Suslik release changes it, and neither does `./install` or `scripts/stack build`.
+  self-administration service runs it too (`openclaw.update`, and an approved image patch's `code.apply`),
+  with the image built on a build machine: see "The OpenClaw image on the hardened layout" below. The
+  gateway image is the setting `OPENCLAW_IMAGE`. Neither `scripts/ship-release` nor a Suslik release
+  changes it, and neither does `./install` or `scripts/stack build`.
   No build may put an older OpenClaw under the gateway's image than the state was written by, or a
   version in a tag that the image does not hold (`scripts/openclaw_version.py`). The version an image
   holds is read from the image (upstream's `org.opencontainers.image.version` label); the state's is
@@ -220,3 +222,29 @@ advisories against it, and whether it drifted from the version the tree pins.
   Suslik release: change the pin in a pull request, then ship the release.
 - **The OS**: unattended-upgrades applies security updates. The check alerts when it is off,
   when security updates have been pending for more than three days, and when a reboot is due.
+
+## The OpenClaw image on the hardened layout
+
+The server never builds the gateway's image: building OpenClaw from source with the image's patches
+takes a machine's worth of memory and CPU for many minutes. A build machine does it, and the server
+holds no credential for it.
+
+- **The setting.** `OPENCLAW_IMAGE` is a line of `config/instance.env`, the file `scripts/stack` and the
+  self-administration service both read and write. A line in `.env` wins over it, so keep it in one
+  place: move it out of `.env` when switching an installation to this path.
+- **The broker** (`scripts/updates/openclaw-build-broker`, on the server). The build machine's key is
+  in the server user's `~/.ssh/authorized_keys` as
+  `command="<checkout>/scripts/updates/openclaw-build-broker",restrict ssh-ed25519 AAAA... build-worker`,
+  so it can only ask for the next request, fetch its build inputs (the Dockerfile, `build.sh`, the
+  patches and the patch rules: no setting, no secret, no state), export the one image a request takes
+  Chromium from, hand back the image it built (loaded only when it is exactly the image asked for and
+  holds the version asked for) and the result.
+- **The worker** (`scripts/updates/openclaw-build-worker SERVER`, on the build machine), every minute
+  from a timer, as a user of its own that may use Docker. It builds with `openclaw-browser/build.sh` in
+  a BuildKit builder with capped memory and CPU, under `nice`. Asking is its heartbeat: without one in
+  the last 15 minutes the server refuses to start an update ("no build machine").
+- **The run.** `openclaw.update` (and an approved image patch) starts the run in the scheduler
+  (`docker exec -d`), which writes the build request, waits for the image, rehearses it on a copy of
+  the state with no network, waits for a quiet moment, switches with `scripts/stack up` and checks, and
+  puts the old image and setting back on any failure: the same steps as on the older layout.
+

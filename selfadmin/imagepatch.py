@@ -6,7 +6,8 @@ openclaw-browser/patches/ (outside the public tree; scripts/image_patches.py say
 a layer over upstream: upstream's code is never edited in place, every build applies them again.
 
   propose   the copy gets the patches as they run, then the proposal; the guard below; then the test, which is
-            the image build up to the tests (openclaw-browser/build.sh with BUILD_TARGET=patched): the source of
+            the image build up to the tests (openclaw-browser/build.sh with BUILD_TARGET=patched; on the hardened
+            layout on the build machine, selfadmin/remotebuild.py): the source of
             exactly the OpenClaw version that runs (or the newer release a fix is meant for), every patch in order,
             each applied patch's tests and the tests of the extensions they touch, with no network.
   apply     after the owner's approval: the patches folder is replaced with the proposal's (the one before is kept)
@@ -24,6 +25,7 @@ import importlib.util
 import os
 import re
 import shutil
+import time
 
 from . import store
 from .execute import ANSI, Refused, cap, layout
@@ -57,8 +59,7 @@ def require_alone(paths: list[str]) -> None:
 
 
 def require_available() -> None:
-    if layout() != "legacy" or not os.path.isdir(live()) \
-            or not os.path.isfile(os.path.join(store.ROOT, "openclaw-browser", "build.sh")):
+    if not os.path.isdir(live()) or not os.path.isfile(os.path.join(store.ROOT, "openclaw-browser", "build.sh")):
         raise Refused("this installation does not build its own OpenClaw image (no openclaw-browser/), so there are "
                       "no image patches to change here")
 
@@ -159,12 +160,24 @@ def check(ops, wt: str, version: str) -> dict:
     """The image build up to the tests, on the proposal's patches, for OpenClaw `version`. No network once a patch
     runs (build.sh: the steps that run patch code are RUN --network=none)."""
     mod = rules()
+    if layout() == "hardened":                  # never built on this server: the build machine does it
+        from . import remotebuild
+        rid = "check-" + os.path.basename(os.path.dirname(wt))[:24]
+        remotebuild.require_worker(time.time())
+        remotebuild.request(rid, "check", version, patches=os.path.join(wt, "openclaw-browser", "patches"))
+        got = remotebuild.wait(rid, time.sleep, CHECK_TIMEOUT)
+        rc, out = (0 if got["ok"] else 1), got["output"]
+        return _check_result(ops, mod, rc, out, version)
     tag = "mybot/openclaw-patch-check:" + os.path.basename(os.path.dirname(wt))[:16]
     argv = ["env", f"PATCHES_DIR={os.path.join(wt, 'openclaw-browser', 'patches')}", "BUILD_TARGET=patched",
             f"OPENCLAW_FROM=ghcr.io/openclaw/openclaw:{version}", f"OPENCLAW_IMAGE={tag}",
             os.path.join(store.ROOT, "openclaw-browser", "build.sh")]
     rc, out = ops.host.run(argv, timeout=CHECK_TIMEOUT)
     ops.host.run(["docker", "rmi", "-f", tag], timeout=120)
+    return _check_result(ops, mod, rc, out, version)
+
+
+def _check_result(ops, mod, rc: int, out: str, version: str) -> dict:
     text = ANSI.sub("", out or "")
     states = mod.states_from_output(text)
     tail = "\n".join(ln for ln in text.splitlines()[-60:] if ln.strip())
