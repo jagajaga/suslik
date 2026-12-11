@@ -25,7 +25,8 @@ sys.path.insert(0, ROOT)
 from selfadmin import appops, payments  # noqa: E402
 
 # The legacy host's own programs (systemd's), which the container has not, and where each may run: only behind
-# `layout() == "legacy"` (execute.py; selfupdate's launch is reached from v_update, which refuses any other layout), or
+# `layout() == "legacy"` (execute.py; selfupdate's launch starts the run in the scheduler on the hardened layout
+# and uses systemd-run only on the legacy one), or
 # after appops.ops_host_start made sure it is not the stack and the program is there. A new caller must be gated the
 # same way and added here.
 HOST_ONLY = {"systemctl", "journalctl", "systemd-run"}
@@ -84,8 +85,9 @@ def test_the_host_only_callers_are_gated_to_the_legacy_layout():
     for name in ("_job_states", "v_job_run", "v_logs", "v_module_set"):
         body = src["execute.py"].split(f"def {name}(", 1)[1].split("\ndef ", 1)[0]
         assert 'layout() == "legacy"' in body or 'layout() == "hardened"' in body, name
-    update = src["selfupdate.py"].split("def v_update(", 1)[1].split("\ndef ", 1)[0]
-    assert 'execute.layout() != "legacy"' in update and update.index("layout()") < update.index("launch(")
+    launch = src["selfupdate.py"].split("def launch(", 1)[1].split("\ndef ", 1)[0]
+    assert "if hardened():" in launch and launch.index("if hardened():") < launch.index('"systemd-run"')
+    assert 'return execute.layout() == "hardened"' in src["selfupdate.py"].split("def hardened(", 1)[1].split("\ndef ", 1)[0]
 
 
 def test_the_app_starts_no_host_unit_on_the_stack(monkeypatch):
