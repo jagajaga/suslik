@@ -350,6 +350,46 @@ the bot has the message. Deleting a waiting message cancels it.
 Message ids are per chat, increasing. A streamed bot reply is one Message whose `text` grows
 while `streaming` is true.
 
+### Chat organiser (auto-archive)
+
+Suslik keeps the chat list to what still matters to the owner by archiving the rest, reversibly and with a reason
+(`src/organiser.js`, `src/archive-rules.js`). Nothing is deleted; a chat comes back by itself when something for him
+arrives in it.
+
+`GET /api/v1/organiser` → `{ enabled, approved, level, levels: [{ id, title, detail }], archiving, preview, note, today,
+reasons: { chatId: reason }, keepVisible: [chatId], undoRun }`.
+- `level`: `gentle` (only what is clearly done; the model judges the rest), `normal` or `aggressive` (rules from his
+  own engagement, the chat's rhythm and its kind). Settings ▸ Chats ▸ Auto-archive shows `levels` as they come.
+- `preview`: `{ count, manual, title ("Archive N chats?"), text, items: [{ chatId, title, reason, kind, code,
+  reference, lastOpened }] }` or null. `manual` is a "Tidy chats now" preview. `code` is the reason's kind
+  (`feed`, `muted`, `oneOff`, `faded`, `quiet`, `series`, `model`); `reference` marks a chat he keeps to look things up
+  (offered only in a manual Tidy).
+- `archiving`: `{ count, done, archived, failed, reason, text }` while an approval is being carried out.
+- `undoRun`: the run of his last approval (what Undo after a Tidy puts back).
+
+Never archived, at any level: pinned, the main chat, a favourite message, an unsent draft, running work, younger than
+3 days, Keep visible, marked unread, in a folder he made himself, the newest of a dated series, and every open loop
+(the bot's last message waits for his answer, his own promise or last word, an open card or send card, an open Inbox
+item, an unread reply to him).
+
+`POST /api/v1/organiser/tidy` → the view with a fresh preview at his level (`preview: null`: nothing to tidy).
+Nothing is archived before approve.
+
+`POST /api/v1/organiser/approve { exclude: [chatId] }` → 202 and the view; the chats are archived in the background
+(`organiser` events follow). An excluded chat is kept: its reason is never used for it again, and no unattended run
+archives it any more.
+
+`POST /api/v1/organiser/undo { run } | { chatId } | { job: true } | { filed }` → the view. `job: true` puts back the
+run of his last approval, stopping it if it is still archiving; it never touches another run.
+
+`PUT /api/v1/organiser/level { level }` → the view (400 for an unknown level). A raised level previews first: nothing
+is archived at it before he approves that preview.
+
+`GET /api/v1/organiser/dry-run?level=` → `{ level, archive, counts }`: what the level would archive now, as counts by
+reason and by what kept the rest; no titles.
+
+`PUT|DELETE /api/v1/organiser/keep/:chatId` → Keep visible on or off.
+
 ## Notes and the assistant's workspace documents
 
 Owner only (anyone else 403), read-only. Errors are `{ error, code }` with `code` `bad_path` (400), `file_gone` (404,

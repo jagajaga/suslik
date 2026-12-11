@@ -285,6 +285,8 @@ export function loadConfig (env = process.env) {
       /** Folders (src/folders.js): the whole-account pass uses a stronger model, filing one chat the naming model. */
       foldersModel: env.SUSLIK_FOLDERS_MODEL || 'claude-sonnet-5',
       foldersPerDay: Number(env.SUSLIK_FOLDERS_PER_DAY ?? 60),
+      /** The organiser's open-loop check (cheap model, src/organiser.js): calls a day, inside the memory share. */
+      organiserChecksPerDay: Number(env.SUSLIK_ORGANISER_CHECKS_PER_DAY ?? 6),
       imageModel: env.SUSLIK_AVATAR_MODEL || 'gpt-image-1-mini',
       imageQuality: env.SUSLIK_AVATAR_QUALITY || 'low',
       avatarsPerDay: Number(env.SUSLIK_AVATARS_PER_DAY ?? 40),

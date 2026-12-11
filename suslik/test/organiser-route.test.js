@@ -40,3 +40,33 @@ test('approve answers 202 while the archiving runs, 200 when nothing does', asyn
   r = await post({});
   assert.equal(r.statusCode, 200, 'stopped by a failure: nothing runs');
 });
+
+test('tidy, level, undo of the last job and the dry run reach the organiser', async (ctx) => {
+  const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_APP_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-org-')) });
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const auth = new Auth({ db, config });
+  const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
+  const seen = [];
+  const organiser = {
+    view: () => ({}),
+    tidy: async (u) => { seen.push(['tidy', u]); return { preview: { count: 3, manual: true } }; },
+    setLevel: (u, level) => { seen.push(['level', level]); return level === 'aggressive' ? { level } : null; },
+    undo: async (u, o) => { seen.push(['undo', o]); return {}; },
+    dryRun: async (u, level) => { seen.push(['dry', level]); return { level, archive: 0, counts: {} }; },
+  };
+  const app = buildServer({ config, auth, bridge, store, organiser });
+  ctx.after(() => app.close());
+  const headers = { authorization: `Bearer ${auth.issueToken('Pixel').token}` };
+  let r = await app.inject({ method: 'POST', url: '/api/v1/organiser/tidy', headers });
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.json().preview.count, 3);
+  r = await app.inject({ method: 'PUT', url: '/api/v1/organiser/level', headers, payload: { level: 'aggressive' } });
+  assert.equal(r.json().level, 'aggressive');
+  r = await app.inject({ method: 'PUT', url: '/api/v1/organiser/level', headers, payload: { level: 'wild' } });
+  assert.equal(r.statusCode, 400);
+  await app.inject({ method: 'POST', url: '/api/v1/organiser/undo', headers, payload: { job: true } });
+  assert.deepEqual(seen.find((s) => s[0] === 'undo')[1], { run: undefined, chatId: undefined, job: true });
+  r = await app.inject({ method: 'GET', url: '/api/v1/organiser/dry-run?level=normal', headers });
+  assert.equal(r.json().level, 'normal');
+});
