@@ -148,7 +148,7 @@ only `definition.json`. After he approves, he signs in to Dropbox **in the app**
 
 - **Change** ("run it at 06:00", "also save threads"): edit the same folder, raise `version`, propose again with the
   same `id`. He sees an Update sheet with what changes first, and the code diff.
-- **Stop**: when he says stop ("stop forwarding the airline mail", «хватит пересылать»), run `$A list`, pick the
+- **Stop**: when he says stop ("stop forwarding the airline mail", in any language), run `$A list`, pick the
   add-on he means (ask if two could match) and `$A pause <id>`; it stops at once. Tell him it is paused and that he
   turns it on again, or removes it, in Settings ▸ Connections ▸ Your add-ons. Never pause one he did not name.
 - **Resume, roll back, remove**: he does it in Settings ▸ Connections ▸ Your add-ons (one tap; rollback and

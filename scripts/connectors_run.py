@@ -1325,9 +1325,9 @@ def is_fast(defn: dict) -> bool:
     return "every" in s and (definition.addon_every_seconds(s["every"]) or 3600) < 300
 
 
-def fast(seconds: float = 55, env: Env | None = None, sleep=time.sleep) -> list[tuple[str, RunResult]]:
-    """For `seconds`, run each fast add-on that is on as soon as it is due (the `addons-fast` job starts this every
-    minute). The 5-minute tick runs them too; whichever comes first runs it, the other finds it not due. A run already
+def fast(seconds: float = 50, env: Env | None = None, sleep=time.sleep) -> list[tuple[str, RunResult]]:
+    """For `seconds`, run each fast add-on that is on as soon as it is due (the `connectors` job runs this after its
+    tick, every minute). The tick runs them too; whichever comes first runs it, the other finds it not due. A run already
     in progress (any connector's) is waited out, not queued."""
     env = env or default_env()
     end = time.monotonic() + seconds

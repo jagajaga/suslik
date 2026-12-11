@@ -127,7 +127,7 @@ signed `connector.approve` for the digest of the definition, the code, the tests
 the proof passed for exactly that digest.
 
 **After.** It runs on its schedule (`at` in your time zone, optionally `on` some weekdays; or `every` 30 minutes to 7
-days; an add-on that reads only mail, `every` 30 seconds and up, run by the `addons-fast` job) from the `connectors`
+days; an add-on that reads only mail, `every` 30 seconds and up, run as soon as it is due by the same job's `fast` step) from the `connectors`
 job. When you say stop in chat, the assistant pauses it (`addons.py pause`; pausing needs no signature, turning on
 again is yours). Settings ▸ Connections ▸ Your add-ons shows each one: what its last run did ("Saved
 1,240 Slack messages from 14 channels") or why it failed, its next run, Run now, Pause, Change in chat, Roll back
