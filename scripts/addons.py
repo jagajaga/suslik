@@ -48,6 +48,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parents[1]))  # appended: the repository never shadows the stdlib
 
 ADDONS_FOLDER = "Add-ons"            # every add-on writes under <vault>/Add-ons/<its folder>/
 # The weekdays as the schema spells them (mon … sun, Monday first, as date.weekday() counts) and as a sentence says them,
@@ -65,7 +67,9 @@ TOTAL_MAX = 512 * 1024 * 1024        # notes an add-on may keep in the vault, to
 CODE_MAX = 32 * 1024                 # addon.py, addon_test.py
 SAMPLES_MAX = 256 * 1024             # all samples together
 FILES = ("addon.py", "addon_test.py")
-SAMPLE_RE = re.compile(r"^samples/(slack|vault|gmail)\.json$")
+from connectors.engine.definition import ADDON_INPUTS  # noqa: E402 - the schema's inputs: one list of sample files
+SAMPLE_FILES = tuple(f"samples/{k}.json" for k in ADDON_INPUTS)
+SAMPLE_RE = re.compile(r"^samples/(" + "|".join(map(re.escape, ADDON_INPUTS)) + r")\.json$")
 # Gmail: read and forwarded through the google-actions service (openclaw/skills/google-actions/addonmail.py), which
 # answers only the add-ons' trusted side, on its own network.
 MAIL_URL = "http://google-actions.addonmail:8000"   # its alias on addonmail alone (stack/compose.yml)
@@ -311,8 +315,7 @@ def check_files(defn: dict, files) -> dict[str, str]:
         return {}
     for name in files:
         if name not in FILES and not SAMPLE_RE.match(name):
-            raise Refused(f"{name[:60]} is not a file an add-on has (addon.py, addon_test.py, samples/slack.json, "
-                          "samples/vault.json, samples/gmail.json).")
+            raise Refused(f"{name[:60]} is not a file an add-on has ({', '.join((*FILES, *SAMPLE_FILES))}).")
     for name in FILES:
         if not files.get(name, "").strip():
             raise Refused(f"An add-on comes with {name}.")
@@ -367,7 +370,7 @@ def write_files(base: str, files: dict[str, str]) -> None:
 
 def read_files(base: str) -> dict[str, str]:
     got = {}
-    for name in [*FILES, "samples/slack.json", "samples/vault.json"]:
+    for name in [*FILES, *SAMPLE_FILES]:
         with contextlib.suppress(OSError):
             got[name] = (Path(base) / name).read_text(encoding="utf-8")
     return got

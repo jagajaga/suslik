@@ -140,6 +140,60 @@ def test_nothing_reads_or_forwards_before_he_approves(parts, mail):
     assert mail.forwarded == [] and not (parts.root / "my-mail-forward" / "on").exists()
 
 
+def _skill():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("addons_skill", Path(ROOT, "openclaw", "skills", "addons", "addons.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _gateway_check(body):
+    """The gateway's own check of a proposal (suslik/src/connectors.js checkProposal, which the bot's
+    /internal/connectors/proposals route runs before passing it on): the files it would send, or its refusal."""
+    import subprocess
+    js = ("import { checkProposal } from './src/connectors.js';"
+          "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => {"
+          " try { process.stdout.write(JSON.stringify({ files: checkProposal(JSON.parse(s)).files })); }"
+          " catch (e) { process.stdout.write(JSON.stringify({ refused: e.message })); } });")
+    r = subprocess.run(["node", "--input-type=module", "-e", js], cwd=Path(ROOT, "suslik"), input=json.dumps(body),
+                       capture_output=True, text=True, timeout=60, check=True)
+    return json.loads(r.stdout)
+
+
+def test_a_mail_add_on_submits_through_the_assistants_own_path(parts, mail, tmp_path):
+    """The path the assistant takes, end to end: its skill bundles the folder (openclaw/skills/addons propose --dir),
+    the gateway checks the files, the connector service proves it. A mail add-on must come with samples/gmail.json,
+    so every one of them must let it through."""
+    text, files = T.example("mail-forward")
+    assert "samples/gmail.json" in files
+    folder = tmp_path / "my-mail-forward"
+    for name, body in {"definition.json": text, **files}.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(body)
+    body = _skill().bundle(str(folder))
+    assert body["files"] == files
+    got = _gateway_check(body)
+    assert got == {"files": files}
+    p = parts.reg.propose(body["definition"], None, "assistant", got["files"])
+    assert parts.reg.prove(p["id"])["state"] == "passed"
+    parts.reg.approve(p["id"], p["digest"])
+    assert addons.read_files(parts.reg.base("my-mail-forward")) == files     # installed with its sample, as approved
+    assert parts.reg.digest_of("my-mail-forward") == p["digest"]
+
+
+def test_every_list_of_an_add_ons_files_is_the_schemas_inputs():
+    """The skill, the gateway and the connector service allow exactly addon.py, addon_test.py and a sample per input
+    the schema has: one that forgets an input refuses the samples another requires."""
+    want = ("addon.py", "addon_test.py", *(f"samples/{k}.json" for k in definition.ADDON_INPUTS))
+    assert "gmail" in definition.ADDON_INPUTS
+    assert (*addons.FILES, *addons.SAMPLE_FILES) == want
+    assert _skill().FILES == want
+    for name in want:
+        assert _gateway_check({"definition": T.example("mail-forward")[0], "files": {name: "[]"}}) == {"files": {name: "[]"}}
+    assert "refused" in _gateway_check({"definition": T.example("mail-forward")[0], "files": {"samples/other.json": "[]"}})
+
+
 def test_approval_is_for_exactly_what_was_shown(parts, mail):
     text, files = T.example("mail-forward")
     got = parts.reg.propose(text, None, "assistant", files)

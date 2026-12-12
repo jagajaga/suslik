@@ -15,6 +15,11 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 export const SCHEMA_PATH = fileURLToPath(new URL('../connectors/schema.json', import.meta.url));
+/** What an add-on may read (twin of definition.py ADDON_INPUTS): each comes with samples/<input>.json. */
+export const ADDON_INPUTS = Object.freeze(Object.keys(JSON.parse(readFileSync(SCHEMA_PATH, 'utf8')).$defs.addon.properties.inputs.items.properties));
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** samples/<input>.json for every input an add-on may read, and nothing else. */
+export const ADDON_SAMPLE_RE = new RegExp(`^(${ADDON_INPUTS.map(escapeRe).join('|')})\\.json$`);
 const CUSTOM_PREFIX = 'my-';
 const EVERY_MIN_MINUTES = 30;
 const EVERY_MAX_MINUTES = 7 * 24 * 60;

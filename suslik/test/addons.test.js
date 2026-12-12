@@ -82,6 +82,16 @@ test('the approval sheet keeps its fields and cuts what is too long', () => {
   assert.equal(s.extra, undefined);
 });
 
+test('a mail add-on goes through with its samples/gmail.json, and the sheet shows that sample', async () => {
+  const mail = (p) => read(`mail-forward/${p}`);
+  const files = { 'addon.py': mail('addon.py'), 'addon_test.py': mail('addon_test.py'), 'samples/gmail.json': mail('samples/gmail.json') };
+  const c = client({ 'POST /v1/connectors/proposals': { id: 'p0123456789abcdef', digest: DIGEST, proof: 'checking' } });
+  const got = await new Connectors({ client: c }).propose({ definition: mail('definition.json'), files }, 'assistant');
+  assert.equal(got.addon, true);
+  assert.deepEqual(c.calls[0].body.files, files);
+  assert.deepEqual(Object.keys(shapeAddonSheet({ samples: { 'gmail.json': '[]', 'vault.json': '[]', 'other.json': '[]' } }).samples), ['gmail.json', 'vault.json']);
+});
+
 test('an add-on\'s row carries its last and next run, and its earlier version only by digest', () => {
   const row = shapeConnector({
     id: 'my-slack-backup', title: 'Slack text backup', kind: 'form', state: 'connected', detail: 'Saved 5', source: 'custom', on: true,

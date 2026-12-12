@@ -66,6 +66,9 @@ _SCHEMA = _schema()
 # The facets an extension can have (§3) and the places a description is read at, in the schema's order.
 FACETS: tuple[str, ...] = tuple(_SCHEMA["$defs"]["facet"]["enum"])
 PLACES: tuple[str, ...] = tuple(_SCHEMA["$defs"]["place"]["enum"])
+# What an add-on may read (slack, vault, gmail, …): each comes with samples/<input>.json, so every list of an add-on's
+# files is made from this one.
+ADDON_INPUTS: tuple[str, ...] = tuple(_SCHEMA["$defs"]["addon"]["properties"]["inputs"]["items"]["properties"])
 
 
 def facets(d: dict) -> list[str]:
