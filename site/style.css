@@ -87,7 +87,7 @@ html.liquid .nav { border-radius: 999px; position: fixed; }
 .kicker { margin: 0 0 -0.4rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.8rem; color: var(--accent); }
 
 /* Pillar 1: the sources on a ring, lines to one memory in the middle. */
-.hub { position: relative; width: 100%; max-width: 52rem; aspect-ratio: 16 / 9; margin: 1.5rem 0 0; }
+.hub { position: relative; width: 100%; max-width: 52rem; aspect-ratio: 16 / 9; margin: 1.5rem 0 0; overflow-x: clip; } /* the chips fly in from outside it: never past the page */
 .hub-lines { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .hub-lines line { stroke: var(--info-edge); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .hub-sources li {
@@ -137,61 +137,114 @@ html.liquid .nav { border-radius: 999px; position: fixed; }
 @media (max-width: 60rem) { .also { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 30rem) { .also { grid-template-columns: 1fr; } }
 
-/* How it works: you, your server, and the two things it reaches out to, joined by labelled lines. The server
-   is THE card; everything else is the hub's chips and lines. Wide: one row, the server in the middle, the
-   accounts above the AI on the right. Narrow: top to bottom, the accounts and the AI side by side under it. */
-.arch {
-  display: grid; width: 100%; max-width: 64rem; margin: 1.5rem 0 1.5rem; align-items: center;
-  grid-template-columns: minmax(0, 9rem) minmax(5.75rem, 1fr) minmax(0, 30rem) minmax(5.75rem, 1fr) minmax(0, 12rem);
-  grid-template-rows: auto auto; row-gap: 1.25rem;
+/* How it works: the architecture (site/arch.mjs). Wide: one SVG, drawn with the look's tokens; narrow: the same
+   boxes as layers. Zones: your devices; your server (accent, dashed); what leaves it (warning tone, dashed). */
+.arch { width: 100%; max-width: 76rem; margin: 1.5rem 0 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
+.arch-svg { display: block; width: 100%; height: auto; font-family: var(--font); overflow: visible; }
+.ax-zone { fill: var(--card-fill); stroke: var(--card-edge); stroke-width: 1; }
+.ax-zone-srv { fill: var(--info-fill); stroke: var(--accent); stroke-dasharray: 6 4; stroke-width: 1.2; }
+.ax-zone-out { fill: var(--warn-soft-fill); stroke: var(--warn-edge); stroke-dasharray: 6 4; stroke-width: 1.2; }
+.arch-svg .ax-zone-title { text-anchor: start; font-size: 11.5px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; fill: var(--accent); }
+.ax-zone-title-out { fill: var(--warn-ink); }
+.ax-zone-title-dev { fill: var(--ink-soft); }
+.ax-box { fill: var(--field-fill); stroke: var(--field-edge); stroke-width: 1; }
+.ax-core { fill: var(--accent); stroke: var(--accent); }
+.ax-store { fill: var(--info-fill); stroke: var(--info-edge); }
+.ax-store-top { fill: none; stroke: var(--info-edge); stroke-width: 1; }
+.ax-ext { fill: var(--field-fill); stroke: var(--warn-edge); }
+.ax-dev { fill: var(--field-fill); stroke: var(--card-edge); }
+.arch-svg text { text-anchor: middle; }
+.ax-name { font-size: 13.5px; font-weight: 700; fill: var(--ink); }
+.ax-mono { font-family: var(--font-mono); font-size: 13px; }
+.ax-sub { font-size: 11px; fill: var(--ink-soft); }
+.ax-core + .ax-name, .ax-core ~ .ax-sub { fill: var(--accent-ink); }
+.ax-edge { fill: none; stroke-width: 1.4; stroke-linejoin: round; }
+.ax-edge-pub { stroke: var(--accent); stroke-width: 2; }
+.ax-edge-in { stroke: var(--ink-faint); }
+.ax-edge-out { stroke: var(--warn-ink); stroke-dasharray: 5 3; opacity: 0.75; }
+.ax-head-pub { fill: var(--accent); }
+.ax-head-in { fill: var(--ink-soft); }
+.ax-head-out { fill: var(--warn-ink); }
+.ax-label { font-size: 10.5px; font-weight: 600; fill: var(--ink-soft); paint-order: stroke; stroke: var(--backdrop); stroke-width: 4px; stroke-linejoin: round; }
+.ax-label-pub { fill: var(--accent); }
+.ax-label-out { fill: var(--warn-ink); }
+.ax-gate { fill: var(--warn-fill); stroke: var(--warn-edge); stroke-width: 1; }
+.ax-gate-text { font-size: 10.5px; font-weight: 700; fill: var(--warn-ink); }
+
+/* Narrow: layers, top to bottom; between them, what joins them. */
+.arch-stack { display: none; flex-direction: column; }
+.ax-layer { border: 1px solid var(--card-edge); border-radius: var(--radius-card); background: var(--grain), var(--card-fill); padding: 0.85rem 0.9rem; display: flex; flex-direction: column; gap: 0.55rem; }
+.ax-layer:not(.ax-layer-dev):not(.ax-layer-out) { border: 1px dashed var(--accent); background: var(--grain), var(--info-fill); }
+.ax-layer-out { border: 1px dashed var(--warn-edge); background: var(--grain), var(--warn-soft-fill); }
+.ax-layer-title { margin: 0; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); }
+.ax-layer-out .ax-layer-title { color: var(--warn-ink); }
+.ax-layer-dev .ax-layer-title { color: var(--ink-soft); }
+.ax-layer ul { display: flex; flex-direction: column; gap: 0.4rem; }
+.ax-row { width: 100%; font: inherit; text-align: start; cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.5rem; padding: 0.5rem 0.7rem; border-radius: var(--radius-small); border: 1px solid var(--field-edge); background: var(--field-fill); color: var(--ink); line-height: 1.4; }
+.ax-row strong { color: var(--ink); font-size: 0.92rem; }
+.ax-row strong.ax-mono { font-family: var(--font-mono); font-size: 0.86rem; }
+.ax-row > span { font-size: 0.82rem; color: var(--ink-soft); }
+.ax-row-core { background: var(--accent); border-color: var(--accent); }
+.ax-row-core strong, .ax-row-core > span { color: var(--accent-ink); }
+.ax-row-store { border-color: var(--info-edge); background: var(--info-fill); border-radius: var(--radius-small) var(--radius-small) 1rem 1rem; }
+.ax-row-ext { border-color: var(--warn-edge); }
+.ax-gate-chip { font-size: 0.75rem; font-weight: 700; color: var(--warn-ink); background: var(--warn-fill); border: 1px solid var(--warn-edge); border-radius: 999px; padding: 0.05rem 0.5rem; }
+.ax-between { position: relative; display: grid; place-items: center; min-height: 2.6rem; }
+.ax-between::before { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1.5px solid var(--ink-faint); }
+.ax-between-out::before { border-left: 1.5px dashed var(--warn-ink); }
+.ax-between span { position: relative; font-size: 0.75rem; font-weight: 600; color: var(--ink-soft); background: var(--glass-solid); border: 1px solid var(--card-edge); border-radius: 999px; padding: 0.05rem 0.6rem; }
+.ax-between-out span { color: var(--warn-ink); border-color: var(--warn-edge); }
+@media (max-width: 62rem) { .arch-svg { display: none; } .arch-stack { display: flex; } .arch { max-width: 36rem; } }
+
+/* Every part is a button: a pointer cursor, a focus ring, and when one is open it and its neighbours stand out. */
+.ax-hit { cursor: pointer; outline: none; }
+.ax-edge-hit { fill: none; stroke: none; stroke-width: 14; pointer-events: stroke; } /* hit area only: the stroke counts even unpainted */
+.ax-hit:hover .ax-box, .ax-hit:focus-visible .ax-box { stroke: var(--accent); stroke-width: 2; }
+.ax-hit:hover .ax-edge, .ax-hit:focus-visible .ax-edge { stroke-width: 2.6; }
+.ax-hit:focus-visible .ax-box { stroke: var(--focus-ring); stroke-width: 3; }
+.ax-hit:focus-visible .ax-edge-hit { stroke: var(--info-edge); stroke-width: 10; }
+.arch .ax-hit, .arch .ax-row { transition: opacity 0.2s ease; }
+.arch.ax-focus .ax-hit:not(.ax-on):not(.ax-near), .arch.ax-focus .ax-row:not(.ax-on):not(.ax-near) { opacity: 0.3; }
+.ax-hit.ax-on .ax-box { stroke: var(--accent); stroke-width: 3; }
+.ax-hit.ax-on .ax-edge { stroke-width: 3; opacity: 1; }
+.ax-row:hover { border-color: var(--accent); }
+.ax-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ax-row.ax-on { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+.ax-hint { font-style: italic; }
+
+/* The one details panel: a card at the right edge of the screen; on a phone, a sheet from the bottom. */
+.ax-panel {
+  position: fixed; z-index: 4; right: 1rem; top: 5rem; width: min(24rem, calc(100vw - 2rem)); max-height: calc(100vh - 6.5rem);
+  box-sizing: border-box; gap: 0.6rem; overflow: auto; background: var(--grain), var(--glass-solid);
 }
-.arch-you { grid-column: 1; grid-row: 1 / 3; }
-.arch-in { grid-column: 2; grid-row: 1 / 3; }
-.arch-server { grid-column: 3; grid-row: 1 / 3; }
-.arch-to-src { grid-column: 4; grid-row: 1; }
-.arch-src { grid-column: 5; grid-row: 1; }
-.arch-to-ai { grid-column: 4; grid-row: 2; }
-.arch-ai { grid-column: 5; grid-row: 2; }
-.arch-you, .arch-src, .arch-ai { display: flex; flex-direction: column; align-items: center; gap: 0.6rem; min-width: 0; }
-/* Wide: the boxes stand against the lines, so every line ends on what it joins. */
-.arch-you .arch-chips { align-self: stretch; }
-.arch-src, .arch-ai { align-items: flex-start; }
-.arch-src .arch-chips, .arch-ai .arch-chips { justify-content: flex-start; }
-.arch-label { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 0.1rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; font-size: 0.78rem; line-height: 1.3; color: var(--accent); text-align: center; }
-.arch-label small { font-weight: 600; letter-spacing: 0; text-transform: none; font-size: 0.85rem; color: var(--ink-soft); }
-.arch-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem; }
-.arch-you .arch-chips { flex-direction: column; align-items: stretch; }
-.arch-chips li {
-  display: flex; flex-direction: column; align-items: center; white-space: nowrap; font-weight: 600; font-size: 0.92rem; line-height: 1.3; color: var(--ink);
-  padding: 0.4rem 0.85rem; border-radius: 999px; border: 1px solid var(--card-edge); background: var(--grain), var(--card-fill);
+.ax-panel[hidden] { display: none; }
+html.liquid .ax-panel { position: fixed; background: var(--grain), var(--glass-solid); } /* the look makes every card relative; the text over the page needs a solid ground */
+.ax-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
+.ax-panel h3 { margin: 0; font-size: 1.15rem; line-height: 1.3; outline: none; }
+.ax-panel h3.ax-mono, .ax-panel h3 .ax-mono { font-family: var(--font-mono); font-size: 1.02rem; }
+.ax-close { flex: none; font: inherit; font-size: 1.4rem; line-height: 1; width: 2.25rem; height: 2.25rem; border-radius: 50%; cursor: pointer; color: var(--ink-soft); background: var(--field-fill); border: 1px solid var(--field-edge); }
+.ax-close:hover { color: var(--ink); border-color: var(--accent); }
+.ax-panel-body { display: flex; flex-direction: column; gap: 0.5rem; }
+.ax-p-kind { margin: 0 0 0.2rem; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); }
+.ax-panel dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 0.45rem 0.9rem; font-size: 0.92rem; line-height: 1.45; }
+.ax-panel dt { font-weight: 600; color: var(--ink); }
+.ax-panel dd { margin: 0; color: var(--ink-soft); }
+.ax-panel dd span { color: var(--ink-faint); }
+@media (max-width: 62rem) {
+  .ax-panel, html.liquid .ax-panel { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 70vh; border-radius: 28px 28px 0 0; padding-bottom: calc(var(--card-pad) + env(safe-area-inset-bottom)); }
+  .ax-panel dl { grid-template-columns: 1fr; gap: 0.1rem; }
+  .ax-panel dd + dt { margin-top: 0.45rem; }
 }
-.arch-chips small { font-size: 0.72rem; font-weight: 600; color: var(--ink-soft); }
-.arch-you .arch-chips li:has(small) { border-radius: 1.1rem; padding-block: 0.3rem; }
-/* The server: the assistant at its centre, its three parts under it. */
-.arch-server { align-items: stretch; gap: 0.9rem; overflow-wrap: normal; }
-.arch-core { display: flex; flex-direction: column; align-items: center; gap: 0.1rem; padding: 0.85rem 1rem; border-radius: 999px; background: var(--accent); color: var(--accent-ink); text-align: center; }
-.arch-core strong { font-size: 1.25rem; line-height: 1.15; color: var(--accent-ink); }
-.arch-core span { font-size: 0.85rem; font-weight: 600; line-height: 1.3; }
-.arch-parts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
-.arch-parts li { display: flex; flex-direction: column; gap: 0.2rem; padding: 0.7rem 0.75rem; border-radius: var(--radius-small); border: 1px solid var(--info-edge); background: var(--info-fill); text-align: center; }
-.arch-parts strong { font-size: 0.98rem; line-height: 1.25; white-space: nowrap; }
-.arch-parts span { font-size: 0.8rem; line-height: 1.35; color: var(--ink-soft); }
-/* A line: a hairline with a dot at each end, its label on it. */
-.arch-link { position: relative; display: grid; place-items: center; align-self: stretch; min-height: 2.5rem; }
-.arch-link::before {
-  content: ""; position: absolute; left: 0.35rem; right: 0.35rem; top: 50%; height: 0; border-top: 1.5px solid var(--info-edge);
-}
-.arch-link::after {
-  content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 0.5rem; margin-top: -0.25rem;
-  background: radial-gradient(circle closest-side, var(--accent) 92%, transparent) left / 0.5rem 0.5rem no-repeat,
-    radial-gradient(circle closest-side, var(--accent) 92%, transparent) right / 0.5rem 0.5rem no-repeat;
-}
-.arch-link span {
-  position: relative; z-index: 1; white-space: nowrap; font-size: 0.75rem; font-weight: 600; letter-spacing: 0.02em; line-height: 1.4; color: var(--accent);
-  border: 1px solid var(--info-edge); background: var(--glass-solid); border-radius: 999px; padding: 0.1rem 0.55rem;
-}
-/* The two lines on the right meet their boxes, which sit in rows of their own. */
-.arch-to-src, .arch-to-ai { align-self: center; }
+
+/* The key: one line of samples. */
+.arch-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.4rem 1.4rem; font-size: 0.85rem; color: var(--ink-soft); }
+.arch-legend li { display: flex; align-items: center; gap: 0.45rem; }
+.ax-key { display: inline-block; width: 1.6rem; height: 0; border-top: 2px solid var(--accent); }
+.ax-key-in { border-top: 1.5px solid var(--ink-faint); }
+.ax-key-out { border-top: 1.5px dashed var(--warn-ink); }
+.ax-key-gate { width: 1.4rem; height: 0.7rem; border: 1px solid var(--warn-edge); background: var(--warn-fill); border-radius: 999px; }
+.ax-key-store { width: 1rem; height: 0.8rem; border: 1px solid var(--info-edge); background: var(--info-fill); border-radius: 3px 3px 0.5rem 0.5rem; }
+.ideas code, .ax-row code { font-family: var(--font-mono); font-size: 0.88em; color: var(--ink); }
 
 /* The ideas behind the picture: six short captions. */
 .ideas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem 2rem; width: 100%; max-width: 64rem; padding-top: 2rem; border-top: 1px solid var(--card-edge); }
@@ -200,37 +253,6 @@ html.liquid .nav { border-radius: 999px; position: fixed; }
 .ideas span { color: var(--ink-soft); line-height: 1.55; font-size: 0.95rem; text-wrap: pretty; }
 @media (max-width: 60rem) { .ideas { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 36rem) { .ideas { grid-template-columns: 1fr; } }
-
-/* Narrow: top to bottom; the lines turn upright. */
-@media (max-width: 62rem) {
-  .arch { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); grid-template-rows: none; row-gap: 0; column-gap: 1rem; max-width: 30rem; }
-  .arch-you, .arch-in, .arch-server { grid-column: 1 / -1; grid-row: auto; }
-  .arch-to-src, .arch-src { grid-column: 1; }
-  .arch-to-ai, .arch-ai { grid-column: 2; }
-  .arch-to-src, .arch-to-ai { grid-row: 4; }
-  .arch-src, .arch-ai { grid-row: 5; align-self: start; }
-  .arch-you .arch-chips { flex-direction: row; align-self: auto; }
-  .arch-src, .arch-ai { align-items: center; }
-  .arch-src .arch-chips, .arch-ai .arch-chips { justify-content: center; }
-  .arch-link { min-height: 4rem; }
-  .arch-chips { gap: 0.35rem; }
-  .arch-chips li { font-size: 0.85rem; padding: 0.35rem 0.75rem; }
-  .arch-you .arch-chips { align-items: center; }
-  /* each end of a line is a tray, so a line joins the group, never one chip in it */
-  .arch-you, .arch-src, .arch-ai { box-sizing: border-box; padding: 0.85rem 0.6rem; border: 1px solid var(--card-edge); border-radius: var(--radius-card); }
-  .arch-you .arch-chips li:has(small) { flex-direction: row; gap: 0.35rem; border-radius: 999px; padding-block: 0.35rem; }
-  /* the accounts two by two, the AI one under the other: tidy columns, not a ragged cloud */
-  .arch-src .arch-chips, .arch-ai .arch-chips { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
-  .arch-ai .arch-chips { grid-template-columns: 1fr; }
-  .arch-src .arch-chips li, .arch-ai .arch-chips li { padding-inline: 0.4rem; }
-  .arch-link::before { left: 50%; right: auto; top: 0.35rem; bottom: 0.35rem; height: auto; border-top: 0; border-left: 1.5px solid var(--info-edge); margin-left: -0.75px; }
-  .arch-link::after { left: 50%; right: auto; top: 0; bottom: 0; width: 0.5rem; height: auto; margin: 0 0 0 -0.25rem; background-position: top, bottom; }
-}
-@media (max-width: 30rem) {
-  .arch-parts { grid-template-columns: 1fr; }
-  .arch-parts li { flex-direction: row; justify-content: space-between; align-items: baseline; gap: 0.75rem; text-align: start; }
-  .arch-parts span { text-align: end; }
-}
 
 /* Ask about your life: questions and answers, each with the sources it came from. */
 .asks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; width: 100%; max-width: 68rem; margin-top: 1rem; }
