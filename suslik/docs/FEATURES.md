@@ -32,7 +32,7 @@ Here (`scripts/dev suslik gateway`, and the registry test in every Python run):
   (`features.py lint --server .`);
 - every issue a deferral names is open (`features.py issues`, reads GitHub).
 
-In each app (`scripts/check-features.sh` in the app repository, on its CI):
+In each app (`check-features.sh` in the app repository, on its CI):
 
 - **markers in screen code only.** The screen that shows a feature carries `// feature: <id>`. Markers count only
   in Android's `app/src/main/java/me/jagajaga/suslik/`, the Mac's `Sources/Suslik` and `Sources/SuslikUI`, and the
@@ -54,9 +54,9 @@ In each app (`scripts/check-features.sh` in the app repository, on its CI):
 
 1. Here: add or update the feature in `features.yml` (a status for every platform; an issue for each app that does not
    get it yet; its routes). Merge to `main`.
-2. In each app: `scripts/sync-features.sh` (`SUSLIK_SERVER_DIR=<jagajaga/suslik checkout>/suslik` to sync a local
+2. In each app: `sync-features.sh` (`SUSLIK_SERVER_DIR=<jagajaga/suslik checkout>/suslik` to sync a local
    branch), put `// feature: <id>` on the screen that shows it and on a test of it, list new routes in the app's
-   gateway calls file, run `scripts/check-features.sh`, commit.
+   gateway calls file, run `check-features.sh`, commit.
 3. When an app catches up: set its status to `done`, drop its `_deferred`, close the issue when no other feature
    names it, sync, mark.
 
