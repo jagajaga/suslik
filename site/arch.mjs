@@ -124,6 +124,7 @@ export const DETAILS = {
   remote: { what: 'Any rclone remote.', gets: 'Ciphertext, sizes and timing.' },
   releases: { what: 'GitHub releases of Suslik.', gets: 'Which versions you run.' },
 };
+const KIND_LABEL = { dev: 'On your device', ext: 'Outside your server', store: 'Data store', svc: 'Service', core: 'Service' };
 const KIND_WORD = { pub: 'From your device, encrypted', in: 'Inside the server', out: 'Crosses the server\'s edge' };
 
 const byId = Object.fromEntries(BOXES.map((b) => [b.id, b]));
@@ -206,7 +207,7 @@ export function details() {
     .map((e) => { const o = byId[e.from === id ? e.to : e.from]; return `${esc(o.name)}${proto(e) ? ` <span>(${esc(proto(e))})</span>` : ''}`; }).join(', ');
   const boxes = BOXES.map((b) => {
     const d = DETAILS[b.id];
-    const kind = { dev: 'On your device', ext: 'Outside your server', store: 'Data store', svc: 'Service', core: 'Service' }[b.kind];
+    const kind = KIND_LABEL[b.kind];
     return `<div data-ax="${b.id}"><p class="ax-p-kind">${kind}</p><h3 class="${b.kind === 'svc' || b.kind === 'core' ? 'ax-mono' : ''}">${esc(b.name)}</h3>`
       + dl([['What', esc(d.what)], ['Runs', d.runs && esc(d.runs)], ['Keeps', d.stores && esc(d.stores)], ['Receives', d.gets && esc(d.gets)],
         ['Talks to', talks(b.id)], ['Guard', d.guard && esc(d.guard)]]) + '</div>';
