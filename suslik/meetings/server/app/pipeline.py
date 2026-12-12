@@ -51,6 +51,7 @@ class Deps:
     calendar: context.Calendar | None = None
     roster: context.Roster | None = None
     build_voice: Callable = asking.build_voice
+    voice_m4a: Callable = asking.voice_m4a          # a built sample as AAC/MP4 (?format=m4a)
     people: people.People | None = None                   # the owner's people registry (the bot)
     match_call: Callable | None = None                    # speaker -> person matching (match.py); None = off
     look_call: Callable | None = None                     # emoji + title people of older meetings (looks.py)

@@ -133,7 +133,8 @@ clips vs 2.5% / 4.3%; 0% on 3–10 s clips).
   (`questions.json` `voice_forbidden_at`; voice is tried again after 30 days). A question that cannot be sent
   waits 1 h, 3 h, 6 h, then 24 h before the next try instead of failing every 15 minutes.
 - The same API (`/v1/voices`, `/v1/voices/unknown`, `/v1/voices/{id}/sample`,
-  `/v1/recordings/{id}/detail`, `/v1/recordings/{id}/audio`) is there for the app.
+  `/v1/recordings/{id}/detail`, `/v1/recordings/{id}/audio`) is there for the app. A sample is OGG/Opus, or AAC in
+  MP4 with `?format=m4a` (AVPlayer plays no OGG); both are cached files answered with Range.
 
 Models: a public install gets both, pinned by checksum and URL in `../deploy/meetings-models.sha256`: NVIDIA
 TitaNet-Large (CC-BY-4.0, sherpa-onnx's ONNX export, from its upstream release) and the public base ReDimNet2+ weights

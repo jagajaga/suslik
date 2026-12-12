@@ -175,6 +175,13 @@ def build_voice(clips: list[Clip], dest: Path) -> Path:
     return dest
 
 
+def voice_m4a(src: Path, dest: Path) -> Path:
+    """A built sample (OGG/Opus) as AAC in MP4, its index first so a player can start before the end arrives."""
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(src), "-c:a", "aac", "-b:a", "48k", "-ac", "1",
+                    "-movflags", "+faststart", "-f", "mp4", str(dest)], check=True, timeout=300)
+    return dest
+
+
 def caption(bank: voices.VoiceBank, pid: str, clips: list[Clip], meetings: int, suggestions=()) -> str:
     lines = [f"🗣 Who is this? — {bank.anon_label(pid)}, heard in {meetings} meeting{'s' if meetings != 1 else ''}", ""]
     for i, c in enumerate(clips, 1):

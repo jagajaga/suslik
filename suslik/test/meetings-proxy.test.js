@@ -12,8 +12,29 @@ import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
+import { execFileSync } from 'node:child_process';
 
 const SECRET = Buffer.from('12345678901234567890');
+
+/** A real voice sample as the meetings service serves it with ?format=m4a (AAC in MP4, index first); null without ffmpeg. */
+const SAMPLE = (() => {
+  try {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-sample-'));
+    const f = path.join(dir, 's.m4a');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=3', '-ac', '1', '-c:a', 'aac', '-b:a', '48k', '-movflags', '+faststart', f]);
+    return fs.readFileSync(f);
+  } catch { return null; }
+})();
+
+/** What ffmpeg decodes from these bytes (every frame; a broken file throws): codec and duration. */
+function decode (bytes) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-got-'));
+  const f = path.join(dir, 'got.m4a');
+  fs.writeFileSync(f, bytes);
+  execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', f, '-f', 'null', '-']);
+  const j = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_name', '-of', 'json', f]).toString());
+  return { codec: j.streams[0].codec_name, duration: Number(j.format.duration) };
+}
 
 /** A stand-in for the meetings service: records what reached it, answers like it. */
 function fakeMeetings () {
@@ -43,6 +64,16 @@ function fakeMeetings () {
       }
       const det = /^\/v1\/recordings\/(rec-[a-z]+)\/detail$/.exec(req.url);
       if (det) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ speakers: [], turns: [{ speaker: 0, start: 5, end: 9, text: `words of ${det[1]}` }] })); return; }
+      if (SAMPLE && req.url === '/v1/voices/voice-0001/sample?format=m4a') { // as uvicorn's FileResponse answers it
+        const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+        if (m) {
+          const a = Number(m[1]); const b = m[2] ? Number(m[2]) : SAMPLE.length - 1;
+          res.writeHead(206, { 'content-type': 'audio/mp4', 'accept-ranges': 'bytes', 'content-range': `bytes ${a}-${b}/${SAMPLE.length}`, 'content-length': b - a + 1 });
+          res.end(SAMPLE.subarray(a, b + 1)); return;
+        }
+        res.writeHead(200, { 'content-type': 'audio/mp4', 'accept-ranges': 'bytes', 'content-length': SAMPLE.length, etag: '"s1"' });
+        res.end(SAMPLE); return;
+      }
       if (req.url === '/v1/recordings') { res.writeHead(200, { 'content-type': 'application/json', 'content-length': 28 }); res.end('{"recordings":[{"id":"r1"}]}'); return; }
       // A long recording: the first bytes now, the rest when the test says (held open until then).
       if (req.url === '/v1/recordings/r1/long-audio') {
@@ -304,4 +335,27 @@ test('meetings proxy: a naming task says which meeting, speaker and person it wa
 
   const sync = await app.inject({ method: 'POST', url: '/api/v1/meetings/v1/voices/voice-0007/name', headers: { ...h, 'content-type': 'application/json' }, payload: { name: 'Ann' } });
   assert.deepEqual(sync.json(), { relabelled: 2 }, 'the synchronous call is untouched');
+});
+
+test('meetings proxy: a voice sample comes through whole and in Range pieces, bytes unchanged, and decodes', { skip: !SAMPLE && 'ffmpeg not installed' }, async (t) => {
+  const { app, fake, h } = await setup();
+  t.after(() => fake.server.close());
+  const url = '/api/v1/meetings/v1/voices/voice-0001/sample?format=m4a';
+  assert.equal((await app.inject({ method: 'GET', url })).statusCode, 401, 'no Suslik token, no sample');
+  const whole = await app.inject({ method: 'GET', url, headers: { ...h, 'accept-encoding': 'gzip, br' } });
+  assert.equal(whole.statusCode, 200);
+  assert.equal(whole.headers['content-type'], 'audio/mp4');
+  assert.equal(whole.headers['content-encoding'], undefined, 'audio is never re-encoded by the gateway');
+  assert.equal(Number(whole.headers['content-length']), SAMPLE.length);
+  assert.ok(whole.rawPayload.equals(SAMPLE), 'the same bytes the meetings service sent');
+  const got = decode(whole.rawPayload);
+  assert.equal(got.codec, 'aac');
+  assert.ok(got.duration > 2.5 && got.duration < 3.5, `${got.duration}`);
+  const head = await app.inject({ method: 'GET', url, headers: { ...h, range: 'bytes=0-999' } });
+  const tail = await app.inject({ method: 'GET', url, headers: { ...h, range: 'bytes=1000-' } });
+  assert.equal(head.statusCode, 206);
+  assert.equal(tail.statusCode, 206);
+  assert.equal(tail.headers['content-range'], `bytes 1000-${SAMPLE.length - 1}/${SAMPLE.length}`);
+  assert.equal(decode(Buffer.concat([head.rawPayload, tail.rawPayload])).codec, 'aac');
+  assert.equal(fake.seen.at(-1).headers.authorization, 'Bearer ms-secret');
 });

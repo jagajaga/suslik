@@ -42,7 +42,8 @@ GET  /v1/recordings/{id}/audio   the meeting audio (supports HTTP Range, for in-
 GET  /v1/voices                every voice the bank knows (named, owner, anonymous); "last_seen" is the start of its
                                newest meeting, with its UTC offset as meeting_start (null: in no dated meeting)
 GET  /v1/voices/unknown        anonymous voices worth naming, best candidates first
-GET  /v1/voices/{id}/sample    a few stitched clips of that voice (OGG/Opus)
+GET  /v1/voices/{id}/sample    a few stitched clips of that voice: OGG/Opus, or AAC in MP4 with ?format=m4a (AVPlayer);
+                               a file answer, so Range works
 POST /v1/voices/{id}/name      {"name": "..."} ("me" = the owner): names it everywhere
 POST /v1/voices/{id}/unname    forget a wrong name everywhere (anonymous again, registry link removed)
 POST /v1/voices/{id}/skip      stop asking about this voice for a month
@@ -52,7 +53,7 @@ POST /v1/voices/split          {"source": "meeting:<job>:<n>"}: this sample is n
 POST /v1/voices/{id}/samples/{source}/not   this sample is not this person (remembered as a counter-example)
 POST /v1/voices/{id}/not       {"person": id|name|"me"}: this voice is not that person
 POST /v1/recordings/{id}/speakers/{n}/not   {"person": id|name|"me"}: this speaker is not that person
-GET  /v1/recordings/{id}/speakers/{n}/sample  clips of one speaker in one meeting
+GET  /v1/recordings/{id}/speakers/{n}/sample  clips of one speaker in one meeting (?format=m4a as above)
 POST /v1/recordings/{id}/speakers/{n}/name  {"name"} (+ "person_id"; "me" is the owner): name/correct/clear one
                                speaker in one meeting; never adds a name to anyone as an alias
 POST /v1/recordings/{id}/lines  {"lines": [{"start", "end"} | {"w0", "w1"}], one of "speaker": n | "person": id|"me"
@@ -143,6 +144,8 @@ from .jobs import failure_reason
 
 log = logging.getLogger("suslik.meetings")
 MAX_UPLOAD_BYTES = 4 * 1024**3
+# A voice sample's formats: OGG/Opus (Telegram's voice notes, Android) and AAC in MP4 (AVPlayer has no OGG).
+SAMPLE_TYPES = {"ogg": "audio/ogg", "m4a": "audio/mp4"}
 AUDIO_EXT = {".m4a", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".aac", ".amr", ".3gp", ".flac", ".webm", ".mp4", ".wma"}
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -1120,39 +1123,47 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
         except KeyError:
             raise HTTPException(404, "unknown voice")
 
-    @app.get("/v1/recordings/{job_id}/speakers/{n}/sample", dependencies=[Depends(auth)])
-    async def speaker_sample(job_id: str, n: int):
-        done_job(job_id)
+    async def sample_file(stem: str, fmt: str, pick, missing: str) -> FileResponse:
+        """The cached sample `stem` in `fmt` (ogg | m4a), built on first ask. Every build writes a temporary file of its
+        own and renames it into place, so two first asks at once (the waveform and the player) never share one."""
+        if fmt not in SAMPLE_TYPES:
+            raise HTTPException(400, "format must be ogg or m4a")
         cache = settings.data_dir / "voices" / "samples"
         cache.mkdir(parents=True, exist_ok=True)
-        dest = cache / f"{job_id}-{n}.ogg"
+        ogg, dest = cache / f"{stem}.ogg", cache / f"{stem}.{fmt}"
+
+        async def build(out: Path, make) -> None:
+            tmp = cache / f".{out.name}.{uuid.uuid4().hex}.tmp{out.suffix}"
+            try:
+                await run_in_threadpool(make, tmp)
+                os.replace(tmp, out)
+            finally:
+                tmp.unlink(missing_ok=True)
+
         if not dest.exists():
-            clips = await run_in_threadpool(asking.pick_clips, store, "", asking.CLIPS, (job_id, n))
-            if not clips:
-                raise HTTPException(404, "no clips for this speaker")
-            tmp = cache / f".{dest.name}.tmp.ogg"
-            await run_in_threadpool(deps.build_voice, clips, tmp)
-            os.replace(tmp, dest)
-        return FileResponse(dest, media_type="audio/ogg")
+            if not ogg.exists():
+                clips = await run_in_threadpool(pick)
+                if not clips:
+                    raise HTTPException(404, missing)
+                await build(ogg, lambda tmp: deps.build_voice(clips, tmp))
+            if fmt == "m4a":
+                await build(dest, lambda tmp: deps.voice_m4a(ogg, tmp))
+        return FileResponse(dest, media_type=SAMPLE_TYPES[fmt])
+
+    @app.get("/v1/recordings/{job_id}/speakers/{n}/sample", dependencies=[Depends(auth)])
+    async def speaker_sample(job_id: str, n: int, fmt: str = Query("ogg", alias="format")):
+        done_job(job_id)
+        return await sample_file(f"{job_id}-{n}", fmt, lambda: asking.pick_clips(store, "", asking.CLIPS, (job_id, n)),
+                                 "no clips for this speaker")
 
     @app.get("/v1/voices/{pid}/sample", dependencies=[Depends(auth)])
-    async def voice_sample(pid: str):
+    async def voice_sample(pid: str, fmt: str = Query("ogg", alias="format")):
         bank = voice_bank()
         pid = bank.resolve_id(pid)
         if pid not in bank.people:
             raise HTTPException(404, "unknown voice")
-        cache = settings.data_dir / "voices" / "samples"
-        cache.mkdir(parents=True, exist_ok=True)
-        key = f"{pid}-{len(bank.people[pid]['samples'])}.ogg"
-        dest = cache / key
-        if not dest.exists():
-            clips = await run_in_threadpool(asking.pick_clips, store, pid)
-            if not clips:
-                raise HTTPException(404, "no clips for this voice")
-            tmp = cache / f".{key}.tmp.ogg"
-            await run_in_threadpool(deps.build_voice, clips, tmp)
-            os.replace(tmp, dest)
-        return FileResponse(dest, media_type="audio/ogg")
+        return await sample_file(f"{pid}-{len(bank.people[pid]['samples'])}", fmt, lambda: asking.pick_clips(store, pid),
+                                 "no clips for this voice")
 
     @app.post("/v1/voices/{pid}/name", dependencies=[Depends(auth)])
     async def name_voice(pid: str, body: dict = Body(...), run_async: bool = Query(False, alias="async")):
