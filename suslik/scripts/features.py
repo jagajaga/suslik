@@ -565,7 +565,7 @@ APP = {"android": "Android", "mac": "Mac", "ios": "iPhone"}
 
 def table(features, platforms):
     """Markdown for an app's README: the counts, then every gap by id with its issue, then the app-specific features."""
-    out = ["| App | done | partial | missing | app-specific elsewhere |", "|---|---|---|---|---|"]
+    out = ["| App | done | partial | missing | not here on purpose |", "|---|---|---|---|---|"]
     for p in platforms:
         out.append("| %s | %s |" % (APP[p], " | ".join(str(sum(ft.get(p) == s for ft in features)) for s in STATUSES)))
     for p in platforms:
@@ -585,8 +585,8 @@ def table(features, platforms):
     for ft in features:
         specific = [p for p in PLATFORMS if ft.get(p) == "platform_specific"]
         if specific:
-            has = [APP[p] for p in PLATFORMS if ft.get(p) in HAS]
-            out.append("- `%s`: %s only. %s" % (ft["id"], " and ".join(has), ft.get("platform_specific", "")))
+            why = ft.get("platform_specific", "")
+            out.append("- `%s` (not on %s): %s" % (ft["id"], " or ".join(APP[p] for p in specific), why[:1].upper() + why[1:]))
     return "\n".join(out) + "\n"
 
 

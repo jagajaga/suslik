@@ -194,7 +194,7 @@ def test_the_readme_table_lists_every_gap_by_id(tmp_path):
     text = features.table(fs, ["mac", "ios"])
     assert "**Mac: no gaps.**" in text
     assert "- `a.b` missing (jagajaga/suslik-mac#2)" in text
-    assert "- `e.f`: Android only. a tile" in text
+    assert "- `e.f` (not on Mac or iPhone): A tile" in text
 
 
 def test_a_route_the_reader_cannot_see_fails(tmp_path):
