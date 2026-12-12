@@ -148,16 +148,15 @@ def _skill():
     return mod
 
 
-def _gateway_check(body):
-    """The gateway's own check of a proposal (suslik/src/connectors.js checkProposal, which the bot's
-    /internal/connectors/proposals route runs before passing it on): the files it would send, or its refusal."""
+def _gateway_samples(names):
+    """Which of these sample names the gateway lets an add-on carry (suslik/src/connector-def.js ADDON_SAMPLE_RE, which
+    its proposal check, connectors.js, and the approval sheet use). connector-def.js needs nothing but node itself."""
     import subprocess
-    js = ("import { checkProposal } from './src/connectors.js';"
-          "let s = ''; process.stdin.on('data', (d) => { s += d; }).on('end', () => {"
-          " try { process.stdout.write(JSON.stringify({ files: checkProposal(JSON.parse(s)).files })); }"
-          " catch (e) { process.stdout.write(JSON.stringify({ refused: e.message })); } });")
-    r = subprocess.run(["node", "--input-type=module", "-e", js], cwd=Path(ROOT, "suslik"), input=json.dumps(body),
-                       capture_output=True, text=True, timeout=60, check=True)
+    js = ("import { ADDON_SAMPLE_RE } from './src/connector-def.js';"
+          "const n = JSON.parse(process.argv[1]); process.stdout.write(JSON.stringify(n.filter((k) => ADDON_SAMPLE_RE.test(k))));")
+    r = subprocess.run(["node", "--input-type=module", "-e", js, json.dumps(names)], cwd=Path(ROOT, "suslik"),
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
 
@@ -173,9 +172,8 @@ def test_a_mail_add_on_submits_through_the_assistants_own_path(parts, mail, tmp_
         (folder / name).write_text(body)
     body = _skill().bundle(str(folder))
     assert body["files"] == files
-    got = _gateway_check(body)
-    assert got == {"files": files}
-    p = parts.reg.propose(body["definition"], None, "assistant", got["files"])
+    assert _gateway_samples(["gmail.json"]) == ["gmail.json"]   # the gateway's part: suslik/test/addons.test.js
+    p = parts.reg.propose(body["definition"], None, "assistant", body["files"])
     assert parts.reg.prove(p["id"])["state"] == "passed"
     parts.reg.approve(p["id"], p["digest"])
     assert addons.read_files(parts.reg.base("my-mail-forward")) == files     # installed with its sample, as approved
@@ -189,9 +187,8 @@ def test_every_list_of_an_add_ons_files_is_the_schemas_inputs():
     assert "gmail" in definition.ADDON_INPUTS
     assert (*addons.FILES, *addons.SAMPLE_FILES) == want
     assert _skill().FILES == want
-    for name in want:
-        assert _gateway_check({"definition": T.example("mail-forward")[0], "files": {name: "[]"}}) == {"files": {name: "[]"}}
-    assert "refused" in _gateway_check({"definition": T.example("mail-forward")[0], "files": {"samples/other.json": "[]"}})
+    samples = [n.removeprefix("samples/") for n in want if n.startswith("samples/")]
+    assert _gateway_samples([*samples, "other.json", "gmail.json.py"]) == samples
 
 
 def test_approval_is_for_exactly_what_was_shown(parts, mail):
