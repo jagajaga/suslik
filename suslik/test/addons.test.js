@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Connectors, checkProposal } from '../src/connectors.js';
 import { connectorInstruction, connectorOp, shapeAddon, shapeAddonSheet, shapeConnector } from '../src/connect.js';
 import { loadDefinition, InvalidDefinition } from '../src/connector-def.js';
@@ -80,6 +82,25 @@ test('the approval sheet keeps its fields and cuts what is too long', () => {
   assert.equal(s.code.length, 32 * 1024);
   assert.deepEqual(Object.keys(s.samples), ['slack.json']);
   assert.equal(s.extra, undefined);
+});
+
+test('a mail add-on goes through the assistant\'s own path with its samples/gmail.json, and the sheet shows it', async () => {
+  // The assistant's skill bundles the folder (openclaw/skills/addons/addons.py propose --dir) and the gateway's
+  // proposal route passes it on: a mail add-on must carry samples/gmail.json, so neither may drop or refuse it.
+  // The connector service's part, proof and approval of the same bundle: tests/test_addon_mail.py.
+  const mail = (p) => read(`mail-forward/${p}`);
+  const files = { 'addon.py': mail('addon.py'), 'addon_test.py': mail('addon_test.py'), 'samples/gmail.json': mail('samples/gmail.json') };
+  const skill = fileURLToPath(new URL('../../openclaw/skills/addons/', import.meta.url));
+  const r = spawnSync('python3', ['-I', '-c', 'import json, sys; sys.path.insert(0, sys.argv[1]); import addons; print(json.dumps(addons.bundle(sys.argv[2])))',
+    skill, fileURLToPath(new URL('mail-forward/', EX))], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const body = JSON.parse(r.stdout);
+  assert.deepEqual(body.files, files);
+  const c = client({ 'POST /v1/connectors/proposals': { id: 'p0123456789abcdef', digest: DIGEST, proof: 'checking' } });
+  const got = await new Connectors({ client: c }).propose(body, 'assistant');
+  assert.equal(got.addon, true);
+  assert.deepEqual(c.calls[0].body.files, files);
+  assert.deepEqual(Object.keys(shapeAddonSheet({ samples: { 'gmail.json': '[]', 'vault.json': '[]', 'other.json': '[]' } }).samples), ['gmail.json', 'vault.json']);
 });
 
 test('an add-on\'s row carries its last and next run, and its earlier version only by digest', () => {

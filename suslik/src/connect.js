@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { ADDON_SAMPLE_RE } from './connector-def.js';
 import { keyId, destHead } from './secrets.js';
 import { messagePage } from './pair-page.js';
 import { shapeOverview, shapeCopy } from './extensions.js';
@@ -510,7 +511,7 @@ export function shapeAddonSheet (a) {
   const d = p?.dryRun && typeof p.dryRun === 'object' ? p.dryRun : {};
   const samples = {};
   for (const [k, v] of Object.entries(a.samples && typeof a.samples === 'object' ? a.samples : {})) {
-    if (/^(slack|vault)\.json$/.test(k) && typeof v === 'string') samples[k] = v.slice(0, SAMPLE_MAX);
+    if (ADDON_SAMPLE_RE.test(k) && typeof v === 'string') samples[k] = v.slice(0, SAMPLE_MAX);
   }
   return {
     when: text(a.when, 80), whenParts: shapeScheduleParts(a.whenParts), reads: lines(a.reads), writes: lines(a.writes), reach: lines(a.reach), gets: lines(a.gets),

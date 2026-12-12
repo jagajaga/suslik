@@ -16,14 +16,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ConnectError, MORE_ID, PROPOSAL_ID, shapeAddonSheet, shapeConnector, shapeSummary, text } from './connect.js';
-import { InvalidDefinition, loadDefinition } from './connector-def.js';
+import { ADDON_SAMPLE_RE, InvalidDefinition, loadDefinition } from './connector-def.js';
 import { messagePage } from './pair-page.js';
 import { Limiter } from './secrets.js';
 
 const DEFINITION_MAX = 64 * 1024;       // the connector service's own limits (connectors_registry.py)
 const TRANSFORM_MAX = 16 * 1024;
 const FILES_MAX = 320 * 1024;           // an add-on's files together: addon.py and its tests (32 KB each), its samples (256 KB)
-const FILE_NAME = /^(addon\.py|addon_test\.py|samples\/(slack|vault)\.json)$/;
+// addon.py, its tests, and a sample of each input the schema has (the connector service's own list, scripts/addons.py)
+const isFileName = (k) => k === 'addon.py' || k === 'addon_test.py' || (k.startsWith('samples/') && ADDON_SAMPLE_RE.test(k.slice(8)));
 export const PROPOSAL_BODY = 512 * 1024;
 const TOKEN_MAX = 4096;
 const SLOW_MS = 120_000;                // the connector checks a new definition from both sides
@@ -56,7 +57,7 @@ export function checkProposal (body) {
     if (typeof b.files !== 'object' || Array.isArray(b.files)) throw new ConnectError(400, 'bad_request', 'files is an object of file names and their text');
     let size = 0;
     for (const [k, v] of Object.entries(b.files)) {
-      if (!FILE_NAME.test(k) || typeof v !== 'string') throw new ConnectError(400, 'bad_request', `${text(k, 60)} is not a file an add-on has`);
+      if (!isFileName(k) || typeof v !== 'string') throw new ConnectError(400, 'bad_request', `${text(k, 60)} is not a file an add-on has`);
       size += Buffer.byteLength(v);
     }
     if (size > FILES_MAX) throw new ConnectError(413, 'too_large', `The add-on's files are over ${FILES_MAX / 1024} KB together.`);
