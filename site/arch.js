@@ -15,7 +15,7 @@ if (fig && panel) {
   const mark = (id) => {
     for (const n of fig.querySelectorAll('.ax-on, .ax-near')) n.classList.remove('ax-on', 'ax-near');
     fig.classList.toggle('ax-focus', Boolean(id));
-    if (!id) return;
+    if (!id) { const svg = fig.querySelector('.arch-svg'); if (svg) svg.style.translate = svg.style.scale = ''; return; }
     const parts = fig.querySelectorAll(`.ax-hit[data-ax="${id}"], .ax-row[data-ax="${id}"]`);
     for (const n of parts) n.classList.add('ax-on');
     const near = (parts[0]?.dataset.near ?? '').split(' ').filter(Boolean);
@@ -34,10 +34,49 @@ if (fig && panel) {
     panel.hidden = false;
     mark(el.dataset.ax);
     title.focus({ preventScroll: true });
-    // a phone's sheet covers the lower part of the screen: keep what was tapped above it
-    const top = el.getBoundingClientRect().top, sheet = panel.getBoundingClientRect().top;
-    if (matchMedia('(max-width: 62rem)').matches && (top > sheet - 64 || top < 72)) scrollBy({ top: top - Math.min(sheet / 2, 160), behavior: 'smooth' });
+    place(true);
   };
+
+  const narrow = matchMedia('(max-width: 62rem)');
+  // Wide: the panel goes on the side that covers the fewest of the highlighted boxes. Narrow: the sheet covers the
+  // lower part of the screen and the nav floats over the top, so the tapped row is scrolled to the middle of what is
+  // left between them.
+  const place = (scroll) => {
+    if (panel.hidden || !opener) return;
+    if (narrow.matches) {
+      if (!scroll) return;
+      const nav = document.querySelector('.nav')?.getBoundingClientRect().bottom ?? 0;
+      const sheet = panel.getBoundingClientRect().top;
+      // keep in view, between the nav and the sheet, as much as fits of: the row's group title, the row, the rows it
+      // connects to
+      const r = opener.getBoundingClientRect();
+      const t = opener.closest('.ax-layer')?.querySelector('.ax-layer-title')?.getBoundingClientRect();
+      const near = [...fig.querySelectorAll('.ax-row.ax-near')].map((n) => n.getBoundingClientRect());
+      const span = (rs) => [Math.min(...rs.map((q) => q.top)), Math.max(...rs.map((q) => q.bottom))];
+      const room = [nav + 12, sheet - 12];
+      const [top, bottom] = [[t, r, ...near], [r, ...near], [t, r], [r]].filter((rs) => rs.every(Boolean)).map(span)
+        .find(([a, b]) => b - a <= room[1] - room[0]) ?? [r.top, r.top + room[1] - room[0]];
+      const by = top < room[0] ? top - room[0] : bottom > room[1] ? bottom - room[1] : 0;
+      if (by) scrollBy({ top: by, behavior: 'smooth' });
+      return;
+    }
+    const svg = fig.querySelector('.arch-svg');
+    svg.style.translate = svg.style.scale = '';
+    const w = panel.getBoundingClientRect().width, vw = document.documentElement.clientWidth;
+    const lit = [...fig.querySelectorAll('.ax-hit.ax-on, .ax-hit.ax-near')].filter((n) => !n.dataset.ax.startsWith('e-'))
+      .map((n) => n.getBoundingClientRect());
+    const covered = (a, b) => lit.reduce((sum, r) => sum + Math.max(0, Math.min(b, r.right) - Math.max(a, r.left)), 0);
+    const left = covered(0, w + 12), right = covered(vw - w - 12, vw);
+    const side = left < right ? 'left' : 'right';
+    panel.dataset.side = side;
+    if (Math.min(left, right) === 0) return;
+    // the part's neighbours span the whole width: fit the drawing into the room beside the panel while it is open
+    const [a, b] = side === 'left' ? [w + 24, vw - 12] : [12, vw - w - 24];
+    const box = svg.getBoundingClientRect(), k = Math.min(1, (b - a) / box.width);
+    svg.style.translate = `${a - box.left}px 0`;
+    svg.style.scale = String(k);
+  };
+  addEventListener('resize', () => place(false));
 
   const close = () => {
     if (panel.hidden) return;
