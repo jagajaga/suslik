@@ -616,3 +616,103 @@ def test_a_silent_wait_is_relayed_when_the_container_ends():
     # the 2026-11-30 failure: the daily backup's wait was cut after an hour of silence ("unexpected EOF")
     assert _relay_outcome(None, 0.3) == b'{"StatusCode":0}'
     assert _relay_outcome(0.05, 0.3) == b""
+
+
+# ----------------------------------------------------------------------------- removing the gateway's own images
+
+CUR, PREV, OLDER = "mybot/openclaw-browser:2026.11.4", "mybot/openclaw-browser:2026.10.9", "mybot/openclaw-browser:2026.11.4-rehearsal"
+IMAGES = {CUR: {"Id": "sha256:" + "a" * 64, "RepoTags": [CUR]},
+          PREV: {"Id": "sha256:" + "b" * 64, "RepoTags": [PREV]},
+          OLDER: {"Id": "sha256:" + "c" * 64, "RepoTags": [OLDER]},
+          "mybot/openclaw-browser:stopped": {"Id": "sha256:" + "d" * 64, "RepoTags": ["mybot/openclaw-browser:stopped"]},
+          "mybot/openclaw-browser:shared": {"Id": "sha256:" + "e" * 64,
+                                            "RepoTags": ["mybot/openclaw-browser:shared", "mybot/scheduler:latest"]},
+          "mybot/scheduler:prev": {"Id": "sha256:" + "f" * 64, "RepoTags": ["mybot/scheduler:prev"]},
+          "9" * 12: {"Id": "sha256:" + "9" * 64, "RepoTags": []}}
+for _info in list(IMAGES.values()):
+    IMAGES[_info["Id"]] = IMAGES[_info["Id"][7:19]] = _info
+
+
+class FakeImages:
+    def __init__(self, used=("sha256:" + "a" * 64, "sha256:" + "d" * 64)):
+        self.used = set(used) if used is not None else None
+
+    def inspect(self, ref):
+        return IMAGES.get(ref)
+
+    def in_use(self):                                   # every container, the stopped ones too
+        return self.used
+
+
+def image_policy(env_text, tmp_path):
+    path = tmp_path / "instance.env"
+    if env_text is not None:
+        path.write_text(env_text)
+    return proxy.Policy("bot", ["/opt/bot"], realpath=lambda p: p, kept_images=proxy.kept_images(str(path)))
+
+
+KEPT_ENV = f"# settings\nOPENCLAW_IMAGE={CUR}\nOPENCLAW_IMAGE_PREVIOUS=\"{PREV}\"\n"
+
+
+def rm(policy, ref, query=None, images=None):
+    return policy.decide("DELETE", f"/images/{ref}", query or {}, None, labels,
+                         FakeImages() if images is None else images)
+
+
+@pytest.mark.parametrize("query", [{}, {"force": "0", "noprune": "0"}, {"force": "false"}, {"noprune": "1"}])
+def test_a_leftover_gateway_image_may_be_removed_by_tag_or_id(tmp_path, query):
+    p = image_policy(KEPT_ENV, tmp_path)
+    assert rm(p, OLDER, query) == ""
+    assert rm(p, "sha256:" + "c" * 64, query) == "" and rm(p, "c" * 12, query) == ""
+
+
+@pytest.mark.parametrize("ref,needle", [
+    ("mybot/scheduler:prev", "not an image of"),                    # another repository, by name
+    ("f" * 12, "not an image of mybot/openclaw-browser only"),        # ... and by id
+    ("9" * 12, "not an image of mybot/openclaw-browser only"),        # an untagged image: whose, nobody can say
+    ("mybot/openclaw-browser:shared", "only"),                       # shared with another repository's tag
+    ("docker.io/mybot/openclaw-browser:x", "not an image of"),
+    ("mybot/openclaw-browser:nope", "no such image"),
+    (CUR, "the gateway runs"), ("a" * 12, "the gateway runs"),        # the current image, by name or id
+    (PREV, "roll back"),                                             # the one a rollback needs
+    ("mybot/openclaw-browser:stopped", "a container uses"),          # a stopped container's image
+])
+def test_an_image_that_is_not_a_free_leftover_is_never_removed(tmp_path, ref, needle):
+    assert needle in rm(image_policy(KEPT_ENV, tmp_path), ref)
+
+
+@pytest.mark.parametrize("query", [{"force": "1"}, {"force": "true"}, {"force": "True"}, {"prune": "1"},
+                                   {"filters": "{}"}])
+def test_a_forced_remove_is_refused(tmp_path, query):
+    assert "never forced" in rm(image_policy(KEPT_ENV, tmp_path), OLDER, query)
+
+
+def test_prune_and_volumes_stay_refused(tmp_path):
+    p = image_policy(KEPT_ENV, tmp_path)
+    for method, path in (("POST", "/images/prune"), ("POST", "/build/prune"), ("POST", "/volumes/prune"),
+                         ("POST", "/containers/prune"), ("DELETE", "/volumes/bot_x"), ("POST", "/system/prune")):
+        assert p.decide(method, path, {}, None, labels, FakeImages()) != "", path
+
+
+def test_without_knowing_what_runs_nothing_is_removed(tmp_path):
+    assert "not known" in rm(image_policy(None, tmp_path), OLDER)                       # no settings file
+    assert "not known" in rm(image_policy("OPENCLAW_IMAGE=\n", tmp_path), OLDER)       # no current image
+    assert "not known" in rm(image_policy(f"OPENCLAW_IMAGE_PREVIOUS={PREV}\n", tmp_path), OLDER)
+    assert "not known" in rm(proxy.Policy("bot", ["/opt/bot"], realpath=lambda p: p), OLDER)
+    assert "cannot be looked up" in rm(image_policy(KEPT_ENV, tmp_path), OLDER, images=FakeImages(used=None))
+    assert "cannot be looked up" in image_policy(KEPT_ENV, tmp_path).decide(
+        "DELETE", f"/images/{OLDER}", {}, None, labels)                                   # no image lookups at all
+
+
+def test_the_kept_images_are_read_at_each_remove(tmp_path):
+    p = image_policy(f"OPENCLAW_IMAGE={OLDER}\n", tmp_path)
+    assert rm(p, OLDER) != "" and rm(p, PREV) == ""
+    (tmp_path / "instance.env").write_text(KEPT_ENV)
+    assert rm(p, OLDER) == "" and rm(p, PREV) != ""
+
+
+def test_the_proxy_reads_the_kept_images_from_the_settings_file():
+    import yaml
+    with open(os.path.join(ROOT, "stack", "compose.yml")) as f:
+        env = yaml.safe_load(f)["services"]["docker-proxy"]["environment"]
+    assert env["PROXY_INSTANCE_ENV"] == "${PROJECT_ROOT}/config/instance.env"

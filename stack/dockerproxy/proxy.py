@@ -16,7 +16,11 @@ proxy holds the socket instead and lets through only:
     this project's plain local volumes;
   * creating this project's networks: plain local bridges whose every address range lies inside the stack's
     own (PROXY_SUBNETS, the installation's STACK_NET), so a module switched on from the apps can bring the
-    network it is the first to use, and no network can take an address the host routes elsewhere.
+    network it is the first to use, and no network can take an address the host routes elsewhere;
+  * removing a gateway image this installation built (Policy.image_delete_ok): a `mybot/openclaw-browser`
+    tag or an id whose every tag is one, that no container (running or stopped) uses and that is neither
+    the image config/instance.env names in OPENCLAW_IMAGE nor the one kept for a rollback
+    (OPENCLAW_IMAGE_PREVIOUS). Never forced, never another repository, no prune.
 
 A container on the connector sandbox network (or labelled as a connector run) must have the exact
 sandbox shape (Policy.sandbox_ok): read-only root, user 65534, limits, one network, only its own
@@ -95,6 +99,37 @@ EXTENSION_LIMITS = {"job": (2 * 1024 ** 3, 2_000_000_000, 256, "2 GB, 2 CPU and 
 EXTENSION_SECRET_TARGET = "/run/secrets/"
 EXTENSION_ID = re.compile(r"[a-z][a-z0-9-]{0,63}")
 COMPOSE_ONEOFF_LABEL = "com.docker.compose.oneoff"
+
+# The one repository whose images may be removed: the gateway images this installation builds (selfadmin/selfupdate.py),
+# a few GB each, left behind by a rehearsal or a failed update. The images config/instance.env keeps are never removed.
+OWN_IMAGE_REPO = "mybot/openclaw-browser"
+OWN_IMAGE_REF = re.compile(re.escape(OWN_IMAGE_REPO) + r":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
+IMAGE_ID_REF = re.compile(r"(sha256:)?[0-9a-f]{12,64}")
+KEPT_IMAGE_SETTINGS = ("OPENCLAW_IMAGE", "OPENCLAW_IMAGE_PREVIOUS")
+FALSE_WORDS = ("", "0", "false", "False")
+
+
+def kept_images(path: str):
+    """A reader of the images config/instance.env keeps (KEPT_IMAGE_SETTINGS), read at each call: the names, or None
+    when the file cannot be read or names no current image (no image may then be removed)."""
+    def read():
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, ValueError):
+            return None
+        found = {}
+        for raw in text.splitlines():
+            key, sep, value = raw.strip().partition("=")
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            if sep and key.strip() in KEPT_IMAGE_SETTINGS:
+                found[key.strip()] = value
+        if not found.get("OPENCLAW_IMAGE"):
+            return None
+        return [v for v in found.values() if v]
+    return read
 NETWORK_NAME = "network-name"            # labels_of(NETWORK_NAME, id) -> {"Name": the network's own name}
 
 
@@ -124,7 +159,7 @@ def registry_extensions(path: str):
 class Policy:
     def __init__(self, project: str, bind_roots: list[str], realpath=os.path.realpath, subnets: list[str] = (),
                  connectors_root: str = "", engine_paths: list[str] = (), extensions=None, puid: str = "",
-                 ext_secrets: str = ""):
+                 ext_secrets: str = "", kept_images=None):
         if not project:
             raise ValueError("project name is required")
         self.project = project
@@ -141,6 +176,8 @@ class Policy:
         self.extensions = extensions
         self.puid = puid
         self.ext_secrets = self.realpath(os.path.normpath(ext_secrets)) if ext_secrets else ""
+        # the images config/instance.env keeps (a reader; None: no image may be removed)
+        self.kept_images = kept_images
 
     # -- pieces -------------------------------------------------------------------------
     def own(self, labels) -> bool:
@@ -530,9 +567,38 @@ class Policy:
                     return f"address outside the stack's subnets: {str(c[key])[:60]}"
         return ""
 
+    def image_delete_ok(self, ref: str, query: dict, images) -> str:
+        """'' when the image `ref` may be removed, else the reason. images.inspect(ref) -> {Id, RepoTags} or None;
+        images.in_use() -> the ids of the images of every container, running or stopped, or None."""
+        if set(query) - {"force", "noprune"} or query.get("force", "") not in FALSE_WORDS:
+            return "only a plain remove, never forced"
+        if not (OWN_IMAGE_REF.fullmatch(ref) or IMAGE_ID_REF.fullmatch(ref)):
+            return f"not an image of {OWN_IMAGE_REPO}"
+        if images is None:
+            return "images cannot be looked up"
+        info = images.inspect(ref)
+        if not isinstance(info, dict) or not info.get("Id"):
+            return "no such image"
+        tags = info.get("RepoTags") or []
+        if not tags or any(not OWN_IMAGE_REF.fullmatch(str(t)) for t in tags):
+            return f"not an image of {OWN_IMAGE_REPO} only"
+        kept = self.kept_images() if self.kept_images else None
+        if not kept:
+            return "the current gateway image is not known (OPENCLAW_IMAGE in config/instance.env)"
+        for name in kept:
+            other = images.inspect(name) if (OWN_IMAGE_REF.fullmatch(name) or IMAGE_ID_REF.fullmatch(name)) else None
+            if isinstance(other, dict) and other.get("Id") == info["Id"]:
+                return "the image the gateway runs or would roll back to"
+        used = images.in_use()
+        if used is None:
+            return "the containers' images cannot be looked up"
+        if info["Id"] in used:
+            return "an image a container uses"
+        return ""
+
     # -- the decision -------------------------------------------------------------------
-    def decide(self, method: str, path: str, query: dict, body, labels_of) -> str:
-        """'' to allow, else the reason. labels_of(kind, id) -> labels dict or None."""
+    def decide(self, method: str, path: str, query: dict, body, labels_of, images=None) -> str:
+        """'' to allow, else the reason. labels_of(kind, id) -> labels dict or None; images: see image_delete_ok."""
         if method in ("GET", "HEAD"):
             return "export is not allowed" if DENY_READS.search(path) else ""
         own_container = lambda cid: self.own(labels_of("containers", cid))        # noqa: E731
@@ -574,6 +640,9 @@ class Policy:
             m = re.fullmatch(r"/containers/([^/]+)", path)
             if m:
                 return "" if own_container(m.group(1)) else "not a container of this project"
+            m = re.fullmatch(r"/images/(.+)", path)
+            if m:
+                return self.image_delete_ok(m.group(1), query, images)
         return "not an allowed call"
 
 
@@ -650,6 +719,43 @@ def labels_of(kind: str, ident: str):
     return (info.get("Config") or {}).get("Labels") if kind == "containers" else info.get("Labels")
 
 
+def _get_json(path: str):
+    """GET `path` from the daemon itself: the parsed JSON of a 200 answer, else None."""
+    s = _upstream()
+    try:
+        s.sendall(f"GET {path} HTTP/1.0\r\nHost: docker\r\n\r\n".encode())
+        data = b""
+        while chunk := s.recv(65536):
+            data += chunk
+    finally:
+        s.close()
+    head, _, payload = data.partition(b"\r\n\r\n")
+    if b" 200 " not in head.split(b"\r\n", 1)[0]:
+        return None
+    try:
+        return json.loads(payload)
+    except ValueError:
+        return None
+
+
+class DaemonImages:
+    """What Policy.image_delete_ok asks of the daemon."""
+
+    @staticmethod
+    def inspect(ref: str):
+        if not (OWN_IMAGE_REF.fullmatch(ref) or IMAGE_ID_REF.fullmatch(ref)):
+            return None
+        info = _get_json(f"/images/{ref}/json")
+        return info if isinstance(info, dict) else None
+
+    @staticmethod
+    def in_use():
+        listed = _get_json("/containers/json?all=1")
+        if not isinstance(listed, list):
+            return None
+        return {str(c.get("ImageID") or "") for c in listed if isinstance(c, dict)}
+
+
 class Handler(socketserver.BaseRequestHandler):
     policy: Policy
 
@@ -698,7 +804,7 @@ class Handler(socketserver.BaseRequestHandler):
                     body = json.loads(raw_body)
                 except ValueError:
                     return self._reply(400, "request body is not JSON")
-            reason = self.policy.decide(method.upper(), path, query, body, labels_of)
+            reason = self.policy.decide(method.upper(), path, query, body, labels_of, DaemonImages)
             if reason:
                 print(f"denied  {method} {path}: {reason}", flush=True)
                 return self._reply(403, f"{method} {path} is not allowed here ({reason})")
@@ -770,7 +876,9 @@ def main() -> int:
     Handler.policy = Policy(project, roots, subnets=subnets, engine_paths=engine, connectors_root=connectors_root,
                             extensions=registry_extensions(registry) if registry else None,
                             puid=f"{os.getuid()}:{os.getgid()}",
-                            ext_secrets=os.environ.get("PROXY_EXTENSION_SECRETS", ""))
+                            ext_secrets=os.environ.get("PROXY_EXTENSION_SECRETS", ""),
+                            kept_images=kept_images(os.environ["PROXY_INSTANCE_ENV"])
+                            if os.environ.get("PROXY_INSTANCE_ENV") else None)
     port = int(os.environ.get("PROXY_PORT", "2375"))
     with Server(("0.0.0.0", port), Handler) as server:
         print(f"docker-proxy: project {project}, {len(roots)} bind root(s), {len(subnets)} subnet(s), port {port}", flush=True)

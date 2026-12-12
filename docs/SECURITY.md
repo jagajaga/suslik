@@ -118,6 +118,10 @@ It does not hold the Docker socket. `docker-proxy` does, and forwards only:
 - image pulls; this project's plain volumes;
 - this project's networks, as plain local bridges inside the stack's own subnet (`STACK_NET`),
   so a module switched on from the apps can bring the network it is the first to use.
+- removing a gateway image this installation built (`mybot/openclaw-browser`, by tag or by an id
+  whose every tag is one) that no container, running or stopped, uses and that is neither
+  `OPENCLAW_IMAGE` nor `OPENCLAW_IMAGE_PREVIOUS` (the rollback image) in `config/instance.env`.
+  Never forced, never another repository, no prune.
 
 A container on the connector sandbox network (`<project>_cx-sandbox`), or labelled `suslik.connector`, is
 refused unless it has exactly the sandbox's shape: read-only root, user `65534:65534`, all capabilities dropped,
