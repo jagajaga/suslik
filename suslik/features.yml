@@ -534,6 +534,13 @@ features:
     ios_deferred: "suslik-mac feat/ios-people: People and Graphs on the iPhone (in progress)"
     android_notes: "the existing progress sheet still opens after a pick; added: picked name + spinner + step on the speaker / Voices to name row, a bar under the transcript player and on Summary, People, Voices to name and the person page (Review / Undo / Retry), app-wide store (sus VoiceNaming) saved across restarts, adoption from /v1/voices/tasks"
     notes: "Meetings service voice tasks (?async=true, /v1/voices/tasks); the gateway adds `asked` (meeting, speaker, person) to them, docs/API.md Naming a voice"
+  - id: meetings.speaker_change
+    title: "Change who a meeting's speaker is (Change… on a speaker in People, and on a line's speaker in the transcript): one of your people, you, a new name, or someone else / unknown, with a sample to hear; the meeting's transcript, summary attributions and talk time follow, swapping two speakers works, and no name becomes anyone's alias"
+    android: partial
+    mac: done
+    ios: done
+    android_notes: "a named speaker's options: Name this voice differently (the voice naming sheet) and Not <name>; no Change on the owner's row, no someone else / unknown"
+    ios_notes: "the meeting page's People rows (no transcript on the iPhone yet)"
   - id: people
     title: "People list with voices to name"
     android: done
