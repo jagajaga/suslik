@@ -361,6 +361,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/scripts/features.py", "KEYS"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("suslik/scripts/features.py", "TEST_PATHS"): "file extensions, MIME types or file-system names",
     ("suslik/scripts/features.py", "GW_RE"): "HTML and JavaScript grammar (tags, attributes, keywords): fastify's route methods",
+    ("suslik/scripts/features.py", "TABLE_RE"): "HTML and JavaScript grammar (tags, attributes, keywords): fastify's route methods",
     ("suslik/scripts/features.py", "COMPUTED_RE"): "HTML and JavaScript grammar (tags, attributes, keywords): fastify's route methods",
     ("suslik/scripts/features.py", "PY_RE"): "HTTP, Gmail, Docker or OpenClaw protocol names: FastAPI's route decorators",
     ("suslik/scripts/features.py", "PY_ANY_RE"): "HTTP, Gmail, Docker or OpenClaw protocol names: FastAPI's route decorators",
