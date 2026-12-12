@@ -220,3 +220,23 @@ test('the page promises nothing that is not true yet: backups, WhatsApp, Gmail, 
   assert.match(body, /Gmail needs a Google sign-in setup of your own/);
   assert.match(section('start'), /run one command in its terminal/);
 });
+
+// How it works: the picture of what runs where (docs/ARCHITECTURE.md), drawn in HTML, no image; each part it names
+// is one the server runs (README "What you get on day one", docs/modules/connectors.md "Add-ons").
+test('"How it works" draws you, your server and what it reaches, as markup, with the ideas under it', () => {
+  const s = section('arch-h');
+  assert.doesNotMatch(s, /<img |<picture/, 'drawn, not a picture');
+  const fig = /<figure class="arch">[\s\S]*?<\/figure>/.exec(s)[0];
+  assert.match(fig, /<figcaption class="sr">[^<]{80,}<\/figcaption>/, 'a reader hears what the picture shows');
+  for (const part of ['arch-you', 'arch-in', 'arch-server', 'arch-to-src', 'arch-src', 'arch-to-ai', 'arch-ai']) assert.match(fig, new RegExp(`class="[^"]*\\b${part}\\b`), part);
+  assert.match(fig, /class="card arch-server"/, 'the server is THE card');
+  assert.deepEqual([...fig.matchAll(/<li><strong>([^<]+)<\/strong>/g)].map((m) => m[1]), ['Memory', 'Add-ons', 'Upkeep']);
+  assert.match(fig, /<strong>Assistant<\/strong><span>built on OpenClaw<\/span>/);
+  const ideas = [...s.matchAll(/<ul class="ideas">([\s\S]*?)<\/ul>/g)][0][1];
+  assert.equal(count(ideas, '<li>'), 6);
+  // true of what ships: backups are turned on, updates may install themselves, own add-ons wait for the owner's OK
+  assert.match(ideas, /Turn on backups/);
+  assert.match(ideas, /only after you approve it/);
+  assert.doesNotMatch(s, /\b\d{1,3}(\.\d{1,3}){3}\b|sslip|nip\.io/, 'no address of a real server');
+  assert.ok(body.indexOf('id="arch-h"') > body.indexOf('id="p5-h"') && body.indexOf('id="arch-h"') < body.indexOf('id="why-h"'), 'after the pillars, before the comparison');
+});

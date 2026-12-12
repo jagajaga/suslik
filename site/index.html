@@ -16,7 +16,7 @@
 <body>
 <a class="skip" href="#start">Skip to setup</a>
 <svg class="lens" width="0" height="0" aria-hidden="true" focusable="false"><filter id="liquid-lens" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feImage href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='0'%3E%3Cstop offset='0' stop-color='rgb(255,0,0)'/%3E%3Cstop offset='0.12' stop-color='rgb(128,0,0)'/%3E%3Cstop offset='0.88' stop-color='rgb(128,0,0)'/%3E%3Cstop offset='1' stop-color='rgb(0,0,0)'/%3E%3C/linearGradient%3E%3Crect width='100' height='100' fill='url(%23g)'/%3E%3C/svg%3E" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="rx"/><feImage href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='rgb(0,255,0)'/%3E%3Cstop offset='0.12' stop-color='rgb(0,128,0)'/%3E%3Cstop offset='0.88' stop-color='rgb(0,128,0)'/%3E%3Cstop offset='1' stop-color='rgb(0,0,0)'/%3E%3C/linearGradient%3E%3Crect width='100' height='100' fill='url(%23g)'/%3E%3C/svg%3E" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="gy"/><feComposite in="rx" in2="gy" operator="arithmetic" k2="1" k3="1" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale="44" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
-<nav class="nav glass frost" aria-label="Sections"><a class="nav-brand" href="#top">Suslik</a><a class="nav-more" href="#p1-h">Features</a><a href="#why-h">Compare</a><a href="#faq">FAQ</a><a class="nav-start" href="#start">Start</a></nav>
+<nav class="nav glass frost" aria-label="Sections"><a class="nav-brand" href="#top">Suslik</a><a class="nav-more" href="#p1-h">Features</a><a class="nav-more nav-how" href="#arch-h">How it works</a><a href="#why-h">Compare</a><a href="#faq">FAQ</a><a class="nav-start" href="#start">Start</a></nav>
 <img class="mascot" src="{{MASCOT}}" alt="" aria-hidden="true" width="437" height="559" decoding="async">
 <main class="page">
 
@@ -135,6 +135,46 @@
 </ul>
 </section>
 
+<section class="band" id="arch" aria-labelledby="arch-h">
+<h2 id="arch-h" class="band-title">How it works</h2>
+<p class="band-lede">Suslik is a set of programs on one server of yours. Your apps talk to it; it reaches out only to your own accounts and the AI you chose.</p>
+<figure class="arch">
+<figcaption class="sr">Your apps (iPhone, Android, Mac, and Telegram if you like) talk to your server over HTTPS. On the server: the assistant, built on OpenClaw, with your memory, your connectors and add-ons, and its upkeep. From there it imports from your accounts and asks the AI you chose.</figcaption>
+<div class="arch-you" aria-hidden="true">
+<p class="arch-label">You</p>
+<ul class="arch-chips"><li>iPhone</li><li>Android</li><li>Mac</li><li>Telegram<small>optional</small></li></ul>
+</div>
+<div class="arch-link arch-in" aria-hidden="true"><span>HTTPS</span></div>
+<div class="card arch-server" aria-hidden="true">
+<p class="arch-label">Your server<small>Cloud, Linux or Mac</small></p>
+<div class="arch-core"><strong>Assistant</strong><span>built on OpenClaw</span></div>
+<ul class="arch-parts">
+<li><strong>Memory</strong><span>Notes and a graph of people</span></li>
+<li><strong>Add-ons</strong><span>Connectors you approve</span></li>
+<li><strong>Upkeep</strong><span>Health, backups, updates</span></li>
+</ul>
+</div>
+<div class="arch-link arch-to-src" aria-hidden="true"><span>Imports</span></div>
+<div class="arch-src" aria-hidden="true">
+<p class="arch-label">Your accounts</p>
+<ul class="arch-chips"><li>Telegram</li><li>WhatsApp</li><li>Google</li><li>Slack</li><li>Oura</li><li>Garmin</li></ul>
+</div>
+<div class="arch-link arch-to-ai" aria-hidden="true"><span>Answers</span></div>
+<div class="arch-ai" aria-hidden="true">
+<p class="arch-label">Your AI</p>
+<ul class="arch-chips"><li>Claude</li><li>OpenAI</li></ul>
+</div>
+</figure>
+<ul class="ideas">
+<li><strong>Your apps talk to your server</strong><span>The iPhone, Android and Mac apps connect straight to it over HTTPS. There is no Suslik cloud in between. Telegram works too, if you want it.</span></li>
+<li><strong>An assistant built on OpenClaw</strong><span>The open-source OpenClaw gateway runs each conversation, with Suslik's skills: search your memory, take notes, browse the web, draft mail and events.</span></li>
+<li><strong>One memory, in two forms</strong><span>Markdown notes you can open in Obsidian, and a graph of people, places and events over time. Your chats, mail, calendar and meetings keep flowing in.</span></li>
+<li><strong>Add-ons only with your OK</strong><span>Ready connectors bring in Oura, Garmin or Slack. Ask for one of your own and the assistant writes it; it runs only after you approve it, in a sandbox that reaches only the sites it names.</span></li>
+<li><strong>It looks after itself</strong><span>Health checks tell you when something breaks, and your notes get an hourly snapshot you can go back to. Turn on backups and they run nightly, encrypted, each one restore-tested. Updates can install themselves overnight.</span></li>
+<li><strong>Your data stays with you</strong><span>No telemetry, nothing calls home. Your message and the notes it needs to answer go to the AI you chose; the <a href="https://github.com/jagajaga/suslik#data-flow-and-privacy">full list</a> says who else receives what, and how to avoid it.</span></li>
+</ul>
+</section>
+
 <section class="band" aria-labelledby="why-h">
 <h2 id="why-h" class="band-title">How it compares</h2>
 <p class="band-lede">Personal agents like Muse, Instinct and Poke are quick to start and good at errands on the web. Suslik is for the whole context of your life, kept on a server you own.</p>
@@ -160,7 +200,7 @@
 
 
 <section class="band" aria-labelledby="how-h">
-<h2 id="how-h" class="band-title">How it works</h2>
+<h2 id="how-h" class="band-title">Get started in three steps</h2>
 <ol class="how">
 <li><h3>Choose where it runs</h3><p>In the cloud, set up for you. Or on your own Linux server, or your Mac.</p></li>
 <li><h3>Connect your AI and accounts</h3><p>A Claude subscription or an API key. Then your accounts, in the app. The WhatsApp import needs an Android phone that backs up to Google Drive; Gmail needs a Google sign-in setup of your own.</p></li>
