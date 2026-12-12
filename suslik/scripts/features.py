@@ -10,7 +10,7 @@ the copy differs from jagajaga/suslik's main). The Mac repository also holds the
                                                                  is mapped to a feature or listed as internal
   features.py routes  --server DIR                               the gateway's routes, read from its source
   features.py check   --platform android|mac|ios [--root .] [--calls FILE] [--strict-tests]
-  features.py issues  [--platform P]                             every deferral's issue is open (needs the network)
+  features.py issues  [--platform P]…                            every deferral's issue is open (needs the network)
   features.py report  [--platform P]                             each platform's gaps
   features.py table   --platform P [--platform Q]                the README table: every gap id, then app-specific ones
   features.py ids
@@ -493,12 +493,12 @@ def check_calls(features, internal, platform, path):
 
 # ---- issues ---------------------------------------------------------------------------------------------------------
 
-def deferrals(features, platform=None):
-    """{(repo, number): [(feature id, platform)]}"""
+def deferrals(features, platforms=None):
+    """{(repo, number): [(feature id, platform)]} for the given platforms (all when None)."""
     out = {}
     for ft in features:
         for p in PLATFORMS:
-            if platform and p != platform:
+            if platforms and p not in platforms:
                 continue
             for m in ISSUE_RE.finditer(ft.get(p + "_deferred") or ""):
                 out.setdefault((m.group(1), int(m.group(2))), []).append((ft.get("id"), p))
@@ -522,9 +522,9 @@ def open_issues(repo):
         page += 1
 
 
-def check_issues(features, platform=None, fetch=open_issues):
+def check_issues(features, platforms=None, fetch=open_issues):
     errors = []
-    refs = deferrals(features, platform)
+    refs = deferrals(features, platforms)
     for repo in sorted({r for r, _ in refs}):
         have = fetch(repo)
         for (r, num), who in sorted(refs.items()):
@@ -628,7 +628,7 @@ def main(argv):
         errors += lint_routes(features, internal, routes, computed)
     if a.cmd == "issues":
         try:
-            errors += check_issues(features, plat)
+            errors += check_issues(features, a.platform)
         except OSError as e:
             errors.append("cannot read the app repositories' issues from GitHub: %s" % e)
     if a.cmd == "check":
