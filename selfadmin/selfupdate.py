@@ -68,6 +68,8 @@ QUIET_S = 180                     # without the gateway's own counters: this lon
 MIN_FREE_GB = 10
 BUILD_LIMIT = 3 * 3600            # the build machine's build, source patches and their tests included
 KEEP_BACKUPS = 2
+# The gateway image the setting names before a switch: kept for a rollback (and by the docker proxy) until the next one.
+PREVIOUS_SETTING = "OPENCLAW_IMAGE_PREVIOUS"
 STALE_RUN_S = 3 * 3600
 # Parts of the state a rehearsal does not need, or must not see (requests the assistant wrote).
 SKIP_DIRS = {"workspace", "media", "browser", "cache", "logs", "tmp", "selfadmin", "session-sqlite-migration-runs"}
@@ -412,8 +414,8 @@ def env_get(key: str) -> str:
         return ""
 
 
-def env_set(key: str, value: str) -> None:
-    """Replace one KEY=value line of .env; every other line, the secrets too, stays as it is."""
+def env_set(key: str, value: str | None) -> None:
+    """Replace (None: remove) one KEY=value line of .env; every other line, the secrets too, stays as it is."""
     if hardened():
         execute.write_setting(key, value)
         store.settings.reload()
@@ -425,7 +427,9 @@ def env_set(key: str, value: str) -> None:
     for i, line in enumerate(lines):
         if line.startswith(key + "="):
             lines[i], done = f"{key}={value}", True
-    if not done:
+    if value is None:
+        lines = [ln for ln in lines if not ln.startswith(key + "=")]
+    elif not done:
         lines.insert(len(lines) - 1 if lines and lines[-1] == "" else len(lines), f"{key}={value}")
     tmp = path + ".selfupdate.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -471,6 +475,23 @@ def free_gb(path: str) -> float:
     return shutil.disk_usage(path).free / 2 ** 30
 
 
+def drop_image(host, name: str, keep=()) -> bool:
+    """Remove one gateway image (a few GB) an update made and no longer needs. Never forced: the docker proxy refuses
+    any image a container uses, the one OPENCLAW_IMAGE names and the one kept for a rollback; `keep` is not tried."""
+    if not name or name in keep or name in (env_get("OPENCLAW_IMAGE"), env_get(PREVIOUS_SETTING)):
+        return False
+    return host.run(["docker", "rmi", name], timeout=120)[0] == 0
+
+
+def tidy_images(host, keep) -> list[str]:
+    """Every tag of IMAGE but `keep` (the current image and the one before it) removed; the names removed."""
+    rc, out = host.run(["docker", "images", IMAGE, "--format", "{{.Repository}}:{{.Tag}}"], timeout=60)
+    if rc != 0:
+        return []
+    return [name for name in out.split()
+            if name.startswith(IMAGE + ":") and not name.endswith(":<none>") and drop_image(host, name, keep)]
+
+
 # ----------------------------------------------------------------------------- the run
 
 class Run:
@@ -481,6 +502,7 @@ class Run:
         self.frm, self.to = job["from"], job["to"]
         self.kind = job.get("kind") or "update"
         self.old_image = ""
+        self.previous_before: str | None = None
         self.new_image = f"{IMAGE}:{self.to}" + ("-rehearsal" if rehearse_only else
                                                  f"-p{job['id'][:8]}" if self.kind == "patches" else "")
         self.dockerfile_before: str | None = None
@@ -564,7 +586,7 @@ class Run:
         rc, held = self.host.run(["docker", "image", "inspect", "-f", '{{index .Config.Labels "' + VERSION_LABEL + '"}}',
                                   self.new_image], timeout=30)
         if rc != 0 or held.strip() != self.to:
-            self.host.run(["docker", "rmi", self.new_image], timeout=120)
+            drop_image(self.host, self.new_image, keep=(self.old_image,))
             raise Stop(f"the image built for {self.to} holds OpenClaw {held.strip() or 'of no known version'}; it was removed")
 
     def rehearse(self) -> None:
@@ -636,7 +658,7 @@ class Run:
         self.phase("wait")
         if not wait_idle(self.host, self.ops.now):
             raise Stop("a turn was running the whole time (30 minutes), so I never found a moment to restart; "
-                       "the new image is built, ask again when I am not busy")
+                       "ask again when I am not busy")
         self.phase("switch")
         self.cron_before = cron_jobs(self.host)
         self.problems_before = execute.stack_problems(self.host)
@@ -646,9 +668,12 @@ class Run:
             raise Stop("the gateway did not stop cleanly; it was started again unchanged")
         try:
             self.take_backup()
+            self.previous_before = env_get(PREVIOUS_SETTING) or None
+            env_set(PREVIOUS_SETTING, self.old_image)      # what a rollback needs stays, whatever tidies images
             env_set("OPENCLAW_IMAGE", self.new_image)
         except Exception as e:
             env_set("OPENCLAW_IMAGE", self.old_image)
+            self.restore_previous()
             self.host.run(["docker", "start", gateway()], timeout=60)
             raise Stop(f"the copy of my databases could not be made ({type(e).__name__}); I was started again unchanged")
         self.switched = True
@@ -717,6 +742,7 @@ class Run:
                     if os.path.isfile(os.path.join(self.backup, name)):
                         shutil.copy2(os.path.join(self.backup, name), dst)
             env_set("OPENCLAW_IMAGE", self.old_image)     # the setting, whichever file holds it
+            self.restore_previous()
             self.restore_dockerfile()
         except OSError as e:
             self.log(f"rollback: restoring files failed: {type(e).__name__}")
@@ -725,7 +751,23 @@ class Run:
         self.downtime = int(self.ops.now() - self.stopped_at)
         return back
 
+    def restore_previous(self) -> None:
+        """The rollback image setting as it was before the switch."""
+        try:
+            if env_get(PREVIOUS_SETTING) != (self.previous_before or ""):
+                env_set(PREVIOUS_SETTING, self.previous_before)
+        except Exception as e:
+            self.log(f"putting {PREVIOUS_SETTING} back failed: {type(e).__name__}")
+
+    def drop_new_image(self) -> None:
+        """The image this run built, when nothing runs it: a rehearsal's, or one that never went live or was rolled
+        back. Success or failure, no run leaves its image behind."""
+        if self.new_image and drop_image(self.host, self.new_image, keep=(self.old_image,)):
+            self.log(f"removed the image {self.new_image}")
+
     def tidy(self) -> None:
+        for name in tidy_images(self.host, keep=(self.new_image, self.old_image)):
+            self.log(f"removed the older image {name}")
         try:
             mine = sorted(n for n in os.listdir(backup_root()) if n.startswith("openclaw-selfupdate-"))
             for name in mine[:-KEEP_BACKUPS]:
@@ -748,7 +790,7 @@ class Run:
             self.rehearse()
             if self.rehearse_only:
                 self.restore_dockerfile()
-                self.host.run(["docker", "rmi", self.new_image], timeout=120)
+                self.drop_new_image()
                 return self.outcome("rehearsed", f"OpenClaw {self.to} builds with every patch and starts on a copy of the state; "
                                                  "nothing was switched")
             self.switch()
@@ -756,20 +798,26 @@ class Run:
         except Stop as e:
             self.restore_dockerfile()
             self.restore_patches()
+            self.drop_new_image()
             return self.outcome("failed", str(e))
         except Broken as e:
             back = self.rollback()
             self.restore_patches()
+            if back:
+                self.drop_new_image()
             return self.outcome("rolled_back" if back else "rollback_failed", str(e))
         except Exception as e:                              # a bug here must not leave a half-made switch
             self.log(f"unexpected {type(e).__name__}: {e}")
             if self.switched:
                 back = self.rollback()
                 self.restore_patches()
+                if back:
+                    self.drop_new_image()
                 return self.outcome("rolled_back" if back else "rollback_failed",
                                     f"an internal error during the update ({type(e).__name__})")
             self.restore_dockerfile()
             self.restore_patches()
+            self.drop_new_image()
             return self.outcome("failed", f"an internal error before anything was switched ({type(e).__name__})")
         # No commit: the version that runs is a setting (OPENCLAW_IMAGE, written at the switch) and the checkout stays a
         # public commit (docs/UPDATES.md "Your own changes").

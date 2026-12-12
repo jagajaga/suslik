@@ -232,6 +232,12 @@ holds no credential for it.
 - **The setting.** `OPENCLAW_IMAGE` is a line of `config/instance.env`, the file `scripts/stack` and the
   self-administration service both read and write. A line in `.env` wins over it, so keep it in one
   place: move it out of `.env` when switching an installation to this path.
+- **The images kept.** Each image is a few GB, so a run removes the image it built when it is done
+  with it: a rehearsal's, one that never went live, one that was rolled back. After a good update only
+  the new image and the one before it stay; the one before it is named in `OPENCLAW_IMAGE_PREVIOUS`
+  for a rollback. The docker proxy lets these removes through and nothing more: only
+  `mybot/openclaw-browser` images no container uses, never `OPENCLAW_IMAGE` or
+  `OPENCLAW_IMAGE_PREVIOUS`, never forced (docs/SECURITY.md).
 - **The broker** (`scripts/updates/openclaw-build-broker`, on the server). The build machine's key is
   in the server user's `~/.ssh/authorized_keys` as
   `command="<checkout>/scripts/updates/openclaw-build-broker",restrict ssh-ed25519 AAAA... build-worker`,

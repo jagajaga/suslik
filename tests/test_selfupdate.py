@@ -769,3 +769,111 @@ def test_hardened_needs_a_build_machine_and_starts_the_run_in_the_scheduler(hard
     call = hard.host.calls[-1]
     assert call[:4] == ["docker", "exec", "-d", "-w"] and call[5] == execute.container("scheduler")
     assert call[-1] == "ab" * 10 and call[-2].endswith("scripts/updates/openclaw-self-update")
+
+
+# ----------------------------------------------------------------------------- no run leaves its image behind
+
+def rmis(o):
+    return [c[2] for c in o.host.calls if c[:2] == ["docker", "rmi"]]
+
+
+def leftovers(o, *names):
+    """The local images IMAGE has, as `docker images` lists them; a remove of the one in use is refused."""
+    world = o.world
+
+    def script(argv):
+        if argv[:3] == ["docker", "images", selfupdate.IMAGE]:
+            return 0, "".join(f"{n}\n" for n in names) + f"{selfupdate.IMAGE}:<none>\n"
+        if argv[:2] == ["docker", "rmi"] and argv[2] == world.image():
+            return 1, "conflict: image is being used by running container"
+        return World.__call__(world, argv)
+    o.host.script = script
+
+
+def test_a_rehearsal_removes_its_image_whether_it_passes_or_fails(upd, monkeypatch):
+    monkeypatch.setattr(selfupdate, "HEALTH_LIMIT", 20)
+    out = selfupdate.Run(upd, job_for(upd, to=OLD), rehearse_only=True).go()
+    assert out["outcome"] == "rehearsed" and rmis(upd) == [f"{selfupdate.IMAGE}:{OLD}-rehearsal"]
+    upd.host.calls.clear()
+    upd.world.fail.add("rehearsal")
+    out = selfupdate.Run(upd, job_for(upd, to=OLD), rehearse_only=True).go()
+    assert out["outcome"] == "failed" and rmis(upd) == [f"{selfupdate.IMAGE}:{OLD}-rehearsal"]
+    assert all(c[:3] != ["docker", "rmi", "-f"] for c in upd.host.calls)               # never forced
+
+
+@pytest.mark.parametrize("fail", ["build", "rehearsal", "rehearsal-cron"])
+def test_a_run_that_stops_before_the_switch_removes_its_image(upd, fail, monkeypatch):
+    monkeypatch.setattr(selfupdate, "HEALTH_LIMIT", 20)
+    upd.world.fail.add(fail)
+    out = selfupdate.Run(upd, job_for(upd)).go()
+    assert out["outcome"] == "failed" and rmis(upd) == [f"{selfupdate.IMAGE}:{NEW}"]
+    assert read(upd, ".env") == ENV_FILE
+
+
+def test_a_patch_proposal_run_that_fails_removes_its_image(upd, monkeypatch):
+    monkeypatch.setattr(selfupdate, "HEALTH_LIMIT", 20)
+    upd.world.fail.add("rehearsal")
+    job = job_for(upd, kind="patches", to=OLD)
+    out = selfupdate.Run(upd, job).go()
+    assert out["outcome"] == "failed" and rmis(upd) == [f"{selfupdate.IMAGE}:{OLD}-p{job['id'][:8]}"]
+
+
+def test_a_rolled_back_run_removes_its_image_and_keeps_the_old_one(upd, monkeypatch):
+    monkeypatch.setattr(selfupdate, "HEALTH_LIMIT", 20)
+    upd.world.fail.add("turn")
+    out = selfupdate.Run(upd, job_for(upd)).go()
+    assert out["outcome"] == "rolled_back" and rmis(upd) == [f"{selfupdate.IMAGE}:{NEW}"]
+    assert read(upd, ".env") == ENV_FILE
+
+
+def test_a_failed_rollback_keeps_both_images(upd, monkeypatch):
+    monkeypatch.setattr(selfupdate, "HEALTH_LIMIT", 20)
+    upd.world.fail.update({"telegram", "old"})
+    out = selfupdate.Run(upd, job_for(upd)).go()
+    assert out["outcome"] == "rollback_failed" and rmis(upd) == []
+
+
+def test_a_good_update_keeps_the_new_image_and_the_one_before_it_only(upd):
+    older = [f"{selfupdate.IMAGE}:2026.9.37", f"{selfupdate.IMAGE}:2026.11.3-rehearsal"]
+    leftovers(upd, f"{selfupdate.IMAGE}:{NEW}", OLD_IMAGE, *older)
+    out = selfupdate.Run(upd, job_for(upd)).go()
+    assert out["outcome"] == "updated", out
+    assert sorted(rmis(upd)) == sorted(older)
+    assert f"{selfupdate.PREVIOUS_SETTING}={OLD_IMAGE}\n" in read(upd, ".env")      # the docker proxy keeps it too
+
+
+def test_hardened_keeps_the_rollback_image_setting_and_puts_it_back_on_a_rollback(hard):
+    selfupdate.env_set(selfupdate.PREVIOUS_SETTING, f"{selfupdate.IMAGE}:2026.9.37")
+    hard.world.fail.add("turn")
+    out = selfupdate.Run(hard, job_for(hard)).go()
+    assert out["outcome"] == "rolled_back"
+    assert selfupdate.env_get(selfupdate.PREVIOUS_SETTING) == f"{selfupdate.IMAGE}:2026.9.37"
+
+
+def test_hardened_a_good_update_names_the_rollback_image_in_the_settings(hard):
+    selfupdate.env_set(selfupdate.PREVIOUS_SETTING, f"{selfupdate.IMAGE}:2026.9.37")
+    out = selfupdate.Run(hard, job_for(hard)).go()
+    assert out["outcome"] == "updated", out
+    assert selfupdate.env_get(selfupdate.PREVIOUS_SETTING) == OLD_IMAGE
+    text = open(os.environ["MYBOT_INSTANCE_ENV"]).read()
+    assert f"OPENCLAW_IMAGE={selfupdate.IMAGE}:{NEW}" in text and f"{selfupdate.PREVIOUS_SETTING}={OLD_IMAGE}" in text
+
+
+def test_hardened_a_rollback_with_no_rollback_setting_before_leaves_none(hard):
+    hard.world.fail.add("turn")
+    assert selfupdate.Run(hard, job_for(hard)).go()["outcome"] == "rolled_back"
+    assert selfupdate.PREVIOUS_SETTING not in open(os.environ["MYBOT_INSTANCE_ENV"]).read()
+
+
+def test_drop_image_never_tries_the_current_or_the_rollback_image(upd):
+    selfupdate.env_set(selfupdate.PREVIOUS_SETTING, f"{selfupdate.IMAGE}:prev")
+    assert not selfupdate.drop_image(upd.host, OLD_IMAGE)
+    assert not selfupdate.drop_image(upd.host, f"{selfupdate.IMAGE}:prev")
+    assert not selfupdate.drop_image(upd.host, f"{selfupdate.IMAGE}:x", keep=(f"{selfupdate.IMAGE}:x",))
+    assert rmis(upd) == []
+
+
+def test_tidy_keeps_what_it_is_told_to_keep(upd):
+    leftovers(upd, f"{selfupdate.IMAGE}:a", f"{selfupdate.IMAGE}:b", f"{selfupdate.IMAGE}:c")
+    assert selfupdate.tidy_images(upd.host, keep=(f"{selfupdate.IMAGE}:a", f"{selfupdate.IMAGE}:c")) == [f"{selfupdate.IMAGE}:b"]
+    assert rmis(upd) == [f"{selfupdate.IMAGE}:b"]

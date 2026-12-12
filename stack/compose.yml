@@ -440,6 +440,8 @@ services:
       # directory under the first path and, read-only, the engine files named by the second
       PROXY_CONNECTORS_ROOT: ${DATA_DIR}/home/.local/state/suslik/connectors
       PROXY_ENGINE_PATHS: ${PROJECT_ROOT}/connectors/engine:${PROJECT_ROOT}/connectors/schema.json
+      # the gateway images it never removes (OPENCLAW_IMAGE and the one kept for a rollback), read at each remove
+      PROXY_INSTANCE_ENV: ${PROJECT_ROOT}/config/instance.env
       PYTHONUNBUFFERED: "1"
     volumes:
       - ./stack/dockerproxy/proxy.py:/proxy.py:ro
