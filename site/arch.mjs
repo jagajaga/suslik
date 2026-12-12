@@ -116,7 +116,7 @@ export const DETAILS = {
   'cx-egress': { what: 'The sandbox\'s only way out.', runs: 'A CONNECT-only proxy.', guard: 'Lets each run reach only the hosts it declares.' },
   'docker-proxy': { what: 'The filter between jobs and Docker.', guard: 'Confines the scheduler to this installation. Refuses any sandbox not exactly as specified.' },
   updates: { what: 'New versions of Suslik and OpenClaw.', runs: 'A nightly timer on servers from the setup page; selfadmin for OpenClaw.', guard: 'Checksummed releases, the way back kept. A new OpenClaw image is rehearsed on a copy and rolled back on failure. Local code changes need your code.' },
-  backup: { what: 'Nightly encrypted backup, once you turn it on.', runs: 'restic, module backup.', stores: 'Vault, graph dump, settings, secrets.', guard: 'A restore test after each run. Keys stay on the server.' },
+  backup: { what: 'Nightly encrypted backup, once you set it up in Settings ▸ Backups.', runs: 'restic, module backup.', stores: 'Vault, graph dump, settings, secrets.', guard: 'A restore test after each run. Keys stay on the server.' },
   transcribe: { what: 'ElevenLabs, for meetings with speakers.', gets: 'The audio of meetings you record.' },
   'tg-api': { what: 'Telegram\'s Bot API.', gets: 'What you and the assistant say there. Not end-to-end encrypted.' },
   ai: { what: 'Anthropic or OpenAI, or your Claude subscription.', gets: 'Your message and what the assistant pulls in to answer; text to extract facts from.' },

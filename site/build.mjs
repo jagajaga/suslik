@@ -62,7 +62,7 @@ const ANSWER_STEPS = `<li><h3>Your AI</h3>
 
 // The last step of every path, the same everywhere.
 const APP_STEP = `<li class="final"><h3>Get the app and scan the code</h3>
-<p>Install the app and scan the QR code shown at the end, or open the link under it.</p>
+<p>Install the app. Scan the code with your phone's camera, or open the link under it. On a Mac, open the link.</p>
 <ul class="apps">
 <li>${shot('hero-phone', 'Suslik on iPhone: a chat')}<a class="button" href="https://testflight.apple.com/join/ABY4YEQX">iPhone</a><span>Beta, through TestFlight</span></li>
 <li>${shot('android', 'Suslik on Android: a chat')}<a class="button" href="https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk">Android</a><span>The newest APK</span></li>
