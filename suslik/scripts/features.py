@@ -574,15 +574,15 @@ def table(features, platforms):
         if not gaps:
             out.append("**%s: no gaps.** Every feature another app has is here, or is app-specific." % APP[p])
             continue
-        out.append("**%s: %d gaps**, each with its issue:" % (APP[p], len(gaps)))
+        out.append("**%s: %d gap%s**, each with its issue:" % (APP[p], len(gaps), "" if len(gaps) == 1 else "s"))
         out.append("")
         for ft in gaps:
             refs = ", ".join("%s#%s" % m.groups() for m in ISSUE_RE.finditer(ft.get(p + "_deferred", "")))
             out.append("- `%s` %s (%s)" % (ft["id"], ft[p], refs))
-    out.append("")
-    out.append("App-specific on purpose (not gaps):")
-    out.append("")
-    for ft in features:
+    specific_ones = [ft for ft in features if any(ft.get(p) == "platform_specific" for p in PLATFORMS)]
+    if specific_ones:
+        out += ["", "App-specific on purpose (not gaps):", ""]
+    for ft in specific_ones:
         specific = [p for p in PLATFORMS if ft.get(p) == "platform_specific"]
         if specific:
             why = ft.get("platform_specific", "")
