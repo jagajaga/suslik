@@ -35,7 +35,8 @@ GET  /v1/recordings/{id}       job status. A recording that failed (status "fail
                                ("retry") has "reason": why, in plain words to show as it is (pipeline.plain_reason;
                                "error" stays the raw error, for the log), else null; the list rows carry it too
 GET  /v1/recordings/{id}/detail  summary, speakers and full transcript of a processed meeting; "live_notes"
-                               [{id, status, title, summary}]: the Live sessions merged into it
+                               [{id, status, title, summary}]: the Live sessions merged into it. The summary's
+                               attributions are under the speakers' names now (attribution.py)
 GET  /v1/recordings/{id}/audio   the meeting audio (supports HTTP Range, for in-app playback); 404 for a live
                                transcript (the detail's "audio" is null then)
 GET  /v1/voices                every voice the bank knows (named, owner, anonymous); "last_seen" is the start of its
@@ -52,7 +53,8 @@ POST /v1/voices/{id}/samples/{source}/not   this sample is not this person (reme
 POST /v1/voices/{id}/not       {"person": id|name|"me"}: this voice is not that person
 POST /v1/recordings/{id}/speakers/{n}/not   {"person": id|name|"me"}: this speaker is not that person
 GET  /v1/recordings/{id}/speakers/{n}/sample  clips of one speaker in one meeting
-POST /v1/recordings/{id}/speakers/{n}/name  {"name"}: name/correct/clear one speaker in one meeting
+POST /v1/recordings/{id}/speakers/{n}/name  {"name"} (+ "person_id"; "me" is the owner): name/correct/clear one
+                               speaker in one meeting; never adds a name to anyone as an alias
 POST /v1/recordings/{id}/lines  {"lines": [{"start", "end"} | {"w0", "w1"}], one of "speaker": n | "person": id|"me"
                                | "name" (+ "person_id") | "new": true}: who spoke these lines (several at once)
 POST /v1/recordings/{id}/lines/undo   {"lines": [...]}: back to Scribe's attribution
@@ -129,7 +131,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
-from . import (asking, discuss, fireflies, groups, live, match, merge, resumable, speakers, speedtest, suggest, vault,
+from . import (asking, attribution, discuss, fireflies, groups, live, match, merge, resumable, speakers, speedtest, suggest, vault,
                voice_tasks, voices)
 from .people import KINDS, NOT_PERSON_KINDS, VERDICTS, Unavailable
 
@@ -803,7 +805,8 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
             return out
 
         return {
-            **public_job(meta), "title": placed.get("title"), "summary": summary, "speakers": people,
+            **public_job(meta), "title": placed.get("title"),
+            "summary": attribution.relabel(summary, names, {t.speaker for t in turns}), "speakers": people,
             "place_detail": meta.get("place"), "calendar": local(meta.get("calendar")),
             "nearby_events": [local(e) for e in nearby],
             "turns": turn_rows(turns),
@@ -1504,6 +1507,9 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
         if not meta or meta.get("status") != "done" or not (d / "summary.json").exists():
             return {"id": job_id, "missing": True, "status": (meta or {}).get("status") or "unknown"}
         summary = json.loads((d / "summary.json").read_text())
+        v = speakers.load_voices(d)
+        present = {t.speaker for t in speakers.meeting_turns(d, v)}
+        summary = attribution.relabel(summary, speakers.resolve(deps.bank, v, None, present)[0], present)
         row = public_job(meta)
         return {
             "id": job_id, "title": summary.get("title") or row.get("title"), "meeting_start": row["meeting_start"],

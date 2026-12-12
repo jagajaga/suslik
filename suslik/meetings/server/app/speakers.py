@@ -24,7 +24,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import voice_tasks, lines, render, vault, voices
+from . import attribution, voice_tasks, lines, render, vault, voices
 from .jobs import JobStore, recorded_epoch, start_with_offset
 from .transcript import build_turns
 
@@ -182,6 +182,7 @@ def build_meeting(meta: dict, job_dir: Path, settings, bank, v: dict | None, pla
     turns = meeting_turns(job_dir, v, raw)
     summary = json.loads((job_dir / "summary.json").read_text())
     names, info, others = resolve(bank, v, counts, {t.speaker for t in turns})
+    summary = attribution.relabel(summary, names, {t.speaker for t in turns})  # who did what, as named now
     base = Path(placed["note"]).stem if placed else ""
     m = render.Meeting(
         start=datetime.fromisoformat(meta["meeting_start"]), duration_s=float(meta.get("duration_s") or 0),
