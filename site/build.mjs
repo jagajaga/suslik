@@ -8,6 +8,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LEGEND, PANEL, details, stack, svg } from './arch.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const LOOK = join(here, '../suslik/assets/look.css');
@@ -51,17 +52,17 @@ export const MASCOT = join(here, '../suslik/assets/mascot.webp');
 
 // What every path needs before it starts: an AI to think with. The setup page asks it in its step 1
 // ("How will Suslik think?") and shows, click by click, where a key comes from.
-const NEED_AI = '<li>An AI for it to think with: a Claude Pro or Max subscription, or a paid API key from Anthropic or OpenAI.</li>';
+const NEED_AI = '<li>An AI: a Claude Pro or Max subscription, or a paid API key from Anthropic or OpenAI.</li>';
 
 // Steps 1 and 2 of the setup page, the same on the cloud and Linux paths (setup/src/steps.js WIZARD_STEPS).
 const ANSWER_STEPS = `<li><h3>Your AI</h3>
-<p>Choose your Claude subscription, or paste an API key. The page shows where to click to make one.</p></li>
+<p>Your Claude subscription, or an API key. The page shows where to get one.</p></li>
 <li><h3>About you</h3>
-<p>Your name and time zone, so it greets you and knows when your morning is.</p></li>`;
+<p>Your name and time zone.</p></li>`;
 
 // The last step of every path, the same everywhere.
 const APP_STEP = `<li class="final"><h3>Get the app and scan the code</h3>
-<p>At the end you see a QR code. Install the app on your phone and scan the code with its camera, or open the link shown under it.</p>
+<p>Install the app and scan the QR code shown at the end, or open the link under it.</p>
 <ul class="apps">
 <li>${shot('hero-phone', 'Suslik on iPhone: a chat')}<a class="button" href="https://testflight.apple.com/join/ABY4YEQX">iPhone</a><span>Beta, through TestFlight</span></li>
 <li>${shot('android', 'Suslik on Android: a chat')}<a class="button" href="https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk">Android</a><span>The newest APK</span></li>
@@ -92,6 +93,7 @@ export function build({ setupUrl = SETUP_URL } = {}) {
   const page = readFileSync(join(here, 'index.html'), 'utf8')
     .replace('{{STYLE}}', () => style)
     .replace(/\{\{HUB ([^}]+)\}\}/, (_, list) => hub(list))
+    .replace('{{ARCH}}', () => svg() + stack() + LEGEND + details() + PANEL)
     .replaceAll('{{NEED_AI}}', () => NEED_AI)
     .replaceAll('{{ANSWER_STEPS}}', () => ANSWER_STEPS)
     .replaceAll('{{APP_STEP}}', () => APP_STEP)
@@ -109,7 +111,7 @@ export function write(out, opts = {}) {
   const page = build(opts);
   writeFileSync(join(out, 'index.html'), page);
   mkdirSync(join(out, 'js', 'coaurora'), { recursive: true });
-  for (const f of ['aurora.js', 'motion.js']) copyFileSync(join(here, f), join(out, 'js', f));
+  for (const f of ['aurora.js', 'motion.js', 'arch.js']) copyFileSync(join(here, f), join(out, 'js', f));
   for (const f of readdirSync(COAURORA)) copyFileSync(join(COAURORA, f), join(out, 'js', 'coaurora', f));
   for (const f of usedImages(page)) {
     if (!existsSync(join(IMG, f))) throw new Error(`site/img/${f} is missing`);

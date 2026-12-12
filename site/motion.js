@@ -19,7 +19,7 @@ if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
 
   // Reveal on scroll, staggered among siblings.
   const REVEAL = '.kicker, .band-title, .band-lede, .band-foot, .proof li, .hub, .duo > *, .memory > *, .asks > li, '
-    + '.auto > *, .jobs li, .also li, .arch > :not(figcaption), .ideas li, .compare-card, .compare tbody tr, .how li, #start, .page > .card';
+    + '.auto > *, .jobs li, .also li, .arch > svg, .arch > ol, .arch > ul, .ideas li, .compare-card, .compare tbody tr, .how li, #start, .page > .card';
   const seen = new IntersectionObserver((entries) => {
     for (const e of entries) if (e.isIntersecting) { e.target.classList.add('in'); seen.unobserve(e.target); }
   }, { rootMargin: '0px 0px -10% 0px' });

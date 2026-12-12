@@ -29,7 +29,7 @@ test('the command line writes index.html and every image it uses', () => {
         assert.ok(existsSync(join(out, file)), file);
       }
     }
-    for (const f of ['js/aurora.js', 'js/motion.js', 'js/coaurora/index.js', 'js/coaurora/gl.js', 'js/coaurora/cpu.js']) assert.ok(existsSync(join(out, f)), f);
+    for (const f of ['js/aurora.js', 'js/motion.js', 'js/arch.js', 'js/coaurora/index.js', 'js/coaurora/gl.js', 'js/coaurora/cpu.js']) assert.ok(existsSync(join(out, f)), f);
     const shipped = readdirSync(join(out, 'img'));
     assert.deepEqual(shipped.sort(), usedImages(page), 'only the images the page uses');
     assert.deepEqual(readdirSync(join(import.meta.dirname, '../img')).sort(), usedImages(page), 'site/img holds no image the page does not use');
@@ -137,14 +137,14 @@ test('every screenshot has alt text and its size; those below the first screen l
   }
 });
 
-test('it loads nothing from elsewhere: two scripts of its own (the aurora, the motion), no stylesheet, no remote image; a CSP that says so', () => {
-  assert.deepEqual([...page.matchAll(/<script[^>]*>/g)].map((m) => m[0]), ['<script type="module" src="js/aurora.js">', '<script type="module" src="js/motion.js">']);
-  assert.doesNotMatch(readFileSync(join(import.meta.dirname, '../motion.js'), 'utf8'), /\bimport\b|fetch\(|XMLHttpRequest/);
+test('it loads nothing from elsewhere: three scripts of its own (the aurora, the motion, the architecture panel), no stylesheet, no remote image; a CSP that says so', () => {
+  assert.deepEqual([...page.matchAll(/<script[^>]*>/g)].map((m) => m[0]), ['<script type="module" src="js/aurora.js">', '<script type="module" src="js/motion.js">', '<script type="module" src="js/arch.js">']);
+  for (const f of ['motion.js', 'arch.js']) assert.doesNotMatch(readFileSync(join(import.meta.dirname, '..', f), 'utf8'), /\bimport\b|fetch\(|XMLHttpRequest/, f);
   assert.doesNotMatch(page, /<link |<iframe|@import/i);
   const aurora = readFileSync(join(import.meta.dirname, '../aurora.js'), 'utf8');
   assert.deepEqual([...aurora.matchAll(/from '([^']+)'/g)].map((m) => m[1]), ['./coaurora/index.js']);
-  assert.doesNotMatch(page, /\b(?:src|srcset)="(?!img\/|data:|js\/(?:aurora|motion)\.js")/);
-  assert.doesNotMatch(page.replace(LENS, ''), /url\((?!data:|#liquid-lens\))/);
+  assert.doesNotMatch(page, /\b(?:src|srcset)="(?!img\/|data:|js\/(?:aurora|motion|arch)\.js")/);
+  assert.doesNotMatch(page.replace(LENS, ''), /url\((?!data:|#liquid-lens\)|#ax-h-(?:pub|in|out)\))/);
   for (const [, href] of LENS.matchAll(/href="([^"]*)"/g)) assert.match(href, /^data:image\/svg\+xml,/);
   assert.ok(LENS.includes('<filter id="liquid-lens"'));
   assert.match(page, /Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:/);
@@ -221,22 +221,38 @@ test('the page promises nothing that is not true yet: backups, WhatsApp, Gmail, 
   assert.match(section('start'), /run one command in its terminal/);
 });
 
-// How it works: the picture of what runs where (docs/ARCHITECTURE.md), drawn in HTML, no image; each part it names
-// is one the server runs (README "What you get on day one", docs/modules/connectors.md "Add-ons").
-test('"How it works" draws you, your server and what it reaches, as markup, with the ideas under it', () => {
+// How it works: the server's architecture (site/arch.mjs), drawn as markup: one SVG for wide screens, the same boxes as
+// layers for narrow ones, every part a button that opens one shared panel (site/arch.js). Every box is a service of
+// stack/compose.yml or a store it keeps.
+test('"How it works" draws the real services, and every part opens the one details panel', async () => {
+  const { BOXES, EDGES, DETAILS } = await import('../arch.mjs');
   const s = section('arch-h');
   assert.doesNotMatch(s, /<img |<picture/, 'drawn, not a picture');
-  const fig = /<figure class="arch">[\s\S]*?<\/figure>/.exec(s)[0];
-  assert.match(fig, /<figcaption class="sr">[^<]{80,}<\/figcaption>/, 'a reader hears what the picture shows');
-  for (const part of ['arch-you', 'arch-in', 'arch-server', 'arch-to-src', 'arch-src', 'arch-to-ai', 'arch-ai']) assert.match(fig, new RegExp(`class="[^"]*\\b${part}\\b`), part);
-  assert.match(fig, /class="card arch-server"/, 'the server is THE card');
-  assert.deepEqual([...fig.matchAll(/<li><strong>([^<]+)<\/strong>/g)].map((m) => m[1]), ['Memory', 'Add-ons', 'Upkeep']);
-  assert.match(fig, /<strong>Assistant<\/strong><span>built on OpenClaw<\/span>/);
-  const ideas = [...s.matchAll(/<ul class="ideas">([\s\S]*?)<\/ul>/g)][0][1];
-  assert.equal(count(ideas, '<li>'), 6);
-  // true of what ships: backups are turned on, updates may install themselves, own add-ons wait for the owner's OK
-  assert.match(ideas, /Turn on backups/);
-  assert.match(ideas, /only after you approve it/);
-  assert.doesNotMatch(s, /\b\d{1,3}(\.\d{1,3}){3}\b|sslip|nip\.io/, 'no address of a real server');
+  const compose = readFileSync(join(import.meta.dirname, '../../stack/compose.yml'), 'utf8');
+  for (const b of BOXES.filter((x) => x.kind === 'svc' || x.kind === 'core')) {
+    for (const name of b.name.split(' · ').filter((n) => /^[a-z][a-z-]+$/.test(n) && !['importers', 'feeders', 'updates', 'backup', 'couchdb', 'bridge'].includes(n))) {
+      if (b.id === 'cx-run') continue;
+      assert.match(compose, new RegExp(`^  ${name}:`, 'm'), `${name} is a service of stack/compose.yml`);
+    }
+  }
+  for (const n of ['couchdb', 'bridge', 'backup']) assert.match(compose, new RegExp(`^  ${n}:`, 'm'), n);
+  const ids = new Set(BOXES.map((b) => b.id));
+  for (const e of EDGES) assert.ok(ids.has(e.from) && ids.has(e.to), `${e.from} -> ${e.to}`);
+  for (const b of BOXES) assert.ok(DETAILS[b.id]?.what, `${b.id} has details`);
+  // every box and line is a button with its details; the narrow layers' rows too; one panel for all of them
+  const hits = [...s.matchAll(/class="ax-hit" data-ax="([^"]+)"[^>]*tabindex="0" role="button"/g)].map((m) => m[1]);
+  assert.equal(hits.length, BOXES.length + EDGES.length);
+  for (const id of hits) assert.match(s, new RegExp(`<div data-ax="${id}"><p class="ax-p-kind">`), id);
+  assert.equal(count(s, '<button type="button" class="ax-row'), BOXES.length);
+  assert.equal(count(page, 'class="card glass frost ax-panel" role="dialog"'), 1);
+  // the trust boundary and the approvals are on the drawing
+  assert.match(s, /ax-zone-srv/); assert.match(s, /ax-zone-out/);
+  for (const g of ['your authenticator code', 'send: your tap', 'add-on: your signed OK']) assert.ok(s.includes(g), g);
+  assert.doesNotMatch(s, /\b\d{1,3}(\.\d{1,3}){3}\b|sslip|nip\.io|:\d{2,5}\b/, 'no address or port of a real server');
   assert.ok(body.indexOf('id="arch-h"') > body.indexOf('id="p5-h"') && body.indexOf('id="arch-h"') < body.indexOf('id="why-h"'), 'after the pillars, before the comparison');
+});
+
+test('the panel script: keyboard, Esc, and focus back', () => {
+  const js = readFileSync(join(import.meta.dirname, '../arch.js'), 'utf8');
+  for (const k of ["'Enter'", "' '", "'Escape'", 'opener.focus', 'title.focus']) assert.ok(js.includes(k), k);
 });
