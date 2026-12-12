@@ -52,12 +52,12 @@ def test_phone_and_email_normalisation():
 # ---------------------------------------------------------------- registry
 def test_shared_identifier_merges_automatically(reg):
     a = reg.new_person("Ivan Petrov", "telegram")
-    b = reg.new_person("Ваня", "google-contacts")
+    b = reg.new_person("Иван", "google-contacts")
     reg.add_identifier(a, "phone", "+7 900 555-01-23", "telegram")
     pid = reg.add_identifier(b, "phone", "89005550123", "google-contacts")
     assert reg.resolve(a) == reg.resolve(b) == pid
     assert reg.stats()["people"] == 1
-    assert {"Ivan Petrov", "Ваня"} <= set(reg.card(pid)["aliases"])
+    assert {"Ivan Petrov", "Иван"} <= set(reg.card(pid)["aliases"])
 
 
 def test_not_same_blocks_the_identifier_merge(reg):
@@ -305,7 +305,10 @@ def test_seed_links_sources_by_identifier(reg, sources):
     assert reg.by_identifier("phone", "79110000002") is not None
     assert reg.by_identifier("voice", "voice-0007") is not None
     assert "Dmitrii Testenko" not in reg.card(owner)["aliases"]  # a chat guess about the owner
-    assert "Vanya Petrov" in reg.card(reg.by_identifier("tg", "111"))["aliases"]
+    # a guessed name with another first name is not added: the owner is asked about it
+    tg = reg.by_identifier("tg", "111")
+    assert "Vanya Petrov" not in reg.card(tg)["aliases"]
+    assert [q["text"] for q in reg.name_questions(10)] == ["Vanya Petrov"]
     assert reg.by_identifier("gcontact", "a/people/c4") is None  # no name, no contact details
     assert "Me" not in reg.card(owner)["aliases"]  # the owner's own calendar entry is not a name for them
     assert "Ваня Петров" not in reg.card(ivan)["aliases"]  # numbers already known skip the older phone map

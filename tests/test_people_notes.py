@@ -319,7 +319,9 @@ def test_same_as_merges_and_folds_the_other_note_in(env):
     assert "## Merged from Olga Smirnova\n\nOlga intro.\n\n## Facts\n- olga fact\n" in text
     assert "city: Paris" in text
     assert env.values("Ivan Petrov")["same_as"] == []
-    assert "Olga Smirnova" in env.values("Ivan Petrov")["aliases"]
+    # the merged-in record's name is another first name: the owner is asked before it becomes his
+    assert "Olga Smirnova" not in env.values("Ivan Petrov")["aliases"]
+    assert [q["text"] for q in env.reg.name_questions(10)] == ["Olga Smirnova"]
     assert s["merged_notes"] == 1
     assert env.run()["updated"] == 0
 

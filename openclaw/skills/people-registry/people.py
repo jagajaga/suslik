@@ -7,6 +7,9 @@
   people.py alias <who> <alias>              people.py rename <who> <new name>
   people.py add <who> email|phone|tg <value> people.py split email|phone|tg <value> [name]
   people.py queue [n]                        people.py answer q<id> same|different|skip [letters]
+  people.py names [n]                        people.py answer n<id> same|different|skip   ("is this their name?")
+  people.py ask-name <who> <name> [why]      (ask the owner whether a name is theirs, even if asked before)
+  people.py repair-names [--apply] [--titles] (one-off: drop the owner's name and unsure guesses, ask about the rest)
   people.py accept-exact                     people.py stats
   people.py not-person <who> [bot|channel|group|junk]   people.py person <who>   (undo not-person)
   people.py not-people                       (everything marked as not a person)
@@ -112,6 +115,21 @@ def main(argv: list[str]) -> int:
         for i, g in enumerate(M.groups(reg, int(args[0]) if args else 5), 1):
             print(f"{i}) " + "  ↔  ".join(label(reg, m) for m in g["members"]) + f"  · {g['rule'].replace('_', ' ')}")
         print(f"{reg.stats()['pending']} pairs pending in total.")
+    elif cmd == "names":
+        for q in reg.name_questions(int(args[0]) if args else 5, reask_days=0):
+            print(f"n{q['id']}  «{q['text']}» for {label(reg, q['person_id'])}  (from {q['source'] or '?'})")
+        pending = reg.db.execute("SELECT COUNT(*) FROM alias_question WHERE state='pending'").fetchone()[0]
+        print(f"{pending} name questions pending.")
+    elif cmd == "ask-name":
+        pid = who(reg, args[0])
+        qid = reg.ask_name(pid, args[1], "user", " ".join(args[2:]), again=True)
+        print(f"✅ n{qid}: I'll ask whether «{args[1]}» is {reg.card(pid)['name']}.")
+    elif cmd == "repair-names":
+        import people_repair
+        print(json.dumps(people_repair.repair(reg, apply="--apply" in args, ask_titles="--titles" in args), ensure_ascii=False))
+    elif cmd == "answer" and args[0][:1] in "nN":
+        q = reg.answer_name(int(args[0][1:]), args[1])
+        print(f"✅ n{q['id']}: «{q['text']}» for {reg.card(q['person_id'])['name']}: {args[1]}.")
     elif cmd == "answer":
         qid = int(args[0].lstrip("qQ"))
         picks = [ord(x.lower()) - ord("a") for x in "".join(args[2:]).replace(",", "") if x.isalpha()]

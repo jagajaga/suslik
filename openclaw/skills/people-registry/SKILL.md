@@ -14,8 +14,11 @@ metadata:
 # people-registry
 
 One record per real person, with every identifier (Telegram id, email, phone, meeting voice) and every
-name they go by (any script, nicknames). People that share an identifier are merged automatically;
-everything else is merged only when the user says so.
+name they go by (any script, nicknames). People that share an identifier are merged automatically, unless
+their first names differ (then the user is asked); everything else is merged only when the user says so.
+A name a program guessed for someone (from a chat, a learned spelling) that is another first name, or the
+name of a record merged in that is, is never added on its own: the user is asked "is this their name?".
+The user's own name is never given to anyone else, and a name the user removed never comes back.
 
 To *answer a question* about someone (who is X, X's email, when did we last talk, what did we discuss),
 call `graph-tools__ask` with the question instead — it includes the registry identifiers. Use this
@@ -65,6 +68,13 @@ When the user replies to it, run one `answer` per question they addressed:
 - "q12 a c same" → `answer q12 same a c` (a and c are one person; the others are someone else)
 - "all same" → `answer` same for every question in the message
 - "accept all exact names" → `accept-exact` (merges every pair with exactly the same full name)
+
+The same message may hold a "🏷 Is this their name?" part: questions `n<id>`, each a name and a person.
+
+- "n7 yes" / "n7 same" → `answer n7 same` (the name is theirs)
+- "n8 no" / "n8 different" → `answer n8 different` (someone else's name: never added to them again)
+- "n9 skip" → `answer n9 skip`
+- "is Evan really Peter?" with a reason to ask → `ask-name <who> "Evan" "<why>"` (asked again in the next message)
 
 Relay results briefly ("Merged 3, kept 1 apart"). Lines starting with ⚠️ are failures - say so.
 Never merge on your own initiative: only when the user said two people are the same.

@@ -42,7 +42,7 @@ def world(tmp_path):
     ids["madrigal"] = reg.new_person("Carl Madrigal", "google-contacts")
     ids["jaak"] = reg.new_person("Jaak Tartu", "google-contacts")
     reg.add_identifier(ids["jaak"], "gcontact", "me/people/c2", "google-contacts")
-    ids["old"] = reg.new_person("Nick Oldname", "calendar")
+    ids["old"] = reg.new_person("Nikolai Oldname", "calendar")
     return reg, ids, tmp_path / "people.db"
 
 
@@ -178,7 +178,7 @@ def test_plan_is_idempotent_and_removes_stale_links(world):
     reg, ids, _ = world
     nodes = [{"uuid": "a", "name": "Коля Рига", "g": "tg_111"},
              {"uuid": "b", "name": "Коля", "g": "tgchat_5", "pid": ids["sid"], "rule": "name"},  # stale/wrong
-             {"uuid": "c", "name": "Nick Oldname", "g": "meetings", "pid": ids["old"], "rule": "name"}]
+             {"uuid": "c", "name": "Nikolai Oldname", "g": "meetings", "pid": ids["old"], "rule": "name"}]
     reg.merge(ids["old"], ids["nik"])                     # c's stored id is now a merged-away id
     changes = PL.plan_links(nodes, _index(world))
     by = {c["uuid"]: c for c in changes}

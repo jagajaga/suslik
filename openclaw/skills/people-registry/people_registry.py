@@ -12,7 +12,15 @@ SQLite (WAL) so the Telegram bot (gateway container) and host jobs share it safe
                Their person row has status 'not_person': every query that lists or links people (status
                'active') leaves them out, while their identifiers keep pointing at them, so a re-import
                finds the marked record instead of creating the "person" again. Reversible (unmark_not_person).
+- alias_question: names a source gave a person that do not fit the name they go by ("Is «Evan» a name of Peter
+               Smith?"). Such a name is not added on its own: it waits here for the owner, is asked once, and the
+               answer stays (same: added as theirs; different: never added again by any source). A name the owner
+               removed is kept here as 'different' too, so no re-import brings it back.
 - event:       append-only log of merges/splits/edits (undo + propagation to graph/notes)
+
+Names are compared by people_names.name_conflict (anyascii transliteration and spelling closeness, no word lists);
+short forms that share no spelling with the full name are learned from the people who go by both
+(people_match.given_pairs) or from the owner's answers.
 """
 import json
 import os
@@ -23,6 +31,7 @@ import time
 import uuid
 from pathlib import Path
 
+import people_match as M
 import people_names as N
 
 SCHEMA = """
@@ -48,6 +57,10 @@ CREATE TABLE IF NOT EXISTS question (
 CREATE TABLE IF NOT EXISTS event (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, op TEXT, payload TEXT);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS not_person (person_id TEXT PRIMARY KEY, what TEXT NOT NULL, decided_at REAL);
+CREATE TABLE IF NOT EXISTS alias_question (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, person_id TEXT NOT NULL, text TEXT NOT NULL, norm TEXT NOT NULL, source TEXT,
+  why TEXT, state TEXT NOT NULL DEFAULT 'pending', created_at REAL, asked_at REAL, decided_at REAL,
+  UNIQUE (person_id, norm));
 CREATE TABLE IF NOT EXISTS spelling_verdict (
   name_norm TEXT NOT NULL, alias_norm TEXT NOT NULL, same INTEGER NOT NULL, judge TEXT, at REAL,
   PRIMARY KEY (name_norm, alias_norm));
@@ -56,6 +69,14 @@ CREATE TABLE IF NOT EXISTS spelling_verdict (
 # Alias source of a spelling the registry learned (a link already made, or a judged spelling variant).
 # Such aliases make the name resolve; they are not shown as the person's names in their note.
 SPELLING_SOURCE = "spelling"
+# Alias sources that are the owner's own word: never held back by the name guard.
+OWNER_SOURCES = ("user", "owner")
+# Alias sources that are a program's guess at a name (the chat-name guesser, learned spellings): their names say
+# nothing about which short forms belong together, so they are left out when those are learned.
+GUESS_SOURCES = ("conversations", SPELLING_SOURCE)
+# Where a name guessed from a conversation comes in (people_seed). Such a name is the guard's main concern: the
+# guesser hears a third person named in the chat ("your friend Evan") and takes it for the other person's name.
+GUESS_SOURCE = "conversations"
 
 KINDS = ("tg", "email", "phone", "voice", "wa", "gcontact")  # gcontact = <account>/<resourceName>
 
@@ -102,6 +123,9 @@ def norm_identifier(kind: str, value: str) -> str:
 
 
 class Registry:
+    _known = None          # learned pairs of first names (people_match.given_pairs), computed when needed
+    _owner_words = None    # the folded words of the owner's names, computed when needed
+
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path else default_db()
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,6 +133,7 @@ class Registry:
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
         self._renorm()
+        self._remember_removed_names()
 
     def _renorm(self) -> None:
         """Stored alias norms follow the current people_names.key (recomputed once when it changes)."""
@@ -124,6 +149,17 @@ class Registry:
         except Exception:
             self.db.execute("ROLLBACK")
             raise
+
+    def _remember_removed_names(self) -> None:
+        """Names the owner removed before alias_question existed (the 'unalias' events) become 'different', once."""
+        if self.db.execute("SELECT 1 FROM meta WHERE k='removed_names'").fetchone():
+            return
+        for r in self.db.execute("SELECT at, payload FROM event WHERE op='unalias' ORDER BY id").fetchall():
+            p = json.loads(r["payload"])
+            pid, text = self.resolve(p.get("person")), (p.get("text") or "").strip()
+            if pid and N.key(text):
+                self._decide_name(pid, text, "different", source="user", why="removed by the owner", at=r["at"])
+        self.db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('removed_names', '1')")
 
     # ------------------------------------------------------------------ basics
     def _log(self, op: str, **payload) -> None:
@@ -152,21 +188,147 @@ class Registry:
         self._log("create", person=pid, name=name, source=source)
         return pid
 
-    def add_alias(self, pid: str, text: str, source: str) -> None:
+    def add_alias(self, pid: str, text: str, source: str) -> bool:
+        """Give a person a name. A name from a source other than the owner that does not fit the person's name (see
+        name_fits) is not added: it becomes a question for the owner. Returns whether the person has the name now."""
         text = (text or "").strip()
-        if text and "@" not in text and N.tokens(text):  # an email is an identifier, not a name
-            self.db.execute("INSERT OR IGNORE INTO alias(person_id, text, norm, source) VALUES (?,?,?,?)",
-                            (self.resolve(pid), text, N.key(text), source))
-            if source != SPELLING_SOURCE:  # a learned spelling someone now names them by is a name of theirs
-                self.db.execute("UPDATE alias SET source=? WHERE person_id=? AND text=? AND source=?",
-                                (source, self.resolve(pid), text, SPELLING_SOURCE))
+        if not (text and "@" not in text and N.tokens(text)):  # an email is an identifier, not a name
+            return False
+        pid = self.resolve(pid)
+        has = self.db.execute("SELECT 1 FROM alias WHERE person_id=? AND text=?", (pid, text)).fetchone()
+        if source in OWNER_SOURCES:
+            self._decide_name(pid, text, "same", source=source)
+        elif not has and not self.name_fits(pid, text, source):
+            return False
+        self.db.execute("INSERT OR IGNORE INTO alias(person_id, text, norm, source) VALUES (?,?,?,?)",
+                        (pid, text, N.key(text), source))
+        if source != SPELLING_SOURCE:  # a learned spelling someone now names them by is a name of theirs
+            self.db.execute("UPDATE alias SET source=? WHERE person_id=? AND text=? AND source=?",
+                            (source, pid, text, SPELLING_SOURCE))
+        return True
 
-    def remove_alias(self, pid: str, text: str) -> None:
-        """Forget a name (the display name always stays an alias)."""
+    def remove_alias(self, pid: str, text: str, why: str = "removed by the owner") -> None:
+        """Forget a name (the display name always stays an alias). No source gives it back to them afterwards."""
         pid = self.resolve(pid)
         if text.strip() != self.person(pid)["display_name"]:
+            row = self.db.execute("SELECT source FROM alias WHERE person_id=? AND text=?", (pid, text.strip())).fetchone()
             self.db.execute("DELETE FROM alias WHERE person_id=? AND text=?", (pid, text.strip()))
-            self._log("unalias", person=pid, text=text)
+            self._decide_name(pid, text, "different", source=row["source"] if row else "user", why=why)
+            self._log("unalias", person=pid, text=text, why=why)
+
+    # ------------------------------------------------------------------ the name guard
+    def known_given(self) -> set[tuple[str, str]]:
+        """Pairs of first names known to be one name (a short form and the full one), learned from the people who
+        go by both (people_match.given_pairs), leaving out the names a program guessed."""
+        if self._known is None:
+            names: dict[str, list[str]] = {}
+            for r in self.db.execute("SELECT a.person_id, a.text, a.source FROM alias a JOIN person p ON p.id=a.person_id "
+                                     "WHERE p.status='active'"):
+                if r["source"] not in GUESS_SOURCES:
+                    names.setdefault(r["person_id"], []).append(r["text"])
+            self._known = M.given_pairs(names)
+        return self._known
+
+    def _names_of(self, pid: str) -> list[str]:
+        """The names a person surely goes by: the display name and the names the owner gave or confirmed."""
+        marks = ",".join("?" * len(OWNER_SOURCES))
+        return [self.person(pid)["display_name"]] + [r["text"] for r in self.db.execute(
+            f"SELECT text FROM alias WHERE person_id=? AND source IN ({marks})", (pid, *OWNER_SOURCES))]
+
+    def is_owner_name(self, pid: str, text: str) -> bool:
+        """Whether `text` is the owner's own name (every word one of the owner's) and not also this person's: a chat-
+        name guesser hears the owner addressed in the owner's chats and takes it for the other person's name."""
+        if self._owner_words is None:
+            row = self.db.execute("SELECT id FROM person WHERE is_owner=1").fetchone()
+            self._owner_words = {N.fold(t) for n in (self._names_of(row["id"]) if row else []) for t in N.tokens(n)} - {""}
+        words = [N.fold(t) for t in N.tokens(text)]
+        own = {N.fold(t) for n in self._names_of(pid) for t in N.tokens(n)}
+        return bool(words) and all(any(N.same_word(w, o) for o in self._owner_words) for w in words) \
+            and not any(N.same_word(w, o) for w in words for o in own)
+
+    def conflicts(self, pid: str, text: str) -> bool:
+        """Whether a name conflicts with every name a person surely goes by (people_names.name_conflict: another
+        first name), short forms known to belong together (known_given) aside."""
+        return all(N.name_conflict(n, text, self.known_given()) for n in self._names_of(pid))
+
+    def name_fits(self, pid: str, text: str, source: str = "", why: str = "") -> bool:
+        """Whether a name from `source` may be added to a person without asking.
+        - A name the owner answered for, or removed, keeps that answer, whatever the source.
+        - For anyone but the owner, the owner's own name never fits.
+        - A program's guess (GUESS_SOURCES) that conflicts with their name becomes a question for the owner.
+        Other sources (a Telegram chat's title, a contact, the calendar) name that very account, so their names
+        are kept as they come; a merge asks about the name of the record merged in (merge)."""
+        pid = self.resolve(pid)
+        p = self.person(pid)
+        q = self.db.execute("SELECT state FROM alias_question WHERE person_id=? AND norm=?", (pid, N.key(text))).fetchone()
+        if q is not None:                  # answered, removed, or still waiting for the owner
+            return q["state"] == "same"
+        if p is None or p["is_owner"]:
+            return True
+        if self.is_owner_name(pid, text):
+            return False
+        if source in GUESS_SOURCES and self.conflicts(pid, text):
+            self.ask_name(pid, text, source, why)
+            return False
+        return True
+
+    def ask_name(self, pid: str, text: str, source: str = "", why: str = "", again: bool = False) -> int:
+        """Queue «is <text> a name of this person?» for the owner (once). again=True asks a question already
+        answered once more (e.g. with new evidence). Returns the question id."""
+        pid, text, now = self.resolve(pid), text.strip(), time.time()
+        self.db.execute("INSERT OR IGNORE INTO alias_question(person_id, text, norm, source, why, created_at) VALUES (?,?,?,?,?,?)",
+                        (pid, text, N.key(text), source, why, now))
+        if again:
+            self.db.execute("UPDATE alias_question SET state='pending', why=?, asked_at=NULL, decided_at=NULL, created_at=? "
+                            "WHERE person_id=? AND norm=?", (why, now, pid, N.key(text)))
+        return self.db.execute("SELECT id FROM alias_question WHERE person_id=? AND norm=?", (pid, N.key(text))).fetchone()["id"]
+
+    def _decide_name(self, pid: str, text: str, state: str, source: str = "", why: str = "", at: float | None = None) -> None:
+        at = at or time.time()
+        self.db.execute("INSERT INTO alias_question(person_id, text, norm, source, why, state, created_at, decided_at) "
+                        "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(person_id, norm) DO UPDATE SET state=excluded.state, "
+                        "decided_at=excluded.decided_at", (pid, text.strip(), N.key(text), source, why, state, at, at))
+
+    def name_questions(self, n: int, now: float | None = None, reask_days: float = 7) -> list[sqlite3.Row]:
+        """Pending name questions about active people, oldest first; one asked within reask_days waits."""
+        cutoff = (now or time.time()) - reask_days * 86400
+        return self.db.execute("SELECT q.* FROM alias_question q JOIN person p ON p.id=q.person_id WHERE q.state='pending' "
+                               "AND p.status='active' AND (q.asked_at IS NULL OR q.asked_at < ?) ORDER BY q.created_at, q.id "
+                               "LIMIT ?", (cutoff, n)).fetchall()
+
+    def answer_name(self, qid: int, verdict: str) -> sqlite3.Row:
+        """The owner's answer to a name question: same (the name is theirs), different (never theirs), skip."""
+        q = self.db.execute("SELECT * FROM alias_question WHERE id=?", (qid,)).fetchone()
+        if q is None:
+            raise KeyError(f"n{qid}")
+        pid = self.resolve(q["person_id"])
+        if verdict == "same":
+            self.add_alias(pid, q["text"], "user")
+        elif verdict == "different":
+            self.remove_alias(pid, q["text"], why="the owner answered: not their name")
+            self._decide_name(pid, q["text"], "different")
+        elif verdict == "skip":
+            self.db.execute("UPDATE alias_question SET state='skipped', decided_at=? WHERE id=?", (time.time(), qid))
+        else:
+            raise ValueError(verdict)
+        self._known = None
+        return q
+
+    def _screen_merged_name(self, pid: str, name: str) -> bool:
+        """After a merge: the name the merged-in record went by, when it conflicts with the name the person now goes
+        by, leaves the person and becomes a question (a merge says two records are one person, not that the one
+        name is a name of the other). Returns whether it was held back."""
+        pid = self.resolve(pid)
+        row = self.db.execute("SELECT source FROM alias WHERE person_id=? AND text=?", (pid, name)).fetchone()
+        if row is None or row["source"] in OWNER_SOURCES or name == self.person(pid)["display_name"]:
+            return False
+        q = self.db.execute("SELECT state FROM alias_question WHERE person_id=? AND norm=?", (pid, N.key(name))).fetchone()
+        if q is not None and q["state"] == "same" or not self.conflicts(pid, name):
+            return False
+        self.db.execute("DELETE FROM alias WHERE person_id=? AND text=?", (pid, name))
+        if q is None or q["state"] == "pending":
+            self.ask_name(pid, name, row["source"], "the name of a record merged into them")
+        return True
 
     def link_voice(self, voice_id: str, name: str, source: str = "meeting-sync") -> str:
         """A meeting voice was named: attach it to the one person with that full name/alias, else a new
@@ -207,10 +369,21 @@ class Registry:
         if owner and owner != pid:
             if self.is_not_same(owner, pid) or self.is_not_person(owner) != self.is_not_person(pid):
                 return pid  # the user said they differ, or that one of them is no person: keep it where it was
+            if not verified and self.names_conflict(pid, owner):
+                # one phone or account under two different first names (a shared family number, a reused
+                # account): not merged on its own - the owner is asked
+                a, b = sorted((pid, owner))
+                self.db.execute("INSERT OR IGNORE INTO candidate(a, b, score, rule, evidence, created_at) VALUES (?,?,?,?,?,?)",
+                                (a, b, 0.9, f"shared_{kind}", json.dumps({"why": f"{kind} {value}"}, ensure_ascii=False), time.time()))
+                return pid
             return self.merge(pid, owner, reason=f"shared {kind}", auto=True)
         self.db.execute("INSERT OR IGNORE INTO identifier(kind, value, person_id, source, verified, added_at) VALUES (?,?,?,?,?,?)",
                         (kind, value, pid, source, int(verified), time.time()))
         return pid
+
+    def names_conflict(self, a: str, b: str) -> bool:
+        """Two people whose sure names (display name, the owner's names for them) all conflict: other first names."""
+        return all(N.name_conflict(x, y, self.known_given()) for x in self._names_of(a) for y in self._names_of(b))
 
     # ------------------------------------------------------------------ merge / split
     def is_not_same(self, a: str, b: str) -> bool:
@@ -235,7 +408,9 @@ class Registry:
             raise NotAPerson(f"«{gone['display_name']}» is marked as not a person; unmark it first")
         if ps["is_owner"] and not pd["is_owner"]:
             src, dst, ps, pd = dst, src, pd, ps
-        if len(N.tokens(ps["display_name"])) > len(N.tokens(pd["display_name"])) and not pd["is_owner"]:
+        loser = pd["display_name"] if len(N.tokens(ps["display_name"])) > len(N.tokens(pd["display_name"])) \
+            and not pd["is_owner"] else ps["display_name"]
+        if loser == pd["display_name"]:
             self.db.execute("UPDATE person SET display_name=? WHERE id=?", (ps["display_name"], dst))
         now = time.time()
         self.db.execute("BEGIN")
@@ -250,6 +425,8 @@ class Registry:
             for col, other in (("a", "b"), ("b", "a")):
                 self.db.execute(f"INSERT OR IGNORE INTO not_same(a, b, decided_at) SELECT MIN(?, {other}), MAX(?, {other}), decided_at FROM not_same WHERE {col}=?", (dst, dst, src))
             self.db.execute("DELETE FROM not_same WHERE a=? OR b=?", (src, src))
+            self.db.execute("UPDATE OR IGNORE alias_question SET person_id=? WHERE person_id=?", (dst, src))
+            self.db.execute("DELETE FROM alias_question WHERE person_id=?", (src,))
             self.db.execute("UPDATE person SET status='merged', merged_into=?, updated_at=? WHERE id=?", (dst, now, src))
             self.db.execute("UPDATE person SET updated_at=? WHERE id=?", (now, dst))
             self._log("merge", src=src, dst=dst, reason=reason, auto=auto)
@@ -257,6 +434,7 @@ class Registry:
         except Exception:
             self.db.execute("ROLLBACK")
             raise
+        self._screen_merged_name(dst, loser)
         return dst
 
     def split_identifier(self, kind: str, value: str, name: str | None = None) -> str:
@@ -364,6 +542,8 @@ class Registry:
                 continue
             if holders == {pid}:
                 continue                       # already resolves to them
+            if not self.name_fits(pid, name, SPELLING_SOURCE, "a learned spelling"):
+                continue
             self.db.execute("INSERT OR IGNORE INTO alias(person_id, text, norm, source) VALUES (?,?,?,?)",
                             (pid, name.strip(), k, SPELLING_SOURCE))
             added += 1
