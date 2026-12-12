@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Daily: refresh the registry from all sources, then ask the owner up to N "same person?" questions on Telegram.
+"""Daily: refresh the registry from all sources, then ask the owner up to N "same person?" questions and up to N
+"is this their name?" questions (names a source gave someone that do not fit their name) on Telegram.
 Runs on the host (systemd user timer). Replies are handled by the bot's people-registry skill (people.py answer)."""
 import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -27,7 +29,18 @@ def secrets() -> dict:
     return out
 
 
+def compose_names(reg, names) -> list[str]:
+    """The "is this their name?" part: one line per question, n<id>."""
+    lines = ["🏷 Is this their name?", ""]
+    for q in names:
+        why = f" · {q['why']}" if q["why"] else ""
+        lines.append(f"n{q['id']}  «{q['text']}» for {label(reg, q['person_id'])}  (from {q['source'] or '?'}{why})")
+    return lines + ["", "Reply e.g. «n7 same, n8 different» (different: it is someone else's name and will not be added again)."]
+
+
 def compose(reg, qs: list[dict], exact: int) -> str:
+    if not qs:
+        return ""
     lines = ["👥 Same person?", ""]
     for g in qs:
         lines.append(f"q{g['id']}  ({g['rule'].replace('_', ' ')})")
@@ -46,16 +59,19 @@ def main() -> int:
     added = M.suggest(reg)
     dry = "--dry-run" in sys.argv
     qs = M.groups(reg, PER_DAY) if dry else M.ask(reg, PER_DAY)
-    print(json.dumps({"seeded": seeded, "new_candidates": added, "asking": len(qs), **reg.stats()}))
-    if not qs or dry:
-        if qs:
-            for i, g in enumerate(qs):
-                g["id"] = f"?{i}"
-            print(compose(reg, qs, 0))
+    names = reg.name_questions(PER_DAY)
+    print(json.dumps({"seeded": seeded, "new_candidates": added, "asking": len(qs), "asking_names": len(names), **reg.stats()}))
+    if dry:
+        for i, g in enumerate(qs):
+            g["id"] = f"?{i}"
+        print("\n\n".join(t for t in (compose(reg, qs, 0), "\n".join(compose_names(reg, names)) if names else "") if t))
+        return 0
+    if not qs and not names:
         return 0
     exact = reg.db.execute("SELECT COUNT(*) FROM candidate WHERE state='pending' AND rule='full_name' AND asked_at IS NULL").fetchone()[0]
-    body = urllib.parse.urlencode({"chat_id": people_seed.OWNER_TG,
-                                   "text": compose(reg, qs, exact)}).encode()
+    text = "\n\n".join(t for t in (compose(reg, qs, exact), "\n".join(compose_names(reg, names)) if names else "") if t)
+    reg.db.executemany("UPDATE alias_question SET asked_at=? WHERE id=?", [(time.time(), q["id"]) for q in names])
+    body = urllib.parse.urlencode({"chat_id": people_seed.OWNER_TG, "text": text}).encode()
     api = (people_seed.settings.get("TELEGRAM_API_ROOT") or "https://api.telegram.org").rstrip("/")
     urllib.request.urlopen(f"{api}/bot{secrets()['TELEGRAM_BOT_TOKEN']}/sendMessage",
                            data=body, timeout=30).read()

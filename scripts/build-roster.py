@@ -18,6 +18,8 @@ import re
 import sys
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "config"))
 import instance_settings as settings  # noqa: E402  (docs/PACKAGING.md)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "openclaw", "skills", "people-registry"))
+import people_names as N  # noqa: E402
 STORE = os.environ.get("TG_STORE") or os.path.join(settings.get("TELEGRAM_BACKUP_DIR"), "data/messages")
 OUT = settings.roster_file(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -48,6 +50,21 @@ def score(name: str) -> int:
     return s
 
 
+def owner_words() -> set[str]:
+    """The folded words of the owner's names (OWNER_NAME, OWNER_ALIASES)."""
+    names = [settings.get("OWNER_NAME") or ""] + list(settings.get_list("OWNER_ALIASES"))
+    return {N.fold(t) for n in names for t in N.tokens(n)} - {""}
+
+
+def usable_guess(r: dict, owner: set[str]) -> bool:
+    """A name guessed from a conversation is used only when the guesser was sure (N.GUESS_MIN_CONFIDENCE) and it is
+    not the owner's own name: in the owner's chats the guesser hears the owner addressed, or a third person named
+    ("your friend Evan"), and takes it for the other person's name."""
+    words = [N.fold(t) for t in N.tokens(r.get("real_name") or "")]
+    return bool(words) and (r.get("confidence") or 0) >= N.GUESS_MIN_CONFIDENCE \
+        and not all(any(N.same_word(w, o) for o in owner) for w in words)
+
+
 def fold_detected(roster: dict) -> None:
     """Merge LLM-detected names/nicknames (data/aliases-tier2.json) + hand-curated data/aliases.json into
     the roster — real names + diminutives become aliases; high-confidence codenames get promoted to
@@ -71,14 +88,15 @@ def fold_detected(roster: dict) -> None:
     except (OSError, json.JSONDecodeError):
         t2 = {}
     res, auto = t2.get("results", {}), t2.get("auto_apply", {})
+    owner = owner_words()
     for label, r in res.items():
         if not isinstance(r, dict) or r.get("error") or r.get("is_group"):
             continue
         pid = r.get("partner_id")
         if not pid:
             continue
-        add(pid, ([r["real_name"]] if r.get("real_name") else []) + (r.get("diminutives") or []) + [label])
-        if label in auto and r.get("real_name") and str(pid) in roster:
+        add(pid, ([r["real_name"]] + (r.get("diminutives") or []) if usable_guess(r, owner) else []) + [label])
+        if label in auto and usable_guess(r, owner) and str(pid) in roster:
             roster[str(pid)]["canonical"] = r["real_name"]   # high-confidence codename -> real name
     try:
         a1 = json.load(open(os.path.join(base, "data", "aliases.json"), encoding="utf-8"))

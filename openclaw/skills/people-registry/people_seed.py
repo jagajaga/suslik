@@ -40,6 +40,30 @@ def _only_contact_named(reg: Registry, name: str) -> str | None:
     return marked[0] if marked else rows[0]["id"] if len(rows) == 1 else None
 
 
+def guesses(conv: dict, tier2: dict) -> dict[str, tuple[set[str], set[str]]]:
+    """Telegram user id -> (keys of the names the chat-name guesser gave that chat at N.GUESS_MIN_CONFIDENCE or
+    more, keys of those it gave with less), from data/conv-names.json and data/aliases-tier2.json. The chat's own
+    title is never counted as a guess."""
+    out: dict[str, tuple[set[str], set[str]]] = {}
+    titles: dict[str, set[str]] = {}
+
+    def add(uid, r):
+        if not uid or not isinstance(r, dict) or r.get("error"):
+            return
+        uid = str(uid)
+        sure, unsure = out.setdefault(uid, (set(), set()))
+        titles.setdefault(uid, set()).update(N.key(t) for t in (r.get("title"), r.get("label")) if t)
+        for x in [r.get("real_name")] + list(r.get("diminutives") or []):
+            if x and N.key(x):
+                (sure if (r.get("confidence") or 0) >= N.GUESS_MIN_CONFIDENCE else unsure).add(N.key(x))
+
+    for uid, r in (conv or {}).items():
+        add(uid, r)
+    for r in (tier2 or {}).values():
+        add((r or {}).get("partner_id"), r)
+    return {uid: (sure - titles[uid], unsure - sure - titles[uid]) for uid, (sure, unsure) in out.items()}
+
+
 def seed(reg: Registry) -> dict:
     n = {"roster": 0, "contacts": 0, "phones": 0, "calendar": 0, "voices": 0}
     # owner
@@ -55,15 +79,22 @@ def seed(reg: Registry) -> dict:
     conv = _load(ROOT / "data" / "conv-names.json", {})
     tier1 = _load(ROOT / "data" / "aliases.json", {})
     tier2 = (_load(ROOT / "data" / "aliases-tier2.json", {}) or {}).get("results", {})
+    guessed = guesses(conv, tier2)
     for uid, r in roster.items():
         if r.get("is_group") or not r.get("canonical") or uid == OWNER_TG:
             continue  # the owner's names come only from OWNER_ALIASES (chat-derived "real names" for them are noise)
-        pid = reg.by_identifier("tg", uid) or reg.new_person(r["canonical"], "telegram")
+        # The roster mixes the chat's own titles with names the chat-name guesser gave it (scripts/build-roster.py):
+        # a guess is used only when the guesser was sure, and comes in as a guess (the registry's name guard).
+        sure, unsure = guessed.get(uid, (set(), set()))
+        names = [x for x in [r["canonical"]] + list(r.get("aliases", [])) if N.key(x) not in unsure]
+        if not names:
+            continue
+        pid = reg.by_identifier("tg", uid) or reg.new_person(names[0], "telegram")
         pid = reg.add_identifier(pid, "tg", uid, "telegram")
-        for a in [r["canonical"]] + list(r.get("aliases", [])):
-            reg.add_alias(pid, a, "telegram")
+        for a in names:
+            reg.add_alias(pid, a, "conversations" if N.key(a) in sure else "telegram")
         c = conv.get(uid) or {}
-        if c.get("real_name") and (c.get("confidence") or 0) >= 0.7 and not c.get("is_group"):
+        if c.get("real_name") and (c.get("confidence") or 0) >= N.GUESS_MIN_CONFIDENCE and not c.get("is_group"):
             reg.add_alias(pid, c["real_name"], "conversations")
         for a in (tier1.get(uid) or {}).get("aliases", []):
             reg.add_alias(pid, a, "aliases")
@@ -71,7 +102,7 @@ def seed(reg: Registry) -> dict:
     for label, t in tier2.items():
         uid = str(t.get("partner_id") or "")
         pid = reg.by_identifier("tg", uid) if uid else None
-        if pid and uid != OWNER_TG and t.get("real_name") and (t.get("confidence") or 0) >= 0.7:
+        if pid and uid != OWNER_TG and t.get("real_name") and (t.get("confidence") or 0) >= N.GUESS_MIN_CONFIDENCE:
             reg.add_alias(pid, t["real_name"], "conversations")
 
     # Google Contacts: one record per contact (stable id), with its emails, phones and nicknames
