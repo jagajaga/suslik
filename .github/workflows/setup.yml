@@ -198,8 +198,6 @@ jobs:
         run: node setup/check-network.mjs
       - name: node --test setup/test/*.test.mjs
         run: node --test setup/test/*.test.mjs
-      - name: The landing page (site/) builds and passes its tests
-        run: node --test site/test/*.test.mjs && node site/build.mjs
       - name: Build suslik-setup.html
         run: node setup/build.mjs --commit "$GITHUB_SHA"
       - name: Upload suslik-setup.html
@@ -292,8 +290,9 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # 15 to 20 min on a quiet box; 28 min of tests (all passing) when the box was busy (2026-11-28), over 40 on
-    # 8 cores (2026-12-07); plus up to 90 min waiting for the box's browsers slot
-    timeout-minutes: 160
+    # 8 cores (2026-12-07); plus up to 90 min waiting for the box's browsers slot; a full run (every screen) also
+    # the minutes it stood aside for pull requests (below)
+    timeout-minutes: 240
     defaults:
       run:
         working-directory: setup/e2e
@@ -331,25 +330,57 @@ jobs:
       - name: Wait for the box's browsers slot (one suite at a time)
         working-directory: .
         timeout-minutes: 92
-        # a pull request's suite pictures a few screens (rank 2, minutes) and goes before every screen (rank 6, main and
-        # changes to the look: about 35 minutes), so a short run never waits behind a long one
+        # a pull request's suite pictures a few screens (rank 2, minutes) and goes before every screen (rank 6, the
+        # nightly run and changes to the look: about 35 minutes), so a short run never waits behind a long one
         env:
           RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-slot.sh take setup-browsers 1 5400 4200 "$RANK" >> "$GITHUB_ENV"
+      # A full run (every screen, rank 6) never keeps a pull request waiting: while it holds the slot it looks every
+      # 10 s for a waiter of a lower rank (scripts/ci-slot.sh outranked), and when one waits it stops its suite, gives
+      # the slot back, waits its turn again and starts over. Six times at most, then it finishes regardless.
+      # (On 12 Dec main's full run held the slot for 40 minutes while a pull request of the landing page waited.)
       - name: npx playwright test (in the Playwright image)
         working-directory: .
-        timeout-minutes: 60
+        timeout-minutes: 150     # a full run's 35 to 60 minutes, and the pull requests it stood aside for
         env:
           SETUP_VISUAL: ${{ inputs.visual || 'all' }}
+          RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "screens pictured: $SETUP_VISUAL" | tee -a "$GITHUB_STEP_SUMMARY"
-          docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --cgroup-parent ghr-browsers.slice --cpus 12 \
-            -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
-            -e SETUP_VISUAL="$SETUP_VISUAL" \
-            "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh
+          name="setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          yields=0
+          while :; do
+            docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              --cgroup-parent ghr-browsers.slice --cpus 12 \
+              -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
+              -e SETUP_VISUAL="$SETUP_VISUAL" \
+              "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh &
+            suite=$!
+            yielded=0
+            while kill -0 "$suite" 2>/dev/null; do
+              sleep 10
+              if [ "$RANK" -ge 6 ] && [ "$yields" -lt 6 ] && kill -0 "$suite" 2>/dev/null \
+                && scripts/ci-slot.sh outranked setup-browsers "$RANK"; then
+                yields=$((yields + 1)); yielded=1
+                echo "::notice title=Browsers slot::a shorter run waits for the slot: this full run stands aside ($yields of 6) and starts again after it"
+                scripts/ci-containers.sh remove-own "$name"
+                wait "$suite" || true
+                scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
+                CI_SLOT_PID=
+                slot="$(scripts/ci-slot.sh take setup-browsers 1 5400 4200 "$RANK")"
+                export "${slot?}"
+                echo "$slot" >> "$GITHUB_ENV"     # for the step that gives it back
+                break
+              fi
+            done
+            [ "$yielded" = 1 ] && continue
+            wait "$suite"
+            exit $?
+          done
       # A cancelled or timed-out run kills the docker client, not the container: --rm removes it
       # only when the suite ends. Remove it here, by its name, however the job ended.
       - name: Remove the Playwright container

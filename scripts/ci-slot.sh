@@ -8,8 +8,11 @@
 #                                                      hold it in the background; prints CI_SLOT_PID=<pid> (for
 #                                                      $GITHUB_ENV). The hold ends after HOLD_S seconds at most.
 #                                                      RANK (0-9, default 5): a waiter takes a free slot only when
-#                                                      no waiter of a lower rank is waiting, so short jobs go first.
+#                                                      no waiter of a lower rank is waiting, so short jobs go first,
+#                                                      nor one of its own rank that has waited longer.
 #   scripts/ci-slot.sh give PID                         end the hold (a later step, `if: always()`)
+#   scripts/ci-slot.sh outranked POOL RANK              exit 0 when a waiter of a lower rank than RANK waits for POOL:
+#                                                      a long holder may then stand aside (setup.yml's full browsers run)
 #
 # Why: on 7 Dec 2026 three setup browser suites ran at once on the box (from main and two pull requests), each
 # taking 5 to 6 of its 20 cores for software GL, beside seven Android emulators: a load of 130 to 145. Every
@@ -46,7 +49,8 @@ take() {
   start=$(date +%s)
   worker="$(worker_pid)"
   # A waiter says it waits, and at what rank, by a file it touches every round; one not touched for a minute is gone.
-  mark="$dir/$pool.waiting/$rank.$$.$(hostname)"   # global: the EXIT trap reads it after take returns
+  # named by rank, then by when it began to wait: a name that sorts first waits for something shorter, or longer
+  mark="$dir/$pool.waiting/$rank.$start.$$.$(hostname)"   # global: the EXIT trap reads it after take returns
   trap 'rm -f "$mark"' EXIT
   while :; do
     # A run of a pull request that is already merged or closed takes no slot: it would hold the box for nothing
@@ -63,7 +67,7 @@ take() {
     find "$dir/$pool.waiting" -type f -mmin +1 -delete 2>/dev/null || true
     ahead=0
     for f in "$dir/$pool.waiting"/*; do
-      [ -e "$f" ] && [ "${f##*/}" \< "$rank" ] && ahead=1 && break
+      [ -e "$f" ] && [ "${f##*/}" \< "${mark##*/}" ] && ahead=1 && break
     done
     for ((i = 1; i <= slots && ahead == 0; i++)); do
       f="$dir/$pool-$i.lock"
@@ -108,8 +112,19 @@ give() {
   fi
 }
 
+outranked() {
+  local pool=${1:-} rank=${2:-} f
+  [[ "$pool" =~ ^[a-z0-9-]+$ && "$rank" =~ ^[0-9]$ ]] || { echo "usage: $0 outranked POOL RANK" >&2; exit 2; }
+  find "$dir/$pool.waiting" -type f -mmin +1 -delete 2>/dev/null || true
+  for f in "$dir/$pool.waiting"/*; do
+    [ -e "$f" ] && [ "${f##*/}" \< "$rank" ] && return 0
+  done
+  return 1
+}
+
 case "${1:-}" in
   take) shift; take "$@" ;;
   give) shift; give "$@" ;;
-  *) echo "usage: $0 take POOL SLOTS WAIT_S HOLD_S | give PID" >&2; exit 2 ;;
+  outranked) shift; outranked "$@" ;;
+  *) echo "usage: $0 take POOL SLOTS WAIT_S HOLD_S [RANK] | give PID | outranked POOL RANK" >&2; exit 2 ;;
 esac

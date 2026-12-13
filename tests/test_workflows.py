@@ -364,6 +364,39 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     assert "pull_request" not in _load("images.yml")["on"]
 
 
+# A pull request of docs and site/ alone runs no unit shard (or only the docs' tests): the unit job is skipped when the
+# plan has no shard, and the verdict takes that skip, and only that one, as a pass.
+def test_the_unit_job_is_skipped_only_when_the_plan_has_no_shard_and_the_verdict_knows_it():
+    jobs = _load("test.yml")["jobs"]
+    assert jobs["unit"]["if"].endswith("&& needs.changes.outputs.shards != '[]'")
+    make_test = next(s for s in jobs["unit"]["steps"] if s.get("name") == "make test")
+    assert make_test["env"]["PYTEST_ADDOPTS"].endswith(" ${{ needs.changes.outputs.pytests }}")
+    verdict = jobs["verdict"]["steps"][0]
+    assert verdict["env"]["SHARDS"] == "${{ needs.changes.outputs.shards }}"
+    assert 'k == "unit" and needs[k] == "skipped" and os.environ.get("SHARDS") == "[]"' in verdict["run"]
+    site = jobs["site"]
+    assert site["if"] == GUARD + " && needs.changes.outputs.site == 'true'" and "site" in jobs["verdict"]["needs"]
+    runs = " ".join(s.get("run", "") for s in site["steps"])
+    assert "node --test site/test/*.test.mjs" in runs and "node site/build.mjs" in runs and "site/test/browser.mjs" in runs
+    assert "ci-slot" not in runs and "--cpus 2" in runs and "--cgroup-parent ghr-browsers.slice" in runs
+
+
+# Main's pushes never picture every screen of the setup page (they held the one browsers slot for 40 minutes while a
+# pull request waited, 12 Dec); the nightly run does, in a group of its own, and stands aside for pull requests.
+def test_every_screen_is_pictured_nightly_and_a_full_run_stands_aside_for_shorter_ones():
+    wf = _load("test.yml")
+    crons = [c["cron"] for c in (wf.get("on") or wf.get(True))["schedule"]]
+    assert len(crons) == 1 and crons[0].split()[2:] == ["*", "*", "*"]          # every day
+    assert "schedule" not in wf["jobs"]["setup"]["if"]
+    plan = next(s for s in wf["jobs"]["changes"]["steps"] if s.get("id") == "plan")
+    assert plan["env"]["PUSH_BASE"] == "${{ github.event_name == 'push' && github.event.before || '' }}"
+    assert '--push-base "$PUSH_BASE"' in plan["run"]
+    run = _step(_load("setup.yml"), "npx playwright test (in the Playwright image)")
+    assert run["env"]["RANK"] == "${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}"
+    assert 'scripts/ci-slot.sh outranked setup-browsers "$RANK"' in run["run"] and '[ "$RANK" -ge 6 ]' in run["run"]
+    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 1 5400 4200 "$RANK"' in run["run"]
+
+
 def test_the_publish_guards_run_on_every_pull_request():
     jobs = _load("test.yml")["jobs"]
     for job in ("lint", "guard", "history"):
@@ -830,7 +863,8 @@ def test_a_closed_pull_request_cancels_its_runs():
     assert (wf.get("on") or wf.get(True))["pull_request"]["types"] == ["closed"]
     # test.yml's group for a pull request is test-refs/pull/N/merge; github.ref names the base branch on a merged pull
     # request's `closed` event, so the group is spelled with the number (a group of github.ref cancelled main's runs)
-    assert test["concurrency"]["group"] == "test-${{ github.ref }}"
+    # (the nightly run has a group of its own, or main's pushes would queue behind it)
+    assert test["concurrency"]["group"] == "test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}"
     assert wf["concurrency"] == {"group": "test-refs/pull/${{ github.event.pull_request.number }}/merge", "cancel-in-progress": True}
     for job in wf["jobs"].values():
         assert job["if"].endswith("&& github.event_name != 'pull_request'")

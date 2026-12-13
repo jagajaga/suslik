@@ -175,6 +175,7 @@ linkedin-relogin.log
 # scripts/feeder-guard.sh: the host-wide feeder slots (lock files)
 .feeder-slots/
 site/dist/
+site/test-results/
 # Model weights never go into git (config/publish-exclude.txt, tests/test_private_models.py)
 *.onnx
 *.pt

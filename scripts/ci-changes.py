@@ -2,18 +2,22 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Decide which jobs of a pull request's CI run need to run (.github/workflows/test.yml).
 
-    ci-changes.py --event EVENT [--base SHA] [--head SHA] [--summary FILE]
+    ci-changes.py --event EVENT [--base SHA] [--push-base SHA] [--head SHA] [--summary FILE]
 
 Prints `key=value` lines for $GITHUB_OUTPUT:
 
     pythons    JSON list of the Python versions the unit tests run on
-    shards     JSON list of the PYTEST_SHARD values ("i/n") each version is split into (tests/conftest.py)
+    shards     JSON list of the PYTEST_SHARD values ("i/n") each version is split into (tests/conftest.py);
+               empty when no Python test reads what the pull request changed (the unit job is skipped)
+    pytests    the test files the unit job runs, space-separated: empty for all of them; a pull request that
+               changes only docs runs those that read a changed doc (DOCS_TESTS), in one job
     gateway    true/false   suslik/ gateway suite (suslik.yml)
     meetings   true/false   suslik/meetings suite (suslik.yml)
     compose    true/false   `make compose`
     go         true/false   `make go`
     setup      true/false   the setup page and its gate (setup.yml)
     harness    true/false   the setup-e2e harness's own tests (test.yml's harness job)
+    site       true/false   the landing page (site/): its tests, its build, and a look at it in Chromium (test.yml's site job)
     visual     the setup page's screens the browsers job pictures (setup.yml): "all", or the screens a
                pull request's changes can move, plus the smoke screens (VISUAL_SMOKE); see VISUAL_SCREENS
     install    true/false   the from-scratch install test, quick profile (install.yml)
@@ -24,21 +28,30 @@ every pull request.
 
 Anything that is not a pull request (a push to main, the schedule, a manual run) or a pull
 request whose base cannot be read runs everything but the images, which images.yml builds and
-scans on main, nightly and on tags. A manual run given a base (`--base`, the `base` input of
-test.yml) is planned like a pull request: dependabot-licences.yml starts one for the commit it
+scans on main, nightly and on tags. One exception, so that main never holds the box's one browsers slot
+for half an hour while pull requests wait (scripts/ci-slot.sh): a push to main pictures the setup page's
+smoke screens and those its own diff (`--push-base`, the commit before the push) draws, never every screen.
+Its pull request already pictured those; the nightly run (test.yml's schedule) pictures every screen.
+
+A manual run given a base (`--base`, the `base` input of test.yml) is planned like a pull request: dependabot-licences.yml starts one for the commit it
 adds to a Dependabot branch, which its own push cannot trigger.
 
 For a pull request, the changed files are `git diff --name-only --no-renames BASE...HEAD` (the whole
 pull request, not the last push; a moved file counts at its old path and its new one). A file counts as:
 
+    site      site/ (the landing page)
     docs      *.md, or anything under docs/
     gateway   suslik/ outside suslik/meetings/
     meetings  suslik/meetings/
     go        telegram-backup/tools/
     code      everything else
 
+A pull request that changes only docs and site/ runs no unit shards: site/ is read by no Python test
+(tests/test_ci_changes.py keeps it so), and the docs only by the tests DOCS_TESTS finds, which run in one
+job. Every push to main and the nightly run run all of them.
+
 The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check),
-under site/ (the landing page, built and tested in its page job), under tests/setup-e2e/ (its page job drives
+under tests/setup-e2e/ (its page job drives
 the page with that harness), and for the server's files the page
 is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
 The harness job runs for tests/setup-e2e/ and what the harness reads: the page's sources (setup/), the release
@@ -50,9 +63,11 @@ every pull request that changed code: twice the unit jobs, for a difference main
 from __future__ import annotations
 
 import argparse
+import glob
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -68,7 +83,7 @@ PYTHON_FILES = {"requirements-dev.txt", "requirements-dev.in", "stack/scheduler/
 CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scripts/ci-changes.py",
             "scripts/dev", "Makefile", "scripts/ci-tmpfs.sh",
             ".github/workflows/setup.yml"}
-SETUP_PREFIXES = ("setup/", "site/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/",
+SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/",
                   "scripts/ci-containers.sh",
                   # the look and the mascot the page is built with, and the server's page held to the same look
                   "suslik/assets/look.css", "suslik/assets/mascot.webp", "suslik/src/pair-page.js")
@@ -88,7 +103,7 @@ HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "
 # The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:
 # a page module pictures the screens it draws, a file with no pixels of its own pictures only the smoke screens, and
 # anything else (the look, the layout, the shared UI, the build, the suite itself, a file not listed) every screen.
-# The full suite (every screen at every width, the banding and edge checks) runs on every push to main.
+# The full suite (every screen at every width, the banding and edge checks) runs nightly (push_visual).
 VISUAL_SMOKE = ("hero", "done")
 VISUAL_SCREENS = {
     "setup/src/hero.js": ("hero",), "setup/src/resume.js": ("hero",), "setup/src/prerelease.js": ("hero",),
@@ -107,7 +122,7 @@ VISUAL_SCREENS = {
 }
 # No pixels of their own: the gate, the page's unit tests, the wire and network code, the harness and the landing page.
 VISUAL_NONE = ("setup/gate/", "setup/test/", "setup/check-network.mjs", "setup/src/wire.js", "setup/src/api.js",
-               "setup/src/base32.js", "setup/src/gate-host.js", "site/", "tests/setup-e2e/", "scripts/ci-zbar.sh",
+               "setup/src/base32.js", "setup/src/gate-host.js", "tests/setup-e2e/", "scripts/ci-zbar.sh",
                "scripts/ci-containers.sh", "suslik/src/pair-page.js")
 
 
@@ -126,6 +141,46 @@ def visual(changed: list[str] | None) -> str:
     return " ".join(sorted(screens))
 
 
+SITE_PREFIX = "site/"
+# The areas a pull request may change and still run no unit shards (only the tests that read its docs).
+LIGHT_AREAS = {"docs", "site"}
+# A test reads a doc when its code (comments aside), or a helper module of tests/ or a script it names, names the
+# doc's file, or when the test itself walks the whole tree or globs Markdown. Over-inclusive on purpose: a doc only a test
+# outside this set reads is still checked on main, minutes later, and every night.
+DOCS_TESTS_MAX = 60
+TREE_WIDE = re.compile(r"ls-files|os\.walk\(|\*\.md\b")
+
+
+def _code(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return "\n".join(line for line in f if not line.lstrip().startswith("#"))
+    except OSError:
+        return ""
+
+
+def docs_tests(changed: list[str], root: str = None) -> list[str]:
+    """The test files (tests/test_*.py, sorted) that may read one of the changed docs."""
+    root = root or ROOT
+    names = {os.path.basename(p) for p in changed}
+
+    def names_one(code: str) -> bool:
+        return any(n in code for n in names)
+
+    tests = sorted(glob.glob(os.path.join(root, "tests", "test_*.py")))
+    # the helpers and scripts that name a changed doc (their tree walks are over data, not over the repository)
+    helpers = [p for p in glob.glob(os.path.join(root, "tests", "*.py")) if p not in tests]
+    helpers += glob.glob(os.path.join(root, "scripts", "*.py")) + glob.glob(os.path.join(root, "scripts", "*.sh"))
+    readers = {os.path.splitext(os.path.basename(p))[0] for p in helpers if names_one(_code(p))}
+    readers.discard("conftest")       # every test loads it: it reads no doc (tests/test_ci_changes.py)
+    out = []
+    for path in tests:
+        code = _code(path)
+        if TREE_WIDE.search(code) or names_one(code) or any(re.search(r"\b" + re.escape(r) + r"\b", code) for r in readers):
+            out.append(os.path.relpath(path, root).replace(os.sep, "/"))
+    return out
+
+
 # A change to any of these rebuilds and rescans every image.
 IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scripts/ci-image-scan.sh",
                "scripts/pins.py"}
@@ -134,6 +189,8 @@ IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scrip
 def area(path: str) -> str:
     if path.startswith("suslik/meetings/"):
         return "meetings"
+    if path.startswith(SITE_PREFIX):
+        return "site"
     if path.endswith(".md") or path.startswith("docs/"):
         return "docs"
     if path.startswith("suslik/"):
@@ -155,12 +212,18 @@ def _under(path: str, context: str) -> bool:
     return path.startswith(context.rstrip("/") + "/")
 
 
+def push_visual(changed: list[str] | None) -> str:
+    """A push to main pictures the smoke screens and those its diff draws, never every screen (the nightly run does)."""
+    v = visual(changed) if changed is not None else "all"
+    return " ".join(sorted(VISUAL_SMOKE)) if v == "all" else v
+
+
 def plan(changed: list[str] | None, head_images: list[dict], base_images: list[dict] | None = None) -> dict:
     """What to run. `changed` is None when everything runs (not a pull request, or no base)."""
     if changed is None:
-        return {"pythons": PYTHONS, "shards": SHARD_SPECS, "gateway": True, "meetings": True,
-                "compose": True, "go": True, "setup": True, "harness": True, "install": True, "images": [],
-                "visual": "all"}
+        return {"pythons": PYTHONS, "shards": SHARD_SPECS, "pytests": "", "gateway": True, "meetings": True,
+                "compose": True, "go": True, "setup": True, "harness": True, "site": True, "install": True,
+                "images": [], "visual": "all"}
     areas = {area(p) for p in changed}
     ci = any(p in CI_FILES for p in changed)
     built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
@@ -168,15 +231,21 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     every_image = any(p in IMAGE_FILES for p in changed)
     images = [i for i in head_images
               if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)]
+    light = bool(areas) and areas <= LIGHT_AREAS and not ci
+    pytests = docs_tests([p for p in changed if area(p) == "docs"]) if light and "docs" in areas else []
+    if len(pytests) > DOCS_TESTS_MAX:       # most of the suite: its shards are quicker than one job
+        light, pytests = False, []
     return {
         "pythons": PYTHONS if any(p in PYTHON_FILES for p in changed) else PYTHONS[-1:],
-        "shards": SHARD_SPECS,
+        "shards": (["1/1"] if pytests else []) if light else SHARD_SPECS,
+        "pytests": " ".join(pytests),
         "gateway": ci or "gateway" in areas,
         "meetings": ci or "meetings" in areas,
         "compose": ci or any(p.startswith(COMPOSE_PREFIXES) for p in built),
         "go": ci or "go" in areas,
         "setup": ci or any(p.startswith(SETUP_PREFIXES) for p in changed),
         "harness": ci or any(p.startswith(HARNESS_PREFIXES) for p in changed),
+        "site": ci or "site" in areas,
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
         "images": images,
         "visual": visual(changed),
@@ -213,6 +282,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--event", required=True)
     ap.add_argument("--base", default="")
+    ap.add_argument("--push-base", default="", help="a push's commit before it: the screens its diff draws")
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--summary")
     a = ap.parse_args(argv)
@@ -227,8 +297,16 @@ def main(argv: list[str]) -> int:
             print(f"ci-changes: cannot read the base {a.base} ({e.stderr.strip()}); running everything", file=sys.stderr)
             changed = None
     p = plan(changed, head_images, base_images)
+    if a.event == "push" and changed is None:
+        pushed = None
+        if a.push_base and not set(a.push_base) <= {"0"}:
+            try:
+                pushed = changed_files(a.push_base, a.head)
+            except subprocess.CalledProcessError as e:
+                print(f"ci-changes: cannot read the push's base {a.push_base} ({e.stderr.strip()})", file=sys.stderr)
+        p["visual"] = push_visual(pushed)
     for key, value in p.items():
-        print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key == 'visual' else str(value).lower()}")
+        print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests') else str(value).lower()}")
     if a.summary:
         with open(a.summary, "a", encoding="utf-8") as f:
             f.write("### What this run checks\n\n")
@@ -238,12 +316,17 @@ def main(argv: list[str]) -> int:
             else:
                 f.write(f"{len(changed)} changed file(s), areas: {', '.join(sorted({area(x) for x in changed})) or 'none'}.\n\n")
             f.write("| job | runs |\n|---|---|\n")
-            f.write(f"| unit tests | python {', '.join(p['pythons'])}, {len(p['shards'])} shards each |\n")
-            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "install"):
+            if not p["shards"]:
+                f.write("| unit tests | none: no Python test reads what changed |\n")
+            elif p["pytests"]:
+                f.write(f"| unit tests | python {', '.join(p['pythons'])}, the {len(p['pytests'].split())} test files that read the changed docs |\n")
+            else:
+                f.write(f"| unit tests | python {', '.join(p['pythons'])}, {len(p['shards'])} shards each |\n")
+            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install"):
                 f.write(f"| {key} | {'yes' if p[key] else 'no'} |\n")
             f.write(f"| images | {', '.join(i['name'] for i in p['images']) or 'none'} |\n")
             if p["setup"]:
-                f.write(f"| setup page screens pictured | {p['visual']}{'' if p['visual'] == 'all' else ' (every screen on main)'} |\n")
+                f.write(f"| setup page screens pictured | {p['visual']}{'' if p['visual'] == 'all' else ' (every screen nightly)'} |\n")
     return 0
 
 

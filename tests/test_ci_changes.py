@@ -36,7 +36,56 @@ def test_not_a_pull_request_runs_everything():
 
 def test_a_docs_only_change_runs_the_suite_once_and_nothing_heavy():
     p = plan("docs/INSTALL.md", "README.md", "graph-tools/CONTEXT_ENGINE.md")
-    assert p["pythons"] == ["3.12"] and ran(p) == set()
+    assert p["pythons"] == ["3.12"] and ran(p) == set() and not p["site"]
+    # one job, of the test files that read those docs
+    assert p["shards"] == ["1/1"] and 0 < len(p["pytests"].split()) <= cc.DOCS_TESTS_MAX
+
+
+def test_a_docs_change_runs_the_tests_that_name_the_doc_and_those_that_walk_the_tree(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "scripts").mkdir()
+    for name, body in {"test_names_it.py": 'open("docs/GUIDE.md")\n',
+                       "test_by_helper.py": "import readme_helper\n",
+                       "test_walks.py": 'subprocess.run(["git", "ls-files"])\n',
+                       "test_globs.py": 'ROOT.glob("*.md")\n',
+                       "test_by_script.py": 'run("scripts/docs_check.py")\n',
+                       "test_comment_only.py": "# docs/GUIDE.md says so\nx = 1\n",
+                       "test_unrelated.py": "x = 1\n",
+                       "readme_helper.py": 'GUIDE = "GUIDE.md"\n'}.items():
+        (tmp_path / "tests" / name).write_text(body)
+    (tmp_path / "scripts" / "docs_check.py").write_text('open("docs/GUIDE.md")\n')
+    assert cc.docs_tests(["docs/GUIDE.md"], str(tmp_path)) == [
+        "tests/test_by_helper.py", "tests/test_by_script.py", "tests/test_globs.py", "tests/test_names_it.py",
+        "tests/test_walks.py"]
+
+
+def test_the_docs_tests_are_real_test_files_and_a_doc_named_in_one_selects_it():
+    picked = cc.docs_tests(["docs/NO_VOCABULARIES.md"])
+    assert all(os.path.isfile(os.path.join(ROOT, f)) and re.fullmatch(r"tests/test_\w+\.py", f) for f in picked)
+    assert "tests/test_check_vocabularies.py" in picked
+
+
+def test_a_landing_page_change_runs_the_site_job_and_no_unit_shard():
+    p = plan("site/index.html", "site/style.css", "site/img/x.webp")
+    assert p["site"] and p["shards"] == [] and p["pytests"] == "" and ran(p) == set()
+    # with docs: only the docs' tests
+    p = plan("site/index.html", "docs/INSTALL.md")
+    assert p["site"] and p["shards"] == ["1/1"] and p["pytests"] and ran(p) == set()
+    # with anything else: the whole suite
+    assert plan("site/index.html", "scripts/check_vocabularies.py")["shards"] == cc.SHARD_SPECS
+    assert not plan("suslik/src/server.js")["site"] and plan(".github/workflows/test.yml")["site"]
+    assert cc.plan(None, IMAGES)["site"] is True
+
+
+def test_no_python_test_reads_the_landing_page():
+    # what makes a site/-only pull request safe to run no unit shard: tests/test_*.py and the helpers of tests/ never
+    # name site/ (its own tests are site/test/, run by the site job)
+    site = re.compile(r"""(?<![\w.-])site/(?!test/)|["']site["']\s*[,)/]""")
+    for path in sorted(glob.glob(os.path.join(ROOT, "tests", "*.py"))):
+        if os.path.basename(path) in ("test_ci_changes.py", "test_ci_tools.py", "test_workflows.py", "test_ci_containers.py"):
+            continue                                  # they name site/ as a path to plan or a job, not a file they read
+        code = cc._code(path)
+        assert not site.search(code), f"{os.path.relpath(path, ROOT)} reads site/: drop site/ from scripts/ci-changes.py LIGHT_AREAS"
 
 
 def test_a_gateway_change_runs_the_gateway_suite_only():
@@ -106,7 +155,14 @@ def test_a_moved_file_s_old_path_only_adds_jobs():
             one, both = gateway_plan(new), gateway_plan(new, old)
             assert ran(one) <= ran(both) and set(one["pythons"]) <= set(both["pythons"]), (old, new)
             assert both["harness"] or not one["harness"], (old, new)
-            assert one["shards"] == both["shards"], (old, new)
+            assert _unit_cover(one) <= _unit_cover(both), (old, new)
+            if one["pytests"] and both["pytests"]:
+                assert set(one["pytests"].split()) <= set(both["pytests"].split()), (old, new)
+
+
+def _unit_cover(p):
+    """How much of the unit suite a plan runs: none, the docs' tests, every shard."""
+    return 2 if p["shards"] == cc.SHARD_SPECS and not p["pytests"] else 1 if p["shards"] else 0
 
 
 def text(path):
@@ -250,7 +306,8 @@ def test_the_cli_prints_every_output_on_a_real_diff():
     out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push"],
                          capture_output=True, text=True, check=True).stdout
     keys = {line.split("=", 1)[0] for line in out.splitlines()}
-    assert keys == {"pythons", "shards", "gateway", "meetings", "compose", "go", "setup", "harness", "install", "images", "visual"}
+    assert keys == {"pythons", "shards", "pytests", "gateway", "meetings", "compose", "go", "setup", "harness", "site",
+                    "install", "images", "visual"}
 
 
 def test_a_manual_run_given_a_base_is_planned_like_a_pull_request():
@@ -274,7 +331,7 @@ def test_every_test_file_lands_in_exactly_one_shard():
 
 
 # The setup page's pictures (setup/e2e/visual.spec.mjs): a pull request pictures the screens its changes draw, plus the
-# smoke screens; the look, the layout, the suite and anything not mapped picture every screen; main pictures all.
+# smoke screens; the look, the layout, the suite and anything not mapped picture every screen; the nightly run all.
 def _states():
     with open(os.path.join(ROOT, "setup", "e2e", "visual.spec.mjs"), encoding="utf-8") as f:
         text = f.read()
@@ -302,6 +359,21 @@ def test_a_pull_request_pictures_the_screens_it_draws_and_the_smoke_screens():
     assert plan("setup/src/mac.js")["visual"] == "done hero mac"
     assert plan("setup/gate/Gate/Rules.lean")["visual"] == "done hero"
     assert plan("site/index.html", "tests/setup-e2e/lib/page.mjs")["visual"] == "done hero"
+
+
+def test_a_push_to_main_never_pictures_every_screen_the_nightly_run_does():
+    # main's full set held the one browsers slot for 40 minutes while pull requests waited (12 Dec)
+    assert cc.push_visual(["setup/style.css"]) == "done hero" and cc.push_visual(None) == "done hero"
+    assert cc.push_visual(["setup/src/mac.js"]) == "done hero mac" and cc.push_visual(["README.md"]) == "done hero"
+    head = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    if head:
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push",
+                              "--push-base", "0" * 40], capture_output=True, text=True, check=True).stdout
+        p = dict(line.split("=", 1) for line in out.splitlines())
+        assert p["visual"] == "done hero" and p["setup"] == "true" and p["shards"] != "[]"
+        out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "schedule"],
+                             capture_output=True, text=True, check=True).stdout
+        assert "visual=all" in out.splitlines()
 
 
 def test_the_look_the_layout_the_suite_and_main_picture_every_screen():
