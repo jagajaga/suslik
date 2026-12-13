@@ -91,8 +91,10 @@ done
 if [ "$ok" != "1" ]; then
   # diagnose: is the backup simply MID-UPLOAD on Drive (incomplete) vs genuinely gone?
   uploading=0
+  # grep reads the whole listing (not -q): stopping at the first match closed the pipe under a listing still being
+  # written, and with pipefail its broken pipe read as "not found".
   if WHATSAPP_BACKUP_NAME="$N" WHATSAPP_APP="$APP" LIST_ONLY=1 python /work/whatsapp-importer/wabdd_download.py \
-       --master-token "$MASTER" --output "$OUT" --include-uploading 2>&1 | grep -q "$N"; then
+       --master-token "$MASTER" --output "$OUT" --include-uploading 2>&1 | grep "$N" >/dev/null; then
     echo "[$N] backup is MID-UPLOAD/incomplete on Drive (wabdd skips partial backups). Not downloaded —"
     echo "     finish a WhatsApp backup on that phone (Settings→Chats→Backup→Back up), then it'll sync."
     # wabdd said so itself: the phone has not finished uploading it (not a failure of the import)
