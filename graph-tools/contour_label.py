@@ -30,6 +30,8 @@ low, the contour list as a cached prefix: about $0.00003 per fact and $0.0002 pe
 
     python contour_label.py run [--max-usd X]     the scheduled pass (quiet when nothing changed)
     python contour_label.py estimate               counts and the estimate only (no model call)
+    python contour_label.py loop [--every 180]     run, then again every so many seconds (an instance with no
+                                                   scheduler, such as the experimental one, runs it as a service)
 """
 from __future__ import annotations
 
@@ -757,15 +759,16 @@ def estimate_census(census: dict, model: Model) -> float:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=["run", "estimate"])
+    ap.add_argument("cmd", choices=["run", "estimate", "loop"])
+    ap.add_argument("--every", type=int, default=180, help="loop: seconds between runs")
     ap.add_argument("--max-usd", type=float, default=None, help="this run's budget (default CONTOUR_LABEL_RUN_USD)")
     a = ap.parse_args(argv)
     sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or "/opt/mybot/config")
     import instance_settings as settings  # noqa: E402
     owner = settings.get("OWNER_FIRST_NAME") or settings.get("OWNER_NAME") or ""
     langs = settings.get_list("OWNER_LANGUAGES") or ["en"]
-    model = model_from_settings("label") if a.cmd == "run" else None
-    propose = model_from_settings("propose") if a.cmd == "run" else None
+    model = model_from_settings("label") if a.cmd != "estimate" else None
+    propose = model_from_settings("propose") if a.cmd != "estimate" else None
     job = Job(Graph(), model, Sources(), propose_model=propose, owner=owner, lang=langs[0],
               run_usd=a.max_usd if a.max_usd is not None else RUN_USD)
     if a.cmd == "estimate":
@@ -775,6 +778,15 @@ def main(argv=None) -> int:
         write_json(job.labels_dir / "status.json", st)
         print(json.dumps(st["everything"]))
         return 0
+    if a.cmd == "loop":
+        while True:
+            try:
+                st = job.run()
+                if st is not None:
+                    log(f"pass: {json.dumps(st['last_run'])}")
+            except Exception as e:  # noqa: BLE001  one failed pass must not end the service; the next one retries
+                log(f"pass failed: {type(e).__name__}: {e}")
+            time.sleep(max(30, a.every))
     st = job.run()
     if st is None:
         print("RESULT 0 item")
