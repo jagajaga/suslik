@@ -145,7 +145,9 @@ takes it to be the hardened layout (`STACK_LAYOUT=hardened`): the repository's "
 - root on the host;
 - the three holders of `docker-proxy`: the scheduler, `suslik-connect`, and `selfadmin` (gated by its approval: the
   owner's TOTP, or a session where configured);
-- **public-edge**, the existing Caddy that terminates all public TLS.
+- **public-edge**, the existing Caddy that terminates all public TLS;
+- **the `backup` container**, which runs as `PUID` with `DATA_DIR` mounted and egress, so it can read every component
+  key, `mls-secrets/` and `core-open/`. "Not backed up" is an exclude list, not access control.
 
 The `docker-proxy` holders mount the checkout or `DATA_DIR` read-write and can start containers ([SECURITY.md "The
 scheduler"](SECURITY.md#the-scheduler): "a job can still do anything to this installation"). public-edge sees every
@@ -188,7 +190,9 @@ flowchart LR
 | **desk-gate** | `frontdesk/`, gate entry point | service, module `circles` | `desk-public`, `desk-core` | Writes `queue/`: asks and answers until `ask_ttl`, passkey public keys, push subscriptions, its released-dates ledger. Reads `anchor/`, `pub/`, `log/approvers/`, `log/askers/`, `log/release/` (which also holds the owner's display name), `release-head/` and the image's templates. **No release store, no `circles.db`, no `changes` log, no other names** |
 | **desk-core** | `frontdesk/`, core entry point | service, module `circles` | `desk`, `desk-core`, `desk-llm` | Writes `core/` (`circles.db`), `core-open/` (open asks' clear text, not backed up), all of `log/`, and `check-in/`. Reads `release/`, `days/`, `check-out/`, `digest/` (to relay), `marks/` (to relay) and `anchor/` |
 | **desk-llm** | `frontdesk/`, parser entry point | service, module `circles`; a fresh worker process per request | `desk-llm` only | no database and **no provider key**; one read-only mount, a directory holding only its bearer for desk-llm-proxy |
-| **desk-llm-proxy** | `frontdesk/`, proxy entry point | service, module `circles` | `desk-llm` | the model API key, its component key. Reads `anchor/`, `log/approvers/` and `log/askers/`. Accepts only desk-llm's bearer. It builds each provider request itself: one of three system prompts pinned by hash in its image (parse, and two independent translations), exactly one user message byte-equal to a text that carries a valid asker assertion, peer co-signature, or owner signature (for previews), the pinned model and fixed limits, and nothing else. It refuses `owner_only` asks, allows at most one parse and two translations per signed text, keeping only hashes of what it has served, pruned at
+| **desk-llm-proxy** | `frontdesk/`, proxy entry point | service, module `circles` | `desk-llm` | the model API key, its component key. Reads `anchor/`, `log/approvers/` and `log/askers/`. Accepts only desk-llm's bearer. It builds each provider request itself: one of three system prompts pinned by hash in its image (parse, and two independent translations), exactly one user message byte-equal to a text that carries a valid asker assertion, peer co-signature, or owner signature (for previews), the pinned model and fixed limits, and nothing else. It adds a fixed-format preamble it builds itself: today's date from its own clock, `tz` and `lang` from the signed
+ask, and the owner's language from a signed `log/release/` record; any such field supplied by desk-core is refused. It
+refuses `owner_only` asks, allows at most one parse and two translations per signed text, keeping only hashes of what it has served, pruned at
 `ask_ttl`, and signs the schema-checked parse, bound to the text's hash. Its only way out is desk-egress, to the provider's host |
 | **federation** | `federation/` (Rust, openmls) | service, module `federation` (phase 4) | `desk-public`, `desk` | MLS state, in two files (section 10.10). Reads `anchor/`, `log/approvers/`, `log/askers/`, `log/release/` and `release-head/`. Outbound only through desk-egress |
 | **fed-signer** | `federation/`, signer entry point | service, module `federation` | **none** (`network_mode: none`); a Unix socket on a volume shared with federation | the root key, under a UID of its own. Reads `anchor/`, `log/approvers/`, `log/askers/`, `log/release/`, `release-head/` and the image's templates. Keeps its own mark |
@@ -214,7 +218,7 @@ never modified afterwards. Readers open it immutable, check the path's inode, an
 | `calendar/` | the scheduler's raw calendar fetch (`calendar-horizon`), read only by the day signer, contour-label and draft-check | no |
 | `registry/` | a new run-on-demand service in the `jobs` profile, run as a step of `link-people`, with the registry mounted: merges, splits and folded names. Not graph-tools, which the assistant reaches | no |
 | `queue/` | desk-gate | no |
-| `digest/export/`, `digest/horizon/` | desk-export and calendar-horizon respectively: the calendar and trip questions, sealed to the approver devices | no |
+| `digest/export/`, `digest/horizon/` | desk-export and the day signer respectively: the calendar and trip questions, sealed to the approver devices | no |
 | `log/names/` | desk-core: a names-only snapshot for graph-tools | no |
 | `mls-durable/`, `mls-secrets/` | federation (section 10.10) | the first only |
 | the tip file | federation | no |
@@ -641,13 +645,18 @@ busy/free bit. Below, "desk-export" means whichever of the two signs the row in 
    that chain to the genesis, and refuses any log behind its mark. From the logs it computes the policies, widenings,
    statements and quotable marks with their receivers, calendars, trips and working hours. It enforces
    unsorted, `mentions_others`, `never_out` and the precision caps itself.
-2. **Calendars.** The `calendar-horizon` job verifies the logs itself, and writes to `calendar/`:
-   - the **full list** of calendars (id, account, display name, access role), unfiltered;
-   - events with their details for the calendars the owner marked as his own;
-   - events of not-yet-classified calendars as start and end times only.
+2. **Calendars.** The scheduler's `calendar-horizon` fetch writes the raw export to `calendar/`: the full calendar list
+   (id, account, display name, access role) and every event. It holds no key and never parses the logs. The **day
+   signer** then verifies the logs and applies the owner's classification:
+   - events with their details count only for calendars the owner marked as his own (and shared ones, as below);
+   - events of not-yet-classified calendars count as start and end times only.
+
+   contour-label also verifies the logs, and labels only events on "mine" calendars, plus events on shared calendars
+   that the owner organised or answered. It never sends events from unclassified or "not mine" calendars to the
+   extraction provider.
 
    The calendar and trip questions ("Is this your calendar?", "Is this a trip?", new events) are written by
-   calendar-horizon and desk-export to `digest/`, **signed** with their component keys (bound to the device and a
+   the day signer and desk-export to `digest/`, **signed** with their component keys (bound to the device and a
    sequence number) and then sealed to the approver devices. The app verifies the signature, so desk-core cannot seal
    a question of its own. desk-core relays them without being
    able to read them, and the answers come back as signed changes.
@@ -798,10 +807,10 @@ everyone were told before.
   - the union of days and trips ("Dana would know you are away {from}–{to}");
   - weekly patterns built from events of allowed contours;
   - days that changed since this reader was last told.
-- **Hidden patterns are smoothed, not flagged.** desk-export looks for repeating patterns, with periods of one to four
+- **Hidden patterns are smoothed, not flagged.** the day signer looks for repeating patterns, with periods of one to four
   weeks and monthly, in a window of ±8 weeks around each day. These are properties of the calendar, not of the asked range, so asking one week at a time changes
   nothing.
-  - **Patterns from `never_out`, withheld-trip or `mentions_others` events.** desk-export shows that weekday and segment
+  - **Patterns from `never_out`, withheld-trip or `mentions_others` events.** The day signer shows that weekday and segment
     as busy in every week of the window, so the pattern reads as a standing commitment, and the card stays ready.
     Holding the card back would itself reveal the pattern, through which answers come late. Another person's weekly
     schedule therefore never shows as a pattern.
@@ -917,7 +926,7 @@ around the slot, as the policy allows. The request makes only a **pending propos
 **Accepting writes nothing to Google.** No front-desk component gets a path to `google-actions`, whose sidecar gives
 any caller outside its fenced subnets every verb, mail included. Instead:
 
-- the accepted slot becomes an owner-signed record in `log/release/`. The day signer counts it as busy, and as seen,
+- the accepted slot becomes an owner-signed, salted record in `log/content/`. The day signer counts it as busy, and as seen,
   until a matching calendar event appears or the date passes, so later availability is right on every app;
 - the app then offers "Add to calendar" through the phone's or the Mac's own calendar, with a title from a
   language-pack template holding only the slot and the asker's signed display name. This is a client action, listed
@@ -984,7 +993,7 @@ is missing, and never makes keys.)
 Settings offers "New recovery code", which needs the **current** code:
 
 - the app derives the old recovery approver key from it, and makes a new code, a new recovery approver key, a new
-  recovery X25519 pair, a **new audit key** and a new blob;
+  recovery X-Wing key pair, a **new audit key** and a new blob;
 - it signs a `recovery.rotate` record **with the old recovery approver key**. The record revokes the old recovery
   approver, and publishes the new recovery public key and the new audit public key;
 - every device is told. The rotation takes effect after 24 hours unless an approver cancels it. If it is also signed
@@ -1062,7 +1071,9 @@ recovery key takes effect only after 72 hours, and another such approver can can
 - **A device can never cancel a change that revokes it**, and while its own revocation is pending it can cancel
   nothing at all.
 - **A recovery-key revocation takes effect at once** against any approver that revoked another approver within the
-  last 72 hours, which is what a phone thief does first.
+  last 72 hours, which is what a phone thief does first. Against a quiet thief it **suspends** the target at once: it
+  can no longer sign sends, widenings, invites or marks. Only the full removal waits the 72 hours. A provisional device
+  may post "stop all release" and asker revocations on the direct path.
 - **The recovery approver can cancel a pending "Replace the recovery code".**
 
 So a stolen code alone cannot evict the owner's devices quickly, and a stolen phone alone is undone by the code. If both
@@ -1756,7 +1767,7 @@ AEAD nonces, so nonce reuse is not the main harm.
   - **The extraction provider** (contour-label) sees the owner's contour names and descriptions, and the items it
     labels, as feeders already send items today. That now includes **future** calendar events up to a year ahead,
     which feeders never sent: only title, time, location field and a count of other attendees (never their
-    identities), and only for calendars the owner has switched on for labelling. It also sees the starter-set sample, and the source descriptions used
+    identities), and only for events on calendars the owner classified as his own, or shared events he organised or answered. It also sees the starter-set sample, and the source descriptions used
     for floor suggestions. Circle suggestions use no model.
   - **The owner's previews** ("What would Dana get for…?") go to desk-llm's provider like a question.
   - **The owner's own outgoing asks** are parsed by the *peer's* provider, which the owner does not control. The ask
@@ -1906,7 +1917,9 @@ so the address-room test counts them.
 
 - **`DESK_LLM_API_KEY`** is a new key in `secrets.env`, in its own scope, read only by desk-llm-proxy (`scripts/stack-init.py`
   `SCOPES` and `SCOPE_SERVICES`).
-  - It is not in suslik-connect's key catalog, and the web secrets panel gains a refusal for it.
+  - It is not in suslik-connect's key catalog and not in `secrets.template.env`, so no app-staged path offers it. The
+    refusal sits where secrets are written, in `scripts/apply-staged-secrets.py`, and in `selfadmin/appops.py`'s
+    app-staged path, each with a test.
   - It is set by `./install secret`, or, on servers without a shell, by an approver-signed `secret.set` for this one
     key. That is a new suslik-connect route, separate from its key catalog, which reads `anchor/` and `log/approvers/` and
     applies the key only after verifying the signature against the chain.
@@ -2428,7 +2441,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | W9 | **The router's effect on fact accuracy.** The owner estimates about 80% today, by his own measure; [MEMORY.md](MEMORY.md) reports other measures on other sets | no claim of improvement; phase 5 measures before and after, per profile, on the private set; quotes are shown in the original | filtering by contour can drop the item that held the answer, so the answer is less complete. That is the price of least privilege |
 | W10 | **A compromised gateway** | it cannot enrol approvers or components, forge or reword cards, fake marks, release anything, or set the desk's model key; the recovery code never passes through it; narrowings can bypass it | it can hide, delay or dismiss asks; it reads every open ask's question, drafts and quotes as they pass to the apps, and the names in the logs; it can capture a trust-on-first-use genesis or component enrolment run from the apps (but never the recovery code) |
 | W11 | **The shared Bolt user** of the three run-on-demand jobs | short-lived jobs; desk-export signs only quote rows, checked against owner-signed hashes; day states come from the day signer, which has no graph access; phase 5 moves separate contours out of reach | any of them, compromised, can read, change or delete the whole main graph; contour-label could send the graph out (section 12a); a compromised day signer could encode calendar-derived bits in busy/free states within what policy allows |
-| W12 | **A forwarded or intercepted invite** | single use, consumed only when a passkey is created; the token in the fragment; commit-then-reveal confirmation; no drafts until confirmed | whoever opens it first can ask, and gets hand-written answers if the owner confirms without checking the code with the real person |
+| W12 | **A forwarded or intercepted invite** (the code stops forwarding and passive interception, not a live relay by someone who controls the channel; hand the invite over in person or by QR for close circles) | single use, consumed only when a passkey is created; the token in the fragment; commit-then-reveal confirmation; no drafts until confirmed | whoever opens it first can ask, and gets hand-written answers if the owner confirms without checking the code with the real person |
 | W13 | **The asker page and the sslip.io name** | a static, self-verifying page from public-edge; forced headers on `/v1/*`; a strict CSP; no third-party code; `__Host-` cookies; an exact RP ID; a per-ask assertion; D18 | the DNS operator of sslip.io or nip.io could take over the names; the host is in CT logs; the IP is visible; a compromised public-edge can phish |
 | W14 | **MLS state misuse** after a restore or a bug | one owner; atomic transactions across the two files; epoch secrets out of the backup by default; the tip, the start check, and an Update before sending; rejoin with both owners; peer-side detection | a restore while no member is reachable leaves groups receive-only until one is |
 | W15 | **The model providers** | the parser sees only signed questions; askers can opt out entirely; desk-llm's own key through a checking proxy; zero retention where offered | the provider reads the questions, as with every model call (section 10.11 lists every path) |
@@ -2791,3 +2804,16 @@ cut off by a usage limit and are covered again in round 11. Every blocker and hi
   - app protocol versions;
   - iPhone offline gaps stated;
   - circle-group answers drafted over signed slices.
+
+**Round 14**: 0 blockers, 0 high, 16 medium, about 25 low. Fresh reviewers on all five angles found no blocker and no
+high, so the review rounds stop here. The clearest mediums were fixed anyway:
+
+- the calendar pipeline is described one way throughout (a raw fetch, then the day signer);
+- accepted slots live in `log/content/`;
+- the `DESK_LLM_API_KEY` refusal sits where secrets are written;
+- the backup container is named in the trust boundary;
+- a recovery-key revocation suspends a quiet thief at once;
+- the parser gets today's date from the proxy's own preamble;
+- W12 says what the confirmation code does not stop.
+
+The rest are listed in the PR for the owner.
