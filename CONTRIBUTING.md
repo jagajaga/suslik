@@ -111,6 +111,16 @@ they draw:
 `suslik/test/sources.test.js` fails on a dated or jargon `why` or `behind` sentence, or a
 `state` that disagrees with the switch or the count.
 
+## Every app has every feature
+
+A new user-facing feature lands on all three apps (Android, Mac, iPhone) in the same set of
+pull requests, or `suslik/features.yml` says, for each app that lacks it, either that it is
+app-specific on purpose (`platform_specific`, with the reason) or that it is a gap: `missing`
+or `partial` with `<app>_deferred:` naming an open issue in that app's repository. Every app's
+README lists its gaps by id, so the count goes down only by landing them. A new gateway route
+goes into the feature's `gateway:` (or `gateway_internal:`, saying why no app shows it); CI fails
+on a route nobody named. Rules: [suslik/docs/FEATURES.md](suslik/docs/FEATURES.md).
+
 ## Commits and pull requests
 
 Commit subjects: `type(scope): lowercase imperative phrase`

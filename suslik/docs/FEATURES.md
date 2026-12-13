@@ -1,53 +1,63 @@
 # Feature registry: the Android, Mac and iPhone apps stay the same
 
-**Rule: a feature lands on every app, or the registry says why not.**
+**Rule: every app has every feature.** A new user-facing feature lands on Android, the Mac and the iPhone together,
+or the registry says, for each app that lacks it, one of two things:
 
-[`features.yml`](../features.yml) is the one list of user-visible Suslik features. Each has a stable id
-(`chat.comments.selection`), a one-line title and a status per platform (`android`, `mac`, `ios`): `done`,
-`partial`, `missing` or `n/a`. It lives here because every app talks to this gateway and a cross-app feature usually
-changes it too.
+- it is **app-specific on purpose**: `platform_specific` on the apps it doesn't belong to, with the feature's
+  `platform_specific: <reason>` (the Mac's menu bar, Android's recorder folder, the App Store updating the iPhone app);
+- it is a **gap being worked on**: `missing` or `partial`, with `<platform>_deferred: "jagajaga/<app repo>#N <what>"`
+  naming an open issue in that app's repository (Android: `jagajaga/suslik-android`; Mac and iPhone:
+  `jagajaga/suslik-mac`). CI checks that the issue is open, and every README lists the gaps by id, so the count only
+  goes down by landing the feature.
 
-## Why a platform lacks a feature
+Nothing else may differ. There is no "by design" gap and no `n/a`.
 
-A feature that is `missing` on a platform while another has it `done` or `partial` needs a reason for that platform:
-
-- `<platform>_by_design: <reason>`: it will never come there (for example `ios_by_design:` for a theme picker when
-  the app follows the system's look). When it makes no sense there at all, use `n/a` instead: no reason needed.
-- `<platform>_deferred: <work item>`: it comes later. Name the pull request or the work item
-  (`ios_deferred: "suslik-mac feat/ios-people: ..."`).
-
-`deferred:` or `by_design:` without a platform covers every platform that lacks the feature. A deferred reason may
-also explain a `partial` status. CI refuses a reason on a platform that is `done`, a deferred one on `n/a`, and both
-kinds for one platform.
+[`features.yml`](../features.yml) is the one list. Each feature is one user action with a stable id
+(`people.voices.sample_split`), a one-line title, a status per platform (`android`, `mac`, `ios`: `done`, `partial`,
+`missing` or `platform_specific`) and, when it talks to the server, the gateway routes it uses (`gateway:`). It lives
+here because every app talks to this gateway and a cross-app feature usually changes it too.
 
 ## What CI enforces
 
-`scripts/features.py` (Python 3.9 standard library):
+`scripts/features.py` (Python 3.9 standard library). Each rule has a test that breaks it
+(`tests/test_features_registry.py`).
 
-- here: the registry is well formed, ids are unique, and every gap has its reason (`python3 scripts/features.py
-  lint`, in the gateway job);
-- in each app (`check-features.sh` in the app repository's `scripts/`, on the self-hosted runners: the Linux build
-  server in the Android app's `ci.yml`, the Mac builder in the Mac app's `ci.yml`): the same rules, plus every feature
-  that is done/partial for that app has a `// feature: <id>` comment at its implementation, and every such comment
-  names a known id that is done/partial for that app.
+Here (`scripts/dev suslik gateway`, and the registry test in every Python run):
 
-The iPhone app lives in the Mac repository (`iOS/App`) and builds the code it shares with the Mac app
-(`Sources/SuslikUI`, `Sources/SuslikKit`). The Mac repository's guards run `features.py check --platform mac` over
-`Sources` and `features.py check --platform ios` over `iOS/App` and the shared code. A marker in the shared code serves
-both Apple apps: it may name a feature that is done/partial on either of them, and it counts for both. So set `ios:
-done` only when the iPhone app really shows the feature (its own screens, or a shared view its shell opens), not
-because the shared code has a marker.
+- the registry is well formed, ids are unique, every gap has its issue and every app-specific feature its reason
+  (`features.py lint`);
+- every route the gateway serves, and every route of the meetings service behind its proxy
+  (`/api/v1/meetings/<its path>`), is named by a feature's `gateway:` or listed in `gateway_internal:` with why no app
+  screen uses it; every route named there exists; a route registered with a path the reader cannot see fails
+  (`features.py lint --server .`);
+- every issue a deferral names is open (`features.py issues`, reads GitHub).
 
-The apps carry a vendored copy (`features.yml`, `scripts/features.py`), so their CI needs no network or token for the
-private jagajaga/suslik repo. The app's `check-features.sh` also compares the copy with this repo's `main` when it can
-fetch it (`gh` or a token): a difference is a warning, or an error with `SUSLIK_FEATURES_STRICT=1`.
+In each app (`check-features.sh` in the app repository, on its CI):
+
+- **markers in screen code only.** The screen that shows a feature carries `// feature: <id>`. Markers count only
+  in Android's `app/src/main/java/me/jagajaga/suslik/`, the Mac's `Sources/Suslik` and `Sources/SuslikUI`, and the
+  iPhone's `iOS/App` plus the SuslikUI files its screens open (directly or through other SuslikUI views). A marker in
+  Telegram X's code, `sus/` or `SuslikKit` is an error. Every feature done/partial on the app needs a marker there, and
+  every marker names a feature done/partial there (in SuslikUI: on either Apple app);
+- **gateway calls.** The app lists the routes it calls (`gateway-calls.txt` on Android, `gateway-calls-mac.txt` and
+  `gateway-calls-ios.txt` in the Mac repository). Each must be a route in the registry; calling a route whose features
+  are all missing or app-specific on that app fails (the registry is wrong); a feature done on the app whose routes
+  it never calls fails too;
+- **tests.** Every feature done on the app has a test tagged `// feature: <id>` in that app's tests (Android
+  `app/src/test`, `app/src/androidTest`, `sus/src/test`, `tests`; Mac `Tests`; iPhone `iOS/Tests`, `iOS/Flows`). For
+  now a warning listing the untested ones; `--strict-tests` makes it an error once the gaps are tagged;
+- **open issues** for that app's deferrals (`features.py issues --platform`);
+- **the vendored copy matches this repository's `main`**, strictly: a difference, or not being able to read `main`,
+  fails (`SUSLIK_FEATURES_STRICT=0` turns it into a warning for offline work).
 
 ## Shipping a feature
 
-1. Here: add or update the feature in `features.yml` (a status for every platform; `<platform>_deferred:` or
-   `<platform>_by_design:` for each side that does not get it). Merge to `main`.
-2. In each app: `sync-features.sh` (or `SUSLIK_SERVER_DIR=<jagajaga/suslik checkout> scripts/sync-features.sh`
-   there), put `// feature: <id>` above the code that implements it, run the app's `check-features.sh`, commit both.
-3. When another app catches up: set its status to `done`, drop its reason, sync and mark that app too.
+1. Here: add or update the feature in `features.yml` (a status for every platform; an issue for each app that does not
+   get it yet; its routes). Merge to `main`.
+2. In each app: `sync-features.sh` (`SUSLIK_SERVER_DIR=<jagajaga/suslik checkout>/suslik` to sync a local
+   branch), put `// feature: <id>` on the screen that shows it and on a test of it, list new routes in the app's
+   gateway calls file, run `check-features.sh`, commit.
+3. When an app catches up: set its status to `done`, drop its `_deferred`, close the issue when no other feature
+   names it, sync, mark.
 
-`scripts/parity-report [android|mac|ios]` prints each platform's gaps against the others.
+`scripts/parity-report [android|mac|ios]` prints each platform's gaps; `features.py table --platform P` the README table.

@@ -1,87 +1,135 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Suslik feature registry: lint, per-app marker check, parity report.
+"""Suslik feature registry: lint, the gateway's route map, per-app checks, parity report.
 
 The registry is suslik/features.yml in jagajaga/suslik (the one source of truth). The Android and Mac repos carry a
-vendored copy of features.yml and of this script (scripts/sync-features.sh refreshes both), so their CI works offline.
-The Mac repository also holds the iPhone app (iOS/App), and both Apple apps share Sources/SuslikUI and SuslikKit.
+vendored copy of features.yml and of this script (scripts/sync-features.sh refreshes both, and their CI fails when
+the copy differs from jagajaga/suslik's main). The Mac repository also holds the iPhone app (iOS/App).
 
-  features.py lint    [--registry features.yml]
-  features.py check   --platform android|mac|ios [--registry features.yml] [--root .] [--paths a b ...]
-  features.py report  [--registry features.yml] [--platform android|mac|ios]
-  features.py ids     [--registry features.yml]
+  features.py lint    [--registry features.yml] [--server DIR]   registry rules; with --server, every gateway route
+                                                                 is mapped to a feature or listed as internal
+  features.py routes  --server DIR                               the gateway's routes, read from its source
+  features.py check   --platform android|mac|ios [--root .] [--calls FILE] [--strict-tests]
+  features.py issues  [--platform P]…                            every deferral's issue is open (needs the network)
+  features.py report  [--platform P]                             each platform's gaps
+  features.py table   --platform P [--platform Q]                the README table: every gap id, then app-specific ones
+  features.py ids
 
-Rules (docs: "a feature lands on every app, or the registry says why not"):
-  1. every feature has a unique id, a title, and a status per platform (android, mac, ios): done | partial | missing | n/a
-  2. a feature that is done/partial on one platform and missing on another needs a reason for that platform:
-     `<platform>_by_design: <reason>` (it will never come there; prefer n/a when it makes no sense there) or
-     `<platform>_deferred: <work item>` (it comes later; name the PR or work item). `by_design:` / `deferred:`
-     without a platform cover every platform that lacks it. A deferred reason may also explain a partial status;
-     it is refused on a done or n/a platform, by_design on a done one, and both together for one platform.
-  3. (check) every feature done/partial on this platform has a `feature: <id>` comment in this platform's code
-  4. (check) every `feature: <id>` comment names a known id whose status on this platform is done/partial; in code
-     the Mac and iPhone apps share (Sources/SuslikUI, Sources/SuslikKit) done/partial on either Apple app is enough
+Rules (docs/FEATURES.md: "every app has every feature, or the registry says why not"):
+  1. every feature has a unique id, a title, and a status per platform (android, mac, ios):
+     done | partial | missing | platform_specific; at least one platform has it (done or partial).
+  2. only app-specific features may differ on purpose: `platform_specific` on a platform needs the feature's
+     `platform_specific: <reason>` (why it belongs to the other apps only: a Mac menu bar item, an Android tile).
+  3. every other gap (missing or partial) needs `<platform>_deferred: "jagajaga/<app repo>#N ..."`: an open issue in
+     that platform's app repository (Android: suslik-android; Mac and iPhone: suslik-mac). `issues` checks they are open.
+  4. (lint --server) every route the gateway serves, the meetings service behind its proxy included, is named in some
+     feature's `gateway:` or in `gateway_internal:`; every route named there exists.
+  5. (check) markers `// feature: <id>` count only in screen code (MARKER_PATHS): every feature done/partial on the
+     platform has one, every marker names a known id done/partial there (shared SuslikUI: on either Apple app), and
+     no marker sits in non-screen code. The iPhone counts iOS/App and the SuslikUI files its screens open.
+  6. (check --calls) the app's list of gateway calls: each is a gateway route; none belongs only to features that are
+     missing or platform_specific here; every feature done here that has routes has at least one of them called.
+  7. (check) every feature done on the platform has a test tagged `// feature: <id>` in that platform's tests
+     (TEST_PATHS); a warning, an error with --strict-tests.
 
-Python 3.9 standard library only (the owner's Mac runner has 3.9). The registry is a small YAML subset: a top-level
-`features:` list of flat maps with scalar values (plain, 'single' or "double" quoted). Comments with #.
+Python 3.9 standard library only (the Mac runner has 3.9). The registry is a small YAML subset: `version:`, a
+`features:` list of flat maps with scalar values (plain, 'single' or "double" quoted), and a `gateway_internal:` list
+of quoted scalars, each with a `# reason` comment. Comments with #.
 """
 import argparse
+import json
 import os
 import re
 import subprocess
 import sys
+import urllib.request
 
 PLATFORMS = ("android", "mac", "ios")
-STATUSES = ("done", "partial", "missing", "n/a")
+STATUSES = ("done", "partial", "missing", "platform_specific")
 HAS = ("done", "partial")
+GAP = ("missing", "partial")
 ID_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
-REASONS = ("deferred", "by_design")
-KEYS = ({"id", "title", "notes", "gateway"} | set(PLATFORMS) | set(REASONS)
-        | {"%s_%s" % (p, k) for p in PLATFORMS for k in ("notes",) + REASONS})
+KEYS = ({"id", "title", "notes", "gateway", "platform_specific"} | set(PLATFORMS)
+        | {"%s_%s" % (p, k) for p in PLATFORMS for k in ("notes", "deferred")})
+REPO = {"android": "jagajaga/suslik-android", "mac": "jagajaga/suslik-mac", "ios": "jagajaga/suslik-mac"}
+ISSUE_RE = re.compile(r"\b(jagajaga/suslik(?:-android|-mac)?)#(\d+)\b")
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "*")
 # A marker is a comment line: `// feature: a.b`, `// feature: a.b, c.d`, also inside /* */ or # comments.
 MARKER_RE = re.compile(r"^\s*(?://+|/\*+|\*|#)\s*feature:\s*([^\n*]+?)\s*(?:\*/)?\s*$")
 CODE_EXT = (".kt", ".java", ".swift")
-DEFAULT_PATHS = {
+TEST_EXT = CODE_EXT + (".py", ".sh")
+# Where markers are looked for, and where they count (screen code only). A marker in SCAN but outside SCREEN is an
+# error: move it to the screen that shows the feature.
+SCAN = {
     "android": ["app/src/main", "sus/src/main"],
-    "mac": ["Sources"],
-    # the iPhone shell, and the code it builds with the Mac app
+    "mac": ["Sources/Suslik", "Sources/SuslikUI", "Sources/SuslikKit"],
     "ios": ["iOS/App", "Sources/SuslikUI", "Sources/SuslikKit"],
 }
-# Code two apps build: a marker there may serve either of them (rule 4). Its markers still count for rule 3.
-SHARED = {
-    "mac": ("ios", ("Sources/SuslikUI/", "Sources/SuslikKit/")),
-    "ios": ("mac", ("Sources/SuslikUI/", "Sources/SuslikKit/")),
+SCREEN = {
+    "android": ("app/src/main/java/me/jagajaga/suslik/",),
+    "mac": ("Sources/Suslik/", "Sources/SuslikUI/"),
+    "ios": ("iOS/App/",),  # plus the SuslikUI files reachable from iOS/App (ios_screens)
 }
+SHARED_UI = "Sources/SuslikUI/"
+TEST_PATHS = {
+    "android": ["app/src/test", "app/src/androidTest", "sus/src/test", "tests"],
+    "mac": ["Tests"],
+    "ios": ["iOS/Tests", "iOS/Flows"],
+}
+CALLS = {"android": "gateway-calls.txt", "mac": "gateway-calls-mac.txt", "ios": "gateway-calls-ios.txt"}
 
 
 def scalar(v):
     v = v.strip()
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
-        q = v[0]
-        v = v[1:-1]
-        return v.replace("''", "'") if q == "'" else v.replace('\\"', '"')
+    if v[:1] in ("'", '"'):
+        q, i, out = v[0], 1, []
+        while i < len(v):
+            c = v[i]
+            if q == '"' and c == "\\" and i + 1 < len(v):
+                out.append(v[i + 1] if v[i + 1] == '"' else c + v[i + 1])
+                i += 2
+                continue
+            if c == q:
+                if q == "'" and v[i + 1:i + 2] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                return "".join(out)  # what follows is a comment
+            out.append(c)
+            i += 1
+        return v
     # strip a trailing comment from a plain scalar
     m = re.match(r"^(.*?)\s+#.*$", v)
     return m.group(1) if m else v
 
 
-def parse(path):
-    """Returns (features, errors). Each feature is a dict with '_line'."""
+def parse(path, internal=None):
+    """Returns (features, errors). Each feature is a dict with '_line'. `internal`, a list, gets the
+    gateway_internal entries as (text, line, reason)."""
     features, errors = [], []
     cur = None
-    in_list = False
+    section = None
     with open(path, encoding="utf-8") as f:
         for n, raw in enumerate(f, 1):
             line = raw.rstrip("\n")
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             if not line.startswith(" "):
-                key = line.split(":", 1)[0].strip()
-                in_list = key == "features"
-                if key not in ("features", "version"):
-                    errors.append("%s:%d: unknown top-level key %r" % (path, n, key))
+                section = line.split(":", 1)[0].strip()
+                if section not in ("features", "version", "gateway_internal"):
+                    errors.append("%s:%d: unknown top-level key %r" % (path, n, section))
                 continue
-            if not in_list:
+            if section == "gateway_internal":
+                m = re.match(r"^  - (\"[^\"]*\"|'[^']*')\s*(?:#\s*(.*))?$", line)
+                if not m:
+                    errors.append("%s:%d: gateway_internal entries are `  - \"METHOD /path\"  # why`: %r" % (path, n, line))
+                    continue
+                if not (m.group(2) or "").strip():
+                    errors.append("%s:%d: %s: say why it is internal (a # comment)" % (path, n, m.group(1)))
+                if internal is not None:
+                    internal.append((scalar(m.group(1)), n, (m.group(2) or "").strip()))
+                continue
+            if section != "features":
                 continue
             m = re.match(r"^  - (\w+):\s*(.*)$", line)
             if m:
@@ -102,7 +150,13 @@ def parse(path):
     return features, errors
 
 
-def lint(features, path):
+def load(path):
+    internal = []
+    features, errors = parse(path, internal)
+    return features, internal, errors
+
+
+def lint(features, path, internal=()):
     errors = []
     seen = {}
     for ft in features:
@@ -120,170 +174,477 @@ def lint(features, path):
             if s not in STATUSES:
                 errors.append("%s: %s: %s is %r, must be one of %s" % (where, fid, p, s, " | ".join(STATUSES)))
         errors += reasons(ft, where, fid)
+        for e in gateway_entries(ft):
+            if not entry_ok(e):
+                errors.append("%s: %s: gateway entry %r is not `METHOD /path`" % (where, fid, e))
+    for text, n, _ in internal:
+        if not entry_ok(text):
+            errors.append("%s:%d: gateway_internal entry %r is not `METHOD /path`" % (path, n, text))
     return errors
-
-
-def reason(ft, p):
-    """(kind, text) that explains why platform p lacks ft, or (None, None)."""
-    for k in REASONS:
-        if ft.get("%s_%s" % (p, k)):
-            return k, ft["%s_%s" % (p, k)]
-    for k in REASONS:
-        if ft.get(k):
-            return k, ft[k]
-    return None, None
 
 
 def reasons(ft, where, fid):
     errors = []
     st = {p: ft.get(p) for p in PLATFORMS}
+    if not any(st[p] in HAS for p in PLATFORMS):
+        errors.append("%s: %s is on no app: a feature in the registry is done or partial somewhere" % (where, fid))
+    specific = [p for p in PLATFORMS if st[p] == "platform_specific"]
+    if specific and not ft.get("platform_specific"):
+        errors.append("%s: %s is platform_specific on %s: say why it belongs to the other apps only "
+                      "(`platform_specific: <reason>`), or it is a gap: missing with `%s_deferred: <issue>`"
+                      % (where, fid, ", ".join(specific), specific[0]))
+    if ft.get("platform_specific") and not specific:
+        errors.append("%s: %s has `platform_specific:` but no platform is platform_specific: remove it" % (where, fid))
     for p in PLATFORMS:
-        have = [o for o in PLATFORMS if o != p and st[o] in HAS]
-        if st[p] == "missing" and have and reason(ft, p)[0] is None:
-            errors.append("%s: %s is %s but missing on %s: land it there, or add `%s_deferred: <PR or work item>` "
-                          "(it comes later) or `%s_by_design: <reason>` (it never will; or make it n/a)"
-                          % (where, fid, ", ".join("%s on %s" % (st[o], o) for o in have), p, p, p))
-        if ft.get(p + "_deferred") and ft.get(p + "_by_design"):
-            errors.append("%s: %s has both %s_deferred and %s_by_design: keep the true one" % (where, fid, p, p))
-        if ft.get(p + "_deferred") and st[p] in ("done", "n/a"):
+        d = ft.get(p + "_deferred")
+        if st[p] in GAP:
+            if not d:
+                errors.append("%s: %s is %s on %s: land it there, or add `%s_deferred: \"%s#N <what>\"` with an open "
+                              "issue (or platform_specific, with a reason, when it never belongs there)"
+                              % (where, fid, st[p], p, p, REPO[p]))
+            elif not any(m.group(1) == REPO[p] for m in ISSUE_RE.finditer(d)):
+                errors.append("%s: %s: %s_deferred must name an issue in %s (`%s#N`): %r" % (where, fid, p, REPO[p], REPO[p], d))
+        elif d:
             errors.append("%s: %s has `%s_deferred:` but %s is %s: remove it" % (where, fid, p, p, st[p]))
-        if ft.get(p + "_by_design") and st[p] == "done":
-            errors.append("%s: %s has `%s_by_design:` but %s is done: remove it" % (where, fid, p, p))
-    if ft.get("deferred") and ft.get("by_design"):
-        errors.append("%s: %s has both deferred and by_design: name the platform each is for" % (where, fid))
-    for k in REASONS:
-        if ft.get(k) and len(set(st.values())) == 1:
-            errors.append("%s: %s has `%s:` but every platform is %s: remove it" % (where, fid, k, st["android"]))
     return errors
 
 
-def code_files(root, paths):
+# ---- gateway routes -------------------------------------------------------------------------------------------------
+
+def gateway_entries(ft):
+    return [e.strip() for e in (ft.get("gateway") or "").split(",") if e.strip()]
+
+
+def entry_ok(e):
+    parts = e.split()
+    return len(parts) == 2 and parts[0] in METHODS and parts[1].startswith("/")
+
+
+def split_entry(e):
+    method, path = e.split()
+    return method, path
+
+
+def segs(path):
+    return [s for s in path.split("?")[0].split("/") if s != ""]
+
+
+def matches(pattern, method, path):
+    """Does the route `pattern` ("METHOD /a/:x/b", "* /prefix/*") cover the call or route (method, path)?
+    In the pattern, `:name` matches any one segment and a final `*` any rest. In the path, `:name` (a parameter the
+    caller fills in) matches only a parameter of the pattern."""
+    pm, pp = split_entry(pattern)
+    if pm != "*" and pm != method:
+        return False
+    a, b = segs(pp), segs(path)
+    for i, s in enumerate(a):
+        if s == "*" and i == len(a) - 1:
+            return len(b) >= i
+        if i >= len(b):
+            return False
+        if s.startswith(":"):
+            continue
+        if b[i].startswith(":") or s != b[i]:
+            return False
+    return len(a) == len(b)
+
+
+GW_RE = re.compile(r"\b(?:api|app|scope)\.(get|post|put|delete|patch|head)\(\s*(['`])(/[^'`]*)\2")
+# A table of routes registered in a loop: ['get', '/api/v1/…', handler] (extensions.js EXTENSION_ROUTES).
+TABLE_RE = re.compile(r"\[\s*'(get|post|put|delete|patch|head)'\s*,\s*'(/[^']*)'")
+# A registration whose path this reader cannot see: a variable, fastify's route({...}), or api[method](…) (allowed
+# only for a TABLE_RE table in the same file).
+COMPUTED_RE = re.compile(r"\b(?:api|app|scope|fastify|instance|server)(?:\.(?:get|post|put|delete|patch|head|all|route)\(\s*[^'`\s]|\[)")
+PY_RE = re.compile(r"@app\.(get|post|put|delete|patch|head)\(\s*\"(/[^\"]*)\"")
+PY_ANY_RE = re.compile(r"@\w+\.(?:get|post|put|delete|patch|head|api_route|route|websocket)\(")
+MEETINGS_PREFIX = "/api/v1/meetings"
+# The computed registrations the registry knows about, by file:line text; anything else is an error (lint --server).
+COMPUTED_OK = (
+    ("src/mac-tools.js", "app.post(path"), ("src/mac-tools.js", "app.get(path"), ("src/mac-tools.js", "app.delete(path"),
+    # the Mac tools' MCP endpoint on the bot listener: server.js MAC_MCP_PATH, /internal/mcp/mac
+    ("src/meetings-proxy.js", "url: '/api/v1/meetings/*'"),  # the proxy: the meetings service's own routes count
+)
+
+
+def server_routes(server, computed=None):
+    """{(METHOD, path): file} the gateway (server/src/*.js) and the meetings service behind its proxy
+    (server/meetings/server/app/*.py, as /api/v1/meetings/<its path>) serve. `${name}` and `{name}` become `:name`.
+    `computed`, a list, gets the registrations whose path cannot be read ("file:line: text") and are not COMPUTED_OK."""
+    routes = {}
+    src = os.path.join(server, "src")
+    for n in sorted(os.listdir(src)):
+        if n.endswith(".js"):
+            text = read(src, n)
+            for m in GW_RE.finditer(text):
+                path = re.sub(r"\$\{\s*(\w+)[^}]*\}", r":\1", m.group(3))
+                routes.setdefault((m.group(1).upper(), path), "src/" + n)
+            table = [(m.group(1).upper(), m.group(2)) for m in TABLE_RE.finditer(text)]
+            for r in table:
+                routes.setdefault(r, "src/" + n)
+            for i, line in enumerate(text.split("\n"), 1):
+                if COMPUTED_RE.search(line) and computed is not None and not (table and "[method](" in line) \
+                        and not any(f == "src/" + n and t in line for f, t in COMPUTED_OK):
+                    computed.append("src/%s:%d: %s" % (n, i, line.strip()))
+    app = os.path.join(server, "meetings", "server", "app")
+    for n in sorted(os.listdir(app)):
+        if n.endswith(".py"):
+            text = read(app, n)
+            for m in PY_RE.finditer(text):
+                path = MEETINGS_PREFIX + re.sub(r"\{(\w+)\}", r":\1", m.group(2))
+                routes.setdefault((m.group(1).upper(), path), "meetings/server/app/" + n)
+            for i, line in enumerate(text.split("\n"), 1):
+                if PY_ANY_RE.search(line) and not PY_RE.search(line) and computed is not None:
+                    computed.append("meetings/server/app/%s:%d: %s" % (n, i, line.strip()))
+    return routes
+
+
+def route_map(features, internal):
+    """[(entry, feature id or None for internal)]"""
+    out = [(e, ft.get("id")) for ft in features for e in gateway_entries(ft)]
+    out += [(text, None) for text, _, _ in internal if entry_ok(text)]
+    return out
+
+
+def lint_routes(features, internal, routes, computed=()):
+    errors = ["%s: a route whose path the registry cannot read: write the path as a literal (`api.get('/api/v1/…'`, "
+              "`@app.get(\"/v1/…\")`) or add it to features.py COMPUTED_OK with where it is mapped" % c for c in computed]
+    mapped = route_map(features, internal)
+    for (method, path), where in sorted(routes.items(), key=lambda r: (r[0][1], r[0][0])):
+        if not any(matches(e, method, path) for e, _ in mapped):
+            errors.append("%s: the gateway serves %s %s but no feature names it: add it to the feature's `gateway:` "
+                          "in features.yml, or to gateway_internal with why no app shows it" % (where, method, path))
+    for e, fid in mapped:
+        if not entry_ok(e):
+            continue
+        m, p = split_entry(e)
+        if not any(matches(e, rm, rp) for rm, rp in routes):
+            errors.append("features.yml: %s names %s, which the gateway does not serve: fix or remove it"
+                          % (fid or "gateway_internal", e))
+        elif fid and m == "*":
+            errors.append("features.yml: %s: a feature's route names its method, not `*`: %s" % (fid, e))
+    return errors
+
+
+# ---- app checks -----------------------------------------------------------------------------------------------------
+
+def git_files(root, paths, ext):
     try:
-        out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--"] + paths,
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
-        files = [f for f in out.decode().split("\0") if f.endswith(CODE_EXT)]
-        # include new, not yet added files too
-        out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--others", "--exclude-standard", "--"] + paths,
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
-        files += [f for f in out.decode().split("\0") if f.endswith(CODE_EXT)]
+        files = []
+        for extra in ([], ["--others", "--exclude-standard"]):
+            out = subprocess.run(["git", "-C", root, "ls-files", "-z"] + extra + ["--"] + paths,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
+            files += [f for f in out.decode().split("\0") if f.endswith(ext)]
         return files
     except (OSError, subprocess.CalledProcessError):
         files = []
         for p in paths:
             for d, _, names in os.walk(os.path.join(root, p)):
-                files += [os.path.relpath(os.path.join(d, n), root) for n in names if n.endswith(CODE_EXT)]
+                files += [os.path.relpath(os.path.join(d, n), root) for n in names if n.endswith(ext)]
         return files
 
 
-def markers(root, paths):
+def read(root, rel):
+    try:
+        with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def markers_in(root, files):
     """{id: [file:line, ...]}"""
     found = {}
-    for rel in code_files(root, paths):
-        try:
-            with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
-                for n, line in enumerate(f, 1):
-                    if "feature:" not in line:
-                        continue
-                    m = MARKER_RE.match(line)
-                    if not m:
-                        continue
-                    for fid in re.split(r"[,\s]+", m.group(1).strip()):
-                        if fid:
-                            found.setdefault(fid, []).append("%s:%d" % (rel, n))
-        except OSError:
-            pass
+    for rel in files:
+        for n, line in enumerate(read(root, rel).split("\n"), 1):
+            if "feature:" not in line:
+                continue
+            m = MARKER_RE.match(line)
+            if not m:
+                continue
+            for fid in re.split(r"[,\s]+", m.group(1).strip()):
+                if fid:
+                    found.setdefault(fid, []).append("%s:%d" % (rel, n))
     return found
 
 
-def check(features, platform, root, paths):
-    errors = []
+TYPE_RE = re.compile(r"\b(?:struct|class|enum|actor|protocol|extension|typealias)\s+([A-Z]\w*)")
+WORD_RE = re.compile(r"\b[A-Z]\w*\b")
+
+
+def ios_screens(root):
+    """The SuslikUI files the iPhone app shows: those declaring (or extending) a type that iOS/App names, then the ones
+    those name, and so on."""
+    ui = {rel: read(root, rel) for rel in git_files(root, [SHARED_UI], (".swift",))}
+    declares = {}
+    for rel, text in ui.items():
+        for t in TYPE_RE.findall(text):
+            declares.setdefault(t, set()).add(rel)
+    words = set()
+    for rel in git_files(root, ["iOS/App"], (".swift",)):
+        words |= set(WORD_RE.findall(read(root, rel)))
+    reached, todo = set(), list(words)
+    seen = set(words)
+    while todo:
+        w = todo.pop()
+        for rel in declares.get(w, ()):
+            if rel not in reached:
+                reached.add(rel)
+                for x in set(WORD_RE.findall(ui[rel])) - seen:
+                    seen.add(x)
+                    todo.append(x)
+    return reached
+
+
+def counts(platform, rel, ios_ui):
+    if rel.startswith(SCREEN[platform]):
+        return True
+    return platform == "ios" and rel in ios_ui
+
+
+def check(features, platform, root, internal=(), calls=None, strict_tests=False):
+    """(errors, warnings, markers that count)"""
+    errors, warnings = [], []
     by_id = {ft.get("id"): ft for ft in features}
-    found = markers(root, paths)
+    ios_ui = ios_screens(root) if platform == "ios" else set()
+    found = markers_in(root, git_files(root, SCAN[platform], CODE_EXT))
+    counted = {}
     for fid, places in sorted(found.items()):
         ft = by_id.get(fid)
         if ft is None:
             errors.append("%s: marker names unknown feature %r: add it to the registry (jagajaga/suslik suslik/features.yml, "
                           "then scripts/sync-features.sh) or fix the id" % (places[0], fid))
-        elif ft.get(platform) not in HAS:
-            sibling, shared = SHARED.get(platform, (None, ()))
-            bad = [w for w in places if not (w.startswith(shared) and ft.get(sibling) in HAS)]
-            if bad:
+            continue
+        for w in places:
+            rel = w.rsplit(":", 1)[0]
+            if not any(rel.startswith(s) for p in PLATFORMS for s in SCREEN[p]):
+                errors.append("%s: marker for %r outside screen code: markers count only in %s; put it on the screen "
+                              "that shows the feature" % (w, fid, " ".join(sorted({s for p in PLATFORMS for s in SCREEN[p]}))))
+                continue
+            shared = rel.startswith(SHARED_UI)
+            here = ft.get(platform) in HAS
+            sibling = next((o for o in PLATFORMS if o != platform and platform in REPO and REPO[o] == REPO[platform]), None)
+            if not here and not (shared and ft.get(sibling) in HAS):
                 errors.append("%s: marker for %r but the registry says %s is %s: update the registry"
-                              % (bad[0], fid, platform, ft.get(platform)))
+                              % (w, fid, platform, ft.get(platform)))
+            elif here and counts(platform, rel, ios_ui):
+                counted.setdefault(fid, []).append(w)
+    where = " ".join(SCREEN[platform]) + (" and the SuslikUI views it opens" if platform == "ios" else "")
     for ft in features:
         fid = ft.get("id")
-        if ft.get(platform) in HAS and fid not in found:
-            errors.append("registry: %s is %s on %s but no `// feature: %s` comment marks it in %s"
-                          % (fid, ft[platform], platform, fid, " ".join(paths)))
-    return errors, found
+        if ft.get(platform) in HAS and fid not in counted:
+            errors.append("registry: %s is %s on %s but no `// feature: %s` comment marks its screen in %s"
+                          % (fid, ft[platform], platform, fid, where))
+    if calls is not None:
+        errors += check_calls(features, internal, platform, calls)
+    tests = markers_in(root, git_files(root, TEST_PATHS[platform], TEST_EXT))
+    for fid in sorted(tests):
+        if fid not in by_id:
+            errors.append("%s: test tagged with unknown feature %r" % (tests[fid][0], fid))
+    untested = [ft["id"] for ft in features if ft.get(platform) == "done" and ft["id"] not in tests]
+    if untested:
+        msg = ("%s: %d feature(s) done here have no test tagged `// feature: <id>` in %s: %s"
+               % (platform, len(untested), " ".join(TEST_PATHS[platform]), ", ".join(untested)))
+        (errors if strict_tests else warnings).append(msg)
+    return errors, warnings, counted
 
+
+def read_calls(path):
+    """[(entry, line)] from an app's gateway-calls file: `METHOD /path  # where`."""
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for n, raw in enumerate(f, 1):
+            line = raw.split("#", 1)[0].strip()
+            if line:
+                out.append((line, n))
+    return out
+
+
+def check_calls(features, internal, platform, path):
+    errors = []
+    try:
+        calls = read_calls(path)
+    except OSError as e:
+        return ["%s: cannot read the app's gateway calls: %s" % (path, e)]
+    mapped = route_map(features, internal)
+    by_id = {ft.get("id"): ft for ft in features}
+    called = set()
+    for e, n in calls:
+        where = "%s:%d" % (path, n)
+        if not entry_ok(e) or split_entry(e)[0] == "*":
+            errors.append("%s: %r is not `METHOD /path`" % (where, e))
+            continue
+        m, p = split_entry(e)
+        owners = [fid for pat, fid in mapped if matches(pat, m, p)]
+        if not owners:
+            errors.append("%s: %s is not a gateway route in features.yml (a typo, or a route the gateway no longer serves)" % (where, e))
+            continue
+        feats = [fid for fid in owners if fid]
+        called.update(feats)
+        if feats and None not in owners and not any(by_id[f].get(platform) in HAS for f in feats):
+            errors.append("%s: the %s app calls %s, which serves %s, %s here: update the registry (and its issue)"
+                          % (where, platform, e, ", ".join(sorted(set(feats))),
+                             ", ".join("%s is %s" % (f, by_id[f].get(platform)) for f in sorted(set(feats)))))
+    for ft in features:
+        if ft.get(platform) == "done" and gateway_entries(ft) and ft.get("id") not in called:
+            errors.append("%s: %s is done on %s but the app calls none of its routes (%s): the registry or %s is wrong"
+                          % (path, ft["id"], platform, ", ".join(gateway_entries(ft)), os.path.basename(path)))
+    return errors
+
+
+# ---- issues ---------------------------------------------------------------------------------------------------------
+
+def deferrals(features, platforms=None):
+    """{(repo, number): [(feature id, platform)]} for the given platforms (all when None)."""
+    out = {}
+    for ft in features:
+        for p in PLATFORMS:
+            if platforms and p not in platforms:
+                continue
+            for m in ISSUE_RE.finditer(ft.get(p + "_deferred") or ""):
+                out.setdefault((m.group(1), int(m.group(2))), []).append((ft.get("id"), p))
+    return out
+
+
+def open_issues(repo):
+    """{number} of the repo's open issues (not pull requests), through the GitHub API."""
+    tok = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+    nums, page = set(), 1
+    while True:
+        req = urllib.request.Request("https://api.github.com/repos/%s/issues?state=open&per_page=100&page=%d" % (repo, page),
+                                     headers={"Accept": "application/vnd.github+json", "User-Agent": "suslik-features"})
+        if tok:
+            req.add_header("Authorization", "Bearer " + tok)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            items = json.load(r)
+        nums |= {i["number"] for i in items if "pull_request" not in i}
+        if len(items) < 100:
+            return nums
+        page += 1
+
+
+def check_issues(features, platforms=None, fetch=open_issues):
+    errors = []
+    refs = deferrals(features, platforms)
+    for repo in sorted({r for r, _ in refs}):
+        have = fetch(repo)
+        for (r, num), who in sorted(refs.items()):
+            if r == repo and num not in have:
+                errors.append("%s#%d is not an open issue, but %s defer to it: reopen it, or land the feature and update "
+                              "the registry" % (repo, num, ", ".join("%s (%s)" % w for w in who)))
+    return errors
+
+
+# ---- reports --------------------------------------------------------------------------------------------------------
 
 def report(features, only=None):
     out = []
     for p in PLATFORMS:
         if only and p != only:
             continue
-        others = [o for o in PLATFORMS if o != p]
-        best = lambda ft: "done" if any(ft.get(o) == "done" for o in others) else (
-            "partial" if any(ft.get(o) == "partial" for o in others) else None)
-        lacking = [ft for ft in features if best(ft) and ft.get(p) in ("missing", "partial")
-                   and not (ft.get(p) == "partial" and best(ft) == "partial")]
-        out.append("== %s: %d gap(s) against %s ==" % (p, len(lacking), " and ".join(others)))
-        for ft in sorted(lacking, key=lambda f: (f.get(p) != "missing", f["id"])):
-            note = ft.get("%s_notes" % p) or ft.get("notes") or ""
-            have = ", ".join("%s: %s" % (o, ft.get(o)) for o in others)
-            out.append("  %-34s %-8s (%s)  %s" % (ft["id"], ft[p], have, ft.get("title", "")))
+        gaps = [ft for ft in features if ft.get(p) in GAP]
+        out.append("== %s: %d missing, %d partial ==" % (p, sum(ft[p] == "missing" for ft in gaps), sum(ft[p] == "partial" for ft in gaps)))
+        for ft in sorted(gaps, key=lambda f: (f.get(p) != "missing", f["id"])):
+            have = ", ".join("%s: %s" % (o, ft.get(o)) for o in PLATFORMS if o != p)
+            out.append("  %-38s %-8s (%s)  %s" % (ft["id"], ft[p], have, ft.get("title", "")))
+            note = ft.get("%s_notes" % p)
             if note:
                 out.append("      note: %s" % note)
-            kind, why = reason(ft, p)
-            if kind:
-                out.append("      %s: %s" % (kind.replace("_", " "), why))
-        only_here = [ft["id"] for ft in features if ft.get(p) in HAS and all(ft.get(o) == "n/a" for o in others)]
+            out.append("      deferred: %s" % ft.get(p + "_deferred", ""))
+        only_here = [ft["id"] for ft in features if ft.get(p) in HAS and any(ft.get(o) == "platform_specific" for o in PLATFORMS)]
         if only_here:
-            out.append("  %s-only (n/a elsewhere): %s" % (p, ", ".join(only_here)))
+            out.append("  app-specific features it has: %s" % ", ".join(only_here))
         out.append("")
-    counts = {p: {s: 0 for s in STATUSES} for p in PLATFORMS}
-    for ft in features:
-        for p in PLATFORMS:
-            if ft.get(p) in STATUSES:
-                counts[p][ft[p]] += 1
     for p in PLATFORMS:
-        if only and p != only:
-            continue
-        out.append("%s: %s" % (p, ", ".join("%s %d" % (s, counts[p][s]) for s in STATUSES)))
+        if not only or p == only:
+            out.append("%s: %s" % (p, ", ".join("%s %d" % (s, sum(ft.get(p) == s for ft in features)) for s in STATUSES)))
     return "\n".join(out)
+
+
+APP = {"android": "Android", "mac": "Mac", "ios": "iPhone"}
+
+
+def table(features, platforms):
+    """Markdown for an app's README: the counts, then every gap by id with its issue, then the app-specific features."""
+    out = ["| App | done | partial | missing | not here on purpose |", "|---|---|---|---|---|"]
+    for p in platforms:
+        out.append("| %s | %s |" % (APP[p], " | ".join(str(sum(ft.get(p) == s for ft in features)) for s in STATUSES)))
+    for p in platforms:
+        out.append("")
+        gaps = sorted((ft for ft in features if ft.get(p) in GAP), key=lambda f: (f[p] != "missing", f["id"]))
+        if not gaps:
+            out.append("**%s: no gaps.** Every feature another app has is here, or is app-specific." % APP[p])
+            continue
+        out.append("**%s: %d gap%s**, each with its issue:" % (APP[p], len(gaps), "" if len(gaps) == 1 else "s"))
+        out.append("")
+        for ft in gaps:
+            refs = ", ".join("%s#%s" % m.groups() for m in ISSUE_RE.finditer(ft.get(p + "_deferred", "")))
+            out.append("- `%s` %s (%s)" % (ft["id"], ft[p], refs))
+    specific_ones = [ft for ft in features if any(ft.get(p) == "platform_specific" for p in PLATFORMS)]
+    if specific_ones:
+        out += ["", "App-specific on purpose (not gaps):", ""]
+    for ft in specific_ones:
+        specific = [p for p in PLATFORMS if ft.get(p) == "platform_specific"]
+        if specific:
+            why = ft.get("platform_specific", "")
+            out.append("- `%s` (not on %s): %s" % (ft["id"], " or ".join(APP[p] for p in specific), why[:1].upper() + why[1:]))
+    return "\n".join(out) + "\n"
 
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["lint", "check", "report", "ids"])
+    ap.add_argument("cmd", choices=["lint", "routes", "check", "issues", "report", "table", "ids"])
     ap.add_argument("--registry", default="features.yml")
-    ap.add_argument("--platform", choices=PLATFORMS)
+    ap.add_argument("--platform", choices=PLATFORMS, action="append")
     ap.add_argument("--root", default=".")
-    ap.add_argument("--paths", nargs="*")
+    ap.add_argument("--server", help="a jagajaga/suslik checkout's suslik/ directory (lint, routes)")
+    ap.add_argument("--calls", help="the app's list of gateway calls (check)")
+    ap.add_argument("--strict-tests", action="store_true", help="a done feature without a tagged test is an error")
     a = ap.parse_args(argv)
-    features, errors = parse(a.registry)
-    errors += lint(features, a.registry)
+    plat = (a.platform or [None])[0]
+    if a.cmd == "routes":
+        if not a.server:
+            ap.error("routes needs --server")
+        for (m, p), where in sorted(server_routes(a.server).items(), key=lambda r: (r[0][1], r[0][0])):
+            print("%-6s %-64s %s" % (m, p, where))
+        return 0
+    features, internal, errors = load(a.registry)
+    errors += lint(features, a.registry, internal)
+    warnings = []
     if a.cmd == "ids":
         for ft in features:
             print("\t".join([ft.get("id", "")] + [ft.get(p) or "" for p in PLATFORMS] + [ft.get("title", "")]))
         return 0
     if a.cmd == "report":
-        print(report(features, a.platform))
+        print(report(features, plat))
         for e in errors:
             print("::warning::" + e)
         return 0
+    if a.cmd == "table":
+        sys.stdout.write(table(features, a.platform or list(PLATFORMS)))
+        return 1 if errors else 0
+    if a.cmd == "lint" and a.server:
+        computed = []
+        routes = server_routes(a.server, computed)
+        errors += lint_routes(features, internal, routes, computed)
+    if a.cmd == "issues":
+        try:
+            errors += check_issues(features, a.platform)
+        except OSError as e:
+            errors.append("cannot read the app repositories' issues from GitHub: %s" % e)
     if a.cmd == "check":
-        if not a.platform:
+        if not plat:
             ap.error("check needs --platform")
-        errs, found = check(features, a.platform, a.root, a.paths or DEFAULT_PATHS[a.platform])
+        errs, warnings, found = check(features, plat, a.root, internal, a.calls, a.strict_tests)
         errors += errs
         if not errors:
-            n = sum(1 for ft in features if ft.get(a.platform) in HAS)
-            print("features: %d features, %d done/partial on %s, all marked (%d markers); registry rules hold"
-                  % (len(features), n, a.platform, sum(len(v) for v in found.values())))
+            n = sum(1 for ft in features if ft.get(plat) in HAS)
+            print("features: %d features, %d done/partial on %s, all marked on its screens (%d markers)%s; registry rules hold"
+                  % (len(features), n, plat, sum(len(v) for v in found.values()), ", gateway calls agree" if a.calls else ""))
     elif not errors:
-        print("features: %d features, registry rules hold" % len(features))
+        print("features: %d features, registry rules hold%s" % (len(features), {
+            "lint": ", every gateway route mapped" if a.server else "", "issues": ", every deferral's issue is open"}.get(a.cmd, "")))
+    for w in warnings:
+        print("::warning::" + w)
     for e in errors:
         print("::error::" + e)
     return 1 if errors else 0

@@ -177,8 +177,10 @@ cmd_suslik() {
   local part="${1:-all}"
   case "$part" in gateway|meetings|all) ;; *) echo "dev: suslik [gateway|meetings]" >&2; exit 2 ;; esac
   if [ "$part" != meetings ]; then
-    step "suslik gateway: feature registry, npm ci, node tests"
-    (cd suslik && "$PYTHON" scripts/features.py lint && npm ci --no-audit --no-fund && npm test)
+    step "suslik gateway: feature registry (every route mapped, every deferral's issue open), npm ci, node tests"
+    # issues reads the app repositories' open issues from GitHub (GITHUB_TOKEN or GH_TOKEN when set)
+    (cd suslik && "$PYTHON" scripts/features.py lint --server . && "$PYTHON" scripts/features.py issues \
+      && npm ci --no-audit --no-fund && npm test)
     # keys/ is never in git; the tests use test/test-config.js and must write no key into the checkout
     test ! -e suslik/keys || { echo "dev: the gateway tests wrote suslik/keys" >&2; return 1; }
   fi

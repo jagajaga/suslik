@@ -53,6 +53,8 @@ jobs:
         run: scripts/ci-tmpfs.sh make "gateway-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - name: scripts/dev suslik gateway
         run: scripts/dev suslik gateway
+        env:
+          GH_TOKEN: ${{ github.token }}  # features.py issues: the app repositories' open issues (public; avoids the rate limit)
       - name: Remove the scratch files
         if: always()
         run: scripts/ci-tmpfs.sh remove

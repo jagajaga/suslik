@@ -71,8 +71,11 @@ its own tests and image; see [meetings/README.md](meetings/README.md).
 
 ## Features on every app
 
-The Android, Mac and iPhone apps have the same features, or [`features.yml`](features.yml) says why not. Rules and workflow:
-[docs/FEATURES.md](docs/FEATURES.md); gaps: `scripts/parity-report`.
+Every app (Android, Mac, iPhone) has every feature. [`features.yml`](features.yml) names the only exceptions:
+features that belong to some apps on purpose (`platform_specific`, with the reason) and gaps being worked on, each with
+an open issue in the app's repository. CI maps every gateway route to a feature, and each app's CI checks its screens,
+its gateway calls and its tests against the registry. Rules and workflow: [docs/FEATURES.md](docs/FEATURES.md); gaps:
+`scripts/parity-report`.
 
 ## Repository hygiene
 
