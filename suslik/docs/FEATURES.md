@@ -50,17 +50,29 @@ In each app (`check-features.sh` in the app repository, on its CI):
   `app/src/test`, `app/src/androidTest`, `sus/src/test`, `tests`; Mac `Tests`; iPhone `iOS/Tests`, `iOS/Flows`). For
   now a warning listing the untested ones; `--strict-tests` makes it an error once the gaps are tagged;
 - **open issues** for that app's deferrals (`features.py issues --platform`);
-- **the vendored copy matches this repository's `main`**, strictly: a difference, or not being able to read `main`,
-  fails (`SUSLIK_FEATURES_STRICT=0` turns it into a warning for offline work).
+- **the vendored copy agrees with this repository's `main`** (`features.py vendored`; `features.py` itself must be
+  byte-identical). A row may differ from `main` only in this app's own columns (status, `_deferred`, `_notes`,
+  `android_screen_in_fork`), and only in status:
+  - *ahead* of `main` (missing or partial here, more done in the copy): the app pull request that lands the code flips
+    the row, and the checks above hold it to its markers, routes and tests. On the app's `main` branch it is a warning
+    until this repository's `main` syncs the flip;
+  - *behind* `main` (`main` says done, the branch has an older status): another app pull request's feature merged
+    first. A warning (pending) on a pull request; an error on the app's `main` branch, where the copy must have it;
+  - the same status with other notes or issue: the pull request's progress on a partial row; a warning to sync;
+  - anything else (another app's columns, a title, routes, a row added or dropped, `platform_specific`) fails: change
+    it here first, then sync.
+  Not being able to read `main` fails (`SUSLIK_FEATURES_STRICT=0` turns it into a warning for offline work).
 
 ## Shipping a feature
 
-1. Here: add or update the feature in `features.yml` (a status for every platform; an issue for each app that does not
-   get it yet; its routes). Merge to `main`.
-2. In each app: `sync-features.sh` (`SUSLIK_SERVER_DIR=<jagajaga/suslik checkout>/suslik` to sync a local
-   branch), put `// feature: <id>` on the screen that shows it and on a test of it, list new routes in the app's
-   gateway calls file, run `check-features.sh`, commit.
-3. When an app catches up: set its status to `done`, drop its `_deferred`, close the issue when no other feature
-   names it, sync, mark.
+1. Here: add the feature to `features.yml` (a status for every platform; an issue for each app that does not have it
+   yet; its routes). Merge to `main`.
+2. In the app's pull request that implements it: `sync-features.sh` (`SUSLIK_SERVER_DIR=<jagajaga/suslik
+   checkout>/suslik` for a local branch), then flip the row in the vendored copy (`done`, drop the `_deferred`), put
+   `// feature: <id>` on the screen that shows it and on a test of it, list new routes in the app's gateway calls
+   file, run `check-features.sh`. Never mark an app done here before its code is merged: every other pull request of
+   that app would then fail for the missing code.
+3. Right after the app pull request merges: a small pull request here copies the flip into `features.yml` (the app's
+   `main` warns until it does), and closes the issue when no other feature names it.
 
 `scripts/parity-report [android|mac|ios]` prints each platform's gaps; `features.py table --platform P` the README table.

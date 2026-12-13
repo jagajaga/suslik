@@ -228,3 +228,55 @@ def test_a_feature_drawn_by_telegram_x_is_marked_in_the_file_the_registry_names(
     assert any("names ui/ChatsController.java" in e for e in features.check(fs, "android", str(root))[0])
     errs, _, _ = registry(tmp_path, body.replace("android: done", "android: missing\n    android_deferred: \"%s\"" % A, 2))
     assert any("android_screen_in_fork" in e for e in errs)  # a fork screen for a feature Android lacks
+
+
+def rows(tmp_path, name, ios, extra=""):
+    p = tmp_path / name
+    p.write_text("version: 2\nfeatures:\n  - id: a.b\n    title: \"A\"\n    android: done\n    mac: done\n    ios: %s\n%s"
+                 % (ios, ("    ios_deferred: \"%s iPhone\"\n" % M) if ios != "done" else "") + extra)
+    fs, _, errs = features.load(str(p))
+    assert errs == []
+    return fs
+
+
+@pytest.mark.parametrize("mine, main, extra_mine, pr, n_err, n_warn", [
+    ("missing", "missing", "", True, 0, 0),
+    ("done", "missing", "", True, 0, 0),        # this pull request lands it: allowed, `check` holds it to its markers
+    ("done", "missing", "", False, 0, 1),       # merged on the app's main: sync jagajaga/suslik's main
+    ("missing", "done", "", True, 0, 1),        # main has it from another pull request: pending
+    ("missing", "done", "", False, 1, 0),       # on the app's main branch: the copy must have it
+    ("partial", "done", "", True, 0, 1),
+])
+def test_the_vendored_copy_may_differ_only_in_this_apps_status(tmp_path, mine, main, extra_mine, pr, n_err, n_warn):
+    a, b = rows(tmp_path, "mine.yml", mine, extra_mine), rows(tmp_path, "main.yml", main)
+    errs, warns = features.compare_vendored(a, b, ["mac", "ios"], pr)
+    assert (len(errs), len(warns)) == (n_err, n_warn), (errs, warns)
+
+
+def test_the_vendored_copy_may_not_touch_other_platforms_or_rows(tmp_path):
+    main = rows(tmp_path, "main.yml", "missing")
+    # another platform's status
+    a = [dict(main[0], android="partial", android_deferred=A + " x")]
+    assert features.compare_vendored(a, main, ["mac", "ios"], True)[0]
+    # the same row's title
+    assert features.compare_vendored([dict(main[0], title="B")], main, ["ios"], True)[0]
+    # only the notes of this app, status unchanged: the pull request's progress, a warning to sync main
+    assert features.compare_vendored([dict(main[0], ios_notes="x")], main, ["ios"], True) == ([], [
+        "a.b's ios notes or issue here differ from jagajaga/suslik's main: sync main's registry once this lands"])
+    # another app's notes
+    assert features.compare_vendored([dict(main[0], mac_notes="x")], main, ["ios"], True)[0]
+    # a row added or missing
+    assert features.compare_vendored(main + [dict(main[0], id="a.c")], main, ["ios"], True)[0]
+    assert features.compare_vendored([], main, ["ios"], True)[0]
+    # platform_specific does not move with a pull request
+    assert features.compare_vendored([dict(main[0], ios="platform_specific")], main, ["ios"], True)[0]
+
+
+def test_vendored_command_exits_nonzero_on_the_main_branch_only(tmp_path):
+    rows(tmp_path, "mine.yml", "missing")
+    rows(tmp_path, "main.yml", "done")
+    cmd = ["python3", str(ROOT / "scripts" / "features.py"), "vendored", "--registry", str(tmp_path / "mine.yml"),
+           "--upstream", str(tmp_path / "main.yml"), "--platform", "ios"]
+    assert subprocess.run(cmd + ["--pull-request"], capture_output=True).returncode == 0
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode != 0 and "pending" in r.stdout + r.stderr

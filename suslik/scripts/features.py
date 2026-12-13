@@ -10,6 +10,7 @@ the copy differs from jagajaga/suslik's main). The Mac repository also holds the
                                                                  is mapped to a feature or listed as internal
   features.py routes  --server DIR                               the gateway's routes, read from its source
   features.py check   --platform android|mac|ios [--root .] [--calls FILE] [--strict-tests]
+  features.py vendored --upstream main.yml --platform P… [--pull-request]   the copy against main (FEATURES.md)
   features.py issues  [--platform P]…                            every deferral's issue is open (needs the network)
   features.py report  [--platform P]                             each platform's gaps
   features.py table   --platform P [--platform Q]                the README table: every gap id, then app-specific ones
@@ -561,6 +562,65 @@ def check_issues(features, platforms=None, fetch=open_issues):
     return errors
 
 
+# ---- the vendored copy ----------------------------------------------------------------------------------------------
+
+RANK = {"missing": 0, "partial": 1, "done": 2}
+# What an app's pull request may change in its own platform's columns of a row (everything else must be main's).
+OWN = ("", "_deferred", "_notes", "_screen_in_fork")
+
+
+def compare_vendored(vendored, upstream, platforms, pull_request):
+    """(errors, warnings): the app's vendored registry against jagajaga/suslik's main.
+
+    Main is the truth for what has merged. An app's pull request lands a feature by flipping that feature's status in
+    its own copy (missing or partial to done or partial, dropping its _deferred) in the same pull request as the code;
+    `check` then holds the flipped rows to their markers, routes and tests. jagajaga/suslik's main takes the flip right
+    after the merge (sync the registry there). So a row may differ from main only in this app's platforms' columns, and:
+      - ahead of main (this copy says more is done): allowed on a pull request; on the app's main branch a warning
+        until jagajaga/suslik's main has synced it;
+      - behind main (main already says done, this branch's code doesn't have it yet, e.g. another pull request's
+        feature): a warning on a pull request ("pending"), an error on the app's main branch.
+    Any other difference (another platform, a title, routes, a row added or removed) is an error: sync."""
+    errors, warnings = [], []
+    up = {ft.get("id"): ft for ft in upstream}
+    mine = {ft.get("id"): ft for ft in vendored}
+    for fid in sorted(set(up) | set(mine)):
+        a, b = mine.get(fid), up.get(fid)
+        if a is None or b is None:
+            errors.append("vendored features.yml %s %s, which jagajaga/suslik's main %s: run scripts/sync-features.sh"
+                          % ("lacks" if a is None else "has", fid, "has" if a is None else "lacks"))
+            continue
+        own = {p + k for p in platforms for k in OWN}
+        keys = (set(a) | set(b)) - own - {"_line"}
+        other = sorted(k for k in keys if a.get(k) != b.get(k))
+        if other:
+            errors.append("vendored features.yml differs from jagajaga/suslik's main in %s (%s): run scripts/sync-features.sh"
+                          % (fid, ", ".join(other)))
+            continue
+        for p in platforms:
+            sa, sb = a.get(p), b.get(p)
+            same = all(a.get(p + k) == b.get(p + k) for k in OWN)
+            if same:
+                continue
+            if sa == sb:
+                # the pull request's own progress on the row (its notes or its issue), not a status: sync main after it
+                warnings.append("%s's %s notes or issue here differ from jagajaga/suslik's main: sync main's registry "
+                                "once this lands" % (fid, p))
+            elif sa not in RANK or sb not in RANK:
+                errors.append("vendored features.yml makes %s %s on %s, main says %s: only missing, partial and done move "
+                              "with an app's pull request" % (fid, sa, p, sb))
+            elif RANK[sa] > RANK[sb]:
+                if not pull_request:
+                    warnings.append("%s is %s on %s here but %s on jagajaga/suslik's main: sync main's registry now "
+                                    "(the flip landed with this app's code)" % (fid, sa, p, sb))
+            else:
+                msg = ("%s is %s on %s on jagajaga/suslik's main but %s in this branch's copy: pending, its code is not in "
+                       "this branch" % (fid, sb, p, sa))
+                (warnings if pull_request else errors).append(msg + ("" if pull_request else
+                    "; on the main branch the copy must have it (merge its code, then sync)"))
+    return errors, warnings
+
+
 # ---- reports --------------------------------------------------------------------------------------------------------
 
 def report(features, only=None):
@@ -619,13 +679,15 @@ def table(features, platforms):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["lint", "routes", "check", "issues", "report", "table", "ids"])
+    ap.add_argument("cmd", choices=["lint", "routes", "check", "issues", "vendored", "report", "table", "ids"])
     ap.add_argument("--registry", default="features.yml")
     ap.add_argument("--platform", choices=PLATFORMS, action="append")
     ap.add_argument("--root", default=".")
     ap.add_argument("--server", help="a jagajaga/suslik checkout's suslik/ directory (lint, routes)")
     ap.add_argument("--calls", help="the app's list of gateway calls (check)")
     ap.add_argument("--strict-tests", action="store_true", help="a done feature without a tagged test is an error")
+    ap.add_argument("--upstream", help="jagajaga/suslik main's features.yml (vendored)")
+    ap.add_argument("--pull-request", action="store_true", help="vendored: checking a pull request, not the main branch")
     a = ap.parse_args(argv)
     plat = (a.platform or [None])[0]
     if a.cmd == "routes":
@@ -658,6 +720,15 @@ def main(argv):
             errors += check_issues(features, a.platform)
         except OSError as e:
             errors.append("cannot read the app repositories' issues from GitHub: %s" % e)
+    if a.cmd == "vendored":
+        if not (a.upstream and a.platform):
+            ap.error("vendored needs --upstream and --platform")
+        upstream, _, up_errors = load(a.upstream)
+        errs, warnings = compare_vendored(features, upstream, a.platform, a.pull_request)
+        errors += up_errors + errs
+        if not errors:
+            print("features: the vendored copy agrees with jagajaga/suslik's main%s"
+                  % (" (%d row(s) differ in this app's columns)" % len(warnings) if warnings else ""))
     if a.cmd == "check":
         if not plat:
             ap.error("check needs --platform")
