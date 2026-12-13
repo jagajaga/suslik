@@ -38,11 +38,11 @@ const SIGNATURE = /^[A-Za-z0-9+/]{40,200}={0,2}$/;
 const MACOS = /^\d+(\.\d+){0,2}$/;
 const RELEASE_PAGE = 100;    // releases per page of GitHub's list (its maximum)
 const RELEASE_PAGES = 10;    // at most this many pages per check
-/** The release assets an app's builds are read from: the normal apps', or the experimental apps' (docs/CHANNELS.md). */
-export const ASSETS = {
-  normal: { androidMeta: 'update.json', apk: 'suslik.apk', mac: 'sparkle.json' },
-  experimental: { androidMeta: 'update-exp.json', apk: 'suslik-exp.apk', mac: 'sparkle-exp.json' },
-};
+/** The release assets an app's builds are read from: the normal apps' (no suffix), or the experimental apps' (`-exp`,
+ *  docs/CHANNELS.md). */
+export function assetNames (suffix = '') {
+  return { androidMeta: `update${suffix}.json`, apk: `suslik${suffix}.apk`, mac: `sparkle${suffix}.json` };
+}
 const EXPERIMENTAL_TAG = /^exp-[\w.+-]+$/;
 
 const writeAtomic = (file, data) => {
@@ -134,7 +134,7 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
   const base = () => config.publicOrigin + config.basePath;
   let running = null;
   const experimental = rc.channel === 'experimental';
-  const N = experimental ? ASSETS.experimental : ASSETS.normal;
+  const N = assetNames(experimental ? '-exp' : '');
   let upstream = experimental;   // the channel of the last check: pre-releases count too (always, for experimental)
   /** An experimental instance takes only `exp-…` releases; any other server takes every one but those (by their names). */
   const ofChannel = (x) => !experimental || EXPERIMENTAL_TAG.test(x.tag_name);
