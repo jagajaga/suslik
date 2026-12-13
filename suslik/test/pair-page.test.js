@@ -211,3 +211,14 @@ test('the request log never holds the query of /pair', async () => {
   assert.ok(!log.includes(code), log);
   assert.ok(!log.includes('code='), log);
 });
+
+test('an experimental instance pairs the Suslik Exp apps: their package, their scheme, its own APK', () => {
+  const { html } = pairPage({ origin: ORIGIN, code: 'K7M2QX9P', experimental: true });
+  const server = encodeURIComponent(ORIGIN);
+  assert.ok(html.includes(`package=${ANDROID_PACKAGE}.exp;`), 'the intent opens the Exp app');
+  assert.ok(html.includes(`href="suslik-exp://pair?server=${server}&amp;code=K7M2QX9P"`), 'Mac and iPhone: the Exp scheme');
+  assert.ok(html.includes(`href="${ORIGIN}/app/suslik.apk"`) && !html.includes(APK_URL), 'its own exp build, never the normal APK');
+  assert.ok(!html.includes(`package=${ANDROID_PACKAGE};`) && !html.includes('"suslik://pair'));
+  assert.equal(assetLinks('AA:BB', { experimental: true })[0].target.package_name, `${ANDROID_PACKAGE}.exp`);
+  assert.equal(assetLinks('AA:BB')[0].target.package_name, ANDROID_PACKAGE);
+});
