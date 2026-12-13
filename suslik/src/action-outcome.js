@@ -54,3 +54,5 @@ export function runEndFields (x) {
   if (!reason) return {};                     // partial, skipped and failed always say why
   return { state: x.state, reason, result };
 }
+
+// CI timing probe; never merged
