@@ -59,6 +59,12 @@ async function fillAi(page, { limit, next = 'step-next', backups } = {}) {
   }
 }
 
+// Check token: the page checks a typed token by itself once typing stops, and the button goes with that check; a
+// click that finds it gone is no failure (the region showing is what the callers wait for).
+async function checkToken(page) {
+  await page.getByTestId('cloud-check').click({ timeout: 3_000 }).catch(() => {});
+}
+
 async function cloudReady(page, m, provider, token, ai = {}) {
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
@@ -66,7 +72,7 @@ async function cloudReady(page, m, provider, token, ai = {}) {
   await fillAi(page, ai);
   await page.getByTestId('provider-' + provider).click();
   await page.getByTestId('cloud-token').fill(token);
-  await page.getByTestId('cloud-check').click();
+  await checkToken(page);
   await expect(page.getByTestId('cloud-region')).toBeVisible();
   if (!ai.backups) await page.getByTestId('backup-choice-none').click();
 }
@@ -373,7 +379,7 @@ test('back from one provider to another sends the token only to the one picked l
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByTestId('provider-digitalocean').click();
   await page.getByTestId('cloud-token').fill(DO_TOKEN);
-  await page.getByTestId('cloud-check').click();
+  await checkToken(page);
   await expect(page.getByTestId('cloud-region')).toBeVisible();
   expect(m.log.some((r) => r.host === 'api.digitalocean.com' && r.headers.authorization === 'Bearer ' + DO_TOKEN)).toBe(true);
   expect(m.log.filter((r) => r.host === 'api.hetzner.cloud')).toHaveLength(0);
@@ -414,8 +420,21 @@ test('a token with a stray space works; one with a character no token has says s
   await expect(page.getByText('A provider token has only letters, digits')).toBeVisible();
   await expect(page.getByTestId('cloud-check')).toBeVisible();
   await page.getByTestId('cloud-token').fill(HZ_TOKEN + ' ');
-  await page.getByTestId('cloud-check').click();
+  await checkToken(page);
   await expect(page.getByTestId('cloud-region')).toBeVisible();
+});
+
+// A pasted token is checked once typing stops, with no click.
+test('a pasted token is checked by itself', async ({ page, mocks }) => {
+  const m = await mocks();
+  await m.open();
+  await page.getByTestId('path-cloud').click();
+  await fillAi(page);
+  await page.getByTestId('provider-hetzner').click();
+  await page.getByTestId('cloud-token').fill(HZ_TOKEN);
+  await expect(page.getByTestId('cloud-region')).toBeVisible();
+  expect(m.requests('GET', '/v1/locations').length).toBeGreaterThan(0);
+  await expect(page.getByTestId('cloud-check')).toHaveCount(0);
 });
 
 test('delete in a new tab, then a new server can be created', async ({ page, mocks }) => {
@@ -426,7 +445,7 @@ test('delete in a new tab, then a new server can be created', async ({ page, moc
   await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
-  await page.getByTestId('cloud-check').click();
+  await checkToken(page);
   await expect(page.getByTestId('cloud-region')).toBeVisible();
   // after a reload the answers are typed again: back to them, then on to the server step as it was
   await page.getByTestId('path-back').click();
@@ -451,7 +470,7 @@ test('a key or limit cleared after a refused create is not in the next one', asy
   await page.getByTestId('step-next').click();
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
-  await page.getByTestId('cloud-check').click();
+  await checkToken(page);
   await page.getByTestId('backup-choice-none').click();
   await page.getByTestId('cloud-create').click();
   await expect(page.getByText('This size is not available in this region right now.')).toBeVisible();

@@ -102,13 +102,19 @@ async function signInEarly(page) {
 const BACKUP_KEY = 'K7M2 QX9P A1B2 C3D4 E5F6 G7H8 J9K2 L3M4';
 const GOOGLE_LINK = SERVER_URL + '/api/v1/connect/google/from-setup?t=' + 'A'.repeat(43);
 
+// Check token: the page checks a typed token by itself once typing stops, and the button goes with that check; a
+// click that finds it gone is no failure (the region showing is what the callers wait for).
+async function checkToken(page) {
+  await page.getByTestId('cloud-check').click({ timeout: 3_000 }).catch(() => {});
+}
+
 async function cloudCard(page) {
   await ready(page, await mockAll(page, { ip: IP }));
   await page.getByTestId('path-cloud').click();
   await answered(page);
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill('hz-example-token-0001');
-  await page.getByTestId('cloud-check').click();
+  await checkToken(page);
   await expect(page.getByTestId('cloud-region')).toBeVisible();
 }
 
@@ -121,7 +127,7 @@ async function created(page, statuses) {
   await answered(page);
   await page.getByTestId('provider-hetzner').click();
   await page.getByTestId('cloud-token').fill('hz-example-token-0001');
-  await page.getByTestId('cloud-check').click();
+  await checkToken(page);
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('server-address')).toHaveText(IP);
 }
@@ -205,7 +211,7 @@ const STATES = {
     await answered(page);
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
-    await page.getByTestId('cloud-check').click();
+    await checkToken(page);
     await page.getByTestId('cloud-create').click();
     await expect(page.getByTestId('failure')).toHaveAttribute('data-kind', 'stopped', { timeout: 30_000 });
   },
@@ -248,7 +254,7 @@ const STATES = {
     await page.getByTestId('step-next').click();
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
-    await page.getByTestId('cloud-check').click();
+    await checkToken(page);
     await signInEarly(page);
     await page.getByTestId('cloud-create').click();
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
@@ -301,7 +307,7 @@ const STATES = {
     await answered(page);
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
-    await page.getByTestId('cloud-check').click();
+    await checkToken(page);
     await page.getByTestId('backup-choice-none').click();
     await page.getByTestId('cloud-create').click();
     await expect(page.getByTestId('done-features-off')).toBeVisible({ timeout: 60_000 });
@@ -398,7 +404,7 @@ const STATES = {
     await page.getByTestId('step-next').click();
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
-    await page.getByTestId('cloud-check').click();
+    await checkToken(page);
     await signInEarly(page);
     await expect(page.getByTestId('cloud-create')).toBeEnabled();
   },
