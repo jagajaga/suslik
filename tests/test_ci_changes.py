@@ -341,7 +341,7 @@ def _states():
 
 def test_the_visual_plan_names_only_screens_the_suite_has():
     states = _states()
-    assert {"hero", "done", "cloud", "keys-open"} <= states
+    assert {"hero", "done", "cloud", "services-open"} <= states
     named = set(cc.VISUAL_SMOKE) | {s for v in cc.VISUAL_SCREENS.values() for s in v}
     assert named <= states, named - states
 

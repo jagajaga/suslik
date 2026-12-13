@@ -164,3 +164,41 @@ export function disclosure(title, note, body, opts) {
   details.append(summary, inner);
   return { element: details, setNote: (text) => { small.textContent = text; } };
 }
+
+// THE service row ("Connect your services", services-step.js): the service's name and what it gives, its state as a
+// chip, its own Connect and its own Skip, an Undo once decided, and a body (its fields, or where in the app it is
+// finished) shown while it is being connected. Every row of the step is made here; test/services.test.mjs fails if
+// one is made another way. spec: { title, blurb, testid, onConnect(), onSkip(), onUndo() }.
+// set({ state, chip, decision: 'connect' | 'skip' | null, expanded }) redraws it.
+export function serviceRow(spec) {
+  const row = document.createElement('div');
+  row.className = 'service-row';
+  if (spec.testid) row.setAttribute('data-testid', spec.testid);
+  const name = document.createElement('strong');
+  name.textContent = spec.title;
+  const chip = document.createElement('span');
+  chip.className = 'service-state';
+  if (spec.testid) chip.setAttribute('data-testid', spec.testid + '-state');
+  const connect = button('Connect', () => spec.onConnect(), { kind: 'quiet', testid: spec.testid ? spec.testid + '-connect' : undefined });
+  const skip = button('Skip', () => spec.onSkip(), { kind: 'quiet', testid: spec.testid ? spec.testid + '-skip' : undefined });
+  const undo = button('Undo', () => spec.onUndo(), { kind: 'link', testid: spec.testid ? spec.testid + '-undo' : undefined });
+  connect.setAttribute('aria-label', 'Connect ' + spec.title);
+  skip.setAttribute('aria-label', 'Skip ' + spec.title);
+  undo.setAttribute('aria-label', 'Undo the choice for ' + spec.title);
+  const body = block('service-body', []);
+  row.append(
+    block('service-head', [block('service-name', [name, para(spec.blurb ?? '', 'service-blurb')]), chip, block('service-actions', [connect, skip, undo])]),
+    body,
+  );
+  function set(s) {
+    row.dataset.state = s.state;
+    chip.dataset.state = s.state;
+    chip.textContent = s.chip;
+    connect.setAttribute('aria-pressed', s.decision === 'connect' ? 'true' : 'false');
+    skip.setAttribute('aria-pressed', s.decision === 'skip' ? 'true' : 'false');
+    undo.hidden = !s.decision;
+    body.hidden = !s.expanded;
+  }
+  set({ state: 'todo', chip: '', decision: null, expanded: false });
+  return { element: row, body, set };
+}

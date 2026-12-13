@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The "Backups" step: where the nightly backup goes, or no backups. The rules are backups.js's (backupsModel); this
 // module only draws them. Every panel is made once and shown or hidden, so what was typed stays while the choice changes.
-import { BACKUP_AUTO, BACKUP_DETAILS, BACKUP_HOW, BACKUP_INTRO, BACKUP_KEY_NOTE, BACKUP_LATER, BACKUP_SKIP_WARNING, HETZNER_LOCATIONS, SPACES_REGIONS, backupChoices, backupsModel, defaultChoice, hetznerLocationFor, spacesRegionFor } from './backups.js';
+import { BACKUP_AUTO, BACKUP_DETAILS, BACKUP_HOW, BACKUP_INTRO, BACKUP_KEY_NOTE, BACKUP_LATER, BACKUP_LATER_TEXT, BACKUP_SKIP_WARNING, HETZNER_LOCATIONS, SPACES_REGIONS, backupChoices, backupsModel, defaultChoice, hetznerLocationFor, spacesRegionFor } from './backups.js';
 import { anchor } from './links.js';
 import { choiceList } from './steps.js';
 import { block, disclosure, field, message, para, selectField } from './ui.js';
 
-// deps: { provider: hetzner|digitalocean|null, region, onChange(model) }. Returns
+// deps: { provider: hetzner|digitalocean|null, region, onChange(model), initial (a state() kept for the tab, vault.js) }. Returns
 // { element, model(), state(), setServerRegion(region) }.
 export function renderBackupsStep(deps = {}) {
   const provider = deps.provider ?? null;
+  const kept = deps.initial && typeof deps.initial === 'object' ? deps.initial : {};
+  const keptText = (k) => (typeof kept[k] === 'string' ? kept[k] : '');
   const state = {
-    choice: defaultChoice(provider),
-    place: hetznerLocationFor(deps.region), region: spacesRegionFor(deps.region),
-    endpoint: '', bucket: '', accessKey: '', secretKey: '',
+    choice: backupChoices(provider).includes(kept.choice) ? kept.choice : defaultChoice(provider),
+    place: keptText('place') || hetznerLocationFor(deps.region), region: keptText('region') || spacesRegionFor(deps.region),
+    endpoint: keptText('endpoint'), bucket: keptText('bucket'), accessKey: keptText('accessKey'), secretKey: keptText('secretKey'),
   };
   let placeTouched = false;
   const current = () => backupsModel(state);
@@ -30,6 +32,7 @@ export function renderBackupsStep(deps = {}) {
     hetzner: { label: 'Hetzner Object Storage', hint: 'A private bucket at Hetzner. You make its keys in the Hetzner Console.' },
     digitalocean: { label: 'DigitalOcean Spaces', hint: 'A private Space at DigitalOcean. You make its keys in DigitalOcean.' },
     s3: { label: 'Another S3-compatible storage', hint: 'Amazon S3, Backblaze B2, Cloudflare R2, Wasabi or any other.' },
+    later: { label: 'Later, in the app', hint: 'Nothing to fill in now. Until backups are on, the app reminds you in its inbox.' },
     none: { label: 'No backups', hint: 'Not recommended: losing the server loses everything on it.' },
   };
   let list = null;
@@ -106,6 +109,7 @@ export function renderBackupsStep(deps = {}) {
       ...howList(BACKUP_HOW.s3, 's3'),
       ...input('endpoint', { label: 'S3 address', testid: 'backup-endpoint', placeholder: 's3.eu-central-1.amazonaws.com' }),
     ]),
+    later: block('backup-panel', [para(BACKUP_LATER_TEXT, 'note')]),
     none: block('backup-panel', [message(BACKUP_SKIP_WARNING, 'warn')]),
   };
   const keysNote = para(BACKUP_LATER, 'key-add-later');
@@ -116,7 +120,7 @@ export function renderBackupsStep(deps = {}) {
     const c = state.choice;
     if (c === null) { panelSlot.replaceChildren(); return; }
     const p = panels[c];
-    if (c !== 'none' && c !== 'storagebox' && c !== 'spaces') {
+    if (c !== 'none' && c !== 'later' && c !== 'storagebox' && c !== 'spaces') {
       bucketOwn[0].querySelector('input').placeholder = c === 's3' ? 'my-backups' : 'leave empty and your server makes one';
       if (c === 's3') p.append(bucketOwn[0], bucketOwn[1], keyFields, keysNote);
       else p.append(keyFields, bucketMine.element, keysNote);
@@ -125,7 +129,8 @@ export function renderBackupsStep(deps = {}) {
     panelSlot.replaceChildren(p);
   }
 
-  const element = block('backups-step', [title, para(BACKUP_INTRO), listSlot, panelSlot]);
+  // deps.heading false: the step's own card says it (the Linux path's Backups step)
+  const element = block('backups-step', deps.heading === false ? [listSlot, panelSlot] : [title, para(BACKUP_INTRO), listSlot, panelSlot]);
   element.setAttribute('data-testid', 'backups');
 
   function changed() {

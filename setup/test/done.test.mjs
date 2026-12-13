@@ -54,7 +54,7 @@ test('cloud token console link only for cloud providers', () => {
   assert.equal(doneModel(result(), 0).tokenConsole, null);
 });
 
-import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT, DONE_IPHONE_STEPS, DONE_SCAN_TEXT, DONE_MAC_URL, DONE_ANDROID_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, DONE_TOTP_TEXT, DONE_TOKEN_CONSOLES, DONE_TOKEN_STEPS, DONE_TOKEN_TEXT } from '../src/done.js';
+import { renderDone, doneForgetSaved, DONE_IPHONE_URL, DONE_IPHONE_INVITE_TEXT, DONE_SCAN_TEXT, DONE_WAITS_TEXT, DONE_SIGNIN_TITLE, DONE_MAC_URL, DONE_ANDROID_URL, DONE_TESTFLIGHT_APP_URL, DONE_TOTP_IPHONE_URL, DONE_TOTP_ANDROID_URL, DONE_TOTP_TEXT, DONE_TOKEN_CONSOLES, DONE_TOKEN_STEPS, DONE_TOKEN_TEXT } from '../src/done.js';
 import { MAC_DOWNLOAD_URL } from '../src/mac.js';
 import { safeLink } from '../src/links.js';
 import { readFileSync as readPairPage } from 'node:fs';
@@ -98,6 +98,7 @@ function harness() {
     card: (_t, body) => Object.assign(fakeEl('section'), { children: [body] }),
     button: (label, onClick) => Object.assign(fakeEl('button'), { textContent: label, onClick }),
     clearResume: () => { cleared++; },
+    disclosure: (title, note, body, opts) => ({ element: Object.assign(fakeEl('details'), { attrs: { 'data-testid': opts?.testid, open: Boolean(opts?.expanded) }, title, children: body }) }),
   };
   return { deps, listeners, intervals, cleared: () => cleared };
 }
@@ -108,27 +109,38 @@ function findButton(node) {
   return null;
 }
 
-test('render twice then save leaves no listener and no interval', () => {
+test('nothing counts down, and leaving warns only while a backup key shown here is not ticked as saved', () => {
   doneForgetSaved();
   const h = harness();
-  const model = doneModel(result(), 1795000000 * 1000);
+  // no backup key: nothing to lose by leaving (the QR's code waits a day for its first device)
+  const plain = renderDone(doneModel(result(), 1795000000 * 1000), h.deps);
+  assert.equal(h.listeners.size, 0);
+  assert.equal(h.intervals.size, 0);
+  assert.ok(!JSON.stringify(plain.element).includes('Code valid for'));
+  plain.dispose();
+  // a backup key: the warning stays until "I saved it"
+  const model = doneModel(result({ backup_key: 'abcd efgh ijkl' }), 1795000000 * 1000);
   const first = renderDone(model, h.deps);
-  const second = renderDone(model, h.deps);
-  assert.equal(h.listeners.size, 2);
-  assert.equal(h.intervals.size, 2);
-  first.dispose();
   assert.equal(h.listeners.size, 1);
-  findButton(second.element).onClick();
+  const saved = findSaved(first.element);
+  assert.equal(saved.attrs['aria-checked'], 'false');
+  saved.onClick();
+  assert.equal(saved.attrs['aria-checked'], 'true');
+  assert.equal(saved.textContent, 'Saved');
   assert.equal(h.listeners.size, 0);
-  assert.equal(h.intervals.size, 0);
-  assert.equal(h.cleared(), 1);
-  // a re-render after saving does not warn again
-  const third = renderDone(model, h.deps);
+  // a re-render after saving does not warn again, and nothing clears the resume record: a reload comes back here
+  const again = renderDone(model, h.deps);
   assert.equal(h.listeners.size, 0);
-  third.dispose();
-  assert.equal(h.intervals.size, 0);
+  again.dispose();
+  assert.equal(h.cleared(), 0);
   doneForgetSaved();
 });
+
+function findSaved(node) {
+  if (node && node.attrs && node.attrs['data-testid'] === 'done-saved') return node;
+  for (const c of (node && node.children) || []) { const f = findSaved(c); if (f) return f; }
+  return null;
+}
 
 test('an overlong totp uri skips its qr but keeps the text', () => {
   doneForgetSaved();
@@ -151,7 +163,7 @@ test('the done screen offers the iPhone app, as the pair page does', () => {
   for (const app of ['Suslik for Android', 'Suslik for Mac']) assert.ok(flat.includes(app), app);
   if (DONE_IPHONE_URL) assert.ok(flat.includes('Suslik for iPhone'));
   else assert.ok(flat.includes(DONE_IPHONE_INVITE_TEXT) && flat.includes('done-iphone'));
-  assert.ok(flat.includes('Suslik already installed on this Mac or iPhone? ') && flat.includes('"Open in Suslik"'));
+  assert.ok(flat.includes('Suslik already on this Mac or iPhone? ') && flat.includes('"Open in Suslik"'));
   assert.equal(DONE_IPHONE_URL, pairConst('TESTFLIGHT_URL'));
   // "ask for an invite" named nobody to ask: the beta is public, the landing page links it
   assert.ok(DONE_IPHONE_URL.startsWith('https://testflight.apple.com/join/'));
@@ -161,8 +173,8 @@ test('the done screen offers the iPhone app, as the pair page does', () => {
   doneForgetSaved();
 });
 
-// The order a first-time user does it in: the app first (a QR scanned before the app exists opens nothing),
-// then the code that connects it, then the sign-in to keep.
+// Calm and in order: the phone first (the QR, with the apps under it for who has none yet), the backup key when there
+// is one, then the token; signing in without the QR is last, closed.
 function sectionsOf(element) {
   const out = [];
   const walk = (n) => {
@@ -173,17 +185,36 @@ function sectionsOf(element) {
   return out;
 }
 
-test('the done screen goes: get the app, connect your phone, save your sign-in', () => {
+test('the done screen goes: connect your phone, save your backup key, the token; the sign-in is closed, last', () => {
   doneForgetSaved();
   const h = harness();
-  const { element, dispose } = renderDone(doneModel(result(), 0, 'hetzner'), h.deps);
-  assert.deepEqual(sectionsOf(element), ['1. Get the app', '2. Connect your phone', '3. Save your sign-in']);
+  const { element, dispose } = renderDone(doneModel(result({ backup_key: 'abcd efgh' }), 0, 'hetzner'), h.deps);
+  assert.deepEqual(sectionsOf(element), ['Connect your phone', 'Save your backup key', 'Delete the Hetzner token']);
   const flat = JSON.stringify(element);
-  assert.ok(flat.indexOf('Suslik for iPhone') < flat.indexOf('done-qr'));
-  assert.ok(flat.includes(DONE_IPHONE_STEPS) && flat.includes('TestFlight in the App Store'));
-  assert.ok(flat.includes(DONE_SCAN_TEXT));
+  assert.ok(flat.indexOf('done-qr') < flat.indexOf('Suslik for iPhone'), 'the QR comes first, the apps under it');
+  assert.ok(flat.includes(DONE_SCAN_TEXT) && flat.includes(DONE_WAITS_TEXT));
+  // the password and the authenticator: under one closed section, after everything else
+  const details = (function find(n) { if (n && n.tag === 'details') return n; for (const c of (n && n.children) || []) { const f = find(c); if (f) return f; } return null; })(element);
+  assert.equal(details.title, DONE_SIGNIN_TITLE);
+  assert.equal(details.attrs.open, false);
+  assert.ok(JSON.stringify(details).includes('done-owner-password') && JSON.stringify(details).includes('done-totp-text'));
+  assert.ok(flat.indexOf('done-owner-password') > flat.indexOf('done-revoke'));
   dispose();
+  // no backups: no key section
+  const none = renderDone(doneModel(result(), 0, 'digitalocean'), h.deps);
+  assert.deepEqual(sectionsOf(none.element), ['Connect your phone', 'Your DigitalOcean token expires by itself']);
+  none.dispose();
   doneForgetSaved();
+});
+
+test('an expired code opens the sign-in section in its place', () => {
+  doneForgetSaved();
+  const h = harness();
+  const { element, dispose } = renderDone(doneModel(result({ pair_expires: 1 }), 5000), h.deps);
+  const flat = JSON.stringify(element);
+  assert.ok(flat.includes('done-expired') && !flat.includes('done-qr'));
+  assert.ok(flat.includes('"open":true'));
+  dispose();
 });
 
 test('the Mac app is the disk image the landing page links, and every app link is one a link may go to', () => {
@@ -209,7 +240,7 @@ test('the authenticator code is explained in one sentence, with apps to get', ()
   doneForgetSaved();
 });
 
-test('deleting the cloud token is spelled out click by click, for each provider', () => {
+test('the cloud token: Hetzner, one short step and why it cannot be done for you; DigitalOcean, it expires by itself', () => {
   for (const provider of ['hetzner', 'digitalocean']) {
     doneForgetSaved();
     const h = harness();
@@ -218,11 +249,13 @@ test('deleting the cloud token is spelled out click by click, for each provider'
     assert.ok(m.tokenSteps.length >= 3 && m.tokenSteps.some((s) => /Delete/.test(s)));
     const { element, dispose } = renderDone(m, h.deps);
     const flat = JSON.stringify(element);
-    assert.ok(flat.includes('done-revoke') && flat.includes(DONE_TOKEN_TEXT));
+    assert.ok(flat.includes('done-revoke') && flat.includes(JSON.stringify(DONE_TOKEN_TEXT[provider])));
     for (const step of m.tokenSteps) assert.ok(flat.includes(JSON.stringify(step)), step);
     dispose();
   }
   doneForgetSaved();
+  assert.match(DONE_TOKEN_TEXT.hetzner, /gives pages no way to delete a token/);
+  assert.match(DONE_TOKEN_TEXT.digitalocean, /30 days/);
   assert.equal(doneModel(result(), 0).tokenSteps, null);
   assert.match(DONE_TOKEN_STEPS.hetzner.join(' '), /Security ▸ API tokens/);
   assert.match(DONE_TOKEN_STEPS.digitalocean.join(' '), /API ▸ Tokens/);

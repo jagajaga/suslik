@@ -3,7 +3,7 @@
 // Every test also checks that each request the page made went to an allowed host.
 import { execFileSync } from 'node:child_process';
 import { expect, test as base } from '@playwright/test';
-import { BACKUP_SSH_KEY, DEFAULT_PAGE_ORIGIN, PROVIDER_HOSTS, doneStatus, mockAll, namePrefixOf, readCloudConfig, setupCodeOf, status } from './mock/providers.mjs';
+import { BACKUP_SSH_KEY, BAD_KEY_MARK, DEFAULT_PAGE_ORIGIN, KEY_CHECK_HOSTS, PROVIDER_HOSTS, RELAY_HOST, doneStatus, mockAll, namePrefixOf, readCloudConfig, setupCodeOf, status } from './mock/providers.mjs';
 
 const HZ_TOKEN = 'hz-example-token-0001';
 const DO_TOKEN = 'dop_v1_example0001';
@@ -14,7 +14,9 @@ const PAIR = 'K7M2QX9P';
 const CODE_RE = /^[A-Z2-7]{52}$/;
 
 // The new server only under its own name, <prefix>-<dashed ip>, the prefix its cloud-init or setup.sh gave it.
-const allowed = (host, label) => PROVIDER_HOSTS.includes(host) || host === `${label}.sslip.io` || host === `${label}.nip.io`;
+// Besides: each key's own service, to check it before it is used, and the relay a Linux machine reports through.
+const allowed = (host, label) => PROVIDER_HOSTS.includes(host) || KEY_CHECK_HOSTS.includes(host) || host === RELAY_HOST
+  || host === `${label}.sslip.io` || host === `${label}.nip.io`;
 // Each provider's token goes to that provider's API and nowhere else.
 // (Hetzner's two: its Cloud API and its Storage Box API, where the page makes a box for backups)
 const TOKEN_HOSTS = [[HZ_TOKEN, ['api.hetzner.cloud', 'api.hetzner.com']], [DO_TOKEN, ['api.digitalocean.com']]];
@@ -32,22 +34,29 @@ const test = base.extend({
         expect(m.labels().some((l) => allowed(r.host, l)), r.url).toBe(true);
         const all = r.url + JSON.stringify(r.headers) + r.body;
         for (const [token, hosts] of TOKEN_HOSTS) if (all.includes(token)) expect(hosts, `${r.url} carries a token of ${hosts[0]}`).toContain(r.host);
+        // The Anthropic key is checked at Anthropic only; no other service and never the relay sees it.
+        if (all.includes(KEY_A)) expect(KEY_CHECK_HOSTS.filter((h) => h !== 'api.anthropic.com').concat(RELAY_HOST), r.url).not.toContain(r.host);
+        if (r.host === RELAY_HOST) expect(r.method, r.url).toBe('GET');
       }
     }
   },
 });
 
 // Steps 1 and 2 of a path (steps.js): the AI and its key, then the name; `next` is step 2's button
-// (step-next on the cloud path, linux-continue on the Linux one).
-async function fillAi(page, { limit, next = 'step-next' } = {}) {
+// (step-next on the cloud path, linux-continue on the Linux one, which then takes the Backups step's
+// default, "Later, in the app", unless `backups` names another choice).
+async function fillAi(page, { limit, next = 'step-next', backups } = {}) {
   await page.getByTestId('ai-choice-anthropic-key').click();
   await page.getByTestId('ai-anthropic-key').fill(KEY_A);
   if (limit) await page.getByTestId('ai-monthly-limit').fill(limit);
   await page.getByTestId('step-next').click();
   await page.getByTestId('owner-name').fill(NAME);
   await expect(page.getByTestId('owner-tz')).toHaveValue(TZ);
-  if (next === 'linux-continue') await page.getByTestId('backup-choice-none').click();
   await page.getByTestId(next).click();
+  if (next === 'linux-continue') {
+    if (backups) await page.getByTestId('backup-choice-' + backups).click();
+    await page.getByTestId('linux-backups-continue').click();
+  }
 }
 
 async function cloudReady(page, m, provider, token, ai = {}) {
@@ -68,6 +77,14 @@ async function hetznerCreated(page, mocks, opts = {}) {
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('server-address')).toHaveText(m.ip);
   return m;
+}
+
+// The Claude sign-in made before Create or the command: the code Claude would show for this page's own sign-in.
+async function signInEarly(page) {
+  const state = new URL(await page.getByTestId('signin-early-open').getAttribute('href')).searchParams.get('state');
+  const pasted = `Code_123#${state}`;
+  await page.getByTestId('signin-early-code').fill(pasted);
+  return pasted;
 }
 
 const lines = (text) => text.split('\n').filter((l) => l !== '').sort();
@@ -96,7 +113,7 @@ test('hetzner happy path', async ({ page, mocks }, info) => {
   expect(prefix).toMatch(/^[a-z2-7]{6}$/);
   expect(lines(cc.answers)).toEqual(lines([
     `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`, 'AI_MONTHLY_LIMIT_USD="50"', 'MEMORY_IMPORT_CAP="5/day"',
-    `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`, `SUSLIK_NAME_PREFIX="${prefix}"`,
+    `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`, `SUSLIK_NAME_PREFIX="${prefix}"`, 'SETUP_KEYS="yes"',
   ].join('\n')));
   expect(cc.runcmd).toContain("curl -fsSL --retry 3 'https://github.com/jagajaga/suslik/releases/download/v0.0.0-test/setup.sh'");
   // a cloud server: setup.sh hardens it, and a setup that stops before the server can answer switches it off
@@ -194,7 +211,8 @@ test('cloud key refused: enter a new key, the same server goes on', async ({ pag
   expect(posted[0].host).toBe(`${m.label()}.sslip.io`);
   expect(posted[0].body).toContain(`ANTHROPIC_API_KEY="${KEY_B}"`);
   expect(posted[0].body).not.toContain('SETUP_PAGE_ORIGIN');
-  for (const r of m.log) if (r !== posted[0]) expect(r.url + JSON.stringify(r.headers) + r.body).not.toContain(KEY_B);
+  // the new key went to the server, and before that to Anthropic's own check only
+  for (const r of m.log) if (r !== posted[0] && r.host !== 'api.anthropic.com') expect(r.url + JSON.stringify(r.headers) + r.body).not.toContain(KEY_B);
 });
 
 // Deleting a server ends its setup: nothing spins any more, and "Start again" opens the first step.
@@ -215,23 +233,20 @@ test('after Delete server nothing spins and Start again opens the first step', a
   await expect(page.getByTestId('failure')).toHaveCount(0);
 });
 
-test('reload after create offers resume and delete', async ({ page, mocks }) => {
+// The tab keeps the token (vault.js): a reload after Create carries on with the same server, nothing typed again.
+test('reload after create resumes by itself, with no token typed', async ({ page, mocks }) => {
   const m = await hetznerCreated(page, mocks, { statuses: (log, n) => (n < 2 ? status(['running']) : status(['done', 'done', 'running'])) });
   const code = setupCodeOf(JSON.parse(m.requests('POST', '/v1/servers')[0].body).user_data);
   const dialogs = [];
   page.on('dialog', (d) => { dialogs.push(d.type()); d.accept(); });
+  const before = m.log.length;
   await page.reload();
   expect(dialogs).toContain('beforeunload');
-  await expect(page.getByTestId('cloud-resume')).toBeVisible();
-  await expect(page.getByTestId('cloud-delete')).toBeVisible();
-  await expect(page.getByTestId('cloud-create')).toHaveCount(0);
-  const before = m.log.length;
-  await page.getByTestId('cloud-token').fill(HZ_TOKEN);
-  await page.getByTestId('cloud-resume').click();
   await expect(page.getByTestId('server-address')).toHaveText(m.ip);
+  await expect(page.getByTestId('cloud-token')).toHaveCount(0);
+  await expect(page.getByTestId('cloud-create')).toHaveCount(0);
   const after = m.log.slice(before);
   expect(after.some((r) => r.method === 'GET' && new URL(r.url).pathname === '/v1/servers/' + m.serverId)).toBe(true);
-  expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
   // The resumed polls carry the original setup code (the mock answers 403 to any other) and the
   // progress moves on.
   await expect(page.getByTestId('progress-step-fetch')).toHaveAttribute('data-state', 'running', { timeout: 30_000 });
@@ -240,6 +255,13 @@ test('reload after create offers resume and delete', async ({ page, mocks }) => 
   for (const p of resumedPolls) expect(p.headers['x-setup-code']).toBe(code);
   expect(m.requests('POST', '/v1/servers')).toHaveLength(1);
 });
+
+// A new tab keeps nothing of the old one (sessionStorage): the token is asked for again, to resume or to delete.
+async function inNewTab(page) {
+  page.on('dialog', (d) => d.accept());
+  await page.evaluate(() => sessionStorage.clear());
+  await page.reload();
+}
 
 test('closing the tab after create and opening the page again offers resume and delete', async ({ page, mocks }) => {
   const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
@@ -259,10 +281,9 @@ test('closing the tab after create and opening the page again offers resume and 
   expect(JSON.stringify(record)).not.toContain(KEY_A);
 });
 
-test('reload after create, then delete, sends DELETE and says nothing more is billed', async ({ page, mocks }) => {
+test('a new tab after create, then delete, sends DELETE and says nothing more is billed', async ({ page, mocks }) => {
   const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
-  page.on('dialog', (d) => d.accept());
-  await page.reload();
+  await inNewTab(page);
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await page.getByTestId('cloud-delete').click();
   await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
@@ -362,10 +383,10 @@ test('the AI step says where the key goes on each path', async ({ page, mocks })
   const m = await mocks();
   await m.open();
   await page.getByTestId('path-cloud').click();
-  await expect(page.getByText('Your key goes only to your new server, inside its setup data, which your cloud provider also keeps.')).toBeVisible();
+  await expect(page.getByText('Your key goes to its provider to be checked, then only to your new server, inside its setup data, which your cloud provider also keeps.')).toBeVisible();
   await page.getByTestId('step-back').click();
   await page.getByTestId('path-linux').click();
-  await expect(page.getByText('A key goes only to your new server.')).toBeVisible();
+  await expect(page.getByText('Your key goes to its provider to be checked, then only to your new server.')).toBeVisible();
 });
 
 test('another provider after a pick still shows the cloud-init', async ({ page, mocks }) => {
@@ -379,7 +400,7 @@ test('another provider after a pick still shows the cloud-init', async ({ page, 
   await page.getByTestId('backup-choice-none').click();
   await page.getByTestId('cloud-init-show').click();
   await expect(page.getByTestId('cloud-init')).toContainText('#cloud-config');
-  expect(m.log).toHaveLength(0);
+  for (const r of m.log) expect(r.host).toBe('api.anthropic.com');
 });
 
 test('a token with a stray space works; one with a character no token has says so', async ({ page, mocks }) => {
@@ -397,10 +418,9 @@ test('a token with a stray space works; one with a character no token has says s
   await expect(page.getByTestId('cloud-region')).toBeVisible();
 });
 
-test('delete after a reload, then a new server can be created', async ({ page, mocks }) => {
+test('delete in a new tab, then a new server can be created', async ({ page, mocks }) => {
   const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
-  page.on('dialog', (d) => d.accept());
-  await page.reload();
+  await inNewTab(page);
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
   await page.getByTestId('cloud-delete').click();
   await expect(page.getByText('Deleted. Nothing more is billed for it.')).toBeVisible();
@@ -445,6 +465,9 @@ test('a key or limit cleared after a refused create is not in the next one', asy
   await page.getByTestId('ai-openai-key').fill('');
   await page.getByTestId('step-next').click();
   await page.getByTestId('step-next').click();
+  // the subscription is signed in before Create: Create waits for it
+  await expect(page.getByTestId('cloud-create')).toBeDisabled();
+  await signInEarly(page);
   await page.getByTestId('cloud-create').click();
   await expect(page.getByTestId('server-address')).toHaveText(m.ip);
   const posts = m.requests('POST', '/v1/servers');
@@ -452,7 +475,7 @@ test('a key or limit cleared after a refused create is not in the next one', asy
   const second = readCloudConfig(JSON.parse(posts[1].body).user_data).answers;
   expect(lines(second)).toEqual(lines([
     `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="claude-subscription"', 'MEMORY_IMPORT_CAP="20%"', `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`,
-    `SUSLIK_NAME_PREFIX="${namePrefixOf(JSON.parse(posts[1].body).user_data)}"`,
+    `SUSLIK_NAME_PREFIX="${namePrefixOf(JSON.parse(posts[1].body).user_data)}"`, 'SETUP_KEYS="yes"',
   ].join('\n')));
 });
 
@@ -551,6 +574,13 @@ test('a server that has not answered for 5 minutes: the page says why it may be 
   await expect(page.getByTestId('failure')).toHaveCount(0);
 });
 
+// The fallback when the relay does not bring the machine's address: open "Or paste its address" and paste it.
+async function pasteAddress(page, address) {
+  const paste = page.getByTestId('linux-paste');
+  if (!(await paste.evaluate((d) => d.open))) await paste.locator('summary').click();
+  await page.getByTestId('linux-server').fill(address);
+}
+
 async function linuxCommandShown(page, m) {
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
@@ -569,16 +599,16 @@ test('linux path polls the pasted address and posts answers', async ({ page, moc
   await linuxCommandShown(page, m);
   await fillAi(page, { next: 'linux-continue' });
   // said before the command, so that a machine behind NAT is not found out by a failure
-  await expect(page.getByText('The machine needs a public IP address, with ports 80 and 443 reachable')).toBeVisible();
+  await expect(page.getByText('The machine needs ports 80 and 443 reachable from the internet.', { exact: false })).toBeVisible();
   const command = await page.getByTestId('linux-command').innerText();
   // downloads, checks against the build's SHA-256 (all zeros in this test build), and only then runs it
   expect(command).toMatch(/^curl -fsSLo suslik-setup\.sh https:\/\/github\.com\/jagajaga\/suslik\/releases\/download\/v0\.0\.0-test\/setup\.sh && echo '0{64}  suslik-setup\.sh' \| sha256sum -c - && sudo sh suslik-setup\.sh [A-Z2-7]{52}$/);
   const code = command.split(' ').at(-1);
   await expect(page.getByTestId('linux-checksum')).toHaveText('0'.repeat(64));
   // a bare IP address names no prefix: the page asks for the address setup.sh prints
-  await page.getByTestId('linux-server').fill('203.0.113.9');
+  await pasteAddress(page, '203.0.113.9');
   await expect(page.getByText('That is not a public address like https://k7m2qx-203-0-113-7.sslip.io.')).toBeVisible();
-  await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
+  await pasteAddress(page, 'https://k7m2qx-203-0-113-9.sslip.io');
   await expect(page.getByTestId('server-address')).toHaveText('203.0.113.9');
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   const polls = m.requests('GET', '/setup/status');
@@ -592,9 +622,53 @@ test('linux path polls the pasted address and posts answers', async ({ page, moc
   expect(posted[0].headers['content-type']).toBe('text/plain');
   expect(lines(posted[0].body)).toEqual(lines([
     `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`,
-    'MEMORY_IMPORT_CAP="5/day"',
+    'MEMORY_IMPORT_CAP="5/day"', 'SETUP_KEYS="yes"',
   ].join('\n')));
   expect(posted[0].body).not.toContain(code);
+});
+
+// The command reports the machine's address back by itself: setup there posts it, signed with the setup code, to the
+// relay; the page polls the relay, checks the signature and goes on with nothing pasted. A report signed with another
+// code is ignored.
+test('linux: the machine reports its address through the relay, nothing is pasted', async ({ page, mocks }) => {
+  const answered = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/answers'));
+  let told = null;
+  const m = await mocks({
+    ip: '203.0.113.9',
+    relay: () => told,
+    statuses: (log) => (!answered(log) ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'answers' } })
+      : doneStatus('https://203-0-113-9.sslip.io')),
+  });
+  await linuxCommandShown(page, m);
+  await fillAi(page, { next: 'linux-continue' });
+  const code = (await page.getByTestId('linux-command').innerText()).split(' ').at(-1);
+  await expect(page.getByTestId('linux-waiting')).toBeVisible();
+  // the paste field is there but folded away: the relay is the way
+  await expect(page.getByTestId('linux-server')).toBeHidden();
+  // a report under this topic but signed with another code: ignored
+  told = { code: code.slice(0, -1) + (code.endsWith('A') ? 'B' : 'A'), address: 'https://k7m2qx-198-51-100-66.sslip.io' };
+  await expect.poll(() => m.requests('GET', '/').filter((r) => r.host === RELAY_HOST).length, { timeout: 15_000 }).toBeGreaterThan(1);
+  await expect(page.getByTestId('server-address')).toHaveCount(0);
+  told = { code, address: 'https://k7m2qx-203-0-113-9.sslip.io' };
+  await expect(page.getByTestId('server-address')).toHaveText('203.0.113.9', { timeout: 15_000 });
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
+  for (const r of m.log.filter((x) => x.host === RELAY_HOST)) {
+    expect(r.url).toMatch(/^https:\/\/ntfy\.sh\/[0-9a-f]{32}\/json\?poll=1$/);
+    expect(r.url).not.toContain(code);
+  }
+});
+
+// Behind NAT the machine's own address is not the public one: the person adds a flag to the command, nothing else.
+test('linux: behind NAT, the public address goes into the command as a flag', async ({ page, mocks }) => {
+  const m = await mocks({ ip: '203.0.113.9' });
+  await linuxCommandShown(page, m);
+  await fillAi(page, { next: 'linux-continue' });
+  const plain = await page.getByTestId('linux-command').innerText();
+  await page.getByTestId('linux-nat').locator('summary').click();
+  await page.getByTestId('linux-public-ip').fill('10.0.0.5');
+  await expect(page.getByTestId('linux-command')).toHaveText(plain);
+  await page.getByTestId('linux-public-ip').fill('203.0.113.50');
+  await expect(page.getByTestId('linux-command')).toHaveText(plain + ' --public-ip 203.0.113.50');
 });
 
 // The answers upload fails: a lost one is sent again by itself; a refused one shows the server's
@@ -611,7 +685,7 @@ for (const [why, answersFail] of [['lost', ['abort']], ['refused', [400]]]) {
     await linuxCommandShown(page, m);
     await fillAi(page, { next: 'linux-continue' });
     const code = (await page.getByTestId('linux-command').innerText()).split(' ').at(-1);
-    await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
+    await pasteAddress(page, 'https://k7m2qx-203-0-113-9.sslip.io');
     if (why === 'refused') {
       await expect(page.getByText('The server did not take your answers: OWNER_NAME is not allowed here')).toBeVisible({ timeout: 30_000 });
       await page.getByTestId('answers-change').click();
@@ -645,7 +719,7 @@ test('linux key refused: change the key, and the setup goes on', async ({ page, 
   await linuxCommandShown(page, m);
   await fillAi(page, { next: 'linux-continue' });
   const code = (await page.getByTestId('linux-command').innerText()).split(' ').at(-1);
-  await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
+  await pasteAddress(page, 'https://k7m2qx-203-0-113-9.sslip.io');
   await expect(page.getByText(refused.message)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('failure-retry')).toHaveCount(0);
   await page.getByTestId('failure-change').click();
@@ -667,19 +741,13 @@ test('the address is reported shown without an animation frame', async ({ page, 
   const m = await mocks({ ip: '203.0.113.9', statuses: [doneStatus('https://203-0-113-9.sslip.io')] });
   await linuxCommandShown(page, m);
   await fillAi(page, { next: 'linux-continue' });
-  await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
+  await pasteAddress(page, 'https://k7m2qx-203-0-113-9.sslip.io');
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
 });
 
-test('claude sign-in pastes the code back', async ({ page, mocks }) => {
-  const signed = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/signin'));
-  const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.ai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
-  const m = await mocks({
-    ip: '203.0.113.10',
-    statuses: (log) => (signed(log) ? doneStatus('https://203-0-113-10.sslip.io', { result: { ...doneStatus('x').result, server_url: 'https://203-0-113-10.sslip.io', graph: 'off-no-openai-key' } })
-      : status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn })),
-  });
-  await linuxCommandShown(page, m);
+// The subscription is signed in before the command, so setup on the machine runs to the end alone: the page makes the
+// sign-in (its own PKCE pair), takes the pasted code, and sends code#state#verifier to the server at its first answer.
+async function subscriptionToCommand(page) {
   await page.getByTestId('ai-choice-claude-subscription').click();
   await expect(page.getByText("Subscription sign-in is not an officially supported way for other apps to use these plans, may stop working without notice and counts against the plan's limits.")).toBeVisible();
   await page.getByTestId('ai-choice-claude-subscription').click();
@@ -689,19 +757,70 @@ test('claude sign-in pastes the code back', async ({ page, mocks }) => {
   await page.getByTestId('step-next').click();
   await expect(page.getByTestId('ai-import-share-20')).toHaveAttribute('aria-pressed', 'true');
   await page.getByTestId('owner-name').fill(NAME);
-  await page.getByTestId('backup-choice-none').click();
   await page.getByTestId('linux-continue').click();
-  await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-10.sslip.io');
-  await expect(page.getByTestId('signin-url')).toHaveAttribute('href', signIn.url, { timeout: 30_000 });
-  await page.getByTestId('signin-paste').fill('example#Code_123');
-  await page.getByTestId('signin-send').click();
+  await page.getByTestId('linux-backups-continue').click();
+  // no command before the sign-in
+  await expect(page.getByTestId('signin-early')).toBeVisible();
+  await expect(page.getByTestId('linux-command')).toHaveCount(0);
+  await expect(page.getByTestId('linux-signin-next')).toBeDisabled();
+  const href = await page.getByTestId('signin-early-open').getAttribute('href');
+  const url = new URL(href);
+  expect(url.origin + url.pathname).toBe('https://claude.com/cai/oauth/authorize');
+  expect(url.searchParams.get('code_challenge_method')).toBe('S256');
+  const state = url.searchParams.get('state');
+  // a code from another sign-in is refused on the page, before anything is sent
+  await page.getByTestId('signin-early-code').fill('Code_123#not-this-sign-in');
+  await expect(page.getByText('That code is from another sign-in.', { exact: false })).toBeVisible();
+  await expect(page.getByTestId('linux-signin-next')).toBeDisabled();
+  const pasted = `Code_123#${state}`;
+  await page.getByTestId('signin-early-code').fill(pasted);
+  await page.getByTestId('linux-signin-next').click();
+  await expect(page.getByTestId('linux-command')).toBeVisible();
+  return pasted;
+}
+
+test('claude sign-in happens before the command, and goes to the server at its first answer', async ({ page, mocks }) => {
+  const signed = (log) => log.some((r) => r.method === 'POST' && r.url.endsWith('/setup/signin'));
+  const m = await mocks({
+    ip: '203.0.113.10',
+    statuses: (log) => (signed(log) ? doneStatus('https://203-0-113-10.sslip.io', { result: { ...doneStatus('x').result, server_url: 'https://203-0-113-10.sslip.io', graph: 'off-no-openai-key' } })
+      : status(['done', 'done', 'done', 'running'])),
+  });
+  await linuxCommandShown(page, m);
+  const pasted = await subscriptionToCommand(page);
+  await pasteAddress(page, 'https://k7m2qx-203-0-113-10.sslip.io');
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
+  // never asked again on the progress card
+  await expect(page.getByTestId('signin-url')).toHaveCount(0);
   await expect(page.getByTestId('done-graph-off')).toBeVisible();
   const signin = m.requests('POST', '/setup/signin');
   expect(signin).toHaveLength(1);
   expect(signin[0].host).toMatch(/^k7m2qx-203-0-113-10\.(sslip|nip)\.io$/);
-  expect(JSON.parse(signin[0].body)).toEqual({ code: 'example#Code_123' });
-  for (const r of m.log) if (r !== signin[0]) expect(r.body).not.toContain('example#Code_123');
+  const sent = JSON.parse(signin[0].body).code;
+  expect(sent.startsWith(pasted + '#')).toBe(true);
+  expect(sent.split('#').at(-1)).toMatch(/^[A-Za-z0-9_-]{43,128}$/);
+  for (const r of m.log) if (r !== signin[0]) expect(r.body).not.toContain('Code_123');
+});
+
+test('claude sign-in the server could not use: asked again on the progress card', async ({ page, mocks }) => {
+  const count = (log) => log.filter((r) => r.method === 'POST' && r.url.endsWith('/setup/signin')).length;
+  const signIn = { kind: 'sign-in', provider: 'claude-subscription', url: 'https://claude.com/cai/oauth/authorize?code=true&state=example', user_code: null, needs_code: true, expires: 1795001800 };
+  const m = await mocks({
+    ip: '203.0.113.10',
+    statuses: (log) => (count(log) === 0 ? status(['done', 'done', 'done', 'running'])
+      : count(log) === 1 ? status(['done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: signIn, signin_early: 'failed' })
+        : doneStatus('https://203-0-113-10.sslip.io')),
+  });
+  await linuxCommandShown(page, m);
+  await subscriptionToCommand(page);
+  await pasteAddress(page, 'https://k7m2qx-203-0-113-10.sslip.io');
+  await expect(page.getByTestId('signin-url')).toHaveAttribute('href', signIn.url, { timeout: 30_000 });
+  await page.getByTestId('signin-paste').fill('example#Code_456');
+  await page.getByTestId('signin-send').click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
+  const signin = m.requests('POST', '/setup/signin');
+  expect(signin).toHaveLength(2);
+  expect(JSON.parse(signin[1].body)).toEqual({ code: 'example#Code_456' });
 });
 
 test('other provider shows a cloud-init text with the answers', async ({ page, mocks }) => {
@@ -718,12 +837,13 @@ test('other provider shows a cloud-init text with the answers', async ({ page, m
   expect(namePrefixOf(text)).toMatch(/^[a-z2-7]{6}$/);
   expect(lines(cc.answers)).toEqual(lines([
     `OWNER_NAME="${NAME}"`, `OWNER_TZ="${TZ}"`, 'AI_PROVIDER="anthropic-key"', `ANTHROPIC_API_KEY="${KEY_A}"`,
-    'MEMORY_IMPORT_CAP="5/day"', `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`, `SUSLIK_NAME_PREFIX="${namePrefixOf(text)}"`,
+    'MEMORY_IMPORT_CAP="5/day"', `SETUP_PAGE_ORIGIN="${DEFAULT_PAGE_ORIGIN}"`, `SUSLIK_NAME_PREFIX="${namePrefixOf(text)}"`, 'SETUP_KEYS="yes"',
   ].join('\n')));
   const code = codeOf(cc.runcmd);
   expect(code).toMatch(CODE_RE);
   expect(cc.answers).not.toContain(code);
-  expect(m.log).toHaveLength(0);
+  // nothing went anywhere but the key's own check
+  for (const r of m.log) expect(r.host).toBe('api.anthropic.com');
 });
 
 test('every request goes to an allowed host', async ({ page, mocks }) => {
@@ -735,53 +855,101 @@ test('every request goes to an allowed host', async ({ page, mocks }) => {
     expect(allowed(r.host, m.label()), r.url).toBe(true);
     const all = r.url + JSON.stringify(r.headers) + r.body;
     if (all.includes(HZ_TOKEN)) expect(PROVIDER_HOSTS, r.url).toContain(r.host);
-    if (all.includes(KEY_A)) expect(r.host, r.url).toBe('api.hetzner.cloud');
+    if (all.includes(KEY_A)) expect(['api.hetzner.cloud', 'api.anthropic.com'], r.url).toContain(r.host);
     if (PROVIDER_HOSTS.includes(r.host)) expect(r.headers.authorization).toBe('Bearer ' + HZ_TOKEN);
-    else {
+    else if (r.host === 'api.anthropic.com') {
+      expect(r.method).toBe('GET');
+      expect(r.headers['x-api-key']).toBe(KEY_A);
+      expect(all).not.toContain(code);
+    } else {
       expect(all).not.toContain(HZ_TOKEN);
       expect(r.headers['x-setup-code']).toBe(code);
     }
   }
 });
 
-// A reload comes back to the step it was on (steps.js wizardMemory), with the AI choice and the name,
-// but never a key: the key is typed again, so a key choice comes back to step 1.
-test('a reload keeps the step and the answers, never a key', async ({ page, mocks }) => {
+// A reload comes back to the step it was on (steps.js wizardMemory), with the AI choice, the name and the key: the
+// key is kept in this tab only (sessionStorage, vault.js), never in localStorage, and the page says so.
+test('a reload keeps the step, the answers and the key, in this tab only', async ({ page, mocks }) => {
   const m = await mocks();
   await m.open();
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
   await page.getByTestId('path-cloud').click();
   await expect(page.getByTestId('stepper')).toHaveAttribute('data-step', '1');
+  await expect(page.getByText('Your keys and tokens stay in this browser tab only', { exact: false })).toBeVisible();
   await page.getByTestId('ai-choice-anthropic-key').click();
   await expect(page.getByTestId('step-next')).toBeDisabled();
   await page.getByTestId('ai-anthropic-key').fill('sk-nope');
   await expect(page.getByText("That doesn't look like an Anthropic API key")).toBeVisible();
+  // a key Anthropic refuses is said so on the page, and the step does not go on
+  await page.getByTestId('ai-anthropic-key').fill('sk-ant-api03-' + BAD_KEY_MARK + 'x'.repeat(40));
+  await expect(page.getByText('Anthropic does not accept this key', { exact: false })).toBeVisible();
+  await expect(page.getByTestId('step-next')).toBeDisabled();
   await page.getByTestId('ai-anthropic-key').fill(KEY_A);
-  await expect(page.getByText('Looks like an Anthropic key.')).toBeVisible();
+  await expect(page.getByText('Anthropic accepts this key.', { exact: false })).toBeVisible();
   await page.getByTestId('step-next').click();
   await page.getByTestId('owner-name').fill(NAME);
   await expect(page.getByTestId('stepper')).toHaveAttribute('data-step', '2');
-  const kept = await page.evaluate(() => JSON.stringify({ ...sessionStorage }) + JSON.stringify({ ...localStorage }));
-  expect(kept).not.toContain(KEY_A.slice(0, 16));
-  await page.reload();
-  await expect(page.getByTestId('stepper')).toHaveAttribute('data-step', '1');
-  await expect(page.getByTestId('ai-choice-anthropic-key')).toHaveAttribute('aria-checked', 'true');
-  await expect(page.getByTestId('ai-anthropic-key')).toHaveValue('');
-  // the subscription needs no key: a reload on step 2 stays there, the name still typed
-  await page.getByTestId('ai-choice-claude-subscription').click();
-  await page.getByTestId('step-next').click();
-  await expect(page.getByTestId('owner-name')).toHaveValue(NAME);
+  expect(await page.evaluate(() => JSON.stringify({ ...localStorage }))).not.toContain(KEY_A.slice(0, 16));
+  expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage }))).toContain(KEY_A);
   await page.reload();
   await expect(page.getByTestId('stepper')).toHaveAttribute('data-step', '2');
   await expect(page.getByTestId('owner-name')).toHaveValue(NAME);
-  // back to the start forgets it all
   await page.getByTestId('step-back').click();
+  await expect(page.getByTestId('ai-choice-anthropic-key')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('ai-anthropic-key')).toHaveValue(KEY_A);
+  // back to the start forgets it all, the key too
   await page.getByTestId('step-back').click();
   await page.reload();
   await expect(page.getByTestId('path-cloud')).toBeVisible();
-  expect(m.log).toHaveLength(0);
+  expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage }))).not.toContain(KEY_A);
+  // the only requests: the key checks, each at Anthropic
+  for (const r of m.log) expect(r.host).toBe('api.anthropic.com');
 });
 
+// Connect your services, under the install: every service has its own Connect and Skip, and there is no way to skip
+// them all at once. The server's late keys round waits until every row is decided; then the keys go, with the
+// services to finish in the app (CONNECT_IN_APP), and setup completes.
+const SERVICE_IDS = ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin', 'elevenlabs', 'flights', 'deepseek', 'tailnet'];
+const EL_KEY = 'sk_' + 'e1e7'.repeat(10);
+
+test('connect your services: one by one, Connect or Skip each; the server gets them once all are decided', async ({ page, mocks }) => {
+  const keyPosts = (log) => log.filter((r) => r.method === 'POST' && r.url.endsWith('/setup/keys')).length;
+  const m = await hetznerCreated(page, mocks, {
+    statuses: (log) => (keyPosts(log) === 0 ? status(['done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys' } })
+      : keyPosts(log) === 1 ? status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })
+        : doneStatus('https://203-0-113-7.sslip.io')),
+  });
+  const services = page.getByTestId('services');
+  await expect(services).toBeVisible();
+  await expect(services.getByRole('button', { name: /skip all|skip everything/i })).toHaveCount(0);
+  for (const id of SERVICE_IDS) {
+    const row = page.getByTestId('service-' + id);
+    await expect(row.getByTestId(`service-${id}-connect`)).toHaveCount(1);
+    await expect(row.getByTestId(`service-${id}-skip`)).toHaveCount(1);
+  }
+  // the server is installed and waits for the services: the progress says so
+  await expect(page.getByText('Suslik is installed. Finish Connect your services below', { exact: false })).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('service-elevenlabs-connect').click();
+  await page.getByTestId('more-key-elevenlabs-api-key').fill(EL_KEY);
+  await expect(page.getByTestId('service-elevenlabs-state')).toHaveText(/connected/i, { timeout: 15_000 });
+  await page.getByTestId('service-oura-connect').click();
+  const rest = SERVICE_IDS.filter((id) => id !== 'elevenlabs' && id !== 'oura');
+  for (const id of rest.slice(0, -1)) await page.getByTestId(`service-${id}-skip`).click();
+  // one row left: nothing has gone to the server yet, and the page does not go on
+  await page.waitForTimeout(3000);
+  expect(keyPosts(m.log)).toBe(1);
+  await expect(page.getByTestId('done')).toHaveCount(0);
+  await page.getByTestId(`service-${rest.at(-1)}-skip`).click();
+  await expect(page.getByTestId('done')).toBeVisible({ timeout: 30_000 });
+  const late = m.requests('POST', '/setup/keys')[1];
+  expect(late.body).toContain(`ELEVENLABS_API_KEY="${EL_KEY}"`);
+  expect(late.body).toContain('CONNECT_IN_APP="oura"');
+  // the ElevenLabs key went to ElevenLabs' own check and to the server, nowhere else
+  for (const r of m.log) {
+    if ((r.url + JSON.stringify(r.headers) + r.body).includes(EL_KEY)) expect(['api.elevenlabs.io', `${m.label()}.sslip.io`, `${m.label()}.nip.io`]).toContain(r.host);
+  }
+});
 
 // Where backups go: the bucket's keys go only to the new server (POST /setup/keys, when it asks), never to the
 // provider; the done screen says where backups went and how the first one did.
@@ -888,12 +1056,13 @@ test('linux: no backups is a choice the person makes, with a warning, and the do
   await page.getByTestId('ai-anthropic-key').fill(KEY_A);
   await page.getByTestId('step-next').click();
   await page.getByTestId('owner-name').fill(NAME);
-  await expect(page.getByTestId('linux-continue')).toBeDisabled();
-  await expect(page.getByTestId('step-hint')).toContainText('Choose where backups go');
+  await page.getByTestId('linux-continue').click();
+  // Backups is a step of its own, with a default that needs nothing now: the app sets them up later.
+  await expect(page.getByTestId('backup-choice-later')).toBeChecked();
   await page.getByTestId('backup-choice-none').click();
   await expect(page.getByText('Without backups, losing this server loses', { exact: false })).toBeVisible();
-  await page.getByTestId('linux-continue').click();
-  await page.getByTestId('linux-server').fill('https://k7m2qx-203-0-113-9.sslip.io');
+  await page.getByTestId('linux-backups-continue').click();
+  await pasteAddress(page, 'https://k7m2qx-203-0-113-9.sslip.io');
   await expect(page.getByTestId('done')).toBeVisible({ timeout: 40_000 });
   await expect(page.getByTestId('done-backup')).toHaveText('Backups: off. You chose no backups. Set them up any time in the Suslik app: Settings ▸ Backups.');
   expect(m.requests('POST', '/setup/keys')).toHaveLength(0);

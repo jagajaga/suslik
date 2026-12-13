@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cloudHowTo, cloudNext, errorCopy, newServerName, TOKEN_ADVICE } from '../src/cloud.js';
+import { CLOUD_TOKEN_HOW, cloudNext, errorCopy, newServerName, TOKEN_ADVICE } from '../src/cloud.js';
+import * as cloudModule from '../src/cloud.js';
 import { viewCanGo, viewGo, viewHoldsServer, viewStart } from '../src/state.js';
 
 const body = (o) => new TextEncoder().encode(JSON.stringify(o));
@@ -33,10 +34,15 @@ test('server name skips biased bytes and maps the rest evenly', () => {
   assert.equal(name, 'suslik-ab9a');
 });
 
-test('token advice and per-provider how-to', () => {
-  assert.equal(TOKEN_ADVICE, 'Create the token in a fresh project, and revoke it after setup.');
-  assert.match(cloudHowTo('hetzner'), new RegExp('Hetzner'));
-  assert.match(cloudHowTo('digitalocean'), new RegExp('DigitalOcean'));
+test('each provider is told its own way to keep the token small: a project at Hetzner, an expiry at DigitalOcean', () => {
+  assert.match(TOKEN_ADVICE.hetzner, new RegExp('project'));
+  assert.match(TOKEN_ADVICE.digitalocean, new RegExp('Expiration 30 days'));
+  // DigitalOcean has no project step, and asks for Full Access with an expiry
+  assert.ok(!CLOUD_TOKEN_HOW.digitalocean.steps.some((s) => s.includes('project')));
+  assert.ok(CLOUD_TOKEN_HOW.digitalocean.steps.some((s) => s.includes('Full Access') && s.includes('30 days')));
+  assert.ok(CLOUD_TOKEN_HOW.hetzner.steps.some((s) => s.includes('New project')));
+  // the old how-to, a second copy of these steps that nothing drew, is gone
+  assert.equal(cloudModule.cloudHowTo, undefined);
 });
 
 test('cloud phases follow the happy path and recover from errors', () => {

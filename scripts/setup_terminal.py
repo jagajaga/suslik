@@ -880,8 +880,7 @@ def start_boot(state: str, code: str, run, origin: str = "") -> None:
     setup = status_mod.SetupDir(state)
     os.makedirs(state, mode=0o700, exist_ok=True)
     os.chmod(state, 0o700)
-    for name in ("progress", "fail.message", "fail.log", "fail.retry", "retry", "action.json", "answers.env",
-                 "keys.env", "signin.code"):
+    for name in status_mod.RUN_FILES:
         try:
             os.unlink(os.path.join(state, name))
         except FileNotFoundError:
@@ -1003,6 +1002,8 @@ class Follower:
         if url == self.signin_url:
             self.term.say("  That code did not work. Copy the whole code Claude shows (it has a # in it) and paste it again.")
         else:
+            if self.signin_url and action.get("error"):
+                self.term.say("  " + action["error"] + " Here is a new link.")     # Claude refused the code
             self.signin_url = url
             self.term.say("")
             self.term.say("Sign in with your Claude subscription:")
@@ -1113,6 +1114,7 @@ def done_screen(term: Term, result: dict, now: float, backup_key: str = "") -> N
         term.say("Backups: off. Set them up any time in the Suslik app: Settings ▸ Backups.")
     elif note.get("message"):
         term.say("Backups: " + note["message"])
+    backup_key = backup_key or result.get("backup_key") or ""
     if backup_key:
         term.say("Your backup key. Without it nobody can read your backups, not even you: save it with the password.")
         term.say(f"  {backup_key}")
@@ -1317,6 +1319,8 @@ def finish(term: Term, deps, state: str, answers: dict[str, str], interactive: b
     result = Follower(term, setup, deps, answers, interactive).run()
     note = (result or {}).get("backup") or {}
     backup_key, record = deps.backup_key() if note.get("state") == "on" else ("", None)
+    # the driver's own copy (result backup_key, as the page shows it) wins: it is what the backups were made with
+    backup_key = (result or {}).get("backup_key") or backup_key
     healthy = health(term, deps.run)
     done_screen(term, result, deps.clock(), backup_key)
     if interactive:

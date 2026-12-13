@@ -7,12 +7,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
-import { doneStatus, mockAll, status } from './mock/providers.mjs';
+import { doneStatus, mockAll, mockKeyChecks, status } from './mock/providers.mjs';
 import { bareBlocks, decodePng, edgeSharpness, encodePng, meanFlatRun, medianFlatRun, stretch } from './lib/pixels.mjs';
 
 const PAGE = 'suslik-setup.html';
-const WIDTHS = [360, 768, 1280, 1920];
-const viewport = (width) => ({ width, height: width === 360 ? 780 : 900 });
+// SETUP_VISUAL_WIDTHS: other widths for a person's look (e.g. "375 768 1280 1920"); CI takes these.
+const WIDTHS = process.env.SETUP_VISUAL_WIDTHS ? process.env.SETUP_VISUAL_WIDTHS.trim().split(/\s+/).map(Number) : [360, 768, 1280, 1920];
+const viewport = (width) => ({ width, height: width < 400 ? 780 : 900 });
 const OUT = join(import.meta.dirname, 'test-results', 'visual');
 
 // The longest strings the page shows: a server address and a log line far wider than a phone.
@@ -40,6 +41,8 @@ test.use({
 // With mocks, the page is served from the origin the mocked server accepts (contract §3), as a
 // release is; without, from the test server.
 async function ready(page, mocks) {
+  // without the other mocks, the key checks still answer here: nothing reaches a real service
+  if (!mocks) await mockKeyChecks(page);
   await (mocks ? mocks.open() : page.goto(PAGE));
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
 }
@@ -85,9 +88,19 @@ async function fillAi(page) {
 }
 async function answered(page, next = 'step-next') {
   await fillAi(page);
-  if (next === 'linux-continue') await page.getByTestId('backup-choice-none').click();
   await page.getByTestId(next).click();
+  // the Linux path's Backups step: its default, Later in the app
+  if (next === 'linux-continue') await page.getByTestId('linux-backups-continue').click();
 }
+
+// Claude's sign-in before Create or the command: paste what Claude would show for this page's own sign-in.
+async function signInEarly(page) {
+  const state = new URL(await page.getByTestId('signin-early-open').getAttribute('href')).searchParams.get('state');
+  await page.getByTestId('signin-early-code').fill(`Code_123#${state}`);
+}
+
+const BACKUP_KEY = 'K7M2 QX9P A1B2 C3D4 E5F6 G7H8 J9K2 L3M4';
+const GOOGLE_LINK = SERVER_URL + '/api/v1/connect/google/from-setup?t=' + 'A'.repeat(43);
 
 async function cloudCard(page) {
   await ready(page, await mockAll(page, { ip: IP }));
@@ -236,6 +249,7 @@ const STATES = {
     await page.getByTestId('provider-hetzner').click();
     await page.getByTestId('cloud-token').fill('hz-example-token-0001');
     await page.getByTestId('cloud-check').click();
+    await signInEarly(page);
     await page.getByTestId('cloud-create').click();
     await expect(page.getByTestId('done')).toBeVisible({ timeout: 60_000 });
   },
@@ -256,22 +270,28 @@ const STATES = {
     await page.getByRole('button', { name: /^Delete suslik-/ }).click();
     await expect(page.getByTestId('progress-start-again')).toBeVisible();
   },
-  // More features: closed (the one-click path) and every group open, some keys typed, one wrong.
-  keys: async (page) => {
-    await ready(page);
-    await page.getByTestId('path-linux').click();
-    await fillAi(page);
-    await expect(page.getByTestId('more-features')).toBeVisible();
+  // Connect your services, under the install: as it opens, and part way (a key checked, Google's client typed, a
+  // WhatsApp key with a mistake, some skipped); then the server waiting on it.
+  services: async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await expect(page.getByTestId('services-card')).toBeVisible();
   },
-  'keys-open': async (page) => {
-    await ready(page);
-    await page.getByTestId('path-linux').click();
-    await fillAi(page);
-    for (const g of await page.locator('[data-testid^="more-group-"] > summary').all()) await g.click();
-    await page.getByTestId('more-key-serpapi-key').fill('sp-example-key-0001');
-    await page.getByTestId('more-key-whatsapp-decryption-key').fill('1234 5678');
+  'services-open': async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await page.getByTestId('service-gmail-connect').click();
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
+    await page.getByTestId('service-whatsapp-connect').click();
+    await page.getByTestId('more-key-whatsapp-decryption-key').fill('1234 5678');
+    await page.getByTestId('service-elevenlabs-connect').click();
+    await page.getByTestId('more-key-elevenlabs-api-key').fill('sk_' + 'e1e7'.repeat(10));
+    await page.getByTestId('service-oura-skip').click();
+    await page.getByTestId('service-garmin-skip').click();
+    await expect(page.getByTestId('service-elevenlabs-state')).toHaveText(/connected/i, { timeout: 15_000 });
     await expect(page.getByText('That is not a 64-character key (0-9, a-f).')).toBeVisible();
+  },
+  'services-late': async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
+    await expect(page.getByText('Suslik is installed. Finish Connect your services below', { exact: false })).toBeVisible({ timeout: 30_000 });
   },
   'done-off': async (page) => {
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL, {}, {
@@ -297,10 +317,23 @@ const STATES = {
     await ready(page);
     await page.getByTestId('path-linux').click();
     await fillAi(page);
+    await page.getByTestId('linux-continue').click();
     await page.getByTestId('backup-choice-s3').click();
     await page.getByTestId('backup-endpoint').fill('http://s3.example.net');
     await page.getByTestId('backup-access-key').click();
     await expect(page.getByText('That is not an S3 address')).toBeVisible();
+  },
+  // The done screen in full: the backup key to save, and Google to sign in to.
+  'done-key': async (page) => {
+    await created(page, [status(['running']), doneStatus(SERVER_URL, { backup: BACKUP_ON }, { backup: BACKUP_ON, backup_key: BACKUP_KEY })]);
+    await expect(page.getByTestId('done-saved')).toBeVisible({ timeout: 60_000 });
+  },
+  'done-google': async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'running']), doneStatus(SERVER_URL, {}, { connect_links: { google: GOOGLE_LINK } })]);
+    await page.getByTestId('service-gmail-connect').click();
+    await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
+    await page.getByTestId('more-key-google-oauth-client-secret').fill('GOCSPX-' + 'x'.repeat(28));
+    await expect(page.getByTestId('done-google-link')).toBeVisible({ timeout: 60_000 });
   },
   'done-backup': async (page) => {
     await created(page, [status(['running']), doneStatus(SERVER_URL, { backup: BACKUP_ON }, { backup: BACKUP_ON })]);
@@ -329,6 +362,46 @@ const STATES = {
     await answered(page, 'linux-continue');
     await expect(page.getByTestId('linux-command')).toBeVisible();
   },
+  // The Linux path's own Backups step, and the command with the NAT flag and the paste fallback open.
+  'linux-backups': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await fillAi(page);
+    await page.getByTestId('linux-continue').click();
+    await expect(page.getByTestId('linux-backups-continue')).toBeVisible();
+  },
+  'linux-nat': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await answered(page, 'linux-continue');
+    await page.getByTestId('linux-nat').locator('summary').click();
+    await page.getByTestId('linux-public-ip').fill('203.0.113.50');
+    await page.getByTestId('linux-paste').locator('summary').click();
+    await expect(page.getByTestId('linux-command')).toContainText('--public-ip 203.0.113.50');
+  },
+  // Claude's sign-in before the command (Linux) and before Create (cloud).
+  'linux-signin': async (page) => {
+    await ready(page);
+    await page.getByTestId('path-linux').click();
+    await page.getByTestId('ai-choice-claude-subscription').click();
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('owner-name').fill('Ada Example');
+    await page.getByTestId('linux-continue').click();
+    await page.getByTestId('linux-backups-continue').click();
+    await expect(page.getByTestId('signin-early-open')).toBeVisible();
+  },
+  'cloud-signin': async (page) => {
+    await ready(page, await mockAll(page, { ip: IP }));
+    await page.getByTestId('path-cloud').click();
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('owner-name').fill('Ada Example');
+    await page.getByTestId('step-next').click();
+    await page.getByTestId('provider-hetzner').click();
+    await page.getByTestId('cloud-token').fill('hz-example-token-0001');
+    await page.getByTestId('cloud-check').click();
+    await signInEarly(page);
+    await expect(page.getByTestId('cloud-create')).toBeEnabled();
+  },
   // The keyboard focus ring on a quiet button.
   focus: async (page) => {
     await ready(page);
@@ -349,8 +422,11 @@ const STATES = {
     await page.getByTestId('ai-choice-claude-subscription').click();
     await page.getByTestId('step-next').click();
     await page.getByTestId('owner-name').fill('Ada Example');
-    await page.getByTestId('backup-choice-none').click();
     await page.getByTestId('linux-continue').click();
+    await page.getByTestId('linux-backups-continue').click();
+    await signInEarly(page);
+    await page.getByTestId('linux-signin-next').click();
+    await page.getByTestId('linux-paste').locator('summary').click();
     await page.getByTestId('linux-server').fill(`https://k7m2qx-${IP.replaceAll('.', '-')}.sslip.io`);
     await expect(page.getByTestId('signin-url')).toBeVisible({ timeout: 60_000 });
   },
@@ -665,7 +741,7 @@ for (const width of [320, 360]) {
       if (measured && browserName === 'chromium') await shoot(page, `${state}-paths-${width}`);
       expect(problems).toEqual([]);
       // the screens known to show paths show them (else this would pass on a page that dropped them)
-      if (['done-unchecked', 'keys-open', 'token', 'backups-hetzner', 'step-key'].includes(state)) expect(measured).toBeGreaterThan(0);
+      if (['done-unchecked', 'services-open', 'token', 'backups-hetzner', 'step-key'].includes(state)) expect(measured).toBeGreaterThan(0);
     });
   }
 }
@@ -837,7 +913,7 @@ whole('card glass has no banding', async ({ browser, browserName }) => {
 });
 
 test('the claim about the keys is stated verbatim and links the proof', async ({ page }) => {
-  const CLAIM = 'Your keys can go only to your cloud provider and your new server: the one part of this page that sends anything is a gate whose rules are proven in Lean.';
+  const CLAIM = 'Your keys can go only to your cloud provider, your new server and, to be checked, the service each key is for: the one part of this page that sends anything is a gate whose rules are proven in Lean.';
   for (const width of WIDTHS) {
     await page.setViewportSize(viewport(width));
     await ready(page);

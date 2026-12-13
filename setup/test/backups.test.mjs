@@ -32,14 +32,15 @@ test('the page, the wire, the server and the checker name the same values', () =
   assert.deepEqual(BACKUP_KEY_NAMES.map((k) => FEATURE_KEY_CODES[k]), [26, 27, 28, 29, 30, 31, 32]);
 });
 
-test('nothing is chosen for the person on Linux; the cloud provider\'s own storage is suggested; no backups is a choice', () => {
-  assert.equal(defaultChoice(null), null);
+test('on Linux "later, in the app" is picked (the inbox reminds); the cloud provider\'s own storage is suggested; no backups is a choice', () => {
+  assert.equal(defaultChoice(null), 'later');
+  assert.deepEqual(backupsModel({ choice: 'later' }), { ready: true, errors: {}, endpoint: '', values: {} });
   // the cloud's own storage, made for the person by the page with the cloud token (backup-auto.js)
   assert.equal(defaultChoice('hetzner'), 'storagebox');
   assert.equal(defaultChoice('digitalocean'), 'spaces');
   assert.deepEqual(backupChoices('hetzner'), ['storagebox', 's3', 'none']);
   assert.deepEqual(backupChoices('digitalocean'), ['spaces', 's3', 'none']);
-  assert.deepEqual(backupChoices(null), ['hetzner', 'digitalocean', 's3', 'none']);
+  assert.deepEqual(backupChoices(null), ['later', 'hetzner', 'digitalocean', 's3', 'none']);
   assert.deepEqual(backupsModel({ choice: 'storagebox' }), { ready: true, errors: {}, endpoint: '', values: {}, auto: 'storagebox' });
   assert.deepEqual(backupsModel({}).ready, false);
   assert.ok(backupsModel({ choice: null }).errors.choice);
@@ -113,7 +114,8 @@ test('the done screen says where backups go and how the first one went, honestly
   const on = backupLine({ state: 'on', where: 'Hetzner Object Storage, bucket suslik-backup-abcdefghij', first: 'ok', message: null });
   assert.equal(on.tone, 'ok');
   assert.match(on.text, /^Backups: on, to Hetzner Object Storage, bucket suslik-backup-abcdefghij\. The first backup worked/);
-  assert.match(on.text, /backup key/);
+  // the key itself is on the done screen, with its own "saved" check (done.js), not pushed to the app
+  assert.doesNotMatch(on.text, /backup key/);
   const firstFailed = backupLine({ state: 'on', where: 'x', first: 'failed', message: 'The first backup failed: no space. Try again.' });
   assert.equal(firstFailed.tone, 'error');
   assert.match(firstFailed.text, /did not work\. The first backup failed: no space/);

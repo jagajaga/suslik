@@ -37,7 +37,7 @@ import { Sources, registerSources } from './sources.js';
 import { registerLive } from './live.js';
 import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
-import { ConnectError, registerConnect, registerGoogleCallback } from './connect.js';
+import { ConnectError, registerConnect, registerGoogleCallback, registerGoogleSetupLink } from './connect.js';
 import { registerConnectors, registerConnectorCallback, registerBotConnectors } from './connectors.js';
 import { Extensions, registerExtensions } from './extensions.js';
 import { registerCompression } from './compress.js';
@@ -76,7 +76,7 @@ export function deviceDiagnostics (db, userId, push = null) {
 }
 
 /** Loopback-only admin API used by suslik-admin inside the container (test accounts). */
-export function buildInternalServer ({ auth, bridge, pairing = null, files = null, db = null, push = null, notifyTest = null, tts = null, inbox = null, notify = null, folders = null }) {
+export function buildInternalServer ({ auth, bridge, pairing = null, setupLinks = null, files = null, db = null, push = null, notifyTest = null, tts = null, inbox = null, notify = null, folders = null }) {
   const app = Fastify({ logger: false });
   // Folders of an account (suslik-admin folders <user>), and a re-sort started by hand (it runs in the background for
   // minutes; poll the GET until building is false). Same queue as the app's own rebuild, so never two at once.
@@ -104,8 +104,14 @@ export function buildInternalServer ({ auth, bridge, pairing = null, files = nul
   // A pairing code for the owner's next device (suslik-admin pair-code).
   app.post('/internal/pair/codes', async (req, reply) => {
     if (!pairing) return reply.code(501).send({ error: 'Pairing is not enabled on this server' });
-    const { code, expires } = pairing.mint();
+    // {setup: true}: the setup page's code (pairing.js mint), valid until the first device pairs, for a day at most.
+    const { code, expires } = pairing.mint({ setup: req.body?.setup === true });
     return { pair_code: code, pair_expires: expires };
+  });
+  // A one-time "Sign in with Google" link for the setup page (suslik-admin setup-link; setup-links.js).
+  app.post('/internal/setup/link', async (req, reply) => {
+    if (!setupLinks) return reply.code(501).send({ error: 'Setup links are not enabled on this server' });
+    return setupLinks.mint('google');
   });
   // First-run owner credentials (suslik-admin setup-owner): printed once; 409 when the owner is already set up.
   app.post('/internal/setup/owner', async (req, reply) => {
@@ -176,8 +182,8 @@ export function buildInternalServer ({ auth, bridge, pairing = null, files = nul
 
 // A /pair link carries the pairing code in its query: the request log keeps the path and drops the query (contract §5),
 // both in the request line and in any message that quotes the URL (a 404 names the route it did not find). So does
-// Google's answer to "Link account" (its code).
-const PAIR_QUERY = /(\/pair[^\s?]*|\/api\/v1\/connect\/[a-z]+\/callback)\?\S*/g;
+// Google's answer to "Link account" (its code), and the setup page's one-time Google link (its token).
+const PAIR_QUERY = /(\/pair[^\s?]*|\/api\/v1\/connect\/[a-z]+\/(?:callback|from-setup))\?\S*/g;
 const redactPairQuery = (s) => (typeof s === 'string' ? s.replace(PAIR_QUERY, '$1') : s);
 function loggerOptions (log) {
   if (!log) return false;
@@ -194,7 +200,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -352,6 +358,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
 
   // Google's answer to "Link account" (connect.js): the browser that approved has no session; the sign-in's state is the proof.
   registerGoogleCallback(app, connect);
+  // The setup page's one-time "Sign in with Google" (setup-links.js): the link is the proof, never the setup code.
+  registerGoogleSetupLink(app, connect, setupLinks);
   // A connector's OAuth sign-in comes back here, the same way (connectors.js).
   registerConnectorCallback(app, connectors);
 

@@ -31,6 +31,27 @@ function setup () {
 const redeem = (p, code, over = {}) => p.redeem({ code, deviceName: 'Phone', platform: 'android', deviceId: dev(1), ip: '203.0.113.1', ...over });
 const fails = (fn, status, code) => assert.throws(fn, (e) => e instanceof PairError && e.status === status && e.code === code);
 
+test('the setup page\'s code lasts a day until its first device pairs, then 15 minutes for the others', () => {
+  const { state, pairing } = setup();
+  const { code, expires } = pairing.mint({ setup: true });
+  assert.equal(expires, T0 / 1000 + 86400);
+  // two hours later (the app was still installing), the first device pairs
+  state.now = T0 + 2 * 3600_000;
+  assert.ok(redeem(pairing, code).token);
+  // a second device within its 15 minutes, a third after them: refused
+  state.now += 14 * 60_000;
+  assert.ok(redeem(pairing, code, { deviceId: dev(2) }).token);
+  state.now += 2 * 60_000;
+  fails(() => redeem(pairing, code, { deviceId: dev(3) }), 401, 'pair_invalid');
+});
+
+test('a setup code nobody used is refused after its day', () => {
+  const { state, pairing } = setup();
+  const { code } = pairing.mint({ setup: true });
+  state.now = T0 + 86400_000;
+  fails(() => redeem(pairing, code), 401, 'pair_invalid');
+});
+
 test('codes are 8 characters of the alphabet and expire after 15 minutes', () => {
   const { state, pairing } = setup();
   assert.equal(PAIR_ALPHABET, 'ABCDEFGHJKMNPQRSTUVWXYZ23456789');

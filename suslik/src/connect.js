@@ -1307,6 +1307,54 @@ const GOOGLE_ANSWER_PAGES = {
   error: ['Google sent an error', 'Nothing was linked. Go back to Suslik: it shows what to fix, then link again.'],
 };
 
+// The setup page's one-time Google link (setup-links.js), per outcome: the page it lands on when it cannot go on to Google.
+const GOOGLE_SETUP_PAGES = {
+  used: ['This link has been used', 'Each setup link starts one Google sign-in and works for an hour. Open the Suslik app and connect Google there: Settings ▸ Connections ▸ Google.'],
+  off: ['Google cannot be connected here yet', 'This server cannot reach its connections yet. Open the Suslik app and connect Google there: Settings ▸ Connections ▸ Google.'],
+};
+const GOOGLE_CONSENT = 'https://accounts.google.com/';
+// The account the setup page links: a nickname as the apps' own (a-z, 0-9, _).
+export const SETUP_GOOGLE_LABEL = 'personal';
+
+/**
+ * The setup page's "Sign in with Google" (setup/src/services.js): public, authorised by a one-time link the setup
+ * driver published in the setup status (scripts/setup_boot.py connect_links), never by the setup code. It starts
+ * "Link account" with this server's own callback, as the apps' `via: "server"` does, and sends the browser on to
+ * Google's consent; `parts` (gmail, calendar, contacts) are the services the person chose. The link is spent only
+ * once Google's page is ready, so a refusal (no client yet, the address not in the client) can be fixed and tried
+ * again; the page that says so names the app's Google page, where every other way to connect is.
+ */
+export function registerGoogleSetupLink (app, connect, links) {
+  const page = (reply, status, heading, text) => {
+    const { html, styleHash } = messagePage({ title: heading, heading, text, button: { label: 'Open Suslik', href: 'suslik://settings/google-setup' } });
+    return reply
+      .code(status)
+      .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+      .header('Referrer-Policy', 'no-referrer')
+      .header('Cache-Control', 'no-store')
+      .header('X-Content-Type-Options', 'nosniff')
+      .type('text/html; charset=utf-8')
+      .send(html);
+  };
+  app.get('/api/v1/connect/google/from-setup', async (req, reply) => {
+    const q = req.query && typeof req.query === 'object' ? req.query : {};
+    const token = typeof q.t === 'string' ? q.t : '';
+    if (!links || !links.valid(token, 'google')) return page(reply, 400, ...GOOGLE_SETUP_PAGES.used);
+    if (!connect?.enabled) return page(reply, 503, ...GOOGLE_SETUP_PAGES.off);
+    const asked = typeof q.parts === 'string' ? q.parts.split(',') : [];
+    const parts = GOOGLE_PARTS.filter((p) => asked.includes(p));
+    let login;
+    try {
+      login = await connect.startGoogle({ label: SETUP_GOOGLE_LABEL, via: 'server', ...(parts.length ? { parts } : {}) });
+    } catch (e) {
+      if (!(e instanceof ConnectError)) throw e;
+      return page(reply, 400, 'Google cannot be connected yet', e.message);
+    }
+    if (!login?.url || !login.url.startsWith(GOOGLE_CONSENT) || !links.use(token, 'google')) return page(reply, 400, ...GOOGLE_SETUP_PAGES.used);
+    return reply.code(302).header('Location', login.url).header('Referrer-Policy', 'no-referrer').header('Cache-Control', 'no-store').send();
+  });
+}
+
 /** Google's answer to "Link account" (public: the browser that approved has no session; the sign-in's `state` is). */
 export function registerGoogleCallback (app, connect, { returnLink = 'suslik://settings/google-setup' } = {}) {
   app.get('/api/v1/connect/google/callback', async (req, reply) => {

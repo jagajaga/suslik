@@ -8,17 +8,35 @@ export const AI_WARNING = "Subscription sign-in is not an officially supported w
 export const AI_OPENAI_OPTIONAL_LABEL = 'OpenAI API key (optional)';
 export const AI_OPENAI_OPTIONAL_SUMMARY = 'Saves chat memory without using your Claude limit';
 export const AI_OPENAI_OPTIONAL_NOTE = 'Not needed: your subscription also remembers what you tell Suslik in chat. With this key, OpenAI does that part instead, for a few cents, so it takes nothing from your weekly limit and never waits for it to reset. It also draws pictures for your chats.';
-// A key is not checked here: the page talks only to your server provider and your new server (its gate, setup/gate).
-// The new server checks it with the AI's provider in its first minutes (scripts/setup_boot.py, before anything is
-// built); a refused key comes back here as a question, and the same server tries again with the new one.
+// A key is checked here as it is pasted: from this browser straight to the AI's provider, through the page's gate
+// (setup/gate: each key only to its own provider). The new server checks it again in its first minutes
+// (scripts/setup_boot.py); a key refused then comes back here as a question, and the same server tries again.
 export function aiKeyChecker(choice) {
   return AI_KEY_HOW[choice]?.checker ?? null;
 }
 export function aiKeyCheckNote(site) {
-  return `This page cannot check the key itself: it talks only to your server provider and your new server. `
-    + `Your new server checks it with ${site} in its first minutes. If ${site} does not accept it, this page asks you for it again, `
-    + 'and the same server tries again: you do not start over.';
+  return `This page checks the key with ${site} as you paste it, straight from your browser to ${site}. `
+    + 'Your new server checks it again when it starts; if it is refused then, this page asks you for it again, and the same server tries again.';
 }
+
+// What the page says about a key it checked (keyCheckState): the provider's answer, in plain words.
+export function aiKeyCheckText(site, state) {
+  if (state === 'checking') return `Checking with ${site}…`;
+  if (state === 'ok') return `${site} accepts this key.`;
+  if (state === 'bad') return `${site} does not accept this key. Copy it again, or make a new one.`;
+  if (state === 'unknown') return `Could not reach ${site} to check it now; your server checks it when it starts.`;
+  return null;
+}
+
+// A key check's HTTP status as a state: ok, bad (the provider refused the key) or unknown (no answer, a limit, an
+// outage). Fireflies answers a wrong key with 500, not 401.
+export function keyCheckState(key, status) {
+  if (status === 200) return 'ok';
+  if (status === 401 || status === 403) return 'bad';
+  if (key === 'FIREFLIES_API_KEY' && status === 500) return 'bad';
+  return 'unknown';
+}
+
 export const AI_LIMIT_NOTE = "Set the same limit in the provider's console; Suslik warns you before it is reached.";
 export const AI_CHOICES = [
   { id: 'anthropic-key', label: 'Anthropic API key', subscription: false },
@@ -38,7 +56,7 @@ export const AI_CHOICE_TITLES = {
   'openai-key': 'An OpenAI API key',
 };
 export const AI_CHOICE_HINTS = {
-  'claude-subscription': 'Best if you already pay for Claude. Nothing to paste now: you sign in at the end.',
+  'claude-subscription': 'Best if you already pay for Claude. Nothing to paste now: you sign in with Claude just before your server is made.',
   'anthropic-key': 'Pay Anthropic for what you use. You paste a key that starts with sk-ant-.',
   'openai-key': 'Pay OpenAI for what you use. You paste a key that starts with sk-.',
 };

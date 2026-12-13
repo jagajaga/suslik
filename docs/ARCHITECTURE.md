@@ -167,9 +167,12 @@ on the same done screen:
   Lean 4 and compiled to WebAssembly (`setup/gate/`). Its properties are Lean theorems, re-checked on
   every build ([setup/gate/README.md](../setup/gate/README.md)).
 - **CSP.** The page carries a hash-pinned Content-Security-Policy whose `connect-src` is generated
-  from the gate's allowlist: the Hetzner and DigitalOcean APIs and the new server's `<ip>.sslip.io` or
-  `<ip>.nip.io` address. The page says: "Your keys can go only to your cloud provider and your new
-  server: the one part of this page that sends anything is a gate whose rules are proven in Lean."
+  from the gate's allowlist: the Hetzner and DigitalOcean APIs, the new server's `<ip>.sslip.io` or
+  `<ip>.nip.io` address, the services whose keys the page checks before use (Anthropic, OpenAI,
+  ElevenLabs, DeepSeek, Fireflies: each key only to its own) and ntfy.sh, through which the Linux
+  command reports the machine's address, signed with the setup code. The page says: "Your keys can go
+  only to your cloud provider, your new server and, to be checked, the service each key is for: the one
+  part of this page that sends anything is a gate whose rules are proven in Lean."
 - **On the server.** `setup.sh` installs Docker if needed, downloads the release tarball (checked
   against a checksum baked into the script) and hands over to `scripts/setup_boot.py`. That driver
   gets a certificate, installs the stack from the answers, waits for the services, signs in to a

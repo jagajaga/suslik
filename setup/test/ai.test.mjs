@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_OPENAI_OPTIONAL_SUMMARY, AI_WARNING, aiKeyCheckNote, aiKeyChecker, aiModel, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
+import { AI_CHOICES, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_OPENAI_OPTIONAL_SUMMARY, AI_WARNING, aiKeyCheckNote, aiKeyCheckText, aiKeyChecker, aiModel, keyCheckState, aiVisibleChoices, defaultTimeZone, importModel, valueOk } from '../src/ai.js';
 
 const KEY_A = 'sk-ant-' + 'a'.repeat(30), KEY_O = 'sk-' + 'b'.repeat(30);
 const good = { name: 'Zoe', tz: 'Europe/Berlin' };
@@ -137,7 +137,13 @@ test('a key choice says who checks the key, and that a refused one is asked for 
   assert.equal(aiKeyChecker('anthropic-key'), 'Anthropic');
   assert.equal(aiKeyChecker('openai-key'), 'OpenAI');
   assert.equal(aiKeyChecker('claude-subscription'), null);
-  assert.equal(aiKeyCheckNote('Anthropic'), 'This page cannot check the key itself: it talks only to your server provider and your new server. '
-    + 'Your new server checks it with Anthropic in its first minutes. If Anthropic does not accept it, this page asks you for it again, '
-    + 'and the same server tries again: you do not start over.');
+  assert.match(aiKeyCheckNote('Anthropic'), /^This page checks the key with Anthropic as you paste it, straight from your browser to Anthropic\. /);
+  assert.match(aiKeyCheckNote('Anthropic'), /the same server tries again/);
+  // the provider's answer, said plainly; Fireflies refuses a key with 500
+  assert.equal(keyCheckState('anthropicKey', 200), 'ok');
+  assert.equal(keyCheckState('anthropicKey', 401), 'bad');
+  assert.equal(keyCheckState('openaiKey', 0), 'unknown');
+  assert.equal(keyCheckState('openaiKey', 500), 'unknown');
+  assert.equal(keyCheckState('FIREFLIES_API_KEY', 500), 'bad');
+  assert.equal(aiKeyCheckText('OpenAI', 'bad'), 'OpenAI does not accept this key. Copy it again, or make a new one.');
 });

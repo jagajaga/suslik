@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The "AI and you" step: which AI the assistant uses, its key and monthly limit, the memory import's cap, and the
 // owner's name and time zone. The rules are ai.js's (aiModel); this module only draws them.
-import { AI_CHOICE_HINTS, AI_CHOICE_ORDER, AI_CHOICE_TITLES, AI_DEFAULT_CHOICE, AI_KEY_HOW, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_OPENAI_OPTIONAL_SUMMARY, AI_WARNING, aiKeyCheckNote, aiKeyChecker, IMPORT_DEFAULT_PERIOD, IMPORT_DEFAULT_SHARE, IMPORT_DEFAULT_USD, IMPORT_SHARES, aiModel, aiVisibleChoices, defaultTimeZone } from './ai.js';
+import { AI_CHOICE_HINTS, AI_CHOICE_ORDER, AI_CHOICE_TITLES, AI_DEFAULT_CHOICE, AI_KEY_HOW, AI_OPENAI_OPTIONAL_LABEL, AI_OPENAI_OPTIONAL_NOTE, AI_OPENAI_OPTIONAL_SUMMARY, AI_WARNING, aiKeyCheckNote, aiKeyCheckText, aiKeyChecker, IMPORT_DEFAULT_PERIOD, IMPORT_DEFAULT_SHARE, IMPORT_DEFAULT_USD, IMPORT_SHARES, aiModel, aiVisibleChoices, defaultTimeZone } from './ai.js';
 import { choiceList } from './steps.js';
 import { anchor } from './links.js';
 import { block, button, disclosure, field, message, para, selectField } from './ui.js';
 
-// deps: { onChange(model), heading, initial } (all optional; heading false leaves out the step's own title
+// deps: { onChange(model), heading, initial, checkKey } (all optional; heading false leaves out the step's own title
 // where the card around it already says it; initial: { choice, name, tz } remembered from before a reload).
 // Returns { element, parts: { think, you }, form(), model() }: the wizard (main.js) shows `think` (which
 // AI, its key) and `you` (name, time zone, memory import) as two steps; form() is what answerEvents takes
@@ -14,9 +14,41 @@ import { block, button, disclosure, field, message, para, selectField } from './
 export function renderAiStep(deps = {}) {
   const init = deps.initial ?? {};
   const form = { choice: AI_CHOICE_ORDER.includes(init.choice) ? init.choice : AI_DEFAULT_CHOICE,
-    name: typeof init.name === 'string' ? init.name : '', tz: typeof init.tz === 'string' && init.tz !== '' ? init.tz : defaultTimeZone(), anthropicKey: '', openaiKey: '', monthlyLimit: '',
+    name: typeof init.name === 'string' ? init.name : '', tz: typeof init.tz === 'string' && init.tz !== '' ? init.tz : defaultTimeZone(),
+    // keys this tab kept (vault.js), so a reload does not ask for them again
+    anthropicKey: typeof init.anthropicKey === 'string' ? init.anthropicKey : '', openaiKey: typeof init.openaiKey === 'string' ? init.openaiKey : '', monthlyLimit: '',
     importUsd: IMPORT_DEFAULT_USD, importPeriod: IMPORT_DEFAULT_PERIOD, importShare: IMPORT_DEFAULT_SHARE };
-  const current = () => aiModel(form.choice, form);
+  // Each pasted key, checked with its provider (deps.checkKey(gateKey, value) -> Promise<'ok'|'bad'|'unknown'>): the
+  // answer for the value now in the field. A refused key holds its step like a mistyped one.
+  const checks = {};
+  const GATE_KEY = { anthropicKey: 'anthropicKey', openaiKey: 'openaiKey' };
+  const SITE = { anthropicKey: 'Anthropic', openaiKey: 'OpenAI' };
+  const current = () => {
+    const m = aiModel(form.choice, form);
+    for (const name of Object.keys(checks)) {
+      const c = checks[name];
+      if (c.value !== form[name] || c.state !== 'bad' || m.errors[name]) continue;
+      m.errors[name] = aiKeyCheckText(SITE[name], 'bad');
+      m.ready = false;
+    }
+    return m;
+  };
+  const checkTimers = {};
+  function checkSoon(name) {
+    if (!deps.checkKey || !GATE_KEY[name]) return;
+    if (checkTimers[name]) clearTimeout(checkTimers[name]);
+    checkTimers[name] = setTimeout(async () => {
+      checkTimers[name] = null;
+      const value = form[name];
+      if (value === '' || aiModel(form.choice, form).errors[name]) return;
+      checks[name] = { value, state: 'checking' };
+      drawErrors(current());
+      const state = await deps.checkKey(GATE_KEY[name], value);
+      if (form[name] !== value) return;
+      checks[name] = { value, state };
+      changed();
+    }, 400);
+  }
 
   const errorSlots = {};
   const slot = (name) => {
@@ -24,7 +56,7 @@ export function renderAiStep(deps = {}) {
     return errorSlots[name];
   };
   const input = (spec, name) => [
-    field({ ...spec, value: form[name], onInput: (v) => { form[name] = v; changed(); } }),
+    field({ ...spec, value: form[name], onInput: (v) => { form[name] = v; changed(); checkSoon(name); } }),
     slot(name),
   ];
 
@@ -40,8 +72,8 @@ export function renderAiStep(deps = {}) {
   ]);
   const intro = para(deps.cloud
     // In the Cloud path the key rides in the server's cloud-init, which the provider stores.
-    ? 'Your key goes only to your new server, inside its setup data, which your cloud provider also keeps.'
-    : 'A key goes only to your new server.', 'note');
+    ? 'Your key goes to its provider to be checked, then only to your new server, inside its setup data, which your cloud provider also keeps.'
+    : 'Your key goes to its provider to be checked, then only to your new server.', 'note');
   const think = block('ai-think', [choices, subscriptions, keys, intro]);
   const you = block('ai-you', [owner, memoryImport]);
   const element = block('ai-step', [deps.heading === false ? null : title, think, you]);
@@ -98,7 +130,7 @@ export function renderAiStep(deps = {}) {
     if (form.choice === 'openai-key') items.push(...input({ label: 'OpenAI API key', testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'));
     if (aiKeyChecker(form.choice)) items.push(keyChecked(aiKeyChecker(form.choice)));
     if (m.asksOpenaiOptional) {
-      items.push(para('Nothing to paste now. Once your server is up, this page shows you how to sign in with your Claude account.'));
+      items.push(para('Nothing to paste now. Just before your server is made, you sign in with your Claude account, so setup then runs to the end without you.'));
       items.push(disclosure('Optional: an OpenAI key', AI_OPENAI_OPTIONAL_SUMMARY, [
         ...input({ label: AI_OPENAI_OPTIONAL_LABEL, testid: 'ai-openai-key', secret: true, placeholder: 'sk-…' }, 'openaiKey'),
         para(AI_OPENAI_OPTIONAL_NOTE, 'note'),
@@ -153,12 +185,17 @@ export function renderAiStep(deps = {}) {
     if (memoryImport.firstChild !== importBox.element) memoryImport.replaceChildren(importBox.element);
   }
 
-  // A pasted key is checked as it is typed: what is wrong with it, or that it looks right.
+  // A pasted key: what is wrong with it, or what its provider said (aiKeyCheckText), or that it looks right.
   const KEY_OK = { anthropicKey: 'Looks like an Anthropic key.', openaiKey: 'Looks like an OpenAI key.' };
+  const keyNote = (name) => {
+    const c = checks[name];
+    if (c && c.value === form[name] && c.state !== 'bad') return aiKeyCheckText(SITE[name], c.state);
+    return KEY_OK[name];
+  };
   function drawErrors(m) {
     for (const [name, el] of Object.entries(errorSlots)) {
       const text = m.errors[name] || '';
-      const ok = text === '' && KEY_OK[name] && form[name] !== '' ? KEY_OK[name] : '';
+      const ok = text === '' && KEY_OK[name] && form[name] !== '' ? keyNote(name) : '';
       const shown = text || ok;
       if ((el.textContent || '') === shown && el.dataset.tone === (text ? 'error' : 'ok')) continue;
       el.dataset.tone = text ? 'error' : 'ok';
@@ -181,5 +218,7 @@ export function renderAiStep(deps = {}) {
   drawKeys();
   drawImport();
   drawErrors(current());
+  // keys this tab kept: checked again, so a reload shows what their provider says
+  for (const name of Object.keys(GATE_KEY)) if (form[name] !== '') checkSoon(name);
   return { element, parts: { think, you }, form: () => ({ ...form }), model: current };
 }

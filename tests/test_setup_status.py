@@ -369,8 +369,7 @@ def test_keys_refuse_anything_but_the_feature_keys_and_their_bytes(setup, url):
                        ("OWNER_NAME=Ann\n", "unknown key OWNER_NAME"),
                        ("SERPAPI_KEY=a b\n", "bad value for SERPAPI_KEY"),
                        ("SERPAPI_KEY=a$b\n", "bad value for SERPAPI_KEY"),
-                       ("SERPAPI_KEY=" + "x" * 513 + "\n", "bad value for SERPAPI_KEY"),
-                       ("", "no keys")):
+                       ("SERPAPI_KEY=" + "x" * 513 + "\n", "bad value for SERPAPI_KEY")):
         st, out = post(url, "/setup/keys", bad)
         assert (st, json.loads(out)) == (400, {"error": error}), bad
         assert "a b" not in out.decode() and "sk-ant" not in out.decode()
@@ -402,3 +401,72 @@ def test_a_notice_is_one_short_line_while_setup_runs_and_gone_once_it_is_done(tm
     d.set_notice("building")
     d.finish({"server_url": "https://a.example"})
     assert d.status(0)["notice"] is None
+
+
+# ---- the page's early Claude sign-in ----------------------------------------------------------
+
+EARLY = "AuthCode-1.x_y#" + "S" * 32 + "#" + "V" * 64
+
+
+def test_an_early_sign_in_code_is_taken_once_whatever_action_shows(setup, url):
+    assert setup.status(0)["signin_early"] is None
+    assert post(url, "/setup/signin", json.dumps({"code": EARLY}), ctype="application/json") == (204, b"")
+    assert os.stat(os.path.join(setup.path, "signin.early")).st_mode & 0o777 == 0o600
+    assert post(url, "/setup/signin", json.dumps({"code": EARLY}), ctype="application/json")[0] == 409
+    assert setup.take_early_signin() == EARLY and setup.take_early_signin() is None
+    # taken by the driver: still only once per run
+    assert post(url, "/setup/signin", json.dumps({"code": EARLY}), ctype="application/json")[0] == 409
+    setup.note_signin_early("failed")
+    assert setup.status(0)["signin_early"] == "failed"
+    setup.note_signin_early("ok")
+    assert setup.status(0)["signin_early"] == "ok"
+    with pytest.raises(ValueError):
+        setup.note_signin_early("maybe")
+
+
+def test_an_early_code_is_refused_once_the_sign_in_is_done_and_while_a_sign_in_action_shows_it_is_still_early(setup, url):
+    setup.set_action({"kind": "sign-in", "provider": "claude-subscription", "url": "https://x", "user_code": None,
+                      "needs_code": True, "expires": 1})
+    assert post(url, "/setup/signin", json.dumps({"code": EARLY}), ctype="application/json") == (204, b"")
+    assert setup.take_signin_code() is None and setup.take_early_signin() == EARLY
+    os.unlink(os.path.join(setup.path, "signin.early.used"))
+    setup.mark_signin_done()
+    assert post(url, "/setup/signin", json.dumps({"code": EARLY}), ctype="application/json")[0] == 409
+
+
+@pytest.mark.parametrize("bad", [
+    "code#" + "S" * 32,                                    # two parts: the action's form, refused without the action
+    "code#" + "S" * 32 + "#" + "V" * 20,                   # verifier too short
+    "code#" + "S" * 32 + "#" + "V" * 64 + "#x",            # four parts
+    "co de#" + "S" * 32 + "#" + "V" * 64,                  # a space
+    "c" * 400 + "#" + "S" * 64 + "#" + "V" * 64,           # over 512
+])
+def test_only_the_three_part_form_is_early(setup, url, bad):
+    assert post(url, "/setup/signin", json.dumps({"code": bad}), ctype="application/json")[0] == 409
+    assert setup.take_early_signin() is None
+
+
+def test_the_early_form_follows_the_sign_in_module():
+    sub = _load_sub()
+    assert status.SIGNIN_EARLY.pattern == sub.SIGNIN_EARLY.pattern
+    assert status.SIGNIN_EARLY_MAX == sub.SIGNIN_EARLY_MAX
+
+
+def _load_sub():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("sub_t", os.path.join(ROOT, "scripts", "subscription_signin.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_an_empty_keys_upload_is_nothing_now_and_the_late_round_takes_one_more(setup, url):
+    setup.set_action({"kind": "keys"})
+    assert post(url, "/setup/keys", b"") == (204, b"")                       # 0 bytes: nothing now
+    assert post(url, "/setup/keys", "SERPAPI_KEY=k\n")[0] == 409             # not taken yet
+    assert setup.take_keys() == {}
+    setup.set_action({"kind": "keys", "late": True})
+    assert post(url, "/setup/keys", "SERPAPI_KEY=k\nCONNECT_IN_APP=telegram.whatsapp.google\n") == (204, b"")
+    assert setup.take_keys() == {"SERPAPI_KEY": "k", "CONNECT_IN_APP": "telegram.whatsapp.google"}
+    setup.set_action(None)
+    assert post(url, "/setup/keys", "SERPAPI_KEY=k\n")[0] == 409             # not asked for
