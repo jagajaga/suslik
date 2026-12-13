@@ -13,6 +13,9 @@
 //
 // Channel: a stable server reads full releases only; an upstream one (UPDATE_CHANNEL=upstream, docs/UPDATES.md
 // "Channels") reads the pre-releases too, which every build of main publishes. `channel()` says which, at every check.
+// An experimental instance (SUSLIK_APP_CHANNEL=experimental, docs/CHANNELS.md) serves the separate "Suslik Exp" apps:
+// it reads only the pre-releases tagged `exp-…`, and only their own asset names (`update-exp.json` and `suslik-exp.apk`,
+// `sparkle-exp.json`), which no other server reads, so an experimental build never reaches a normal app.
 //
 // Settings: SUSLIK_APP_RELEASES=off turns it off; SUSLIK_ANDROID_RELEASES_REPO / SUSLIK_MAC_RELEASES_REPO name the
 // repositories (owner/name, empty = that app off); SUSLIK_RELEASES_TOKEN(_FILE) is a read-only token for releases
@@ -35,6 +38,12 @@ const SIGNATURE = /^[A-Za-z0-9+/]{40,200}={0,2}$/;
 const MACOS = /^\d+(\.\d+){0,2}$/;
 const RELEASE_PAGE = 100;    // releases per page of GitHub's list (its maximum)
 const RELEASE_PAGES = 10;    // at most this many pages per check
+/** The release assets an app's builds are read from: the normal apps', or the experimental apps' (docs/CHANNELS.md). */
+export const ASSETS = {
+  normal: { androidMeta: 'update.json', apk: 'suslik.apk', mac: 'sparkle.json' },
+  experimental: { androidMeta: 'update-exp.json', apk: 'suslik-exp.apk', mac: 'sparkle-exp.json' },
+};
+const EXPERIMENTAL_TAG = /^exp-[\w.+-]+$/;
 
 const writeAtomic = (file, data) => {
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.tmp`);
@@ -124,7 +133,11 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
   const pages = new Map();   // per page of a releases list: its ETag and releases, so unchanged pages cost no rate limit
   const base = () => config.publicOrigin + config.basePath;
   let running = null;
-  let upstream = false;      // the channel of the last check: pre-releases count too
+  const experimental = rc.channel === 'experimental';
+  const N = experimental ? ASSETS.experimental : ASSETS.normal;
+  let upstream = experimental;   // the channel of the last check: pre-releases count too (always, for experimental)
+  /** An experimental instance takes only `exp-…` releases; any other server takes every one but those (by their names). */
+  const ofChannel = (x) => !experimental || EXPERIMENTAL_TAG.test(x.tag_name);
 
   const headers = (accept) => ({ accept, 'user-agent': 'suslik-server', 'x-github-api-version': '2022-11-28',
     ...(rc.token ? { authorization: `Bearer ${rc.token}` } : {}) });
@@ -147,7 +160,7 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
         got = { etag: r.headers.get('etag'), count: raw.length, list: raw.filter(published).map(slim) };
         fresh.push([url, got]);
       }
-      list.push(...got.list.filter((x) => upstream || !x.prerelease));
+      list.push(...got.list.filter((x) => (upstream || !x.prerelease) && ofChannel(x)));
       if (got.count < RELEASE_PAGE || enough(list)) break;
     }
     return fresh.length ? { list, fresh } : null;
@@ -192,13 +205,13 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
 
   async function syncAndroid () {
     const repo = rc.androidRepo;
-    const usable = (x) => asset(x, 'update.json') && asset(x, 'suslik.apk');
+    const usable = (x) => asset(x, N.androidMeta) && asset(x, N.apk);
     const got = await releases(repo, (list) => list.some(usable));
     if (!got) return 'unchanged';
     recordReleases(config.appDir, 'android', got.list.filter(usable));
     const rel = got.list.find(usable);
-    if (!rel) { remember(repo, got); return 'no release with update.json yet'; }
-    const meta = androidMeta(await fetchJson(repo, asset(rel, 'update.json')));
+    if (!rel) { remember(repo, got); return `no release with ${N.androidMeta} yet`; }
+    const meta = androidMeta(await fetchJson(repo, asset(rel, N.androidMeta)));
     const have = readJson(path.join(config.appDir, 'version.json'));
     if (have && have.versionCode >= meta.versionCode && (have.versionCode > meta.versionCode || have.sha256 === meta.sha256)) {
       remember(repo, got);
@@ -207,13 +220,13 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
     const sums = asset(rel, 'SHA256SUMS');
     if (sums) {
       const r = await fetchAsset(repo, sums, MAX_META);
-      const line = (await r.text()).split('\n').map((l) => l.trim().split(/\s+\*?/)).find(([, name]) => name === 'suslik.apk');
-      if (!line || line[0] !== meta.sha256) throw new Error(`${rel.tag_name}: SHA256SUMS disagrees with update.json`);
+      const line = (await r.text()).split('\n').map((l) => l.trim().split(/\s+\*?/)).find(([, name]) => name === N.apk);
+      if (!line || line[0] !== meta.sha256) throw new Error(`${rel.tag_name}: SHA256SUMS disagrees with ${N.androidMeta}`);
     }
-    const d = await download(repo, asset(rel, 'suslik.apk'), config.appDir, MAX_APK);
+    const d = await download(repo, asset(rel, N.apk), config.appDir, MAX_APK);
     if (d.size !== meta.size || d.sha256 !== meta.sha256) {
       fs.rmSync(d.tmp, { force: true });
-      throw new Error(`${rel.tag_name}: suslik.apk is not the file update.json describes (size ${d.size}, sha256 ${d.sha256.slice(0, 12)})`);
+      throw new Error(`${rel.tag_name}: ${N.apk} is not the file ${N.androidMeta} describes (size ${d.size}, sha256 ${d.sha256.slice(0, 12)})`);
     }
     storeAndroid(config.appDir, meta, d.tmp, { publishedAt: rel.published_at || new Date().toISOString(), release: rel.tag_name });
     remember(repo, got);
@@ -222,7 +235,7 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
 
   async function syncMac () {
     const repo = rc.macRepo;
-    const usable = (x) => asset(x, 'sparkle.json');
+    const usable = (x) => asset(x, N.mac);
     const got = await releases(repo, (list) => list.filter(usable).length >= MAC_KEEP);
     if (!got) return 'unchanged';
     recordReleases(config.appDir, 'mac', got.list.filter(usable));
@@ -232,13 +245,13 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
     const errors = [];
     for (const rel of got.list.filter(usable).slice(0, MAC_KEEP)) {
       try {
-        const meta = macMeta(await fetchJson(repo, asset(rel, 'sparkle.json')));
+        const meta = macMeta(await fetchJson(repo, asset(rel, N.mac)));
         if (known.has(`${meta.build}:${meta.sha256}`)) continue;
         const a = asset(rel, meta.asset);
         if (!a) throw new Error(`${rel.tag_name}: no asset ${meta.asset}`);
         const d = await download(repo, a, path.join(config.appDir, 'mac'), MAX_ZIP);
-        const fail = d.size !== meta.length ? `length ${d.size}, sparkle.json says ${meta.length}`
-          : d.sha256 !== meta.sha256 ? 'SHA-256 differs from sparkle.json'
+        const fail = d.size !== meta.length ? `length ${d.size}, ${N.mac} says ${meta.length}`
+          : d.sha256 !== meta.sha256 ? `SHA-256 differs from ${N.mac}`
             : !edVerify(rc.macPublicKey, fs.readFileSync(d.tmp), meta.edSignature) ? 'the EdDSA signature does not verify with the pinned Sparkle key' : null;
         if (fail) { fs.rmSync(d.tmp, { force: true }); throw new Error(`${rel.tag_name}: ${meta.asset}: ${fail}`); }
         fresh.push({ ...meta, tmp: d.tmp, pubDate: new Date(rel.published_at || Date.now()).toUTCString() });
@@ -275,7 +288,7 @@ export function createAppReleases ({ config, fetchImpl = globalThis.fetch, log =
       const out = {};
       // the channel now (a connector that does not answer keeps the last one); a switch reads every page again
       const ch = await Promise.resolve().then(channel).catch(() => null);
-      if ((ch === 'upstream' || ch === 'stable') && (ch === 'upstream') !== upstream) {
+      if (!experimental && (ch === 'upstream' || ch === 'stable') && (ch === 'upstream') !== upstream) {
         upstream = ch === 'upstream';
         pages.clear();
         log(`app releases: channel ${ch}`);

@@ -266,3 +266,52 @@ test('an upstream server takes the pre-releases too; switching back keeps what i
   ch.now = null;   // a connector that does not answer keeps the channel
   assert.notEqual((await rel.sync()).android, undefined);
 });
+
+function expAndroidRelease (gh, tag, code, body = apk(), opts = { prerelease: true }) {
+  const meta = { versionCode: code, versionName: tag.replace(/^exp-/, ''), sha256: sha(body), size: body.length, notes: [`exp ${code}`] };
+  gh.release('o/android', tag, { 'suslik-exp.apk': body, SHA256SUMS: `${sha(body)}  suslik-exp.apk\n`, 'update-exp.json': JSON.stringify(meta) }, opts);
+  return body;
+}
+function expMacRelease (gh, version, build, body = apk()) {
+  const meta = { version, build, asset: `SuslikExp-${version}_${build}.zip`, length: body.length, edSignature: sign(body), minimumSystemVersion: '26.0', sha256: sha(body), notes: [] };
+  gh.release('o/mac', `exp-${version}`, { [`SuslikExp-${version}_${build}.zip`]: body, 'sparkle-exp.json': JSON.stringify(meta) }, { prerelease: true });
+  return body;
+}
+
+test('an experimental instance serves only the exp- releases, by their own asset names, whatever the channel says', async () => {
+  const { dir, gh, rel, ch } = setup({ SUSLIK_APP_CHANNEL: 'experimental' });
+  ch.now = 'stable';                        // the update channel has no say here
+  androidRelease(gh, 'v2.1.5', 15);         // the normal app's, newer and a full release: never taken
+  const body = expAndroidRelease(gh, 'exp-2.1.4', 14);
+  macRelease(gh, '2.1.5', 20261210000005);
+  expMacRelease(gh, '2.1.4', 20261210000004);
+  expAndroidRelease(gh, 'v2.1.8', 18);    // the experimental names under another tag: not an experimental release
+  gh.release('o/android', 'exp-2.1.6', { 'suslik.apk': apk(), 'update.json': JSON.stringify({ versionCode: 16, versionName: '2.1.6', sha256: '0'.repeat(64), size: 3004 }) }, { prerelease: true });
+  const out = await rel.sync();
+  assert.match(out.android, /published 2\.1\.4 \(14\) from exp-2\.1\.4/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'))).versionCode, 14);
+  assert.deepEqual(fs.readFileSync(path.join(dir, 'suslik.apk')), body);
+  const builds = JSON.parse(fs.readFileSync(path.join(dir, 'mac', 'builds.json')));
+  assert.deepEqual(builds.map((b) => b.build), [20261210000004]);
+});
+
+test('a normal server never takes an experimental build, on either channel', async () => {
+  const { dir, gh, rel, ch } = setup();
+  androidRelease(gh, 'v2.1.1', 11);
+  expAndroidRelease(gh, 'exp-2.1.9', 19);
+  expMacRelease(gh, '2.1.9', 20261210000009);
+  for (const now of ['stable', 'upstream']) {
+    ch.now = now;
+    const out = await rel.sync();
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'))).versionCode, 11, now);
+    assert.equal(out.mac === 'unchanged' || /up to date/.test(out.mac), true, now);
+    assert.equal(fs.existsSync(path.join(dir, 'mac', 'builds.json')), false, now);
+  }
+});
+
+test('an experimental APK that is not what update-exp.json and SHA256SUMS say is refused', async () => {
+  const { gh, rel } = setup({ SUSLIK_APP_CHANNEL: 'experimental' });
+  const b = apk();
+  gh.release('o/android', 'exp-2.1.7', { 'suslik-exp.apk': b, SHA256SUMS: `${'0'.repeat(64)}  suslik-exp.apk\n`, 'update-exp.json': JSON.stringify({ versionCode: 17, versionName: '2.1.7', sha256: sha(b), size: b.length }) }, { prerelease: true });
+  assert.match((await rel.sync()).android, /error: exp-2\.1\.7: SHA256SUMS disagrees with update-exp\.json/);
+});
