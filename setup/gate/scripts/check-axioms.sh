@@ -24,6 +24,7 @@ theorems=(
   url_host
   step_secrets_placed
   render_noninterference
+  relay_no_secret
   answers_roundtrip
   server_from_provider_or_user
   server_shown_before_request

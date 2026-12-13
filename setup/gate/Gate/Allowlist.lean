@@ -28,6 +28,26 @@ def providerHost : Provider → Bytes
 /-- Hetzner's second API (Storage Boxes), which takes the same token as its Cloud API. -/
 def hetznerApiHost : Bytes := b!"api.hetzner.com"
 
+/-- The services whose keys the page can check before a create (`checkKey`): each one's API takes
+only its own key, and only to read whether the key works. -/
+inductive KeyService
+  | anthropic
+  | openai
+  | elevenlabs
+  | deepseek
+  | fireflies
+  deriving DecidableEq
+
+def keyServiceHost : KeyService → Bytes
+  | .anthropic => b!"api.anthropic.com"
+  | .openai => b!"api.openai.com"
+  | .elevenlabs => b!"api.elevenlabs.io"
+  | .deepseek => b!"api.deepseek.com"
+  | .fireflies => b!"api.fireflies.ai"
+
+/-- The relay a Linux server reports its address to (`pollRelay`): ntfy.sh's public topics. -/
+def relayHost : Bytes := b!"ntfy.sh"
+
 def serverSuffix : ServerDomain → Bytes
   | .sslip => b!"sslip.io"
   | .nip => b!"nip.io"
@@ -37,12 +57,18 @@ structure HostRule where
   host : Bytes
   wildcard : Bool
 
-/-- Provider APIs by exact name (Hetzner has two); the server's names under the wildcard DNS
-services. -/
+/-- Provider APIs by exact name (Hetzner has two); the key services' APIs and the relay by exact
+name; the server's names under the wildcard DNS services. -/
 def allowlist : List HostRule :=
   [ ⟨providerHost .hetzner, false⟩
   , ⟨hetznerApiHost, false⟩
   , ⟨providerHost .digitalocean, false⟩
+  , ⟨keyServiceHost .anthropic, false⟩
+  , ⟨keyServiceHost .openai, false⟩
+  , ⟨keyServiceHost .elevenlabs, false⟩
+  , ⟨keyServiceHost .deepseek, false⟩
+  , ⟨keyServiceHost .fireflies, false⟩
+  , ⟨relayHost, false⟩
   , ⟨serverSuffix .sslip, true⟩
   , ⟨serverSuffix .nip, true⟩ ]
 

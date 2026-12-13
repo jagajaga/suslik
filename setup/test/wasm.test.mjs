@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { decodeOutput, encodeEvent } from '../src/wire.js';
-import { bytesToHex, decodeEventForTest, hexToBytes } from './wire-test-codec.mjs';
+import { SECRET_NAMES_FOR_TEST, bytesToHex, decodeEventForTest, hexToBytes } from './wire-test-codec.mjs';
 import '../src/prerelease.js'; // registers the pre-release secret key the vectors use
 
 const root = new URL('..', import.meta.url);
@@ -41,7 +41,9 @@ function runWasm(events, gate = newGate()) {
 
 const utf8 = new TextEncoder();
 const OPS = ['checkToken', 'catalogA', 'catalogB', 'create', 'getServer', 'findServer', 'delete',
-  'status', 'linuxAnswers', 'signinCode', 'retry', 'keys'];
+  'status', 'linuxAnswers', 'signinCode', 'retry', 'keys', 'createBox', 'getBox', 'findBox', 'deleteBox',
+  'createSpacesKey', 'deleteSpacesKey', 'keyCheckAnthropic', 'keyCheckOpenai', 'keyCheckElevenlabs', 'keyCheckDeepseek',
+  'keyCheckFireflies', 'relay', 'keysLate'];
 const BOX_OPS = { create: 13, get: 14, find: 15, delete: 16 };
 const SPACES_OPS = { create: 17, delete: 18 };
 const METHODS = ['GET', 'POST', 'DELETE'];
@@ -87,6 +89,8 @@ function encodeOutputForTest(items) {
       case 'serverStopped': w.u8(14); break;
       case 'storageBox': w.u8(15); w.u8(BOX_OPS[it.op]); w.u16(it.status); w.text(it.body); break;
       case 'spacesKey': w.u8(16); w.u8(SPACES_OPS[it.op]); w.u16(it.status); w.text(it.body); break;
+      case 'keyChecked': w.u8(17); w.u8(SECRET_NAMES_FOR_TEST.indexOf(it.key) + 1); w.u16(it.status); break;
+      case 'relay': w.u8(18); w.u16(it.status); w.text(it.body); break;
       default: throw new Error(`unknown item ${it.kind}`);
     }
   }
@@ -105,8 +109,8 @@ test('wasm module exports exactly memory and the four gate functions', () => {
     'function:gate_step', 'memory:memory']);
 });
 
-test('there are 42 vectors and every one has an output per event', () => {
-  assert.equal(vectors.length, 42);
+test('there are 47 vectors and every one has an output per event', () => {
+  assert.equal(vectors.length, 47);
   for (const v of vectors) assert.equal(v.outputs.length, v.events.length);
 });
 
@@ -135,8 +139,8 @@ test('wire.js decodes what the gate encodes', () => {
   }
   // every item kind the gate has shows up
   assert.deepEqual([...kinds].sort(), ['answersAccepted', 'catalog', 'cloudInit', 'deleted', 'ignored',
-    'invalid', 'posted', 'providerError', 'request', 'serverKnown', 'serverStopped', 'spacesKey', 'status', 'storageBox',
-    'tokenOk', 'tokenRejected']);
+    'invalid', 'keyChecked', 'posted', 'providerError', 'relay', 'request', 'serverKnown', 'serverStopped', 'spacesKey',
+    'status', 'storageBox', 'tokenOk', 'tokenRejected']);
 });
 
 test('wire.js decodes a request as the plan describes it', () => {
@@ -173,7 +177,7 @@ test('wire.js encodes every well-formed event exactly as the gate does', () => {
         x instanceof Uint8Array ? bytesToHex(x) : x));
     }
   }
-  assert.equal(tags.size, 25, [...tags].join(' '));
+  assert.equal(tags.size, 28, [...tags].join(' '));
 });
 
 test('wire.js refuses what does not fit the tables', () => {

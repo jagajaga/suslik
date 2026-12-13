@@ -33,7 +33,9 @@ FEATURE_KEYS = ("ELEVENLABS_API_KEY", "DEEPSEEK_API_KEY", "GOOGLE_OAUTH_CLIENT_I
                 "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH", "FIREFLIES_API_KEY", "SERPAPI_KEY",
                 "TRAVELPAYOUTS_TOKEN",
                 "BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",
-                "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER")
+                "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER",
+                # not a secret: the services the person chose to connect in the app later, like telegram.whatsapp.google
+                "CONNECT_IN_APP")
 # Of those, where backups go (setup/src/backups.js, scripts/backup_dest.py KEYS): the setup driver checks them from the
 # server and writes the backup's own remote; they are never a feature that is "off", and never in secrets.env.
 BACKUP_KEYS = ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",

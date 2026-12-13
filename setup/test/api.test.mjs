@@ -121,3 +121,25 @@ test('backups: the Storage Box and Spaces key actions, and their notes', () => {
   gate.emit({ kind: 'spacesKey', op: 'create', status: 201, body: '{}' });
   assert.deepEqual(heard, [{ kind: 'storageBox', op: 'get', status: 200, body: '{}' }]);
 });
+
+test('key checks, the relay poll and the late keys round, and their notes', () => {
+  const gate = fakeGate();
+  const api = createApi(gate);
+  api.checkKey('anthropicKey');
+  api.checkKey('DEEPSEEK_API_KEY');
+  api.pollRelay('0123456789abcdef0123456789abcdef');
+  api.sendKeysLate();
+  assert.deepEqual(gate.sent, [
+    { kind: 'checkKey', key: 'anthropicKey' },
+    { kind: 'checkKey', key: 'DEEPSEEK_API_KEY' },
+    { kind: 'pollRelay', topic: '0123456789abcdef0123456789abcdef' },
+    { kind: 'sendKeysLate' },
+  ]);
+  assert.throws(() => api.checkKey('noSuchKey'));
+  const heard = [];
+  api.on('keyChecked', (n) => heard.push(n));
+  api.on('relay', (n) => heard.push(n));
+  gate.emit({ kind: 'keyChecked', key: 'anthropicKey', status: 401 });
+  gate.emit({ kind: 'relay', status: 200, body: '{}' });
+  assert.deepEqual(heard, [{ kind: 'keyChecked', key: 'anthropicKey', status: 401 }, { kind: 'relay', status: 200, body: '{}' }]);
+});

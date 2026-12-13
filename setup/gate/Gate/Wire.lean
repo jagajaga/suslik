@@ -38,6 +38,9 @@ Event: `u8 tag`, then its fields.
 | 21 | deleteStorageBox | `bytes` id |
 | 22 | createSpacesKey | `bytes` name |
 | 23 | deleteSpacesKey | |
+| 24 | checkKey | `u8` secret kind (as for setSecret): 2 anthropicKey, 3 openaiKey, 16 ELEVENLABS, 17 DEEPSEEK, 23 FIREFLIES (`SecretKind.checkedAt`; others are refused) |
+| 25 | pollRelay | `bytes` topic (32 `[0-9a-f]`) |
+| 26 | sendKeysLate | |
 | 200 | response | `u32` request id, `u16` HTTP status, `bytes` body |
 | 201 | netError | `u32` request id |
 
@@ -65,10 +68,13 @@ Output: `u32` count, then the items, each `u8 kind` and its fields.
 | 14 | serverStopped | |
 | 15 | storageBox | `u8` op, `u16` status, `bytes` body |
 | 16 | spacesKey | `u8` op, `u16` status, `bytes` body |
+| 17 | keyChecked | `u8` secret kind, `u16` status (the status only, never the body) |
+| 18 | relay | `u16` status, `bytes` body (at most `relayCap`, 16 KiB) |
 
 Op codes follow `Op`: 1 checkToken, 2 catalogA, 3 catalogB, 4 create, 5 getServer,
 6 findServer, 7 delete, 8 status, 9 linuxAnswers, 10 signinCode, 11 retry, 12 keys,
-13 createBox, 14 getBox, 15 findBox, 16 deleteBox, 17 createSpacesKey, 18 deleteSpacesKey.
+13 createBox, 14 getBox, 15 findBox, 16 deleteBox, 17 createSpacesKey, 18 deleteSpacesKey,
+19–23 keyCheck (anthropic, openai, elevenlabs, deepseek, fireflies), 24 relay, 25 keysLate.
 Requests come first, in `step`'s order, then notes;
 a request whose secrets are not all set becomes `invalid "secret"`.
 
@@ -138,7 +144,8 @@ def Provider.code : Provider → UInt8
 def providerOf (c : UInt8) : Option Provider :=
   if c = 1 then some .hetzner else if c = 2 then some .digitalocean else none
 
-/-- The "More features" keys are secrets 16–25, where backups go 26–32. -/
+/-- The "More features" keys are secrets 16–25, where backups go 26–32, the services to connect in
+the app 33. -/
 def FeatureKey.code : FeatureKey → UInt8
   | .elevenlabs => 16
   | .deepseek => 17
@@ -157,6 +164,7 @@ def FeatureKey.code : FeatureKey → UInt8
   | .backupKind => 30
   | .backupSftpHost => 31
   | .backupSftpUser => 32
+  | .connectInApp => 33
 
 def featureKeyOf (c : UInt8) : Option FeatureKey :=
   if c = 16 then some .elevenlabs else if c = 17 then some .deepseek
@@ -167,7 +175,7 @@ def featureKeyOf (c : UInt8) : Option FeatureKey :=
   else if c = 26 then some .backupEndpoint else if c = 27 then some .backupBucket
   else if c = 28 then some .backupAccessKey else if c = 29 then some .backupSecretKey
   else if c = 30 then some .backupKind else if c = 31 then some .backupSftpHost
-  else if c = 32 then some .backupSftpUser else none
+  else if c = 32 then some .backupSftpUser else if c = 33 then some .connectInApp else none
 
 def SecretKind.code : SecretKind → UInt8
   | .cloudToken => 1
@@ -232,6 +240,13 @@ def Op.code : Op → UInt8
   | .deleteBox => 16
   | .createSpacesKey => 17
   | .deleteSpacesKey => 18
+  | .keyCheck .anthropic => 19
+  | .keyCheck .openai => 20
+  | .keyCheck .elevenlabs => 21
+  | .keyCheck .deepseek => 22
+  | .keyCheck .fireflies => 23
+  | .relay => 24
+  | .keysLate => 25
 
 /-- Answer code 9 is the server's ssh key for its Storage Box: sent like an answer, but stored
 apart (`State.boxSshKey`) and never in an answers file. -/
@@ -279,6 +294,9 @@ def encodeEvent : Event → Bytes
   | .deleteStorageBox id => 21 :: putBytes id
   | .createSpacesKey name => 22 :: putBytes name
   | .deleteSpacesKey => [23]
+  | .checkKey k => [24, k.code]
+  | .pollRelay topic => 25 :: putBytes topic
+  | .sendKeysLate => [26]
   | .response id st body => 200 :: Lst.append (u32le id) (Lst.append (u16le st) (putBytes body))
   | .netError id => 201 :: u32le id
 
@@ -394,6 +412,18 @@ def decodeFields (tag : UInt8) (b : Bytes) : Option (Input × Bytes) :=
     | some (name, rest) => some (.event (.createSpacesKey name), rest)
     | none => none
   else if tag = 23 then bare .deleteSpacesKey b
+  else if tag = 24 then
+    match getU8 b with
+    | some (c, rest) =>
+      match secretKindOf c with
+      | some k => some (.event (.checkKey k), rest)
+      | none => none
+    | none => none
+  else if tag = 25 then
+    match getBytes b with
+    | some (topic, rest) => some (.event (.pollRelay topic), rest)
+    | none => none
+  else if tag = 26 then bare .sendKeysLate b
   else if tag = 200 then
     match getU32 b with
     | some (id, r1) =>
@@ -438,6 +468,8 @@ inductive Item
   | serverStopped
   | storageBox (op : UInt8) (http : UInt16) (body : Bytes)
   | spacesKey (op : UInt8) (http : UInt16) (body : Bytes)
+  | keyChecked (kind : UInt8) (http : UInt16)
+  | relay (http : UInt16) (body : Bytes)
 
 def encodeHeaders : List (Bytes × Bytes) → Bytes
   | [] => []
@@ -464,6 +496,8 @@ def encodeItem : Item → Bytes
   | .serverStopped => [14]
   | .storageBox op st body => 15 :: op :: Lst.append (u16le st) (putBytes body)
   | .spacesKey op st body => 16 :: op :: Lst.append (u16le st) (putBytes body)
+  | .keyChecked k st => 17 :: k :: u16le st
+  | .relay st body => 18 :: Lst.append (u16le st) (putBytes body)
 
 def encodeItems : List Item → Bytes
   | [] => []
@@ -545,6 +579,13 @@ def spacesKeyFields (b : Bytes) : Option (Item × Bytes) :=
   bindOpt (getU8 b) fun op => bindOpt (getU16 op.2) fun st =>
   bindOpt (getBytes st.2) fun body => some (.spacesKey op.1 st.1 body.1, body.2)
 
+def keyCheckedFields (b : Bytes) : Option (Item × Bytes) :=
+  bindOpt (getU8 b) fun k => bindOpt (getU16 k.2) fun st => some (.keyChecked k.1 st.1, st.2)
+
+def relayFields (b : Bytes) : Option (Item × Bytes) :=
+  bindOpt (getU16 b) fun st => bindOpt (getBytes st.2) fun body =>
+  some (.relay st.1 body.1, body.2)
+
 /-- The fields after kind `kind`. -/
 def itemFields (kind : UInt8) (b : Bytes) : Option (Item × Bytes) :=
   if kind = 1 then requestFields b
@@ -563,6 +604,8 @@ def itemFields (kind : UInt8) (b : Bytes) : Option (Item × Bytes) :=
   else if kind = 14 then withRest .serverStopped b
   else if kind = 15 then storageBoxFields b
   else if kind = 16 then spacesKeyFields b
+  else if kind = 17 then keyCheckedFields b
+  else if kind = 18 then relayFields b
   else none
 
 def decodeItem : Bytes → Option (Item × Bytes)
@@ -666,6 +709,8 @@ def noteItem (σ : Secrets) : Note → Item
     | some text => .cloudInit text
     | none => .invalid b!"secret"
   | .serverStopped => .serverStopped
+  | .keyChecked k st => .keyChecked k.code st
+  | .relay st body => .relay st body
 
 def requestItem (σ : Secrets) (r : Request) : Item :=
   match render σ r with
@@ -814,6 +859,7 @@ def Item.Fits : Item → Prop
   | .cloudInit text => _root_.Fits text
   | .storageBox _ _ body => _root_.Fits body
   | .spacesKey _ _ body => _root_.Fits body
+  | .relay _ body => _root_.Fits body
   | _ => True
 
 theorem le16_u16 (n : UInt16) : le16 n.toUInt8 (n >>> 8).toUInt8 = n := by
@@ -967,6 +1013,12 @@ theorem decodeRendered_eq (r : Rendered) (rest : Bytes) (hu : Fits r.url) (hb : 
 @[simp] theorem decodeItem_16 (b : Bytes) : decodeItem (16 :: b) = spacesKeyFields b := by
   simp [decodeItem, itemFields]
 
+@[simp] theorem decodeItem_17 (b : Bytes) : decodeItem (17 :: b) = keyCheckedFields b := by
+  simp [decodeItem, itemFields]
+
+@[simp] theorem decodeItem_18 (b : Bytes) : decodeItem (18 :: b) = relayFields b := by
+  simp [decodeItem, itemFields]
+
 theorem decodeItem_eq (x : Item) (rest : Bytes) (h : x.Fits) :
     decodeItem (encodeItem x ++ rest) = some (x, rest) := by
   cases x with
@@ -1015,6 +1067,12 @@ theorem decodeItem_eq (x : Item) (rest : Bytes) (h : x.Fits) :
   | spacesKey op st body =>
     simp only [encodeItem, Lst.append_eq, List.cons_append, List.append_assoc, decodeItem_16,
       spacesKeyFields, getU8_cons, getU16_u16le, getBytes_put _ _ h, bindOpt_some]
+  | keyChecked k st =>
+    simp only [encodeItem, List.cons_append, decodeItem_17, keyCheckedFields, getU8_cons,
+      getU16_u16le, bindOpt_some]
+  | relay st body =>
+    simp only [encodeItem, Lst.append_eq, List.cons_append, List.append_assoc, decodeItem_18,
+      relayFields, getU16_u16le, getBytes_put _ _ h, bindOpt_some]
 
 theorem decodeItems_eq (xs : List Item) (rest : Bytes) (h : ∀ x ∈ xs, x.Fits) :
     decodeItems xs.length (encodeItems xs ++ rest) = some (xs, rest) := by

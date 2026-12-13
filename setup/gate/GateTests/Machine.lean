@@ -571,8 +571,9 @@ def keysShown : List Event := readyKeys ++ [create, .response 1 201 hetznerCreat
 def infixOf (a b : Bytes) : Bool := (List.range (b.length + 1)).any fun i => a.isPrefixOf (b.drop i)
 #guard (Part.renderList secrets (answersFile (final readyKeys).answers false false)).map
   (infixOf b!"SETUP_KEYS=\"yes\"\n") = some true
--- SETUP_KEYS must match: given without a key, or a key without it, refuses the create
-#guard (posts (ready .hetzner ++ [.setAnswer .setupKeys b!"yes", create])).isEmpty
+-- SETUP_KEYS may come without a key (keys may be typed during the install); a key without it
+-- refuses the create
+#guard (posts (ready .hetzner ++ [.setAnswer .setupKeys b!"yes", create])).length = 1
 #guard (posts (ready .hetzner ++ [.secretSet ffKey, create])).isEmpty
 #guard (notes [.setAnswer .setupKeys b!"no"]).any Note.isInvalid
 -- sendKeys: once, a POST of the keys file to the shown server only
@@ -581,9 +582,26 @@ def infixOf (a b : Bytes) : Bool := (List.range (b.length + 1)).any fun i => a.i
 #guard ((reqs (keysShown ++ [.sendKeys])).getLast?.bind body)
   = some b!"ELEVENLABS_API_KEY=\"key-ELEVENLABS_API_KEY\"\nFIREFLIES_API_KEY=\"key-FIREFLIES_API_KEY\"\n"
 #guard ((reqs (keysShown ++ [.sendKeys])).getLast?.map (·.secrets)) = some [.setupCode, elKey, ffKey]
--- not before the address is shown, and not without a key
+-- not before the address is shown; with no key given, an empty keys file
 #guard (reqs (readyKeys ++ [create, .response 1 201 hetznerCreated, .sendKeys])).length = 1
-#guard (reqs (shown ++ [.sendKeys])).length = 1
+#guard (reqs (shown ++ [.sendKeys])).length = 2
+#guard ((reqs (shown ++ [.sendKeys])).getLast?.bind body) = some []
+#guard ((reqs (shown ++ [.sendKeys])).getLast?.map (·.secrets)) = some [.setupCode]
+-- the late round: once more, every key given by then, the same request; once (again after a failure)
+#guard ((reqs (keysShown ++ [.sendKeys, .response 2 204 [], .secretSet (.feature .deepseek), .sendKeysLate,
+    .sendKeysLate])).drop 1).map (fun r => (r.url, r.secrets))
+  = [(b!"https://k7m2qx-203-0-113-7.sslip.io/setup/keys", [.setupCode, elKey, ffKey]),
+     (b!"https://k7m2qx-203-0-113-7.sslip.io/setup/keys", [.setupCode, elKey, .feature .deepseek, ffKey])]
+#guard (notes (keysShown ++ [.sendKeysLate, .response 2 204 []])).getLast? matches some (.posted .keysLate 204)
+#guard (reqs (keysShown ++ [.sendKeysLate, .response 2 500 [], .sendKeysLate])).length = 3
+#guard (reqs (keysShown ++ [.sendKeysLate, .netError 2, .sendKeysLate])).length = 3
+#guard (reqs (keysShown ++ [.sendKeysLate, .response 2 204 [], .sendKeysLate])).length = 2
+#guard (reqs (readyKeys ++ [create, .response 1 201 hetznerCreated, .sendKeysLate])).length = 1
+-- CONNECT_IN_APP is a feature key like the others: in the keys file, never in the create
+#guard ((reqs (shown ++ [.secretSet (.feature .connectInApp), .sendKeys])).getLast?.bind body)
+  = some b!"CONNECT_IN_APP=\"key-CONNECT_IN_APP\"\n"
+#guard (posts (ready .hetzner ++ [.secretSet (.feature .connectInApp), .setAnswer .setupKeys b!"yes", create])).map
+  (·.secrets) = [[.cloudToken, .anthropicKey, .setupCode]]
 -- a failed or lost upload may be sent again; an accepted one not
 #guard (reqs (keysShown ++ [.sendKeys, .response 2 500 [], .sendKeys])).length = 3
 #guard (reqs (keysShown ++ [.sendKeys, .netError 2, .sendKeys])).length = 3
@@ -686,3 +704,76 @@ def spacesUrl : Bytes := b!"https://api.digitalocean.com/v2/spaces/keys"
 #guard ((reqs (readyKeys ++ [create, .response 1 201 hetznerCreated,
     .secretSet (.feature .backupSftpHost), .serverShown ipH, .sendKeys])).getLast?.map (·.secrets))
   = some [.setupCode, elKey, ffKey, .feature .backupSftpHost]
+
+/-! ## Key checks: each key to its own service, any mode, the status only -/
+
+def Note.isKeyChecked : Note → Bool | .keyChecked _ _ => true | _ => false
+
+-- the Anthropic key, before any mode or server: one GET to its own API, with only that key
+#guard (reqs [.secretSet .anthropicKey, .checkKey .anthropicKey]).map (fun r => (r.method, r.url, r.secrets))
+  = [(.get, b!"https://api.anthropic.com/v1/models?limit=1", [.anthropicKey])]
+#guard ((reqs [.secretSet .anthropicKey, .checkKey .anthropicKey]).head?.bind headers)
+  = some [(b!"x-api-key", b!"sk-ant"), (b!"anthropic-version", b!"2023-06-01"),
+          (b!"anthropic-dangerous-direct-browser-access", b!"true")]
+#guard (reqs [.secretSet .openaiKey, .checkKey .openaiKey]).map (fun r => (r.url, r.secrets))
+  = [(b!"https://api.openai.com/v1/models", [.openaiKey])]
+#guard ((reqs [.secretSet .openaiKey, .checkKey .openaiKey]).head?.bind headers)
+  = some [(b!"Authorization", b!"Bearer sk-oa")]
+#guard (reqs [.secretSet elKey, .checkKey elKey]).map (fun r => (r.url, r.secrets))
+  = [(b!"https://api.elevenlabs.io/v1/user", [elKey])]
+#guard (reqs [.secretSet (.feature .deepseek), .checkKey (.feature .deepseek)]).map (fun r => (r.url, r.secrets))
+  = [(b!"https://api.deepseek.com/user/balance", [.feature .deepseek])]
+#guard (reqs [.secretSet ffKey, .checkKey ffKey]).map (fun r => (r.method, r.url, r.secrets))
+  = [(.post, b!"https://api.fireflies.ai/graphql", [ffKey])]
+-- in any mode, with a server or without
+#guard (reqs (shown ++ [.checkKey .anthropicKey])).length = 2
+#guard (reqs (linux ++ [.checkKey .anthropicKey])).length = 1
+-- refused: no secret; a key with no service to check it at
+#guard (reqs [.checkKey .anthropicKey]).isEmpty
+#guard (notes [.checkKey .anthropicKey]).any Note.isInvalid
+#guard (reqs [.secretSet .cloudToken, .checkKey .cloudToken]).isEmpty
+#guard (reqs [.secretSet .setupCode, .checkKey .setupCode]).isEmpty
+#guard (reqs [.secretSet (.feature .serpapi), .checkKey (.feature .serpapi)]).isEmpty
+#guard (reqs [.secretSet (.feature .connectInApp), .checkKey (.feature .connectInApp)]).isEmpty
+-- one pending per service; another service's check goes; after the answer, again
+#guard (reqs [.secretSet .anthropicKey, .checkKey .anthropicKey, .checkKey .anthropicKey]).length = 1
+#guard (notes [.secretSet .anthropicKey, .checkKey .anthropicKey, .checkKey .anthropicKey]).any Note.isIgnored
+#guard (reqs [.secretSet .anthropicKey, .secretSet .openaiKey, .checkKey .anthropicKey, .checkKey .openaiKey]).length = 2
+#guard (reqs [.secretSet .anthropicKey, .checkKey .anthropicKey, .response 1 200 b!"{}", .checkKey .anthropicKey]).length = 2
+#guard (reqs [.secretSet .anthropicKey, .checkKey .anthropicKey, .netError 1, .checkKey .anthropicKey]).length = 2
+-- the answer: the status only, never the body; 0 for no answer; nothing else changes
+#guard notes [.secretSet .anthropicKey, .checkKey .anthropicKey, .response 1 401 b!"{\"error\":\"secret\"}"]
+  matches [.keyChecked .anthropicKey 401]
+#guard notes [.secretSet ffKey, .checkKey ffKey, .netError 1] matches [.keyChecked (.feature .fireflies) 0]
+#guard (final (shown ++ [.checkKey .anthropicKey, .response 3 200 b!"{}"])).server.isSome
+
+/-! ## The relay: Linux, no server yet, no secret in the request -/
+
+def topic : Bytes := b!"0123456789abcdef0123456789abcdef"
+def Note.isRelay : Note → Bool | .relay _ _ => true | _ => false
+
+#guard (reqs (linux ++ [.pollRelay topic])).map (fun r => (r.method, r.url, r.secrets, r.headers.length, r.body.length))
+  = [(.get, b!"https://ntfy.sh/0123456789abcdef0123456789abcdef/json?poll=1", [], 0, 0)]
+-- refused: another mode, a server set, a bad topic; a second poll while one is pending
+#guard (reqs [.pollRelay topic]).isEmpty
+#guard (reqs (ready .hetzner ++ [.pollRelay topic])).isEmpty
+#guard (notes (ready .hetzner ++ [.pollRelay topic])).getLast?.map Note.isIgnored = some true
+#guard (reqs (linuxShown ++ [.pollRelay topic])).isEmpty
+#guard (notes (linuxShown ++ [.pollRelay topic])).getLast?.map Note.isIgnored = some true
+#guard (reqs (linux ++ [.setLinuxServer addr7, .pollRelay topic])).isEmpty
+#guard (reqs (linux ++ [.pollRelay b!"0123456789ABCDEF0123456789abcdef"])).isEmpty
+#guard (reqs (linux ++ [.pollRelay (topic ++ b!"0")])).isEmpty
+#guard (reqs (linux ++ [.pollRelay (topic.drop 1)])).isEmpty
+#guard (reqs (linux ++ [.pollRelay b!"0123456789abcdef0123456789abcde/"])).isEmpty
+#guard (notes (linux ++ [.pollRelay b!"x"])).any Note.isInvalid
+#guard (reqs (linux ++ [.pollRelay topic, .pollRelay topic])).length = 1
+#guard (notes (linux ++ [.pollRelay topic, .pollRelay topic])).getLast?.map Note.isIgnored = some true
+-- after the answer, another poll; the answer goes to the page as it came, capped at 16 KiB
+#guard (reqs (linux ++ [.pollRelay topic, .response 1 200 b!"{}", .pollRelay topic])).length = 2
+#guard (notes (linux ++ [.pollRelay topic, .response 1 200 b!"{\"message\":\"m\"}"])).getLast?
+  matches some (.relay 200 _)
+#guard (notes (linux ++ [.pollRelay topic, .response 1 200 (List.replicate 20000 97)])).getLast?.map
+  (fun | .relay _ b => b.length | _ => 0) = some 16384
+#guard (notes (linux ++ [.pollRelay topic, .netError 1])).getLast? matches some (.relay 0 [])
+-- the relay sets nothing: no server until the page types the address in
+#guard (final (linux ++ [.pollRelay topic, .response 1 200 b!"{\"message\":\"203.0.113.7\"}"])).server.isNone

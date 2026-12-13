@@ -6,6 +6,12 @@ const fromUtf8 = new TextDecoder('utf-8', { fatal: true });
 export const hexToBytes = (h) => Uint8Array.from(h.match(/../g) ?? [], (x) => parseInt(x, 16));
 export const bytesToHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 
+export const SECRET_NAMES_FOR_TEST = ['cloudToken', 'anthropicKey', 'openaiKey', 'setupCode', 'fetchToken', 'signinCode',
+  'boxPassword', ...Array(8).fill(undefined), 'ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID',
+  'GOOGLE_OAUTH_CLIENT_SECRET', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'FIREFLIES_API_KEY',
+  'SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN', 'BACKUP_S3_ENDPOINT', 'BACKUP_S3_BUCKET', 'BACKUP_S3_ACCESS_KEY',
+  'BACKUP_S3_SECRET_KEY', 'BACKUP_KIND', 'BACKUP_SFTP_HOST', 'BACKUP_SFTP_USER', 'CONNECT_IN_APP'];
+
 /** The event object for well-formed event bytes, or null. */
 export function decodeEventForTest(b) {
   let at = 0;
@@ -16,19 +22,15 @@ export function decodeEventForTest(b) {
   const bytes = () => { const n = u32(); need(n); at += n; return b.slice(at - n, at); };
   const text = () => fromUtf8.decode(bytes());
   const one = (names, c) => { if (c < 1 || c > names.length || names[c - 1] === undefined) throw new RangeError('code'); return names[c - 1]; };
-  // 7 is the Storage Box password; codes 8-15 are unused; 16-32 are the "More features" keys
+  // 7 is the Storage Box password; codes 8-15 are unused; 16-33 are the "More features" keys
   // (Gate/Wire.lean FeatureKey.code)
-  const secrets = ['cloudToken', 'anthropicKey', 'openaiKey', 'setupCode', 'fetchToken', 'signinCode', 'boxPassword',
-    ...Array(8).fill(undefined), 'ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID',
-    'GOOGLE_OAUTH_CLIENT_SECRET', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'FIREFLIES_API_KEY',
-    'SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN', 'BACKUP_S3_ENDPOINT', 'BACKUP_S3_BUCKET', 'BACKUP_S3_ACCESS_KEY',
-    'BACKUP_S3_SECRET_KEY', 'BACKUP_KIND', 'BACKUP_SFTP_HOST', 'BACKUP_SFTP_USER'];
+  const secrets = SECRET_NAMES_FOR_TEST;
   // 9 is the server's ssh key for its Storage Box (setBoxSshKey), sent as an answer code
   const answers = ['ownerName', 'ownerTz', 'aiProvider', 'monthlyLimit', 'setupPageOrigin', 'importCap', 'setupKeys', 'namePrefix',
     'backupSshKey'];
   const bare = { 2: 'chooseLinux', 6: 'checkToken', 7: 'loadCatalog', 9: 'tick', 10: 'delete',
     13: 'sendLinuxAnswers', 14: 'renderCloudInit', 16: 'sendSigninCode', 17: 'retry', 18: 'sendKeys',
-    23: 'deleteSpacesKey' };
+    23: 'deleteSpacesKey', 26: 'sendKeysLate' };
   try {
     const tag = u8();
     let ev;
@@ -48,6 +50,8 @@ export function decodeEventForTest(b) {
     else if (tag === 20) ev = { kind: 'getStorageBox', id: text() };
     else if (tag === 21) ev = { kind: 'deleteStorageBox', id: text() };
     else if (tag === 22) ev = { kind: 'createSpacesKey', name: text() };
+    else if (tag === 24) ev = { kind: 'checkKey', key: one(secrets, u8()) };
+    else if (tag === 25) ev = { kind: 'pollRelay', topic: text() };
     else if (tag === 15) ev = { kind: 'serverShown', ip: [u8(), u8(), u8(), u8()].join('.') };
     else if (tag === 200) ev = { kind: 'response', id: u32(), status: u16(), body: bytes() };
     else if (tag === 201) ev = { kind: 'netError', id: u32() };

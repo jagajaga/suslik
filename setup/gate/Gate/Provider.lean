@@ -36,6 +36,12 @@ inductive Op
   /-- Backups: a DigitalOcean Spaces access key, made and deleted. -/
   | createSpacesKey
   | deleteSpacesKey
+  /-- A check of the key for a key service (`Gate.Check`), one pending per service. -/
+  | keyCheck (v : KeyService)
+  /-- A poll of the relay a Linux server reports its address to (`Gate.Check`). -/
+  | relay
+  /-- The second, late round of the "More features" keys (`sendKeysLate`). -/
+  | keysLate
   deriving DecidableEq
 
 /-- A server as the gate knows it. `id`: decimal digits only (the provider's id), empty for a
@@ -167,15 +173,16 @@ inductive ServerCall
   | answers (file : List Part)
   | signin
   | retry
-  /-- `POST /setup/keys`: the "More features" keys (`keysFile`), to the server only. -/
-  | keys (file : List Part)
+  /-- `POST /setup/keys`: the "More features" keys (`keysFile`), to the server only; `late`: the
+  second round, which the server asks for after the install. -/
+  | keys (late : Bool) (file : List Part)
 
 def ServerCall.op : ServerCall → Op
   | .status => .status
   | .answers _ => .linuxAnswers
   | .signin => .signinCode
   | .retry => .retry
-  | .keys _ => .keys
+  | .keys late _ => if late then .keysLate else .keys
 
 def setupCodeHeader : Bytes × List Part := (b!"X-Setup-Code", [.secret .setupCode])
 
@@ -190,7 +197,7 @@ def serverRequest (pre : Bytes) (ip : IPv4) (d : ServerDomain) (id : UInt32) : S
       [setupCodeHeader, (b!"Content-Type", [.lit b!"application/json"])],
       [.lit b!"{\"code\": \"", .jsonStr [.secret .signinCode], .lit b!"\"}"]⟩
   | .retry => ⟨id, .post, .server pre ip d, b!"/setup/retry", [setupCodeHeader], []⟩
-  | .keys file =>
+  | .keys _ file =>
     ⟨id, .post, .server pre ip d, b!"/setup/keys",
       [setupCodeHeader, (b!"Content-Type", [.lit b!"text/plain"])], file⟩
 

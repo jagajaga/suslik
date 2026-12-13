@@ -4,8 +4,8 @@ import Gate.Csp
 /-!
 # Destinations and URLs
 
-A request's destination is a `Dest`: one of the provider APIs (Hetzner's two among them), or the
-user's new server named
+A request's destination is a `Dest`: one of the provider APIs (Hetzner's two among them), a key
+service's API (`Dest.keyCheck`), the relay (`Dest.relay`), or the user's new server named
 through a wildcard DNS service by its IPv4 address and the install's name prefix
 (`k7m2qx-203-0-113-7.sslip.io`; `203-0-113-7.sslip.io` with no prefix). The services resolve
 such a name to the address in it whatever the prefix, so the prefix only makes the name (and its
@@ -105,10 +105,16 @@ inductive Dest
   /-- Hetzner's Storage Box API (`hetznerApiHost`), for a Hetzner install's backups. -/
   | hetznerApi
   | server (pre : Bytes) (ip : IPv4) (d : ServerDomain)
+  /-- A key service's API (`keyServiceHost`), for a check of the key the user typed. -/
+  | keyCheck (v : KeyService)
+  /-- The relay (`relayHost`) a Linux server reports its address to. -/
+  | relay
 
 def Dest.host : Dest → Bytes
   | .provider p => providerHost p
   | .hetznerApi => hetznerApiHost
+  | .keyCheck v => keyServiceHost v
+  | .relay => relayHost
   | .server pre ip d =>
     Lst.append (prefixLabel pre) (Lst.append ip.dashed (Lst.append b!"." (serverSuffix d)))
 
@@ -305,6 +311,8 @@ theorem hostShapeOk_dest (dest : Dest) : hostShapeOk dest.host = true := by
   cases dest with
   | provider p => cases p <;> rfl
   | hetznerApi => rfl
+  | keyCheck v => cases v <;> rfl
+  | relay => rfl
   | server pre ip d =>
     obtain ⟨hv, hl⟩ := serverSuffix_ok d (prefixLabel pre ++ ip.dashed)
     obtain ⟨hne, hb⟩ := serverLabel_ok pre ip
