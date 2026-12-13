@@ -122,7 +122,7 @@ def test_android_markers_count_only_in_its_screens(tmp_path):
     tgx = root / "app/src/main/java/org/thunderdog/challegram/T.java"
     tgx.parent.mkdir(parents=True)
     tgx.write_text("// feature: c.d\n")  # Telegram X's code is not Suslik's screens either
-    assert any("T.java" in e and "outside screen code" in e for e in features.check(fs, "android", str(root))[0])
+    assert any("T.java" in e and "android_screen_in_fork" in e for e in features.check(fs, "android", str(root))[0])
 
 
 def test_ios_markers_count_in_its_app_and_the_suslikui_views_it_opens(tmp_path):
@@ -211,3 +211,20 @@ def test_a_route_the_reader_cannot_see_fails(tmp_path):
     assert ("POST", "/api/v1/t/:id") in routes  # a table registered in a loop
     assert [c.split(":")[0] for c in computed] == ["src/a.js", "src/u.js", "meetings/server/app/main.py"]
     assert len(features.lint_routes([], [], {}, computed)) == 3
+
+
+def test_a_feature_drawn_by_telegram_x_is_marked_in_the_file_the_registry_names(tmp_path):
+    body = TWO.replace("ios: done\n", "ios: done\n    android_screen_in_fork: \"ui/ChatsController.java\"\n", 1)
+    errs, fs, _ = registry(tmp_path, body)
+    assert errs == []
+    tgx = "app/src/main/java/org/thunderdog/challegram/"
+    root = tree(tmp_path, {AND + "A.kt": "// feature: a.b\n", tgx + "ui/ChatsController.java": "// feature: c.d\n"})
+    assert features.check(fs, "android", str(root))[0] == []
+    (root / tgx / "ui/Other.java").write_text("// feature: a.b\n")  # a fork file the registry does not name
+    errs = features.check(fs, "android", str(root))[0]
+    assert len(errs) == 1 and "ui/Other.java" in errs[0] and "android_screen_in_fork" in errs[0]
+    (root / tgx / "ui/Other.java").write_text("\n")
+    (root / tgx / "ui/ChatsController.java").write_text("\n")  # named, but not marked there
+    assert any("names ui/ChatsController.java" in e for e in features.check(fs, "android", str(root))[0])
+    errs, _, _ = registry(tmp_path, body.replace("android: done", "android: missing\n    android_deferred: \"%s\"" % A, 2))
+    assert any("android_screen_in_fork" in e for e in errs)  # a fork screen for a feature Android lacks

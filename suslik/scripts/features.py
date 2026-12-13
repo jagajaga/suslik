@@ -26,7 +26,8 @@ Rules (docs/FEATURES.md: "every app has every feature, or the registry says why 
      feature's `gateway:` or in `gateway_internal:`; every route named there exists.
   5. (check) markers `// feature: <id>` count only in screen code (MARKER_PATHS): every feature done/partial on the
      platform has one, every marker names a known id done/partial there (shared SuslikUI: on either Apple app), and
-     no marker sits in non-screen code. The iPhone counts iOS/App and the SuslikUI files its screens open.
+     no marker sits in non-screen code. The iPhone counts iOS/App and the SuslikUI files its screens open. Android
+     counts the Telegram X fork's files only where a feature's `android_screen_in_fork:` names them.
   6. (check --calls) the app's list of gateway calls: each is a gateway route; none belongs only to features that are
      missing or platform_specific here; every feature done here that has routes has at least one of them called.
   7. (check) every feature done on the platform has a test tagged `// feature: <id>` in that platform's tests
@@ -49,7 +50,7 @@ STATUSES = ("done", "partial", "missing", "platform_specific")
 HAS = ("done", "partial")
 GAP = ("missing", "partial")
 ID_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
-KEYS = ({"id", "title", "notes", "gateway", "platform_specific"} | set(PLATFORMS)
+KEYS = ({"id", "title", "notes", "gateway", "platform_specific", "android_screen_in_fork"} | set(PLATFORMS)
         | {"%s_%s" % (p, k) for p in PLATFORMS for k in ("notes", "deferred")})
 REPO = {"android": "jagajaga/suslik-android", "mac": "jagajaga/suslik-mac", "ios": "jagajaga/suslik-mac"}
 ISSUE_RE = re.compile(r"\b(jagajaga/suslik(?:-android|-mac)?)#(\d+)\b")
@@ -71,6 +72,10 @@ SCREEN = {
     "ios": ("iOS/App/",),  # plus the SuslikUI files reachable from iOS/App (ios_screens)
 }
 SHARED_UI = "Sources/SuslikUI/"
+# The Telegram X fork the Android app is built on: its screens are Telegram X's, so a Suslik feature drawn there has no
+# screen of its own under SCREEN. A marker in the fork counts only for a feature whose `android_screen_in_fork:` names
+# that file (paths under FORK, comma separated), on the code Suslik added or changed there.
+FORK = {"android": "app/src/main/java/org/thunderdog/challegram/"}
 TEST_PATHS = {
     "android": ["app/src/test", "app/src/androidTest", "sus/src/test", "tests"],
     "mac": ["Tests"],
@@ -195,6 +200,8 @@ def reasons(ft, where, fid):
                       % (where, fid, ", ".join(specific), specific[0]))
     if ft.get("platform_specific") and not specific:
         errors.append("%s: %s has `platform_specific:` but no platform is platform_specific: remove it" % (where, fid))
+    if ft.get("android_screen_in_fork") and st["android"] not in HAS:
+        errors.append("%s: %s has `android_screen_in_fork:` but android is %s: remove it" % (where, fid, st["android"]))
     for p in PLATFORMS:
         d = ft.get(p + "_deferred")
         if st[p] in GAP:
@@ -416,6 +423,20 @@ def check(features, platform, root, internal=(), calls=None, strict_tests=False)
             continue
         for w in places:
             rel = w.rsplit(":", 1)[0]
+            fork = FORK.get(platform)
+            if fork and rel.startswith(fork):
+                named = [f.strip() for f in (ft.get(platform + "_screen_in_fork") or "").split(",") if f.strip()]
+                if rel[len(fork):] not in named:
+                    errors.append("%s: marker for %r in Telegram X's code: it counts there only when the feature's "
+                                  "`%s_screen_in_fork:` names this file (its screen is Telegram X's, changed by Suslik); "
+                                  "otherwise put it on the screen under %s" % (w, fid, platform, " ".join(SCREEN[platform])))
+                    continue
+                if ft.get(platform) in HAS:
+                    counted.setdefault(fid, []).append(w)
+                else:
+                    errors.append("%s: marker for %r but the registry says %s is %s: update the registry"
+                                  % (w, fid, platform, ft.get(platform)))
+                continue
             if not any(rel.startswith(s) for p in PLATFORMS for s in SCREEN[p]):
                 errors.append("%s: marker for %r outside screen code: markers count only in %s; put it on the screen "
                               "that shows the feature" % (w, fid, " ".join(sorted({s for p in PLATFORMS for s in SCREEN[p]}))))
@@ -428,6 +449,12 @@ def check(features, platform, root, internal=(), calls=None, strict_tests=False)
                               % (w, fid, platform, ft.get(platform)))
             elif here and counts(platform, rel, ios_ui):
                 counted.setdefault(fid, []).append(w)
+    for ft in features:
+        named = [f.strip() for f in (ft.get(platform + "_screen_in_fork") or "").split(",") if f.strip()]
+        missing_files = [f for f in named if not any(w.startswith(FORK[platform] + f + ":") for w in counted.get(ft["id"], []))]
+        if missing_files:
+            errors.append("registry: %s names %s in `%s_screen_in_fork:` but no `// feature: %s` marks it there"
+                          % (ft["id"], ", ".join(missing_files), platform, ft["id"]))
     where = " ".join(SCREEN[platform]) + (" and the SuslikUI views it opens" if platform == "ios" else "")
     for ft in features:
         fid = ft.get("id")
