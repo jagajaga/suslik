@@ -27,13 +27,17 @@ const LINK_PREFIXES = [
 ];
 
 const LINKS_BAD_RE = new RegExp('[\\s\\\\\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]');
+// The new server's one-time "Sign in with Google" (services.js googleSigninLink; suslik/src/connect.js
+// registerGoogleSetupLink): on the server's own name, that one path, a 43-character token and the parts asked for.
+const LINKS_SERVER_RE = new RegExp('^https://[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?/api/v1/connect/google/from-setup\\?t=[A-Za-z0-9_-]{43}'
+  + '&parts=(?:gmail|calendar|contacts)(?:,(?:gmail|calendar|contacts)){0,2}$');
 
 // Returns url when it is safe to link, else null. Whitespace, control characters and backslashes
 // are refused so the browser cannot read the URL differently from this check.
 export function safeLink(url) {
   if (typeof url !== 'string') return null;
   if (LINKS_BAD_RE.test(url)) return null;
-  return LINK_PREFIXES.some((p) => url.startsWith(p)) ? url : null;
+  return LINK_PREFIXES.some((p) => url.startsWith(p)) || LINKS_SERVER_RE.test(url) ? url : null;
 }
 
 // An <a> with the text as text; null when the URL is not safe. https links open in a new tab so

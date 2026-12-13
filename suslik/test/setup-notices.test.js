@@ -115,3 +115,74 @@ test('the server reads the keys setup was not given from its environment', () =>
   assert.deepEqual(c.setup.featuresOff, ['SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN']);
   assert.deepEqual(loadConfig({}).setup.featuresOff, []);
 });
+
+// The setup page's "Connect your services" step: each service the owner chose to finish in the app (CONNECT_IN_APP,
+// then SETUP_CONNECT_IN_APP) is one Inbox item that opens that connection's page.
+import { CONNECT_IN_APP, connectNotices } from '../src/setup-notices.js';
+
+test('the server reads the services to finish in the app from its environment', () => {
+  const c = loadConfig({ SUSLIK_SETUP_CONNECT_IN_APP: 'telegram,Bad,slack,x y,ext-google-drive' });
+  assert.deepEqual(c.setup.connectInApp, ['telegram', 'slack', 'ext-google-drive']);
+  assert.deepEqual(loadConfig({}).setup.connectInApp, []);
+});
+
+test('each service to finish in the app is one Inbox item that opens its own page; one Google sign-in is one item', () => {
+  const n = setupNotices({ graphState: 'on', connectInApp: ['telegram', 'gmail', 'nope', 'calendar', 'slack', 'telegram'] });
+  assert.deepEqual(n.map((x) => [x.title, x.target, x.dedupe]), [
+    ['Finish connecting Telegram account', 'suslik://settings/connections-telegram', 'setup-connect-telegram'],
+    ['Finish connecting Gmail and Google Calendar', 'suslik://settings/google-setup', 'setup-connect-gmail-calendar'],
+    ['Finish connecting Slack', 'suslik://settings/ext-slack', 'setup-connect-slack'],
+  ]);
+  for (const x of n) {
+    assert.equal(x.kind, 'setup');
+    assert.match(x.body, /^On the setup page you chose to connect .+ in the app\. Tap to open its page\. /);
+  }
+  assert.deepEqual(connectNotices([]), []);
+  assert.deepEqual(connectNotices(['nope']), []);
+});
+
+test('every page a service to finish opens is one the Inbox takes and the apps open', () => {
+  const inbox = new Inbox({ db: openDb(':memory:'), limits: { minute: 100, hour: 100 } });
+  for (const [id, c] of Object.entries(CONNECT_IN_APP)) {
+    assert.match(c.target, /^suslik:\/\/settings\/(google-setup|memory-import|connections-(telegram|whatsapp|bot|tailnet)|ext-[a-z-]+)$/, id);
+    assert.ok(inbox.create(1, { title: 'x', target: c.target }).item, id);
+  }
+});
+
+test('the start-up sends one item per service page once, and a restart does not send them again', async () => {
+  const state = { now: 1_800_000_000_000 };
+  const inbox = new Inbox({ db: openDb(':memory:'), clock: () => state.now });
+  const sent = [];
+  const notify = async (userId, body) => { sent.push([body.dedupeKey, body.target]); return inbox.create(userId, body); };
+  const setup = { graphState: 'on', featuresOff: [], connectInApp: ['whatsapp', 'oura'] };
+  await sendSetupNotices({ inbox, notify, setup });
+  state.now += 3 * 86_400_000;
+  await sendSetupNotices({ inbox, notify, setup });
+  assert.deepEqual(sent, [['setup-connect-whatsapp', 'suslik://settings/connections-whatsapp'], ['setup-connect-oura', 'suslik://settings/ext-oura']]);
+  const items = inbox.list(1);
+  assert.deepEqual((items.items || items).map((i) => i.title).sort(), ['Finish connecting Oura', 'Finish connecting WhatsApp']);
+});
+
+test('a long list of services to finish waits for the Inbox\'s per-minute limit instead of being dropped', async () => {
+  const state = { now: 1_800_000_000_000 };
+  const inbox = new Inbox({ db: openDb(':memory:'), clock: () => state.now });
+  const notify = async (userId, body) => inbox.create(userId, body);
+  const timers = [];
+  const logs = [];
+  const all = Object.keys(CONNECT_IN_APP);
+  const setup = { graphState: 'off-no-openai-key', featuresOff: ['SERPAPI_KEY'], connectInApp: all };
+  const want = setupNotices(setup).length;
+  assert.ok(want > 6, 'more than the Inbox takes in a minute');
+  await sendSetupNotices({ inbox, notify, setup, log: (m) => logs.push(m), later: (fn, ms) => timers.push([fn, ms]) });
+  const count = () => { const l = inbox.list(1); return (l.items || l).length; };
+  assert.equal(count(), 6);
+  while (timers.length) {
+    const [fn, ms] = timers.shift();
+    assert.equal(ms, 61_000);
+    state.now += ms;
+    fn();
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(count(), want);
+  assert.deepEqual(logs, []);
+});

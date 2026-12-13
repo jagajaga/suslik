@@ -17,7 +17,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { KEY_GROUPS, KEYS_ADD_LATER, featuresOff } from '../src/keys.js';
 import { DONE_HISTORY_TEXT, doneAddLater, doneModel } from '../src/done.js';
-import { setupNotices, FEATURE_NAMES } from '../../suslik/src/setup-notices.js';
+import { setupNotices, FEATURE_NAMES, CONNECT_IN_APP } from '../../suslik/src/setup-notices.js';
+import { SERVICE_GROUPS } from '../src/services.js';
+import { SERVICES_STEP_INTRO } from '../src/services-step.js';
 
 const here = import.meta.dirname;
 const repo = join(here, '../..');
@@ -134,9 +136,13 @@ test('the "More features" step and the done screen, as built, point to the app',
   texts.push(DONE_HISTORY_TEXT);
 });
 
+test('"Connect your services", as built, points to the app, never to a terminal', () => {
+  for (const t of [...deepStrings(SERVICE_GROUPS), SERVICES_STEP_INTRO]) assert.equal(shellCommand(t), '', t);
+});
+
 test('the one-time Inbox notices point to the app', () => {
   const all = Object.keys(FEATURE_NAMES);
-  for (const setup of [{ graphState: 'off-no-openai-key', featuresOff: all }, { graphState: 'off-small-machine' }]) {
+  for (const setup of [{ graphState: 'off-no-openai-key', featuresOff: all, connectInApp: Object.keys(CONNECT_IN_APP) }, { graphState: 'off-small-machine' }]) {
     for (const n of setupNotices(setup)) {
       assert.equal(shellCommand(n.title), '', n.title);
       assert.equal(shellCommand(n.body), '', n.body);

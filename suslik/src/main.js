@@ -7,6 +7,7 @@ import { loadConfig } from './config.js';
 import { openDb, Store } from './db.js';
 import { Auth, OWNER_ID } from './auth.js';
 import { Pairing } from './pairing.js';
+import { SetupLinks } from './setup-links.js';
 import { sendSetupNotices } from './setup-notices.js';
 import { checkUpdateHealth } from './update-health.js';
 import { SpendWatch } from './spend.js';
@@ -161,13 +162,15 @@ const markPaired = () => {
   try { fs.writeFileSync(config.setupPairedFile, '', { flag: 'a' }); } catch (e) { log(`pairing: cannot write ${config.setupPairedFile}: ${e.code || e.message}`); }
 };
 const pairing = new Pairing({ db, auth, onPaired: markPaired });
+// The setup page's one-time "Sign in with Google" (setup-links.js; scripts/setup_boot.py asks for one with suslik-admin setup-link).
+const setupLinks = new SetupLinks({ db });
 // What his records hold for each live question (src/live-memory.js): read-only search and lookup, no model.
 const liveMemory = new LiveMemory({ graphs, vault, meetingsApi: msCall, dossiers, userId: 1, log });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, memory: liveMemory, log });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, connectors, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
-const internal = buildInternalServer({ auth, bridge, pairing, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
+const internal = buildInternalServer({ auth, bridge, pairing, setupLinks, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
 
 bridge.normalizeStored();
 find.start();

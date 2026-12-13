@@ -156,7 +156,16 @@ export const KEY_NAMES = KEY_GROUPS.flatMap((g) => g.keys.map((k) => k.name));
 // yet (docs/modules/meetings.md), so the apps do not offer them there either.
 export const KEYS_NOT_ASKED = ['FIREFLIES_API_KEY'];
 
+// What the page fills in itself and sends with the keys, never typed: the services the person chose to finish in the
+// app (services.js CONNECT_IN_APP: their ids joined with "."). The gate, the wire and the server take it as a key.
+export const KEYS_MADE = ['CONNECT_IN_APP'];
+
 const KEY_BY_NAME = Object.fromEntries(KEY_GROUPS.flatMap((g) => g.keys.map((k) => [k.name, k])));
+
+/** A key's spec as KEY_GROUPS has it (label, link, where, pair, ...), or null. */
+export function keySpec(name) {
+  return Object.hasOwn(KEY_BY_NAME, name) ? KEY_BY_NAME[name] : null;
+}
 
 // The gate's featureByte (Gate/Wire.lean): [A-Za-z0-9_.:/+=-], 1-512 bytes.
 const KEYS_VALUE_RE = new RegExp('^[A-Za-z0-9_.:/+=-]{1,512}$');

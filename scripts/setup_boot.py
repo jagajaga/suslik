@@ -59,6 +59,8 @@ ANSWERS_WAIT = 60 * 60
 # seconds; a page closed by then leaves them out (the done screen and the Inbox say which are off).
 KEYS_WAIT = 15 * 60
 HEALTH_WAIT = 20 * 60
+# A one-time setup link's token (suslik/src/setup-links.js): 43 url-safe characters.
+SETUP_LINK_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 RETRY_WAIT = 24 * 60 * 60
 POLL = 5
 STEPS = ("certificate", "install", "database", "assistant", "backups", "suslik")
@@ -680,7 +682,7 @@ class Boot:
         finally:
             self.setup.set_action(None)
         self.keys = {k: v for k, v in (box[0] or {}).items() if k in status_mod.FEATURE_KEYS and v}
-        self.secrets += [v for k, v in self.keys.items() if v and k not in ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER")]
+        self.secrets += [v for k, v in self.keys.items() if v and k not in ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER", status_mod.CONNECT_KEY)]
         self._log("extra keys: " + (", ".join(sorted(self.keys)) or "none"))
         return self.keys
 
@@ -711,7 +713,12 @@ class Boot:
                 merged.update(images_lock.settings(lock))     # the release's own images, by digest
             # what setup leaves off, for the app's one-time Inbox notice (suslik/src/setup-notices.js)
             merged["SETUP_FEATURES_OFF"] = ",".join(k for k in status_mod.FEATURE_KEYS
-                                                    if not merged.get(k) and k not in status_mod.BACKUP_KEYS)
+                                                    if not merged.get(k) and k not in status_mod.BACKUP_KEYS
+                                                    and k != status_mod.CONNECT_KEY)
+            # the services the owner chose to finish in the app (the page's "Connect your services" step): one Inbox
+            # item each, "Finish connecting X", that opens its page in the app (suslik/src/setup-notices.js). A
+            # setting, never a secret: CONNECT_IN_APP itself goes nowhere.
+            merged["SETUP_CONNECT_IN_APP"] = ",".join(status_mod.connect_ids(merged.pop(status_mod.CONNECT_KEY, "")))
             # where backups go is the backup's own remote (written below), never a setting or a secret
             for k in (*backup_dest.KEYS, *backup_dest.BOX_KEYS, backup_dest.SKIP):
                 merged.pop(k, None)
@@ -946,15 +953,35 @@ class Boot:
             "server_url": "https://" + self.server_name,
             "pair_code": pair["pair_code"], "pair_expires": pair["pair_expires"],
             "owner": self.owner, "graph": installer.graph_state(have, settings, installer.machine_facts()["ram_mb"]),
-            "features_off": [k for k in status_mod.FEATURE_KEYS if k not in have and k not in status_mod.BACKUP_KEYS],
+            "features_off": [k for k in status_mod.FEATURE_KEYS
+                             if k not in have and k not in status_mod.BACKUP_KEYS and k != status_mod.CONNECT_KEY],
             "backup": dict(self.backup or BACKUP_OFF),
         }
+        links = self.connect_links(have)
+        if links:
+            result["connect_links"] = links
         if self.key_unchecked:
             result["key_unchecked"] = self.key_unchecked
         updates = self.auto_update(settings)
         if updates:
             result["auto_update"] = updates
         self.setup.finish(result)
+
+    def connect_links(self, have: set[str]) -> dict[str, str]:
+        """One-time links the page opens in a new tab to connect a service through this server (status
+        result["connect_links"]). Google: with the owner's OAuth client in secrets.env, a link that starts Google's
+        consent with this server's own callback (suslik/src/connect.js registerGoogleSetupLink), good once and for
+        an hour. Its token travels only in the status, which only the setup code reads; the code itself is never
+        in a URL. Never fails setup: without one, the Inbox item "Finish connecting Gmail" stays the way."""
+        if not ({"GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"} <= have):
+            return {}
+        rc, link = self._admin("setup-link")
+        token = str(link.get("token") or "") if isinstance(link, dict) else ""
+        if rc != 0 or not SETUP_LINK_TOKEN.fullmatch(token):
+            self._log("the one-time Google link could not be made; Gmail is connected in the app")
+            return {}
+        self.secrets.append(token)
+        return {"google": f"https://{self.server_name}/api/v1/connect/google/from-setup?t={token}"}
 
     def auto_update(self, settings: dict[str, str]) -> str:
         """The nightly update timer (scripts/auto_update.py), when the answers asked for it (AUTO_UPDATE=on; the

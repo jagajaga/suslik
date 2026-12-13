@@ -183,7 +183,8 @@ def test_the_whatsapp_key_may_be_typed_in_groups():
 
 def test_the_feature_keys_are_the_servers():
     asked = {k[0] for _, _, keys in T.KEY_GROUPS for k in keys}
-    assert asked == set(T.status_mod.FEATURE_KEYS) - {"FIREFLIES_API_KEY"} - set(T.status_mod.BACKUP_KEYS)      # not offered (keys.js KEYS_NOT_ASKED)
+    # not offered (keys.js KEYS_NOT_ASKED), and the page's list of services to finish in the app (no key at all)
+    assert asked == set(T.status_mod.FEATURE_KEYS) - {"FIREFLIES_API_KEY", T.status_mod.CONNECT_KEY} - set(T.status_mod.BACKUP_KEYS)
 
 
 @pytest.mark.parametrize("text,ok", [("suslik.example.com", True), ("a.b.co", True), ("https://x.example.com", False),

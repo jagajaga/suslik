@@ -264,3 +264,31 @@ code { font-family: var(--font-mono); }
 @media (max-width: 30rem) { .key-how .open-site { align-self: stretch; text-align: center; } }
 .card .message.ok { border-color: var(--info-edge); background: var(--info-fill); }
 .card .message.ok::before { content: "✓ "; color: var(--accent); font-weight: 700; }
+
+/* Connect your services (services-step.js): a group per kind of service, THE service row (ui.js serviceRow) per service. */
+.services-step { display: flex; flex-direction: column; gap: 1.5rem; }
+.services-step > p { margin: 0; }
+.services-summary { font-weight: 600; }
+.service-group { display: flex; flex-direction: column; }
+.service-group > h3 { margin: 0; }
+.service-group > .service-group-blurb { margin: 0.2rem 0 0.6rem; color: var(--ink-soft); font-size: 0.9rem; }
+.service-shared { display: flex; flex-direction: column; gap: 0.75rem; padding: 0.9rem 0 1.1rem; border-top: 1px solid var(--card-edge); }
+.service-shared > p, .service-redirect > p, .service-signin > p { margin: 0; font-size: 0.9rem; line-height: 1.5; }
+.service-redirect, .service-signin { display: flex; flex-direction: column; gap: 0.5rem; }
+.service-signin:empty { display: none; }
+.service-signin > a.button { align-self: flex-start; }
+.service-row { display: flex; flex-direction: column; gap: 0.9rem; padding: 0.9rem 0; border-top: 1px solid var(--card-edge); }
+.service-group:last-of-type > .service-row:last-child { border-bottom: 1px solid var(--card-edge); }
+.service-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; }
+.service-name { flex: 1 1 14rem; min-width: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.service-name > .service-blurb { margin: 0; color: var(--ink-soft); font-size: 0.9rem; line-height: 1.45; }
+.service-state { font-size: 0.8rem; font-weight: 600; white-space: nowrap; padding: 0.15rem 0.5rem; border-radius: var(--radius-chip); color: var(--ink-soft); border: 1px solid var(--card-edge); }
+.service-state[data-state="connected"], .service-state[data-state="in-app"] { color: var(--accent-hover); background: var(--accent-quiet); border-color: transparent; }
+.service-state[data-state="skipped"] { color: var(--ink-faint); }
+.service-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.service-actions .button { min-width: 6.5rem; }
+.service-actions > [hidden], .service-body[hidden], .service-shared[hidden] { display: none; }
+.service-body { display: flex; flex-direction: column; gap: 1rem; }
+.service-body > p, .service-body .key-where { margin: 0; font-size: 0.9rem; line-height: 1.5; }
+.service-actions > .button-link { align-self: center; }
+@media (max-width: 30rem) { .service-actions { flex: 1 1 100%; } .service-actions .button { flex: 1 1 0; } }

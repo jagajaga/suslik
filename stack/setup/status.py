@@ -33,7 +33,15 @@ FEATURE_KEYS = ("ELEVENLABS_API_KEY", "DEEPSEEK_API_KEY", "GOOGLE_OAUTH_CLIENT_I
                 "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH", "FIREFLIES_API_KEY", "SERPAPI_KEY",
                 "TRAVELPAYOUTS_TOKEN",
                 "BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",
-                "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER")
+                "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER",
+                "CONNECT_IN_APP")
+# Of those, CONNECT_IN_APP is no key: the page's "Connect your services" step (setup/src/services.js) lists the services
+# the owner chose to finish in the app, their ids joined with "." (telegram.whatsapp). The setup driver turns it into
+# SETUP_CONNECT_IN_APP (one Inbox item each, suslik/src/setup-notices.js); it is never a feature that is "off", and
+# never in secrets.env.
+CONNECT_KEY = "CONNECT_IN_APP"
+CONNECT_ID = re.compile(r"[a-z][a-z0-9-]{0,23}")
+CONNECT_MAX = 24
 # Of those, where backups go (setup/src/backups.js, scripts/backup_dest.py KEYS): the setup driver checks them from the
 # server and writes the backup's own remote; they are never a feature that is "off", and never in secrets.env.
 BACKUP_KEYS = ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",
@@ -56,6 +64,16 @@ def sentence(text: str) -> str:
     Errors are written the Python way, lower-case ("the Anthropic API key was refused ..."); only the first
     letter changes, the rest is kept word for word (a key name, a command, a path)."""
     return text[:1].upper() + text[1:] if text[:1].islower() else text
+
+
+def connect_ids(value: str) -> list[str]:
+    """CONNECT_IN_APP's service ids, in order, each once; anything that is not an id is dropped (the server names only
+    the ids it knows: suslik/src/setup-notices.js CONNECT_IN_APP)."""
+    out: list[str] = []
+    for part in str(value or "").split("."):
+        if CONNECT_ID.fullmatch(part) and part not in out:
+            out.append(part)
+    return out[:CONNECT_MAX]
 
 
 class BadAnswers(ValueError):

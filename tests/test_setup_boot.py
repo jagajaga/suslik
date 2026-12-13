@@ -1245,7 +1245,8 @@ FF_KEY = "ff_SECRETSECRETSECRET.1"
 
 
 # the features a key switches on: where backups go is a key too, never a feature that is "off"
-FEATURES = [k for k in status.FEATURE_KEYS if k not in status.BACKUP_KEYS]
+# (and CONNECT_IN_APP, the services to finish in the app, is no feature either)
+FEATURES = [k for k in status.FEATURE_KEYS if k not in status.BACKUP_KEYS and k != status.CONNECT_KEY]
 
 
 def _answers_files(w):
@@ -1307,6 +1308,73 @@ def test_only_feature_keys_are_taken_from_the_keys_file(tmp_path):
     w = World(tmp_path, cloud=ANSWERS + "SETUP_KEYS=yes\n")
     (w.state / "keys.env").write_text(f"FIREFLIES_API_KEY={FF_KEY}\nANTHROPIC_API_KEY=sk-ant-evil\nMODULES=all\n")
     assert w.boot._keys({"SETUP_KEYS": "yes"}) == {"FIREFLIES_API_KEY": FF_KEY}
+
+
+def test_connect_in_app_becomes_a_setting_of_known_shape_never_a_secret_or_a_feature_off(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS + "SETUP_KEYS=yes\n")
+    w.boot.server_name = w.boot.public_name = "203-0-113-7.sslip.io"
+    files = _answers_files(w)
+    w.on_sleep = [lambda: None, lambda: w.setup.save_keys("CONNECT_IN_APP=telegram.Whatsapp.whatsapp.telegram.slack\nSERPAPI_KEY=serp-1\n")]
+    w.boot.install()
+    text = files[0]
+    assert "CONNECT_IN_APP=" not in text.replace("SETUP_CONNECT_IN_APP=", "")
+    assert "SETUP_CONNECT_IN_APP=telegram,whatsapp,slack\n" in text
+    _, settings, secrets = installer.split_answers(status.parse_env(text))
+    assert settings["SETUP_CONNECT_IN_APP"] == "telegram,whatsapp,slack" and not any("CONNECT" in k for k in secrets)
+    off = [line for line in text.splitlines() if line.startswith("SETUP_FEATURES_OFF=")][0]
+    assert "CONNECT_IN_APP" not in off and "SERPAPI_KEY" not in off
+    assert "telegram.Whatsapp.whatsapp.telegram.slack" not in w.boot.secrets
+
+
+def test_connect_in_app_ids_are_kept_in_order_once_and_only_when_shaped_like_one():
+    assert status.connect_ids("gmail.calendar.gmail..Bad.x_y.ext-google-drive") == ["gmail", "calendar", "ext-google-drive"]
+    assert status.connect_ids("") == [] and status.connect_ids(None) == []
+    assert len(status.connect_ids(".".join(f"s{i}" for i in range(40)))) == status.CONNECT_MAX
+
+
+def test_no_connect_in_app_leaves_an_empty_setting_and_no_feature_off(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    files = _answers_files(w)
+    w.boot.run_from("certificate")
+    assert "SETUP_CONNECT_IN_APP=\n" in files[0]
+    assert "CONNECT_IN_APP" not in w.setup.status(0)["result"]["features_off"]
+
+
+TOKEN = "Abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE"
+
+
+GOOGLE_CLIENT = {"GOOGLE_OAUTH_CLIENT_ID": "1234-abcdef.apps.googleusercontent.com", "GOOGLE_OAUTH_CLIENT_SECRET": "GOCSPX-x"}
+
+
+def _with_secrets(monkeypatch, values):
+    """secrets.env as the installer left it (the World's root is this checkout: nothing is written there)."""
+    read = sb._read_env
+    monkeypatch.setattr(sb, "_read_env", lambda path: dict(values) if path.endswith("secrets.env") else read(path))
+
+
+def test_a_google_client_gets_a_one_time_link_through_the_server_in_the_result(tmp_path, monkeypatch):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.fake.rules.append((lambda argv: "setup-link" in argv, (0, json.dumps({"token": TOKEN, "expires": 1795003600}) + "\n")))
+    _with_secrets(monkeypatch, GOOGLE_CLIENT)
+    w.boot.run_from("certificate")
+    result = w.setup.status(0)["result"]
+    assert result["connect_links"] == {"google": f"https://{w.boot.server_name}/api/v1/connect/google/from-setup?t={TOKEN}"}
+    assert TOKEN in w.boot.secrets          # redacted from any log tail, as a key is
+
+
+def test_no_google_client_or_no_token_means_no_link_and_setup_goes_on(tmp_path, monkeypatch):
+    w = World(tmp_path / "none", cloud=ANSWERS)
+    _with_secrets(monkeypatch, {"GOOGLE_OAUTH_CLIENT_ID": GOOGLE_CLIENT["GOOGLE_OAUTH_CLIENT_ID"]})
+    w.boot.run_from("certificate")
+    assert "connect_links" not in w.setup.status(0)["result"]
+    assert w.fake.index("setup-link") == -1, "half a client: the server is not even asked"
+    for i, answer in enumerate([(1, "boom\n"), (0, json.dumps({"token": "short"}) + "\n"), (0, "not json\n")]):
+        w = World(tmp_path / f"answer-{i}", cloud=ANSWERS)
+        w.fake.rules.append((lambda argv: "setup-link" in argv, answer))
+        _with_secrets(monkeypatch, GOOGLE_CLIENT)
+        w.boot.run_from("certificate")
+        st = w.setup.status(0)
+        assert st["done"] is True and st["failed"] is None and "connect_links" not in st["result"], answer
 
 
 def test_the_secret_names_that_do_not_look_like_secrets_still_go_to_secrets_env():
