@@ -118,14 +118,28 @@ setup page and Let's Encrypt connect to it. While it runs, setup opens those two
 server only; nothing else on the machine is exposed. To stop a setup at any time:
 `systemctl stop suslik-setup`. Running the command again replaces a setup that failed.
 
-**Behind a router or a cloud's NAT** (the machine's own address is private, as on a home server or
-some clouds), `setup.sh` stops and says so. Forward TCP ports 80 and 443 to the machine, add a name
-for the public address to `/etc/suslik/answers.env` and run the command again; `setup.sh` then prints
-that name to paste into the page:
+Once the setup status answers on the server's HTTPS name, `setup.sh` (its background part,
+`scripts/setup_boot.py`) tells the setup page the address by itself: one message to
+`https://ntfy.sh/<topic>`, where the topic is the first 32 hex characters of the SHA-256 of
+`"suslik-relay-topic\n"` and the setup code, holding only `{"v":1,"address":"<address>","mac":"<hex>"}`
+(the MAC is HMAC-SHA256 of `"suslik-relay\n"` and the address, keyed with the setup code, so the page
+can tell it came from this setup). A few tries with short timeouts; if it never gets through, paste the
+address it printed. `--no-report` at the end of the command skips the message.
+
+#### Behind a router or a cloud's NAT
+
+When the machine's own address is private (a home server, an AWS or Google Cloud VM), forward TCP
+ports 80 and 443 to it, then add the public address at the end of the same command:
 
 ```
-SUSLIK_PUBLIC_NAME=myhome-203-0-113-7.sslip.io
+... && sudo sh suslik-setup.sh <SETUP_CODE> --public-ip 203.0.113.7
 ```
+
+The server is then named `<prefix>-203-0-113-7.sslip.io`. With a name of your own that points at the
+public address, use `--public-name home.example.com` instead. Without either, `setup.sh` stops before
+it changes anything and prints the command to run again, with the address the internet sees this
+network at filled in when it can find it. Nothing needs editing by hand. (`SUSLIK_PUBLIC_NAME` in
+`/etc/suslik/answers.env` is still read, for a cloud-init or an older setup.)
 
 ### A server the setup page creates at Hetzner or DigitalOcean
 

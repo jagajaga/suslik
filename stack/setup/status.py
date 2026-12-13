@@ -33,7 +33,9 @@ FEATURE_KEYS = ("ELEVENLABS_API_KEY", "DEEPSEEK_API_KEY", "GOOGLE_OAUTH_CLIENT_I
                 "WHATSAPP_DECRYPTION_KEY", "TG_API_ID", "TG_API_HASH", "FIREFLIES_API_KEY", "SERPAPI_KEY",
                 "TRAVELPAYOUTS_TOKEN",
                 "BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",
-                "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER")
+                "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER",
+                # not a secret: the services the person chose to connect in the app later, like telegram.whatsapp.google
+                "CONNECT_IN_APP")
 # Of those, where backups go (setup/src/backups.js, scripts/backup_dest.py KEYS): the setup driver checks them from the
 # server and writes the backup's own remote; they are never a feature that is "off", and never in secrets.env.
 BACKUP_KEYS = ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_S3_ACCESS_KEY", "BACKUP_S3_SECRET_KEY",
@@ -44,6 +46,15 @@ FEATURE_VALUE = re.compile(r"[A-Za-z0-9_.:/+=-]{1,512}")
 # Copies of scripts/installer.py's FORBIDDEN and parse_env (this file is mounted alone); a test keeps them equal.
 FORBIDDEN = set('"$\\`')
 SIGNIN_CODE_MAX = 2048
+# The page's early Claude sign-in, `<code>#<state>#<verifier>` (copy of scripts/subscription_signin.py SIGNIN_EARLY; a
+# test keeps them equal): taken once, any time before the sign-in is done, whatever action shows.
+SIGNIN_EARLY = re.compile(r"[A-Za-z0-9_.-]{1,400}#[A-Za-z0-9_-]{16,128}#[A-Za-z0-9_-]{43,128}")
+SIGNIN_EARLY_MAX = 512
+SIGNIN_EARLY_STATES = ("ok", "failed")
+# What a new run of setup starts without (setup.sh and setup_terminal.py start_boot remove them; a test keeps the
+# lists in step).
+RUN_FILES = ("progress", "fail.message", "fail.log", "fail.retry", "retry", "action.json", "answers.env", "keys.env",
+             "signin.code", "signin.early", "signin.early.used", "signin-early", "signin.done")
 # Copy of scripts/subscription_signin.py's CHATGPT_STORE_SUPPORTED (a test keeps them equal): while the
 # assistant cannot store a ChatGPT sign-in, the answer is refused here instead of after the install.
 CHATGPT_SUBSCRIPTION_SUPPORTED = False
@@ -192,10 +203,9 @@ class SetupDir:
             self._write_atomic("answers.env", "".join(f"{k}={v}\n" for k, v in values.items()))
 
     def save_keys(self, text: str) -> None:
-        """The "More features" keys: only FEATURE_KEYS, each a featureByte value; kept 0600 until taken."""
+        """The "More features" keys: only FEATURE_KEYS, each a featureByte value; kept 0600 until taken. An empty
+        upload is "nothing now" (the page asks for its services while the install runs: a late round follows)."""
         values = parse_env(text)
-        if not values:
-            raise BadAnswers("no keys")
         for key, value in values.items():
             if key not in FEATURE_KEYS:
                 raise BadAnswers(f"unknown key {key}")
@@ -235,6 +245,31 @@ class SetupDir:
             if text is not None:
                 os.unlink(self._p("signin.code"))
         return text
+
+    def save_early_signin(self, code: str) -> None:
+        """The page's early sign-in code: once per run (FileExistsError after that, or once the sign-in is done)."""
+        with self._lock:
+            if os.path.exists(self._p("signin.done")):
+                raise FileExistsError("signed in already")
+            fd = os.open(self._p("signin.early.used"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+            self._write_atomic("signin.early", code)
+
+    def take_early_signin(self) -> str | None:
+        with self._lock:
+            text = self._read("signin.early")
+            if text is not None:
+                os.unlink(self._p("signin.early"))
+        return text
+
+    def note_signin_early(self, state: str) -> None:
+        """How the early code went (status `signin_early`): ok or failed. Never the code or the token."""
+        if state not in SIGNIN_EARLY_STATES:
+            raise ValueError(f"bad early sign-in state: {state}")
+        self._write_atomic("signin-early", state)
+
+    def mark_signin_done(self) -> None:
+        self._write_atomic("signin.done", "")
 
     def request_retry(self) -> None:
         self._write_atomic("retry", "")
@@ -329,6 +364,7 @@ class SetupDir:
     def status(self, now: int) -> dict:
         steps = self._steps()
         result = self._json("result.json") if not self.consumed() else None
+        early = (self._read("signin-early", "") or "").strip()
         return {
             "steps": steps,
             "failed": self._failed(steps),
@@ -338,6 +374,7 @@ class SetupDir:
             "notice": ((self._read("notice", "") or "").strip()[:NOTICE_CHARS] or None) if result is None else None,
             "backup": self._json("backup.json"),
             "backup_ssh_key": (self._read("backup-ssh.pub") or "").strip() or None,
+            "signin_early": early if early in SIGNIN_EARLY_STATES else None,
         }
 
 
@@ -428,7 +465,8 @@ def make_server(setup: SetupDir, origin: str, host: str = "0.0.0.0", port: int =
                 except FileExistsError:
                     return self._send(409)
             elif path == "/setup/keys":
-                if action != {"kind": "keys"} or os.path.exists(setup._p("keys.env")) \
+                # the first round ({"kind": "keys"}) or the late one ({"kind": "keys", "late": true})
+                if not (isinstance(action, dict) and action.get("kind") == "keys") or os.path.exists(setup._p("keys.env")) \
                         or os.path.exists(setup._p("keys.taken")):
                     return self._send(409)
                 try:
@@ -440,6 +478,16 @@ def make_server(setup: SetupDir, origin: str, host: str = "0.0.0.0", port: int =
                 except FileExistsError:
                     return self._send(409)
             elif path == "/setup/signin":
+                try:
+                    early = json.loads(raw.decode("utf-8")).get("code")
+                except (ValueError, AttributeError):
+                    early = None
+                if isinstance(early, str) and len(early) <= SIGNIN_EARLY_MAX and SIGNIN_EARLY.fullmatch(early):
+                    try:
+                        setup.save_early_signin(early)
+                    except FileExistsError:
+                        return self._send(409)
+                    return self._send(204)
                 if not (isinstance(action, dict) and action.get("kind") == "sign-in" and action.get("needs_code") is True):
                     return self._send(409)
                 try:

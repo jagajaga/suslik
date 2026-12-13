@@ -183,7 +183,7 @@ def test_the_whatsapp_key_may_be_typed_in_groups():
 
 def test_the_feature_keys_are_the_servers():
     asked = {k[0] for _, _, keys in T.KEY_GROUPS for k in keys}
-    assert asked == set(T.status_mod.FEATURE_KEYS) - {"FIREFLIES_API_KEY"} - set(T.status_mod.BACKUP_KEYS)      # not offered (keys.js KEYS_NOT_ASKED)
+    assert asked == set(T.status_mod.FEATURE_KEYS) - {"FIREFLIES_API_KEY", "CONNECT_IN_APP"} - set(T.status_mod.BACKUP_KEYS)  # not offered (keys.js KEYS_NOT_ASKED)
 
 
 @pytest.mark.parametrize("text,ok", [("suslik.example.com", True), ("a.b.co", True), ("https://x.example.com", False),
@@ -792,6 +792,24 @@ def test_done_screen_has_the_qr_the_links_and_the_sign_in(tmp_path):
     assert text.count("pw-Secret-123") == 1 and "Setup key: JBSWY3DPEHPK3PXP" in text
     assert "15 minutes" in text and "Flight search" in text and "abcd1234 efgh5678" in text
     assert "▀" in text or "▄" in text
+
+
+def test_done_screen_shows_the_drivers_backup_key_from_the_result(tmp_path):
+    term = Script([])
+    result = {**_result(str(tmp_path), 1000000), "backup_key": "zyxw9876 vuts5432 rq"}
+    T.done_screen(term, result, 1000000)
+    assert "  zyxw9876 vuts5432 rq" in term.seen
+
+
+def test_a_new_run_starts_without_the_last_runs_sign_in(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    for name in T.status_mod.RUN_FILES:
+        (state / name).write_text("x")
+    calls = []
+    T.start_boot(str(state), "A" * 52, lambda argv: calls.append(argv) or (0, ""))
+    assert not [n for n in T.status_mod.RUN_FILES if (state / n).exists()]
+    assert {"signin.early.used", "signin.done", "signin-early"} <= set(T.status_mod.RUN_FILES)
 
 
 def test_done_screen_qr_is_the_landing_link(tmp_path):

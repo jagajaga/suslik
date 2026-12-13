@@ -7,7 +7,7 @@ import { loadConfig } from './config.js';
 import { openDb, Store } from './db.js';
 import { Auth, OWNER_ID } from './auth.js';
 import { Pairing } from './pairing.js';
-import { sendSetupNotices } from './setup-notices.js';
+import { sendSetupNotices, remindBackups, BACKUP_CHECK_MS } from './setup-notices.js';
 import { checkUpdateHealth } from './update-health.js';
 import { SpendWatch } from './spend.js';
 import { OpenClawClient } from './openclaw.js';
@@ -196,6 +196,13 @@ log(`suslik-gateway listening on ${config.port}; owner sign-in: ${authelia ? `Au
 
 // Say once what the first run left off (never again after a restart or a dismissal).
 await sendSetupNotices({ inbox, notify, setup: config.setup, log });
+// Backups off, or a backup key nobody confirmed saving: reminded in the Inbox until done (setup-notices.js remindBackups),
+// from the connector's backup summary.
+if (connectClient.enabled) {
+  const backupReminders = () => remindBackups({ inbox, notify, log, readBackup: async () => (await connectClient.call('GET', '/v1/state'))?.backup });
+  setTimeout(backupReminders, 60_000).unref();
+  setInterval(backupReminders, BACKUP_CHECK_MS).unref();
+}
 
 // Warn in the Inbox at 80 % and 100 % of the owner's monthly AI limit (off without a limit).
 new SpendWatch({ db, config, notify, log }).start();

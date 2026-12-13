@@ -271,3 +271,20 @@ def test_a_non_ascii_paste_is_a_mismatch_not_a_crash(setup):
     with pytest.raises(sub.SigninError, match="no sign-in arrived"):
         sub.run_signin("claude", setup, Run(), lambda *a, **k: (200, {}), sleep, clock)
     assert len(n) >= 2 and all(a is not None for a in n)
+
+
+def test_the_pages_early_code_is_exchanged_with_its_own_verifier_and_state():
+    sent = []
+
+    def post(url, *, json=None, form=None):
+        sent.append(json)
+        return 200, {"access_token": TOKEN}
+    early = "the-code#" + "s" * 32 + "#" + "v" * 64
+    assert sub.claude_redeem_early(early, post) == TOKEN
+    assert sent[0]["code"] == "the-code" and sent[0]["state"] == "s" * 32 and sent[0]["code_verifier"] == "v" * 64
+    for bad in ("the-code#" + "s" * 32, "a#b#c", "x" * 600):
+        with pytest.raises(sub.SigninError):
+            sub.claude_redeem_early(bad, post)
+    assert len(sent) == 1
+    with pytest.raises(sub.SigninError, match="refused"):
+        sub.claude_redeem_early(early, lambda url, **k: (400, {}))

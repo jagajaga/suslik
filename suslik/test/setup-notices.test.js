@@ -115,3 +115,61 @@ test('the server reads the keys setup was not given from its environment', () =>
   assert.deepEqual(c.setup.featuresOff, ['SERPAPI_KEY', 'TRAVELPAYOUTS_TOKEN']);
   assert.deepEqual(loadConfig({}).setup.featuresOff, []);
 });
+
+import { backupReminder, remindBackups, BACKUPS_OFF, BACKUP_KEY_UNCONFIRMED, BACKUP_REMIND_MS } from '../src/setup-notices.js';
+
+const KEY_TODO = { destination: { kind: 's3', provider: 'hetzner', host: 'fsn1.your-objectstorage.com', bucket: 'b-1' }, canConfirmKey: true, keyProblem: null, keyConfirmed: false };
+
+test('which backup reminder the summary calls for', () => {
+  assert.equal(backupReminder({ destination: null, canConfirmKey: false }), BACKUPS_OFF);
+  assert.equal(backupReminder(KEY_TODO), BACKUP_KEY_UNCONFIRMED);
+  assert.equal(backupReminder({ ...KEY_TODO, keyConfirmed: true }), null);
+  assert.equal(backupReminder({ ...KEY_TODO, keyProblem: 'no_key' }), null, 'a key that cannot be shown is the Backups page\'s to say');
+  assert.equal(backupReminder({ problem: 'not_set_up' }), null, 'an older connector without destination: nothing');
+  assert.equal(backupReminder(undefined), null);
+  assert.match(BACKUPS_OFF.body, /Settings ▸ Backups/);
+  assert.match(BACKUP_KEY_UNCONFIRMED.body, /Settings ▸ Backups/);
+});
+
+function reminderSetup (backup) {
+  const state = { now: 1_800_000_000_000, backup };
+  const inbox = new Inbox({ db: openDb(':memory:'), clock: () => state.now });
+  const sent = [];
+  const notify = async (userId, body) => { sent.push(body.dedupeKey); return inbox.create(userId, body); };
+  const run = () => remindBackups({ inbox, notify, readBackup: async () => state.backup });
+  const live = (key) => inbox.db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE dedupe_key = ? AND dismissed_at IS NULL').get(key).n;
+  return { state, inbox, sent, run, live };
+}
+
+test('backups off: reminded once, again only after a dismissal and a few days, gone once a place is set', async () => {
+  const w = reminderSetup({ destination: null, canConfirmKey: false, keyConfirmed: false });
+  await w.run();
+  await w.run();
+  w.state.now += 5 * 86_400_000;
+  await w.run();
+  assert.deepEqual(w.sent, ['backup-off'], 'never twice while one is in the Inbox');
+  w.inbox.db.prepare('UPDATE inbox SET dismissed_at = ?').run(Math.floor(w.state.now / 1000));
+  w.state.now += 86_400_000;
+  await w.run();
+  assert.equal(w.sent.length, 1, 'dismissed: not again at once');
+  w.state.now += BACKUP_REMIND_MS;
+  await w.run();
+  assert.deepEqual(w.sent, ['backup-off', 'backup-off']);
+  w.state.backup = { ...KEY_TODO };
+  await w.run();
+  assert.equal(w.live('backup-off'), 0, 'a place is set: the off reminder goes');
+  assert.equal(w.live('backup-key-unconfirmed'), 1, 'and the key one comes');
+  w.state.backup = { ...KEY_TODO, keyConfirmed: true, keyConfirmedAt: 5 };
+  await w.run();
+  assert.equal(w.live('backup-key-unconfirmed'), 0, 'confirmed: the reminder goes');
+  assert.deepEqual(w.sent, ['backup-off', 'backup-off', 'backup-key-unconfirmed']);
+});
+
+test('an unknown summary or a failing connector reminds of nothing and throws nothing', async () => {
+  const w = reminderSetup(undefined);
+  await w.run();
+  assert.deepEqual(w.sent, []);
+  const logs = [];
+  await remindBackups({ inbox: w.inbox, notify: async () => {}, readBackup: async () => { throw new Error('down'); }, log: (m) => logs.push(m) });
+  assert.equal(logs.length, 1);
+});
