@@ -40,8 +40,8 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_fourteen_workflows_exist():
-    assert NAMES == ["cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+def test_the_fifteen_workflows_exist():
+    assert NAMES == ["cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "experimental.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
@@ -86,6 +86,11 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                        "promote.yml": {"promote": {"contents"}},
                        # the upstream build of a green main: what release-draft.yml, which it calls, needs
                        "test.yml": {"upstream": {"contents", "packages", "id-token", "attestations"}},
+                       # the experimental channel (docs/CHANNELS.md): the scratch merge branch, the tests on it and an
+                       # issue when main conflicts; the fast forward of experimental; images.yml's build (its images by
+                       # digest); the pre-release exp-N
+                       "experimental.yml": {"sync": {"contents", "actions", "issues"}, "advance": {"contents"},
+                                            "images": {"packages", "id-token", "attestations"}, "release": {"contents"}},
                        # contents: write to create the release (and its tag) and attach the assets;
                        # images: what images.yml's build job needs, which it calls for a full release
                        "release-draft.yml": {"assets": {"contents"},
@@ -141,7 +146,22 @@ def test_images_are_pushed_only_by_digest_for_a_full_release():
         assert push["with"].get("push") is None and push["with"].get("tags") is None
         assert push["with"]["outputs"] == ("${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,"
                                            "name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}")
-        assert push["with"]["platforms"] == "linux/amd64,linux/arm64"
+        assert push["with"]["platforms"] == "${{ env.PLATFORMS }}"
+        # an experimental build writes its own cache scope, never main's multi-architecture one
+        assert push["with"]["cache-to"] == ("type=gha,mode=max,scope=${{ matrix.image.name }}-"
+                                            "${{ env.EXPERIMENTAL == 'true' && 'exp' || 'multi' }}")
+    # both architectures for a release; an experimental build (exp-N) is published too, for amd64 only, from the cache
+    exp_rule = 'if [[ "${RELEASE:-}" =~ ^exp-[0-9]+$ ]]; then experimental=true publish=true; else experimental=false; fi'
+    assert exp_rule in plan["run"]
+    assert 'if [ "$experimental" = true ]; then platforms=linux/amd64; else platforms=linux/amd64,linux/arm64; fi' in plan["run"]
+    for release, publish, exp in (("exp-12", "true", "true"), ("exp-", "false", "false"), ("exp-1a", "false", "false"),
+                                  ("v1.0.0", "true", "false"), ("experimental", "false", "false")):
+        r = subprocess.run(["bash", "-c", "if " + rule + "\n" + exp_rule + '\necho "$publish $experimental"'],
+                           env={"RELEASE": release}, capture_output=True, text=True)
+        assert r.stdout.split() == [publish, exp], release
+    assert _load("experimental.yml")["jobs"]["images"]["with"]["cached"] is True
+    assert scan["with"]["cache-to"].endswith("-${{ env.EXPERIMENTAL == 'true' && 'exp' || 'amd64' }}")
+    assert wf["jobs"]["build"]["env"]["PLATFORMS"] == "${{ needs.plan.outputs.platforms }}"
     # everything in the build that talks to the registry, signs or records a digest is behind the same switch
     for _job, step in [(j, s) for j, s in _steps(wf) if j == "build"]:
         if re.search(r"login-action|attest-", step.get("uses", "")) or "digest" in step.get("name", "").lower():
@@ -185,8 +205,39 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
             # release-draft.yml grants it only to the job that calls images.yml; test.yml only to the job that
             # calls release-draft.yml (the upstream build of a green main)
             jobs = {j for j, spec in _load(name)["jobs"].items() if "packages" in spec.get("permissions", {})}
-            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"}}.get(name, set()), name
+            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"},
+                            "experimental.yml": {"images"}}.get(name, set()), name
     assert _load("test.yml")["jobs"]["upstream"]["uses"] == "./.github/workflows/release-draft.yml"
+    exp = _load("experimental.yml")["jobs"]["images"]
+    assert exp["uses"] == "./.github/workflows/images.yml" and exp["with"]["release"] == "exp-${{ github.run_number }}"
+
+
+def test_experimental_follows_main_only_through_a_green_merge_and_publishes_only_exp_pre_releases():
+    wf, text = _load("experimental.yml"), _text("experimental.yml")
+    jobs = wf["jobs"]
+    assert wf["on"]["workflow_run"] == {"workflows": ["test"], "types": ["completed"],
+                                        "branches": ["experimental", "experimental-sync"]}
+    plan = jobs["plan"]["steps"][0]["run"]
+    # only this repository's own green runs; a push to experimental builds, the tested merge advances
+    assert '[ "$RUN_REPO" = "$GITHUB_REPOSITORY" ] && [ "$RUN_RESULT" = success ]' in plan
+    assert '[ "$RUN_BRANCH" = experimental ] && [ "$RUN_EVENT" = push ]; then action=build' in plan
+    assert '[ "$RUN_BRANCH" = experimental-sync ] && [ "$RUN_EVENT" = workflow_dispatch ]; then action=advance' in plan
+    sync = jobs["sync"]["steps"][1]["run"]
+    assert "merge -q --no-ff" in sync and "git merge --abort" in sync and "gh issue create" in sync
+    assert '"HEAD:refs/heads/experimental-sync"' in sync and "push -f" in sync and "test.yml/dispatches" in sync
+    advance = jobs["advance"]["steps"][1]["run"]
+    # a fast forward from experimental as the merge found it, never forced
+    assert '"$(git rev-parse "$SHA^1")" != "$(git rev-parse origin/experimental)"' in advance
+    assert '"$SHA:refs/heads/experimental"' in advance and "push -f" not in advance and "--force" not in advance
+    # every job checks out the commit it was given: in a workflow_run, github.sha is main's
+    for name in ("advance", "release"):
+        assert jobs[name]["steps"][0]["with"]["ref"] == "${{ needs.plan.outputs.sha }}", name
+    assert jobs["images"]["with"]["ref"] == "${{ needs.plan.outputs.sha }}"
+    release = "\n".join(s.get("run", "") for s in jobs["release"]["steps"])
+    assert '--prerelease --latest=false' in release and 'gh release create "$TAG" --target "$SHA"' in release
+    assert jobs["release"]["env"]["TAG"] == "exp-${{ github.run_number }}"
+    assert "sha256sum -c SHA256SUMS" in release and 'test("^exp-[0-9]+$")' in release   # deletes only its own
+    assert "setup.sh" not in text and "latest=true" not in text
 
 
 def test_the_install_test_is_quick_on_pull_requests_and_full_nightly_and_on_tags():
@@ -344,7 +395,7 @@ def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
 
 def test_one_verdict_waits_for_every_job_of_a_pull_request():
     wf = _load("test.yml")
-    assert set(wf["on"]) >= {"pull_request", "push"} and wf["on"]["push"]["branches"] == ["main"]
+    assert set(wf["on"]) >= {"pull_request", "push"} and wf["on"]["push"]["branches"] == ["main", "experimental"]
     jobs = wf["jobs"]
     verdict = jobs["verdict"]
     assert verdict["name"] == "CI verdict" and verdict["if"] == GUARD + " && always()"
