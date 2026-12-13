@@ -14,7 +14,8 @@
     experimental.py ship --target HOST --target-dir DIR [--release exp-N] [--repo OWNER/NAME] [--dry-run]
         from the operator's computer: the release's images.lock (checked against SHA256SUMS), each image the
         instance runs pulled here by digest and streamed to the machine (docker save | ssh docker load), the
-        instance's checkout moved to the release's commit, and its services started. Never during a live call.
+        instance's checkout moved to the release's commit, the gateway started, and the graph started through
+        refresh-graph (with its guards). Never during a live call.
 
 Settings, in this instance's config/instance.env (beside its own DATA_DIR, STATE_DIR, OPENCLAW_CONFIG_DIR,
 SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
@@ -388,7 +389,14 @@ grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}'
         finally:
             if not dry_run:
                 subprocess.run(["docker", "logout", "ghcr.io"], env=env, capture_output=True)
-        ssh(target, f"set -euo pipefail; cd {d}; scripts/stack up -d --no-build", dry_run)
+        # the gateway now; the graph through refresh-graph, behind the same live-call, snapshot, disk and memory guards
+        ssh(target, f"set -euo pipefail; cd {d}; scripts/stack up -d --no-build --no-deps suslik-gateway", dry_run)
+        try:
+            ssh(target, f"cd {d} && python3 scripts/experimental.py refresh-graph", dry_run)
+        except subprocess.CalledProcessError as e:
+            print(f"shipped {release}, but the graph did not start (refresh-graph exit {e.returncode}): see its log line above",
+                  file=sys.stderr)
+            return e.returncode
         print(f"shipped {release} ({commit[:12]}) to {target}: {len(names)} images; back: experimental.py ship --release <the previous exp-N>")
     return 0
 
