@@ -43,11 +43,10 @@ features:
   - id: auth.passkey_sign_in
     title: "Sign in with a passkey"
     android: done
-    mac: missing
-    ios: missing
+    mac: platform_specific
+    ios: platform_specific
     gateway: "POST /api/v1/auth/passkey/options, POST /api/v1/auth/passkey/verify"
-    mac_deferred: "jagajaga/suslik-mac#40 Mac: passkeys and add-on sign-in"
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    platform_specific: "Android-only by owner decision: passkeys on Apple need an associated domain on each self-hosted server"
   - id: auth.passkeys
     title: "Passkeys: list and remove the account's passkeys"
     android: done
@@ -58,11 +57,10 @@ features:
   - id: auth.passkeys.add
     title: "Add a passkey"
     android: done
-    mac: missing
-    ios: missing
+    mac: platform_specific
+    ios: platform_specific
     gateway: "POST /api/v1/passkeys/register/options, POST /api/v1/passkeys/register/verify"
-    mac_deferred: "jagajaga/suslik-mac#40 Mac: passkeys and add-on sign-in"
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    platform_specific: "Android-only by owner decision: passkeys on Apple need an associated domain on each self-hosted server"
   - id: chats.list
     title: "Chat list: previews, times, unread counts and dots, open a chat"
     android: done
