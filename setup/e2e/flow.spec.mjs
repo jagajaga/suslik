@@ -61,8 +61,19 @@ async function fillAi(page, { limit, next = 'step-next', backups } = {}) {
 
 // Check token: the page checks a typed token by itself once typing stops, and the button goes with that check; a
 // click that finds it gone is no failure (the region showing is what the callers wait for).
+// The token step ends on the server step (cloud-region). The page checks a pasted token by itself once typing stops,
+// unless it is short (the fakes here are) or already checked (the same token again after a delete): then only
+// Check token does. So click it while it is there, and wait for the server step either way. A click with a short
+// timeout whose failure was swallowed left a slow WebKit on the token step for good (three flow tests on every main
+// run): a click that fails now fails the test, unless the page's own check took the button away meanwhile.
 async function checkToken(page) {
-  await page.getByTestId('cloud-check').click({ timeout: 3_000 }).catch(() => {});
+  const check = page.getByTestId('cloud-check');
+  const region = page.getByTestId('cloud-region');
+  await expect(check.or(region).first()).toBeVisible();
+  if (await check.isVisible()) {
+    await check.click({ timeout: 15_000 }).catch(async (e) => { if (!(await region.isVisible())) throw e; });
+  }
+  await expect(region).toBeVisible();
 }
 
 async function cloudReady(page, m, provider, token, ai = {}) {
