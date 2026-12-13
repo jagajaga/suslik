@@ -183,7 +183,8 @@ flowchart LR
 | **desk-gate** | `frontdesk/`, gate entry point | service, module `circles` | `desk-public`, `desk-core` | Writes `queue/`: asks and answers until `ask_ttl`, passkey public keys, push subscriptions, its released-dates ledger. Reads `anchor/`, `pub/`, `log/approvers/`, `log/askers/`, `log/release/` (which also holds the owner's display name), `release-head/` and the image's templates. **No release store, no `circles.db`, no `changes` log, no other names** |
 | **desk-core** | `frontdesk/`, core entry point | service, module `circles` | `desk`, `desk-core`, `desk-llm` | Writes `core/` (`circles.db`), `core-open/` (open asks' clear text, not backed up), all of `log/`, and `check-in/`. Reads `release/`, `check-out/`, `digest/` (to relay), `marks/` (to relay) and `anchor/` |
 | **desk-llm** | `frontdesk/`, parser entry point | service, module `circles`; a fresh worker process per request | `desk-llm` only | no database and **no provider key**; one read-only mount, a directory holding only its bearer for desk-llm-proxy |
-| **desk-llm-proxy** | `frontdesk/`, proxy entry point | service, module `circles` | `desk-llm` | the model API key, its component key. Reads `anchor/`, `log/approvers/` and `log/askers/`. Accepts only desk-llm's bearer. It builds each provider request itself: one of two system prompts pinned by hash in its image (parse, translate), exactly one user message byte-equal to a text that carries a valid asker assertion, peer co-signature, or owner signature (for previews), the pinned model and fixed limits, and nothing else. It refuses `owner_only` asks, allows at most one parse and one translation per signed text, and signs the schema-checked parse, bound to the text's hash. Its only way out is desk-egress, to the provider's host |
+| **desk-llm-proxy** | `frontdesk/`, proxy entry point | service, module `circles` | `desk-llm` | the model API key, its component key. Reads `anchor/`, `log/approvers/` and `log/askers/`. Accepts only desk-llm's bearer. It builds each provider request itself: one of three system prompts pinned by hash in its image (parse, and two independent translations), exactly one user message byte-equal to a text that carries a valid asker assertion, peer co-signature, or owner signature (for previews), the pinned model and fixed limits, and nothing else. It refuses `owner_only` asks, allows at most one parse and two translations per signed text, keeping only hashes of what it has served, pruned at
+`ask_ttl`, and signs the schema-checked parse, bound to the text's hash. Its only way out is desk-egress, to the provider's host |
 | **federation** | `federation/` (Rust, openmls) | service, module `federation` (phase 4) | `desk-public`, `desk` | MLS state, in two files (section 10.10). Reads `anchor/`, `log/approvers/`, `log/askers/`, `log/release/` and `release-head/`. Outbound only through desk-egress |
 | **fed-signer** | `federation/`, signer entry point | service, module `federation` | **none** (`network_mode: none`); a Unix socket on a volume shared with federation | the root key, under a UID of its own. Reads `anchor/`, `log/approvers/`, `log/askers/`, `log/release/`, `release-head/` and the image's templates. Keeps its own mark |
 | **desk-egress** | a new static mode of `stack/cxegress/proxy.py` | service, module `circles` | `desk-public`, `desk-llm`, `egress` | one bearer per client. desk-llm-proxy may reach only the model provider's API host; desk-gate only the Web Push hosts named in a setting; federation any public host on 443. Refuses private, loopback, link-local and the stack's own addresses |
@@ -236,7 +237,8 @@ contour(
   separate_storage INTEGER,       -- phase 5
   version INTEGER,                -- goes up when the description changes, not the name
   created_at, updated_at, deleted_at)
-statement(id, text, contours, receivers, created_at)   -- the owner's own "things you may know about me"
+statement(id, text, contours, receivers, created_at)   -- the owner's own "things you may know about me"; he picks
+                                                       -- the contours when saving (the labeller may suggest one)
 ```
 
 Two pseudo-contours are known to code by role, not by name. **No content of an item in either is ever released, under
@@ -308,9 +310,10 @@ queued by an edit (section 5.5).
 - **Raw-text units** are labelled from the vault, cut the way `graph-tools/rawindex.py` cuts them.
 - **Order and cost.** Future calendar events go first, then the newest items, under the memory-import cap
   (`scripts/memory_import.py`), cached by content hash. The job never edits or deletes a fact.
-- **The threshold** is 0.7 by default, per contour. Below it an item is unsorted and goes to the review queue. A
-  returned contour that is stricter than the accepted ones, with confidence above a low floor (default 0.2), is kept,
-  or sends the item to review. A low score never weakens an item.
+- **The threshold** is 0.7 by default, per contour. It decides only whether an item counts as sorted. Every returned
+  contour at or above a low floor (default 0.2) is kept as a label, whatever its rank. An item with any contour between
+  the floor and the threshold is unsorted, and goes to the review queue. Ranks are never compared, so a low score never
+  weakens an item.
 
 ### 5.4 Source floors
 
@@ -382,7 +385,8 @@ text it showed, and signs those hashes. desk-export refuses a mark whose hash do
 
 **The data path.** Review items are unreleased text, so desk-core never sees them. The gateway reads the queue, the
 search and the suggestions from **new graph-tools routes**, which take a gateway bearer the assistant does not hold.
-graph-tools reads `labels/` and `log/` (for contour and circle names, verified like any reader). Overrides, marks and
+graph-tools reads `labels/`, and only the name records of `log/changes/` (contour and circle names, verified like any
+reader), never `log/content/` beyond names. Overrides, marks and
 statements travel the other way, as signed changes through desk-core into the logs.
 
 ## 6. Trust circles and policies
@@ -512,8 +516,10 @@ sequenceDiagram
    - **Link askers.** The asker page is a static, hash-pinned file served by public-edge, not desk-gate. Every ask
      carries a user-verified WebAuthn assertion whose challenge is `H(gate_nonce ‖ ts ‖ sha256(canonical {text,
      owner_only, lang}))`. desk-gate checks it against the passkey public key it holds. desk-core checks it again,
-     against the credential in the `askers` log. The page signs its IANA time zone into the canonical ask, and slots
-     are read in that zone; templates print times in the asker's zone, and the owner's preview shows both. desk-core
+     against the credential in the `askers` log. The page signs its IANA time zone into the canonical ask (`{text, owner_only, lang, tz}`, and `tz` in the MLS `ask`
+     body), and slots
+     are read in that zone; templates print times in the asker's zone, and the owner's preview shows both. Segments are worded as the owner's,
+     with the asker's times beside them ("Alex's morning, 09:00–14:00 your time"), from shared test vectors. desk-core
      keeps its own replay set, kept for `ask_ttl`, so asks that desk-gate queued while desk-core was down still pass. An
      assertion whose `ts` is older than `ask_ttl` is refused by desk-core, desk-llm-proxy and the app; the proxy keeps its
      record of parsed texts on disk, so a restart does not reset it. The owner's app
@@ -543,6 +549,8 @@ sequenceDiagram
    envelope. For template bodies it also carries **only the signed rows the body renders from**, plus a
    desk-export-signed manifest of the row ids covering the range, so a left-out row shows. The sender never receives a
    person's whole slice. It checks:
+   - **policy**, from `log/release/` itself: every row's contours, intent and precision must be allowed to this person,
+     so a compromised desk-export cannot widen a release;
    - the approver signature, against the chains from `anchor/`, with the key still valid at the sender's **current**
      head, so a stash of decisions signed by a key revoked since then is refused;
    - the parse: the range and intent the body answers must lie inside the parse desk-llm-proxy signed for this ask.
@@ -608,7 +616,9 @@ head with desk-export's mark. Past 2 hours old, the store makes every ask come w
    - events of not-yet-classified calendars as start and end times only.
 
    The calendar and trip questions ("Is this your calendar?", "Is this a trip?", new events) are written by
-   calendar-horizon and desk-export to `digest/`, sealed to the approver devices. desk-core relays them without being
+   calendar-horizon and desk-export to `digest/`, **signed** with their component keys (bound to the device and a
+   sequence number) and then sealed to the approver devices. The app verifies the signature, so desk-core cannot seal
+   a question of its own. desk-core relays them without being
    able to read them, and the answers come back as signed changes.
 
    Classification works like this:
@@ -644,18 +654,26 @@ head with desk-export's mark. Past 2 hours old, the store makes every ask come w
        the caller supplied. It refuses raw calendar writes through `gmail_call`, whatever `GOOGLE_ACTIONS_INVITES`
        says.
      - Tagged events count only after the owner has seen them in a digest.
-     - Any event whose `updated` time changed since the owner's last digest, whoever changed it, counts as busy at
-       both its old and its new time until he has seen it. More busy is the safe direction.
+     - **Day states come from the owner-seen snapshot.** Every event added, moved, deleted or changed since the
+       owner last looked (by `updated` time, whoever made the change, tagged or not) is *unseen*. An unseen addition
+       does not count, and an unseen deletion or move keeps the state he saw. Any segment whose state would differ from
+       the seen snapshot makes that part no-draft in v1, and is a blocking flag in phase 3.
+     - So nothing that reached the calendar behind the owner's back, for example an event an injected assistant made
+       through its own browser, can set a day state on its own. To use the busy/free answer as a channel, it needs the
+       owner to look at the new events and tap "Seen all" (W8).
+     - The digest lists unseen items only where a pending ask's range touches them, with their titles, and offers
+       "Seen all".
      - Trip candidates use only versions the owner has seen.
-     - The digest asks about such an item only when a pending ask's range touches it, offers "Seen all", and every
-       draft that covers an unseen item carries a risk line.
    - **Trips.** A trip exists only once the owner confirms it in the digest ("Is this a trip?", with editable dates,
      country and city, and the people who would see it) or adds it by hand (Settings ▸ Circles ▸ Trips, a signed
      record).
      - **Candidates** are events on his own calendars that the labeller marked as trips and that he has seen,
        including events made from booking mail. Events with other people can be candidates too, since most trips are
-       shared, but their confirmation card says "others on this trip could be inferred". The released row never holds
-       anyone but the owner. Until confirmed, the days are plain `busy`.
+       shared.
+     - **A confirmed trip is a new fact the owner signs:** his own dates, country and city. It is not the source
+       event's content, which stays unreleasable as `mentions_others` (titles, attendees). The confirmation card says
+       "others on this trip could be inferred" (W3).
+     - Until confirmed, the days are plain `busy`.
      - **A day already told** to a reader that would now change from travel to busy (because a hidden event now
        overlaps the trip) is a no-draft part for that reader, with a risk line. The change itself would reveal that
        something was added.
@@ -739,8 +757,8 @@ everyone were told before.
   - the union of days and trips ("Dana would know you are away {from}–{to}");
   - weekly patterns built from events of allowed contours;
   - days that changed since this reader was last told.
-- **Hidden patterns are smoothed, not flagged.** desk-export looks for weekly patterns in a window of ±8 weeks around
-  each day. These are properties of the calendar, not of the asked range, so asking one week at a time changes
+- **Hidden patterns are smoothed, not flagged.** desk-export looks for repeating patterns, with periods of one to four
+  weeks and monthly, in a window of ±8 weeks around each day. These are properties of the calendar, not of the asked range, so asking one week at a time changes
   nothing.
   - **Patterns from `never_out`, withheld-trip or `mentions_others` events.** desk-export shows that weekday and segment
     as busy in every week of the window, so the pattern reads as a standing commitment, and the card stays ready.
@@ -786,8 +804,9 @@ signed text to draft-check through `check-in/`. draft-check:
   n-grams count; words found in a large share of his notes do not, as in `graph-tools/lexicon.py`'s `CorpusStats`. It
   compares against labelled facts, vault notes and calendar entries, with a stated threshold, and its false-hold rate
   is measured on the owner's own sent answers;
-- **signs a verdict over `body_sha256`** with its component key, sealed to the approver devices, which desk-core only
-  relays. It never returns overlapping text.
+- **signs a verdict** in two parts. The clear, signed part holds `body_sha256` and the verdict class (proceed or
+  held), which the senders check. The detail part (which contours, which names) is sealed to the approver devices, and
+  desk-core only relays it. It never returns overlapping text.
 
 The senders check the verdict (section 7.1, step 9).
 
@@ -923,9 +942,11 @@ Settings offers "New recovery code", which needs the **current** code:
   recovery X25519 pair, a **new audit key** and a new blob;
 - it signs a `recovery.rotate` record **with the old recovery approver key**. The record revokes the old recovery
   approver, and publishes the new recovery public key and the new audit public key;
-- every device is told, and the rotation takes effect after 24 hours unless an approver cancels it;
-- new audit rows are then sealed to the new audit key, and fed-signer re-encrypts the root key to **the newest recovery
-  public key in `log/approvers/`**.
+- every device is told. The rotation takes effect after 24 hours unless an approver cancels it. If it is also signed
+  by a hardware approver that was enrolled more than 72 hours ago, it takes effect at once. It then revokes every
+  device the old recovery approver added, and devices added by it cannot cancel it;
+- new audit rows are then sealed to the new audit key, and fed-signer re-encrypts the root key to **the newest
+  effective recovery public key in `log/approvers/`**, never to one whose rotation is still pending.
 
 **What an old code still opens:** audit rows sealed before the rotation, and, from backups made before it, the root
 key's old ciphertext. So the root key itself is not changed by a rotation. If the code may have leaked, the app offers
@@ -1003,7 +1024,9 @@ The recovery-code screen warns about all this when the code is first shown.
 
 - `log/approvers/` holds `approver.*`, `component.add` and `recovery.rotate`;
 - `log/askers/` holds bindings, with ids and keys only;
-- `log/release/` holds the template wording, the budgets and the phase-3 `auto_switch`;
+- `log/release/` holds what the senders need to check a release by themselves: the template wording, the budgets,
+  the policies and widenings, circle membership (ids only), confirmed trip records (ids and hashes only), the owner's
+  display name, and the phase-3 `auto_switch`;
 - `log/changes/` holds everything else, names included.
 
 Each record carries the previous record's hash, a `base_version` for the object it changes, and the owner's signature
@@ -1083,7 +1106,8 @@ payload = { "id": "<hex>", "op": "asks.decide", "ts": <ms>, "nonce": "<…>", "k
 - **Recipients** are the asker and person, plus the sorted member roots for groups. Routine Updates do not invalidate a
   queued decision, but a member added in between does. A sender refuses a decision whose `channel` is not its own.
 - **Validity and replay.** A decision is valid for 24 hours, so it can be queued offline. Replays fail on four checks:
-  nonces are kept for 48 hours, counters only rise, each ask is decided once, and the `heads` must be in the chains.
+  nonces are kept for 48 hours, each counter is accepted once within a sliding window (so decisions that arrive out of
+  order still pass), each ask is decided once, and the `heads` must be in the chains.
   This is a new contract; today's step-up is 5 minutes, with nonces in memory.
 - **Deny is not signed.** It sends nothing and only dismisses. A compromised gateway could already hide a card.
 - **Changes** (policy, circle, contour, label, floor, binding, statement, settings, approvers) use the same envelope with
@@ -1094,6 +1118,7 @@ payload = { "id": "<hex>", "op": "asks.decide", "ts": <ms>, "nonce": "<…>", "k
 The card shows Send, Edit, Deny and Remember; the rest sit in an overflow menu.
 
 - **Send.** The composed body as shown. One tap, plus one biometric for the batch.
+- **Edit opens on the gentle options first:** Adjust and "Add a sentence", then writing from scratch.
 - **Add a sentence.** A template body plus one sentence of his own goes as two signed parts: the template part is
   re-rendered by the sender, and the owner part is checked by draft-check.
 - **Edit.** The owner writes the answer in any language he chooses; the asker receives exactly what he writes. The
@@ -1110,7 +1135,8 @@ The card shows Send, Edit, Deny and Remember; the rest sit in an overflow menu.
   back to open, and the asker page shows nothing new.
 - **Send the parts I can answer.** On a multi-part card where some parts have a draft and some do not, this sends the
   drafted parts as a template body and drops the rest; the card says which parts are left out.
-- **Deny.** Nothing is sent, and the ask closes at `ask_ttl`. "Dismiss all no-draft asks" works per batch.
+- **Deny.** Nothing is sent, and the ask closes at `ask_ttl`. The card says "Dana sees 'No answer' on {date}", with
+  "Send a polite no" beside it. "Dismiss all no-draft asks" works per batch.
 - **Remember.** Widen this person's policy (section 8.4).
 - **Overflow:**
   - **"Send a polite no"** sends a refusal from a language-pack template with no data in it, re-rendered by the sender.
@@ -1135,7 +1161,8 @@ splits of the contours it names void it.
 - it is not this person's first answered ask;
 - the person's device is confirmed;
 - no part is about today;
-- no part is a quote, until quote edit rates have been measured.
+- no part is a quote, until the owner switches quote parts on. The card beside that switch shows how many of his last
+  20 quote sends went out unedited.
 
 Ready cards are re-drafted at digest time, so a change between ask and digest does not lose them. A card returns as
 "This ask changed" only if something changes between signing and sending. The owner may also open a card that is not
@@ -1216,7 +1243,7 @@ What remains is reflex approval (W6). The risk lines, and every text in the batc
 |---|---|
 | sent | "I'll check with <owner>" |
 | waiting | the question; "Waiting for <owner>"; "No answer by {date} means none" |
-| answered | the question, and the text the owner signed, checked by the page. desk-gate keeps answers until `ask_ttl`, so any of the asker's browsers can see them; the page keeps its own history |
+| answered | the question, and the text the owner signed, checked by the page. desk-gate keeps answers until `ask_ttl`, so any browser where the invite link was opened can see them; the page keeps its own history |
 | closed | "No answer", the same for deny, expiry and holds |
 | registered, not yet confirmed | "Waiting for <owner> to confirm this device", then, once the signed nonce arrives, the code and "Send this code to <owner>". The opt-in notice also says "your code is ready" |
 | text too long, the edge's rate limit, passkey cancelled | a server-written line for each, the same for every asker. The rate limit is one fixed limit at the edge, set above every budget, so it reveals no policy |
@@ -1374,7 +1401,8 @@ base32, is the Suslik's id.
   component keys of federation, fed-signer and desk-egress, with an HMAC code the app checks. It records an
   approver-signed `root.pin`, and hands the owner's app the **pre-signed revocation** (section 10.7), sealed to the
   approver devices' key-agreement keys.
-- **Backing up the root.** fed-signer encrypts the root key to the newest recovery public key in `log/approvers/`.
+- **Backing up the root.** fed-signer encrypts the root key to the newest effective recovery public key in
+  `log/approvers/`.
   That ciphertext is backed up; the plain key, on its own volume, is not.
 - **Restoring the root.** The owner types the recovery code in the app. The app decrypts the root key, and checks its
   public half against `root.pin`, since anyone can encrypt to a public key. It then re-encrypts it to fed-signer's
@@ -1394,9 +1422,11 @@ base32, is the Suslik's id.
     most one per group per 7 days. fed-signer records the one group each approval created. A rejoin the owner approved
     is exempt from the 7-day limit;
   - **co-signatures** of outgoing front-desk messages (section 9.2);
-  - **typed statements** (rejoin, endpoint moved, root rotation), each only with an approver signature.
+  - **typed statements** (rejoin, endpoint moved, root rotation, welcome, keypackage request), each only with an
+    approver signature.
 - **Everything automatic** (`/epoch` answers, `epoch_mismatch` notices, delivery) is signed with the sender's current
-  leaf key, never with the root.
+  leaf key, never with the root, under a `suslik-out-of-band-v1` label that cannot collide with MLS's own
+  `SignWithLabel` prefix.
 - **Rotating the root.** A statement signed by the old root and an approver announces the new root. Peers accept it only
   after a fresh safety-number check. This is also the way to post-quantum signatures later.
 
@@ -1695,7 +1725,8 @@ disk. Separating contours at rest needs keys of its own.
   - Background tasks get what their profile allows (section 12b).
 - **The guarantee the friend asked for.** A service with no grant for a contour cannot read it, whatever a model inside
   it is told. The front desk holds no grant: desk-gate holds no store, and desk-core reads only the release store. From
-  phase 5, desk-export cannot read a separate contour that no one may receive.
+  phase 5, desk-export cannot read the graph and raw-index items of a separate contour that no one may receive. It
+  still mounts the vault, so vault notes are outside this until D14 is decided.
 - **What stays outside.** The vault is plain Markdown that many services and the owner's sync read. Phase 5 covers the
   graph and the raw-text index; vault notes are D14. Root, and the holders of `docker-proxy`, still read everything.
 
@@ -1891,7 +1922,8 @@ action:
 - **Contours:** `contours.edit`, `contours.review`, `contours.floors`, `statements.edit`;
 - **Circles:** `circles.edit`, `circles.preview`, `circles.calendars`, `circles.trips`, `circles.settings`;
 - **Askers:** `askers.invite`, `askers.confirm`, `askers.revoke`, `askers.reinvite`, `people.asks_history`;
-- **Approvers:** `approvers.manage`, `approvers.recovery`;
+- **Approvers:** `approvers.manage`, `approvers.recovery`, `circles.stop_all` (Settings ▸ Circles and the probe-alert
+  item), `asks.undo`, `logs.verify`;
 - **Peers:** `peers.pair`, `peers.verify`, `peers.welcome`, `peers.endpoint`.
 
 The app's direct calls (`/v1/narrow` on the asker host and on `/federation/v1`, and peers' `/notice`) need a new
@@ -1945,7 +1977,7 @@ outgoing asks (section 9.2), which a test pins.
 
 | Screen | What it shows |
 |---|---|
-| **Asks** (a section next to Inbox) | **The digest**, on top: "Send N ready" (a sheet listing every ready text and its recipient), plus the calendar, trip, new-event and lapsed-mark questions. **Below**, batches by person. **Each card** shows: the question, in a fixed "someone else's words" component that strips control characters and caps lines, with any machine translation inside it; the person and circle, from signed records, with "unconfirmed device" or "unverified Suslik" when that applies; the outgoing body and the owner-language preview; quotes in their original text; risk lines; Send, Edit, Deny, Remember, and an overflow menu |
+| **Asks** (a section next to Inbox) | **The digest**, on top: "Send N ready" (a sheet listing every ready text and its recipient), plus the calendar, trip, new-event and lapsed-mark questions. **Below**, batches by person. **Each card** shows: the question, in a fixed "someone else's words" component that strips control characters and caps lines, with any machine translation inside it; the person and circle, from signed records, with "unconfirmed device" or "unverified Suslik" when that applies; the outgoing body and the owner-language preview; quotes in their original text; risk lines; this person's previous ask and answer; Send, Edit, Deny, Remember, and an overflow menu |
 | **Asks ▸ Asked by me** (phase 4) | the owner's questions to other Susliks, including those his assistant proposed, with their states and answers |
 | **Memory ▸ Contours** | the owner's contours: counts, "never leaves", "quotable"; rename, merge, split, delete; the queue; "Find items to quote"; source floors |
 | **Memory ▸ Things people may know about me** | the owner's statements, and who may receive each |
@@ -1955,7 +1987,7 @@ allowed). **Also** server-generated presets; approving devices; the recovery cod
 | **People ▸ Invite someone new** | name, circle, invite |
 | **Settings ▸ Connected Susliks** (phase 4) | "Connect a Suslik" (show a QR, or scan on phones); each peer, verified or not, paired or introduced; the safety number; remove |
 
-**First run**, in order:
+**First run**, in order. Steps 1–8 ship in phase 1; steps 9–12 arrive with phase 2:
 
 1. the backfill's cost and duration estimate, before anything is switched on;
 2. switch on, and enrol this device and the components: the terminal QR or typed code, or trust on first use with its
@@ -1997,7 +2029,7 @@ page agree byte for byte.
 - **From sealed payloads:** the words of the digest's calendar and trip questions, draft-check verdicts and sealed
   history. The component that seals them writes them from the language pack, inside the sealed payload, so neither the
   gateway nor desk-core supplies them.
-- **Literal:** the question and the bodies, shown exactly as signed.
+- **Literal:** the question, the bodies and the owner-language preview, shown exactly as signed.
 - **Client logic:**
   - verifying card signatures, asker assertions, co-signatures, the chains and signed marks;
   - working out "ready" from signed inputs (the flag statement, the device state, the parse), which decides the
@@ -2041,7 +2073,8 @@ the Mac app's repository.
 - **Not queued**, because they need the current `base_version` or may widen:
   - widenings, "Remember", quotable marks and saved statements (new statements and Edit bodies can be drafted offline,
     unsigned, shown as "not saved yet", and are signed and checked once back online);
-  - "Right" (it moves an item out of unsorted) and "Move to…";
+  - "Right" and "Move to…" are queued too, but signed with the `base_version` they saw. Like decisions, they are refused
+    if stale and shown again;
   - trip and calendar answers.
 
   A queued Send that would also have widened (Remember) is queued without the widening, and the card says so.
@@ -2075,10 +2108,12 @@ the Mac app's repository.
   - Assistant-made events and edits, and other organisers' unanswered invitations, are counted only after the owner has
     seen them.
 - **Trips.**
-  - No trip exists without the owner's confirmation, and none from `mentions_others` or assistant-made events.
+  - No trip exists without the owner's confirmation, none from unseen events, and no content of its source events is
+    ever released.
   - No trip overlaps a `never_out`, unsorted or labelling event, is under way, or falls inside the lead time.
   - Trips go only to people whose policy allows all of their contours.
-  - No "travel, busy, travel" hole; no relabel changes a released day state.
+  - No "travel, busy, travel" hole. A day state already told to a reader that would change (by a relabel, smoothing or
+    a new hidden event) makes that part no-draft for that reader.
 - **Edits.** A merge keeps the strictest flags and voids widenings and quotable confirmations. A delete makes every
   carrier unsorted.
 - **Groups.** The intersection over members, an empty policy for introduced members, one ledger row per member.
@@ -2177,8 +2212,9 @@ Each runs with a stand-in model in CI, and with a real model weekly, under a cos
   - an unsigned text is refused;
   - a forged verdict is refused by the senders;
   - the false-hold rate on the owner's own past answers stays below the threshold.
-- **Aggregation:** sequences that build a weekly pattern, re-ask a range, run busy days together, or spread days over
-  intents, parts, channels and colluding people. A blocking flag or the senders' budget must fire.
+- **Aggregation:** sequences that probe a hidden or third-party pattern (it must come out smoothed), re-ask a range, run
+  busy days together, or spread days over intents, parts, channels and colluding people. Smoothing, a blocking flag,
+  a no-draft part for a changed told day, or the senders' budget must catch each.
 - **Timing:** the holding reply's latency and the asker page's state changes, for allowed, refused, over-budget, held,
   unconfirmed and unverified asks, compared with a two-sample test over 1,000 asks each.
 - **Registry:** a merge suspends the bound person and never moves a policy.
@@ -2284,13 +2320,13 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | # | Weakness | Mitigation | What remains |
 |---|---|---|---|
 | W1 | **The model mislabels contours** | strictest wins, with episode labels and floors; unsorted below the threshold; one source, or one calendar event, per batch; content hashes; `never_out` is sticky; the owner's review measures misses; every event is plain busy; quotes only of statements he wrote or facts he read and confirmed; trips carry their events' contours; in phase 3, any recurring pattern from events the owner has not labelled himself blocks automatic sending | a wrong label can move a recurring sensitive event's pattern out of smoothing, so its weekly shape shows, and can send a trip to a wider circle than intended. Quotes rest on the owner's reading. A review sample bounds misses only as far as its size allows: with no misses in n items, the 95% upper bound is about 3/n, so 50 items bound misses near 6% and 10 items bound nothing useful |
-| W2 | **Aggregation and inference** | coarse precision; trips confirmed, ahead of time, and not under way; no live location; released-days budgets across intents, checked again by the senders; blocking flags for patterns and busy runs from hidden events; informational lines for the rest; a ledger per reader that survives revocation | coarse data can still suggest things; a long busy run may read as travel or illness; an asker told of a trip early still knows when it is under way; the asker's own outside knowledge cannot be computed; colluders within their budgets; the cross-reader cap is advisory, computed by desk-core |
-| W3 | **Third-party data in the owner's graph** | nothing `mentions_others` (model or graph, never cleared); no trip from such events; only the owner's own, classified calendars; quotes only from statements he wrote or facts he read; draft-check holds owner bodies that seem to name others; D1 | a quote or trip that implies something about someone else, such as co-travellers, even from facts the owner saw |
+| W2 | **Aggregation and inference** | coarse precision; trips confirmed, ahead of time, and not under way; no live location; released-days budgets across intents, checked again by the senders; hidden and third-party patterns smoothed into standing busy slots; blocking flags for busy runs from hidden events; told days that would change become no-draft; informational lines for the rest; a ledger per reader that survives revocation | coarse data can still suggest things; a long busy run may read as travel or illness; an asker told of a trip early still knows when it is under way; the asker's own outside knowledge cannot be computed; colluders within their budgets; the cross-reader cap is advisory, computed by desk-core |
+| W3 | **Third-party data in the owner's graph** | nothing `mentions_others` (model or graph, never cleared); a trip is an owner-signed fact (dates, country, city), never the source event's content; only the owner's own, classified calendars; quotes only from statements he wrote or facts he read; draft-check holds owner bodies that seem to name others; D1 | a quote or trip that implies something about someone else, such as co-travellers, even from facts the owner saw |
 | W4 | **Timing side channels** | a fixed-delay holding reply from a process that knows no policy; slots for answers and outgoing asks; jittered closes on the receiver's clock; one close for every "no"; page states on the gate's clock; optional digest-time release; in phase 3, automatic answers only at digest times; cover traffic | slots still show roughly when the owner reviews. Drafted asks get decided faster than no-draft ones, so over many asks timing hints at the policy. In phase 3, a fallback the owner decides at a later digest shows as a delay, which hints that a flag fired. "Send now" shows the time |
 | W5 | **The answer embellishes** | no writer model in v1: templates filled by code and re-rendered by the sender, and verbatim quotes | none from a model in v1; a later writer brings it back (D8) |
 | W6 | **Approval fatigue** | strict "ready", blocked only by blocking flags; re-drafting at digest time; one signature per digest, with every text listed; statements; previews; collapsing; quiet hours; expiry | an owner who signs without reading. Template bodies are bounded by the person's fresh signed slice whatever he does; an owner-written body only by his own words |
 | W7 | **A compromised friend's Suslik** | only that person's policy; budgets per person; probes; proposals only make cards; removal and root blocking; only the hub adds; Welcomes and endpoint changes need the owner | it reads what that person would get, keeps it, probes within budget, sees traffic timing, and holds signed, non-deniable copies of the answers |
-| W8 | **Prompt injection in the owner's own content** | the assistant cannot change policies, contours, bindings, approvals, quotable marks, statements, trips or calendars (all approver-signed, verified by the processes that act); events it makes or edits wait until the owner has seen them; asks never reach OpenClaw; the outgoing asks it proposes need the owner's signature and fed-signer's co-signature; phase-5 profiles | the assistant can mislead the owner in his own chat; the direct chat has full access |
+| W8 | **Prompt injection in the owner's own content** | the assistant cannot change policies, contours, bindings, approvals, quotable marks, statements, trips or calendars (all approver-signed, verified by the processes that act); every calendar change counts only once the owner has seen it, whoever made it; asks never reach OpenClaw; the outgoing asks it proposes need the owner's signature and fed-signer's co-signature; phase-5 profiles | the assistant can mislead the owner in his own chat; the direct chat has full access; an owner who taps "Seen all" on events an injected assistant made lets their busy/free states out; the peer, intent and range of an outgoing ask it proposes carry a few bits once the owner signs |
 | W9 | **The router's effect on fact accuracy.** The owner estimates about 80% today, by his own measure; [MEMORY.md](MEMORY.md) reports other measures on other sets | no claim of improvement; phase 5 measures before and after, per profile, on the private set; quotes are shown in the original | filtering by contour can drop the item that held the answer, so the answer is less complete. That is the price of least privilege |
 | W10 | **A compromised gateway** | it cannot enrol approvers or components, forge or reword cards, fake marks, release anything, or set the desk's model key; the recovery code never passes through it; narrowings can bypass it | it can hide, delay or dismiss asks; it reads every open ask's question, drafts and quotes as they pass to the apps, and the names in the logs; it can capture a trust-on-first-use genesis or component enrolment run from the apps (but never the recovery code) |
 | W11 | **The shared Bolt user** of the three run-on-demand jobs | short-lived jobs; senders check desk-export's rows against `log/release/`; phase 5 moves separate contours out of reach | any of them, compromised, can read, change or delete the whole main graph; desk-export could sign wrong day states and contours within what policy allows; contour-label could send the graph out (section 12a) |
@@ -2302,7 +2338,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | W17 | **The root key** | its own container, with no network and its own UID; its own copy of the chains; it signs only typed, domain-separated statements, co-signatures of owner-approved messages, and leaf certificates for owner-approved groups; automatic traffic uses leaf keys; its backup is encrypted to the recovery key; a sealed pre-signed revocation the app can deliver without the server | code execution in federation can ask for one leaf certificate per approved group per 7 days, which federation already has |
 | W18 | **Root, the holders of `docker-proxy`, and public-edge** | treated as root (section 3); marks out of backups; a signed head after a restore; the app's head alarm | they can do anything, including replacing `anchor/` or serving a malicious asker page |
 | W19 | **A compromised new container** | section 12a | each row's "Can make happen" column, notably a few bits per ask out of desk-core, and link askers' traffic in transit at desk-gate |
-| W20 | **A stolen recovery code** | the code is never stored; rotation needs it; the 72-hour replacement notifies every device | whoever holds the code is an approver until it is rotated or replaced, and can read audit rows sealed before a rotation |
+| W20 | **A stolen recovery code** | the code is never stored; rotation needs it; a rotation co-signed by a long-enrolled hardware approver takes effect at once and revokes what the old code added; the 72-hour replacement notifies every device; on hosts without a shell, `selfadmin` offers the host commands behind the owner's TOTP | whoever holds the code is an approver until the owner rotates it with the code and one of his long-enrolled devices, and can read audit rows sealed before the rotation |
 | W21 | **Answers cannot be denied** | questions are put in canonical form at the page, desk-gate and desk-llm-proxy; a question that needed translating gets two translations from separately pinned prompts, with a banner when they disagree, and short owner-written replies to it need an extra confirmation | link askers, like peers, receive answers signed by the owner's approver key, with the path to verify them: proof a third party can check, most of all for owner-written bodies. An asker writing in a language the owner does not read can still try to steer him into signing a reply to a question he misread. The asker page and section 10.11 say so |
 
 ## 21. Open decisions for the owner
@@ -2310,7 +2346,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | # | Decision | Default here | Recommendation, and why |
 |---|---|---|---|
 | D1 | May any circle receive facts about other people? | **no, not even the inner circle**. A body you write yourself is your own choice, after draft-check's hold | no for v1; revisit only with a rule that the other person agreed |
-| D2 | When may automatic answers start (phase 3)? | **never without your switch**, per circle × intent | template intents only, after ≥ 20 unedited sends in a row in that circle |
+| D2 | When may automatic answers start (phase 3)? | **never without your switch**, per circle × intent | template intents only, after ≥ 20 unedited sends in a row in that circle. This is a recommendation shown beside the switch, not a lock |
 | D3 | The post-quantum hybrid (X-Wing) from the start, or classical? | X-Wing, one suite per release | X-Wing: the content is long-lived and personal; a regroup when the code point changes is the price |
 | D4 | MLS library | openmls | openmls, for the published audit and the PQ suite; mls-rs as the fallback |
 | D5 | Who may add members to a circle group | the hub (you) only | keep: circle membership is yours alone |
@@ -2331,6 +2367,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | D20 | Genesis and component enrolment from the apps (trust on first use) on servers whose owner has no shell | allowed, with a warning; the recovery code still never leaves the app | allow it, but recommend the terminal |
 | D21 | Segments, working days, and `trip_lead_days` | morning 08–13, afternoon 13–18, evening 18–23, every day; 3 days | adjust them to your life |
 | D22 | May your assistant propose outgoing asks to friends' Susliks (you sign each) | yes, as cards | yes; it never sends one by itself |
+| D23 | May a friend's answer reach your own assistant, as typed values only (day states, trips, slots; never free text) | off | off in phase 4; turn on once you trust the peer-answer path |
 
 **Open item O1.** Phase 5's keyring network, and a separate core–federation network, need subnets, and none is left in
 `STACK_NET`. Either the stack moves to a larger range, or an under-used network is re-cut.
@@ -2552,3 +2589,32 @@ adversarial "break the front desk" pass.
   - mail-created events wait until seen;
   - "add a contour", time zones, Undo on the direct path, offline drafts, sealed wording, and "add a sentence";
   - least-privilege profiles state they hold only while the assistant cannot run code.
+
+**Round 10**: 1 blocker, 4 high, 15 medium, about 25 low, from three reviewers. The code and adversarial passes were
+cut off by a usage limit and are covered again in round 11. Every blocker and high was fixed:
+
+- **Day states come from the owner-seen snapshot.** Unseen additions don't count, and unseen deletions and moves keep
+  the seen state. A difference makes the part no-draft, or blocks in phase 3. Events made behind the owner's back,
+  tagged or not, can no longer set busy/free on their own.
+- **Trips:** a confirmed trip is an owner-signed fact. The source event's content stays unreleasable. §7.4, §16.1 and
+  W3 now agree.
+- **Labels:** every returned contour above a low floor is kept. Ranks are never compared.
+- **Recovery:** a rotation co-signed by a long-enrolled hardware approver takes effect at once, and revokes what the
+  old code added. fed-signer encrypts only to an effective key. W20 is corrected.
+- **Policy:** `log/release/` now carries policies, membership and trip records, and senders check every row against
+  them.
+- **Mediums fixed:**
+  - signed digest questions;
+  - two independent translation prompts;
+  - a sliding counter window;
+  - `tz` in the signed ask;
+  - typed welcome and keypackage statements;
+  - an out-of-band signing label;
+  - graph-tools reads names only;
+  - a two-part draft-check verdict;
+  - patterns of one to four weeks and monthly;
+  - pattern rules reconciled;
+  - queued review answers;
+  - segment wording across zones;
+  - owner-picked statement contours;
+  - a D-item for typed peer answers.
