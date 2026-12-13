@@ -52,9 +52,9 @@ features:
     title: "Passkeys: list and remove the account's passkeys"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "GET /api/v1/passkeys, DELETE /api/v1/passkeys/:id"
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    ios_notes: "Settings ▸ Passkeys (the shared PasskeysSection)"
   - id: auth.passkeys.add
     title: "Add a passkey"
     android: done
@@ -1005,36 +1005,36 @@ features:
     title: "Notification settings and push status"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    ios: done
+    ios_notes: "Settings ▸ Notifications: allowed or not, the server's push, the iPhone's notification settings"
   - id: settings.appearance
     title: "Themes and chat appearance"
     android: done
     mac: done
-    ios: missing
+    ios: done
     android_notes: "Telegram X theme pages"
     mac_notes: "Settings ▸ Appearance: light, dark or the system's, and text size (suslik-mac#58)"
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    ios_notes: "Settings ▸ Appearance: light, dark or the iPhone's; the text size is the system's"
   - id: settings.storage
     title: "Storage and cache usage; clear"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    ios: done
+    ios_notes: "Settings ▸ Storage: used on this iPhone, Clear Cache"
   - id: settings.diagnostics
     title: "Diagnostics reported to the gateway"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "POST /api/v1/devices/diagnostics, GET /api/v1/devices/diagnostics"
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    ios_notes: "sent on sign-in and when the app comes to the front; Settings ▸ Diagnostics shows it, with Send Now"
   - id: settings.telegram_mirror
     title: "\"Copy chats to Telegram\" switch"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "PATCH /api/v1/settings"
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    ios_notes: "Settings ▸ Chats"
   - id: settings.read_aloud
     title: "Read-aloud voices and a preview"
     android: done
@@ -1417,10 +1417,10 @@ features:
     title: "Connect another device: show a setup code and its QR code"
     android: missing
     mac: done
-    ios: missing
+    ios: done
     gateway: "POST /api/v1/pair/codes"
     android_deferred: "jagajaga/suslik-android#25 Android: Settings: connect another device, add-on sign-in"
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
+    ios_notes: "Settings ▸ Devices ▸ Connect a Device (the shared ConnectDeviceSheet)"
   - id: setup.local_mac
     title: "Run Suslik on this Mac"
     android: platform_specific
