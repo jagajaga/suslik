@@ -404,5 +404,68 @@ async def graphs_fact(request):
         return JSONResponse({"error": "the fact could not be changed"}, status_code=502)
 
 
+# ── Contours: the owner's review (circles_api.py; docs/CIRCLES.md §5.6) ──────────────────────────────────────────
+# For the gateway's /api/v1/contours/* only, with its bearer (CIRCLES_BEARER_FILE), which the assistant does not hold.
+# Unset (circles off): every route answers 404, like an unknown path.
+import circles_api as _circles_api
+
+_CIRCLES = _circles_api.CirclesApi(os.environ.get("CIRCLES_DIR", "/circles"), _circles_api.Texts(ENG.driver))
+
+
+async def _circles(request, fn):
+    import anyio
+    from starlette.responses import JSONResponse
+    token = _circles_api.bearer()
+    if not token:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not _circles_api.authorised(request.headers.get("authorization", ""), token):
+        return JSONResponse({"error": "not allowed"}, status_code=401)
+    try:
+        body = await request.json() if request.method == "POST" else {}
+    except Exception:
+        body = {}
+    try:
+        return JSONResponse(await anyio.to_thread.run_sync(fn, body if isinstance(body, dict) else {}))
+    except _circles_api.CirclesError as e:
+        return JSONResponse({"error": e.message}, status_code=e.status)
+    except Exception as e:                               # a query slip must not look like "nothing to review"
+        print(f"circles {request.url.path}: {type(e).__name__}: {e}", file=sys.stderr)
+        return JSONResponse({"error": "the review could not be read"}, status_code=502)
+
+
+def _limit(request, default):
+    try:
+        return max(1, min(100, int(request.query_params.get("limit") or default)))
+    except ValueError:
+        return default
+
+
+@mcp.custom_route("/circles/summary", methods=["GET"])
+async def circles_summary(request):
+    return await _circles(request, lambda _: _CIRCLES.summary())
+
+
+@mcp.custom_route("/circles/review/{contour}", methods=["GET"])
+async def circles_review(request):
+    c = request.path_params.get("contour", "")
+    return await _circles(request, lambda _: _CIRCLES.review(c, _limit(request, _circles_api.REVIEW_LIMIT)))
+
+
+@mcp.custom_route("/circles/search/{contour}", methods=["GET"])
+async def circles_search(request):
+    c, q = request.path_params.get("contour", ""), request.query_params.get("q", "")[:200]
+    return await _circles(request, lambda _: _CIRCLES.search(c, q, _limit(request, _circles_api.SEARCH_LIMIT)))
+
+
+@mcp.custom_route("/circles/resolve", methods=["POST"])
+async def circles_resolve(request):
+    return await _circles(request, lambda b: _CIRCLES.resolve(list(b.get("items") or [])))
+
+
+@mcp.custom_route("/circles/check", methods=["POST"])
+async def circles_check(request):
+    return await _circles(request, lambda b: _CIRCLES.check(str(b.get("text") or "")[:2000]))
+
+
 if __name__ == "__main__":
     mcp.run(transport="streamable-http")

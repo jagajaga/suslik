@@ -117,6 +117,8 @@ export function loadConfig (env = process.env) {
     newThread: { perDay: Number(env.SUSLIK_NEW_THREAD_PER_DAY ?? 60) },
     /** graph-tools' JSON graph routes (src/graphs.js) on the bot's compose network; empty = Graphs off. */
     graphTools: { url: env.GRAPH_TOOLS_URL || '' },
+    /** Circles (src/contours.js): the circles directory (empty = off: the routes answer 404) and graph-tools's bearer. */
+    circles: { dir: env.SUSLIK_CIRCLES_DIR || '', bearerFile: env.SUSLIK_CIRCLES_BEARER_FILE || '' },
     /** Characters of meeting context (summaries + transcripts) a chat started from meetings may carry. */
     meetingContextChars: Number(env.SUSLIK_MEETING_CONTEXT_CHARS) || 150_000,
     /** Characters of the context block the bot gets for a message's @-mentions (mentions.js). */

@@ -707,6 +707,153 @@ watermark aside, so turning feeding back on feeds everything again from the back
 only namespaces the graph lists outside the named sources. 409 while one is under way, or for an action whose switch
 is off.
 
+## Contours (Memory ▸ Contours; circles phase 1)
+
+The owner's own sensitivity labels on his memory ([docs/CIRCLES.md §5](../../docs/CIRCLES.md#5-contours-personal-to-each-owner)).
+Suslik proposes a starter set from his own data; he renames, merges, splits, deletes or adds; contour-label (a job of
+the host, `graph-tools/contour_label.py`) labels every fact and conversation with them, the strictest label winning;
+the review page lets him check and fix labels, set where things come from (source floors), write "things people may
+know about me" (statements) and mark facts that may be quoted. **Phase 1 releases nothing to anyone**: there are no
+circles or askers yet. Owner only (another account: 403). A server without circles answers **404** on every route
+here: the apps then show no Contours entry.
+
+Every answer carries the words the apps show (`title`, `text`, `empty`, `words`): the apps format only numbers that come
+as fields (none appear inside a sentence as a date) and the times beside them (`updated`, `at`: unix seconds, shown in
+the device's zone). Reads are ordinary cached reads (ETag). Every write takes an `Idempotency-Key` and is queued
+offline like any other (the review answers, statements, flag and name changes, floors). Four writes need the server
+first and are refused offline with `words.needsServer` (cached from the last read): `POST /api/v1/contours/preview`,
+`POST /api/v1/contours/proposals`, and the `merge`, `split` and description changes whose preview the app must show
+before he confirms.
+
+Ids: contours `ct_` + 8 base32 characters (never derived from a name, never shown); items `edge:<uuid>` (a fact) or
+`episode:<uuid>` (a conversation or note the facts came from). A write that changes a contour carries the `version` it
+saw: a stale one gets `409 {error, contour}` with the contour as it is now, for the app to show again.
+
+### The page
+
+```json
+GET /api/v1/contours → {
+  "state": "start" | "proposing" | "proposal" | "floors" | "labelling" | "ready",
+  "title": "Contours", "text": "<what this page is, one or two sentences>",
+  "banner": null | {"text": "<one sentence>", "tone": "info" | "warning"},
+  "estimate": null | {"items": 12000, "seconds": 5400, "usd": 1.2, "text": "<cost and time of sorting everything, one sentence>"},
+  "progress": {"done": 3400, "total": 12000, "text": "<'3,400 of 12,000 items sorted'>"},
+  "action": null | {"id": "propose" | "proposal" | "floors", "label": "<button>"},
+  "contours": [Contour],
+  "unsorted": {"items": 8600, "queue": 20, "name": "Not sorted yet", "line": "<'8,600 items · 20 to check'>"},
+  "links": [{"id": "statements" | "floors" | "quote", "title", "line"}],
+  "cost": {"usd": 0.42, "text": "<'Sorting has cost about $0.42 so far'>"},
+  "words": Words, "updated": 1795620000 | null }
+Contour = {"id": "ct_…", "name", "description", "version": 3,
+  "items": 1234, "queue": 4, "shares": {"floor": 0.2, "model": 0.7, "owner": 0.1},
+  "line": "<'1,234 items · 4 to check'>",
+  "flags": [{"id": "never_out" | "quotable_ok", "label", "on": true, "help": "<one sentence>"}],
+  "badges": ["<'Never leaves'>", "<'May be quoted'>"]}
+```
+
+`state` drives the first run (§15.1 steps 1, 6–8): `start` (no contours yet: show `estimate` and `action` "Suggest my
+contours"), `proposing` (the host is reading a sample of his data; poll every few seconds while shown), `proposal`
+(open the proposal), `floors` (some source has no confirmed floor: nothing from it is sorted until he confirms),
+`labelling` (sorting under way: `progress`), `ready`. The list is his contours in his order (`rank`); `items` counts
+every item whose labels name it, `queue` the items waiting for his review in it.
+
+### Starting: the proposed contours
+
+```json
+POST /api/v1/contours/proposals            → the page (state "proposing"); asks the host for a fresh proposal
+GET  /api/v1/contours/proposals            → {
+  "state": "none" | "working" | "ready" | "failed", "title", "text", "error": null | "<one sentence>",
+  "contours": [{"key": "p1", "name", "description",
+                "never_out": {"on": true, "reason": "<one sentence>"}, "quotable_ok": {"on": false, "reason": "…"}}],
+  "words": Words, "made": 1795620000 | null }
+POST /api/v1/contours {"contours": [{"name", "description", "never_out": bool, "quotable_ok": bool}]}   → the page
+```
+
+The model proposes six to ten contours from a random sample of his items (a few hundred at most), with generic
+descriptions in his language, each flag with its reason. He accepts, renames, deletes, merges (by editing the list) or
+adds, then saves the list once with `POST /api/v1/contours` (the same call adds a contour later). `quotable_ok` is never
+on unless he turns it on: the proposal's value is a suggestion shown with its reason. 400 for an empty name, a name over
+40 or a description over 300 characters, or two contours with one name.
+
+### Changing a contour
+
+```json
+PATCH  /api/v1/contours/:id {"version": 3, "name"?, "description"?, "never_out"?, "quotable_ok"?, "rank"?}   → the page
+DELETE /api/v1/contours/:id?version=3                                                                         → the page
+POST   /api/v1/contours/merge {"from": "ct_a", "into": "ct_b", "versions": {"ct_a": 2, "ct_b": 5}}            → the page
+POST   /api/v1/contours/split {"id": "ct_a", "version": 2, "into": [{"name", "description"}, {"name", "description"}]} → the page
+POST   /api/v1/contours/preview {"op": "describe" | "merge" | "split" | "delete" | "add", "id"?, "into"?}
+       → {"items": 840, "seconds": 600, "usd": 0.05, "text": "<'840 items will be checked again; about 10 minutes, about $0.05'>",
+          "confirm": "<button>", "narrows": ["<what becomes stricter, one line each>"]}
+```
+
+What each does (§5.5): a rename changes the name only; a new description raises `version` and its items are sorted
+again (unsorted until then); merge gives A's items B, with the strictest flags (`never_out` if either had it,
+`quotable_ok` only if both did) and voids A's and B's quotable marks; split sorts A's items again into the two new
+contours; delete makes **every** item that carried A unsorted until it is sorted again, even with other labels, so a
+delete never weakens an item; adding a contour sorts every item again. Before a description change, merge, split,
+delete or add the app shows `preview`'s `text` and `narrows`, and asks with `confirm`.
+
+### Where things come from (source floors)
+
+```json
+GET /api/v1/contours/floors → {
+  "title", "text", "words": Words,
+  "sources": [{"id": "groups", "label": "Telegram groups", "items": 5400, "others": true,
+               "floor": ["ct_…"], "suggested": ["ct_…"], "reason": "<why the suggestion, one sentence>" | null,
+               "confirmed": false, "line": "<'5,400 items · not confirmed'>"}],
+  "contours": [{"id", "name"}] }
+PUT /api/v1/contours/floors {"floors": [{"source": "groups", "contours": ["ct_…"]}]}   → the floors answer
+```
+
+A floor is part of every label of every item from that source: a model label only adds to it. `others: true` marks a
+source whose text other people write (chats, groups, mail, meetings, notes): **nothing of a source is sorted until he
+confirms its floor**, and a confirmed floor may be empty. The suggestions come from each source's description, through
+the model; he confirms each (an empty `contours` confirms "no floor").
+
+### The review queue, search and quotable facts
+
+```json
+GET /api/v1/contours/:id/review          (:id a contour, or "unsorted")
+GET /api/v1/contours/:id/search?q=…      (facts of that contour, for "Find items to quote"; q ≥ 2 characters)
+→ {"contour": {"id", "name", "quotable_ok": bool}, "title", "text", "empty": "<when there are no items>",
+   "items": [Item], "more": false, "words": Words}
+Item = {"ref": "edge:<uuid>", "kind": "edge" | "episode", "sha256": "<of the text as labelled>",
+        "text": "<the fact, or the start of the conversation>", "source": "<'Telegram groups'>", "at": 1795620000 | null,
+        "contours": [{"id", "name", "conf": 0.64, "by": "floor" | "model" | "owner"}],
+        "why": "unsure" | "sample" | "unsorted" | "match", "whyText": "<one sentence>",
+        "notes": ["<'Names someone else'>", "<'States an exact time, place or routine'>"],
+        "quote": null | {"on": false, "can": true, "why": null | "<why it cannot be quoted, one sentence>"}}
+POST /api/v1/contours/labels {"items": [{"ref", "sha256", "do": "right" | "move" | "also" | "quote" | "unquote", "contour"?: "ct_…"}]}
+     → {"done": 3, "stale": ["edge:<uuid>"], "refused": [{"ref", "why"}]}
+```
+
+The queue holds the items the model was unsure about (a contour between 0.2 and 0.7), plus a small random sample of
+confident ones, so his answers measure the labeller (§17). "Right" keeps the labels as his own; "Move to…" (`move`,
+`contour`) replaces them with one contour; "Also…" (`also`, `contour`) adds one. His labels never go below a source's
+floor and never clear "names someone else". `stale`: the item changed since it was shown (its text or its labels): show
+the queue again. `quote` (facts only, in a contour with `quotable_ok`) marks a fact "May be quoted"; it is refused (in
+`refused`, with `why`) for a fact that names someone else or carries a contour without `quotable_ok`. In phase 1 a mark
+has no receivers and releases nothing; it lapses when the fact's text changes.
+
+### Things people may know about me (statements)
+
+```json
+GET    /api/v1/statements → {"title", "text", "empty", "words": Words, "contours": [{"id", "name"}],
+                             "statements": [{"id": "st_…", "text", "contours": ["ct_…"], "line": "<the contours' names>", "updated": 1795620000}]}
+POST   /api/v1/statements {"text", "contours": ["ct_…"]}                → the statements answer
+PATCH  /api/v1/statements/:id {"text"?, "contours"?}                    → the statements answer
+DELETE /api/v1/statements/:id                                           → the statements answer
+```
+
+Short sentences in his own words (at most 280 characters, at least one contour), about himself only: a statement that
+names someone else is refused with `400 {error, code: "names_someone"}` (the person check reads his people list and
+the people in memory). In phase 1 statements have no receivers and release nothing.
+
+`Words` is a flat map of the button and label texts the screen needs (`save`, `cancel`, `rename`, `merge`, `split`,
+`delete`, `right`, `moveTo`, `also`, `quote`, `unquote`, `addContour`, `name`, `description`, `needsServer`, …); an app
+shows the key's text and never its own.
+
 ## Secrets (Settings → Secrets)
 
 Everything the web panel `https://suslik.example.com/secure/secrets` shows and changes: API keys, Google accounts, Slack

@@ -1185,6 +1185,37 @@ features:
     mac: done
     ios: done
     gateway: "PUT /api/v1/memory/sources/:id, POST /api/v1/memory/sources/:id/:action"
+  - id: contours.review
+    title: "Memory: Contours: his own sensitivity labels, how many items each holds, sorting progress and cost, and the review queue (Right, Move to, Also)"
+    android: done
+    mac: done
+    ios: done
+    gateway: "GET /api/v1/contours, GET /api/v1/contours/:id/review, POST /api/v1/contours/labels"
+    notes: "circles phase 1 (docs/CIRCLES.md); a server without circles answers 404 and the apps show no entry"
+  - id: contours.edit
+    title: "Contours: the proposed starter set, then add, rename, describe, merge, split, delete, flags (never leaves, may be quoted), with the cost shown first"
+    android: done
+    mac: done
+    ios: done
+    gateway: "GET /api/v1/contours/proposals, POST /api/v1/contours/proposals, POST /api/v1/contours, PATCH /api/v1/contours/:id, DELETE /api/v1/contours/:id, POST /api/v1/contours/merge, POST /api/v1/contours/split, POST /api/v1/contours/preview"
+  - id: contours.floors
+    title: "Contours: where things come from (a floor of contours per source), suggested and confirmed"
+    android: done
+    mac: done
+    ios: done
+    gateway: "GET /api/v1/contours/floors, PUT /api/v1/contours/floors"
+  - id: contours.quote
+    title: "Contours: find facts of a contour and mark them May be quoted"
+    android: done
+    mac: done
+    ios: done
+    gateway: "GET /api/v1/contours/:id/search, POST /api/v1/contours/labels"
+  - id: statements.edit
+    title: "Memory: Things people may know about me: his own sentences, each with its contours"
+    android: done
+    mac: done
+    ios: done
+    gateway: "GET /api/v1/statements, POST /api/v1/statements, PATCH /api/v1/statements/:id, DELETE /api/v1/statements/:id"
   - id: notify.push
     title: "Notifications for new replies"
     android: done

@@ -1613,3 +1613,41 @@ def test_a_new_media_store_goes_where_media_store_remote_says_and_an_old_one_is_
     said = init.ensure_media_store(str(disk), "", obscure=lambda v: "OBSCURED")
     assert f"remote = {disk / 'store'}\n" in (disk / "config" / "rclone.conf").read_text()
     assert "on this server's disk" in said
+
+
+def test_circles_directories_and_the_bearer_are_made_once_for_the_installation(tmp_path, monkeypatch):
+    """docs/CIRCLES.md §4: one writer per directory, made before Docker makes them as root; the bearer between the
+    gateway and graph-tools's /circles routes is made once and kept."""
+    owners = {}
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.normpath(p), (u, g)))
+    made = init.make_circles_dirs(str(tmp_path), 1000, 1000)
+    assert [os.path.relpath(d, tmp_path) for d in made] == ["circles", "circles/core", "circles/defs", "circles/labels",
+                                                             "circles/bearer"]
+    assert oct(os.stat(tmp_path / "circles" / "core").st_mode & 0o777) == "0o700"
+    token = (tmp_path / "circles" / "bearer" / "token").read_text()
+    assert len(token) == 64 and oct(os.stat(tmp_path / "circles" / "bearer" / "token").st_mode & 0o777) == "0o640"
+    init.make_circles_dirs(str(tmp_path), 1000, 1000)
+    assert (tmp_path / "circles" / "bearer" / "token").read_text() == token
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert "make_circles_dirs(" in src[src.index("def main("):]
+
+
+def _mounts(svc):
+    return [v if isinstance(v, str) else f"{v.get('source')}:{v.get('target')}" for v in SERVICES[svc].get("volumes") or []]
+
+
+def test_circles_one_writer_per_directory_and_the_assistant_sees_none_of_it():
+    """The gateway writes core/ and defs/; contour-label writes labels/; graph-tools only reads; the assistant mounts
+    no circles directory and holds no bearer (docs/CIRCLES.md §4, §5.6)."""
+    writes = {}
+    for name in SERVICES:
+        for m in _mounts(name):
+            if "/circles/" in m.split(":")[0] and not m.endswith(":ro"):
+                writes.setdefault(m.split(":")[0].split("/circles/")[1], set()).add(name)
+    assert writes == {"core": {"suslik-gateway"}, "defs": {"suslik-gateway"}, "labels": {"contour-label"}}
+    assert not [m for m in _mounts("openclaw-gateway") if "circles" in m]
+    assert all(m.endswith(":ro") for m in _mounts("graph-tools") if "circles" in m)
+    lab = SERVICES["contour-label"]
+    assert set(lab["networks"]) == {"graph", "egress"} and lab["profiles"] == ["feeder"]
+    assert lab["read_only"] is True and lab["cap_drop"] == ["ALL"] and "ports" not in lab
