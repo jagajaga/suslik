@@ -2458,7 +2458,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 |---|---|---|---|
 | D1 | May any circle receive facts about other people? **Decided (owner, 2026-12-13): no.** | **no, not even the inner circle**. A body you write yourself is your own choice, after draft-check's hold | no for v1; revisit only with a rule that the other person agreed |
 | D2 | When may automatic answers start (phase 3)? | **never without your switch**, per circle × intent | template intents only, after ≥ 20 unedited sends in a row in that circle. This is a recommendation shown beside the switch, not a lock |
-| D3 | The post-quantum hybrid (X-Wing) from the start, or classical? | X-Wing, one suite per release | X-Wing: the content is long-lived and personal; a regroup when the code point changes is the price |
+| D3 | The post-quantum hybrid (X-Wing) from the start, or classical? **Decided (owner, 2026-12-13): X-Wing from the start.** | X-Wing, one suite per release | X-Wing: the content is long-lived and personal; a regroup when the code point changes is the price |
 | D4 | MLS library | openmls | openmls, for the published audit and the PQ suite; mls-rs as the fallback |
 | D5 | Who may add members to a circle group | the hub (you) only | keep: circle membership is yours alone |
 | D6 | One biometric per digest, or per send | per digest (owner-written bodies always alone) | per digest; per send makes W6 worse |
@@ -2473,7 +2473,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | D15 | Is "suslik-std" the hardened layout (`STACK_LAYOUT=hardened`, the "standard layout")? | yes | confirm |
 | D16 | Every counted event is "busy", whatever its contour | yes | yes: busy carries no content, and a hole would point at what is hidden; long busy runs are W2's residual |
 | D17 | The holding reply's words and the name askers see | "I'll check with <your display name>" | your words, per language |
-| D18 | The asker host and federation under your own domain instead of sslip.io | sslip.io with a random label | your own domain with a wildcard certificate; in practice required for a home server |
+| D18 | The asker host and federation under your own domain instead of sslip.io **Decided (owner, 2026-12-13): his own subdomain, set per instance in its config (never written in the repo).** | sslip.io with a random label | your own domain with a wildcard certificate; in practice required for a home server |
 | D19 | A model drafting answers from all your data for an ask | **not offered**: you write, or ask your assistant in your own chat yourself | keep it out: a model that sees an outsider's words and all your data would break section 0's rule |
 | D20 | Genesis and component enrolment from the apps (trust on first use) on servers whose owner has no shell | allowed, with a warning; the recovery code still never leaves the app | allow it, but recommend the terminal |
 | D21 | Segments, working days, and `trip_lead_days` | morning 08–13, afternoon 13–18, evening 18–23, every day; 3 days | adjust them to your life |
