@@ -46,11 +46,12 @@ def test_a_lower_rank_waiting_goes_first(tmp_path):
 
 
 def test_among_one_rank_who_waited_longer_goes_first(tmp_path):
-    waiting(tmp_path, f"2.{int(time.time()) - 60}.1.box")
+    now = int(time.time())
+    waiting(tmp_path, f"2.{now - 60}.1.box")
     assert take_and_give(tmp_path, "2").returncode == 1
     # one who began to wait later does not hold this one back, nor does a higher rank
-    (tmp_path / "pool.waiting" / f"2.{int(time.time()) - 60}.1.box").unlink()
-    waiting(tmp_path, f"2.{int(time.time()) + 60}.1.box")
+    (tmp_path / "pool.waiting" / f"2.{now - 60}.1.box").unlink()
+    waiting(tmp_path, f"2.{now + 60}.1.box")
     waiting(tmp_path, "6.1000000000.1.box")
     assert take_and_give(tmp_path, "2").returncode == 0
 
