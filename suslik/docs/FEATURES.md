@@ -37,7 +37,10 @@ In each app (`check-features.sh` in the app repository, on its CI):
 - **markers in screen code only.** The screen that shows a feature carries `// feature: <id>`. Markers count only
   in Android's `app/src/main/java/me/jagajaga/suslik/`, the Mac's `Sources/Suslik` and `Sources/SuslikUI`, and the
   iPhone's `iOS/App` plus the SuslikUI files its screens open (directly or through other SuslikUI views). A marker in
-  Telegram X's code, `sus/` or `SuslikKit` is an error. Every feature done/partial on the app needs a marker there, and
+  `sus/` or `SuslikKit` is an error. Android is built on the Telegram X fork, whose screens draw some Suslik features
+  with no Suslik screen of their own (the chat list, the chat): there a marker counts only in the fork files the
+  feature's `android_screen_in_fork:` names, on the code Suslik added or changed; anywhere else in the fork it is an
+  error. Every feature done/partial on the app needs a marker there, and
   every marker names a feature done/partial there (in SuslikUI: on either Apple app);
 - **gateway calls.** The app lists the routes it calls (`gateway-calls.txt` on Android, `gateway-calls-mac.txt` and
   `gateway-calls-ios.txt` in the Mac repository). Each must be a route in the registry; calling a route whose features

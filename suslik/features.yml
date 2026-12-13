@@ -26,6 +26,8 @@
 #             feature or in gateway_internal, and every named route exists.
 #   notes, android_notes, mac_notes, ios_notes   optional, one line each
 #   <platform>_deferred        the open issue for a missing or partial platform
+#   android_screen_in_fork     the Telegram X files (under app/src/main/java/org/thunderdog/challegram/) that draw the
+#                              feature, when no Suslik screen does: its markers count there
 # gateway_internal: routes no app screen uses (health, admin, browser redirects), each with a # reason.
 #
 # Tools: python3 scripts/features.py lint [--server .] | report | check --platform P | issues   (docs/FEATURES.md)
@@ -66,6 +68,7 @@ features:
     android: done
     mac: done
     ios: done
+    android_screen_in_fork: "ui/ChatsController.java"
     gateway: "GET /api/v1/chats, POST /api/v1/chats/:id/read"
   - id: chats.new
     title: "Start a new chat with the bot"
@@ -78,6 +81,7 @@ features:
     android: done
     mac: done
     ios: partial
+    android_screen_in_fork: "navigation/TelegramViewController.java"
     gateway: "GET /api/v1/search"
     ios_notes: "titles and last messages; not the server's message search"
     ios_deferred: "jagajaga/suslik-mac#27 iPhone: chat list and folders"
@@ -95,6 +99,7 @@ features:
     android: done
     mac: done
     ios: done
+    android_screen_in_fork: "ui/ChatsController.java"
     gateway: "PATCH /api/v1/chats/:id"
     notes: "Mac: Archive place in the sidebar, Ctrl-Cmd-A"
   - id: chats.tidy_now
@@ -152,6 +157,7 @@ features:
     android: done
     mac: done
     ios: done
+    android_screen_in_fork: "ui/MainController.java"
     gateway: "GET /api/v1/folders"
     notes: "clients show whatever folders the gateway builds (src/folders.js)"
     ios_notes: "the folder button in the bar picks it"
@@ -169,6 +175,7 @@ features:
     android: done
     mac: done
     ios: partial
+    android_screen_in_fork: "ui/MainController.java"
     android_notes: "glass dropdown left of search"
     mac_notes: "Cmd-1 All Chats, Cmd-2..9 folders, Cmd-0 stays Actual Size"
     ios_notes: "the folder button's menu; no swipe between folders"
@@ -284,24 +291,28 @@ features:
     android: done
     mac: done
     ios: done
+    android_screen_in_fork: "component/chat/MessagesManager.java"
     gateway: "GET /api/v1/events, GET /api/v1/chats/:id/messages, POST /api/v1/chats/:id/messages"
   - id: chat.outbox
     title: "Offline outbox: send while offline, delivery state, failed send with Resend"
     android: done
     mac: done
     ios: done
+    android_screen_in_fork: "data/TGMessage.java"
     gateway: "POST /api/v1/chats/:id/messages"
   - id: chat.outbox.delete_failed
     title: "Delete a message that failed to send"
     android: done
     mac: done
     ios: missing
+    android_screen_in_fork: "component/chat/MessageView.java"
     ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
   - id: chat.drafts
     title: "Per-chat drafts kept when leaving a chat (text, files, reply)"
     android: done
     mac: done
     ios: partial
+    android_screen_in_fork: "ui/MessagesController.java"
     gateway: "GET /api/v1/drafts/:chatId, PUT /api/v1/drafts/:chatId, DELETE /api/v1/drafts/:chatId"
     ios_notes: "text only"
     ios_deferred: "jagajaga/suslik-mac#28 iPhone: the message box"
@@ -310,6 +321,7 @@ features:
     android: done
     mac: done
     ios: done
+    android_screen_in_fork: "data/TGMessage.java"
     mac_notes: "scroll-down button with count"
   - id: chat.thinking
     title: "Thinking steps: live activity while the bot works; finished runs viewable (Show Steps)"
@@ -331,6 +343,7 @@ features:
     android: done
     mac: done
     ios: done
+    android_screen_in_fork: "util/text/TextEntityMessage.java"
   - id: chat.code
     title: "Code blocks in monospace at the real width, plus a code viewer"
     android: done
@@ -350,12 +363,14 @@ features:
     android: done
     mac: done
     ios: done
+    android_screen_in_fork: "ui/MessagesController.java"
     mac_notes: "the 100k limit is not checked separately"
   - id: chat.images
     title: "Pictures in messages whole and sharp; open full size"
     android: done
     mac: done
     ios: partial
+    android_screen_in_fork: "data/MediaWrapper.java"
     gateway: "GET /api/v1/files/:id"
     ios_notes: "whole; not full size"
     ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
@@ -386,6 +401,7 @@ features:
     android: done
     mac: done
     ios: missing
+    android_screen_in_fork: "player/RecordAudioVideoController.java"
     gateway: "POST /api/v1/uploads, GET /api/v1/files/:id"
     ios_deferred: "jagajaga/suslik-mac#28 iPhone: the message box"
   - id: chat.read_aloud
@@ -473,6 +489,7 @@ features:
     android: done
     mac: done
     ios: missing
+    android_screen_in_fork: "telegram/TdlibUi.java"
     gateway: "POST /api/v1/chats/:id/messages/delete"
     notes: "gateway POST /api/v1/chats/:id/messages/delete"
     ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
@@ -481,6 +498,7 @@ features:
     android: done
     mac: done
     ios: missing
+    android_screen_in_fork: "ui/MessagesController.java"
     android_notes: "Telegram X chat search (SearchChatMessages)"
     mac_notes: "Cmd-F find bar, Cmd-G / Shift-Cmd-G"
     ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
@@ -511,6 +529,7 @@ features:
     android: done
     mac: missing
     ios: missing
+    android_screen_in_fork: "component/dialogs/ChatsAdapter.java"
     gateway: "PUT /api/v1/pins"
     notes: "gateway PUT /api/v1/pins"
     mac_deferred: "jagajaga/suslik-mac#38 Mac: chat and meeting gaps"
@@ -540,6 +559,7 @@ features:
     android: done
     mac: done
     ios: missing
+    android_screen_in_fork: "v/MessagesRecyclerView.java"
     android_notes: "two-finger pinch"
     mac_notes: "Cmd-+ / Cmd-- / Cmd-0"
     ios_deferred: "jagajaga/suslik-mac#28 iPhone: the message box"
@@ -562,6 +582,7 @@ features:
     android: done
     mac: done
     ios: missing
+    android_screen_in_fork: "ui/MessagesController.java"
     android_notes: "\"Edit last message\" in the chat's ⋮ menu and ↑ on a keyboard: takes back an unsent message or copies the last sent one; failed ones edit in place"
     mac_notes: "Up arrow takes back an unsent message or copies the last sent one to resend"
     ios_deferred: "jagajaga/suslik-mac#28 iPhone: the message box"
@@ -676,11 +697,11 @@ features:
     title: "Change who a meeting's speaker is (Change… on a speaker in People, and on a line's speaker in the transcript): one of your people, you, a new name, or someone else / unknown, with a sample to hear; the meeting's transcript, summary attributions and talk time follow, swapping two speakers works, and no name becomes anyone's alias"
     android: partial
     mac: done
-    ios: done
+    ios: missing
     gateway: "POST /api/v1/meetings/v1/recordings/:job_id/speakers/:n/name, GET /api/v1/meetings/v1/recordings/:job_id/speakers/:n/sample"
     android_notes: "a named speaker's options: Name this voice differently (the voice naming sheet) and Not <name>; no Change on the owner's row, no someone else / unknown"
-    ios_notes: "the meeting page's People rows (no transcript on the iPhone yet)"
     android_deferred: "jagajaga/suslik-android#28 Android: change a meeting's speaker"
+    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
   - id: meetings.notes
     title: "The meeting's notes"
     android: done
