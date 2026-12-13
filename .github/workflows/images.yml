@@ -125,6 +125,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The runners share one user, so one ~/.docker/config.json: docker/login-action logs out of ghcr.io when its
+      # job ends, and that took the credentials of every other job still building (all of v1.0.271's images failed
+      # to attest: "No credentials found for registry ghcr.io"). Each job keeps its login in its own directory.
+      - name: A Docker config of this job's own
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docker-config"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
       # The largest image (openclaw) is loaded twice, once in the daemon and once exported by Trivy.
       - name: Disk space
         run: df -h / | tail -n 1
@@ -365,6 +373,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The runners share one user, so one ~/.docker/config.json: docker/login-action logs out of ghcr.io when its
+      # job ends, and that took the credentials of every other job still building (all of v1.0.271's images failed
+      # to attest: "No credentials found for registry ghcr.io"). Each job keeps its login in its own directory.
+      - name: A Docker config of this job's own
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docker-config"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
       - name: The release's images.lock, checked against SHA256SUMS
         run: |
           set -euo pipefail
