@@ -1946,10 +1946,10 @@ action:
 - **Asks:** `asks.list`, `asks.decide`, `asks.dismiss`, `asks.digest`, `asks.outgoing`, `asks.release_hold`;
 - **Contours:** `contours.edit`, `contours.review`, `contours.floors`, `statements.edit`;
 - **Circles:** `circles.edit`, `circles.preview`, `circles.calendars`, `circles.trips`, `circles.settings`;
-- **Askers:** `askers.invite`, `askers.confirm`, `askers.revoke`, `askers.reinvite`, `people.asks_history`;
+- **Askers:** `askers.invite`, `askers.confirm`, `askers.revoke`, `askers.reinvite`, `askers.list`, `people.asks_history`;
 - **Approvers:** `approvers.manage`, `approvers.recovery`, `circles.stop_all` (Settings ▸ Circles and the probe-alert
   item), `asks.undo`, `logs.verify`;
-- **Peers:** `peers.pair`, `peers.verify`, `peers.welcome`, `peers.endpoint`.
+- **Peers:** `peers.pair`, `peers.verify`, `peers.welcome`, `peers.endpoint`, `peers.ask`, `peers.remove`.
 
 The app's direct calls (`/v1/narrow` on the asker host and on `/federation/v1`, and peers' `/notice`) need a new
 `direct` field in `suslik/features.yml`, with `suslik/scripts/features.py` taught to check it, and are recorded in
