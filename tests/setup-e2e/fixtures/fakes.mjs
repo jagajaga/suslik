@@ -115,7 +115,10 @@ export function defaultResult(url) {
 // Scripted setup flow (contract 3), set on `state` by a test: `state.setupCode` (may be changed
 // after start), `state.failed` ({step, message, log_tail[, retry]}: that step fails, setup is not done),
 // `state.action` ({kind: 'answers'} or a sign-in action: setup is not done until a POST clears it).
-// POSTs record `state.answers` (text), `state.answersPosted` (every answers text, in order),
+// Answers with SETUP_KEYS="yes" are followed by the late keys round, as on a real server (scripts/setup_boot.py
+// late_keys): {kind: 'keys', late: true} until the page posts the keys, which it does once every row of its services
+// step is connected or skipped.
+// POSTs record `state.answers` (text), `state.answersPosted` (every answers text, in order), `state.keysPosted`,
 // `state.signins` (codes) and `state.retries` (count).
 // `refuseKeys`: API keys the provider refuses, as the real server finds at its install
 // (scripts/setup_boot.py KeyRefused): answers carrying one fail the install with `retry: "answers"`
@@ -128,6 +131,7 @@ export async function startFakeServer({setupCode, result, graphEnabled, pageOrig
     action: null,
     answers: null,
     answersPosted: [],
+    keysPosted: [],
     refuseKeys: [...refuseKeys],
     signins: [],
     retries: 0,
@@ -195,6 +199,13 @@ export async function startFakeServer({setupCode, result, graphEnabled, pageOrig
       state.action = null;
       const refused = state.refuseKeys.find((k) => body.includes(k));
       if (refused) state.failed = refusedKeyFailure(body, refused);
+      else if (/^SETUP_KEYS="yes"$/m.test(body) && state.keysPosted.length === 0) state.action = {kind: 'keys', late: true};
+      return send(res, 204);
+    }
+    if (path === '/setup/keys') {
+      if (state.action?.kind !== 'keys') return send(res, 409);
+      state.keysPosted.push(body);
+      state.action = null;
       return send(res, 204);
     }
     if (path === '/setup/signin') {
@@ -497,7 +508,7 @@ ${mb().landingScript ? '<script>1</script>' : ''}
       const body = req.method === 'POST' || req.method === 'PUT' ? await readBody(req) : '';
 
       if (path === '/setup/status' && req.method === 'GET') return status(req, res);
-      if (/^\/setup\/(answers|signin|retry)$/.test(path) && req.method === 'POST') return setupPost(req, res, path, body);
+      if (/^\/setup\/(answers|keys|signin|retry)$/.test(path) && req.method === 'POST') return setupPost(req, res, path, body);
       if (path === '/plain/setup/status' && req.method === 'GET') {
         if (mb().plainHttpOk && req.headers['x-setup-code'] === setupCode) return send(res, 200, {steps, done: true});
         return send(res, 404);
