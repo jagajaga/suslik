@@ -792,32 +792,31 @@ features:
     title: "Tap a speaker in the transcript: \"Who is…?\" when unnamed, their page when named"
     android: done
     mac: missing
-    ios: missing
+    ios: done
     gateway: "GET /api/v1/meetings/v1/people/:pid"
     mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
   - id: people.voices.name_speaker
     title: "Name an unnamed speaker: suggestions, the transcript's guess, pick or create a person, It's me"
     android: done
     mac: done
-    ios: missing
+    ios: done
+    ios_notes: "Name… on the meeting page's People rows and the transcript: the shared speaker picker, followed like any naming"
     gateway: "POST /api/v1/meetings/v1/recordings/:job_id/speakers/:n/name, GET /api/v1/meetings/v1/voices/:pid"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
   - id: people.voices.not_speaker
     title: "\"Not X\" / \"Not me\" on a named speaker"
     android: done
     mac: done
-    ios: missing
+    ios: done
+    ios_notes: "a named speaker's row menu on the meeting page"
     gateway: "POST /api/v1/meetings/v1/recordings/:job_id/speakers/:n/not"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
   - id: people.voices.match_speakers
     title: "Match the speakers from the transcript"
     android: done
     mac: missing
-    ios: missing
+    ios: done
+    ios_notes: "People on the meeting page and its More menu"
     gateway: "POST /api/v1/meetings/v1/recordings/:job_id/speakers/match"
     mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
   - id: people.voices.hear
     title: "Hear the voice in the naming sheet"
     android: done
@@ -838,12 +837,11 @@ features:
     title: "Naming a voice shows its progress: the picked name at once on the row, steps (saving, learning, comparing k of N voices, updating k of K meetings) in the meeting header, Voices to Name and the person page; survives leaving and restarting; ends with \"Named in N meetings\" and what else changed, or an error with Retry and the old name back"
     android: done
     mac: done
-    ios: partial
-    ios_notes: "the shared banners, row status and progress sheet, on Voices to Name; not on the meeting page yet"
+    ios: done
+    ios_notes: "the shared banners, row status and progress sheet, on the meeting page and Voices to Name"
     gateway: "GET /api/v1/meetings/v1/voices/tasks, GET /api/v1/meetings/v1/voices/tasks/:tid"
     notes: "Meetings service voice tasks (?async=true, /v1/voices/tasks); the gateway adds `asked` (meeting, speaker, person) to them, docs/API.md Naming a voice"
     android_notes: "the existing progress sheet still opens after a pick; added: picked name + spinner + step on the speaker / Voices to name row, a bar under the transcript player and on Summary, People, Voices to name and the person page (Review / Undo / Retry), app-wide store (sus VoiceNaming) saved across restarts, adoption from /v1/voices/tasks"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
   - id: people.voices.undo
     title: "Undo a naming"
     android: done
