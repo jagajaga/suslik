@@ -910,45 +910,44 @@ features:
     notes: "gateway GET /api/v1/graphs/network|person|path|meetings|pulse (docs/API.md Graphs)"
     android_notes: "side menu Graphs: Circles, Person, Intro, Pulse, Meetings, Data health as chips; native canvas, pinch-zoom/pan, details sheets"
     mac_notes: "Graphs in the sidebar (⌘⇧R): How You Know, Pulse, Circles, Person, Meetings; native canvas, zoom/pan, details panel"
-    ios_notes: "Circles as a list, and Pulse"
+    ios_notes: "Circles on the shared canvas (tap a person to open them), and Pulse; no Person, How You Know or Meetings views yet"
     ios_deferred: "jagajaga/suslik-mac#33 iPhone: People, Memory and Graphs"
   - id: graphs.circles.zoom
     title: "Circles: about 30 people fitted, each circle's leads among them; zoom in to see more by rank, zoom out to hide them; nobody moves"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "GET /api/v1/graphs/network"
     notes: "gateway GET /api/v1/graphs/network?limit=250 (node rank, meta.lead/importance/last); circles are worlds of people, ranked, with their ties and names"
     android_notes: "sus GraphReveal; pinch, double tap steps, long press pans, fling; tap a circle's chip or region to zoom to its people"
     mac_notes: "SuslikKit GraphReveal; pinch, ⌘-scroll, zoom buttons, double-click steps; click a circle's region, title or legend row to zoom to its people"
-    ios_deferred: "jagajaga/suslik-mac#33 iPhone: People, Memory and Graphs"
+    ios_notes: "the shared canvas (SuslikUI GraphCanvas, SuslikKit GraphViewport and GraphReveal): pinch around the fingers, drag, tap a circle to zoom to its people, long-press for actions, Show All"
   - id: graphs.circles.lines
     title: "Circles: lines for real ties, weighted by strength, each person's strongest few by zoom, bridges between circles; click a line for its evidence"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "GET /api/v1/graphs/network"
     notes: "network edges: strong ties only, strength weight, bridge, rank"
-    ios_deferred: "jagajaga/suslik-mac#33 iPhone: People, Memory and Graphs"
+    ios_notes: "the shared canvas's lines; tap a line (or long-press, Why They Are Tied) for its evidence in the card along the bottom"
   - id: graphs.circles.names
     title: "Circles: human names (the chat's own title under them), rename a circle, and what a circle is made of (merged chats, meetings, chats left out)"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "PUT /api/v1/graphs/circles/:key/name"
     notes: "gateway names circles (src/circle-names.js); PUT /api/v1/graphs/circles/:key/name {name|null}"
     android_notes: "focused circle's rows: Rename circle (input alert), What this circle is made of (sheet)"
     mac_notes: "circle details panel: Rename… and What This Circle Is Made Of sheets"
-    ios_deferred: "jagajaga/suslik-mac#33 iPhone: People, Memory and Graphs"
+    ios_notes: "the canvas's circle card and long press: Rename Circle… and What This Circle Is Made Of (the shared sheets)"
   - id: graphs.debug
     title: "Graphs: the knowledge graph's health (sources, freshness, counts) and its data problems, each with its fix"
     android: done
     mac: done
-    ios: partial
+    ios: done
     gateway: "GET /api/v1/graphs/health, GET /api/v1/graphs/issues, POST /api/v1/graphs/facts/:uuid/:action, POST /api/v1/meetings/v1/people/:pid/rename, POST /api/v1/meetings/v1/people/:pid/same, POST /api/v1/meetings/v1/people/:pid/different, POST /api/v1/meetings/v1/people/:pid/not-person"
     notes: "gateway GET /api/v1/graphs/health|issues; fixes call the existing people actions (rename, same, different) or ask Suslik"
-    ios_notes: "Memory shows each source's health and three of the six kinds of issue with their fixes"
-    ios_deferred: "jagajaga/suslik-mac#33 iPhone: People, Memory and Graphs"
+    ios_notes: "Memory: each source's freshness and counts, and the review of the problems with their fixes (shared MemoryHome and MemoryReview, as the Mac)"
   - id: cache.offline
     title: "People and Meetings open from the copy on the device and refresh in the background"
     android: done
