@@ -164,7 +164,8 @@ def test_images_are_pushed_only_by_digest_for_a_full_release():
 def test_a_full_release_pins_its_images_and_a_pre_release_does_not():
     wf, text = _load("release-draft.yml"), _text("release-draft.yml")
     images = wf["jobs"]["images"]
-    assert images["uses"] == "./.github/workflows/images.yml" and images["with"] == {"release": "v${{ inputs.version }}"}
+    assert images["uses"] == "./.github/workflows/images.yml" and images["with"] == {"release": "v${{ inputs.version }}",
+                                                                                   "cached": "${{ inputs.upstream }}"}
     assert "!inputs.prerelease" in images["if"] and "secrets" not in images
     assets = wf["jobs"]["assets"]
     assert assets["needs"] == "images"
@@ -352,7 +353,14 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     up = jobs["upstream"]
     assert up["needs"] == "verdict" and "needs.verdict.result == 'success'" in up["if"]
     assert "github.event_name == 'push'" in up["if"] and "refs/heads/main" in up["if"]
-    assert up["with"]["upstream"] is True and up["concurrency"]["cancel-in-progress"] is False
+    # a newer green push cancels an older upstream build; always(), or a skipped job anywhere in the chain skips it
+    assert up["with"]["upstream"] is True and up["concurrency"]["cancel-in-progress"] is True
+    assert up["if"].startswith("always() && ")
+    # an upstream build reuses the build cache; a release by hand, a tag and the nightly build start from scratch
+    scan = next(s for _j, s in _steps(_load("images.yml")) if s.get("name") == "Build (linux/amd64, for the scan)")
+    assert scan["with"]["no-cache"] == ("${{ github.ref_type == 'tag' || github.event_name == 'schedule' || "
+                                        "(env.PUBLISH == 'true' && !inputs.cached) }}")
+    assert _load("images.yml")["on"]["workflow_call"]["inputs"]["cached"]["default"] is False
     assert '("failure", "cancelled")' in verdict["steps"][0]["run"]
     # suslik/ and the install test run inside this run, so the verdict covers them
     assert jobs["suslik"]["uses"] == "./.github/workflows/suslik.yml"
@@ -681,7 +689,7 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     assert "scripts/changelog.py" in _step(wf, "Notes")["run"]
     # a failed run deletes its draft, and only a draft
     drop = _step(wf, "Delete the unfinished draft")
-    assert drop["if"] == "failure() && steps.draft.outputs.made == 'true'" and '--json isDraft --jq .isDraft' in drop["run"] and '= true ]' in drop["run"]
+    assert drop["if"] == "(failure() || cancelled()) && steps.draft.outputs.made == 'true'" and '--json isDraft --jq .isDraft' in drop["run"] and '= true ]' in drop["run"]
     made = _step(wf, "Create the release as a draft, with the tarball and setup.sh")
     assert made["id"] == "draft" and made["run"].index('echo "made=true" >> "$GITHUB_OUTPUT"') < made["run"].index("gh release create")
     assert 'gh release delete "v$VERSION" --yes' in drop["run"] and "--cleanup-tag" not in drop["run"]

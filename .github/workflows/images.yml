@@ -51,6 +51,11 @@ on:
         description: "The full release (vX.Y.Z) or release candidate (vX.Y.Z-rcN) whose images to build, scan and push by digest"
         required: true
         type: string
+      cached:
+        description: "Build from the cache even though it publishes (an upstream build); a release by hand is built from scratch"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -163,7 +168,7 @@ jobs:
           # A release is built from scratch: a cached `apt-get install` layer would ship the
           # Debian packages of the day it was first built. So is the nightly build, which then
           # writes the fresh layers to the cache that pull requests build from.
-          no-cache: ${{ github.ref_type == 'tag' || github.event_name == 'schedule' || env.PUBLISH == 'true' }}
+          no-cache: ${{ github.ref_type == 'tag' || github.event_name == 'schedule' || (env.PUBLISH == 'true' && !inputs.cached) }}
           cache-from: type=gha,scope=${{ matrix.image.name }}-amd64
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-amd64
 
