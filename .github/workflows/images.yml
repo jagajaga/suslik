@@ -127,12 +127,13 @@ jobs:
           persist-credentials: false
       # The runners share one user, so one ~/.docker/config.json: docker/login-action logs out of ghcr.io when its
       # job ends, and that took the credentials of every other job still building (all of v1.0.271's images failed
-      # to attest: "No credentials found for registry ghcr.io"). Each job keeps its login in its own directory.
+      # to attest: "No credentials found for registry ghcr.io"). Each job keeps its login in its own directory,
+      # laid out as a home (<home>/.docker): actions/attest reads only $HOME/.docker/config.json, never DOCKER_CONFIG.
       - name: A Docker config of this job's own
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/docker-config"
-          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/home/.docker"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/home/.docker" >> "$GITHUB_ENV"
       # The largest image (openclaw) is loaded twice, once in the daemon and once exported by Trivy.
       - name: Disk space
         run: df -h / | tail -n 1
@@ -315,6 +316,8 @@ jobs:
       #    BuildKit's own SBOM and provenance (step 3) are in the registry either way.
       - name: Attest build provenance
         if: env.PUBLISH == 'true' && !github.event.repository.private
+        env:
+          HOME: ${{ runner.temp }}/home   # this job's login (DOCKER_CONFIG above): attest ignores DOCKER_CONFIG
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
@@ -322,6 +325,8 @@ jobs:
           push-to-registry: true
       - name: Attest the SBOM
         if: env.PUBLISH == 'true' && !github.event.repository.private
+        env:
+          HOME: ${{ runner.temp }}/home   # this job's login (DOCKER_CONFIG above): attest ignores DOCKER_CONFIG
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ env.IMAGE }}
@@ -375,12 +380,13 @@ jobs:
           persist-credentials: false
       # The runners share one user, so one ~/.docker/config.json: docker/login-action logs out of ghcr.io when its
       # job ends, and that took the credentials of every other job still building (all of v1.0.271's images failed
-      # to attest: "No credentials found for registry ghcr.io"). Each job keeps its login in its own directory.
+      # to attest: "No credentials found for registry ghcr.io"). Each job keeps its login in its own directory,
+      # laid out as a home (<home>/.docker): actions/attest reads only $HOME/.docker/config.json, never DOCKER_CONFIG.
       - name: A Docker config of this job's own
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/docker-config"
-          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/home/.docker"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/home/.docker" >> "$GITHUB_ENV"
       - name: The release's images.lock, checked against SHA256SUMS
         run: |
           set -euo pipefail

@@ -605,8 +605,22 @@ def test_every_registry_login_lives_in_its_own_jobs_docker_config():
                 continue
             logins.append(f"{name}:{job}")
             own = [i for i, s in enumerate(steps)
-                   if re.search(r'DOCKER_CONFIG=\$RUNNER_TEMP/[\w-]+"? >> "\$GITHUB_ENV"', s.get("run", ""))]
+                   if re.search(r'DOCKER_CONFIG=\$RUNNER_TEMP/home/\.docker"? >> "\$GITHUB_ENV"', s.get("run", ""))]
             assert own and own[0] < at[0], f"{name}:{job} logs in to a registry in the shared ~/.docker"
             # nothing that uses Docker runs before the job has its own config
             assert all("docker/" not in s.get("uses", "") for s in steps[:own[0]]), f"{name}:{job}"
     assert set(logins) == {"images.yml:build", "images.yml:tags"}
+
+
+def test_every_attestation_pushed_to_a_registry_reads_its_jobs_own_login():
+    """actions/attest reads only $HOME/.docker/config.json (it ignores DOCKER_CONFIG), so with the login in the job's
+    own config it found none: "No credentials found for registry ghcr.io" (2026-12-13, run 49155582245)."""
+    seen = 0
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            for step in spec.get("steps", []):
+                if step.get("uses", "").startswith("actions/attest") and step.get("with", {}).get("push-to-registry"):
+                    seen += 1
+                    home = str(step.get("env", {}).get("HOME", "")).split("#")[0].strip()
+                    assert home == "${{ runner.temp }}/home", f"{name}:{job}: {step.get('name')}"
+    assert seen == 2
