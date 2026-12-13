@@ -148,8 +148,10 @@ test('the Google redirect address and the server\'s one-time link are made only 
 });
 
 test('no row is built but by THE service row: only ui.js names its class, and the step makes one per service', () => {
-  for (const f of readdirSync(src).filter((x) => x.endsWith('.js'))) {
-    const text = readFileSync(join(src, f), 'utf8');
+  // other tests write entry files into src/ for a moment (zz-*.js, bundle-all.test.mjs): not page source
+  for (const f of readdirSync(src).filter((x) => x.endsWith('.js') && !x.startsWith('zz-'))) {
+    let text;
+    try { text = readFileSync(join(src, f), 'utf8'); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
     if (f !== 'ui.js') assert.doesNotMatch(text, /service-row|service-state|service-actions/, `${f} builds a row of its own`);
   }
   const step = readFileSync(join(src, 'services-step.js'), 'utf8');
