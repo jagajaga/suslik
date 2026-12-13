@@ -260,8 +260,11 @@ def test_the_vendored_copy_may_not_touch_other_platforms_or_rows(tmp_path):
     assert features.compare_vendored(a, main, ["mac", "ios"], True)[0]
     # the same row's title
     assert features.compare_vendored([dict(main[0], title="B")], main, ["ios"], True)[0]
-    # only the notes of this app, status unchanged
-    assert features.compare_vendored([dict(main[0], ios_notes="x")], main, ["ios"], True)[0]
+    # only the notes of this app, status unchanged: the pull request's progress, a warning to sync main
+    assert features.compare_vendored([dict(main[0], ios_notes="x")], main, ["ios"], True) == ([], [
+        "a.b's ios notes or issue here differ from jagajaga/suslik's main: sync main's registry once this lands"])
+    # another app's notes
+    assert features.compare_vendored([dict(main[0], mac_notes="x")], main, ["ios"], True)[0]
     # a row added or missing
     assert features.compare_vendored(main + [dict(main[0], id="a.c")], main, ["ios"], True)[0]
     assert features.compare_vendored([], main, ["ios"], True)[0]

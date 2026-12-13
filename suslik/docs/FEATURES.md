@@ -58,8 +58,9 @@ In each app (`check-features.sh` in the app repository, on its CI):
     until this repository's `main` syncs the flip;
   - *behind* `main` (`main` says done, the branch has an older status): another app pull request's feature merged
     first. A warning (pending) on a pull request; an error on the app's `main` branch, where the copy must have it;
-  - anything else (another app's columns, a title, routes, a row added or dropped, notes without a status change,
-    `platform_specific`) fails: change it here first, then sync.
+  - the same status with other notes or issue: the pull request's progress on a partial row; a warning to sync;
+  - anything else (another app's columns, a title, routes, a row added or dropped, `platform_specific`) fails: change
+    it here first, then sync.
   Not being able to read `main` fails (`SUSLIK_FEATURES_STRICT=0` turns it into a warning for offline work).
 
 ## Shipping a feature

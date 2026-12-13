@@ -603,8 +603,9 @@ def compare_vendored(vendored, upstream, platforms, pull_request):
             if same:
                 continue
             if sa == sb:
-                errors.append("vendored features.yml differs from jagajaga/suslik's main in %s's %s notes or reason, not its "
-                              "status: change them in jagajaga/suslik first" % (fid, p))
+                # the pull request's own progress on the row (its notes or its issue), not a status: sync main after it
+                warnings.append("%s's %s notes or issue here differ from jagajaga/suslik's main: sync main's registry "
+                                "once this lands" % (fid, p))
             elif sa not in RANK or sb not in RANK:
                 errors.append("vendored features.yml makes %s %s on %s, main says %s: only missing, partial and done move "
                               "with an app's pull request" % (fid, sa, p, sb))
