@@ -1310,7 +1310,8 @@ def test_only_feature_keys_are_taken_from_the_keys_file(tmp_path):
 
 
 def test_the_secret_names_that_do_not_look_like_secrets_still_go_to_secrets_env():
-    for name in ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID") + tuple(FEATURES):   # where backups go never reaches the installer
+    # where backups go never reaches the installer, nor CONNECT_IN_APP (the services to finish in the app, no key)
+    for name in ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID") + tuple(k for k in FEATURES if k != "CONNECT_IN_APP"):
         assert installer.is_secret(name), name
 
 
