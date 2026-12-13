@@ -7,7 +7,7 @@ import { qrMatrix, qrSvg } from './qr.js';
 import { APP_CONNECTIONS, APP_SECRETS, KEYS_ADD_LATER, featuresOff } from './keys.js';
 import { menu } from './paths.js';
 import { backupLine, mediaLine } from './backups.js';
-import { googleSigninLink } from './services.js';
+import { googleSigninLink, serviceLater, serviceSpec } from './services.js';
 
 export const DONE_ANDROID_URL = 'https://github.com/jagajaga/suslik-android/releases/latest/download/suslik.apk';
 // The disk image, as the landing page links it (site/build.mjs): open it and drag Suslik to Applications.
@@ -90,8 +90,27 @@ export const DONE_GOOGLE_TITLE = 'Sign in with Google';
 export const DONE_GOOGLE_TEXT = 'You chose Google in Connect your services: sign in once, and Suslik can read the parts you picked. '
   + 'The link works for an hour; after that, the app\'s Inbox has an item that does the same.';
 
+export const DONE_SERVICES_TITLE = 'Services not connected yet';
+// The server waits LATE_KEYS_WAIT (20 minutes) for the services step, then finishes without it (result.late_keys).
+export const DONE_SERVICES_MISSED = 'Your server stopped waiting for Connect your services (it waits 20 minutes), so nothing chosen there reached it. '
+  + 'Connect these after setup:';
+export const DONE_SERVICES_UNDECIDED = 'Setup finished before you decided on these. Connect them after setup:';
+
+/** The services that did not reach the server, each with how to connect it after setup: { missed, items: [{ id,
+ *  title, text, guide }] }, or null when there is none. `ids`: from the services step (main.js). */
+export function doneServicesLeft(ids, missed) {
+  const items = (Array.isArray(ids) ? ids : []).map((id) => serviceSpec(id)).filter(Boolean).map((s) => ({
+    id: s.id,
+    title: s.title,
+    text: s.how === 'guide' ? 'Added on your server, by its guide.' : serviceLater(s.id),
+    guide: s.how === 'guide' ? s.guide : null,
+  }));
+  return items.length ? { missed: Boolean(missed), items } : null;
+}
+
 // googleParts: the Google parts the person connected in the services step (services.js GOOGLE_SIGNIN_PARTS).
-export function doneModel(result, nowMs, provider = null, googleParts = []) {
+// servicesLeft: the services step's ids that did not reach the server (main.js), for doneServicesLeft.
+export function doneModel(result, nowMs, provider = null, googleParts = [], servicesLeft = []) {
   const secondsLeft = Math.max(0, result.pair_expires - Math.floor(nowMs / 1000));
   const expired = secondsLeft <= 0;
   const totpUri = result.owner.totp_uri;
@@ -123,6 +142,8 @@ export function doneModel(result, nowMs, provider = null, googleParts = []) {
     // the backup key as the server groups it for a person (result.backup_key), or null: no backups, or an older server
     // the server's one-time "Sign in with Google" link (result.connect_links.google), for the parts chosen; or null
     googleLink: googleSigninLink(result.connect_links && result.connect_links.google, googleParts),
+    // what Connect your services did not get to the server: the late round timed out, or rows were never decided
+    servicesLeft: doneServicesLeft(servicesLeft, result.late_keys === 'missed'),
     backupKey: typeof result.backup_key === 'string' && result.backup_key.trim() !== '' ? result.backup_key.trim() : null,
     // the server could not reach the AI's provider to check the key (scripts/setup_boot.py check_key)
     keyUnchecked: typeof result.key_unchecked === 'string' && result.key_unchecked !== '' ? doneKeyUnchecked(result.key_unchecked) : null,
@@ -260,6 +281,22 @@ export function renderDone(model, deps) {
       google.appendChild(go);
     }
     body.appendChild(google);
+  }
+
+  if (model.servicesLeft) {
+    const left = doneSection(DONE_SERVICES_TITLE, 'done-services-left');
+    left.appendChild(doneEl('p', model.servicesLeft.missed ? DONE_SERVICES_MISSED : DONE_SERVICES_UNDECIDED));
+    const list = doneEl('ul', null, null, 'done-services');
+    for (const item of model.servicesLeft.items) {
+      const li = doneEl('li', null, 'done-service-' + item.id);
+      li.appendChild(doneEl('span', item.title, null, 'done-service-title'));
+      li.appendChild(doneEl('span', item.text, null, 'done-service-how'));
+      const guide = item.guide ? deps.anchor('Open its guide', item.guide) : null;
+      if (guide) li.appendChild(guide);
+      list.appendChild(li);
+    }
+    left.appendChild(list);
+    body.appendChild(left);
   }
 
   // 3. The cloud token.

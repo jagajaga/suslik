@@ -5,9 +5,8 @@
 export const GRAPH_SMALL_MACHINE = 'This server has too little memory to run Suslik\'s long-term memory: it needs 4 GB of memory or more.';
 export const GRAPH_NO_KEY = 'Long-term memory reads facts out of your notes with an Anthropic or OpenAI API key, or a Claude subscription; a ChatGPT subscription cannot be used for it. Add a key in the app: Settings ▸ Secrets, Anthropic API key (or OpenAI API key).';
 
-// The setup page's "More features" keys (setup/src/keys.js), by the feature each turns on. Meeting notes are not one:
-// a server the page sets up cannot switch them on (docs/modules/meetings.md), so nothing here offers them, and the
-// Fireflies key setup always reports as not given is passed over.
+// The setup page's "More features" keys (setup/src/keys.js), by the feature each turns on. The Fireflies key is passed
+// over: meeting notes are a module switched on in Settings ▸ Connections, which asks for its keys itself.
 export const FEATURE_NAMES = {
   ELEVENLABS_API_KEY: 'speaker names in voice notes and read-aloud',
   GOOGLE_OAUTH_CLIENT_ID: 'Gmail and Calendar',
@@ -39,6 +38,11 @@ export const CONNECT_IN_APP = {
   oura: { title: 'Oura', target: 'suslik://settings/ext-oura', how: 'Sign in to Oura there.' },
   garmin: { title: 'Garmin', target: 'suslik://settings/ext-garmin', how: 'Sign in to Garmin Connect there.' },
   tailnet: { title: 'Tailscale', target: 'suslik://settings/connections-tailnet', how: 'Switch it on there, then sign in to Tailscale.' },
+  fireflies: { title: 'Fireflies', target: 'suslik://settings/connections', how: 'Switch meeting notes on there; your Fireflies key is saved. Meeting notes also need an ElevenLabs key and an Anthropic API key.' },
+  // Modules the apps cannot add yet (setup/src/services.js `guide`): the item opens the guide to adding it on the server.
+  obsidian: { title: 'Obsidian sync', guide: true, target: 'https://github.com/jagajaga/suslik/blob/main/docs/modules/sync.md', how: 'Its bridge has no licence from its author: adding it is your decision.' },
+  linkedin: { title: 'LinkedIn', guide: true, target: 'https://github.com/jagajaga/suslik/blob/main/docs/examples/owner-modules/linkedin/README.md', how: "LinkedIn's terms do not allow automated access, so your account takes that risk." },
+  logins: { title: 'Password manager', guide: true, target: 'https://github.com/jagajaga/suslik/blob/main/docs/modules/logins.md', how: 'It signs in with your saved logins, and pays or books only after you approve with a code.' },
 };
 
 function joinNames (names) {
@@ -51,13 +55,15 @@ export function connectNotices (ids = []) {
   for (const id of ids) {
     if (!Object.hasOwn(CONNECT_IN_APP, id)) continue;
     const c = CONNECT_IN_APP[id];
-    const group = byTarget.get(c.target) || { ids: [], titles: [], how: c.how };
+    const group = byTarget.get(c.target) || { ids: [], titles: [], how: c.how, guide: Boolean(c.guide) };
     if (!group.ids.includes(id)) { group.ids.push(id); group.titles.push(c.title); }
     byTarget.set(c.target, group);
   }
   return [...byTarget].map(([target, g]) => ({
     title: `Finish connecting ${joinNames(g.titles)}`,
-    body: `On the setup page you chose to connect ${joinNames(g.titles)} in the app. Tap to open its page. ${g.how}`,
+    body: g.guide
+      ? `On the setup page you chose to connect ${joinNames(g.titles)}. The apps cannot add it yet: it is added on your server. Tap to open its guide. ${g.how}`
+      : `On the setup page you chose to connect ${joinNames(g.titles)} in the app. Tap to open its page. ${g.how}`,
     kind: 'setup',
     priority: 'normal',
     target,

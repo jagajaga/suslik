@@ -2027,6 +2027,32 @@ def test_late_keys_that_never_come_leave_setup_to_finish_after_20_minutes(tmp_pa
     assert w.seen[-1] == {"kind": "keys", "late": True}
     assert "the late keys did not arrive" in (w.private / "logs" / "suslik.log").read_text()
     assert not any(c[1:2] == ["secret"] for c in w.fake.calls)
+    assert st["result"]["late_keys"] == "missed", "the done screen lists the services that did not arrive"
+
+
+def test_late_keys_that_come_say_nothing_missed(tmp_path):
+    w = late_world(tmp_path, first="", late="")
+    w.boot.run_from("certificate")
+    assert "late_keys" not in w.setup.status(0)["result"]
+
+
+MEETINGS_BUILD = ["--profile", "meetings", "build", "meeting-sync"]
+
+
+def test_fireflies_chosen_on_a_release_server_builds_the_meetings_image_for_the_apps(tmp_path):
+    w = late_world(tmp_path, first="", late=f"FIREFLIES_API_KEY={FF_KEY}\nCONNECT_IN_APP=fireflies.oura\n")
+    w.boot.locked = True
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["done"] is True
+    assert [c for c in w.fake.calls if c[1:] == MEETINGS_BUILD] == [[w.boot.stack, *MEETINGS_BUILD]]
+
+
+def test_no_meetings_image_without_fireflies_or_on_a_server_that_built_every_image(tmp_path):
+    for locked, late in ((True, "CONNECT_IN_APP=oura\n"), (False, "CONNECT_IN_APP=fireflies\n")):
+        w = late_world(tmp_path / str(locked), first="", late=late)
+        w.boot.locked = locked
+        w.boot.run_from("certificate")
+        assert not [c for c in w.fake.calls if c[1:] == MEETINGS_BUILD], (locked, late)
 
 
 def test_connect_in_app_is_never_a_secret_or_off_only_the_inbox_setting(tmp_path):

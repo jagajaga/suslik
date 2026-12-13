@@ -14,7 +14,7 @@ import { LOOK, bundle } from '../build.mjs';
 const setupDir = join(import.meta.dirname, '..');
 const HARNESS = '/services-harness.html';
 const SERVICE_IDS = ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin',
-  'elevenlabs', 'flights', 'deepseek', 'tailnet'];
+  'elevenlabs', 'flights', 'deepseek', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet'];
 const WIDTHS = [1280, 390];
 
 function harnessHtml() {

@@ -73,6 +73,11 @@ export function renderServicesStep(deps = {}) {
   }
 
   function inAppLine(s) {
+    if (s.how === 'guide') {
+      const a = link('Open its guide', s.guide);
+      return block('service-guide', [para('The apps cannot add it yet: it is added on your server, by its guide. '
+        + "Connect leaves the guide in your app's Inbox, for after setup.", 'key-where'), a ? block('key-link', [a]) : null]);
+    }
     const where = serviceWhere(s.id);
     return para(`Finish it in the Suslik app once your server is up: ${where}. After setup, your Inbox has an item that opens it.`, 'key-where');
   }

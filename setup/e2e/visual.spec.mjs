@@ -299,6 +299,21 @@ const STATES = {
     await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
     await expect(page.getByText('Suslik is installed. Finish Connect your services below', { exact: false })).toBeVisible({ timeout: 30_000 });
   },
+  // a module the apps cannot add yet (its guide), and Fireflies with its key, connected
+  'services-guide': async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await page.getByTestId('service-obsidian-connect').click();
+    await page.getByTestId('service-fireflies-connect').click();
+    await page.getByTestId('more-key-fireflies-api-key').fill('ff-' + 'a1b2'.repeat(8));
+    await expect(page.getByTestId('service-obsidian').getByRole('link', { name: 'Open its guide' })).toBeVisible();
+    await expect(page.getByTestId('service-fireflies-state')).toHaveText(/finish in the app/i, { timeout: 15_000 });
+    await page.getByTestId('service-obsidian').scrollIntoViewIfNeeded();
+  },
+  // the server stopped waiting for the services step: what did not reach it, and how to finish each
+  'done-services': async (page) => {
+    await created(page, [status(['running']), doneStatus(SERVER_URL, {}, { late_keys: 'missed' })]);
+    await expect(page.getByTestId('done-services-left')).toBeVisible({ timeout: 60_000 });
+  },
   'done-off': async (page) => {
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL, {}, {
       features_off: ['ELEVENLABS_API_KEY', 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'SERPAPI_KEY',
