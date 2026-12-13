@@ -49,7 +49,7 @@ test('every key says what it unlocks, where to get it and what stays off; its li
 test('meeting notes are not offered: a server the page sets up cannot switch them on (no meetings server in a release)', () => {
   const said = JSON.stringify(KEY_GROUPS);
   for (const word of [/meeting/i, /fireflies/i]) assert.doesNotMatch(said, word);
-  assert.deepEqual(KEYS_NOT_ASKED, ['FIREFLIES_API_KEY']);
+  assert.deepEqual(KEYS_NOT_ASKED, ['FIREFLIES_API_KEY', 'CONNECT_IN_APP']);
   assert.equal(safeLink('https://app.fireflies.ai/settings'), null, 'no link to a key the page does not ask for');
 });
 

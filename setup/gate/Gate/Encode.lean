@@ -88,7 +88,8 @@ inductive AnswerKey
   | monthlyLimit
   | setupPageOrigin
   /-- `SETUP_KEYS=yes`: the page sends "More features" keys to the server once it asks for
-  them (`POST /setup/keys`); `answersReady` requires it exactly when a feature key is given. -/
+  them (`POST /setup/keys`); `answersReady` requires it whenever a feature key is given, and
+  allows it with none yet (keys may be typed during the install). -/
   | setupKeys
   | importCap
   /-- The install's name prefix (`[a-z0-9]{4,16}`): the server's name is
@@ -200,6 +201,7 @@ def FeatureKey.envName : FeatureKey → Bytes
   | .backupKind => b!"BACKUP_KIND"
   | .backupSftpHost => b!"BACKUP_SFTP_HOST"
   | .backupSftpUser => b!"BACKUP_SFTP_USER"
+  | .connectInApp => b!"CONNECT_IN_APP"
 
 /-- Whether `k` is among `owned`. -/
 def ownsKind (k : SecretKind) : List SecretKind → Bool

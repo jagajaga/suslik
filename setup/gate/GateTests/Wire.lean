@@ -32,7 +32,9 @@ def everyInput : List Input :=
   , .event .sendKeys, .setSecret .boxPassword b!"Box-pw.1234567", .event (.setBoxSshKey sshKey)
   , .event (.createStorageBox b!"suslik-ab12-backups" b!"fsn1"), .event (.getStorageBox b!"4242")
   , .event (.deleteStorageBox b!"4242"), .event (.createSpacesKey b!"suslik-ab12-backups")
-  , .event .deleteSpacesKey
+  , .event .deleteSpacesKey, .event (.checkKey .anthropicKey), .event (.checkKey (.feature .deepseek))
+  , .event (.pollRelay b!"0123456789abcdef0123456789abcdef"), .event .sendKeysLate
+  , .setSecret (.feature .connectInApp) b!"telegram.whatsapp.google"
   , .event (.response 0xfedcba98 404 hetznerCreated), .event (.response 1 0 [])
   , .event (.netError 0x01020304) ]
 
@@ -40,7 +42,7 @@ def everyInput : List Input :=
 -- the tags, in order
 #guard everyInput.map (fun i => (encodeInput i).head?) =
   [1, 1, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 6, 7, 8, 9, 10, 11, 12, 12, 13, 14, 15, 16, 17,
-    18, 3, 4, 19, 20, 21, 22, 23, 200, 200, 201].map some
+    18, 3, 4, 19, 20, 21, 22, 23, 24, 24, 25, 26, 3, 200, 200, 201].map some
 -- exact layouts
 #guard encodeInput (.event (.chooseCloud .digitalocean)) = [1, 2]
 #guard encodeInput (.setSecret .setupCode b!"AB") = [3, 4, 2, 0, 0, 0, 65, 66]
@@ -59,6 +61,19 @@ def everyInput : List Input :=
 #guard encodeInput (.event (.createStorageBox b!"n" b!"hel1")) = [19, 1, 0, 0, 0, 110, 4, 0, 0, 0, 104, 101, 108, 49]
 #guard encodeInput (.event .deleteSpacesKey) = [23]
 #guard decodeInput [23] matches some (.event .deleteSpacesKey)
+-- key checks name the secret by its setSecret code; the relay topic is bytes; the late keys round
+#guard encodeInput (.event (.checkKey .openaiKey)) = [24, 3]
+#guard decodeInput [24, 17] matches some (.event (.checkKey (.feature .deepseek)))
+#guard decodeInput [24, 99] |>.isNone
+#guard decodeInput [24, 2, 0] |>.isNone
+#guard encodeInput (.event (.pollRelay b!"ab")) = [25, 2, 0, 0, 0, 97, 98]
+#guard encodeInput (.event .sendKeysLate) = [26]
+-- CONNECT_IN_APP is secret 33
+#guard encodeInput (.setSecret (.feature .connectInApp) b!"x") = [3, 33, 1, 0, 0, 0, 120]
+-- the notes: a key check's status only; the relay's answer, capped
+#guard encodeItem (.keyChecked 2 401) = [17, 2, 145, 1]
+#guard encodeItem (.relay 200 b!"x") = [18, 200, 0, 1, 0, 0, 0, 120]
+#guard decodeOutput (encodeOutput [.keyChecked 23 500, .relay 0 []]) matches some [.keyChecked 23 500, .relay 0 []]
 
 -- malformed: unknown tags and codes, short fields, bytes left over
 #guard decodeInput [] |>.isNone
@@ -71,7 +86,7 @@ def everyInput : List Input :=
 #guard decodeInput [3, 8, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [4, 10, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 15, 0, 0, 0, 0] |>.isNone
-#guard decodeInput [3, 33, 0, 0, 0, 0] |>.isNone
+#guard decodeInput [3, 34, 0, 0, 0, 0] |>.isNone
 #guard decodeInput [24] |>.isNone
 #guard decodeInput [20, 1, 0, 0, 0] |>.isNone
 #guard decodeInput [3, 1, 2, 0, 0, 0, 97] |>.isNone

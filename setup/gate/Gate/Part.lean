@@ -20,7 +20,8 @@ byte of it) and `url_host` (a request's URL has its destination's host).
 each unlocks a feature of the assistant and goes only to the new server (`POST /setup/keys`),
 never to a provider. The `backup…` keys are where backups go (`setup/src/backups.js`): an
 S3-compatible bucket's endpoint, name, access key and secret key, which the server checks itself;
-then the kind (`s3` or `storagebox`) and a Storage Box's sftp host and user. -/
+then the kind (`s3` or `storagebox`) and a Storage Box's sftp host and user. `connectInApp` is not a
+secret: the services the person chose to connect in the app later (`telegram.whatsapp.google`). -/
 inductive FeatureKey
   | elevenlabs
   | deepseek
@@ -39,6 +40,7 @@ inductive FeatureKey
   | backupKind
   | backupSftpHost
   | backupSftpUser
+  | connectInApp
   deriving DecidableEq
 
 /-- Every feature key, in the order the keys file lists them. -/
@@ -46,7 +48,7 @@ def FeatureKey.all : List FeatureKey :=
   [ .elevenlabs, .deepseek, .googleClientId, .googleClientSecret, .whatsappKey, .telegramApiId
   , .telegramApiHash, .fireflies, .serpapi, .travelpayouts
   , .backupEndpoint, .backupBucket, .backupAccessKey, .backupSecretKey
-  , .backupKind, .backupSftpHost, .backupSftpUser ]
+  , .backupKind, .backupSftpHost, .backupSftpUser, .connectInApp ]
 
 /-- The secrets the user types into the page. `signinCode` is the code the user pastes back
 for a Claude subscription sign-in (contract §3); `feature f` is one of the optional keys;

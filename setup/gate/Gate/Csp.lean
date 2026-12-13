@@ -128,6 +128,8 @@ def cspAllows (src : List SourceExpr) (scheme host : Bytes) : Bool :=
 
 /-! ## Agreement -/
 
+-- The text is long enough that the default recursion depth does not reach its end.
+set_option maxRecDepth 4096 in
 theorem parse_render : parseDirective (renderDirective connectSrc) = some connectSrc := by
   rfl
 

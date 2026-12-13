@@ -153,8 +153,9 @@ export const KEY_NAMES = KEY_GROUPS.flatMap((g) => g.keys.map((k) => k.name));
 
 // Keys the gate, the wire and the server still take, but the page does not ask for: the feature they switch on cannot
 // be had on a server this page sets up. FIREFLIES_API_KEY is for meeting notes, whose server a release does not ship
-// yet (docs/modules/meetings.md), so the apps do not offer them there either.
-export const KEYS_NOT_ASKED = ['FIREFLIES_API_KEY'];
+// yet (docs/modules/meetings.md), so the apps do not offer them there either. CONNECT_IN_APP is not a key: the services
+// the person chose to connect in the app later (`telegram.whatsapp.google`), which the page does not ask for yet.
+export const KEYS_NOT_ASKED = ['FIREFLIES_API_KEY', 'CONNECT_IN_APP'];
 
 const KEY_BY_NAME = Object.fromEntries(KEY_GROUPS.flatMap((g) => g.keys.map((k) => [k.name, k])));
 

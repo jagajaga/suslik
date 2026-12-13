@@ -128,10 +128,31 @@ def scenarios : List (List Bytes) :=
   , evs (spacesReady ++ [spacesCreate, spacesCreate, .response 1 201 spacesCreated, .deleteSpacesKey,
       .response 2 204 [], .deleteSpacesKey, .setBoxSshKey sshKey, boxCreate])
   , evs ([.chooseCloud .hetzner, .secretSet .cloudToken, spacesCreate, .deleteSpacesKey])
+    -- key checks: each key to its own service, any mode, one pending per service, the status only
+  , evs ([.checkKey .anthropicKey, .secretSet .anthropicKey, .checkKey .anthropicKey, .checkKey .anthropicKey,
+      .secretSet .openaiKey, .checkKey .openaiKey, .response 1 200 b!"{\"data\":[]}", .netError 2,
+      .checkKey .anthropicKey, .secretSet (.feature .elevenlabs), .checkKey (.feature .elevenlabs),
+      .secretSet (.feature .deepseek), .checkKey (.feature .deepseek), .secretSet (.feature .fireflies),
+      .checkKey (.feature .fireflies), .response 5 500 b!"{\"errors\":[]}", .checkKey .cloudToken,
+      .checkKey (.feature .serpapi)])
+  , evs (shown ++ [.checkKey .anthropicKey, .response 3 401 b!"{}"])
+    -- the relay: Linux only, no server set, a 32-byte hex topic, one poll pending, no secret
+  , evs ([.pollRelay b!"0123456789abcdef0123456789abcdef", .chooseLinux, .pollRelay b!"0123456789ABCDEF",
+      .pollRelay b!"0123456789abcdef0123456789abcdef", .pollRelay b!"0123456789abcdef0123456789abcdef",
+      .response 1 200 b!"{\"id\":\"x\",\"event\":\"message\",\"message\":\"203.0.113.7 tag\"}\n",
+      .pollRelay b!"0123456789abcdef0123456789abcdef", .netError 2,
+      .setLinuxServer b!"https://k7m2qx-203-0-113-7.sslip.io", .pollRelay b!"0123456789abcdef0123456789abcdef"])
+  , evs (ready .hetzner ++ [.pollRelay b!"0123456789abcdef0123456789abcdef"])
+    -- the keys: SETUP_KEYS with none yet, an empty first round, a late round with what came since
+  , evs (ready .hetzner ++ [.setAnswer .setupKeys b!"yes", create, .response 1 201 hetznerCreated,
+      .serverShown ipH, .sendKeys, .response 2 204 [], .secretSet (.feature .connectInApp),
+      .secretSet (.feature .deepseek), .sendKeysLate, .sendKeysLate, .response 3 500 [], .sendKeysLate,
+      .response 4 204 [], .sendKeysLate])
+    ++ [secret (.feature .connectInApp) b!"telegram.whatsapp.google", secret (.feature .connectInApp) b!"a b"]
     -- malformed events: unknown tags and codes, short, trailing bytes
   , [ [], [14, 0], [19], [99], [1], [1, 3], [1, 1, 0], [3, 7, 0, 0, 0, 0], [3, 1, 5, 0, 0, 0, 97],
       [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2], [15, 203, 0, 113], [200, 1, 0, 0, 0, 200],
-      [201, 1, 0, 0], [9, 9] ]
+      [201, 1, 0, 0], [9, 9], [24], [24, 99], [24, 2, 0], [25, 1, 0, 0], [26, 0], [27] ]
   ]
 
 /-! ## Pseudo-random sequences -/

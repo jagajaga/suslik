@@ -31,6 +31,12 @@ const EVENT_TAGS = {
   deleteStorageBox: 21,
   createSpacesKey: 22,
   deleteSpacesKey: 23,
+  // a key typed before Create, checked at its own service (the note carries the HTTP status only)
+  checkKey: 24,
+  // Linux, no server yet: the ntfy.sh topic the machine reports its address to
+  pollRelay: 25,
+  // the server asks for the "More features" keys a second time, late in the install
+  sendKeysLate: 26,
   response: 200,
   netError: 201,
 };
@@ -49,6 +55,8 @@ export const FEATURE_KEY_CODES = {
   // where backups go (backups.js; the server checks the bucket itself)
   BACKUP_S3_ENDPOINT: 26, BACKUP_S3_BUCKET: 27, BACKUP_S3_ACCESS_KEY: 28, BACKUP_S3_SECRET_KEY: 29,
   BACKUP_KIND: 30, BACKUP_SFTP_HOST: 31, BACKUP_SFTP_USER: 32,
+  // not a secret: the services the person chose to connect in the app later (`telegram.whatsapp.google`)
+  CONNECT_IN_APP: 33,
 };
 for (const [name, wireCode] of Object.entries(FEATURE_KEY_CODES)) SECRET_KEYS[name] = wireCode;
 // A secret key that only some builds have (the pre-release token) registers itself here.
@@ -67,6 +75,8 @@ const OPS = {
   1: 'checkToken', 2: 'catalogA', 3: 'catalogB', 4: 'create', 5: 'getServer',
   6: 'findServer', 7: 'delete', 8: 'status', 9: 'linuxAnswers', 10: 'signinCode', 11: 'retry', 12: 'keys',
   13: 'createBox', 14: 'getBox', 15: 'findBox', 16: 'deleteBox', 17: 'createSpacesKey', 18: 'deleteSpacesKey',
+  19: 'keyCheckAnthropic', 20: 'keyCheckOpenai', 21: 'keyCheckElevenlabs', 22: 'keyCheckDeepseek',
+  23: 'keyCheckFireflies', 24: 'relay', 25: 'keysLate',
 };
 // The op of a `storageBox` or `spacesKey` note, as the page reads it.
 const BOX_OPS = { 13: 'create', 14: 'get', 15: 'find', 16: 'delete' };
@@ -142,6 +152,8 @@ export function encodeEvent(ev) {
     case 'createStorageBox': w.text(ev.name); w.text(ev.place); break;
     case 'getStorageBox': case 'deleteStorageBox': w.text(ev.id); break;
     case 'createSpacesKey': w.text(ev.name); break;
+    case 'checkKey': w.u8(code(SECRET_KEYS, ev.key, 'secret')); break;
+    case 'pollRelay': w.text(ev.topic); break;
     case 'serverShown': for (const o of octets(ev.ip)) w.u8(o); break;
     case 'response': w.u32(ev.id); w.u16(ev.status); w.bytes(ev.body); break;
     case 'netError': w.u32(ev.id); break;
@@ -186,6 +198,12 @@ function opOf(table, c) {
   return table[c];
 }
 
+// The page's name of a secret kind, by its wire code.
+function secretName(c) {
+  for (const name of Object.keys(SECRET_KEYS)) if (SECRET_KEYS[name] === c) return name;
+  throw new RangeError(`wire: unknown secret ${c}`);
+}
+
 function readItem(r) {
   const kind = r.u8();
   switch (kind) {
@@ -218,6 +236,8 @@ function readItem(r) {
     case 14: return { kind: 'serverStopped' };
     case 15: return { kind: 'storageBox', op: opOf(BOX_OPS, r.u8()), status: r.u16(), body: lenientUtf8.decode(r.bytes()) };
     case 16: return { kind: 'spacesKey', op: opOf(SPACES_OPS, r.u8()), status: r.u16(), body: lenientUtf8.decode(r.bytes()) };
+    case 17: return { kind: 'keyChecked', key: secretName(r.u8()), status: r.u16() };
+    case 18: return { kind: 'relay', status: r.u16(), body: lenientUtf8.decode(r.bytes()) };
     default: throw new RangeError(`wire: unknown output kind ${kind}`);
   }
 }

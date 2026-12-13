@@ -40,6 +40,19 @@ export function createApi(gate) {
     deleteStorageBox: (id) => send({ kind: 'deleteStorageBox', id: String(id) }),
     createSpacesKey: (name) => send({ kind: 'createSpacesKey', name }),
     deleteSpacesKey: () => send({ kind: 'deleteSpacesKey' }),
+    // Check a key the user typed, before Create, in any mode: 'anthropicKey', 'openaiKey',
+    // 'ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY' or 'FIREFLIES_API_KEY', set first with setSecret. The
+    // gate sends it to its own service only, one check per key pending, and answers with
+    // on('keyChecked', ({ key, status }) => …): the HTTP status only, 0 for no answer.
+    checkKey: (key) => send({ kind: 'checkKey', key }),
+    // Linux, before an address is set: poll the ntfy.sh topic (32 [0-9a-f]) the machine reports to,
+    // one poll pending at a time, no secret in it. The answer: on('relay', ({ status, body }) => …),
+    // body the JSON lines as they came (at most 16 KiB). The page checks the message's HMAC, then
+    // calls setLinuxServer with the address, as if typed.
+    pollRelay: (topic) => send({ kind: 'pollRelay', topic }),
+    // The server asks for the "More features" keys a second time, late in the install: every key
+    // set by then, once (again after a failure). The answer: on('posted', { op: 'keysLate', status }).
+    sendKeysLate: () => send({ kind: 'sendKeysLate' }),
     /** Call `cb(note)` for every gate note of this kind; returns the unsubscribe function. */
     on: (kind, cb) => gate.onOutput((note) => { if (note.kind === kind) cb(note); }),
   };

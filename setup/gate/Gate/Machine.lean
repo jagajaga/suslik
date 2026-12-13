@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
-import Gate.Backup
+import Gate.Check
 
 /-!
 # The gate's state machine
@@ -40,6 +40,12 @@ Rules, each with tests in `GateTests/Machine.lean`:
   (`spacesKeyIssued`). A box is read or deleted, and a Spaces key deleted, only by the id the
   gate read from the provider's answer to its own create (`boxId`, `spacesKeyId`). Every answer
   goes back to the page as a note (`storageBox`, `spacesKey`).
+* key checks (`Gate.Check`): in any mode, a key the user gave may be checked at its own service,
+  one check pending per service; only the HTTP status comes back (`keyChecked`);
+* the relay (`Gate.Check`): in Linux mode while no server is set, the page may poll the ntfy.sh
+  topic it made up (32 `[0-9a-f]`), one poll pending at a time, with no secret in the request;
+  the answer comes back as it came, capped (`relay`). The gate takes nothing from it: the page
+  checks the message and types the address in (`setLinuxServer`) like the user would.
 -/
 
 /-! ## State, events and notes -/
@@ -82,6 +88,8 @@ structure State where
   resumeId : Option Bytes
   /-- The "More features" keys went to the server (`sendKeys`) and no failure came back. -/
   keysSent : Bool
+  /-- The late round of the keys (`sendKeysLate`) went to the server and no failure came back. -/
+  lateKeysSent : Bool
   /-- The new server's ssh public key for its Storage Box (`sshKeyOk`), as the page gave it. -/
   boxSshKey : Option Bytes
   /-- A Storage Box create was sent (a 4xx to it means no box, and allows another). -/
@@ -114,6 +122,7 @@ def State.init : State where
   createdName := []
   resumeId := none
   keysSent := false
+  lateKeysSent := false
   boxSshKey := none
   boxIssued := false
   boxName := []
@@ -148,6 +157,9 @@ inductive Event
   | retry
   /-- The server asked for the "More features" keys (status `action` `keys`): send them, once. -/
   | sendKeys
+  /-- The server asked for the keys a second time, late in the install (the person may have typed
+  more meanwhile): send every one given by then, once. -/
+  | sendKeysLate
   /-- The new server's ssh public key (from its status), for the Storage Box. Not a secret, and
   not an answer: it goes only into the box create. -/
   | setBoxSshKey (key : Bytes)
@@ -162,6 +174,10 @@ inductive Event
   | createSpacesKey (name : Bytes)
   /-- DigitalOcean: delete the Spaces key the gate made. -/
   | deleteSpacesKey
+  /-- Check the key `k` the user gave at its own service (`SecretKind.checkedAt`). -/
+  | checkKey (k : SecretKind)
+  /-- Linux, no server yet: poll the relay topic `topic` for the address the machine reported. -/
+  | pollRelay (topic : Bytes)
   | response (id : UInt32) (status : UInt16) (body : Bytes)
   | netError (id : UInt32)
 
@@ -193,6 +209,11 @@ inductive Note
   /-- The answer to a Spaces key call; status 0: no answer. A create's holds the new key's access
   and secret key, for the page to give to the server. -/
   | spacesKey (op : Op) (http : UInt16) (body : Bytes)
+  /-- The answer to a check of the key `k`: the HTTP status only, never the body; 0: no answer. -/
+  | keyChecked (k : SecretKind) (http : UInt16)
+  /-- The relay's answer, at most `relayCap` bytes of it; status 0: no answer. The page checks
+  the message; the gate takes nothing from it. -/
+  | relay (http : UInt16) (body : Bytes)
 
 abbrev Out := State × List Request × List Note
 
@@ -348,10 +369,10 @@ def limitFitsProvider (pub : List (AnswerKey × Bytes)) : Bool :=
     | none => false
   | _ => true
 
-/-- `SETUP_KEYS` is given exactly when a "More features" key is: the server waits for the keys
-only when some will come. -/
+/-- `SETUP_KEYS` is given whenever a "More features" key is (the server asks for the keys only
+then); it may also be given with none yet, as keys may be typed during the install. -/
 def setupKeysFit (s : State) : Bool :=
-  if present .setupKeys s.answers then anyFeature s.haveSecret else !anyFeature s.haveSecret
+  if present .setupKeys s.answers then true else !anyFeature s.haveSecret
 /-- `MEMORY_IMPORT_CAP` fits `AI_PROVIDER` (contract §1): dollars with a key provider, a share of the
 week with Claude's subscription; empty with any. -/
 def importCapFitsProvider (pub : List (AnswerKey × Bytes)) : Bool :=
@@ -731,15 +752,26 @@ def onRetry (s : State) : Out :=
   | some ip => let (s1, rs) := sendServer s ip .retry; (s1, rs, [])
   | none => ignore s b!"server not shown"
 
-/-- The "More features" keys, to the shown server only, once (again after a failure). -/
+/-- The "More features" keys given so far, to the shown server only, once (again after a
+failure). With none given the keys file is empty. -/
 def onSendKeys (s : State) : Out :=
   if s.keysSent then ignore s b!"keys already sent"
-  else if !anyFeature s.haveSecret then ignore s b!"no keys"
   else
     match shownIp s with
     | some ip =>
-      let (s1, rs) := sendServer s ip (.keys (keysFile s.haveSecret))
+      let (s1, rs) := sendServer s ip (.keys false (keysFile s.haveSecret))
       ({ s1 with keysSent := true }, rs, [])
+    | none => ignore s b!"server not shown"
+
+/-- The late round: every key given by now, to the shown server only, once (again after a
+failure); the same request as the first round. -/
+def onSendKeysLate (s : State) : Out :=
+  if s.lateKeysSent then ignore s b!"keys already sent"
+  else
+    match shownIp s with
+    | some ip =>
+      let (s1, rs) := sendServer s ip (.keys true (keysFile s.haveSecret))
+      ({ s1 with lateKeysSent := true }, rs, [])
     | none => ignore s b!"server not shown"
 
 /-! ## Backups -/
@@ -846,6 +878,35 @@ def onSpacesResponse (s : State) (op : Op) (st : UInt16) (body : Bytes) : Out :=
     if isOk st || st = 404 then ({ s with spacesKeyId := none }, [], n) else (s, [], n)
   | _ => (s, [], n)
 
+/-! ## Key checks and the relay -/
+
+/-- Sends a request that needs no provider and no server: a new id, `op` recorded as pending. -/
+def sendOther (s : State) (op : Op) (r : UInt32 → Request) : Out :=
+  let id := s.nextId
+  ({ s with nextId := id + 1, pending := (id, op) :: s.pending }, [r id], [])
+
+/-- Checks the key `k` at its own service; any mode, no server needed. One check per service
+pending at a time. -/
+def onCheckKey (s : State) (k : SecretKind) : Out :=
+  match k.checkedAt with
+  | none => refuse s b!"key check"
+  | some v =>
+    if !s.has k then refuse s b!"secret"
+    else if opPending (.keyCheck v) s.pending then ignore s b!"key check pending"
+    else sendOther s (.keyCheck v) (fun id => v.request id)
+
+/-- Linux mode, no server set: polls the relay topic, one poll pending at a time. -/
+def onPollRelay (s : State) (topic : Bytes) : Out :=
+  match s.mode with
+  | .linux =>
+    match s.server with
+    | some _ => ignore s b!"server already set"
+    | none =>
+      if !relayTopicOk topic then refuse s b!"topic"
+      else if opPending .relay s.pending then ignore s b!"relay poll pending"
+      else sendOther s .relay (fun id => relayRequest id topic)
+  | _ => ignore s b!"not in linux mode"
+
 /-! ## Responses -/
 
 /-- A response to a create, get or find: the server it describes replaces ours. -/
@@ -890,8 +951,11 @@ def onResponse (s : State) (op : Op) (d : Option ServerDomain) (st : UInt16) (bo
   | .signinCode => (s, [], [.posted .signinCode st])
   | .retry => (s, [], [.posted .retry st])
   | .keys => ({ s with keysSent := isOk st }, [], [.posted .keys st])
+  | .keysLate => ({ s with lateKeysSent := isOk st }, [], [.posted .keysLate st])
   | .createBox | .getBox | .findBox | .deleteBox => onBoxResponse s op st body
   | .createSpacesKey | .deleteSpacesKey => onSpacesResponse s op st body
+  | .keyCheck v => (s, [], [.keyChecked v.secret st])
+  | .relay => (s, [], [.relay st (takeBytes relayCap body)])
   | _ =>
     match s.mode with
     | .cloud p =>
@@ -915,6 +979,7 @@ def onNetError (s : State) (op : Op) : Out :=
   | .signinCode => (s, [], [.posted .signinCode 0])
   | .retry => (s, [], [.posted .retry 0])
   | .keys => ({ s with keysSent := false }, [], [.posted .keys 0])
+  | .keysLate => ({ s with lateKeysSent := false }, [], [.posted .keysLate 0])
   | .createBox =>
     match s.mode with
     | .cloud .hetzner =>
@@ -923,6 +988,8 @@ def onNetError (s : State) (op : Op) : Out :=
     | _ => (s, [], [.storageBox .createBox 0 []])
   | .getBox | .findBox | .deleteBox => (s, [], [.storageBox op 0 []])
   | .createSpacesKey | .deleteSpacesKey => (s, [], [.spacesKey op 0 []])
+  | .keyCheck v => (s, [], [.keyChecked v.secret 0])
+  | .relay => (s, [], [.relay 0 []])
   | .create =>
     match s.mode with
     | .cloud p =>
@@ -972,11 +1039,14 @@ def step (s : State) (e : Event) : State × List Request × List Note :=
   | .sendSigninCode => onSendSigninCode s
   | .retry => onRetry s
   | .sendKeys => onSendKeys s
+  | .sendKeysLate => onSendKeysLate s
   | .setBoxSshKey key => onSetBoxSshKey s key
   | .createStorageBox name location => onCreateStorageBox s name location
   | .getStorageBox id => onGetStorageBox s id
   | .deleteStorageBox id => onDeleteStorageBox s id
   | .createSpacesKey name => onCreateSpacesKey s name
   | .deleteSpacesKey => onDeleteSpacesKey s
+  | .checkKey k => onCheckKey s k
+  | .pollRelay topic => onPollRelay s topic
   | .response id st body => onResponseEvent s id st body
   | .netError id => onNetErrorEvent s id
