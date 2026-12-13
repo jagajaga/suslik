@@ -789,13 +789,6 @@ features:
     ios: missing
     gateway: "POST /api/v1/meetings/v1/recordings/:job_id/speakers/:n/name, GET /api/v1/meetings/v1/voices/:pid"
     ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
-  - id: people.voices.change_speaker
-    title: "Change a named speaker to someone else"
-    android: done
-    mac: done
-    ios: missing
-    gateway: "POST /api/v1/meetings/v1/recordings/:job_id/speakers/:n/name"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
   - id: people.voices.not_speaker
     title: "\"Not X\" / \"Not me\" on a named speaker"
     android: done
