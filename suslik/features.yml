@@ -682,17 +682,15 @@ features:
     title: "Transcript and player: play the recording, tap a line to play from there"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "GET /api/v1/meetings/v1/recordings/:job_id/detail, GET /api/v1/meetings/v1/recordings/:job_id/audio"
-    ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
   - id: meetings.people
     title: "The meeting's People tab: who spoke how much, with a voice sample"
     android: done
     mac: done
-    ios: missing
+    ios: done
+    ios_notes: "a voice's sample plays from the meeting's own audio; a named speaker opens their page"
     gateway: "GET /api/v1/meetings/v1/recordings/:job_id/detail, GET /api/v1/meetings/v1/recordings/:job_id/speakers/:n/sample"
-    ios_notes: "named speakers' names as text only"
-    ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
   - id: meetings.speaker_change
     title: "Change who a meeting's speaker is (Change… on a speaker in People, and on a line's speaker in the transcript): one of your people, you, a new name, or someone else / unknown, with a sample to hear; the meeting's transcript, summary attributions and talk time follow, swapping two speakers works, and no name becomes anyone's alias"
     android: partial
