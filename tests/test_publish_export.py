@@ -138,7 +138,11 @@ def clone(tmp_path):
     if subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True).returncode != 0:
         pytest.skip("not a git checkout")
     dest = tmp_path / "clone"
-    subprocess.run(["git", "clone", "-q", "--no-hardlinks", ROOT, str(dest)], check=True, capture_output=True)
+    # HEAD's commit only: the export reads HEAD alone, and a CI checkout may be a partial clone whose other refs
+    # name blobs it never fetched, which a full local clone cannot copy. file:// so --depth applies.
+    r = subprocess.run(["git", "clone", "-q", "--depth", "1", "--single-branch", f"file://{ROOT}", str(dest)],
+                       capture_output=True)
+    assert r.returncode == 0, r.stderr.decode("utf-8", "replace")[-1500:]
     return dest
 
 
