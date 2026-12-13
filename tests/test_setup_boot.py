@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The unattended boot driver: certificate, install, database, assistant, suslik. Every external effect
 (commands, TLS, sleeping, the clock, the sign-in) is a fake; nothing starts a container."""
+import hashlib
+import hmac
 import importlib.util
 import json
 import os
 import re
 import stat
+import urllib.parse
 
 import pytest
 
@@ -523,11 +526,230 @@ def test_setup_run_again_on_a_running_stack_frees_ports_80_and_443_first(tmp_pat
     assert v.fake.index("stop", "public-edge") == -1 and v.fake.index("docker", "run", sb.BOOT_EDGE) >= 0
 
 
-def test_subscription_provider_signs_in_during_assistant(tmp_path):
-    w = World(tmp_path, cloud=ANSWERS.replace("anthropic-key", "claude-subscription"))
+# -- the Claude subscription sign-in: redeemed the moment its code arrives, stored at the assistant step ------------------
+
+SUB_ANSWERS = ANSWERS.replace("anthropic-key", "claude-subscription").replace(f"ANTHROPIC_API_KEY={ANTHROPIC}\n", "")
+CLAUDE_TOKEN = "sk-ant-oat01-" + "T" * 90
+EARLY_STATE, EARLY_VERIFIER = "S" * 32, "V" * 64
+EARLY = f"page-auth-code#{EARLY_STATE}#{EARLY_VERIFIER}"
+
+
+def claude_world(tmp_path, answer=(200, {"access_token": CLAUDE_TOKEN}), cloud=SUB_ANSWERS):
+    """A World whose token endpoint is faked: each exchange is (its json, how many commands ran before it)."""
+    w = World(tmp_path, cloud=cloud)
+    w.exchanges = []
+    answers = list(answer) if isinstance(answer, list) else [answer]
+
+    def post(url, *, json=None, form=None):
+        assert url == sb.signin_mod.CLAUDE["token"]
+        w.exchanges.append((json, len(w.fake.calls)))
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+    w.boot.post = w.boot.claude.post = post
+    return w
+
+
+def _stored(w):
+    i = w.fake.index("paste-token")
+    return i, w.fake.calls[i]
+
+
+def _logs(w):
+    return "".join(p.read_text() for p in (w.private / "logs").iterdir())
+
+
+def test_the_pages_early_code_is_redeemed_at_once_and_stored_at_the_assistant_step(tmp_path):
+    w = claude_world(tmp_path)
+    w.setup.save_early_signin(EARLY)                  # the page sent it as soon as the server answered
     w.boot.run_from("certificate")
-    assert w.signed == ["claude"]
-    assert any(c[-3:] == ["ps", "-a", "--format"] or " ps -a" in " ".join(c) for c in w.fake.calls[:w.signed_at[0]])
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None and st["signin_early"] == "ok"
+    sent, ran = w.exchanges[0]
+    assert len(w.exchanges) == 1
+    assert sent["code"] == "page-auth-code" and sent["state"] == EARLY_STATE and sent["code_verifier"] == EARLY_VERIFIER
+    assert ran <= w.fake.index("--answers"), "redeemed during the certificate step, long before the assistant"
+    i, argv = _stored(w)
+    assert "openclaw-gateway" in argv and i > w.fake.index("--answers") and CLAUDE_TOKEN not in " ".join(argv)
+    assert CLAUDE_TOKEN in w.boot.secrets and CLAUDE_TOKEN not in _logs(w)
+    assert not any(CLAUDE_TOKEN in p.read_text(errors="replace") for p in w.state.iterdir() if p.is_file())
+    assert st["action"] is None
+    # once signed in, a second early code is refused (status.py answers 409)
+    with pytest.raises(FileExistsError):
+        w.setup.save_early_signin(EARLY)
+
+
+def test_an_early_code_claude_refuses_falls_back_to_the_sign_in_action_shown_right_after_the_certificate(tmp_path):
+    w = claude_world(tmp_path, answer=[(400, {"error": "invalid_grant"}), (200, {"access_token": CLAUDE_TOKEN})])
+    w.setup.save_early_signin(EARLY)                  # stale: Claude refuses it
+    shown = []
+
+    def paste(argv):
+        a = w.setup.action()
+        if a and a.get("kind") == "sign-in" and not shown:
+            shown.append((a, len(w.fake.calls)))
+            state = urllib.parse.parse_qs(urllib.parse.urlsplit(a["url"]).query)["state"][0]
+            w.setup.save_signin_code(f"the-pasted-code#{state}")
+        return None
+    w.fake.rules.append((lambda argv: True, paste))
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["signin_early"] == "failed" and st["done"] is True and st["failed"] is None
+    action, at = shown[0]
+    assert action["provider"] == "claude-subscription" and action["needs_code"] is True
+    assert at - 1 <= w.fake.index("--answers"), "the action shows from the certificate on, not after the install"
+    assert [e[0]["code"] for e in w.exchanges] == ["page-auth-code", "the-pasted-code"]
+    assert w.exchanges[1][1] < w.fake.index("openclaw-gateway"), "redeemed during the install"
+    assert _stored(w)[0] > 0 and st["action"] is None
+
+
+def test_without_an_early_code_the_page_path_shows_the_action_as_soon_as_the_answers_are_in(tmp_path):
+    w = claude_world(tmp_path, cloud=None)
+    w.boot.claude.tick()
+    assert w.setup.action() is None, "the provider is not known before the answers"
+    w.boot.given = sb.installer.parse_env(SUB_ANSWERS)
+    w.boot._want_signin(w.boot.given)
+    a = w.setup.action()
+    assert a["kind"] == "sign-in" and a["expires"] == w.t[0] + sb.signin_mod.CLAUDE_WAIT_S
+    # the keys action takes its place for a moment, and the sign-in comes back after it
+    w.boot.claude.pause()
+    w.setup.set_action({"kind": "keys"})
+    w.boot.claude.tick()
+    assert w.setup.action() == {"kind": "keys"}
+    w.boot.claude.want()
+    assert w.setup.action()["url"] == a["url"]
+    # an early code that arrives now still wins, and takes the action down
+    w.setup.save_early_signin(EARLY)
+    w.boot.claude.tick()
+    assert w.setup.action() is None and w.boot.claude.token == CLAUDE_TOKEN
+    assert w.setup.status(0)["signin_early"] == "ok"
+
+
+def test_a_refused_pasted_code_gives_a_new_link_and_says_why(tmp_path):
+    w = claude_world(tmp_path, answer=(400, {}))
+    w.boot.claude.want()
+    first = w.setup.action()
+    state = urllib.parse.parse_qs(urllib.parse.urlsplit(first["url"]).query)["state"][0]
+    w.setup.save_signin_code(f"wrong#{state}")
+    w.boot.claude.tick()
+    again = w.setup.action()
+    assert again["url"] != first["url"] and again["error"].startswith("Claude refused the code")
+    w.setup.save_signin_code("from-another#sign-in")          # another sign-in's code: the same link stays
+    w.boot.claude.tick()
+    assert w.setup.action()["url"] == again["url"] and "another sign-in" in w.setup.action()["error"]
+
+
+def test_no_sign_in_at_all_fails_the_assistant_step_after_30_minutes(tmp_path):
+    w = claude_world(tmp_path)
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["failed"]["step"] == "assistant" and "No sign-in arrived within 30 minutes" in st["failed"]["message"]
+    assert st["action"]["kind"] == "sign-in"
+    assert w.fake.index("paste-token") == -1
+
+
+def test_the_watch_thread_redeems_a_code_whatever_step_runs(tmp_path):
+    import threading
+    import time as _time
+    w = claude_world(tmp_path)
+    w.boot.watch_signin(sleep=lambda s: _time.sleep(0.01))
+    try:
+        w.setup.save_early_signin(EARLY)
+        deadline = _time.time() + 5
+        while w.boot.claude.token is None and _time.time() < deadline:
+            _time.sleep(0.01)
+        assert w.boot.claude.token == CLAUDE_TOKEN
+    finally:
+        w.boot.watching = False
+
+
+# -- the Linux command reports its address to the page (ntfy.sh) ----------------------------------------------------------
+
+def test_relay_test_vectors():
+    assert sb.relay_topic(CODE) == hashlib.sha256(("suslik-relay-topic\n" + CODE).encode()).hexdigest()[:32]
+    addr = "https://k7m2qx-203-0-113-7.sslip.io"
+    assert sb.relay_mac(CODE, addr) == hmac.new(CODE.encode(), ("suslik-relay\n" + addr).encode(), hashlib.sha256).hexdigest()
+    assert json.loads(sb.relay_body(CODE, addr)) == {"v": 1, "address": addr, "mac": sb.relay_mac(CODE, addr)}
+    assert sb.relay_body(CODE, addr).startswith('{"v":1,"address":"https://')
+    # the vectors the page is tested against (setup/src)
+    assert sb.relay_topic("A" * 52) == "f961b74dc39258180de7585cd430429c"
+    assert sb.relay_mac("A" * 52, "https://k7m2qx-203-0-113-7.sslip.io") == "c380cf75a7912b0b3037871e35b57ad355d4d7765830b9cebdeea8c1f33cfdcf"
+    assert sb.relay_topic(CODE) == "0b1ed582b1f52ab10f00700a7047ded6"
+    assert sb.relay_mac(CODE, "https://home.example.com") == "4c9ac2f6be43553af10874b96cb1d106ef5892779190567e5be86fe3a6429d9a"
+
+
+def report_world(tmp_path, probe=(200,), posted=(200,)):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.probes, w.posts = [], []
+    probes, posts = list(probe), list(posted)
+    w.boot.report_address = "https://k7m2qx-203-0-113-7.sslip.io"
+    w.boot.status_probe = lambda name, code, port: w.probes.append((name, code, port, len(w.fake.calls))) or (
+        probes.pop(0) if len(probes) > 1 else probes[0])
+    w.boot.relay_post = lambda url, body: w.posts.append((url, body)) or (posts.pop(0) if len(posts) > 1 else posts[0])
+    return w
+
+
+def test_the_address_is_sent_once_the_status_endpoint_answers_on_its_name(tmp_path):
+    w = report_world(tmp_path, probe=(0, 0, 200))
+    w.boot.run_from("certificate")
+    assert [p[:3] for p in w.probes] == [("k7m2qx-203-0-113-7.sslip.io", CODE, None)] * 3
+    assert w.probes[-1][3] <= w.fake.index("--answers"), "right after the certificate"
+    assert w.posts == [(f"https://ntfy.sh/{sb.relay_topic(CODE)}",
+                        sb.relay_body(CODE, "https://k7m2qx-203-0-113-7.sslip.io"))]
+    assert CODE not in _logs(w)
+    assert w.setup.status(0)["done"] is True
+
+
+def test_a_relay_that_fails_is_tried_a_few_times_and_never_stops_setup(tmp_path):
+    w = report_world(tmp_path, posted=(0,))
+    w.boot.run_from("certificate")
+    assert len(w.posts) == sb.RELAY_TRIES and w.setup.status(0)["done"] is True
+    w = report_world(tmp_path / "down", probe=(0,))
+    w.boot.run_from("certificate")
+    assert len(w.probes) == sb.RELAY_PROBES and w.posts == [] and w.setup.status(0)["done"] is True
+    w = report_world(tmp_path / "boom")
+    w.boot.relay_post = lambda url, body: 1 / 0
+    w.boot.run_from("certificate")
+    assert w.setup.status(0)["done"] is True
+
+
+def test_no_report_address_sends_nothing(tmp_path):
+    w = report_world(tmp_path)
+    w.boot.report_address = ""
+    w.boot.run_from("certificate")
+    assert w.probes == [] and w.posts == []
+
+
+def test_a_public_name_from_setup_sh_names_the_server_behind_nat(tmp_path):
+    w = World(tmp_path, names=("home.example.com",), cloud=ANSWERS)
+    w.boot.given_public_name = "home.example.com"
+    w.fake.rules.append((lambda a: a[:2] == ["ip", "-4"], (0, "1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.2.15 uid 0\n")))
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["result"]["server_url"] == "https://home.example.com"
+
+
+def test_main_passes_the_public_name_and_the_report_address_and_refuses_bad_ones(tmp_path, monkeypatch):
+    seen = {}
+
+    class FakeBoot:
+        def __init__(self, setup, code, *a, public_name="", report_address="", **kw):
+            seen.update(public_name=public_name, report_address=report_address)
+            self.watching = False
+
+        def watch_signin(self):
+            seen["watched"] = True
+
+        def run_from(self, step):
+            pass
+    monkeypatch.setattr(sb, "Boot", FakeBoot)
+    for args, rc in [(["--public-name", "home.example.com", "--report-address", "https://home.example.com"], 0),
+                     (["--public-name", "not a name"], 2), (["--report-address", "http://x.example.com"], 2)]:
+        state = tmp_path / str(len(seen)) / "state"
+        state.parent.mkdir(parents=True, exist_ok=True)
+        code = tmp_path / "code"
+        code.write_text(CODE)
+        assert sb.main(["--state", str(state), "--code-file", str(code), *args]) == rc
+    assert seen["public_name"] == "home.example.com" and seen["report_address"] == "https://home.example.com"
+    assert seen["watched"] is True
 
 
 def test_chatgpt_signin_failure_is_a_failed_retryable_assistant_step(tmp_path):
@@ -1245,7 +1467,8 @@ FF_KEY = "ff_SECRETSECRETSECRET.1"
 
 
 # the features a key switches on: where backups go is a key too, never a feature that is "off"
-FEATURES = [k for k in status.FEATURE_KEYS if k not in status.BACKUP_KEYS]
+# (and CONNECT_IN_APP, the services to finish in the app, is no feature either)
+FEATURES = [k for k in status.FEATURE_KEYS if k not in status.BACKUP_KEYS and k != status.CONNECT_KEY]
 
 
 def _answers_files(w):
@@ -1309,9 +1532,75 @@ def test_only_feature_keys_are_taken_from_the_keys_file(tmp_path):
     assert w.boot._keys({"SETUP_KEYS": "yes"}) == {"FIREFLIES_API_KEY": FF_KEY}
 
 
+def test_connect_in_app_becomes_a_setting_of_known_shape_never_a_secret_or_a_feature_off(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS + "SETUP_KEYS=yes\n")
+    w.boot.server_name = w.boot.public_name = "203-0-113-7.sslip.io"
+    files = _answers_files(w)
+    w.on_sleep = [lambda: None, lambda: w.setup.save_keys("CONNECT_IN_APP=telegram.Whatsapp.whatsapp.telegram.slack\nSERPAPI_KEY=serp-1\n")]
+    w.boot.install()
+    text = files[0]
+    assert "CONNECT_IN_APP=" not in text.replace("SETUP_CONNECT_IN_APP=", "")
+    assert "SETUP_CONNECT_IN_APP=telegram,whatsapp,slack\n" in text
+    _, settings, secrets = installer.split_answers(status.parse_env(text))
+    assert settings["SETUP_CONNECT_IN_APP"] == "telegram,whatsapp,slack" and not any("CONNECT" in k for k in secrets)
+    off = [line for line in text.splitlines() if line.startswith("SETUP_FEATURES_OFF=")][0]
+    assert "CONNECT_IN_APP" not in off and "SERPAPI_KEY" not in off
+    assert "telegram.Whatsapp.whatsapp.telegram.slack" not in w.boot.secrets
+
+
+def test_connect_in_app_ids_are_kept_in_order_once_and_only_when_shaped_like_one():
+    assert status.connect_ids("gmail.calendar.gmail..Bad.x_y.ext-google-drive") == ["gmail", "calendar", "ext-google-drive"]
+    assert status.connect_ids("") == [] and status.connect_ids(None) == []
+    assert len(status.connect_ids(".".join(f"s{i}" for i in range(40)))) == status.CONNECT_MAX
+
+
+def test_no_connect_in_app_leaves_an_empty_setting_and_no_feature_off(tmp_path):
+    w = World(tmp_path, cloud=ANSWERS)
+    files = _answers_files(w)
+    w.boot.run_from("certificate")
+    assert "SETUP_CONNECT_IN_APP=\n" in files[0]
+    assert "CONNECT_IN_APP" not in w.setup.status(0)["result"]["features_off"]
+
+
+TOKEN = "Abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE"
+
+
+GOOGLE_CLIENT = {"GOOGLE_OAUTH_CLIENT_ID": "1234-abcdef.apps.googleusercontent.com", "GOOGLE_OAUTH_CLIENT_SECRET": "GOCSPX-x"}
+
+
+def _with_secrets(monkeypatch, values):
+    """secrets.env as the installer left it (the World's root is this checkout: nothing is written there)."""
+    read = sb._read_env
+    monkeypatch.setattr(sb, "_read_env", lambda path: dict(values) if path.endswith("secrets.env") else read(path))
+
+
+def test_a_google_client_gets_a_one_time_link_through_the_server_in_the_result(tmp_path, monkeypatch):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.fake.rules.append((lambda argv: "setup-link" in argv, (0, json.dumps({"token": TOKEN, "expires": 1795003600}) + "\n")))
+    _with_secrets(monkeypatch, GOOGLE_CLIENT)
+    w.boot.run_from("certificate")
+    result = w.setup.status(0)["result"]
+    assert result["connect_links"] == {"google": f"https://{w.boot.server_name}/api/v1/connect/google/from-setup?t={TOKEN}"}
+    assert TOKEN in w.boot.secrets          # redacted from any log tail, as a key is
+
+
+def test_no_google_client_or_no_token_means_no_link_and_setup_goes_on(tmp_path, monkeypatch):
+    w = World(tmp_path / "none", cloud=ANSWERS)
+    _with_secrets(monkeypatch, {"GOOGLE_OAUTH_CLIENT_ID": GOOGLE_CLIENT["GOOGLE_OAUTH_CLIENT_ID"]})
+    w.boot.run_from("certificate")
+    assert "connect_links" not in w.setup.status(0)["result"]
+    assert w.fake.index("setup-link") == -1, "half a client: the server is not even asked"
+    for i, answer in enumerate([(1, "boom\n"), (0, json.dumps({"token": "short"}) + "\n"), (0, "not json\n")]):
+        w = World(tmp_path / f"answer-{i}", cloud=ANSWERS)
+        w.fake.rules.append((lambda argv: "setup-link" in argv, answer))
+        _with_secrets(monkeypatch, GOOGLE_CLIENT)
+        w.boot.run_from("certificate")
+        st = w.setup.status(0)
+        assert st["done"] is True and st["failed"] is None and "connect_links" not in st["result"], answer
+
+
 def test_the_secret_names_that_do_not_look_like_secrets_still_go_to_secrets_env():
-    # where backups go never reaches the installer, nor CONNECT_IN_APP (the services to finish in the app, no key)
-    for name in ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID") + tuple(k for k in FEATURES if k != "CONNECT_IN_APP"):
+    for name in ("GOOGLE_OAUTH_CLIENT_ID", "TG_API_ID") + tuple(FEATURES):   # where backups go never reaches the installer
         assert installer.is_secret(name), name
 
 
@@ -1632,3 +1921,121 @@ def test_the_result_says_automatic_updates_are_on(tmp_path, monkeypatch):
     monkeypatch.setattr(sb.Boot, "auto_update", lambda self, s: "on" if s.get("AUTO_UPDATE") == "on" else "")
     w.boot.run_from("certificate")
     assert w.setup.status(0)["result"]["auto_update"] == "on"
+
+
+# -- the backup key on the done screen ------------------------------------------------------------------------------------
+
+BACKUP_PASSWORD = "Abcdefgh" * 4 + "Zz9"
+
+
+def test_with_backups_on_the_result_carries_the_backup_key_in_groups_and_no_log_does(tmp_path, monkeypatch):
+    w = backup_world(tmp_path, status_file={"last_backup_result": "ok", "last_restore_result": "ok"})
+    pw = w.data / "backups" / "config" / "restic-password"
+    pw.parent.mkdir(parents=True, exist_ok=True)
+    pw.write_text(BACKUP_PASSWORD + "\n")
+    monkeypatch.setattr(sb, "_read_env", lambda p: {**w.read_env(p), "STACK_LAYOUT": "hardened"}
+                        if p.endswith(os.path.join("config", "instance.env")) else w.read_env(p))
+    w.boot.run_from("certificate")
+    result = w.setup.status(0)["result"]
+    assert result["backup_key"] == "Abcdefgh Abcdefgh Abcdefgh Abcdefgh Zz9"
+    assert BACKUP_PASSWORD in w.boot.secrets and result["backup_key"] in w.boot.secrets
+    assert "Abcdefgh" not in _logs(w)
+    assert sb.redact(f"x {BACKUP_PASSWORD} {result['backup_key']}", w.boot.secrets) == "x [hidden] [hidden]"
+
+
+def test_with_backups_off_or_no_readable_key_there_is_no_backup_key(tmp_path, monkeypatch):
+    w = World(tmp_path, cloud=ANSWERS)
+    w.boot.run_from("certificate")
+    assert "backup_key" not in w.setup.status(0)["result"]
+    w = backup_world(tmp_path / "nokey", status_file={"last_backup_result": "ok", "last_restore_result": "ok"})
+    monkeypatch.setattr(sb, "_read_env", lambda p: {**w.read_env(p), "STACK_LAYOUT": "hardened"}
+                        if p.endswith(os.path.join("config", "instance.env")) else w.read_env(p))
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and "backup_key" not in st["result"]
+
+
+# -- the late round of the "More features" keys (the page's "Connect your services", typed during the install) -----------
+
+def late_world(tmp_path, first="", late=None):
+    """SETUP_KEYS=yes: the first round sends `first` (may be empty), the late round `late` (None: never comes)."""
+    w = World(tmp_path, cloud=ANSWERS + "SETUP_KEYS=yes\n")
+    w.seen = []
+
+    def page(argv):
+        a = w.setup.action()
+        if a and a.get("kind") == "keys" and a not in w.seen:
+            w.seen.append(a)
+            if not a.get("late"):
+                w.setup.save_keys(first)
+            elif late is not None:
+                w.setup.save_keys(late)
+        return None
+    w.fake.rules.append((lambda argv: True, page))
+    sleep = w.boot.sleep
+    w.boot.sleep = lambda secs: (page(None), sleep(secs))[1]      # the page answers while setup waits
+    return w
+
+
+def test_an_empty_first_round_is_nothing_now_and_setup_goes_on(tmp_path):
+    w = late_world(tmp_path, first="", late="")
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None
+    assert w.seen == [{"kind": "keys"}, {"kind": "keys", "late": True}]
+    assert w.boot.keys == {} and st["result"]["features_off"] == FEATURES
+    assert not any(c[1:2] == ["secret"] for c in w.fake.calls)
+
+
+def test_late_keys_are_saved_on_stdin_and_the_services_restart_with_them(tmp_path):
+    w = late_world(tmp_path, first=f"FIREFLIES_API_KEY={FF_KEY}\n",
+                   late=f"FIREFLIES_API_KEY={FF_KEY}\nSERPAPI_KEY=serp-late-1\nCONNECT_IN_APP=telegram.whatsapp.google\n")
+    settings = tmp_path / "instance.env"
+    settings.write_text("PUID=1000\nSETUP_CONNECT_IN_APP=old\n")
+    settings.chmod(0o640)
+    w.boot.settings_path = str(settings)
+    inputs = []
+    real = w.fake.__call__
+    def run(argv, input=None):
+        inputs.append((list(argv), input))
+        return real(argv, input)
+    w.boot.run = run
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None and st["action"] is None
+    saved = [(a, i) for a, i in inputs if a[1:2] == ["secret"]]
+    assert saved == [([os.path.join(ROOT, "install"), "secret", "SERPAPI_KEY", "--no-start"], "serp-late-1\n")], \
+        "only the new one, the unchanged one is not saved again, CONNECT_IN_APP never"
+    saved_at = w.fake.index("secret", "SERPAPI_KEY")
+    init = w.fake.index("stack-init.py", start=saved_at)
+    up = w.fake.index("up", "-d", start=saved_at)
+    assert saved_at < init < up < w.fake.index("setup-owner"), "rendered and restarted with the key before the owner"
+    assert "serp-late-1" in w.boot.secrets and "serp-late-1" not in _logs(w)
+    assert st["result"]["connect_in_app"] == "telegram.whatsapp.google"
+    assert "CONNECT_IN_APP" not in st["result"]["features_off"]
+    assert w.seen[-1] == {"kind": "keys", "late": True}
+    # chosen during the install: the setting the app's Inbox items come from, written before the restart, the rest kept
+    assert settings.read_text() == "PUID=1000\nSETUP_CONNECT_IN_APP=telegram,whatsapp,google\n"
+    assert oct(settings.stat().st_mode & 0o777) == "0o640"
+
+
+def test_late_keys_that_never_come_leave_setup_to_finish_after_20_minutes(tmp_path):
+    w = late_world(tmp_path, first="SERPAPI_KEY=serp-1\n", late=None)
+    w.boot.run_from("certificate")
+    st = w.setup.status(0)
+    assert st["done"] is True and st["failed"] is None and st["action"] is None
+    assert w.seen[-1] == {"kind": "keys", "late": True}
+    assert "the late keys did not arrive" in (w.private / "logs" / "suslik.log").read_text()
+    assert not any(c[1:2] == ["secret"] for c in w.fake.calls)
+
+
+def test_connect_in_app_is_never_a_secret_or_off_only_the_inbox_setting(tmp_path):
+    w = late_world(tmp_path, first="CONNECT_IN_APP=telegram\n", late="")
+    files = _answers_files(w)
+    w.boot.run_from("certificate")
+    # only as SETUP_CONNECT_IN_APP, the setting the app's Inbox items come from; never the key itself, never off
+    assert files and all("\nCONNECT_IN_APP" not in "\n" + t for t in files)
+    assert all("SETUP_CONNECT_IN_APP=telegram\n" in t for t in files)
+    assert all("CONNECT_IN_APP" not in line for t in files for line in t.splitlines() if line.startswith("SETUP_FEATURES_OFF="))
+    assert w.setup.status(0)["result"]["connect_in_app"] == "telegram"
+    assert "telegram" not in w.boot.secrets

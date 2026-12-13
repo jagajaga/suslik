@@ -2,7 +2,7 @@
 // The Cloud card: pick Hetzner, DigitalOcean or another provider, check a token, pick a region and
 // a size, create the server. Everything that touches the network goes through the injected gate api.
 import { newNamePrefix, newSetupCode } from './base32.js';
-import { defaultSize, doCatalog, hetznerCatalog, parseBody, sizesIn } from './catalog.js';
+import { defaultSize, doCatalog, hetznerCatalog, parseBody, regionForTimeZone, sizesIn } from './catalog.js';
 import { clearResume, loadResume, saveResume } from './resume.js';
 import { anchor } from './links.js';
 import { menu } from './paths.js';
@@ -62,7 +62,13 @@ export function refusalCopy(what) {
   return 'The page could not send this (' + what + '). Reload the page and try again.';
 }
 
-export const TOKEN_ADVICE = 'Create the token in a fresh project, and revoke it after setup.';
+// Why the token is made the way the steps say: as little as it can do, for as short as it can. Neither provider lets a
+// page delete a token (Hetzner's API has no tokens at all; DigitalOcean's lists none, and its OAuth revoke cannot be
+// called from a browser), so a Hetzner token is kept to one project, and a DigitalOcean one expires by itself.
+export const TOKEN_ADVICE = {
+  hetzner: 'A token works only in its own project, so the new project keeps your other servers out of its reach.',
+  digitalocean: 'With Expiration 30 days, the token stops working by itself; you can delete it sooner.',
+};
 
 // Where the token is made, click by click in that console's own words, and the page that opens there.
 export const CLOUD_TOKEN_HOW = {
@@ -76,17 +82,10 @@ export const CLOUD_TOKEN_HOW = {
   digitalocean: { site: 'DigitalOcean', url: 'https://cloud.digitalocean.com/account/api/tokens', steps: [
     'Sign in, or sign up and add a payment card.',
     `In the menu on the left: ${menu('API', 'Tokens', 'Generate New Token')}.`,
-    'Name it Suslik, choose Full Access (read and write), and click Generate Token.',
+    'Name it Suslik, set Expiration to 30 days, choose Full Access, and click Generate Token.',
     'Copy the token. DigitalOcean shows it only once.',
   ] },
 };
-
-export function cloudHowTo(provider) {
-  if (provider === 'hetzner') {
-    return 'In the Hetzner Cloud console open a new project, then Security, API tokens, Generate API token with Read & Write access, and paste it here.';
-  }
-  return 'In the DigitalOcean control panel open a new project, then API, Generate New Token with Read & Write scope, and paste it here.';
-}
 
 // True when the provider definitively refused a create, so no server exists (a lost response,
 // a 5xx, status 0 or a 2xx the gate could not read may still have created one).
@@ -121,6 +120,7 @@ export function cloudNext(phase, event) {
 }
 
 const LOOKUP_EVERY_MS = 5000;
+const TOKEN_SETTLE_MS = 500;
 const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
@@ -262,8 +262,18 @@ export function renderCloud(deps) {
       testid: 'cloud-token',
       secret: true,
       value: token,
-      onInput: (v) => { token = v; },
+      onInput: (v) => { token = v; autoCheck(); },
     });
+  }
+
+  // A pasted token is checked by itself once typing stops: no button to find. A resume waits for its own buttons.
+  let autoTimer = null;
+  function autoCheck() {
+    if (autoTimer !== null) autoTimer();
+    autoTimer = null;
+    const t = token.trim();
+    if (known !== null || phase !== 'token' || t.length < 20 || tokenProblem(t) !== null || t === checkedToken) return;
+    autoTimer = later(() => { autoTimer = null; if (phase === 'token' && token.trim() === t) sendToken(() => api.checkToken()); }, TOKEN_SETTLE_MS);
   }
 
   function terminalLink() {
@@ -282,7 +292,7 @@ export function renderCloud(deps) {
     }
     const visit = anchor('Open ' + how.site, how.url);
     if (visit) visit.className = 'button quiet open-site';
-    return block('key-how', [para('Make a token at ' + providerName(provider) + ':', 'field-caption'), list, visit, para('Then come back to this tab and paste it below. ' + TOKEN_ADVICE, 'note')]);
+    return block('key-how', [para('Make a token at ' + providerName(provider) + ':', 'field-caption'), list, visit, para('Then come back to this tab and paste it below. ' + TOKEN_ADVICE[provider], 'note')]);
   }
 
   function tokenStep() {
@@ -526,6 +536,8 @@ export function renderCloud(deps) {
   }
 
   api.on('tokenOk', () => {
+    // Kept for this tab only (vault.js), so a reload after Create resumes without asking for it again.
+    if (deps.vault) { deps.vault.set('cloudProvider', provider); deps.vault.set('cloudToken', checkedToken); }
     go('tokenOk');
     if (phase === 'catalog') api.loadCatalog();
   });
@@ -543,7 +555,8 @@ export function renderCloud(deps) {
       fail('The provider sent a catalog this page could not read.');
       return;
     }
-    region = catalog.regions.length > 0 ? catalog.regions[0].id : '';
+    region = regionForTimeZone(catalog.regions, deps.timeZone ? deps.timeZone() : '');
+    if (deps.onRegion) deps.onRegion(region);
     size = defaultSize(catalog.sizes, region) ?? '';
     parts = [null, null];
     go('catalogReady');
@@ -645,6 +658,13 @@ export function renderCloud(deps) {
     if (ctx.setupCode) api.setSecret('setupCode', ctx.setupCode);
     if (ctx.namePrefix) api.setAnswer('namePrefix', ctx.namePrefix);
     holds(true);
+    // The token this tab kept (vault.js): resume at once, with nothing to type.
+    const kept = deps.vault && deps.vault.get('cloudProvider') === known.provider ? deps.vault.get('cloudToken') : '';
+    if (kept !== '' && tokenProblem(kept) === null) {
+      token = kept;
+      notice = 'Reconnecting to ' + known.serverName + '…';
+      later(() => { if (phase === 'token' && known !== null) sendToken(() => api.resume(known.serverId ?? '', known.serverName)); }, 0);
+    }
   }
   if (deps.onAnswersChange) deps.onAnswersChange(answersChanged);
   if (deps.onControl) deps.onControl({ again });

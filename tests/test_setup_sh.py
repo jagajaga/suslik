@@ -437,28 +437,86 @@ def test_no_public_address_still_names_the_prefix(env, tmp_path):
 
 
 @pytest.mark.parametrize("ip", ["10.0.2.15", "192.168.1.20", "172.20.0.5", "100.64.3.4", "100.127.0.1"])
-def test_a_private_address_stops_before_the_handover_and_says_what_to_do(env, tmp_path, ip):
+def test_a_private_address_stops_before_the_handover_and_prints_the_command_with_the_flag(env, tmp_path, ip):
     (tmp_path / "bin" / "ip").write_text(f'#!/bin/sh\necho "1.1.1.1 via 10.0.0.1 dev eth0 src {ip} uid 0"\n')
     (env.tmp / "name-prefix").write_text("k7m2qx\n")
     r = run(env, CODE)
     assert r.returncode == 1
     assert "Paste this address" not in r.stdout and "would run: python3" not in r.stdout
     assert f"address, {ip}, is private" in r.stderr
-    assert str(env.tmp / "answers.env") in r.stderr
-    assert "/docs/INSTALL.md#from-the-setup-page-or-one-command" in r.stderr
-    # the two lines it prints work as printed (the answers file is root's: with sudo), once the address is filled in
+    assert "/docs/INSTALL.md#behind-a-router-or-a-clouds-nat" in r.stderr
+    assert CODE not in r.stderr and CODE not in r.stdout            # the code is never printed
     lines = [line.strip() for line in r.stderr.splitlines() if line.startswith("  ")]
-    assert lines[0] == "PUBLIC_IP=<public IPv4 address>" and "| sudo tee -a " in lines[1]
-    (tmp_path / "bin" / "sudo").write_text('#!/bin/sh\nexec "$@"\n')
-    (tmp_path / "bin" / "sudo").chmod(0o755)
-    script = "\n".join([lines[0].replace("<public IPv4 address>", "203.0.113.9"), lines[1]])
-    done = subprocess.run(["sh", "-c", script], env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"},
-                          capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
-    assert (env.tmp / "answers.env").read_text() == "SUSLIK_PUBLIC_NAME=k7m2qx-203-0-113-9.sslip.io\n"
-    again = run(env, CODE)                               # and setup.sh takes that name on the next run
+    assert lines == ["sudo sh setup.sh <setup code> --public-ip <public IPv4 address>"]
+    assert "tee" not in r.stderr and str(env.tmp / "answers.env") not in r.stderr   # no root file to edit by hand
+    # the command as printed, with the address filled in, sets the machine up under its public name
+    again = run(env, CODE, "--public-ip", "203.0.113.9")
     assert again.returncode == 0, again.stderr
-    assert "Paste this address into the setup page: https://k7m2qx-203-0-113-9.sslip.io" in again.stdout
+    assert "Paste this address into the setup page: https://k7m2qx-203-0-113-9.sslip.io\n" in again.stdout
+    assert "--public-name k7m2qx-203-0-113-9.sslip.io" in again.stdout
+    assert "--report-address https://k7m2qx-203-0-113-9.sslip.io" in again.stdout
+    assert not (env.tmp / "answers.env").exists()
+
+
+def test_the_public_address_seen_from_the_internet_is_filled_in(env, tmp_path):
+    (tmp_path / "bin" / "ip").write_text('#!/bin/sh\necho "1.1.1.1 via 10.0.0.1 dev eth0 src 10.0.2.15 uid 0"\n')
+    (tmp_path / "bin" / "curl").write_text('#!/bin/sh\ncase "$*" in *api.ipify.org*) printf 198.51.100.4 ;; esac\n')
+    r = run(env, CODE)
+    assert r.returncode == 1
+    assert "  sudo sh setup.sh <setup code> --public-ip 198.51.100.4\n" in r.stderr
+
+
+def test_a_public_name_flag_is_the_address_printed(env, tmp_path):
+    (tmp_path / "bin" / "ip").write_text('#!/bin/sh\necho "1.1.1.1 via 10.0.2.2 dev ens3 src 10.0.2.15 uid 0"\n')
+    r = run(env, CODE, "--public-name", "Home.Example.com", "--no-report")
+    assert r.returncode == 0, r.stderr
+    assert "Paste this address into the setup page: https://home.example.com\n" in r.stdout
+    assert "--public-name home.example.com" in r.stdout and "--report-address" not in r.stdout
+    assert "tells the setup page" not in r.stdout
+
+
+@pytest.mark.parametrize("args, says", [
+    (["--public-ip", "10.0.0.7"], "not a public IPv4 address"),
+    (["--public-ip", "203.0.113.999"], "not a public IPv4 address"),
+    (["--public-name", "bad_name"], "not a host name"),
+    (["--public-ip", "203.0.113.7", "--public-name", "a.example.com"], "not both"),
+    (["--public-ip"], "needs a value"),
+    (["--frobnicate"], "unknown flag"),
+])
+def test_bad_flags_are_refused(env, args, says):
+    r = run(env, CODE, *args)
+    assert r.returncode == 2 and says in r.stderr
+    assert "would run: python3" not in r.stdout
+
+
+def test_flags_go_before_the_code_too_and_the_address_is_reported_by_default(env):
+    r = run(env, "--public-ip=203.0.113.9", CODE)
+    assert r.returncode == 0, r.stderr
+    m = re.search(r"--report-address https://([a-z2-7]{6})-203-0-113-9\.sslip\.io", r.stdout)
+    assert m, r.stdout
+    assert "Setup tells the setup page this address by itself" in r.stdout
+
+
+def test_a_public_address_flag_needs_a_code(env):
+    r = run(env, "--public-ip", "203.0.113.9", extra={"SUSLIK_NO_TTY": "1"})
+    assert r.returncode == 2 and "go with a setup code" in r.stderr
+
+
+def test_a_new_run_forgets_the_last_runs_sign_in(env):
+    env.state.mkdir(mode=0o700)
+    for name in ("signin.early", "signin.early.used", "signin-early", "signin.done", "signin.code"):
+        (env.state / name).write_text("x")
+    assert run(env, CODE).returncode == 0
+    assert not [n for n in ("signin.early", "signin.early.used", "signin-early", "signin.done", "signin.code")
+                if (env.state / n).exists()]
+
+
+def test_setup_sh_forgets_what_status_py_lists_as_a_runs_files():
+    status = open(os.path.join(ROOT, "stack", "setup", "status.py"), encoding="utf-8").read()
+    names = re.search(r"RUN_FILES = \(([^)]*)\)", status).group(1)
+    sh = open(os.path.join(ROOT, "scripts", "setup.sh.in"), encoding="utf-8").read()
+    for name in re.findall(r'"([^"]+)"', names):
+        assert f'"$STATE/{name}"' in sh, name
 
 
 @pytest.mark.parametrize("ip", ["100.63.255.1", "100.128.0.1", "172.15.0.1", "172.32.0.1", "11.0.0.1"])

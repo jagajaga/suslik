@@ -286,6 +286,43 @@ export async function fillExtraKeys(page, keys, secrets) {
   }
 }
 
+// The "Connect your services" step (setup/src/services-step.js), under the install on a newer page: every service has
+// its own Connect and Skip, and the server's late keys round waits until each is decided. A service whose key the run
+// gives is connected and its key typed (Gmail, Calendar and Contacts share the Google client); every other one is
+// skipped, the ones finished in the app too. A page without the step (an older release, the fake page) is left alone.
+const GOOGLE_ROWS = ['service-gmail', 'service-calendar', 'service-contacts'];
+export async function decideServices(page, keys, secrets) {
+  if (await tid(page, 'services').count() === 0) return;
+  for (const [name, value] of Object.entries(keys)) secrets.add(`more-key-${name}`, value);
+  const rows = await page.locator('[data-testid^="service-"][data-testid$="-skip"]').evaluateAll((els) =>
+    els.map((e) => e.getAttribute('data-testid').slice(0, -'-skip'.length)));
+  const typed = new Set();
+  for (const row of rows) {
+    const own = [];
+    for (const name of Object.keys(keys)) {
+      if (await tid(page, row).locator(`[data-testid="${extraKeyTestId(name)}"]`).count()) own.push(name);
+    }
+    const google = GOOGLE_ROWS.includes(row) && keys.GOOGLE_OAUTH_CLIENT_ID && keys.GOOGLE_OAUTH_CLIENT_SECRET;
+    if (own.length === 0 && !google) {
+      await tid(page, `${row}-skip`).click();
+      continue;
+    }
+    await tid(page, `${row}-connect`).click();
+    const names = google ? [...own, 'GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'] : own;
+    for (const name of names) {
+      if (typed.has(name)) continue;
+      typed.add(name);
+      await setField(page, extraKeyTestId(name), keys[name], secrets);
+    }
+  }
+}
+
+// Check token: the page checks a typed token by itself once typing stops, and the button goes with the check; a
+// click that finds it gone is no failure (the region showing is what counts).
+async function checkToken(page) {
+  await tid(page, 'cloud-check').click({timeout: 3_000}).catch(() => {});
+}
+
 // keys.js keyTestId
 export const extraKeyTestId = (name) => 'more-key-' + name.toLowerCase().replaceAll('_', '-');
 
@@ -330,7 +367,7 @@ export async function driveCloud(page, a, secrets, {shot = noShot, log} = {}) {
   await tid(page, 'provider-hetzner').click();
   await setField(page, 'cloud-token', a.hcloudToken, secrets, 'hcloud-token');
   await shot('cloud-token');
-  await tid(page, 'cloud-check').click();
+  await checkToken(page);
   await tid(page, 'cloud-region').waitFor({state: 'visible', timeout: 60_000});
   // the run's location (its servers rotate between locations, see bin/run.mjs ROTATION)
   if (a.region) await setField(page, 'cloud-region', a.region, secrets);
@@ -339,6 +376,7 @@ export async function driveCloud(page, a, secrets, {shot = noShot, log} = {}) {
   await tid(page, 'cloud-create').click();
   const shown = await shownAddress(page);
   await shot('server-created');
+  await decideServices(page, a.extraKeys ?? {}, secrets);
   return {shownAddress: shown};
 }
 
@@ -351,6 +389,12 @@ export async function driveLinux(page, a, secrets, {runCommand, shot = noShot} =
   await chooseBackups(page, a);
   await shot('ai-and-you');
   await tid(page, 'linux-continue').click();
+  // a newer page asks where backups go on a step of its own
+  await page.locator('[data-testid="linux-command"], [data-testid="linux-backups-continue"]').first().waitFor({state: 'visible'});
+  if (await tid(page, 'linux-backups-continue').count()) {
+    await chooseBackups(page, a);
+    await tid(page, 'linux-backups-continue').click();
+  }
   await tid(page, 'linux-command').waitFor({state: 'visible'});
   const command = ((await tid(page, 'linux-command').innerText()) ?? '').trim();
   const checksum = ((await tid(page, 'linux-checksum').textContent()) ?? '').trim();
@@ -360,9 +404,13 @@ export async function driveLinux(page, a, secrets, {runCommand, shot = noShot} =
   let shown = null;
   if (runCommand) {
     const address = await runCommand(command);
+    // a newer page finds the machine itself (the relay); the paste field is folded away, and pasting still works
+    const paste = tid(page, 'linux-paste');
+    if (await paste.count() && !(await paste.evaluate((d) => d.open))) await paste.locator('summary').click();
     await tid(page, 'linux-server').fill(address);
     shown = await shownAddress(page);
     await shot('linux-server');
+    await decideServices(page, a.extraKeys ?? {}, secrets);
   }
   return {command, checksum, setupCode, shownAddress: shown};
 }

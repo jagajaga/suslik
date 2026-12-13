@@ -42,6 +42,19 @@ test('the answers action is reported and POST /setup/answers clears it once', ()
   assert.equal((await (await call('GET', '/setup/status')).json()).done, true);
 }));
 
+test('answers with SETUP_KEYS="yes" are followed by the late keys round, which POST /setup/keys ends', () => withFake(async (fake, call) => {
+  fake.state.action = {kind: 'answers'};
+  assert.equal((await call('POST', '/setup/keys', {body: 'ELEVENLABS_API_KEY=x\n'})).status, 409);
+  assert.equal((await call('POST', '/setup/answers', {body: 'OWNER_NAME=Ada Example\nSETUP_KEYS="yes"\n'})).status, 204);
+  const j = await (await call('GET', '/setup/status')).json();
+  assert.deepEqual(j.action, {kind: 'keys', late: true});
+  assert.equal(j.done, false);
+  assert.equal((await call('POST', '/setup/keys', {body: ''})).status, 204);
+  assert.deepEqual(fake.state.keysPosted, ['']);
+  assert.equal((await call('POST', '/setup/keys', {body: ''})).status, 409);
+  assert.equal((await (await call('GET', '/setup/status')).json()).done, true);
+}));
+
 test('answers are refused (409) when no answers action is open', () => withFake(async (_fake, call) => {
   assert.equal((await call('POST', '/setup/answers', {body: 'OWNER_NAME=x\n'})).status, 409);
 }));

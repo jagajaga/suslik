@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { KEY_GROUPS, KEY_NAMES, KEYS_NOT_ASKED, featuresOff, keyEvents, keyTestId, keyValue, keysModel } from '../src/keys.js';
+import { KEY_GROUPS, KEY_NAMES, KEYS_MADE, KEYS_NOT_ASKED, featuresOff, keyEvents, keyTestId, keyValue, keysModel } from '../src/keys.js';
 import { FEATURE_KEY_CODES } from '../src/wire.js';
 import { BACKUP_KEY_NAMES } from '../src/backups.js';
 import { safeLink } from '../src/links.js';
@@ -25,9 +25,11 @@ test('the page, the wire, the gate and the server list the same keys, in the sam
   const status = readFileSync(join(repo, 'stack/setup/status.py'), 'utf8');
   const server = [...status.slice(status.indexOf('FEATURE_KEYS = (')).split(')')[0].matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]);
   // where backups go (backups.js) travels as four more keys of the same kind
-  const taken = [...KEY_NAMES, ...KEYS_NOT_ASKED, ...BACKUP_KEY_NAMES].sort();
+  // and the services to finish in the app (services.js), which the page fills in itself
+  const taken = [...KEY_NAMES, ...KEYS_NOT_ASKED, ...BACKUP_KEY_NAMES, ...KEYS_MADE].sort();
   assert.equal(KEY_NAMES.length, 9);
   assert.ok(!KEYS_NOT_ASKED.some((k) => KEY_NAMES.includes(k)), 'a key is asked or not asked, never both');
+  assert.deepEqual(KEYS_MADE, ['CONNECT_IN_APP']);
   assert.deepEqual(taken, [...envNames].sort(), 'keys.js and Gate/Encode.lean FeatureKey.envName');
   assert.deepEqual(order.map((c) => byCtor[c]), server, 'the gate keys file order is status.py FEATURE_KEYS');
   assert.deepEqual(Object.keys(FEATURE_KEY_CODES).sort(), taken, 'wire.js');
@@ -49,7 +51,7 @@ test('every key says what it unlocks, where to get it and what stays off; its li
 test('meeting notes are not offered: a server the page sets up cannot switch them on (no meetings server in a release)', () => {
   const said = JSON.stringify(KEY_GROUPS);
   for (const word of [/meeting/i, /fireflies/i]) assert.doesNotMatch(said, word);
-  assert.deepEqual(KEYS_NOT_ASKED, ['FIREFLIES_API_KEY', 'CONNECT_IN_APP']);
+  assert.deepEqual(KEYS_NOT_ASKED, ['FIREFLIES_API_KEY']);
   assert.equal(safeLink('https://app.fireflies.ai/settings'), null, 'no link to a key the page does not ask for');
 });
 

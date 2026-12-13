@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The unattended boot driver: certificate -> install -> database -> assistant -> backups -> suslik.
 
-    setup_boot.py --state DIR --code-file F
+    setup_boot.py --state DIR --code-file F [--public-name NAME] [--report-address https://NAME]
+
+--public-name: the name a machine behind NAT is reached by (setup.sh --public-ip / --public-name). --report-address:
+the address setup.sh printed, sent to the page through ntfy.sh once the status endpoint answers (report()).
 
 Run by setup.sh (and by the Mac app) after the machine has Docker and the checkout. It serves the
 setup status endpoint (contract §3) from two boot containers until the stack takes over, installs the
@@ -14,6 +17,8 @@ nothing. Secrets: the setup code is read from a file that is deleted at once and
 config file or a log; answers files are deleted afterwards; every log line and failure tail goes
 through redact().
 """
+import hashlib
+import hmac
 import importlib.util
 import ipaddress
 import json
@@ -58,7 +63,17 @@ ANSWERS_WAIT = 60 * 60
 # The "More features" keys (SETUP_KEYS=yes): the page sends them once it sees the `keys` action, a few
 # seconds; a page closed by then leaves them out (the done screen and the Inbox say which are off).
 KEYS_WAIT = 15 * 60
+# The late round of those keys: the page asks for its services ("Connect your services") while the install runs and
+# sends them once setup asks again, after the suslik step's services are up. Waited for at most this long, never fatal.
+LATE_KEYS_WAIT = 20 * 60
+# Not a key: the services the person chose to connect in the app later (the page's CONNECT_IN_APP, e.g.
+# telegram.whatsapp.google). Never in secrets.env and never "off"; passed on as result["connect_in_app"].
+CONNECT_IN_APP = "CONNECT_IN_APP"
+NOT_SECRET_KEYS = ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER",
+                   CONNECT_IN_APP)
 HEALTH_WAIT = 20 * 60
+# A one-time setup link's token (suslik/src/setup-links.js): 43 url-safe characters.
+SETUP_LINK_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 RETRY_WAIT = 24 * 60 * 60
 POLL = 5
 STEPS = ("certificate", "install", "database", "assistant", "backups", "suslik")
@@ -76,8 +91,69 @@ NOTICE_FALLBACK = ("Some of this release's prebuilt images could not be download
 SETUP_PROFILES = ("suslik", "public", "embedder")
 PREFETCH_WAIT = 15 * 60
 TAIL_LINES = 40
+# The Linux command tells the page its address by itself (the person still sees it printed, to paste if this fails):
+# one message through ntfy.sh on a topic and with a MAC only the setup code makes. Nothing else is in it.
+RELAY_URL = "https://ntfy.sh/"
+RELAY_TRIES = 4
+RELAY_PROBES = 24                  # the status endpoint answers on its name: tried every RELAY_WAIT seconds
+RELAY_WAIT = 5
+SIGNIN_TICK = 2                    # how often the background sign-in watch looks for a code
 NOT_PUBLIC = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16")]
+
+
+def features_off(have: set[str]) -> list[str]:
+    """The setup page's optional keys that have no value: never where backups go, never CONNECT_IN_APP."""
+    return [k for k in status_mod.FEATURE_KEYS
+            if k not in have and k not in status_mod.BACKUP_KEYS and k != CONNECT_IN_APP]
+
+
+def relay_topic(code: str) -> str:
+    """The ntfy topic for one setup code: the first 32 hex characters of SHA-256("suslik-relay-topic\n" + code)."""
+    return hashlib.sha256(("suslik-relay-topic\n" + code).encode("ascii")).hexdigest()[:32]
+
+
+def relay_mac(code: str, address: str) -> str:
+    """Hex HMAC-SHA256, keyed with the setup code, of "suslik-relay\n" + the address."""
+    return hmac.new(code.encode("ascii"), ("suslik-relay\n" + address).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def relay_body(code: str, address: str) -> str:
+    return json.dumps({"v": 1, "address": address, "mac": relay_mac(code, address)}, separators=(",", ":"))
+
+
+def real_relay_post(url: str, body: str) -> int:
+    """POST the message; its HTTP status (0: no answer). Never raises, never logs the body."""
+    req = urllib.request.Request(url, data=body.encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "text/plain", "Cache": "no"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except (OSError, ValueError):
+        return 0
+
+
+def real_status_probe(name: str, code: str, port: int | None = None) -> int:
+    """GET /setup/status from this machine, as the page asks it: over HTTPS on 127.0.0.1:443 with the name's
+    certificate (no hairpin through a router), or plain HTTP on 127.0.0.1:port (SUSLIK_TLS=external). The status code;
+    0 when nothing answers."""
+    request = (f"GET /setup/status HTTP/1.1\r\nHost: {name}\r\nX-Setup-Code: {code}\r\n"
+               "Connection: close\r\n\r\n").encode()
+    try:
+        with socket.create_connection(("127.0.0.1", port or 443), timeout=10) as raw:
+            if port:
+                raw.sendall(request)
+                head = raw.recv(64)
+            else:
+                with ssl.create_default_context().wrap_socket(raw, server_hostname=name) as s:
+                    s.sendall(request)
+                    head = s.recv(64)
+        m = re.match(rb"HTTP/1\.[01] (\d{3})", head)
+        return int(m.group(1)) if m else 0
+    except (OSError, ssl.SSLError, ValueError):
+        return 0
 
 
 def default_origin() -> str:
@@ -99,6 +175,7 @@ status_mod = _load("suslik_setup_status", "stack/setup/status.py")
 pins = _load("suslik_pins", "scripts/pins.py")
 backup_dest = _load("suslik_backup_dest", "scripts/backup_dest.py")
 auto_update_mod = _load("suslik_auto_update", "scripts/auto_update.py")
+backup_key_mod = _load("suslik_backup_key", "scripts/backup_key.py")
 images_lock = installer.images_lock
 SetupDir = status_mod.SetupDir
 run_signin = signin_mod.run_signin
@@ -369,7 +446,8 @@ class Owned:
     """A SetupDir whose files follow the state directory's owner after every write. The driver runs as
     root; the status container runs as an unprivileged user and must read and replace these files."""
     WRITERS = ("mark", "fail", "set_action", "set_notice", "finish", "save_answers", "take_answers", "take_keys",
-               "take_retry", "take_signin_code", "consume_if_due", "note_backup", "publish_backup_key")
+               "take_retry", "take_signin_code", "consume_if_due", "note_backup", "publish_backup_key",
+               "take_early_signin", "note_signin_early", "mark_signin_done")
 
     def __init__(self, setup, own):
         self._setup, self._own = setup, own
@@ -395,7 +473,8 @@ class Boot:
                  prefix_file: str = NAME_PREFIX_FILE,
                  post=None, chown=None, uid: int | None = None, gid: int | None = None, key_check=None,
                  spawn=None, model_http=None, cloud_server: bool | None = None, s3=None, resolve=None,
-                 backup_key_dir: str = BACKUP_KEY_DIR, systemd_dir: str | None = None):
+                 backup_key_dir: str = BACKUP_KEY_DIR, systemd_dir: str | None = None,
+                 public_name: str = "", report_address: str = "", relay_post=None, status_probe=None):
         self.uid = int(os.environ.get("PUID") or 1000) if uid is None else uid
         self.gid = int(os.environ.get("PGID") or 1000) if gid is None else gid
         self.chown = chown or _default_chown
@@ -431,6 +510,9 @@ class Boot:
         self.kept: dict[str, str] = {}                # then what the page cannot resend is kept (memory only)
         self.keys: dict[str, str] | None = None      # the "More features" keys, once asked for (memory only)
         self.owner: dict | None = None
+        self.late_keys_done = False                   # the late round of keys is asked once per run
+        self.connect_in_app = ""                      # CONNECT_IN_APP, passed on in the result
+        self.settings_path = None                     # config/instance.env under root; a test points it elsewhere
         # Where backups go: decided once at the install (backup_plan), the first backup at the end (backups)
         self.s3, self.resolve = s3, resolve           # the S3 calls and the name lookup (tests fake them)
         self.backup_key_dir = backup_key_dir
@@ -442,6 +524,17 @@ class Boot:
         # switches it off and the page reads that from the provider (the cloud-init does the same for setup.sh).
         self.cloud_server = os.environ.get("SUSLIK_CLOUD_SERVER") == "1" if cloud_server is None else cloud_server
         self.stack = os.path.join(root, "scripts", "stack")
+        # setup.sh's --public-ip / --public-name: the name a machine behind NAT is reached by (the answers' too)
+        self.given_public_name = public_name
+        # the address setup.sh printed, told to the page once the status endpoint answers ('' : not reported)
+        self.report_address = report_address
+        self.relay_post = relay_post or real_relay_post
+        self.status_probe = status_probe or real_status_probe
+        self.reported = False
+        # the Claude subscription sign-in, redeemed the moment its code arrives (subscription_signin.ClaudeSignin)
+        self.claude = signin_mod.ClaudeSignin(self.setup, self.post, clock, on_secret=self.secrets.append,
+                                              log=lambda m: self._log_to("signin", m))
+        self.watching = False
         self.own_state()
 
     # -- plumbing ---------------------------------------------------------------------------
@@ -500,9 +593,33 @@ class Boot:
             rows = []
         return {r.get("Service", "?"): (r.get("State", ""), r.get("Health", "")) for r in rows}
 
+    def signin_tick(self) -> None:
+        """Redeem a sign-in code that arrived (never fails setup: a problem is logged and the code asked again)."""
+        try:
+            self.claude.tick()
+        except Exception as e:      # noqa: BLE001 - the assistant step says it if the sign-in never comes
+            self._log_to("signin", f"Claude sign-in: {type(e).__name__}")
+
+    def watch_signin(self, sleep=time.sleep) -> None:
+        """A background thread that redeems a sign-in code within seconds of its arrival, whatever step runs (a long
+        build included): an authorization code lives only about ten minutes."""
+        if self.watching:
+            return
+        self.watching = True
+        def loop() -> None:
+            while self.watching:
+                self.signin_tick()
+                sleep(SIGNIN_TICK)
+        threading.Thread(target=loop, daemon=True).start()
+
+    def _want_signin(self, given: dict[str, str]) -> None:
+        if given.get("AI_PROVIDER") == "claude-subscription":
+            self.claude.want()
+
     def wait_for(self, what: str, ok, timeout: int) -> None:
         deadline = self.clock() + timeout
         while True:
+            self.signin_tick()
             if ok():
                 return
             if self.clock() >= deadline:
@@ -534,9 +651,10 @@ class Boot:
             self._start_boot()
             self.prefetch()
             self.server_name = self.public_name
+            self._ready(cloud)
             return
-        self.public_name = cloud.get("SUSLIK_PUBLIC_NAME") or sslip_name(public_ipv4(self.run),
-                                                                         name_prefix(cloud, self.prefix_file))
+        self.public_name = self.given_public_name or cloud.get("SUSLIK_PUBLIC_NAME") or sslip_name(
+            public_ipv4(self.run), name_prefix(cloud, self.prefix_file))
         self._start_boot()
         self.prefetch()
         names = [n for n in (self.public_name, installer.fallback_name(self.public_name)) if n]
@@ -546,6 +664,42 @@ class Boot:
             return bool(found)
         self.wait_for("the HTTPS certificate", ok, CERTIFICATE_WAIT)
         self.server_name = found[0]
+        self._ready(cloud)
+
+    def _ready(self, cloud: dict[str, str]) -> None:
+        """The status endpoint is up: tell the page where it is (setup.sh's address), and, when the answers are
+        already here (a cloud-init's or the terminal's), start the Claude sign-in now rather than after the install."""
+        self.report()
+        self._want_signin(cloud)
+
+    def report(self) -> None:
+        """Send setup.sh's printed address to the page through ntfy.sh (relay_body), once the status endpoint answers
+        on its name. In the background, a few tries, short timeouts; never fatal and never logged with the code."""
+        if self.reported or not self.report_address:
+            return
+        self.reported = True
+        address, name = self.report_address, self.server_name or self.public_name
+        port = int(self._port) if self.external and self._port.isdigit() else None
+        def send() -> None:
+            try:
+                for _ in range(RELAY_PROBES):
+                    if self.status_probe(name, self.code, port) == 200:
+                        break
+                    self.sleep(RELAY_WAIT)
+                else:
+                    self._log_to("report", "the status endpoint did not answer on its name: the address was not sent")
+                    return
+                url = RELAY_URL + relay_topic(self.code)
+                for attempt in range(RELAY_TRIES):
+                    status = self.relay_post(url, relay_body(self.code, address))
+                    self._log_to("report", f"sent the address to the page: {f'HTTP {status}' if status else 'no answer'}")
+                    if 200 <= status < 300:
+                        return
+                    if attempt + 1 < RELAY_TRIES:
+                        self.sleep(RELAY_WAIT)
+            except Exception as e:      # noqa: BLE001 - the person can still paste the address
+                self._log_to("report", f"the address was not sent: {type(e).__name__}")
+        self.spawn(send)
 
     def prefetch(self) -> None:
         """Start pulling the images the install step needs, each in the background, once per run.
@@ -578,6 +732,7 @@ class Boot:
         is still being pulled would be downloaded a second time."""
         deadline = self.clock() + PREFETCH_WAIT
         while any(not e.is_set() for e in self.prefetching or []) and self.clock() < deadline:
+            self.signin_tick()
             self.sleep(1)
 
     def _start_boot(self) -> None:
@@ -646,6 +801,7 @@ class Boot:
         if cloud.get("AI_PROVIDER") or cloud.get("OWNER_NAME"):
             self.given = cloud
         else:
+            self.claude.pause()
             self.setup.set_action({"kind": "answers"})
             box: list = []
             def got() -> bool:
@@ -668,6 +824,7 @@ class Boot:
         if given.get("SETUP_KEYS") != "yes":
             self.keys = {}
             return self.keys
+        self.claude.pause()
         self.setup.set_action({"kind": "keys"})
         box: list = [None]
         def got() -> bool:
@@ -680,7 +837,9 @@ class Boot:
         finally:
             self.setup.set_action(None)
         self.keys = {k: v for k, v in (box[0] or {}).items() if k in status_mod.FEATURE_KEYS and v}
-        self.secrets += [v for k, v in self.keys.items() if v and k not in ("BACKUP_S3_ENDPOINT", "BACKUP_S3_BUCKET", "BACKUP_KIND", "BACKUP_SFTP_HOST", "BACKUP_SFTP_USER")]
+        if CONNECT_IN_APP in self.keys:
+            self.connect_in_app = self.keys.pop(CONNECT_IN_APP)
+        self.secrets += [v for k, v in self.keys.items() if v and k not in NOT_SECRET_KEYS]
         self._log("extra keys: " + (", ".join(sorted(self.keys)) or "none"))
         return self.keys
 
@@ -689,6 +848,7 @@ class Boot:
         try:
             given = {**self._answers()}
             given.update(self._keys(given))
+            self._want_signin(given)            # the sign-in action shows during the install, not after it
             self.backup_plan(given)
             if not self.public_name:
                 self.public_name = given.get("SUSLIK_PUBLIC_NAME") or self.server_name
@@ -710,8 +870,12 @@ class Boot:
             if lock and not given.get("IMAGE_SOURCE"):
                 merged.update(images_lock.settings(lock))     # the release's own images, by digest
             # what setup leaves off, for the app's one-time Inbox notice (suslik/src/setup-notices.js)
-            merged["SETUP_FEATURES_OFF"] = ",".join(k for k in status_mod.FEATURE_KEYS
-                                                    if not merged.get(k) and k not in status_mod.BACKUP_KEYS)
+            merged["SETUP_FEATURES_OFF"] = ",".join(features_off(set(k for k, v in merged.items() if v)))
+            # the services the owner chose to finish in the app (the page's "Connect your services" step): one Inbox
+            # item each, "Finish connecting X", that opens its page in the app (suslik/src/setup-notices.js). A
+            # setting, never a secret: CONNECT_IN_APP itself goes nowhere. Usually it comes in the late round
+            # (late_keys writes it then).
+            merged["SETUP_CONNECT_IN_APP"] = ",".join(status_mod.connect_ids(merged.pop(CONNECT_IN_APP, "") or self.connect_in_app))
             # where backups go is the backup's own remote (written below), never a setting or a secret
             for k in (*backup_dest.KEYS, *backup_dest.BOX_KEYS, backup_dest.SKIP):
                 merged.pop(k, None)
@@ -839,9 +1003,15 @@ class Boot:
         self.check_key()
         provider = {"claude-subscription": "claude", "chatgpt-subscription": "chatgpt"}.get(
             (self.given or {}).get("AI_PROVIDER", ""))
-        if provider:
-            def in_assistant(argv, *, input=None):
-                return self.run([self.stack, "exec", "-T", "openclaw-gateway"] + list(argv), input=input)
+        def in_assistant(argv, *, input=None):
+            return self.run([self.stack, "exec", "-T", "openclaw-gateway"] + list(argv), input=input)
+        if provider == "claude":
+            # redeemed already (the page's early code, or the action shown since the answers), or waited for here
+            token = self.claude.wait(self.sleep)
+            signin_mod.store_in_openclaw("claude", token, in_assistant)
+            self.claude.finish()
+            self._log_to("signin", "Claude sign-in: stored in the assistant")
+        elif provider:
             self.signin(provider, self.setup, in_assistant, self.post, self.sleep, self.clock)
 
     def check_key(self) -> None:
@@ -875,8 +1045,8 @@ class Boot:
         self._log(f"could not check the {name} API key ({f'HTTP {status}' if status else 'no answer'}); going on")
         self.key_unchecked = name             # the done screens say so (result["key_unchecked"])
 
-    def _admin(self, sub: str) -> tuple[int, dict]:
-        rc, out = self.run([self.stack, "exec", "-T", "suslik-gateway", "suslik-admin", sub])
+    def _admin(self, sub: str, *args: str) -> tuple[int, dict]:
+        rc, out = self.run([self.stack, "exec", "-T", "suslik-gateway", "suslik-admin", sub, *args])
         try:
             return rc, json.loads((out or "").strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -921,9 +1091,70 @@ class Boot:
             return False
         self.wait_for("the Suslik gateway's connection to the assistant", ok, HEALTH_WAIT)
 
+    def late_keys(self) -> None:
+        """The late round of the "More features" keys (SETUP_KEYS=yes: the page's "Connect your services", typed while
+        the install ran): asked for with {"kind": "keys", "late": true} once the services are up, waited for at most
+        LATE_KEYS_WAIT, never fatal. A key that is new or changed is saved as `./install secret` saves it (on stdin,
+        never in argv), stack-init renders each service's key files again, and the stack is brought up again so the
+        services that read them restart with them.
+        CONNECT_IN_APP is passed on in the result, never saved."""
+        if self.late_keys_done or (self.given or {}).get("SETUP_KEYS") != "yes":
+            return
+        self.setup.set_action({"kind": "keys", "late": True})
+        box: list = [None]
+        def got() -> bool:
+            box[0] = self.setup.take_keys()
+            return box[0] is not None
+        try:
+            self.wait_for("the late keys", got, LATE_KEYS_WAIT)
+        except BootError:
+            self._log("the late keys did not arrive; finishing without them")
+        finally:
+            self.setup.set_action(None)
+        self.late_keys_done = True
+        late = {k: v for k, v in (box[0] or {}).items() if k in status_mod.FEATURE_KEYS and v}
+        if late.get(CONNECT_IN_APP):
+            self.connect_in_app = late[CONNECT_IN_APP]
+        keys = self.keys if self.keys is not None else {}
+        changed = {k: v for k, v in late.items()
+                   if k not in status_mod.BACKUP_KEYS and k != CONNECT_IN_APP and keys.get(k) != v}
+        self.secrets += [v for v in changed.values()]
+        self._log("late keys: " + (", ".join(sorted(changed)) or "none new"))
+        # the services to finish in the app, chosen while the install ran: the setting the Inbox items come from
+        connect = self.set_connect_in_app(self.connect_in_app)
+        if not changed and not connect:
+            return
+        install = os.path.join(self.root, "install")
+        for k in sorted(changed):
+            self.command([install, "secret", k, "--no-start"], f"saving {k}", input=changed[k] + "\n")
+            keys[k] = changed[k]
+        self.keys = keys
+        # each service reads its keys from the files stack-init renders from secrets.env (its scoped key files)
+        self.command([sys.executable, os.path.join(self.root, "scripts", "stack-init.py")], "preparing the new keys")
+        self.command([self.stack, "up", "-d"], "restarting the services with the new keys")
+        self.wait_service("suslik-gateway", True)
+        self.pair_gateway()
+
+    def set_connect_in_app(self, value: str) -> bool:
+        """SETUP_CONNECT_IN_APP in config/instance.env set to the services in `value` (their ids, comma-separated);
+        True when that changed the file. The stack is brought up again by the caller."""
+        ids = ",".join(status_mod.connect_ids(value))
+        path = self.settings_path or os.path.join(self.root, "config", "instance.env")
+        if not ids or not os.path.exists(path) or _read_env(path).get("SETUP_CONNECT_IN_APP", "") == ids:
+            return False
+        with open(path, encoding="utf-8") as f:
+            lines = [l for l in f.read().splitlines() if not l.startswith("SETUP_CONNECT_IN_APP=")]
+        st = os.stat(path)
+        _write_private(path, "\n".join(lines + [f"SETUP_CONNECT_IN_APP={ids}"]) + "\n")
+        os.chmod(path, st.st_mode & 0o777)
+        if os.getuid() == 0:
+            os.chown(path, st.st_uid, st.st_gid)
+        return True
+
     def suslik(self) -> None:
         self.wait_service("suslik-gateway", True)
         self.pair_gateway()
+        self.late_keys()
         self.wait_service("public-edge", False)
         self.wait_service("setup-status", False)
         if not self.external:
@@ -937,7 +1168,8 @@ class Boot:
                 raise BootError("the Suslik server could not make the owner account")
             self.owner = {k: owner[k] for k in ("username", "password", "totp_uri")}
             self.secrets += [self.owner["password"], self.owner["totp_uri"]]
-        rc, pair = self._admin("pair-code")
+        # the setup page's code: it lasts until the first device pairs (a day at most), so the done screen never runs out
+        rc, pair = self._admin("pair-code", "--setup")
         if rc != 0 or not pair.get("pair_code") or not isinstance(pair.get("pair_expires"), int):
             raise BootError("the Suslik server could not make a pairing code")
         have = {k for k, v in _read_env(os.path.join(self.root, "secrets.env")).items() if v}
@@ -946,15 +1178,39 @@ class Boot:
             "server_url": "https://" + self.server_name,
             "pair_code": pair["pair_code"], "pair_expires": pair["pair_expires"],
             "owner": self.owner, "graph": installer.graph_state(have, settings, installer.machine_facts()["ram_mb"]),
-            "features_off": [k for k in status_mod.FEATURE_KEYS if k not in have and k not in status_mod.BACKUP_KEYS],
+            "features_off": features_off(have),
             "backup": dict(self.backup or BACKUP_OFF),
         }
+        links = self.connect_links(have)
+        if links:
+            result["connect_links"] = links
         if self.key_unchecked:
             result["key_unchecked"] = self.key_unchecked
+        if self.connect_in_app:
+            result["connect_in_app"] = self.connect_in_app
+        key = self.backup_key_text(settings)
+        if key:
+            result["backup_key"] = key
         updates = self.auto_update(settings)
         if updates:
             result["auto_update"] = updates
         self.setup.finish(result)
+
+    def connect_links(self, have: set[str]) -> dict[str, str]:
+        """One-time links the page opens in a new tab to connect a service through this server (status
+        result["connect_links"]). Google: with the owner's OAuth client in secrets.env, a link that starts Google's
+        consent with this server's own callback (suslik/src/connect.js registerGoogleSetupLink), good once and for
+        an hour. Its token travels only in the status, which only the setup code reads; the code itself is never
+        in a URL. Never fails setup: without one, the Inbox item "Finish connecting Gmail" stays the way."""
+        if not ({"GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET"} <= have):
+            return {}
+        rc, link = self._admin("setup-link")
+        token = str(link.get("token") or "") if isinstance(link, dict) else ""
+        if rc != 0 or not SETUP_LINK_TOKEN.fullmatch(token):
+            self._log("the one-time Google link could not be made; Gmail is connected in the app")
+            return {}
+        self.secrets.append(token)
+        return {"google": f"https://{self.server_name}/api/v1/connect/google/from-setup?t={token}"}
 
     def auto_update(self, settings: dict[str, str]) -> str:
         """The nightly update timer (scripts/auto_update.py), when the answers asked for it (AUTO_UPDATE=on; the
@@ -971,6 +1227,24 @@ class Boot:
         return "on"
 
     # -- backups ------------------------------------------------------------------------------
+
+    def backup_key_text(self, settings: dict[str, str]) -> str:
+        """With backups on: the backup key as the apps show it (scripts/backup_key.py saved_text in its groups of 8),
+        for the done screen to show once. A secret like the owner's password: redacted from every log. '' when
+        backups are off or the key cannot be shown (the apps' Backups page then shows it)."""
+        if self.backup_dest is None:
+            return ""
+        try:
+            path = backup_key_mod.password_file(settings)
+            if not path:
+                return ""
+            text = backup_key_mod.saved_text(backup_key_mod.read(path)[0])
+        except (OSError, backup_key_mod.NotText) as e:
+            self._log(f"backups: the backup key is not shown on the done screen ({type(e).__name__})")
+            return ""
+        grouped = " ".join(backup_key_mod.groups(text))
+        self.secrets += [text, grouped]
+        return grouped
 
     def _note_backup(self, **note) -> None:
         self.backup = {"where": None, "first": None, "message": None, "media": (self.backup or {}).get("media") or MEDIA_LOCAL,
@@ -995,6 +1269,7 @@ class Boot:
         os.makedirs(work, mode=0o700, exist_ok=True)
         deadline = self.clock() + BOX_WAIT
         while True:
+            self.signin_tick()
             try:
                 return backup_dest.check_box(box, self.run, work, os.path.join(self.backup_key_dir, "known_hosts"))
             except backup_dest.Problem as p:
@@ -1160,6 +1435,7 @@ class Boot:
     def _wait_for_retry(self) -> bool:
         deadline = self.clock() + RETRY_WAIT
         while self.clock() < deadline:
+            self.signin_tick()
             if self.setup.take_retry():
                 return True
             self.sleep(POLL)
@@ -1170,13 +1446,14 @@ def main(argv: list[str], run=real_run, connect=real_connect, sleep=time.sleep, 
     args = {}
     it = iter(argv)
     for a in it:
-        if a in ("--state", "--code-file"):
+        if a in ("--state", "--code-file", "--public-name", "--report-address"):
             args[a] = next(it, "")
         else:
             print(f"setup_boot: unknown argument {a}", file=sys.stderr)
             return 2
     if "--state" not in args or "--code-file" not in args:
-        print("usage: setup_boot.py --state DIR --code-file F", file=sys.stderr)
+        print("usage: setup_boot.py --state DIR --code-file F [--public-name NAME] [--report-address https://NAME]",
+              file=sys.stderr)
         return 2
     try:
         with open(args["--code-file"], encoding="utf-8") as f:
@@ -1195,8 +1472,19 @@ def main(argv: list[str], run=real_run, connect=real_connect, sleep=time.sleep, 
     if not os.path.exists(os.path.join(state, "code.sha256")):
         import hashlib
         setup._write_atomic("code.sha256", hashlib.sha256(code.encode()).hexdigest() + "\n")
-    boot = Boot(setup, code, run, connect, sleep, clock, **kw)
+    name = args.get("--public-name", "")
+    if name and not re.fullmatch(r"(?=.{3,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", name):
+        print("setup_boot: --public-name is not a host name", file=sys.stderr)
+        return 2
+    address = args.get("--report-address", "")
+    if address and not re.fullmatch(r"https://[a-z0-9.-]{3,253}", address):
+        print("setup_boot: --report-address is not https://<name>", file=sys.stderr)
+        return 2
+    boot = Boot(setup, code, run, connect, sleep, clock, public_name=name, report_address=address, **kw)
+    if kw.get("spawn") is None:
+        boot.watch_signin()          # the real run: a thread redeems a sign-in code the moment it arrives
     boot.run_from("certificate")
+    boot.watching = False
     return 1 if setup.has_failed_step() else 0
 
 

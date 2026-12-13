@@ -230,7 +230,13 @@ export async function assertExtraKeysOnVm(X, {ip, keyPath, sshFn = ssh}) {
   }
 }
 
+// Hosts the page contacts by design, besides the provider and the new server (the gate's connect-src): each key's own
+// service, which checks it before it is used, and, on the Linux path, the relay the machine reports its address on.
+export const KEY_CHECK_HOSTS = ['api.anthropic.com', 'api.openai.com', 'api.elevenlabs.io', 'api.deepseek.com', 'api.fireflies.ai'];
+export const RELAY_HOST = 'ntfy.sh';
+
 function assertDestinations(destinations, allowed, check = 'destinations') {
+  for (const h of KEY_CHECK_HOSTS) allowed.add(h);
   const bad = [...destinations].filter((h) => !allowed.has(h));
   if (bad.length) throw new ScenarioFailed(check, `the browser contacted hosts outside the allowed set: ${bad.join(', ')}`);
 }
@@ -345,12 +351,15 @@ async function fakeLearnsCode(page, server) {
   });
 }
 
-async function startServerFake(X, {graph, failed, asksAnswers = false, misbehave = {}, refuseKeys = []}) {
+async function startServerFake(X, {graph, failed, asksAnswers = false, lateKeys = false, misbehave = {}, refuseKeys = []}) {
   const {startFakeServer} = await import('../fixtures/fakes.mjs');
   const s = await startFakeServer({setupCode: 'pending', result: {graph}, misbehave, refuseKeys});
   s.state.failed = failed ?? null;
   // a Linux server asks the page for its answers (scripts/setup_boot.py); a cloud server has them in cloud-init
   if (asksAnswers) s.state.action = {kind: 'answers'};
+  // a cloud server's answers (SETUP_KEYS="yes") are in cloud-init too: it asks only for the late keys round, which the
+  // page answers once its services step is decided (a Linux server asks it after its answers: fixtures/fakes.mjs)
+  else if (lateKeys) s.state.action = {kind: 'keys', late: true};
   X.closers.push(s.close);
   X.dry.servers.push(s); // for the harness's own tests (onDry): what the page answered it
   return s;
@@ -444,7 +453,7 @@ async function duringChecks(X, {page, base, code, plain, step}) {
 }
 
 async function scenarioCloud(X, {step, log, shot}) {
-  const server = X.dry ? await startServerFake(X, {graph: 'on', misbehave: X.knobs.cloudMisbehave}) : null;
+  const server = X.dry ? await startServerFake(X, {graph: 'on', lateKeys: true, misbehave: X.knobs.cloudMisbehave}) : null;
   const opened = await step('open-page', () => openFor(X, server));
   const {page, created, destinations, statusResult} = opened;
   opened.codeP = captureSetupCode(page.context(), X.secrets);
@@ -586,7 +595,7 @@ async function linuxPath(X, {step, log, shot}, {refused}) {
       for (const line of text.split('\n')) log(`vm timings: ${line}`);
     }
     const lhost = hostOf(address);
-    assertDestinations(destinations, new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
+    assertDestinations(destinations, new Set([RELAY_HOST, lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)]));
     if (!X.dry && !refused) {
       await step('extra-key', () => assertExtraKeys(X, opened.carriers, d.result,
         new Set([lhost, lhost.replace(/\.sslip\.io$/, '.nip.io'), hostOf(d.serverUrl)])));

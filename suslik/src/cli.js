@@ -15,6 +15,9 @@
 //                            prints which path was used and Google's answer
 //   setup-owner      first-run owner password + authenticator, one line of JSON {username, password, totp_uri}; exit 3 if already set up
 //   pair-code        a one-time code (15 min, 5 devices) to pair an app; one line of JSON {pair_code, pair_expires}
+//                    (--setup: the setup page's, valid a day until its first device pairs, then 15 min more)
+//   setup-link       a one-time "Sign in with Google" link's token for the setup page (an hour, one use); one line of
+//                    JSON {token, expires} (scripts/setup_boot.py puts the link in the setup status)
 //   delete-messages <chatId> <messageId>...   hide messages of a chat on all its owner's devices
 //   attach-file <chatId> <messageId> <media path>   attach a file from OpenClaw's media directory
 //                            (e.g. outbound/report---<uuid>.pdf) to a bot message: shown on every
@@ -130,7 +133,11 @@ switch (cmd) {
     break;
   }
   case 'pair-code':
-    console.log(JSON.stringify(await internal('POST', '/internal/pair/codes', {})));
+    // --setup: the setup page's code, valid a day; its 15 minutes start when the first device pairs (pairing.js)
+    console.log(JSON.stringify(await internal('POST', '/internal/pair/codes', { setup: process.argv.includes('--setup') })));
+    break;
+  case 'setup-link':
+    console.log(JSON.stringify(await internal('POST', '/internal/setup/link', {})));
     break;
   case 'setup-owner': {
     // Prints {username, password, totp_uri} once; exit code 3 when the owner is already set up.
@@ -151,6 +158,6 @@ switch (cmd) {
     console.log(JSON.stringify(await internal('POST', '/internal/notify-test', arg ? { deviceId: Number(arg) } : {}), null, 2));
     break;
   default:
-    console.log('commands: set-password | enroll-totp | devices | revoke <id> | status | resync <chatId> [limit] | merge-duplicates [--apply] | test-user create|list|delete | pair-code | setup-owner | notify-test [deviceId] | live status | tts usage|grant <id> | folders [organise] <userId>');
+    console.log('commands: set-password | enroll-totp | devices | revoke <id> | status | resync <chatId> [limit] | merge-duplicates [--apply] | test-user create|list|delete | pair-code | setup-link | setup-owner | notify-test [deviceId] | live status | tts usage|grant <id> | folders [organise] <userId>');
 }
 db.close();

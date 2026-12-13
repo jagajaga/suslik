@@ -85,7 +85,8 @@ export function pairPage ({ origin, code, userAgent = '' }) {
   const intent = `intent://pair?server=${server}&code=${c}#Intent;scheme=suslik;package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(APK_URL)};end`;
   const appLink = `suslik://pair?server=${server}&code=${c}`;
   const iphoneApp = TESTFLIGHT_URL ? `<a class="button quiet" href="${esc(TESTFLIGHT_URL)}">Get the iPhone app</a>` : `<p class="note">${esc(IPHONE_INVITE_TEXT)}</p>`;
-  const note = '<p class="note">Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.</p>';
+  // No time on it: the setup page's code lasts until the first device pairs (a day at most), an app's own 15 minutes.
+  const note = '<p class="note">Just installed the app? Come back here and tap Open in Suslik again.</p>';
   if (isIos(userAgent)) {
     return shell('Open Suslik', `<h1>Pair Suslik</h1>
 <p>Open the app on this device to connect it to your server.</p>

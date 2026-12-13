@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The "More features" step: the optional keys the assistant's features use, what each unlocks,
-// where to get it, and what stays off without it. Pure; keys-step.js draws it.
+// where to get it, and what stays off without it. Pure; services-step.js draws it.
 //
 // Every key here is one the installed stack reads (scripts/stack-init.py SCOPES, the scheduler's
 // secrets.env); the names are the gate's (Gate/Encode.lean FeatureKey.envName), the server's
@@ -153,11 +153,19 @@ export const KEY_NAMES = KEY_GROUPS.flatMap((g) => g.keys.map((k) => k.name));
 
 // Keys the gate, the wire and the server still take, but the page does not ask for: the feature they switch on cannot
 // be had on a server this page sets up. FIREFLIES_API_KEY is for meeting notes, whose server a release does not ship
-// yet (docs/modules/meetings.md), so the apps do not offer them there either. CONNECT_IN_APP is not a key: the services
-// the person chose to connect in the app later (`telegram.whatsapp.google`), which the page does not ask for yet.
-export const KEYS_NOT_ASKED = ['FIREFLIES_API_KEY', 'CONNECT_IN_APP'];
+// yet (docs/modules/meetings.md), so the apps do not offer them there either.
+export const KEYS_NOT_ASKED = ['FIREFLIES_API_KEY'];
+
+// What the page fills in itself and sends with the keys, never typed: the services the person chose to finish in the
+// app (services.js CONNECT_IN_APP: their ids joined with "."). The gate, the wire and the server take it as a key.
+export const KEYS_MADE = ['CONNECT_IN_APP'];
 
 const KEY_BY_NAME = Object.fromEntries(KEY_GROUPS.flatMap((g) => g.keys.map((k) => [k.name, k])));
+
+/** A key's spec as KEY_GROUPS has it (label, link, where, pair, ...), or null. */
+export function keySpec(name) {
+  return Object.hasOwn(KEY_BY_NAME, name) ? KEY_BY_NAME[name] : null;
+}
 
 // The gate's featureByte (Gate/Wire.lean): [A-Za-z0-9_.:/+=-], 1-512 bytes.
 const KEYS_VALUE_RE = new RegExp('^[A-Za-z0-9_.:/+=-]{1,512}$');

@@ -1425,6 +1425,7 @@ GoogleSetup = {
 | `POST /api/v1/connect/google/check` | `{}` | `GoogleSetup` with a fresh `check` |
 | `POST /api/v1/connect/google/login` | `{ label, via: "server", parts?, actions?, triage?, drive? }` | `Login` (`open_url`) |
 | `GET /api/v1/connect/google/callback` | public: Google's `?state&code` or `?state&error` | an HTML page "go back to Suslik" (`suslik://settings/google-setup`) |
+| `GET /api/v1/connect/google/from-setup` | public: `?t` (a one-time setup link, src/setup-links.js) `&parts` (`gmail,calendar,contacts`, optional) | the setup page's "Sign in with Google": starts "Link account" (account `personal`) with this server's callback and redirects (302) to Google's consent. The link comes from the setup status (`result.connect_links.google`, minted by `suslik-admin setup-link`), works for an hour and is spent once Google's page is ready; a spent, unknown or refused link gets an HTML page that names the app's Google page. The query is never logged |
 
 - **The client** is a signed change (Secrets above), one confirmation for both halves:
   `op: "google.client", args: { clientId, clientSecret, type?: "web"|"desktop", path?: "personal"|"external" }`.

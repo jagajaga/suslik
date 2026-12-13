@@ -67,3 +67,21 @@ test('a size another beats on memory, vCPUs and price is not offered', () => {
   // a 2 GB size cheaper than every 4 GB one stays: it is the minimum, for less
   assert.deepEqual(sizesIn([at('s2', 2, 1, 3.79), at('m4', 4, 2, 5.49)], 'r').map((s) => s.id), ['s2', 'm4']);
 });
+
+// The region to preselect follows the browser's time zone (catalog.js regionForTimeZone).
+import { regionForTimeZone } from '../src/catalog.js';
+test('the preselected region is the nearest one the provider offers, by time zone', () => {
+  const hz = ['fsn1', 'nbg1', 'hel1', 'ash', 'hil', 'sin'].map((id) => ({ id }));
+  const dox = ['nyc3', 'sfo3', 'ams3', 'sgp1', 'lon1', 'fra1', 'tor1', 'blr1', 'syd1'].map((id) => ({ id }));
+  const cases = [
+    ['Europe/Berlin', 'fsn1', 'fra1'], ['Europe/London', 'fsn1', 'lon1'], ['Europe/Helsinki', 'hel1', 'fra1'],
+    ['America/New_York', 'ash', 'nyc3'], ['America/Los_Angeles', 'hil', 'sfo3'], ['America/Toronto', 'ash', 'tor1'],
+    ['Asia/Singapore', 'sin', 'sgp1'], ['Asia/Kolkata', 'sin', 'blr1'], ['Australia/Sydney', 'sin', 'syd1'],
+    ['Africa/Lagos', 'fsn1', 'fra1'], ['Etc/UTC', 'fsn1', 'nyc3'], ['', 'fsn1', 'nyc3'],
+  ];
+  for (const [tz, h, d] of cases) {
+    assert.equal(regionForTimeZone(hz, tz), h, tz + ' at Hetzner');
+    assert.equal(regionForTimeZone(dox, tz), d, tz + ' at DigitalOcean');
+  }
+  assert.equal(regionForTimeZone([], 'Europe/Berlin'), '');
+});

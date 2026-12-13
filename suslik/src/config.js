@@ -158,6 +158,8 @@ export function loadConfig (env = process.env) {
       graphState: env.SUSLIK_GRAPH_STATE || 'on',
       /** The setup page's optional keys it was not given (scripts/setup_boot.py SETUP_FEATURES_OFF). */
       featuresOff: String(env.SUSLIK_SETUP_FEATURES_OFF || '').split(',').filter((k) => /^[A-Z][A-Z0-9_]*$/.test(k)),
+      /** The services the owner chose to finish in the app on the setup page (scripts/setup_boot.py SETUP_CONNECT_IN_APP). */
+      connectInApp: String(env.SUSLIK_SETUP_CONNECT_IN_APP || '').split(',').filter((k) => /^[a-z][a-z0-9-]{0,23}$/.test(k)),
     },
     /** The host's memory-import status (scripts/memory_import.py writes status.json there); empty: none to show. */
     memoryImportDir: env.SUSLIK_MEMORY_IMPORT_DIR || '',

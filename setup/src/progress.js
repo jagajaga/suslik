@@ -70,6 +70,9 @@ export const PROGRESS_TEXT = {
   // them once, so the person sends them again from the AI step.
   answersAgain: 'Your server asks for your answers again. Check them and send them.',
   sendingKeys: 'Sending your extra keys to your server…',
+  // The late round (status action keys, late): everything else is done, and the services step below still has open rows.
+  servicesOpen: 'Suslik is installed. Finish Connect your services below, Connect or Skip on each, and setup completes.',
+  sendingServices: 'Sending what you connected to your server…',
   // The provider says the new server is off: its cloud-init switches it off when setup stops before the
   // server can answer this page (the download, Docker, fetching Suslik, the certificate).
   switchedOff: 'Switched off',
@@ -565,6 +568,7 @@ export function renderProgress(model, deps) {
   let answersRetryAt = 0;
   let answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
   let keysNextAt = 0;
+  let earlySent = false;
 
   // Whether a server's `answers` action is the page's to answer.
   const asksPage = () => m.mode === 'linux' || cloudResend;
@@ -599,6 +603,8 @@ export function renderProgress(model, deps) {
     draw();
     if (m.done && !doneSent) { doneSent = true; if (deps.onDone) deps.onDone(m.done); }
     if (m.deleted && !clearedResume) { clearedResume = true; deps.clearResume(); }
+    // An app has paired (or a day passed): the server answers 410 and nothing is left to resume.
+    if (m.failure && m.failure.kind === 'finished' && !clearedResume) { clearedResume = true; deps.clearResume(); }
     if (m.action && m.action.kind === 'answers') {
       // Only on a status answer: the server asks, and the gate has its address shown.
       if (input.type === 'status' && !answersCalled && asksPage() && now() >= answersRetryAt) {
@@ -618,11 +624,24 @@ export function renderProgress(model, deps) {
       answersRetryAt = 0;
       answersBackoff = PROGRESS_ANSWERS_RETRY_MS;
     }
-    if (m.action && m.action.kind === 'keys' && input.type === 'status' && now() >= keysNextAt
+    // The server's first answer: the Claude sign-in made before Create goes to it at once (signin.js).
+    if (input.type === 'status' && m.answered && !earlySent && typeof deps.earlySignin === 'function') {
+      earlySent = true;
+      deps.earlySignin();
+    }
+    const late = Boolean(m.action && m.action.kind === 'keys' && m.action.late);
+    if (m.action && m.action.kind === 'keys' && !late && input.type === 'status' && now() >= keysNextAt
         && typeof deps.sendKeys === 'function') {
       keysNextAt = now() + PROGRESS_KEYS_RETRY_MS;
       deps.sendKeys();
     }
+    // The late round waits for the services step: every row connected or skipped (main.js servicesReady).
+    if (late && input.type === 'status' && now() >= keysNextAt && typeof deps.sendKeysLate === 'function'
+        && (typeof deps.servicesReady !== 'function' || deps.servicesReady())) {
+      keysNextAt = now() + PROGRESS_KEYS_RETRY_MS;
+      deps.sendKeysLate();
+    }
+    if (typeof deps.onAction === 'function' && input.type === 'status') deps.onAction(m.action, m);
     schedule();
   }
 
@@ -682,6 +701,9 @@ export function renderProgress(model, deps) {
     else if (m.action && m.action.kind === 'answers' && asksPage() && !m.answersAccepted) {
       text = answersNotice();
       change = progressAnswersRefused(m.answersError) && typeof deps.onChangeAnswers === 'function';
+    }
+    else if (m.action && m.action.kind === 'keys' && m.action.late && !m.failure) {
+      text = typeof deps.servicesReady === 'function' && !deps.servicesReady() ? PROGRESS_TEXT.servicesOpen : PROGRESS_TEXT.sendingServices;
     }
     else if (m.action && m.action.kind === 'keys' && !m.failure) text = PROGRESS_TEXT.sendingKeys;
     else if (m.reconnecting && !m.failure) text = PROGRESS_TEXT.reconnecting;

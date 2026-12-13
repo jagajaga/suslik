@@ -8,7 +8,7 @@ import { block, button, card, para } from './ui.js';
 // The steps of each path, as the bar names them. The first answer (where it runs) is the hero's.
 export const WIZARD_STEPS = {
   cloud: ['Your AI', 'About you', 'Your server', 'Install', 'Your apps'],
-  linux: ['Your AI', 'About you', 'Command', 'Install', 'Your apps'],
+  linux: ['Your AI', 'About you', 'Backups', 'Command', 'Install', 'Your apps'],
 };
 
 // The bar: one segment per step, done, current or to do; the words say the same for a screen reader.
@@ -136,7 +136,7 @@ export function optionButton(o, onClick) {
 }
 
 // What a reload in this tab needs to come back to the same step: the path, the step, the AI choice,
-// the name and the time zone. Never a key, a token or a setup code: those are typed again.
+// the name and the time zone. Keys, tokens and the setup code are kept apart, in vault.js.
 const MEMORY_KEY = 'suslik-setup-steps';
 const MEMORY_FIELDS = { path: ['cloud', 'linux'], choice: ['claude-subscription', 'anthropic-key', 'openai-key'] };
 const MEMORY_TEXT_RE = new RegExp('^[^"$\\\\`\\u0000-\\u001f\\u007f]{0,80}$');
@@ -144,7 +144,7 @@ const MEMORY_TEXT_RE = new RegExp('^[^"$\\\\`\\u0000-\\u001f\\u007f]{0,80}$');
 export function cleanMemory(raw) {
   if (raw === null || typeof raw !== 'object') return null;
   if (!MEMORY_FIELDS.path.includes(raw.path)) return null;
-  const step = Number.isInteger(raw.step) && raw.step >= 1 && raw.step <= 3 ? raw.step : 1;
+  const step = Number.isInteger(raw.step) && raw.step >= 1 && raw.step <= 4 ? raw.step : 1;
   const choice = MEMORY_FIELDS.choice.includes(raw.choice) ? raw.choice : null;
   const text = (v) => (typeof v === 'string' && MEMORY_TEXT_RE.test(v) ? v : '');
   return { path: raw.path, step, choice, name: text(raw.name), tz: text(raw.tz) };

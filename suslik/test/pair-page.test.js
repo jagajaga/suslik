@@ -33,7 +33,7 @@ test('the page hands off to every app', () => {
   assert.match(html, /href="suslik:\/\/pair\?[^"]*">Open on iPhone or Mac<\/a>/);
   if (TESTFLIGHT_URL) assert.ok(links.includes(TESTFLIGHT_URL) && html.includes('>Get the iPhone app</a>'));
   else assert.ok(html.includes(`<p class="note">${IPHONE_INVITE_TEXT}</p>`));
-  assert.ok(html.includes('Just installed the app? Come back here and tap Open in Suslik again. This link works for 15&nbsp;minutes.'));
+  assert.ok(html.includes('Just installed the app? Come back here and tap Open in Suslik again.'));
   assert.equal(ANDROID_PACKAGE, 'me.jagajaga.suslik');
 });
 

@@ -184,6 +184,7 @@
   // ---- status
   const post = (path, body, type) => fetch(`${base}${path}`, {method: 'POST', headers: {'x-setup-code': setupCode, 'content-type': type}, body});
   let answered = false;
+  let keysSent = false;
   // a status asked before "Send the answers" posted the retry is not drawn (it still says failed)
   let epoch = 0;
   async function poll() {
@@ -248,6 +249,11 @@
     if (a?.kind === 'answers' && !answered) {
       answered = true;
       post('/setup/answers', answersText(), 'text/plain');
+    }
+    // the late keys round (a server whose answers say SETUP_KEYS="yes"): this page has no services step, so no keys
+    if (a?.kind === 'keys' && !keysSent) {
+      keysSent = true;
+      post('/setup/keys', '', 'text/plain');
     }
     if (j.done && j.result) {
       renderDone(j.result);

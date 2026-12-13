@@ -3,6 +3,7 @@
 // Every request the page makes is recorded (url, method, headers, body, whether the server's
 // address was on screen when a status request arrived), so tests assert what went where.
 // Synthetic data only: RFC 5737 addresses, example names.
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -14,6 +15,32 @@ export const DEFAULT_PAGE_ORIGIN = new URL('https://jagajaga.me/suslik/setup').o
 const fixture = (name) => readFileSync(join(fixtures, name), 'utf8');
 
 export const PROVIDER_HOSTS = ['api.hetzner.cloud', 'api.hetzner.com', 'api.digitalocean.com'];
+// Where the page checks a key before it is used (each key to its own service only), and the relay the
+// Linux command reports its address through.
+export const KEY_CHECK_HOSTS = ['api.anthropic.com', 'api.openai.com', 'api.elevenlabs.io', 'api.deepseek.com', 'api.fireflies.ai'];
+export const RELAY_HOST = 'ntfy.sh';
+// A key that contains this is refused by its service's check (401; Fireflies: 500, as it answers).
+export const BAD_KEY_MARK = 'Refused';
+
+// The relay report the machine posts (scripts/setup_boot.py): topic and mac from the setup code.
+export const relayTopicOf = (code) => createHash('sha256').update('suslik-relay-topic\n' + code).digest('hex').slice(0, 32);
+// Only the key checks, for a page driven without the other mocks (visual.spec): a key is accepted unless it carries
+// BAD_KEY_MARK, and no request leaves the machine.
+export async function mockKeyChecks(page) {
+  for (const host of KEY_CHECK_HOSTS) {
+    await page.route(`https://${host}/**`, (route) => {
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...PROVIDER_CORS, 'access-control-allow-headers': '*' } });
+      const h = route.request().headers();
+      const bad = [h.authorization, h['x-api-key'], h['xi-api-key']].some((v) => (v ?? '').includes(BAD_KEY_MARK));
+      return route.fulfill({ status: bad ? 401 : 200, headers: { 'content-type': 'application/json', ...PROVIDER_CORS }, body: '{}' });
+    });
+  }
+}
+
+export function relayLine(code, address) {
+  const mac = createHmac('sha256', code).update('suslik-relay\n' + address).digest('hex');
+  return JSON.stringify({ id: 'm1', time: 1795000000, event: 'message', topic: relayTopicOf(code), message: JSON.stringify({ v: 1, address, mac }) });
+}
 // The new server's own key for a Storage Box (status backup_ssh_key), invented
 export const BACKUP_SSH_KEY = 'ssh-ed25519 ' + 'AAAAC3NzaC1lZDI1NTE5AAAAI' + 'x'.repeat(43) + ' suslik-backup';
 
@@ -83,7 +110,10 @@ const json = (route, status, body, headers) => route.fulfill({ status, headers: 
  *    body); absent: 204;
  *  offAfter: the first server made is switched off (as its cloud-init does when setup stops before the
  *    server can answer) from this many lookups by id on: GET /v1/servers/<id> or /v2/droplets/<id> says
- *    status "off". A server made after it (Try again) runs. */
+ *    status "off". A server made after it (Try again) runs;
+ *  relay: () => {code, address} or null: what the Linux machine has reported through ntfy.sh so far
+ *    (default: nothing; the address is pasted). A poll of another topic finds nothing;
+ *  keyStatus: (host, key) => the status a key check answers (default 200, or a refusal for BAD_KEY_MARK). */
 export async function mockAll(page, opts = {}) {
   const ip = opts.ip ?? '203.0.113.7';
   const serverId = opts.serverId ?? 4242;
@@ -229,6 +259,30 @@ export async function mockAll(page, opts = {}) {
     }
     if (u.pathname === `/v2/droplets/${serverId}` && req.method() === 'DELETE') return route.fulfill({ status: 204, headers: PROVIDER_CORS, body: '' });
     return json(route, 404, { id: 'not_found', message: 'not found' }, PROVIDER_CORS);
+  });
+
+  // Key checks: one route per service, each answering only its own path (Gate/Check.lean).
+  const keyOf = (h) => (h.authorization ?? '').replace(/^Bearer /, '') || h['x-api-key'] || h['xi-api-key'] || '';
+  for (const host of KEY_CHECK_HOSTS) {
+    await page.route(`https://${host}/**`, async (route) => {
+      const req = route.request();
+      if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { ...PROVIDER_CORS, 'access-control-allow-headers': 'Authorization, Content-Type, X-Api-Key, Xi-Api-Key, Anthropic-Version, Anthropic-Dangerous-Direct-Browser-Access' } });
+      entry(req);
+      const key = keyOf(req.headers());
+      const refused = host === 'api.fireflies.ai' ? 500 : 401;
+      const code = opts.keyStatus ? opts.keyStatus(host, key) : key.includes(BAD_KEY_MARK) ? refused : 200;
+      return json(route, code, code === 200 ? { ok: true } : { error: { type: 'authentication_error', message: 'invalid x-api-key' } }, PROVIDER_CORS);
+    });
+  }
+
+  await page.route(`https://${RELAY_HOST}/**`, async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: PROVIDER_CORS });
+    entry(req);
+    const u = new URL(req.url());
+    const told = opts.relay ? opts.relay() : null;
+    const body = told && u.pathname === `/${relayTopicOf(told.code)}/json` ? relayLine(told.code, told.address) + '\n' : '';
+    return route.fulfill({ status: 200, headers: { 'content-type': 'application/x-ndjson', ...PROVIDER_CORS }, body });
   });
 
   const server = async (route) => {

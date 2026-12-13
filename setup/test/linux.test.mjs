@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LINUX_REACHABLE, linuxCardModel, linuxChecksumBreaks, linuxCommand, linuxCommandBreaks, linuxServerEvent, linuxStatusEvent, renderLinux } from '../src/linux.js';
+import { LINUX_NAT_NOTE, LINUX_REACHABLE, linuxCardModel, linuxPublicIpProblem, linuxChecksumBreaks, linuxCommand, linuxCommandBreaks, linuxServerEvent, linuxStatusEvent, renderLinux } from '../src/linux.js';
 import '../src/prerelease.js';
 import { macModel, renderMac } from '../src/mac.js';
 
@@ -52,47 +52,66 @@ test('a bad version, code or url is refused rather than put in a shell command',
   for (const u of ['http://x.example/a', 'https://x.example/a b', 'https://x.example/$(id)', 'https://x.example/a;b', null]) assert.throws(() => linuxCommand({ prerelease: true, setupUrl: u }, CODE), String(u));
 });
 
-test('the card shows the build checksum and sends the pasted address', () => {
+// Plain objects for the card's pieces; `kids` of a block are what it holds now.
+function fakeDeps(over = {}) {
+  const fields = [];
+  const deps = {
+    card: (title, body) => ({ title, body }), message: (t, tone) => ({ message: t, tone, setAttribute() {} }), codeBlock: (t, id) => ({ code: t, id }),
+    para: (t, cls) => ({ para: t, cls }), line: (parts, tone) => ({ line: parts, tone }),
+    block: (cls, kids) => ({ block: cls, kids, replaceChildren(...k) { this.kids = k; } }),
+    disclosure: (title, note, body, opts) => ({ element: { disclosure: title, body, testid: opts?.testid, open: Boolean(opts?.expanded) } }),
+    field: (o) => { fields.push(o); return { field: o.testid }; },
+    addressField: () => ({ field: 'linux-server' }),
+    relay: 'the relay note',
+    command: (ip) => linuxCardModel(rel, CODE, { publicIp: ip }).command,
+    ...over,
+  };
+  return { deps, fields };
+}
+const shownCommand = (card) => card.body.find((b) => b?.block === 'linux-command-slot').kids[0];
+
+test('the card shows the command and the build checksum, and offers the pasted address only as a fallback', () => {
   const model = linuxCardModel({ ...rel, setupSha256: 'f'.repeat(64) }, CODE);
   assert.equal(model.sha256, 'f'.repeat(64));
-  const sent = [];
-  const kids = [];
-  const deps = {
-    card: (title, body) => ({ title, body }), message: (t) => ({ message: t }), codeBlock: (t, id) => ({ code: t, id }),
-    field: (o) => { kids.push(o); return { field: o.testid }; }, emit: (e) => sent.push(e),
-  };
+  const { deps } = fakeDeps();
   const card = renderLinux(model, deps);
-  assert.ok(card.body.some((b) => b?.id === 'linux-command' && b.code === model.command));
+  assert.equal(shownCommand(card).code, model.command);
   assert.ok(model.command.includes(`echo '${'f'.repeat(64)}  suslik-setup.sh' | sha256sum -c -`));
   assert.ok(card.body.some((b) => b?.code === 'f'.repeat(64) && b.id === 'linux-checksum'));
-  assert.equal(kids[0].label, 'Paste the address setup.sh prints');
-  assert.equal(kids[0].testid, 'linux-server');
-  kids[0].onInput('https://203-0-113-7.sslip.io');
-  assert.deepEqual(sent, [{ kind: 'setLinuxServer', text: 'https://203-0-113-7.sslip.io' }]);
+  // the machine reports back by itself; pasting is a closed fallback
+  const paste = card.body.find((b) => b?.testid === 'linux-paste');
+  assert.equal(paste.open, false);
+  assert.deepEqual(paste.body, [{ field: 'linux-server' }]);
+  assert.ok(card.body.some((b) => b?.para === 'the relay note'));
+  // without the relay, the paste field is open
+  const { deps: noRelay } = fakeDeps({ relay: null });
+  assert.equal(renderLinux(model, noRelay).body.find((b) => b?.testid === 'linux-paste').open, true);
   assert.deepEqual(linuxServerEvent('x'), { kind: 'setLinuxServer', text: 'x' });
 });
 
-test('the card says, before the command, that the machine must be reachable on 80 and 443', () => {
-  // a fresh install behind NAT ran the command first and learnt it from the failure (30 Nov)
-  const deps = { card: (title, body) => ({ title, body }), message: (t, tone) => ({ message: t, tone }), codeBlock: (t, id) => ({ code: t, id }),
-    field: (o) => ({ field: o.testid }), emit() {} };
-  const body = renderLinux(linuxCardModel(rel, CODE), deps).body.filter(Boolean);
-  const said = body.findIndex((b) => b.message === LINUX_REACHABLE);
-  assert.ok(said >= 0 && said < body.findIndex((b) => b.id === 'linux-command'));
-  for (const words of ['public IP address', 'ports 80 and 443', 'SUSLIK_PUBLIC_NAME', 'AWS or Google Cloud', 'with sudo']) assert.ok(LINUX_REACHABLE.includes(words), words);
+test('behind NAT the public address goes on the command as a flag: nothing to edit on the machine', () => {
+  const { deps, fields } = fakeDeps();
+  const card = renderLinux(linuxCardModel(rel, CODE), deps);
+  const ip = fields.find((f) => f.testid === 'linux-public-ip');
+  ip.onInput('192.168.1.5');
+  assert.ok(!shownCommand(card).code.includes('--public-ip'), 'a private address is refused');
+  ip.onInput('203.0.113.7');
+  assert.ok(shownCommand(card).code.endsWith(' ' + CODE + ' --public-ip 203.0.113.7'));
+  assert.equal(linuxPublicIpProblem('203.0.113.7'), null);
+  for (const bad of ['10.0.0.1', '172.16.3.4', '192.168.0.1', '127.0.0.1', '100.64.0.1', '256.1.1.1', '1.2.3', 'x; rm']) assert.ok(linuxPublicIpProblem(bad), bad);
+  assert.throws(() => linuxCommand(rel, CODE, { publicIp: '1.2.3.4; id' }));
+  for (const words of ['ports 80 and 443']) assert.ok(LINUX_REACHABLE.includes(words), words);
+  // the old way, a line added by hand to a root-owned file, is gone
+  assert.ok(!LINUX_REACHABLE.includes('SUSLIK_PUBLIC_NAME') && !LINUX_NAT_NOTE.includes('SUSLIK_PUBLIC_NAME'));
 });
 
-test('the card links the install guide of its own release, as a link', () => {
+test('the card links the install guide of its own release, as a link, after the command', () => {
   const made = [];
-  const deps = { card: (title, body) => ({ title, body }), message: (t, tone) => ({ message: t, tone }), codeBlock: (t, id) => ({ code: t, id }),
-    field: (o) => ({ field: o.testid }), emit() {},
-    anchor: (text, url) => { const a = { text, url, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } }; made.push(a); return a; },
-    line: (parts, tone) => ({ line: parts, tone }) };
+  const { deps } = fakeDeps({ anchor: (text, url) => { const a = { text, url, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } }; made.push(a); return a; } });
   const body = renderLinux(linuxCardModel(rel, CODE), deps).body.filter(Boolean);
   assert.deepEqual(made.map((a) => [a.text, a.url]), [['The install guide', 'https://github.com/jagajaga/suslik/blob/v1.2.3/docs/INSTALL.md#from-the-setup-page-or-one-command']]);
-  const guide = body.findIndex((b) => b.line);
-  assert.ok(guide > body.findIndex((b) => b.message === LINUX_REACHABLE) && guide < body.findIndex((b) => b.id === 'linux-command'));
-  assert.ok(!LINUX_REACHABLE.includes('as the install guide says'));
+  const said = body.findIndex((b) => b.message === LINUX_REACHABLE);
+  assert.ok(said >= 0 && said < body.findIndex((b) => b.block === 'linux-command-slot'));
 });
 
 test('the answers go once, when the server asks for them', () => {

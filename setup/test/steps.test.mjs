@@ -2,6 +2,7 @@
 // The wizard's rules: when a step may go on, and what a reload may remember (never a key or a token).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import { AI_CHOICE_ORDER, AI_DEFAULT_CHOICE, aiModel, stepHint, stepReady } from '../src/ai.js';
 import { WIZARD_STEPS, cleanMemory, wizardMemory } from '../src/steps.js';
 
@@ -11,7 +12,13 @@ test('one question first: the subscription, preselected; then the two keys', () 
   assert.equal(AI_DEFAULT_CHOICE, 'claude-subscription');
   assert.deepEqual(AI_CHOICE_ORDER, ['claude-subscription', 'anthropic-key', 'openai-key']);
   assert.deepEqual(WIZARD_STEPS.cloud, ['Your AI', 'About you', 'Your server', 'Install', 'Your apps']);
-  assert.equal(WIZARD_STEPS.linux.length, 5);
+  // Linux: backups on a step of their own, then the command
+  assert.deepEqual(WIZARD_STEPS.linux, ['Your AI', 'About you', 'Backups', 'Command', 'Install', 'Your apps']);
+  // the hero's promise counts them
+  const hero = readFileSync(new URL('../src/hero.js', import.meta.url), 'utf8');
+  assert.ok(hero.includes('Five short steps in the cloud, six on your own Linux machine'));
+  assert.equal(WIZARD_STEPS.cloud.length, 5);
+  assert.equal(WIZARD_STEPS.linux.length, 6);
 });
 
 test('step 1 waits for a key that looks right; step 2 for a name and a time zone', () => {

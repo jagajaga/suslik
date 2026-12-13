@@ -10,7 +10,7 @@ export const HERO_KEY_NEEDED = 'An AI for it to think with: a Claude Pro or Max 
 export const HERO_NEEDS = [
   { text: HERO_KEY_NEEDED, testid: 'hero-key-needed' },
   { text: 'For a server in the cloud: an account at Hetzner or DigitalOcean with a payment card. The server costs them a few euros a month.' },
-  { text: 'About 10 minutes, mostly waiting. Keep this tab open.' },
+  { text: 'A few minutes of questions, then about 10 minutes of installing, while you connect your services. Keep this tab open.' },
 ];
 
 export const HERO_PATHS = [
@@ -36,7 +36,7 @@ export function renderHero(onChoose) {
   const question = document.createElement('h2');
   question.textContent = 'Where should Suslik run?';
   return card('Set up Suslik', [
-    para('A private assistant on a server of your own. Five short steps; this page tells you what to do at each one.'),
+    para('A private assistant on a server of your own. Five short steps in the cloud, six on your own Linux machine; this page tells you what to do at each one.'),
     needs(),
     question,
     block('option-list paths', HERO_PATHS.map((p) => optionButton(p, () => onChoose(p.id)))),

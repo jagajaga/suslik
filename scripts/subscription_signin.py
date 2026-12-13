@@ -19,8 +19,10 @@ onboarding no longer imports ~/.codex), so ChatGPT is refused with a plain messa
 import base64
 import hashlib
 import json as _json
+import re
 import secrets
 import subprocess
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -50,6 +52,15 @@ CLAUDE_POLL_S = 2
 CHATGPT_STORE_SUPPORTED = False
 CHATGPT_UNAVAILABLE = ("ChatGPT sign-in is not available in this version of the assistant; "
                        "choose an API key instead")
+
+
+# The page's own sign-in (setup/src): it makes the PKCE pair itself before Create and sends what Claude shows with
+# its verifier, `<code>#<state>#<verifier>`, as soon as the server answers. A copy is in stack/setup/status.py
+# SIGNIN_EARLY (a test keeps them equal).
+SIGNIN_EARLY = re.compile(r"[A-Za-z0-9_.-]{1,400}#[A-Za-z0-9_-]{16,128}#[A-Za-z0-9_-]{43,128}")
+SIGNIN_EARLY_MAX = 512
+# The fallback action's `expires` is kept at least this far ahead while setup still waits for the code.
+CLAUDE_REFRESH_S = 300
 
 
 class SigninError(Exception):
@@ -96,6 +107,134 @@ def claude_exchange(pasted: str, verifier: str, state: str, post) -> str:
     if status != 200 or not isinstance(token, str) or not token:
         raise SigninError("Claude refused the code; start the sign-in again")
     return token
+
+
+def is_early_code(pasted: str) -> bool:
+    return isinstance(pasted, str) and len(pasted) <= SIGNIN_EARLY_MAX and bool(SIGNIN_EARLY.fullmatch(pasted))
+
+
+def claude_redeem_early(pasted: str, post) -> str:
+    """The page's `<code>#<state>#<verifier>`: exchanged with the page's own verifier and state (split on the last #)."""
+    pasted = pasted.strip()
+    if not is_early_code(pasted):
+        raise SigninError("the sign-in code from the setup page is not in the expected form")
+    head, _, verifier = pasted.rpartition("#")
+    state = head.partition("#")[2]
+    return claude_exchange(head, verifier, state, post)
+
+
+class ClaudeSignin:
+    """One Claude subscription sign-in across a whole setup run, redeemed the moment its code arrives (an authorization
+    code lives only about ten minutes): the page's early code (SetupDir.take_early_signin), else the code for the
+    `sign-in` action started as soon as setup knows the provider (want()). tick() never blocks on the person and is
+    called from a background thread and from the driver's wait loops; the assistant step only stores the token
+    (wait()). The token stays in memory: never in a file, a log line or the status. `on_secret` gets it (redaction)."""
+
+    def __init__(self, setup, post, clock, on_secret=None, log=None):
+        self.setup, self.post, self.clock = setup, post, clock
+        self.on_secret = on_secret or (lambda s: None)
+        self.log = log or (lambda s: None)
+        self.lock = threading.RLock()
+        self.token: str | None = None
+        self.pending: dict | None = None       # the fallback's PKCE pair and its action
+        self.wanted = False                    # the answers chose a Claude subscription
+        self.paused = False                    # another action (answers, keys) is showing
+        self.error = ""                        # why the last pasted code was refused (said in the next action)
+
+    def _got(self, token: str, how: str) -> None:
+        self.token = token
+        self.on_secret(token)
+        self.setup.mark_signin_done()
+        self.log(f"Claude sign-in: redeemed ({how})")
+        if self.pending is not None and not self.paused:
+            self.setup.set_action(None)
+        self.pending = None
+
+    def _action(self) -> dict:
+        p = self.pending
+        action = {"kind": "sign-in", "provider": "claude-subscription", "url": p["url"], "user_code": None,
+                  "needs_code": True, "expires": p["expires"]}
+        if self.error:
+            action["error"] = self.error
+        return action
+
+    def _publish(self) -> None:
+        if self.pending is None:
+            verifier = _b64url(secrets.token_bytes(48))
+            state = _b64url(secrets.token_bytes(24))
+            self.pending = {"verifier": verifier, "state": state, "url": claude_authorize_url(verifier, state),
+                            "expires": int(self.clock()) + CLAUDE_WAIT_S}
+            self.log("Claude sign-in: asking the page for a code")
+        elif self.pending["expires"] - self.clock() < CLAUDE_REFRESH_S:
+            self.pending["expires"] = int(self.clock()) + CLAUDE_WAIT_S
+        self.setup.set_action(self._action())
+
+    def tick(self) -> None:
+        with self.lock:
+            if self.token:
+                return
+            early = self.setup.take_early_signin()
+            if early:
+                try:
+                    token = claude_redeem_early(early, self.post)
+                except SigninError as e:
+                    self.setup.note_signin_early("failed")
+                    self.log(f"Claude sign-in: the page's early code failed: {e}")
+                else:
+                    self.setup.note_signin_early("ok")
+                    self._got(token, "the page's early code")
+                    return
+            if self.pending is not None and not self.paused:
+                pasted = self.setup.take_signin_code()
+                if pasted:
+                    p = self.pending
+                    try:
+                        token = claude_exchange(pasted, p["verifier"], p["state"], self.post)
+                    except SigninError as e:
+                        self.error = str(e)[:1].upper() + str(e)[1:] + "."
+                        self.log(f"Claude sign-in: {e}")
+                        if "another sign-in" not in str(e):
+                            self.pending = None          # refused: a new sign-in, with a new link
+                        else:
+                            self.setup.set_action(self._action())     # the same link, and why the code failed
+                    else:
+                        self.error = ""
+                        self._got(token, "the sign-in action")
+                        return
+            if self.wanted and not self.paused:
+                if self.pending is None or self.pending["expires"] - self.clock() < CLAUDE_REFRESH_S \
+                        or (self.setup.action() or {}).get("kind") != "sign-in":
+                    self._publish()
+
+    def want(self) -> None:
+        """The answers chose a Claude subscription: start the sign-in action now, unless the token is already here."""
+        with self.lock:
+            self.wanted, self.paused = True, False
+        self.tick()
+
+    def pause(self) -> None:
+        """Another action is about to show (answers, keys): the sign-in action is shown again by want()."""
+        with self.lock:
+            self.paused = True
+
+    def wait(self, sleep, timeout_s: int = CLAUDE_WAIT_S) -> str:
+        """The token, at once when it is here; else the action stays up until it arrives (at most timeout_s)."""
+        self.want()
+        deadline = self.clock() + timeout_s
+        while True:
+            self.tick()
+            if self.token:
+                return self.token
+            if self.clock() >= deadline:
+                raise SigninError("no sign-in arrived within 30 minutes; start again")
+            sleep(CLAUDE_POLL_S)
+
+    def finish(self) -> None:
+        """Stored: nothing more to ask for."""
+        with self.lock:
+            self.wanted = False
+            if (self.setup.action() or {}).get("kind") == "sign-in":
+                self.setup.set_action(None)
 
 
 def chatgpt_start(post) -> dict:

@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Suslik setup (release asset, filled in by the release job): boot, Docker, fetch, hand-over.
 #
-#   sudo sh setup.sh <setup code from the setup page>
-#   printf '%s' "$CODE" | sudo sh setup.sh -
+#   sudo sh setup.sh <setup code from the setup page> [--public-ip ADDR | --public-name NAME] [--no-report]
+#   printf '%s' "$CODE" | sudo sh setup.sh - [flags]
 #   sudo sh setup.sh              no setup page: asks its questions in this terminal (also as
 #                                 curl -fsSL <url>/setup.sh | sudo sh), and shows the result here
 #   sudo sh setup.sh update       a server set up from an older release: update it to this one
@@ -23,6 +23,14 @@
 # answers' SUSLIK_NAME_PREFIX, which the setup page made, else the one kept in
 # /etc/suslik/name-prefix by an earlier run here, else a new one), so that its certificate is its own
 # even on an address an earlier server had.
+#
+# Flags, after the code (the setup page's command is `... && sudo sh suslik-setup.sh <code>`, so they go at the end):
+#   --public-ip ADDR     a machine behind a router or a cloud's NAT, ports 80 and 443 forwarded to it: the public IPv4
+#                        address the internet reaches it at (its name is then <prefix>-<ADDR with dashes>.sslip.io)
+#   --public-name NAME   the same, with a name of the owner's own that points at that address
+#   --no-report          do not send the address to the setup page (it is printed to paste either way)
+# Without --no-report, once the status endpoint answers on its name, setup_boot.py sends the printed address to the
+# page through ntfy.sh (a topic and a MAC made from the setup code; nothing else is in the message).
 #
 # On a new cloud server (SUSLIK_CLOUD_SERVER=1, set by the setup page's cloud-init), the boot step also
 # hardens it: ssh takes keys only, and a firewall lets in only ssh (22) and HTTPS (80, 443). A failure
@@ -55,15 +63,37 @@ CLOUD_SERVER=${SUSLIK_CLOUD_SERVER:-}
 # apt waits for a first boot's own package runs (unattended-upgrades, cloud-init) instead of failing at once
 APT_WAIT='-o DPkg::Lock::Timeout=300'
 DRY=${SUSLIK_DRY_RUN:-}
-USAGE='usage: setup.sh [setup code from the setup page]   (no code: questions in this terminal)'
+USAGE='usage: setup.sh [setup code from the setup page] [--public-ip ADDR | --public-name NAME] [--no-report]   (no code: questions in this terminal)'
 
 umask 077
 export PATH="$PATH:/usr/sbin:/sbin"
 
 # -- the code ---------------------------------------------------------------------------------
 
-if [ "$#" -gt 1 ]; then
-  echo "$USAGE" >&2
+# The flags, anywhere after the code (or with no code: the terminal's questions ask for the address).
+PUBLIC_IP=
+PUBLIC_NAME=
+NO_REPORT=
+WORDS=
+flag_value() {
+  case $2 in
+    '' | -*) printf 'setup.sh: %s needs a value\n%s\n' "$1" "$USAGE" >&2; exit 2 ;;
+  esac
+}
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --public-ip) flag_value "$1" "${2:-}"; PUBLIC_IP=$2; shift 2 ;;
+    --public-ip=*) PUBLIC_IP=${1#*=}; shift ;;
+    --public-name) flag_value "$1" "${2:-}"; PUBLIC_NAME=$2; shift 2 ;;
+    --public-name=*) PUBLIC_NAME=${1#*=}; shift ;;
+    --no-report) NO_REPORT=1; shift ;;
+    --*) printf 'setup.sh: unknown flag %s\n%s\n' "$1" "$USAGE" >&2; exit 2 ;;
+    *) [ -z "$WORDS" ] || { echo "$USAGE" >&2; exit 2; }; WORDS=1; FIRST=$1; shift ;;
+  esac
+done
+if [ -n "$WORDS" ]; then set -- "$FIRST"; else set --; fi
+if [ -n "$PUBLIC_IP" ] && [ -n "$PUBLIC_NAME" ]; then
+  echo "setup.sh: give --public-ip or --public-name, not both" >&2
   exit 2
 fi
 MODE=setup
@@ -83,6 +113,10 @@ elif [ "$1" = "-" ]; then
   read -r CODE || true
 else
   CODE=$1
+fi
+if [ "$MODE" != setup ] && { [ -n "$PUBLIC_IP" ] || [ -n "$PUBLIC_NAME" ]; }; then
+  echo "setup.sh: --public-ip and --public-name go with a setup code (without one, setup asks for the address)" >&2
+  exit 2
 fi
 if [ "$MODE" = setup ]; then
   case $CODE in
@@ -230,7 +264,10 @@ own "$STATE"
 # failure at once, while this run was still installing). A finished setup keeps its state.
 if [ "$MODE" = setup ]; then
   if ! finished; then
-    rm -f "$STATE/progress" "$STATE/fail.message" "$STATE/fail.log" "$STATE/retry" "$STATE/action.json"
+    # stack/setup/status.py RUN_FILES (a test keeps them equal)
+    rm -f "$STATE/progress" "$STATE/fail.message" "$STATE/fail.log" "$STATE/fail.retry" "$STATE/retry" \
+      "$STATE/action.json" "$STATE/answers.env" "$STATE/keys.env" "$STATE/signin.code" "$STATE/signin.early" \
+      "$STATE/signin.early.used" "$STATE/signin-early" "$STATE/signin.done"
   fi
   printf '%s\n' "$(printf '%s' "$CODE" | sha256sum | cut -d' ' -f1)" >"$STATE/code.sha256"
   chmod 600 "$STATE/code.sha256"
@@ -608,14 +645,39 @@ private_address() {
   return 1
 }
 
-# A name of the owner's own (SUSLIK_PUBLIC_NAME in the answers): a machine behind a router or a cloud's
-# 1:1 NAT, whose own address is private, with ports 80 and 443 forwarded to it.
-own_name() {
-  n=$(answer SUSLIK_PUBLIC_NAME)
-  case $n in
-    '' | *[!a-z0-9.-]* | .* | *..*) return 1 ;;
+name_ok() {
+  case $1 in
+    '' | *[!a-z0-9.-]* | .* | *. | *..* | -*) return 1 ;;
+    *.*) return 0 ;;
   esac
+  return 1
+}
+
+# A dotted IPv4 address, each part 0-255.
+ipv4_ok() {
+  printf '%s' "$1" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+}
+
+# The name a machine behind a router or a cloud's 1:1 NAT (its own address private, ports 80 and 443 forwarded to
+# it) is reached by: --public-name, else <prefix>-<--public-ip with dashes>.sslip.io, else SUSLIK_PUBLIC_NAME in the
+# answers (a cloud-init's, or an older run's hand edit).
+own_name() {
+  if [ -n "$PUBLIC_NAME" ]; then
+    n=$(printf '%s' "$PUBLIC_NAME" | tr 'A-Z' 'a-z')
+    n=${n%.}
+  elif [ -n "$PUBLIC_IP" ]; then
+    n=$1-$(printf '%s' "$PUBLIC_IP" | tr . -).sslip.io
+  else
+    n=$(answer SUSLIK_PUBLIC_NAME)
+  fi
+  name_ok "$n" || return 1
   printf '%s' "$n"
+}
+
+# This network's public IPv4 address as the internet sees it (one GET to ipify, a few seconds at most); '' if unknown.
+seen_address() {
+  a=$(curl -fsS --max-time 5 --proto '=https' https://api.ipify.org 2>/dev/null || true)
+  if ipv4_ok "$a" && ! private_address "$a"; then printf '%s' "$a"; fi
 }
 
 handover() {
@@ -629,26 +691,52 @@ handover() {
     echo "setup.sh: could not make the server's name prefix" >&2
     exit 1
   fi
+  if [ -n "$PUBLIC_IP" ] && { ! ipv4_ok "$PUBLIC_IP" || private_address "$PUBLIC_IP"; }; then
+    echo "setup.sh: --public-ip $PUBLIC_IP is not a public IPv4 address (like 203.0.113.7)" >&2
+    exit 2
+  fi
+  if [ -n "$PUBLIC_NAME" ] && ! own_name "$prefix" >/dev/null; then
+    echo "setup.sh: --public-name $PUBLIC_NAME is not a host name (like suslik.example.com)" >&2
+    exit 2
+  fi
   ip=$(local_address)
-  if ! own=$(own_name) && [ -n "$ip" ] && private_address "$ip"; then
+  if ! own=$(own_name "$prefix") && [ -n "$ip" ] && private_address "$ip"; then
+    seen=$(seen_address)
     {
       echo "setup.sh: this machine's address, $ip, is private: the setup page cannot reach it and it cannot get an HTTPS certificate."
-      echo "Use a server with a public IPv4 address. Behind a router or a cloud's NAT: forward TCP ports 80 and 443 to"
-      echo "this machine, then name its public address: run these two lines, with the public IPv4 address in the first,"
-      echo "and run the setup command again."
+      echo "Behind a router or a cloud's NAT: forward TCP ports 80 and 443 to this machine (on a router: port forwarding;"
+      echo "in a cloud: its NAT rules), then run the same setup command again with the public address at the end:"
       echo ""
-      echo "  PUBLIC_IP=<public IPv4 address>"
-      echo "  echo \"SUSLIK_PUBLIC_NAME=$prefix-\$(echo \"\$PUBLIC_IP\" | tr . -).sslip.io\" | sudo tee -a $ANSWERS"
+      echo "  sudo sh ${0##*/} <setup code> --public-ip ${seen:-<public IPv4 address>}"
       echo ""
-      echo "More: https://github.com/$REPO/blob/v$VERSION/docs/INSTALL.md#from-the-setup-page-or-one-command"
+      if [ -n "$seen" ]; then
+        echo "($seen is the address this network is seen at from the internet.)"
+      fi
+      echo "A name of your own that points at that address works too: --public-name <name>."
+      echo "More: https://github.com/$REPO/blob/v$VERSION/docs/INSTALL.md#behind-a-router-or-a-clouds-nat"
     } >&2
     exit 1
+  fi
+  if [ -n "$own" ]; then
+    address=https://$own
+  elif [ -n "$ip" ]; then
+    address=https://$prefix-$(printf '%s' "$ip" | tr . -).sslip.io
+  else
+    address=
+  fi
+  # what setup_boot.py is told: the name behind NAT (a flag's; the answers' it reads itself), the address to report
+  set --
+  if [ -n "$PUBLIC_IP" ] || [ -n "$PUBLIC_NAME" ]; then
+    set -- "$@" --public-name "$own"
+  fi
+  if [ -z "$NO_REPORT" ] && [ -n "$address" ]; then
+    set -- "$@" --report-address "$address"
   fi
   codefile=$(mktemp "$STATE/code.XXXXXX")
   chmod 600 "$codefile"
   printf '%s\n' "$CODE" >"$codefile"
   if [ -n "$DRY" ]; then
-    printf 'would run: python3 %s --state %s --code-file %s\n' "$boot" "$STATE" "$codefile"
+    printf 'would run: python3 %s --state %s --code-file %s%s\n' "$boot" "$STATE" "$codefile" "${*:+ $*}"
     rm -f "$codefile"
   elif command -v systemd-run >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     # A setup run before this one (failed, or waiting for a retry) still holds the unit: this run replaces it.
@@ -656,15 +744,16 @@ handover() {
     systemctl reset-failed suslik-setup >/dev/null 2>&1 || true
     systemd-run --unit=suslik-setup --collect --setenv=SETUP_PAGE_ORIGIN="$SETUP_PAGE_ORIGIN" \
       --setenv=SUSLIK_CLOUD_SERVER="$CLOUD_SERVER" \
-      python3 "$boot" --state "$STATE" --code-file "$codefile"
+      python3 "$boot" --state "$STATE" --code-file "$codefile" "$@"
   else
-    SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN SUSLIK_CLOUD_SERVER=$CLOUD_SERVER nohup python3 "$boot" --state "$STATE" --code-file "$codefile" \
+    SETUP_PAGE_ORIGIN=$SETUP_PAGE_ORIGIN SUSLIK_CLOUD_SERVER=$CLOUD_SERVER nohup python3 "$boot" --state "$STATE" --code-file "$codefile" "$@" \
       >>"$STATE/setup_boot.log" 2>&1 &
   fi
-  if [ -n "$own" ]; then
-    echo "Paste this address into the setup page: https://$own"
-  elif [ -n "$ip" ]; then
-    echo "Paste this address into the setup page: https://$prefix-$(printf '%s' "$ip" | tr . -).sslip.io"
+  if [ -n "$address" ]; then
+    if [ -z "$NO_REPORT" ]; then
+      echo "Setup tells the setup page this address by itself once it answers there; if the page still asks for it:"
+    fi
+    echo "Paste this address into the setup page: $address"
   else
     echo "Paste this machine's public address into the setup page as https://$prefix-<its IPv4 address with dashes>.sslip.io"
   fi

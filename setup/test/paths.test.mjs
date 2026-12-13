@@ -16,8 +16,11 @@ const SRC = join(import.meta.dirname, '..', 'src');
 
 test('every menu path in the page source is made by menu(), none typed with a literal ▸', () => {
   const found = [];
-  for (const name of readdirSync(SRC).filter((f) => f.endsWith('.js') && f !== 'paths.js')) {
-    readFileSync(join(SRC, name), 'utf8').split('\n').forEach((text, i) => {
+  // other tests write entry files into src/ for a moment (zz-*.js, bundle-all.test.mjs): not page source
+  for (const name of readdirSync(SRC).filter((f) => f.endsWith('.js') && f !== 'paths.js' && !f.startsWith('zz-'))) {
+    let source;
+    try { source = readFileSync(join(SRC, name), 'utf8'); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    source.split('\n').forEach((text, i) => {
       const code = text.replace(/^\s*\/\/.*$/, '').replace(/\s\/\/\s.*$/, '');
       if (code.includes('▸')) found.push(`${name}:${i + 1}: ${text.trim()}`);
     });

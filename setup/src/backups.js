@@ -40,7 +40,7 @@ export const BACKUP_HOW = {
     url: 'https://console.hetzner.com/projects',
     linkText: 'Open the Hetzner Console',
     steps: [
-      'In the Hetzner Console open your project (the one your server token is in).',
+      'In the Hetzner Console open a project (or make one with + New project).',
       `In the menu on the left: ${menu('Security', 'S3 Credentials', 'Generate credentials')}.`,
       'Name them Suslik backups, then copy the access key and the secret key. Hetzner shows the secret key only once.',
     ],
@@ -78,6 +78,7 @@ export const BACKUP_DETAILS = [
 ];
 export const BACKUP_KEY_NOTE = 'The keys go only to your new server, once it asks for them, never to your cloud provider.';
 export const BACKUP_LATER = `Change it later in the Suslik app: ${APP_BACKUPS}.`;
+export const BACKUP_LATER_TEXT = `Your server starts without backups. Turn them on in the Suslik app (${APP_BACKUPS}); until you do, the app's inbox reminds you.`;
 export const BACKUP_SKIP_WARNING = 'Without backups, losing this server loses your memory, notes and chat history for '
   + 'good, and photos and files from your chats are kept on its own disk, which a long history can fill. '
   + `You can set backups up later in the Suslik app: ${APP_BACKUPS}.`;
@@ -144,12 +145,13 @@ export const BACKUP_AUTO = {
 export function backupChoices(provider) {
   if (provider === 'hetzner') return ['storagebox', 's3', 'none'];
   if (provider === 'digitalocean') return ['spaces', 's3', 'none'];
-  return ['hetzner', 'digitalocean', 's3', 'none'];
+  return ['later', 'hetzner', 'digitalocean', 's3', 'none'];
 }
 
-/** The default choice for a path: the cloud provider's own storage, made for the person; on Linux nothing is picked. */
+/** The default choice for a path: the cloud provider's own storage, made for the person; on Linux (and another
+ * provider), "later, in the app": nothing to fill in now, and the app's inbox reminds the owner until backups are on. */
 export function defaultChoice(provider) {
-  return provider === 'hetzner' ? 'storagebox' : provider === 'digitalocean' ? 'spaces' : null;
+  return provider === 'hetzner' ? 'storagebox' : provider === 'digitalocean' ? 'spaces' : 'later';
 }
 
 /**
@@ -161,7 +163,7 @@ export function backupsModel(state = {}) {
   const errors = {};
   const choice = state.choice ?? null;
   if (choice === null) return { ready: false, errors: { choice: 'Choose where backups go, or no backups.' }, endpoint: '', values: {} };
-  if (choice === 'none') return { ready: true, errors, endpoint: '', values: {} };
+  if (choice === 'none' || choice === 'later') return { ready: true, errors, endpoint: '', values: {} };
   if (choice === 'storagebox' || choice === 'spaces') return { ready: true, errors, endpoint: '', values: {}, auto: choice };
   const host = choice === 'hetzner' ? `${state.place || 'fsn1'}.your-objectstorage.com`
     : choice === 'digitalocean' ? `${state.region || 'ams3'}.digitaloceanspaces.com` : endpointHost(state.endpoint);
@@ -206,7 +208,7 @@ export function backupLine(backup) {
   if (b === null) return { tone: 'warn', text: `Backups: this server did not say. Look in the Suslik app: ${APP_BACKUPS}.` };
   const where = said(b.where);
   if (b.state === 'on' && b.first === 'ok') {
-    return { tone: 'ok', text: `Backups: on, to ${where ?? 'your bucket'}. The first backup worked, and restoring it as a test worked too. Save your backup key next: in the Suslik app, ${APP_BACKUPS}.` };
+    return { tone: 'ok', text: `Backups: on, to ${where ?? 'your bucket'}. The first backup worked, and restoring it as a test worked too.` };
   }
   if (b.state === 'on' && b.first === 'running') return { tone: 'warn', text: `Backups: on, to ${where ?? 'your bucket'}. The first backup is still running.` };
   if (b.state === 'on') return { tone: 'error', text: `Backups: on, to ${where ?? 'your bucket'}, but the first backup did not work. ${said(b.message) ?? ''}`.trim() };
