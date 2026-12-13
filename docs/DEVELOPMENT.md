@@ -29,15 +29,18 @@ the Python packages above is installed on your machine.
 
 A pull request has one check to wait for: **CI verdict** (`test.yml`), which passes when every
 job that ran passed. `scripts/ci-changes.py` decides which jobs a pull request needs from the
-files it changes and lists them in the run's summary; a docs-only change runs the guards, lint
-and the unit tests once. `PYTEST_SHARD=2/3 make test` runs one shard on your machine.
+files it changes and lists them in the run's summary; a change of docs runs the guards, lint and,
+in one job, only the unit tests that read the changed docs; a change of the landing page (`site/`)
+alone runs no unit test, only its own tests and a look at it in Chromium at three widths.
+`PYTEST_SHARD=2/8 make test` runs one shard on your machine.
 
 | Workflow | Runs | When |
 |---|---|---|
 | `test.yml` | `make lint`, `make guard` (the public-tree export and its gitleaks scan, pins, licences), gitleaks on the new commits | every push and pull request |
-| | `make test` in three shards, on Python 3.12, and 3.11 too when code changed, with a scratch Memgraph | every push and pull request |
-| | `make compose`, `make go`, the `suslik.yml` suites, `make setup-page` (`setup.yml`), the `install.yml` quick install, an amd64 build and Trivy scan of each changed image | pull requests that touch them (`scripts/ci-changes.py`); every push to `main` |
-| | `scripts/pins.py verify` (did a pinned tag move upstream?) | Mondays |
+| | `make test` in eight shards, on Python 3.12, and 3.11 too on `main` and when the locked requirements changed, with a scratch Memgraph | every push and pull request but those of docs and `site/` alone |
+| | `make compose`, `make go`, the `suslik.yml` suites, `make setup-page` (`setup.yml`), the landing page (`site`), the `install.yml` quick install, an amd64 build and Trivy scan of each changed image | pull requests that touch them (`scripts/ci-changes.py`); every push to `main` |
+| | the setup page's screenshots: the screens a change draws | pull requests and pushes to `main` that touch the page |
+| | every screen of the setup page, at every width; `scripts/pins.py verify` (did a pinned tag move upstream?) | nightly |
 | `install.yml` | `make e2e` | from `test.yml` (above) |
 | | `make e2e-full` | nightly, and on a release tag |
 | `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | pushes to `main` that touch an image, nightly, release tags |

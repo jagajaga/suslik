@@ -215,6 +215,8 @@ ALWAYS_REMOVED = {
                                 'remove-own "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'),
     ("setup-e2e.yml", "e2e"): ('--name "$name"', 'remove-own "$name"'),
     ("test.yml", "unit"): ('docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$name"', 'remove-own "$MEMGRAPH"'),
+    ("test.yml", "site"): ('--name "site-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
+                           'remove-own "site-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'),
 }
 SECONDS_LONG = re.compile(r'docker run --rm (?:--label "suslik\.ci=\$GITHUB_RUN_ID" )?--name "(?:setup|test)-chown-[\w-]+-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT"')
 

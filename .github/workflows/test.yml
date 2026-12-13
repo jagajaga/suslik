@@ -4,12 +4,16 @@
 # scripts/dev command, so the same command works on a laptop (docs/DEVELOPMENT.md).
 #
 # Every pull request: lint, the publish guards (`make reuse`, `make guard`: gitleaks on the exported tree,
-# pins, licences), gitleaks on the new commits, the unit tests in shards.
+# pins, licences), gitleaks on the new commits.
 # The rest only when the pull request touches it (scripts/ci-changes.py decides, and says what
-# and why in the run's summary): the suslik/ suites (suslik.yml), `make compose`, `make go`, the
-# setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and scan of each changed image.
-# A push to main runs all of it but the images; images.yml builds and scans those on main,
-# nightly and on tags, for both architectures.
+# and why in the run's summary): the unit tests in shards (a change of docs and site/ alone runs only the tests
+# that read its docs, in one job), the suslik/ suites (suslik.yml), `make compose`, `make go`, the landing page
+# (site), the setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and
+# scan of each changed image.
+# A push to main runs all of it but the images and the setup page's full set of screenshots: it pictures the
+# screens its own diff draws, so main never holds the box's one browsers slot for half an hour while pull requests
+# wait. The nightly run pictures every screen, and stops and starts again whenever a pull request's run waits for
+# the slot (setup.yml). images.yml builds and scans the images on main, nightly and on tags, for both architectures.
 #
 # Runners: while the repository is private, no GitHub-hosted ones. Every job of every workflow here
 # runs on the project's CI build server (label suslik-linux; a pool of runners, memory-capped). Its
@@ -32,14 +36,15 @@ on:
         required: false
         default: ""
   schedule:
-    - cron: "17 5 * * 1"   # Mondays: also ask the registries whether a pinned tag moved
+    - cron: "17 2 * * *"   # nightly: everything, every screen of the setup page; and whether a pinned tag moved
 
 permissions:
   contents: read
 
-# A new push to a pull request cancels the run of the one before; main runs every commit.
+# A new push to a pull request cancels the run of the one before; main runs every commit. The nightly run has
+# a group of its own: in main's it would hold the pushes after it queued until it ends.
 concurrency:
-  group: test-${{ github.ref }}
+  group: test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # setup-python's builds find their libpython only under GitHub's path (their rpath): a tool's own
@@ -60,6 +65,8 @@ jobs:
     outputs:
       pythons: ${{ steps.plan.outputs.pythons }}
       shards: ${{ steps.plan.outputs.shards }}
+      pytests: ${{ steps.plan.outputs.pytests }}
+      site: ${{ steps.plan.outputs.site }}
       gateway: ${{ steps.plan.outputs.gateway }}
       meetings: ${{ steps.plan.outputs.meetings }}
       compose: ${{ steps.plan.outputs.compose }}
@@ -87,7 +94,10 @@ jobs:
       - id: plan
         env:
           BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
-        run: python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
+          PUSH_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --push-base "$PUSH_BASE" \
+            --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
 
   lint:
     name: lint (pins, ruff, shellcheck, actionlint)
@@ -217,12 +227,13 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
 
   # The suite split by file into shards (PYTEST_SHARD, tests/conftest.py); on a pull request the newest Python only
-  # (both when the locked requirements change), on main both (scripts/ci-changes.py).
+  # (both when the locked requirements change), on main both (scripts/ci-changes.py). A pull request of docs and
+  # site/ alone runs the test files that read its docs (PYTEST_FILES), in one job, or none.
   unit:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
     needs: changes
     runs-on: [self-hosted, suslik-linux]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -261,6 +272,7 @@ jobs:
         id: graph
         env:
           PYTEST_SHARD: ${{ matrix.shard }}
+          PYTEST_FILES: ${{ needs.changes.outputs.pytests }}
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
           import importlib.util, os, pathlib, re
@@ -271,6 +283,8 @@ jobs:
           # a module that reads the variable (`NAME = os.environ.get("PEOPLE_GRAPH_TEST_BOLT")`), not one naming it
           reads = re.compile(r'^[A-Z_]+ = os\.environ\.get\("PEOPLE_GRAPH_TEST_BOLT"\)', re.M)
           files = sorted(str(p) for p in pathlib.Path("tests").rglob("test_*.py") if reads.search(p.read_text(errors="replace")))
+          if os.environ.get("PYTEST_FILES"):
+              files = [f for f in files if f in os.environ["PYTEST_FILES"].split()]
           print("need=" + ("true" if any(conftest.shard_of(f, total) == index for f in files) else "false"))
           PY
       - name: Start a scratch Memgraph
@@ -305,7 +319,8 @@ jobs:
           HOME: ${{ env.CI_HOME }}
           PYTEST_SHARD: ${{ matrix.shard }}
           # Name every result in the log, failures last; never P, A or X: they print captured output.
-          PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped"
+          # Then the test files to run, when the plan names them (empty: the whole suite).
+          PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped ${{ needs.changes.outputs.pytests }}"
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
       - name: Remove the scratch files
         if: always()
@@ -402,11 +417,52 @@ jobs:
       gateway: ${{ needs.changes.outputs.gateway == 'true' }}
       meetings: ${{ needs.changes.outputs.meetings == 'true' }}
 
+  # The landing page (site/): its tests and its build, then the built page in Chromium at a phone's, a laptop's and
+  # a wide screen's width (site/test/browser.mjs). Light, so it takes no browsers slot: one Chromium on two cores
+  # for under a minute, in the runners' own slice.
+  site:
+    name: site (tests, build, the page in Chromium at three widths)
+    needs: changes
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.site == 'true'
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: The landing page's tests and build
+        run: node --test site/test/*.test.mjs && node site/build.mjs
+      # Playwright's library, of the version the image has (setup/e2e/package.json); the image's browsers.
+      - name: Install Playwright (setup/e2e's lock)
+        working-directory: setup/e2e
+        run: npm ci
+      - name: The built page in Chromium (in the Playwright image)
+        timeout-minutes: 5
+        run: |
+          docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "site-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --cgroup-parent ghr-browsers.slice --cpus 2 --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$PWD:/work" -w /work "$PLAYWRIGHT_IMAGE" node site/test/browser.mjs site/dist site/test-results
+      - name: Remove the Playwright container
+        if: always()
+        timeout-minutes: 4
+        run: scripts/ci-containers.sh remove-own "site-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-screens
+          path: site/test-results
+          if-no-files-found: warn
+          retention-days: 14
+
   # The setup page and its gate: the proofs are re-checked on every change under setup/.
   setup:
     name: setup
     needs: changes
-    if: needs.changes.outputs.setup == 'true' && github.event_name != 'schedule'
+    if: needs.changes.outputs.setup == 'true'
     permissions:
       contents: read
       pull-requests: read   # setup.yml's slot waits: a merged or closed pull request's run takes no slot
@@ -487,13 +543,14 @@ jobs:
   verdict:
     name: CI verdict
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always()
-    needs: [changes, lint, guard, harness, history, unit, compose, go, suslik, setup, install, image]
+    needs: [changes, lint, guard, harness, history, unit, compose, go, site, suslik, setup, install, image]
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 5
     steps:
       - name: Every job that ran passed
         env:
           NEEDS: ${{ toJSON(needs) }}
+          SHARDS: ${{ needs.changes.outputs.shards }}
         run: |
           python3 - <<'PY'
           import json, os
@@ -501,7 +558,8 @@ jobs:
           for k, v in sorted(needs.items()):
               print(f"{v:10} {k}")
           bad = [k for k, v in needs.items() if v in ("failure", "cancelled")]
-          bad += [k for k in ("changes", "lint", "guard", "history", "unit") if needs[k] != "success"]
+          bad += [k for k in ("changes", "lint", "guard", "history", "unit") if needs[k] != "success"
+                  and not (k == "unit" and needs[k] == "skipped" and os.environ.get("SHARDS") == "[]")]   # no Python test reads the change
           if bad:
               raise SystemExit(f"not passed: {', '.join(sorted(set(bad)))}")
           PY
