@@ -80,11 +80,10 @@ features:
     title: "Search chats by title and message text"
     android: done
     mac: done
-    ios: partial
+    ios: done
     android_screen_in_fork: "navigation/TelegramViewController.java"
     gateway: "GET /api/v1/search"
-    ios_notes: "titles and last messages; not the server's message search"
-    ios_deferred: "jagajaga/suslik-mac#27 iPhone: chat list and folders"
+    ios_notes: "titles and last messages at once, then the server's message search under them; a hit opens its chat at the message"
   - id: search.universal
     title: "Universal search: people, folders, chats, meetings (summaries and transcript moments), files, notes, inbox, messages, actions; fuzzy, top hit, filter chips"
     android: done
@@ -135,10 +134,9 @@ features:
     title: "The chat's picture: generate a new one or use an emoji only, from the chat menu"
     android: done
     mac: done
-    ios: partial
+    ios: done
     gateway: "POST /api/v1/chats/:id/avatar/emoji, POST /api/v1/chats/:id/avatar/regenerate"
-    ios_notes: "shown; not made again from the menu"
-    ios_deferred: "jagajaga/suslik-mac#27 iPhone: chat list and folders"
+    ios_notes: "the chat's picture at the top right of a chat opens New Picture and Use Emoji Only (the Mac's ChatToolButtons)"
   - id: chats.merge
     title: "Select 2-10 chats and start a chat about them"
     android: done
@@ -304,9 +302,9 @@ features:
     title: "Delete a message that failed to send"
     android: done
     mac: done
-    ios: missing
+    ios: done
     android_screen_in_fork: "component/chat/MessageView.java"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "Delete beside Resend and in the message's menu"
   - id: chat.drafts
     title: "Per-chat drafts kept when leaving a chat (text, files, reply)"
     android: done
@@ -408,10 +406,10 @@ features:
     title: "Read a reply aloud (gateway TTS)"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "POST /api/v1/tts"
     mac_notes: "gateway TTS or the system voice"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "a reply's button and menu, gateway TTS or the iPhone's voice (the Mac's ReadAloud, shared)"
   - id: chat.sources
     title: "Sources under an answer (discs + list)"
     android: done
@@ -482,7 +480,7 @@ features:
     mac: done
     ios: partial
     mac_notes: "context menu, Select mode Shift-Cmd-L, Cmd-click"
-    ios_notes: "Copy and Continue in New Chat"
+    ios_notes: "Copy, Read Aloud, Add to Favourites, Continue in New Chat; no forward or select several"
     ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
   - id: chat.delete
     title: "Delete messages"
@@ -512,10 +510,9 @@ features:
     title: "Favourite messages; Favourites list"
     android: done
     mac: done
-    ios: partial
+    ios: done
     gateway: "GET /api/v1/favourites, POST /api/v1/chats/:id/messages/:mid/favourite, DELETE /api/v1/chats/:id/messages/:mid/favourite"
-    ios_notes: "the Favourites list; no starring, and its rows don't open the message"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "Add to / Remove from Favourites in a message's menu, a star by its time; the list's rows (shared FavouriteRow) open the chat at the message"
   - id: chats.sync.pins_favourites
     title: "Pinned chats and favourite messages are the same on every device, at once, also after offline changes"
     android: done
@@ -523,7 +520,7 @@ features:
     ios: done
     gateway: "GET /api/v1/pins, GET /api/v1/favourites"
     notes: "Gateway: chats.pin_rank, GET/PUT /api/v1/pins, events pins and favourite, newest change wins per item (at)"
-    ios_notes: "pins and the Favourites list follow the other devices"
+    ios_notes: "pins, stars and the Favourites list follow the other devices"
   - id: chats.pins.reorder
     title: "Reorder pinned chats; the order is the same on every device"
     android: done
@@ -549,9 +546,10 @@ features:
     title: "Export a chat or a message as text or picture"
     android: done
     mac: partial
-    ios: missing
+    ios: partial
     gateway: "GET /api/v1/chats/:id/export"
-    notes: "both: whole chat as Markdown; Android: a message's menu Export, as Markdown or as a picture of the bubble; Mac: no single message, no picture"
+    notes: "all: whole chat as Markdown; Android: a message's menu Export, as Markdown or as a picture of the bubble; Mac and iPhone: no single message, no picture"
+    ios_notes: "the whole chat from the chat picture's menu, through the share sheet"
     mac_deferred: "jagajaga/suslik-mac#38 Mac: chat and meeting gaps"
     ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
   - id: chat.text_size
