@@ -701,30 +701,28 @@ features:
     title: "The meeting's notes"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "GET /api/v1/notes/meeting/:id"
-    ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
   - id: meetings.export
     title: "Save or share meetings as Markdown files: summary and/or transcript, a file each or all in one, one or several at once"
     android: done
     mac: done
-    ios: missing
+    ios: done
+    ios_notes: "the meeting page menu shares one meeting as Markdown files through the share sheet; no several at once, no save to a folder"
     android_notes: "shares through the Android share sheet (selection header, meeting page menu); no save to a folder"
-    ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
   - id: meetings.share_summary
     title: "Share a meeting's summary as text"
     android: done
     mac: missing
-    ios: missing
+    ios: done
     mac_deferred: "jagajaga/suslik-mac#38 Mac: chat and meeting gaps"
-    ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
   - id: meetings.discuss
     title: "Discuss meetings in a chat"
     android: done
     mac: done
-    ios: missing
+    ios: done
+    ios_notes: "Discuss in a Chat on the meeting page"
     gateway: "POST /api/v1/discussions"
-    ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
   - id: meetings.upload
     title: "Upload meeting recordings from this device"
     android: done
