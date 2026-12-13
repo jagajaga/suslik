@@ -453,3 +453,5 @@ html.motion .showcase-phone .shot, html.motion .showcase-mac .shot { animation: 
 html.motion .showcase-mac .shot { animation-duration: 9s; animation-delay: -3s; }
 html.motion .showcase.live .shot { animation-play-state: running; }
 @keyframes float { 50% { transform: translate3d(0, -8px, 0); } }
+
+/* CI timing probe; never merged */
