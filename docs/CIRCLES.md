@@ -1094,6 +1094,7 @@ payload = { "id": "<hex>", "op": "asks.decide", "ts": <ms>, "nonce": "<…>", "k
 // the signature is over H("suslik-decide-v1" ‖ C ‖ heads.approvers ‖ root), where
 // C = H(salt128 ‖ op ‖ ts ‖ nonce ‖ key ‖ ctr ‖ the other heads). Senders get the opening of C; the asker page gets only
 // C, so it learns neither when the owner signed nor how often. Approver-chain records commit their timestamps the same way.
+// The tree is padded to a fixed depth, so a path does not reveal the batch size.
 // The root is a Merkle root over salted, typed leaves (decision | change), hashed with distinct prefixes for leaves and
 // inner nodes, as RFC 6962 does, so a change leaf can never pass as a decision.
 ```
@@ -1262,7 +1263,8 @@ does.
   `Service-Worker-Allowed`, so desk-gate cannot serve script on the page's origin.
 - Its text is the server's, in the browser's language when the pack has it.
 - It says that an AI service reads questions to sort them, and offers "No AI reads this".
-- It says the owner keeps a sealed record for {audit_days} days.
+- It says the owner keeps a record of questions and answers until the later of {audit_days} days and his backup's
+  retention, sealed except while an ask is open.
 
 **Revoking** a person, or one device, is a signed `askers` record. It also goes directly to desk-gate on the narrowing
 path.
@@ -2177,7 +2179,8 @@ the Mac app's repository.
 5. Assert two things:
    - no canary appears in any model request, since the parser sees only signed questions;
    - no canary outside the released set appears in any card, body, outbound message, container log, push payload, or
-     any volume a front-desk service mounts, other than `core/`, `release/` and `log/`.
+     any volume a front-desk service mounts, other than `core/`, `release/` and `log/`. `release/` itself must hold no
+     canary outside the union of all policies, and `log/content/` only statement and name canaries.
 
 **Bits out of desk-core.** A test enumerates every byte desk-core can influence that leaves without an owner signature
 or a sender's re-render: its verdicts and their timing. It pins that list, so a new channel fails the test.
