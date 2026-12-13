@@ -2456,7 +2456,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 
 | # | Decision | Default here | Recommendation, and why |
 |---|---|---|---|
-| D1 | May any circle receive facts about other people? | **no, not even the inner circle**. A body you write yourself is your own choice, after draft-check's hold | no for v1; revisit only with a rule that the other person agreed |
+| D1 | May any circle receive facts about other people? **Decided (owner, 2026-12-13): no.** | **no, not even the inner circle**. A body you write yourself is your own choice, after draft-check's hold | no for v1; revisit only with a rule that the other person agreed |
 | D2 | When may automatic answers start (phase 3)? | **never without your switch**, per circle × intent | template intents only, after ≥ 20 unedited sends in a row in that circle. This is a recommendation shown beside the switch, not a lock |
 | D3 | The post-quantum hybrid (X-Wing) from the start, or classical? | X-Wing, one suite per release | X-Wing: the content is long-lived and personal; a regroup when the code point changes is the price |
 | D4 | MLS library | openmls | openmls, for the published audit and the PQ suite; mls-rs as the fallback |
