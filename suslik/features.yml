@@ -170,12 +170,11 @@ features:
     title: "Quick switching between folders"
     android: done
     mac: done
-    ios: partial
+    ios: done
     android_screen_in_fork: "ui/MainController.java"
     android_notes: "glass dropdown left of search"
     mac_notes: "Cmd-1 All Chats, Cmd-2..9 folders, Cmd-0 stays Actual Size"
-    ios_notes: "the folder button's menu; no swipe between folders"
-    ios_deferred: "jagajaga/suslik-mac#27 iPhone: chat list and folders"
+    ios_notes: "a strip of folder tabs over the chat list (Android's folder strip), and the folder button's menu"
   - id: chats.folders.suggestions
     title: "Folder suggestions: banner / place listing the server's suggested moves, accept or dismiss a whole suggestion"
     android: done
@@ -211,12 +210,12 @@ features:
   - id: chats.folders.rebuild
     title: "Re-sort chats with AI: the server sorts every chat into folders again and suggests the moves"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "POST /api/v1/folders/rebuild"
     notes: "gateway POST /api/v1/folders/rebuild"
-    mac_deferred: "jagajaga/suslik-mac#38 Mac: chat and meeting gaps"
-    ios_deferred: "jagajaga/suslik-mac#27 iPhone: chat list and folders"
+    mac_notes: "Re-sort Chats with AI in the chat list's menu and a folder's menu; a banner over the list says it is sorting, then how many new suggestions, with Review…"
+    ios_notes: "Re-sort Chats with AI in the folder button's menu; the same banner over the chat list, Review… opens Suggestions"
   - id: chats.folders.tidy
     title: "Tidy up a folder: groups of similar chats (precomputed by the server), Combine into one chat with a digest per source, Not these, Undo"
     android: done
@@ -256,11 +255,10 @@ features:
     title: "Space renames the selected chat; a name of only spaces, or several chats selected, lets Suslik name them from the conversation"
     android: missing
     mac: done
-    ios: partial
+    ios: done
     gateway: "PATCH /api/v1/chats/:id"
-    ios_notes: "Rename with an empty name lets Suslik name it; one chat at a time"
+    ios_notes: "Rename with an empty name lets Suslik name it; Select ▸ Actions ▸ Let Suslik Name Them for several chats"
     android_deferred: "jagajaga/suslik-android#23 Android: Suslik names a chat"
-    ios_deferred: "jagajaga/suslik-mac#27 iPhone: chat list and folders"
   - id: chats.multiselect
     title: "Select several chats: chat about these, read/unread, pin, mute, folder, archive, delete"
     android: done
@@ -304,11 +302,10 @@ features:
     title: "Per-chat drafts kept when leaving a chat (text, files, reply)"
     android: done
     mac: done
-    ios: partial
+    ios: done
     android_screen_in_fork: "ui/MessagesController.java"
     gateway: "GET /api/v1/drafts/:chatId, PUT /api/v1/drafts/:chatId, DELETE /api/v1/drafts/:chatId"
-    ios_notes: "text only"
-    ios_deferred: "jagajaga/suslik-mac#28 iPhone: the message box"
+    ios_notes: "the words with their mentions, the files picked (while the iPhone still has them) and the reply, kept per chat as he types and back when the chat opens"
   - id: chat.reading_position
     title: "Open at the first unread; unread separator; new text does not pull the view while reading above"
     android: done
@@ -338,16 +335,14 @@ features:
     title: "Code blocks in monospace at the real width, plus a code viewer"
     android: done
     mac: done
-    ios: partial
-    ios_notes: "wrapped; no code viewer"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios: done
+    ios_notes: "lines at their real width, scrolled sideways, with Copy; the shared code viewer in a sheet: Copy, Share"
   - id: chat.tables
     title: "Tables at the bubble's real width, plus a full table viewer"
     android: done
     mac: done
-    ios: partial
-    ios_notes: "drawn; no table viewer"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios: done
+    ios_notes: "columns when they fit, else rows stacked; the shared table viewer in a sheet: sort by a column, copy, share"
   - id: chat.long_messages
     title: "A long message (up to 100k characters) is one message, wrapped at the right height"
     android: done
@@ -359,19 +354,17 @@ features:
     title: "Pictures in messages whole and sharp; open full size"
     android: done
     mac: done
-    ios: partial
+    ios: done
     android_screen_in_fork: "data/MediaWrapper.java"
     gateway: "GET /api/v1/files/:id"
-    ios_notes: "whole; not full size"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "a tap opens Quick Look: full size, pinch to zoom, the message's other pictures beside it, Save Image and Share"
   - id: chat.files
     title: "Bot files in chats: file rows with type icons; open, save, share"
     android: done
     mac: done
-    ios: partial
+    ios: done
     gateway: "GET /api/v1/files/:id"
-    ios_notes: "rows; no open or share"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "rows with the kind's icon and size; a tap opens Quick Look; the menu has Open, Share and Save to Files"
   - id: chat.attach
     title: "Send files and pictures; several files as one message with a caption"
     android: done
@@ -383,9 +376,8 @@ features:
     title: "Paste pictures and files into the composer"
     android: done
     mac: done
-    ios: partial
-    ios_notes: "Paste in the + menu; not from the text field's own Paste"
-    ios_deferred: "jagajaga/suslik-mac#28 iPhone: the message box"
+    ios: done
+    ios_notes: "the message box's own Paste (long press, or Cmd-V on a keyboard) and Paste in the + menu: a copied picture or file goes into the composer; words paste as words"
   - id: chat.voice
     title: "Record and send voice messages (ogg/opus); play voice"
     android: done
@@ -406,15 +398,15 @@ features:
     title: "Sources under an answer (discs + list)"
     android: done
     mac: done
-    ios: missing
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios: done
+    ios_notes: "the shared chips under a reply and the answer row's discs with the Based on list; a tap opens each where it lives"
   - id: chat.answer_row
     title: "Action row under bot answers: copy, reply, read aloud, share, favourite, forward, steps, select, delete"
     android: done
     mac: done
-    ios: missing
+    ios: done
     notes: "neither has retry / regenerate"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "the shared answer row under every finished reply: Copy, Reply, Read Aloud, Share; ⋯ Favourites, Forward, Show Steps, Select Messages, Delete"
   - id: chat.cards
     title: "Interactive cards: options, checklists, pay/confirm; answered cards frozen"
     android: done
@@ -455,25 +447,23 @@ features:
     title: "Select text inside a message: handles, word snap, copy / share / select all"
     android: done
     mac: done
-    ios: partial
-    ios_notes: "the system's selection in his messages"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios: done
+    ios_notes: "Select Text in a message's menu, his or the bot's: the iPhone's handles, a double tap for a word, Copy, Share, Select All"
   - id: chat.selection.document
     title: "Select across a whole message as one document (all parts, pictures included)"
     android: partial
     mac: done
-    ios: missing
+    ios: done
     android_notes: "selection stays inside one text block; no cross-part or picture selection"
     android_deferred: "jagajaga/suslik-android#26 Android: chat: select across a message, the chat's skill"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "Select Text shows the whole message as one text: pictures, lists, quotes, code and tables; Copy keeps the pictures"
   - id: chat.message_actions
     title: "Message menu: copy, forward, favourite, select several"
     android: done
     mac: done
-    ios: partial
+    ios: done
     mac_notes: "context menu, Select mode Shift-Cmd-L, Cmd-click"
-    ios_notes: "Reply, Copy, Comment or Quote, Forward, Read Aloud, Favourites, Continue in New Chat, Export, Delete; no select several"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "Reply, Copy, Select Messages, Comment or Quote, Forward, Read Aloud, Favourites, Continue in New Chat, Export, Delete; Select mode's bar copies, forwards, stars, shares or deletes the picked ones"
   - id: chat.delete
     title: "Delete messages"
     android: done
@@ -516,56 +506,55 @@ features:
   - id: chats.pins.reorder
     title: "Reorder pinned chats; the order is the same on every device"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     android_screen_in_fork: "component/dialogs/ChatsAdapter.java"
     gateway: "PUT /api/v1/pins"
     notes: "gateway PUT /api/v1/pins"
-    mac_deferred: "jagajaga/suslik-mac#38 Mac: chat and meeting gaps"
-    ios_deferred: "jagajaga/suslik-mac#27 iPhone: chat list and folders"
+    mac_notes: "drag a pinned chat onto another pinned chat to take its place"
+    ios_notes: "Select mode: a pinned chat's handle drags it among the pinned ones"
   - id: chats.sync.drafts
     title: "What is typed but not sent (text with @-mentions, reply/quote, pending comments) is the same on every device, live; sending or clearing on one clears it everywhere"
     android: done
     mac: done
-    ios: partial
+    ios: done
     gateway: "GET /api/v1/drafts, PUT /api/v1/drafts/:chatId, DELETE /api/v1/drafts/:chatId"
     notes: "Gateway: drafts table, GET /api/v1/drafts, PUT/DELETE /api/v1/drafts/:chatId, events draft + drafts snapshot on connect, newest change wins per chat (at); picked files stay on their device (names only)"
     android_notes: "Picked files are not kept in Android drafts, so they stay on the phone and are not listed"
     mac_notes: "Picked files stay on the Mac (their names are not sent); another device's draft keeps the Mac's own files"
-    ios_notes: "the text"
-    ios_deferred: "jagajaga/suslik-mac#28 iPhone: the message box"
+    ios_notes: "the words with @-mentions, the reply and its quote and the pending comments go to the other devices as he types (at once when the box loses the keyboard or the chat closes); another device's draft comes into the open box unless he is typing there; picked files stay on the iPhone"
   - id: chat.export
     title: "Export a chat or a message as text or picture"
     android: done
-    mac: partial
+    mac: done
     ios: done
     gateway: "GET /api/v1/chats/:id/export"
     notes: "both: whole chat as Markdown; Android: a message's menu Export, as Markdown or as a picture of the bubble; Mac: no single message, no picture"
     ios_notes: "the whole chat as Markdown from the chat picture's menu; a message as Markdown or as a picture from its menu; through the share sheet"
-    mac_deferred: "jagajaga/suslik-mac#38 Mac: chat and meeting gaps"
+    mac_notes: "Chat ▸ Export as Markdown… for the whole chat; a message's menu Export ▸ As Markdown… or As Picture…; through a save panel"
   - id: chat.text_size
     title: "Change the chat text size"
     android: done
     mac: done
-    ios: missing
+    ios: done
     android_screen_in_fork: "v/MessagesRecyclerView.java"
     android_notes: "two-finger pinch"
     mac_notes: "Cmd-+ / Cmd-- / Cmd-0"
-    ios_deferred: "jagajaga/suslik-mac#28 iPhone: the message box"
+    ios_notes: "two-finger pinch in the chat and a slider in Settings > Appearance, kept on the iPhone; the Mac's steps, drawn at the nearest iPhone text size"
   - id: chat.skill_notices
     title: "\"Learned\" notices with tappable skill names"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "GET /api/v1/skills/:name"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "the skill names of a Learned notice are links to the skill's page; the chat's details list the skills it taught"
   - id: chat.meeting_context
     title: "Meeting chats: discuss a meeting in a chat, Open the meeting, meeting bar"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "POST /api/v1/discussions, GET /api/v1/meetings/v1/recordings/:job_id/detail"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "the shared meeting bar over a meeting chat opens the meeting's page (or a source chat); Discuss in a Chat on a meeting's page"
   - id: chat.edit_last
     title: "Edit or take back the last message"
     android: done
@@ -579,11 +568,11 @@ features:
     title: "Panel about the chat: its person, meeting, files, skill"
     android: partial
     mac: done
-    ios: missing
+    ios: done
     android_notes: "chat info page from the header tap: person, meetings, source chats of a merged chat, folders, rename; Files tab; no skill"
     mac_notes: "inspector column (person, meeting, files, skill)"
     android_deferred: "jagajaga/suslik-android#26 Android: chat: select across a message, the chat's skill"
-    ios_deferred: "jagajaga/suslik-mac#29 iPhone: messages in a chat"
+    ios_notes: "the chat's title opens its details: its meetings, the chats it came from, the people its replies name, the skills it taught, its files"
   - id: chat.newline_key
     title: "Shift-Return makes a new line in the message box"
     android: platform_specific
@@ -601,36 +590,33 @@ features:
     title: "Offline-first: chats, messages and the Memory page draw at once from the last answers kept on the device, then refresh; offline they stay readable with \"updated … ago\""
     android: done
     mac: done
-    ios: missing
+    ios: done
     android_notes: "sus ChatStore keeps the chat list and the 40 newest messages of the 40 latest chats per account; SusGet/SusCache keep every GET's last answer per account with its ETag (If-None-Match, 304), so Memory, Connections and data health draw at once; one SusSync indicator; offline changes queued with idempotency keys; the launch gate's offline.sh cold-starts each screen with the network down"
     mac_notes: "SuslikKit ResponseCache: every GET's last answer per account on disk; GatewayClient answers from it offline (no network, 502/503/504); Store, Connections and the memory import draw it before asking; shared with the iPhone app"
-    ios_deferred: "jagajaga/suslik-mac#36 iPhone: Files, links, badge, sharing in and offline"
+    ios_notes: "the same ResponseCache per account (PhoneModel.gateway) and the Store's kept chats, folders, favourites and recent messages (useKept), drawn in the first frame; offline changes queued (ActionQueue); Chats, a chat, Files, Inbox and Memory show SuslikUI's FreshnessIndicator; the account's folder goes at sign-out"
   - id: app.badge
     title: "App icon badge with the number of unread chats"
     android: done
     mac: done
-    ios: missing
+    ios: done
     android_notes: "the chat notifications' numbers add up to the unread (unmuted) chats; a launcher shows a badge only while a notification is up"
-    ios_notes: "the Chats tab has the count; the icon's badge needs notification permission"
-    ios_deferred: "jagajaga/suslik-mac#36 iPhone: Files, links, badge, sharing in and offline"
+    ios_notes: "the icon's number is the unread chats as the Chats tab and the Mac's Dock count them (UNUserNotificationCenter.setBadgeCount); shown once he allowed notifications, asked with push; cleared at sign-out, never the demo's"
   - id: files
     title: "Files: every file, filters, open, share, select, zip, show in chat"
     android: done
     mac: done
-    ios: partial
+    ios: done
     gateway: "GET /api/v1/files, GET /api/v1/files/:id"
-    ios_notes: "every file by date, search, kind filter, Quick Look; no share, select or zip"
-    ios_deferred: "jagajaga/suslik-mac#36 iPhone: Files, links, badge, sharing in and offline"
+    ios_notes: "every file by date, search, kind filter, Quick Look; touch and hold to share or show in chat; Select picks several to share or save as one zip (SuslikKit FilesZip, as the Mac's)"
   - id: files.sort_search
     title: "Files: sort, list view, search by name/chat/content, filter chips, date groups"
     android: done
     mac: done
-    ios: partial
+    ios: done
     gateway: "GET /api/v1/files, GET /api/v1/find"
     notes: "Gateway: /api/v1/files type field and filter; find types=file matches content (text files, PDFs via pdftotext) and chat titles, items carry chatTitle and messageId"
     android_notes: "header ⋮ Sort by… (Telegram X radio sheet), chips Kind/Chat/Date/From, find merge with content snippets, date headers; chat info Files tab has chips and a sort chip, no search"
-    ios_notes: "search and the kind filter; no sort"
-    ios_deferred: "jagajaga/suslik-mac#36 iPhone: Files, links, badge, sharing in and offline"
+    ios_notes: "the Mac's Sort menu (SuslikUI FilesSortMenu: name, date, size, kind, chat, either way, kept), search by name and chat at once and the server's content search as he pauses, the kind filter, date headers in date order; no chat, date or sender chips"
   - id: inbox
     title: "Inbox of bot notifications: list, unread, mark read, dismiss"
     android: done
@@ -699,9 +685,9 @@ features:
   - id: meetings.share_summary
     title: "Share a meeting's summary as text"
     android: done
-    mac: missing
+    mac: done
     ios: done
-    mac_deferred: "jagajaga/suslik-mac#38 Mac: chat and meeting gaps"
+    mac_notes: "Share Summary as Text… on a meeting's menu, and Share as Text in the meeting page's Share sheet: the system's share menu, the same text as the iPhone's"
   - id: meetings.discuss
     title: "Discuss meetings in a chat"
     android: done
@@ -727,18 +713,18 @@ features:
   - id: meetings.speedtest
     title: "Speed test of the upload to the server"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "POST /api/v1/meetings/v1/speedtest/link"
-    mac_deferred: "jagajaga/suslik-mac#38 Mac: chat and meeting gaps"
-    ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
+    mac_notes: "Test Upload Speed at the foot of Meetings, beside Upload Recording…: the server's speed test page in the browser"
+    ios_notes: "Test Upload Speed at the end of the Meetings tab: the server's speed test page in the browser"
   - id: meetings.map
     title: "Map of meetings and places"
     android: done
     mac: done
-    ios: missing
+    ios: done
     gateway: "GET /api/v1/meetings/v1/recordings"
-    ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
+    ios_notes: "Map in the Meetings tab: the shared map (the Mac's), pins clustered, the picked place's meetings in a card"
   - id: people
     title: "People list"
     android: done
@@ -775,10 +761,10 @@ features:
   - id: people.voices.tap_speaker
     title: "Tap a speaker in the transcript: \"Who is…?\" when unnamed, their page when named"
     android: done
-    mac: missing
+    mac: done
     ios: done
     gateway: "GET /api/v1/meetings/v1/people/:pid"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
+    mac_notes: "a speaker's name in the transcript: the steps while it is being changed, Who Is…? when unnamed, their page when named (shared with the iPhone)"
   - id: people.voices.name_speaker
     title: "Name an unnamed speaker: suggestions, the transcript's guess, pick or create a person, It's me"
     android: done
@@ -796,20 +782,19 @@ features:
   - id: people.voices.match_speakers
     title: "Match the speakers from the transcript"
     android: done
-    mac: missing
+    mac: done
     ios: done
     ios_notes: "People on the meeting page and its More menu"
     gateway: "POST /api/v1/meetings/v1/recordings/:job_id/speakers/match"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
+    mac_notes: "People on the meeting page: Match Speakers from the Transcript (the iPhone's button, shared)"
   - id: people.voices.hear
     title: "Hear the voice in the naming sheet"
     android: done
-    mac: partial
+    mac: done
     ios: done
     ios_notes: "a voice's sample (m4a) from its row and from the naming sheet"
     gateway: "GET /api/v1/meetings/v1/recordings/:job_id/speakers/:n/sample, GET /api/v1/meetings/v1/voices/:pid/sample"
-    mac_notes: "the People tab's row plays it; the naming sheet doesn't"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
+    mac_notes: "Hear Them in the naming sheet (a meeting's speaker, Voices to Name, a person's voice), and the rows of People and Voices to Name"
   - id: people.voices.skip
     title: "Skip a voice"
     android: done
@@ -848,59 +833,59 @@ features:
   - id: people.voices.person_name
     title: "Person page: \"Name this voice\" / \"This voice is someone else…\""
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "POST /api/v1/meetings/v1/voices/:pid/name"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
+    ios_notes: "the person page's Voice: Name This Voice… / This Voice Is Someone Else… (the speaker picker, for the voice in all its meetings)"
+    mac_notes: "the person page's Voice: Name This Voice… / This Voice Is Someone Else… (the speaker picker, for the voice in all its meetings)"
   - id: people.voices.samples
     title: "Person page: the voice's samples (Listen, open the meeting)"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "GET /api/v1/meetings/v1/voices/:pid"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
+    ios_notes: "the person page's Voice (shared PersonVoiceSection): the whole voice to hear, then what it is built from, each recording to hear and to open"
+    mac_notes: "the person page's Voice (shared PersonVoiceSection): the whole voice to hear, then what it is built from, each recording to hear and to open"
   - id: people.voices.sample_not
     title: "A sample: \"Not X\""
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "POST /api/v1/meetings/v1/voices/:pid/samples/:source/not"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
+    ios_notes: "a recording's menu on the person page's Voice: Not <name>, asked first, then followed with its steps"
+    mac_notes: "a recording's menu on the person page's Voice: Not <name>, asked first, then followed with its steps"
   - id: people.voices.sample_split
     title: "A sample: split it off as a new voice"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "POST /api/v1/meetings/v1/voices/split"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
+    ios_notes: "a recording's menu on the person page's Voice: Split Off as a New Voice, asked first, then followed with its steps"
+    mac_notes: "a recording's menu on the person page's Voice: Split Off as a New Voice, asked first, then followed with its steps"
   - id: people.voices.sample_move
     title: "A sample: move it to another voice"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "POST /api/v1/meetings/v1/voices/split"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
+    ios_notes: "a recording's menu on the person page's Voice: Move to Another Voice… (split off, then joined into the voice picked)"
+    mac_notes: "a recording's menu on the person page's Voice: Move to Another Voice… (split off, then joined into the voice picked)"
   - id: people.voices.merge
     title: "\"Same voice as…\": merge with a picked voice"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "POST /api/v1/meetings/v1/voices/:pid/merge"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
+    ios_notes: "the person page's Voice: Same Voice As… (alike voices first, then everyone named; confirmed), then the voice that remains"
+    mac_notes: "the person page's Voice: Same Voice As… (alike voices first, then everyone named; confirmed), then the voice that remains"
   - id: people.voices.not_same
     title: "\"Not the same as…\" a picked voice"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "POST /api/v1/meetings/v1/voices/:pid/not"
-    mac_deferred: "jagajaga/suslik-mac#37 Mac: speakers and voices"
-    ios_deferred: "jagajaga/suslik-mac#32 iPhone: speakers and voices"
+    ios_notes: "the person page's Voice: Not the Same As… a voice picked (confirmed)"
+    mac_notes: "the person page's Voice: Not the Same As… a voice picked (confirmed)"
   - id: graphs
     title: "Graphs section: your circles, a person's ties, how you know someone, meetings with their people and topics, who is fading or new"
     android: done
@@ -952,10 +937,10 @@ features:
     title: "People and Meetings open from the copy on the device and refresh in the background"
     android: done
     mac: done
-    ios: missing
+    ios: done
     android_notes: "SusCache with an Updating / Couldn't update pill"
     mac_notes: "every section, page and Settings ▸ Connections draws what SuslikKit's ResponseCache kept, then refreshes; one FreshnessIndicator per window"
-    ios_deferred: "jagajaga/suslik-mac#36 iPhone: Files, links, badge, sharing in and offline"
+    ios_notes: "People and Meetings load through Freshness over the same ResponseCache: the kept list at once, then the server's, offline the kept one with the FreshnessIndicator; a meeting's own page is still read from the server"
   - id: notes
     title: "Notes (Obsidian vault): folders, search, today, note view, wiki-links, Linked from"
     android: done
@@ -1222,9 +1207,8 @@ features:
     title: "suslik:// links open chats, meetings, people, notes, inbox items, skills"
     android: done
     mac: done
-    ios: partial
-    ios_notes: "every place the iPhone has: chats, files, meetings and a meeting, people and a person, notes, workspace files, the inbox and an item, memory, skills, settings pages, pairing; not the map (no map on iPhone yet)"
-    ios_deferred: "jagajaga/suslik-mac#36 iPhone: Files, links, badge, sharing in and offline"
+    ios: done
+    ios_notes: "every place the iPhone has: chats, files, meetings and a meeting, the map (all, a person's, a meeting's place), people and a person, notes, workspace files, the inbox and an item, memory, skills, settings pages, pairing"
   - id: updates
     title: "Updates: the server's version and notes, channel, local changes, the devices' versions"
     android: done
@@ -1244,9 +1228,10 @@ features:
     title: "Share files and text from other apps into a new chat"
     android: done
     mac: done
-    ios: missing
+    ios: partial
     android_notes: "share picker: a New chat row above the chats; the files go into the new chat's composer, the text into its field"
     mac_notes: "Dock drop, Open With, Services"
+    ios_notes: "files: other apps' Open in / Copy to Suslik (document types in Info.plist) open a new chat with the files in its composer and a .txt's words in its field; text alone from another app's share sheet needs a share extension (its own App ID and profile)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: Files, links, badge, sharing in and offline"
   - id: quick_ask
     title: "Ask from anywhere: global shortcut opens a floating panel, sending makes a new chat"
@@ -1309,8 +1294,9 @@ features:
     title: "Start and stop Live from the system: Quick Settings tile, Control Center control"
     android: done
     mac: platform_specific
-    ios: missing
+    ios: partial
     platform_specific: "the Mac starts and stops it from its menu bar (menu_bar, live.panel)"
+    ios_notes: "Start Live and Stop Live are App Intents (Shortcuts, Siri, Spotlight, the Action Button, Control Center's Shortcut control); a Control Center control of its own needs a widget extension with its own App ID and provisioning profile, made by the owner"
     ios_deferred: "jagajaga/suslik-mac#35 iPhone: Live"
   - id: live.meeting
     title: "After the call: a Meetings entry from the transcript (summary, decisions, action items, people)"
@@ -1324,21 +1310,21 @@ features:
   - id: live.room
     title: "In-person meeting: the phone on the table listens to the room (one microphone, speakers not told apart)"
     android: done
-    mac: missing
+    mac: done
     ios: done
     gateway: "GET /api/v1/live"
     notes: "gateway live.start mode room, speaker room; on-device recognition, the sound fed to the recognizer from memory so restarts lose nothing"
+    mac_notes: "Listen to the Room in the live panel and the File menu: the Mac's microphone alone, everyone in one transcript, typed questions, with the short-call warning"
     ios_notes: "the phone on the table listens to the room, with the short-call warning (suslik-mac#59)"
-    mac_deferred: "jagajaga/suslik-mac#39 Mac: Live in the room and from another device"
   - id: live.companion
     title: "Follow a live call from another device: the same transcript and answers, and ask from it"
     android: done
-    mac: missing
-    ios: missing
+    mac: done
+    ios: done
     gateway: "GET /api/v1/live"
     notes: "gateway live.join; questions asked on the phone are answered on the phone"
-    mac_deferred: "jagajaga/suslik-mac#39 Mac: Live in the room and from another device"
-    ios_deferred: "jagajaga/suslik-mac#35 iPhone: Live"
+    mac_notes: "the live panel, while the Mac has no call of its own, follows a meeting in the room on the iPhone (or a call on another Mac) and asks from it"
+    ios_notes: "the Live screen, while the iPhone listens to nothing, follows the Mac's call and asks from it"
   - id: live.diagnostics
     title: "Send live diagnostics: the last call's sound devices, audio processes and taps"
     android: platform_specific
