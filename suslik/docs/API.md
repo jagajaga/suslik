@@ -850,9 +850,20 @@ Short sentences in his own words (at most 280 characters, at least one contour),
 names someone else is refused with `400 {error, code: "names_someone"}` (the person check reads his people list and
 the people in memory). In phase 1 statements have no receivers and release nothing.
 
-`Words` is a flat map of the button and label texts the screen needs (`save`, `cancel`, `rename`, `merge`, `split`,
-`delete`, `right`, `moveTo`, `also`, `quote`, `unquote`, `addContour`, `name`, `description`, `needsServer`, …); an app
-shows the key's text and never its own.
+`Words` is a flat map of the button and label texts the screens need; an app shows the key's text and never its own,
+and leaves out a control whose key is missing. Every answer carries the same map: `save`, `cancel`, `confirm`, `done`,
+`edit`, `add`, `rename`, `merge`, `split`, `delete`, `describe`, `addContour`, `name`, `description`, `right`, `moveTo`,
+`also`, `quote`, `unquote`, `review`, `findToQuote`, `search`, `floors`, `statements`, `unsorted`, `newStatement`,
+`addStatement`, `statement`, `contours`, `contoursFor`, `confirmFloors`, `noFloor`, `suggested`, `reason`, `propose`,
+`proposeAgain`, `acceptProposal`, `proposal`, `neverOut` and `quotableOk` (the flags' labels on the proposal, whose items
+carry no `label`; also as `never_out`, `quotable_ok`), `byFloor`, `byModel`, `byOwner` (the `shares`), `splitFirst`,
+`splitSecond`, `mergeInto`, `unsure`, `sample`, `unsortedWhy`, `match`, `namesSomeone`, `statesDetail`, `stale`,
+`needsServer`, `offline`.
+
+`preview` bodies: `{"op": "describe" | "delete", "id"}`, `{"op": "merge", "id", "into": "<target id>"}`,
+`{"op": "split", "id", "into": [{name, description}, {name, description}]}`, `{"op": "add"}` (an `into` with the new
+contour is accepted and not needed). The apps treat the preview, asking for a proposal, saving the proposal, and the
+description, merge, split, delete and add that follow a preview as needing the server.
 
 ## Secrets (Settings → Secrets)
 

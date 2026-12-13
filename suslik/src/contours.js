@@ -62,6 +62,8 @@ export const WORDS = {
   confirmFloors: 'Confirm', noFloor: 'No floor', suggested: 'Suggested', reason: 'Why',
   propose: 'Suggest my contours', proposeAgain: 'Suggest again', acceptProposal: 'Use these contours',
   proposal: 'Your proposed contours', never_out: 'Never leaves', quotable_ok: 'May be quoted',
+  neverOut: 'Never leaves', quotableOk: 'May be quoted', addStatement: 'Write one', contours: 'Contours',
+  byFloor: 'Set by where it comes from', byModel: 'Sorted by Suslik', byOwner: 'Sorted by you',
   splitFirst: 'First part', splitSecond: 'Second part', mergeInto: 'Merge into',
   unsure: 'Suslik is not sure', sample: 'A random check of a confident label', unsortedWhy: 'Suslik found no contour for it',
   match: 'Matches your search', namesSomeone: 'Names someone else', statesDetail: 'States an exact time, place or routine',

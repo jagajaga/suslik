@@ -82,6 +82,8 @@ test('the first run: start with the estimate, ask, proposing, the proposal', asy
   assert.equal(p.action.id, 'propose');
   assert.match(p.estimate.text, /1,200 items/);
   assert.equal(p.words.save, WORDS.save);
+  // every key the apps read (suslik-android ContoursScreensGuardTest, suslik-mac ContourWords.keys)
+  for (const k of ['review', 'search', 'neverOut', 'quotableOk', 'addStatement', 'edit', 'contours', 'confirm', 'add', 'byFloor', 'byModel', 'byOwner', 'statement', 'needsServer']) assert.ok(p.words[k], k);
   p = await t.c.ask('app:test');
   assert.equal(p.state, 'proposing');
   assert.equal(t.defs().wants.propose, 1);
