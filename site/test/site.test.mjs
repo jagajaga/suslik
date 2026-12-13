@@ -256,3 +256,14 @@ test('the panel script: keyboard, Esc, and focus back', () => {
   const js = readFileSync(join(import.meta.dirname, '../arch.js'), 'utf8');
   for (const k of ["'Enter'", "' '", "'Escape'", 'opener.focus', 'title.focus']) assert.ok(js.includes(k), k);
 });
+
+test('the details panel is opaque, keeps the lit parts in view, and the old captions styles are gone', () => {
+  const css = readFileSync(join(import.meta.dirname, '../style.css'), 'utf8');
+  const js = readFileSync(join(import.meta.dirname, '../arch.js'), 'utf8');
+  // a frosted card is see-through, and a colour in any but the last background layer voids the whole rule
+  const rule = css.match(/html\.liquid \.arch \.ax-panel\.glass\.frost \{[^}]*\}/)?.[0] ?? '';
+  assert.match(rule, /background: [^;]*, var\(--backdrop\);/, 'the panel ends on the opaque backdrop');
+  assert.doesNotMatch(rule.replace(/linear-gradient\([^)]*\)/g, ''), /var\(--glass-solid\),/, 'no colour before the last layer');
+  assert.ok(js.includes('panel.dataset.side') && js.includes("querySelector('.nav')"), 'wide: picks a side; narrow: clears the nav');
+  assert.doesNotMatch(css, /\.ideas\b/);
+});
