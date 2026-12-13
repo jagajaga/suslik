@@ -16,9 +16,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { KEY_GROUPS, KEYS_ADD_LATER, featuresOff } from '../src/keys.js';
-import { DONE_HISTORY_TEXT, doneAddLater, doneModel } from '../src/done.js';
+import { DONE_HISTORY_TEXT, doneAddLater, doneModel, doneServicesLeft } from '../src/done.js';
 import { setupNotices, FEATURE_NAMES, CONNECT_IN_APP } from '../../suslik/src/setup-notices.js';
-import { SERVICE_GROUPS } from '../src/services.js';
+import { SERVICES, SERVICE_GROUPS } from '../src/services.js';
 import { SERVICES_STEP_INTRO } from '../src/services-step.js';
 
 const here = import.meta.dirname;
@@ -137,7 +137,8 @@ test('the "More features" step and the done screen, as built, point to the app',
 });
 
 test('"Connect your services", as built, points to the app, never to a terminal', () => {
-  for (const t of [...deepStrings(SERVICE_GROUPS), SERVICES_STEP_INTRO]) assert.equal(shellCommand(t), '', t);
+  const left = doneServicesLeft(SERVICES.map((s) => s.id), true).items.map((i) => i.text);
+  for (const t of [...deepStrings(SERVICE_GROUPS), SERVICES_STEP_INTRO, ...left]) assert.equal(shellCommand(t), '', t);
 });
 
 test('the one-time Inbox notices point to the app', () => {

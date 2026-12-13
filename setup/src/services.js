@@ -17,26 +17,32 @@
 //   the setup code. The service is recorded in CONNECT_IN_APP too, so the app's Inbox still leads there if the
 //   person closes the tab first; the app's Google page then shows it connected.
 //
-// Left out, because a server this page makes cannot have them: meeting notes and Fireflies (their meetings server is
-// not in a release's images: docs/modules/meetings.md, keys.js KEYS_NOT_ASKED), the Obsidian notes vault and its
-// LiveSync (a folder on the server or a module signed in from a terminal: docs/modules/sync.md), LinkedIn and other
-// owner-installed modules (built from a folder of the owner's own, by hand: docs/modules/owner-modules.md), and the
-// Google Maps Takeout scripts (run by hand in a container; the Timeline export sent in the app is here as `maps`).
+// - `guide`: a module the apps cannot add yet (it is added on the server, by its guide): Obsidian sync, LinkedIn (a
+//   module the owner installs for themself) and the password manager. Connect records it in CONNECT_IN_APP too, and
+//   the Inbox item opens its guide (setup-notices.js CONNECT_IN_APP, `guide`). The page names no command (no-commands
+//   test): the guide does.
+//
+// Every connector of the catalog (connectors/catalog), every module of the installer that connects an account of the
+// owner's (scripts/installer.py MODULES) and the owner-module example (docs/examples/owner-modules) is here: a test
+// (test/services.test.mjs) fails when one is added there and not here.
 import { keySpec, keysModel, keyValue } from './keys.js';
 import { menu } from './paths.js';
 
 export const CONNECT_IN_APP_KEY = 'CONNECT_IN_APP';
 export const SERVICE_STATES = ['todo', 'connected', 'skipped', 'in-app'];
 // The keys the gate can check live with the provider (api.checkKey); the rest are checked by their shape only.
-export const CHECKED_KEYS = ['ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY'];
+export const CHECKED_KEYS = ['ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'FIREFLIES_API_KEY'];
 export const GOOGLE_CLIENT_KEYS = ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'];
 // The parts of one Google sign-in (connect.js GOOGLE_PARTS) the "Sign in with Google" link may ask for.
 export const GOOGLE_SIGNIN_PARTS = ['gmail', 'calendar', 'contacts'];
 
 const SERVICES_APP_CONNECTIONS = menu('Settings', 'Connections');
+// Where each `guide` service's guide is (setup-notices.js says the same; a test keeps them equal).
+const SERVICES_DOCS = 'https://github.com/jagajaga/suslik/blob/main/docs/';
 
 // Each group: { id, title, blurb, shared: keys typed once for the group, services: [...] }. Each service: { id, title,
-// blurb, how: 'key' | 'app' | 'google', keys: [names] (all needed, or one of them with anyKey), where (the app's place) }.
+// blurb, how: 'key' | 'app' | 'google' | 'guide', keys: [names] (all needed, or one of them with anyKey), where (the
+// app's place), guide (`guide` only: its guide's address) }.
 export const SERVICE_GROUPS = [
   {
     id: 'google',
@@ -109,6 +115,38 @@ export const SERVICE_GROUPS = [
     shared: [],
     services: [
       { id: 'deepseek', title: 'DeepSeek', blurb: 'Reads facts out of imported chats and mail for less than your main AI.', how: 'key', keys: ['DEEPSEEK_API_KEY'] },
+    ],
+  },
+  {
+    id: 'meetings',
+    title: 'Meetings',
+    blurb: 'Recorded meetings, as notes you and the assistant can search.',
+    shared: [],
+    services: [
+      { id: 'fireflies', title: 'Fireflies', blurb: 'Meetings the Fireflies bot recorded become meeting notes. Meeting notes also need an ElevenLabs key and an Anthropic API key.',
+        how: 'app', keys: ['FIREFLIES_API_KEY'], where: menu('Settings', 'Connections', 'Meeting notes') },
+    ],
+  },
+  {
+    id: 'notes',
+    title: 'Notes',
+    blurb: 'Your notes on your own devices.',
+    shared: [],
+    services: [
+      { id: 'obsidian', title: 'Obsidian sync', blurb: 'Your notes in Obsidian on every device, kept in step with the server by Self-hosted LiveSync. Its bridge has no licence from its author: adding it is your decision.',
+        how: 'guide', keys: [], guide: `${SERVICES_DOCS}modules/sync.md` },
+    ],
+  },
+  {
+    id: 'accounts',
+    title: 'Your accounts',
+    blurb: 'Sites the assistant uses as you.',
+    shared: [],
+    services: [
+      { id: 'linkedin', title: 'LinkedIn', blurb: "The assistant reads your LinkedIn and acts there when you ask, signed in as you. LinkedIn's terms do not allow automated access, so your account takes that risk.",
+        how: 'guide', keys: [], guide: `${SERVICES_DOCS}examples/owner-modules/linkedin/README.md` },
+      { id: 'logins', title: 'Password manager', blurb: 'The assistant signs in to sites with your saved logins (Proton Pass or Bitwarden), and pays or books only after you approve with a code.',
+        how: 'guide', keys: [], guide: `${SERVICES_DOCS}modules/logins.md` },
     ],
   },
   {
@@ -249,7 +287,7 @@ export function servicesHint(m) {
 /** The chip on a row: what is decided, in words. */
 export function serviceChip(s) {
   if (s.state === 'connected') return 'Connected';
-  if (s.state === 'in-app') return 'Finish in the app';
+  if (s.state === 'in-app') return s.how === 'guide' ? 'Guide in your Inbox' : 'Finish in the app';
   if (s.state === 'skipped') return 'Skipped';
   if (s.checking) return 'Checking';
   if (s.connecting) return 'Connecting';
@@ -280,6 +318,16 @@ export function googleSigninLink(link, parts) {
 /** The ids of the services that are finished in the app, where in the app, for the row's text. */
 export function serviceWhere(id) {
   const s = SERVICE_BY_ID[id];
-  if (!s || s.how === 'key') return null;
+  if (!s || s.how === 'key' || s.how === 'guide') return null;
   return s.where ?? SERVICES_APP_CONNECTIONS;
+}
+
+/** How to connect a service after setup, in one sentence: where in the app, its key in the app's Secrets, or the
+ *  guide to adding it on the server. For the done screen when the services did not reach the server. */
+export function serviceLater(id) {
+  const s = SERVICE_BY_ID[id];
+  if (!s) return null;
+  if (s.how === 'guide') return `Added on your server, by its guide: ${s.guide}`;
+  if (s.how === 'key') return `In the app: ${menu('Settings', 'Secrets')}, ${s.keys.map((k) => keySpec(k)?.label ?? k).join(' or ')}.`;
+  return `In the app: ${s.where ?? SERVICES_APP_CONNECTIONS}.`;
 }

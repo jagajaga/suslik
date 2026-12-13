@@ -89,6 +89,22 @@ export const KEY_GROUPS = [
     later: [],
   },
   {
+    id: 'meetings',
+    title: 'Meeting notes',
+    blurb: 'Meetings Fireflies recorded, as notes',
+    keys: [
+      {
+        name: 'FIREFLIES_API_KEY',
+        label: 'Fireflies API key',
+        unlocks: 'Lets your server read the meetings Fireflies recorded.',
+        link: 'https://app.fireflies.ai/integrations/custom/fireflies',
+        linkText: `Get it in Fireflies: ${menu('Integrations', 'Fireflies API')}`,
+        skip: 'Skip it and Fireflies meetings are not imported.',
+      },
+    ],
+    later: [],
+  },
+  {
     id: 'imports',
     title: 'Chat imports',
     blurb: 'WhatsApp and Telegram history in your notes',
@@ -151,10 +167,9 @@ export const KEY_GROUPS = [
 
 export const KEY_NAMES = KEY_GROUPS.flatMap((g) => g.keys.map((k) => k.name));
 
-// Keys the gate, the wire and the server still take, but the page does not ask for: the feature they switch on cannot
-// be had on a server this page sets up. FIREFLIES_API_KEY is for meeting notes, whose server a release does not ship
-// yet (docs/modules/meetings.md), so the apps do not offer them there either.
-export const KEYS_NOT_ASKED = ['FIREFLIES_API_KEY'];
+// Keys the gate, the wire and the server still take, but the page does not ask for. None now: FIREFLIES_API_KEY is
+// asked on the services step (services.js `fireflies`), which leaves the meetings module's steps in the app's Inbox.
+export const KEYS_NOT_ASKED = [];
 
 // What the page fills in itself and sends with the keys, never typed: the services the person chose to finish in the
 // app (services.js CONNECT_IN_APP: their ids joined with "."). The gate, the wire and the server take it as a key.
