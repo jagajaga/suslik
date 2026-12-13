@@ -737,7 +737,7 @@ features:
     android: done
     mac: done
     ios: missing
-    gateway: "GET /api/v1/graphs/meetings"
+    gateway: "GET /api/v1/meetings/v1/recordings"
     ios_deferred: "jagajaga/suslik-mac#31 iPhone: the meeting page"
   - id: people
     title: "People list"
