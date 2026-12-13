@@ -113,11 +113,11 @@ Checked against `main` at commit `313af30d` (after the setup rework of #92 and #
 |---|---|---|
 | One owner account (`users.role='owner'`, id 1) and test accounts; no guest principal | `suslik/src/auth.js`, `suslik/src/server.js` | askers are a new principal, outside the gateway's `users` and `devices` |
 | Pairing by one-time code and QR; `/pair` is a landing page that hands over to `suslik://pair`. An ordinary code lasts 15 minutes; the code on the setup page's done screen lasts a day, and its 15 minutes start only when the first device pairs | `suslik/src/pairing.js`, `suslik/src/pair-page.js` | the invite and peer-pairing link patterns |
-| The setup page (since #92 and #93): Claude sign-in comes first; a "Connect your services" step sends key services' keys in a late round **straight from the browser to the new server**, through the Lean-proven gate, never through the gateway; services that need the phone become Inbox items (`suslik/src/setup-notices.js`); Google gets a one-time link that the setup driver publishes in the setup status (`connect_links`, `suslik/src/setup-links.js`). The Linux command reports the machine's address back through ntfy.sh, HMAC-signed with the setup code, and takes `--public-ip ADDR` (named `<prefix>-<ip>.sslip.io`) or `--public-name NAME` (the owner's own name) | `setup/src/`, `setup/gate/`, `scripts/setup_boot.py`, `scripts/setup.sh.in` | the setup page is a channel to a fresh server that bypasses the gateway; the circles genesis does not use it in v1, but D20 names it as the better path. `--public-name` is how a server gets the owner's own name at install time (D18) |
+| The setup page (since #92 and #93): Claude sign-in comes first; a "Connect your services" step sends key services' keys in a late round **straight from the browser to the new server**, through the Lean-proven gate, never through the gateway; services that need the phone become Inbox items (`suslik/src/setup-notices.js`); Google gets a one-time link that the setup driver publishes in the setup status (`connect_links`, `suslik/src/setup-links.js`). The Linux command reports the machine's address back through ntfy.sh, HMAC-signed with the setup code, and takes `--public-ip ADDR` (named `<prefix>-<ip>.sslip.io`) or `--public-name NAME` (the owner's own name) | `setup/src/`, `setup/gate/`, `scripts/setup_boot.py`, `scripts/setup.sh.in` | the setup page is a channel to a fresh server that bypasses the gateway (except the Google link, which the gateway serves); the circles genesis does not use it in v1, but D20 names it as the better path. `--public-name` is how a server gets the owner's own name at install time (D18) |
 | Step-up signed requests: a P-256 key the OS releases after a biometric or passcode check; nonces in memory, valid 5 minutes. **Without the web secrets panel, the gateway itself holds the device list and the TOTP secret** (`LocalPanel`; with the panel, `PanelClient`) | `suslik/src/secrets.js`, `suslik/src/connect.js`, `suslik/src/main.js`, [API.md "Step-up"](../suslik/docs/API.md#step-up-one-device-key-a-fresh-confirmation-for-every-change) | the same OS facility for a **separate approver key**. The gateway's list cannot authorise anything that leaves |
 | Cards: an answer flows back into the chat's OpenClaw session as a prompt | `suslik/src/cards.js` (`answerPrompt`), `suslik/openclaw-plugin/suslik-cards/index.js` | **not** used for asks (section 8.1) |
 | Payments: the owner approves through a `confirm` card; selfadmin reads the gateway's SQLite read-only to check the tap | `selfadmin/payments.py` | precedent for "the executor checks the approval itself" (as a pattern: in the hardened layout selfadmin does not mount the gateway's database, so that check fails closed there) |
-| The inbox: items come from the bot listener and the gateway's internal `notify` path (connections, add-ons, and since #93 the setup notices, which resend a minute later when the limit refuses them), under one per-user limit (6 a minute, 40 an hour), and every item is pushed as `{kind: 'inbox'}`. Targets are checked by `TARGET` | `suslik/src/inbox.js`, `suslik/src/server.js`, `suslik/src/main.js` | `asks` items get their own limit, outside the shared count; delivery branches on the item kind; a new `suslik://asks` target |
+| The inbox: items come from the bot listener and the gateway's internal `notify` path (connections, add-ons, and since #93 the setup notices, which resend a minute later when the limit refuses them, and the periodic backup reminders), under one per-user limit (6 a minute, 40 an hour), and every item is pushed as `{kind: 'inbox'}`. Targets are checked by `TARGET` | `suslik/src/inbox.js`, `suslik/src/server.js`, `suslik/src/main.js` | `asks` items get their own limit, outside the shared count; delivery branches on the item kind; a new `suslik://asks` target |
 | Content-free push (FCM, APNs). APNs alerts only for `message` and `test`; other kinds are silent | `suslik/src/push.js` | a new kind `asks`, with an alert branch, that opens Asks directly |
 | The Telegram mirror copies every owner chat | `suslik/src/telegram-mirror.js` | asks never reach it: they are not chats |
 | The memory gate: a model judges whether a save is sensitive, failing closed | `suslik/src/memory-gate.js` | the labeller's pattern |
@@ -148,7 +148,8 @@ takes it to be the hardened layout (`STACK_LAYOUT=hardened`): the repository's "
 - root on the host;
 - the three holders of `docker-proxy`: the scheduler, `suslik-connect`, and `selfadmin` (gated by its approval: the
   owner's TOTP, or a session where configured);
-- **public-edge**, the existing Caddy that terminates all public TLS;
+- **public-edge**, the existing Caddy that terminates all public TLS, and any outside TLS terminator in front of it
+  (`SUSLIK_TLS=external`);
 - **the `backup` container**, which runs as `PUID` with `DATA_DIR` mounted and egress, so it can read every component
   key, `mls-secrets/` and `core-open/`. "Not backed up" is an exclude list, not access control.
 
@@ -1038,13 +1039,17 @@ the code gives, so the gateway cannot forge it. It decrypts the recovery approve
 (its TOTP is enrolled only from a shell), and no route in the apps can reset approvers, by design. The owner then needs
 host access, for example through his cloud provider's console. The first-run warning says exactly this.
 
-**A server made by the setup page's cloud path** (Hetzner or DigitalOcean, where the owner never ran a command and may
-have no shell) can also run the genesis from the apps. Servers made by the setup page's Linux path came from a command
-the owner ran himself, so they have a shell and use the terminal. The app path goes through suslik-connect's `circles`
-login route (`/v1/logins/circles`), a new kind of login that writes an anchor:
+**A server made by a cloud-init or by the Mac app** (the setup page's Hetzner, DigitalOcean and "another provider"
+paths, where the owner pastes or sends a cloud-init and runs no command, and the Mac app's local mode) may have no shell
+the owner uses, so it can run the genesis from the apps. A server from the setup page's Linux command, or from
+`./install`, has a shell and uses the terminal. Today nothing records which path made a server, so `setup_boot.py`
+gains a `SETUP_ORIGIN=cloud|linux|mac` marker in `config/instance.env`; the app path refuses unless it says `cloud` or
+`mac`, and a test pins that. The app path goes through suslik-connect's `circles` login route (`/v1/logins/circles`), a
+new kind of login that writes an anchor:
 
 - **Once only.** It writes `anchor/` only if it does not exist, and has no reset and no delete. A test over
-  suslik-connect's `_route` pins this. `switch_now` generates `ASKER_PUBLIC_NAME` when it switches `circles` on.
+  suslik-connect's `_route` pins this. The asker host is set as section 13 describes; `switch_now` never invents one
+  when the main name is the owner's own.
 - **Trust on first use.** The gateway relays the bundle, so a gateway already hijacked at that moment could put its own
   keys in it. The recovery code and the device keys are still made in the app, and the gateway never sees the code.
   The app says so, and the module page recommends the terminal.
@@ -1927,8 +1932,9 @@ so the address-room test counts them.
     refusal sits where secrets are written, in `scripts/apply-staged-secrets.py`, and in `selfadmin/appops.py`'s
     app-staged path, each with a test.
   - It is set by `./install secret`, or, on servers without a shell, by an approver-signed `secret.set` for this one
-    key. (The setup page's late keys round covers a fixed list of services; adding this key to it is an option for a
-    later change, since that round goes from the owner's browser to the new server without the gateway.)
+    key. (The setup page's late keys round goes from the owner's browser to the new server without the gateway, but it
+    accepts only the gate's fixed `FeatureKey` list, once, during install, while circles is off by default. Adding this
+    key would need a new `FeatureKey`, wire code and proofs, and would work at install time only.)
   - The approver-signed `secret.set` is a new suslik-connect route, separate from its key catalog, which reads `anchor/` and `log/approvers/` and
     applies the key only after verifying the signature against the chain.
   - A Claude subscription is not offered here, because using one would mean mounting the assistant's state.
@@ -1943,19 +1949,28 @@ so the address-room test counts them.
 - `public_caddyfile` gets a `modules` parameter, passed by `scripts/stack-init.py` only. The setup-mode proxy that
   `scripts/setup_boot.py` renders gets no asker site.
 - With `circles` on, the template adds a site block for `ASKER_PUBLIC_NAME`. Following D18, it is set per instance in
-  its own configuration, under the owner's own subdomain, and never written in the repository. Only when none is set
-  does the installer (or `switch_now`) generate the sslip.io fallback with a random label. A server installed with
-  `setup.sh --public-name` already has the owner's name for the main site; the asker host is a second name he points
-  at the same address. The block:
+  its own configuration, under the owner's own subdomain, and never written in the repository.
+  - **Setting it.** On the host, the installer asks for it. From the apps, an approver-signed `asker_host.set` (a new
+    suslik-connect route, like `secret.set`) writes the setting and recreates public-edge. Because the host becomes the
+    passkeys' RP ID, it can be changed only before the first invite; later it takes "Re-invite everyone".
+  - **Fallback.** Only when the main name is itself an sslip.io name, and the owner has set no host, may the installer
+    or `switch_now` generate a random-label sslip.io name, and then only when the first invite is made, not at
+    switch-on, so no certificate is requested early. When the main name is the owner's own (`setup.sh --public-name`)
+    there is no sslip.io base: invites are refused until he sets the asker host. The asker site gets no nip.io second
+    name. The block:
   - serves the asker page as static files from a new directory beside `stack/public/Caddyfile.tmpl`, mounted
     read-only;
   - proxies `/v1/*` to desk-gate, with the forced response headers of section 9.1;
   - serves a static "can't be reached" page, with no owner name, when desk-gate is down;
   - keeps its access log for 7 days on a tmpfs, so it never reaches a backup, and never with fragments or query
     strings.
-- With `federation` on, it adds `handle /federation/v1/*` before the catch-all.
+- With `federation` on, it adds a site of its own for `FEDERATION_PUBLIC_NAME`, the owner's second subdomain under
+  D18, set the same way as the asker host. A server with no own name falls back to `handle /federation/v1/*` before the
+  catch-all on the main name.
 - `circles` requires `suslik`.
-- With `SUSLIK_TLS=external`, the outside terminator needs the asker name too.
+- With `SUSLIK_TLS=external`, the outside terminator needs the asker name too, and sees every asker request in clear,
+  so it joins the trust boundary of section 3. The Mac app's local mode terminates TLS at Tailscale Funnel, which serves
+  only the machine's own `ts.net` name, so the asker host is not supported there in phase 2.
 - Hosts behind their own front door (`SUSLIK_AUTH_NETWORK`) are not supported in phase 2.
 
 **Modules, jobs, data**
@@ -2018,7 +2033,7 @@ Writes that change what can leave are signed; the `op` is in brackets.
 | `GET /api/v1/circles/people/:id/asks` | this person's sealed history |
 | `GET /api/v1/approvers`, `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:id`, `GET /api/v1/approvers/recovery`, `POST /api/v1/approvers/recovery/rotate` | approver keys (`approver.add`, `approver.revoke`); the recovery blob; `recovery.rotate` |
 | `POST /api/v1/peers/invites`, `POST /api/v1/peers/accept`, `GET /api/v1/peers`, `GET /api/v1/peers/:id/safety`, `POST /api/v1/peers/:id/verify`, `DELETE /api/v1/peers/:id`, `POST /api/v1/peers/welcomes/:id/accept`, `POST /api/v1/peers/:id/endpoint/accept` | phase 4 (`peer.*`) |
-| `GET /api/v1/circles-settings`, `PATCH /api/v1/circles-settings` | display name, calendars, segments, trips, digest times, the urgent circle, quiet hours, delivery, wording (`circles.settings`). Trip lead days and budgets are per circle and per person, under the circle and person routes |
+| `GET /api/v1/circles-settings`, `PATCH /api/v1/circles-settings` | display name, calendars, segments, trips, digest times, the asker host before the first invite (`asker_host.set`, signed), the urgent circle, quiet hours, delivery, wording (`circles.settings`). Trip lead days and budgets are per circle and per person, under the circle and person routes |
 
 **Features.** Front-desk person ids live under `/api/v1/circles/people/`, apart from the registry ids that
 `/api/v1/people/:pid/dossier` uses today. The gateway registers each circles route literally (no wildcard proxy), so
@@ -2486,7 +2501,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | D17 | The holding reply's words and the name askers see | "I'll check with <your display name>" | your words, per language |
 | D18 | The asker host and federation under your own domain instead of sslip.io **Decided (owner, 2026-12-13): his own subdomain, set per instance in its config (never written in the repo).** | sslip.io with a random label | your own domain with a wildcard certificate; in practice required for a home server |
 | D19 | A model drafting answers from all your data for an ask | **not offered**: you write, or ask your assistant in your own chat yourself | keep it out: a model that sees an outsider's words and all your data would break section 0's rule |
-| D20 | Genesis and component enrolment from the apps (trust on first use) on servers whose owner has no shell (the setup page's cloud path) | allowed, with a warning; the recovery code still never leaves the app | allow it, but recommend the terminal. Since #92 and #93 the setup page reaches a fresh server directly, through its gate, without the gateway; a later version could run the genesis there, at install time, which narrows trust on first use to the moment the server is new. That needs a gate change and its proofs, so it is not in v1 |
+| D20 | Genesis and component enrolment from the apps (trust on first use) on servers whose owner has no shell (the setup page's cloud path) | allowed, with a warning; the recovery code still never leaves the app | allow it, but recommend the terminal. Since #92 and #93 the setup page reaches a fresh server directly, through its gate, without the gateway; a later version could use the page to take the terminal's role at install time (show the enrolment QR and the fingerprints), which narrows trust on first use to the moment the server is new. Two limits: the approver key must still be made in the app, and the setup status answers 410 once the first device pairs, so this must happen before pairing. It needs a gate change and its proofs, so it is not in v1 |
 | D21 | Segments, working days, and `trip_lead_days` | morning 08–13, afternoon 13–18, evening 18–23, every day; 3 days | adjust them to your life |
 | D22 | May your assistant propose outgoing asks to friends' Susliks (you sign each) | yes, as cards | yes; it never sends one by itself |
 | D23 | May a friend's answer reach your own assistant, as typed values only (day states, trips, slots; never free text) | off | off in phase 4; turn on once you trust the peer-answer path |
@@ -2839,3 +2854,13 @@ enrolment were checked against the new code:
 - §9.1 and §13 follow the owner's decision on D18: the asker host is his own subdomain, set per instance.
 - D20 names the setup page's direct channel as a possible later path, and §13 the late keys round as an option for
   `DESK_LLM_API_KEY`.
+
+A focused review of those sections then found 2 high, 4 medium and 2 low issues. All were fixed:
+
+- **App-side genesis** is allowed on servers made by a cloud-init (Hetzner, DigitalOcean, another provider) or by the
+  Mac app. A new `SETUP_ORIGIN` marker records which, and the login route enforces it.
+- **The asker host** gets an approver-signed setter, usable only before the first invite. No sslip.io fallback is made
+  when the main name is the owner's own, and none is made early.
+- **Federation** gets its own name under D18.
+- **Outside TLS terminators** join the trust boundary, and Funnel is out for phase 2.
+- **D20 and the late keys round** state their limits.
