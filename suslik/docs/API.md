@@ -1123,7 +1123,7 @@ shows a typed code and publishes `{name, pub, mac, expires_at}`, `mac` = base64u
 `{"pending": null | {name, pub, mac, expires_at}}`, checks the mac with the code the terminal shows, and pins the key;
 until then a later `component.add` is unpinned in the app.
 
-**The 72-hour rules** (docs/CIRCLES.md §8.2; chains.py `approver_rule`, which every reader applies on replay):
+**The 72-hour rules** (the circles design, §8.2; chains.py `approver_rule`, which every reader applies on replay):
 - A device the recovery key added is `provisional` until `provisional_until`, 72 hours after it was added. Until then
   it cannot revoke an older approver or cancel anything, and a device it adds is provisional until the same moment.
 - The recovery key's `approver.revoke` of a hardware approver enrolled more than 72 hours ago waits 72 hours, and is

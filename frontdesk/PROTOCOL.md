@@ -155,7 +155,7 @@ opening of the record's committed form.
 | `recovery.rotate` | `{new: {key, pub}, recovery_pub, audit_pub}` | signed by the old recovery key; takes effect 24 h after `env.ts` unless cancelled |
 | `recovery.cancel` | `{seq}` | cancels a pending rotation (a hardware approver or the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target) |
 
-**The 72-hour rules** (`chains.approver_rule(st, key, op, body, ts, now_ms=None)`; docs/CIRCLES.md §8.2). Every
+**The 72-hour rules** (`chains.approver_rule(st, key, op, body, ts, now_ms=None)`; the circles design, §8.2). Every
 reader applies them on replay, judging each record at its own `env.ts`. desk-core and desk-gate's narrowing path call
 the same function with their own clock before they take a change, and refuse one signed more than 10 minutes from it.
 - A device added by the recovery key, or by a provisional device, is provisional until 72 h after the recovery key
