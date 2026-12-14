@@ -1144,8 +1144,8 @@ GET  /api/v1/asks/:id/check      → {"state": "none" | "checking" | "done" | "f
 - **Release hold** lifts the probe hold of the ask's person (`obj: "hold:<person>"`, body `{person}`); the held asks
   are redrafted.
 - **Owner-written bodies** (Edit, "Add a sentence"): the server puts the text in the canonical form
-  (`frontdesk/canonical.py`) and answers it; the app re-hashes and shows exactly that text. The app signs a **text
-  leaf** over the canonical body (op `draft.check`, `sha256` = hex(sha256(UTF-8 body)), PROTOCOL.md §3 "Owner texts")
+  (PROTOCOL.md §11) and answers it; the app re-hashes and shows exactly that text. The app signs a **text
+  leaf** over the canonical body (op `draft.check`, `sha256` = the body's `body_sha256`, `dhash({"text": body})`, PROTOCOL.md §10 and §13)
   and posts it with the text; draft-check accepts only such signed texts. The verdict's class is in clear and signed;
   its detail is sealed to the audit key (the app opens it: contours touched, "names someone else"). Every finished
   check is pushed (`asks`, "a draft-check result", §8.1) whether held or not. Then the decision: `kind: "owner"`,
@@ -1291,12 +1291,14 @@ otherwise the route named above.
 | approvers | `component.add` | `component:<name>` | `{name, pub}` | host only |
 | approvers | `recovery.rotate` | `recovery` | `{new: {key, pub}, recovery_pub, audit_pub, blob_sha256}` | `…/recovery/rotate` |
 | approvers | `recovery.cancel` | `recovery` | `{seq}` | `…/recovery/cancel` |
-| askers | `asker.invite` | `asker:<asker>` | `{asker, person, token_sha256, expires_at, fingerprint}` | `POST /askers/invites` |
-| askers | `asker.pending` | `asker:<asker>` | `{asker, cred_sha256}` | `…/:id/nonce` |
-| askers | `asker.nonce` | `asker:<asker>` | `{asker, cred_sha256, nonce, ts}` (nonce: 8 bytes, base64url) | `…/:id/nonce` |
-| askers | `asker.confirm` | `asker:<asker>` | `{asker, cred_sha256}` | `…/:id/confirm` |
-| askers | `asker.revoke` | `asker:<asker>` | `{asker, cred_sha256: null \| hex}` (null: every device and the invite) | `DELETE /askers/:id` |
-| askers | `asker.suspend` | `asker:<asker>` | `{asker, on: bool}` | C |
+| askers | `asker.invite` | `<asker>` | `{asker, person, token_sha256, expires_at, fingerprint}` | `POST /askers/invites` |
+| askers | `asker.pending` | `<asker>` | `{asker, cred_sha256}` | `…/:id/nonce` |
+| askers | `asker.nonce` | `<asker>` | `{asker, cred_sha256, nonce, ts}` (nonce: 8 bytes, base64url) | `…/:id/nonce` |
+| askers | `asker.confirm` | `<asker>` | `{asker, cred_sha256}` | `…/:id/confirm` |
+| askers | `asker.revoke` | `<asker>` | `{asker, cred_sha256: null \| hex}` (null: every device and the invite) | `DELETE /askers/:id` |
+| askers | `asker.suspend` | `<asker>` | `{asker, on: bool}` | C |
+| askers | `asker.peer` | `<asker>` | `{person, root}` (phase 4) | `/peers/*` |
+| askers | `root.pin` | our root fingerprint | `{}` (phase 4) | `/peers/*` |
 | release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted}]}` | C (after every contour change, and at genesis) |
 | release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto}` | trust-circle routes |
 | release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions (Remember), C (remove: `void: true`) |
@@ -1330,7 +1332,7 @@ otherwise the route named above.
 gate_share, global_days_month: null | n}` (defaults 10, 40, 5, 10, 120, 180, 5, 7, 100 (%), null).
 
 Text leaves (`{t: "text", salt, sha256}`) are not records: op `preview` (sha256 = the canonical ask's `ask_sha256`)
-and op `draft.check` (sha256 of the canonical body's UTF-8).
+and op `draft.check` (sha256 = `body_sha256` = `dhash({"text": body})` of the canonical body). Decision leaves bind `body_sha256` and `preview_sha256` the same way (PROTOCOL.md §10, "Hashes the leaves bind").
 
 ### Phase 3: automatic answers, by the owner's switch
 

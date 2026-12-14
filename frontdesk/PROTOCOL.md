@@ -531,12 +531,12 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
 
 ## 13. Owner texts, bodies and invite links (added with desk-core)
 
-- **`body_sha256`** (decision leaves, verdicts) is hex(H(UTF-8 of the body in canonical form, §11)).
+- **`body_sha256`** and `preview_sha256` are §10's `dhash({"text": T})` over the canonical text.
 - **Text leaves.** An envelope whose only leaf is `{t: "text", salt, sha256}` signs one text without making a record:
   - op `preview`: `sha256` is the `ask_sha256` (§7) of the canonical ask `{text, owner_only: false, lang, tz}` the
     owner typed for "What would Dana get for…?". desk-llm-proxy accepts it in place of an asker assertion; nothing
     else accepts op `preview`.
-  - op `draft.check`: `sha256` is the `body_sha256` of an owner-written body. draft-check accepts only texts signed
+  - op `draft.check`: `sha256` is the `body_sha256` (§10) of an owner-written body in canonical form. draft-check accepts only texts signed
     this way (`check-in/<ask>.json`: `{signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang}`).
 - **The invite link** is `https://<asker host>/#i=<asker id>&t=<token>&f=<fingerprint>`: the 128-bit invite token
   (base64url), and the genesis fingerprint (hex). `asker.invite` binds only `token_sha256` = hex(H(token bytes)), so
