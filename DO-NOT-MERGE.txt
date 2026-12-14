@@ -1,0 +1,7 @@
+SPDX-License-Identifier: AGPL-3.0-only
+
+THIS BRANCH MUST NEVER BE MERGED ANYWHERE, AND NO PULL REQUEST IS EVER OPENED FROM IT.
+
+e2e/circles-p2-scratch is a scratch branch: feat/circles-gate (#131) with feat/circles-core (#140) merged in,
+so that .github/workflows/circles-e2e.yml can run the front desk end to end before the two are merged.
+It is deleted once the merge order (#140, then #147, then #131) has landed.
