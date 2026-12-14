@@ -2,7 +2,7 @@
 
 The bytes every signer and verifier of circles agree on: the owner's apps (Kotlin; Swift in SuslikUI), the asker page
 (JS), the gateway (JS), the front desk (Python, `frontdesk/`), federation and fed-signer (Rust), and the keyring. The
-design is [docs/CIRCLES.md](../docs/CIRCLES.md) (§8.2 keys, logs, cards and decisions). The reference code is
+design is the circles design (jagajaga/suslik#94) (§8.2 keys, logs, cards and decisions). The reference code is
 `frontdesk/proto.py` (encodings, signatures, the Merkle tree, sealing) and `frontdesk/chains.py` (the genesis, the
 chains, marks). Each implementation checks itself against `frontdesk/vectors/*.json`, which
 `frontdesk/make_vectors.py` writes; `tests/test_frontdesk_proto.py` keeps the three in step. All values are invented.
@@ -81,7 +81,7 @@ Vectors: `vectors/envelope.json` (one change, and a batch of two decisions, each
 
 ## 4. The genesis and the four chains
 
-Under `DATA_DIR/circles/`, each directory has one writer (docs/CIRCLES.md §4).
+Under `DATA_DIR/circles/`, each directory has one writer (the circles design §4).
 
 | Path | What | Writer |
 |---|---|---|
@@ -147,7 +147,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   - `keyring.grant`, `keyring.revoke` (`{principal: "component:<name>" | "profile:<id>", contour, unwrap: bool}`),
     with `obj = "keyring:<principal>:<contour>"`, so `base_version` counts per grant;
   - `heads.accept`: `{heads: {chain: hex}, seqs: {chain: n}}`. The owner's app signs it after a restore, once it has
-    checked the heads against those it last saw (docs/CIRCLES.md §8.2, "After a restore"). A reader whose mark is
+    checked the heads against those it last saw (the circles design §8.2, "After a restore"). A reader whose mark is
     missing accepts the chains when the newest `heads.accept` names their current heads, and then writes its mark.
 - `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
@@ -296,7 +296,7 @@ release objects:
   - `widen` is the hash of a `policy.widen` change leaf in the same envelope (one card only).
 - `asks.undo`: `{ask}`, posted to desk-core and on the direct narrowing path.
 
-**The sender's checks** (desk-gate now, fed-signer in phase 4) are in `frontdesk/sender.py`, with
+**The sender's checks** (desk-gate now, fed-signer in phase 4) are in frontdesk/sender.py (to come), with
 `vectors/sender-checks.json` (§7.1 step 9). The outbound item from desk-core:
 
 ```
@@ -310,10 +310,10 @@ chain from `GET /v1/approvers`.
 
 ## 11. Bodies: the canonical form and the templates
 
-- **The canonical form** (§8.2) is `frontdesk/canonical.py`, with `vectors/canonical.json`, which also lists the
+- **The canonical form** (§8.2) is frontdesk/canonical.py (to come), with `vectors/canonical.json`, which also lists the
   refusals.
-- **Templates** live in `frontdesk/lang/<lang>.json`. The owner's wording is in `wording.set` records in `release`.
-- **Rendering** is `frontdesk/render.py`, `render(parts, values, lang, wording, owner_name, asker_tz, owner_tz)`, which
+- **Templates** live in frontdesk/lang/<lang>.json (to come). The owner's wording is in `wording.set` records in `release`.
+- **Rendering** is frontdesk/render.py (to come), `render(parts, values, lang, wording, owner_name, asker_tz, owner_tz)`, which
   returns the body and the owner-language preview. Its vectors are `vectors/render.json`, byte for byte.
 
 ## 12. Services and their APIs
@@ -329,7 +329,7 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`;
   - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`.
-- **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of docs/CIRCLES.md §14.1, behind the
+- **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
   assertion or the owner's `preview` envelope. It returns `{obj, sig, by}` (the parse).
