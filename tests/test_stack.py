@@ -1860,6 +1860,39 @@ def test_the_day_signer_is_a_long_running_service_with_no_network():
     assert ("day-signer", 0o700, True) in init.CIRCLES_DIRS
 
 
+
+def test_the_day_signer_s_command_and_healthcheck_parse_with_daysign_s_own_arguments(monkeypatch):
+    """compose.yml's argv for the day signer, read with frontdesk/daysign.py's own argument parser: an unknown or
+    renamed flag fails here, not as a container that restarts for ever. Red until the branch carries daysign.py's
+    --serve, --heartbeat and --check (#147): #131 merges after it."""
+    import argparse
+
+    import daysign
+
+    class Parsed(Exception):
+        pass
+
+    real = argparse.ArgumentParser.parse_args
+
+    def parse_only(self, args=None, namespace=None):
+        raise Parsed(real(self, args, namespace))          # an unknown flag exits 2 here, as in the container
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse_only)
+
+    def parsed(argv):
+        assert argv[0] == "/app/daysign.py", argv
+        with pytest.raises(Parsed) as e:
+            daysign.main(argv[1:])
+        return vars(e.value.args[0])
+
+    sig = SERVICES["day-signer"]
+    run = parsed(sig["command"])
+    assert run["serve"] is True and run["heartbeat"] and not run["check"], run
+    test = sig["healthcheck"]["test"]
+    assert test[:2] == ["CMD", "python3"], test
+    check = parsed(test[2:])
+    assert check["check"] == run["heartbeat"] and not check["serve"], check      # it checks the file the loop beats
+
 def test_desk_gate_sees_the_day_signer_s_head_only_and_desk_core_its_days_read_only():
     assert [m for m in _mounts("desk-gate") if "/circles/days" in m] == [
         "${DATA_DIR}/circles/days-head:/circles/days-head:ro"]
