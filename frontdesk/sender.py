@@ -22,6 +22,7 @@ import datetime as dt
 import json
 import os
 from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import canonical as CN
 import chains as CH
@@ -77,6 +78,11 @@ class ReleaseState:
     def contour_ok(self, cid: str, for_fact: bool = False) -> bool:
         c = self.contours.get(cid)
         return bool(c) and not c.get("deleted") and not c.get("never_out") and (not for_fact or c.get("quotable_ok"))
+
+    def marks_hold(self, contours, mark_seq: int) -> bool:
+        """A quotable confirmation or trip confirmation stands only while none of its contours changed version
+        (merge, split, description) or was deleted after the owner signed it (§5.5, §16.1 "Edits")."""
+        return all(self.contours.get(c, {}).get("seq_changed", 1 << 60) < mark_seq for c in contours)
 
     def circle_of(self, person: str):
         cs = [c for c, ppl in self.members.items() if person in ppl]
@@ -161,6 +167,8 @@ def release_state(st: CH.State) -> ReleaseState:
     member_since: dict = {}
     for rec in st.records["release"]:
         op, b, seq, obj = rec.op, rec.body, rec.seq, rec.leaf["obj"]
+        if rec.env["op"] in P.DECIDE_OPS and rec.index not in DECIDE_CHANGE_INDICES:
+            continue                     # a change leaf rides only with one card's decision (§8.2): never in a batch
         rs.current[obj] = rec.hash
         try:
             if op == "contours.set":
@@ -236,7 +244,9 @@ def release_state(st: CH.State) -> ReleaseState:
             elif op == "lift.stop":
                 rs.stops.pop(b.get("stop"), None)
             elif op == "heads.min":
-                rs.heads_min = {c: int(n) for c, n in (b.get("seqs") or {}).items() if c in P.CHAINS}
+                for c, n in (b.get("seqs") or {}).items():
+                    if c in P.CHAINS:
+                        rs.heads_min[c] = max(int(n), rs.heads_min.get(c, 0))     # never goes down
             elif op == "asks.undo":
                 rs.undone.add(b["ask"])
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -277,10 +287,11 @@ class Ledger:
     """The sender's own ledger: released days per person, nonces, counters, decided asks, envelopes that carried a
     change leaf, receipts. Plain data, saved by the sender as JSON."""
     released: list = field(default_factory=list)        # [{person, days, at}]
-    nonces: dict = field(default_factory=dict)          # nonce -> at
-    ctrs: dict = field(default_factory=dict)            # "key:ctr" -> at
+    nonces: dict = field(default_factory=dict)          # nonce -> {c: hex C, at}: one nonce, one envelope
+    ctrs: dict = field(default_factory=dict)            # "key:ctr" -> {c: hex C, at}: one counter, one envelope
     asks: dict = field(default_factory=dict)            # ask -> at
     envs: dict = field(default_factory=dict)            # hex C -> ask
+    single: dict = field(default_factory=dict)          # hex C -> ask, for a decision that must stand alone (owner)
     receipts: dict = field(default_factory=dict)        # person -> count
     auto: list = field(default_factory=list)            # [{ask, person, intents, days, at}]: the daily summary
 
@@ -295,9 +306,11 @@ class Ledger:
             return
         self.released.append({"person": out.person, "days": out.released_days, "at": now})
         if out.nonce:
-            self.nonces[out.nonce] = now
-            self.ctrs[out.ctr_key] = now
+            self.nonces[out.nonce] = {"c": out.c_hex, "at": now}
+            self.ctrs[out.ctr_key] = {"c": out.c_hex, "at": now}
             self.envs[out.c_hex] = out.ask
+            if out.single:
+                self.single[out.c_hex] = out.ask
         self.asks[out.ask] = now
         if out.auto:
             self.auto.append({"ask": out.ask, "person": out.person, "intents": out.intents, "days": out.released_days,
@@ -306,8 +319,14 @@ class Ledger:
         self.receipts[out.person] = self.receipts.get(out.person, 0) + 1
         cut = now - max(NONCE_TTL_MS, MONTH_MS)
         self.released = [r for r in self.released if r["at"] >= now - MONTH_MS]
-        self.nonces = {k: v for k, v in self.nonces.items() if v >= now - NONCE_TTL_MS}
-        self.ctrs = {k: v for k, v in self.ctrs.items() if v >= cut}
+        self.nonces = {k: v for k, v in self.nonces.items() if v["at"] >= now - NONCE_TTL_MS}
+        self.ctrs = {k: v for k, v in self.ctrs.items() if v["at"] >= cut}
+
+    def replayed(self, c_hex: str, nonce: str, ctr_key: str, ask: str) -> bool:
+        """A batch shares one envelope (one nonce, one counter), so each of its decisions goes once by its ask id (a
+        sender leaf names exactly one ask). A nonce or counter already seen under another envelope is a replay."""
+        n, c = self.nonces.get(nonce), self.ctrs.get(ctr_key)
+        return (n is not None and n["c"] != c_hex) or (c is not None and c["c"] != c_hex) or ask in self.asks
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), sort_keys=True)
@@ -319,6 +338,7 @@ class Ledger:
 
 # ------------------------------------------------------------------------------------------------ the state a sender holds
 
+DECIDE_CHANGE_INDICES = (2, 3)    # one card's decision: page 0, sender 1, then at most two change leaves
 GATE_CHAINS = ("approvers", "askers", "release")   # desk-gate's mounts (docs/CIRCLES.md §4): never `changes`
 
 
@@ -347,6 +367,7 @@ class Outcome:
     nonce: str = ""
     ctr_key: str = ""
     c_hex: str = ""
+    single: bool = False
     auto: bool = False
     intents: list = field(default_factory=list)
 
@@ -392,9 +413,9 @@ def _fresh(obj: dict, rel: ReleaseState, head: dict | None, now: int, chains=P.C
 
 
 def _head(state: SenderState, signer: str):
+    """The newest signed head seen of this signer. None seen yet: nothing of it can be shown fresh, so refuse."""
     h = state.heads.get(signer)
-    if h is None:
-        return None
+    _need(h is not None, "no_head")
     return _signed(h, "head", state.rel, signer)
 
 
@@ -573,8 +594,9 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     _need(snd.get("ask") == ask_id and snd["ask_sha256"] == ask_hash, "wrong_ask")
     _need(ask_id not in rel.undone, "undone")
     nonce, ctr_key = env["nonce"], f"{env['key']}:{env['ctr']}"
-    _need(nonce not in ledger.nonces and ctr_key not in ledger.ctrs and ask_id not in ledger.asks, "replay")
+    _need(not ledger.replayed(c_hex, nonce, ctr_key, ask_id), "replay")
     _check_change_leaf(dec, env, snd, rel, ledger, c_hex)
+    _need(ledger.single.get(c_hex) in (None, ask_id), "not_alone")
     to = snd["to"]
     person, asker = _recipient(to, asked, state)
     base = dict(ask=ask_id, person=person, asker=asker, nonce=nonce, ctr_key=ctr_key, c_hex=c_hex)
@@ -589,6 +611,11 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
               "rerender_mismatch")
         return _ok(base, body, 0, now)
     if kind == "owner":
+        # an owner-written body is signed one card at a time (§8.2, §8.3): page leaf at 0, sender leaf at 1, and no
+        # other decision under that envelope, before or after it (the ledger keeps C both ways)
+        _need(dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "not_alone")
+        _need(ledger.envs.get(c_hex) in (None, ask_id), "not_alone")
+        base["single"] = True
         text = (snd.get("body") or {}).get("text")
         _need(isinstance(text, str), "no_body")
         _need(CN.canonical(text, (owner["lang"], asked["ask"]["lang"])) == text, "not_canonical")
@@ -599,9 +626,7 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     parse = _parse_of(item, dec, env, rel, ask_hash)
     policy = rel.policy_for(person, ask_id)
     head_days, head_rel = _head(state, "day-signer"), _head(state, "desk-export")
-    manifest = _signed(item.get("manifest"), "manifest", rel, "day-signer")
-    _need(manifest.get("k") == "manifest" and manifest.get("person") == person, "wrong_manifest")
-    _fresh(manifest, rel, head_days, now, state.chains)
+    manifest = _day_manifest(item, rel, person, head_days, now, state.chains)
     rows = _rows(item.get("rows"), person, policy, manifest, rel, head_days, head_rel, now, state.chains)
     parts = resolve_parts(parse, snd.get("parts"), policy, item.get("quotes") or {}, manifest["from"])
     for p in parts:
@@ -650,6 +675,7 @@ def _recipient(to, asked: dict, state: SenderState) -> tuple[str, str]:
     _need(to.get("asker") == asked["asker"], "wrong_recipient")
     a = state.rel.askers.get(asked["asker"])
     _need(a is not None and not a["revoked"] and not a["suspended"], "asker_revoked")
+    _need(a["creds"].get(asked.get("cred")) != "revoked", "device_revoked")    # the device that sent this ask
     _need(a["person"] == to.get("person") and a["channel"] == state.channel, "wrong_recipient")
     return a["person"], asked["asker"]
 
@@ -672,6 +698,7 @@ def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str
         return check_parse(obj.get("parse"))
     sub = dec.get("substitute")
     _need(isinstance(sub, dict) and set(sub) == {"leaf", "index", "path"}, "no_parse")
+    _need(sub["index"] in DECIDE_CHANGE_INDICES, "change_in_batch")
     leaf = sub["leaf"]
     pub = rel.chains.approvers[env["key"]].pub
     _need(P.verify_leaf(env, leaf, sub["index"], sub["path"], dec["sig"], pub), "bad_signature")
@@ -709,6 +736,7 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
                   and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
             _need(obj.get("city") is None or obj.get("precision") == "city", "row_precision")
             _need(t["contours"] and all(c in policy["contours"] for c in t["contours"]), "policy_contour")
+            _need(rel.marks_hold(t["contours"], t["seq"]), "contour_changed")
             _need(rel.receives(person, t["receivers"], t["seq"]), "not_a_receiver")
         elif k == "quote":
             _check_quote(obj, person, policy, rel)
@@ -742,24 +770,40 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
           "policy_intent")
     _need(m["contours"] and all(c in policy["contours"] and rel.contour_ok(c, for_fact) for c in m["contours"]),
           "policy_contour")
+    _need(rel.marks_hold(m["contours"], m["seq"]), "contour_changed")
     _need(rel.receives(person, m["receivers"], m["seq"]), "not_a_receiver")
 
 
-def _check_flag(flag, parts, snd, dec, person, rel, head_days, now, chains=P.CHAINS) -> None:
+def _check_flag(flag, parts, snd, dec, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:
     """A verified "no flag" over every day the body tells, or a card the owner signed alone with its flag line shown
     (`flagged: true`, page and sender leaves at 0 and 1): a flagged card is never batch-signed (§7.6)."""
     days = sorted(d.isoformat() for p in parts if p["range"] and p["intent"] in R.DAY_INTENTS + ("whereabouts",)
                   for d in R.dates_of(p["range"]))
     if not days:
-        return
+        return None
     if flag is not None:
         obj = _signed(flag, "flags", rel, "day-signer")
         _need(obj.get("k") == "flags" and obj.get("person") == person and obj.get("flag") is False, "flagged")
         _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)
               and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
         _fresh(obj, rel, head_days, now, chains)
-        return
+        return obj
     _need(snd.get("flagged") is True and dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "flagged")
+    return None
+
+
+def _day_manifest(item: dict, rel: ReleaseState, person: str, head_days, now: int, chains) -> dict:
+    """The day signer's manifest for this person, fresh, and for today in the owner's home zone (`tz`): a manifest
+    from yesterday never answers, and "today" is the check time's date there, not the signer's run."""
+    manifest = _signed(item.get("manifest"), "manifest", rel, "day-signer")
+    _need(manifest.get("k") == "manifest" and manifest.get("person") == person, "wrong_manifest")
+    _fresh(manifest, rel, head_days, now, chains)
+    try:
+        today = dt.datetime.fromtimestamp(now / 1000, ZoneInfo(manifest.get("tz"))).date().isoformat()
+    except (ZoneInfoNotFoundError, TypeError, ValueError) as e:
+        raise Refusal("wrong_manifest") from e
+    _need(manifest.get("from") == today, "stale")
+    return manifest
 
 
 AUTO_INTENTS = ("availability", "whereabouts", "plans", "meeting_request")
@@ -802,9 +846,7 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
                                                                             if rel.contour_ok(c)},
            "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days")}
     head_days = _head(state, "day-signer")
-    manifest = _signed(item.get("manifest"), "manifest", rel, "day-signer")
-    _need(manifest.get("k") == "manifest" and manifest.get("person") == person, "wrong_manifest")
-    _fresh(manifest, rel, head_days, now, state.chains)
+    manifest = _day_manifest(item, rel, person, head_days, now, state.chains)
     rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, _head(state, "desk-export"), now,
                  state.chains)
     parts = resolve_parts(p, None, pol, {}, manifest["from"])
@@ -814,8 +856,9 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
             _need(manifest["from"] < d.isoformat() <= manifest["to"], "today")
     flag = item.get("flag")
     _need(flag is not None, "flagged")
-    _check_flag(flag, parts, {}, {"page": {"index": -1}, "sender": {"index": -1}}, person, rel, head_days, now,
-                state.chains)
+    fobj = _check_flag(flag, parts, {}, {"page": {"index": -1}, "sender": {"index": -1}}, person, rel, head_days,
+                       now, state.chains)
+    _need(fobj is not None and fobj.get("auto") is True, "auto_blocked")     # unsorted or model-labelled patterns
     lang = R.body_lang(p["lang"], owner["lang"])
     body, _preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
                               person)
@@ -837,7 +880,8 @@ def auto_summary(ledger: Ledger, day_start_ms: int) -> dict:
 
 
 def released_days(parts: list, rows: dict, person: str) -> int:
-    """Distinct dates this answer tells: every day of a day part's range, and every day of a named trip inside it."""
+    """Distinct dates this answer tells: every day of a day part's range, and every day of each trip the body names,
+    whole: a trip line shows the trip's own dates, even past the asked range, so the budget counts what is shown."""
     days: set = set()
     for p in parts:
         if p["intent"] in R.DAY_INTENTS and p["range"]:
@@ -847,9 +891,8 @@ def released_days(parts: list, rows: dict, person: str) -> int:
                 days.update(d.isoformat() for d in R.dates_of(p["range"]))
         if p["intent"] in ("whereabouts", "plans") and p["range"] and \
                 R.rank("whereabouts", p["precision"] if p["intent"] == "whereabouts" else p["where"]) > 0:
-            lo, hi = R.dates_of(p["range"])[0], R.dates_of(p["range"])[-1]
             for t in R.trips_in(rows, person, p["range"]):
-                a, b = max(R._date(t["from"]), lo), min(R._date(t["to"]), hi)
+                a, b = R._date(t["from"]), R._date(t["to"])
                 days.update((a + dt.timedelta(days=i)).isoformat() for i in range((b - a).days + 1))
     return len(days)
 

@@ -95,6 +95,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -110,7 +111,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -132,9 +133,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -660,6 +662,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -675,7 +678,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -697,9 +700,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -1225,6 +1229,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -1240,7 +1245,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -1262,9 +1267,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -1790,6 +1796,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -1805,7 +1812,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -1827,9 +1834,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -2355,6 +2363,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -2370,7 +2379,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -2392,9 +2401,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -2920,6 +2930,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -2935,7 +2946,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -2957,9 +2968,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -3485,6 +3497,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -3500,7 +3513,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -3522,9 +3535,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -4050,6 +4064,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -4065,7 +4080,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -4087,9 +4102,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -4633,9 +4649,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -5161,6 +5178,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -5176,7 +5194,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -5198,9 +5216,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -5701,6 +5720,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -5716,7 +5736,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -5738,9 +5758,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -6274,6 +6295,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -6289,7 +6311,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -6311,9 +6333,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -6847,6 +6870,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -6862,7 +6886,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -6884,9 +6908,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -7427,6 +7452,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -7442,7 +7468,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -7464,9 +7490,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -8007,6 +8034,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -8022,7 +8050,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -8044,9 +8072,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -8583,6 +8612,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -8598,7 +8628,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -8620,9 +8650,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -9074,6 +9105,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -9089,7 +9121,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -9111,9 +9143,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -9570,6 +9603,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -9585,7 +9619,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -9607,9 +9641,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",
@@ -10062,6 +10097,7 @@
     "flag": {
      "by": "day-signer",
      "obj": {
+      "auto": true,
       "export_seq": 1,
       "flag": false,
       "from": "2027-01-11",
@@ -10077,7 +10113,7 @@
       "to": "2027-03-11",
       "v": 1
      },
-     "sig": "2zfkTZc3cW72sztfm7tORClAaThFrf6QQkvHF4tukjUIlV1mt_kFfuleENgG-HmKHADj9_fLh42BuWbZ626abA"
+     "sig": "aWbbLITCIjBD5f6TR6ZrKArEGxvFKNRmk5oAJuPMqGHGST2LjQW5ekKMB-yMbjypZKeKJ62CRYpd6rvClKgNtQ"
     },
     "manifest": {
      "by": "day-signer",
@@ -10099,9 +10135,10 @@
       "trips": [
        "t:pe_dana:tr_1"
       ],
+      "tz": "UTC",
       "v": 1
      },
-     "sig": "tkrzvRTFrCGQ7x5qTvg2VkEOu812YrK_qRq6Sqt-ablW0AfTqLwIUXkPsm3q4k4V6fMQS3Uqr8Lbch5leb94hA"
+     "sig": "gOZU922UHlFjwryAHCrhAIdAMUBoewpzj4xVuMjxIjNaQIvnEXbRnPUMB0HFfbO0-yKY2Eo_WosckWVbf15_Yg"
     },
     "parse": {
      "by": "desk-llm-proxy",

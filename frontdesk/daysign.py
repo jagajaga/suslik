@@ -189,8 +189,15 @@ def counts(e: dict, cls: str | None, seen: bool) -> bool:
 def hidden_by_label(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
     """never_out, unsorted (no sure label of a live contour) or about someone else."""
     lab = labels.get(e.get("id"))
-    if lab is None or lab.get("mentions_others"):
-        return True
+    return lab is None or bool(lab.get("mentions_others")) or blocks_trip(e, labels, rel)
+
+
+def blocks_trip(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
+    """What holds a trip back (§7.4): a never_out, unsorted or still-labelling event. Other people on it, or a shared
+    calendar, do not: the trip is the owner's own confirmed record."""
+    lab = labels.get(e.get("id"))
+    if lab is None:
+        return True                                          # not labelled yet
     cs = lab.get("contours") or []
     if not cs or (lab.get("conf") is not None and lab["conf"] < SURE):
         return True
@@ -199,6 +206,13 @@ def hidden_by_label(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
         if d is None or d.get("deleted") or d.get("never_out"):
             return True
     return False
+
+
+def model_labelled(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
+    """Unsorted, or labelled by the floor or the model rather than by the owner himself: a pattern of these blocks
+    automatic sending until he marks the series "may show" (§7.6, phase 3; no such mark exists yet, so it blocks)."""
+    lab = labels.get(e.get("id"))
+    return lab is None or lab.get("by") != "owner" or blocks_trip(e, labels, rel)
 
 
 def load_labels(labels_dir: str) -> dict:
@@ -210,13 +224,13 @@ def load_labels(labels_dir: str) -> dict:
     try:
         db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
         db.execute("PRAGMA trusted_schema=OFF")
-        for key, contours, conf, mo in db.execute(
-                "SELECT key, contours, conf, mentions_others FROM label WHERE kind='event'"):
+        for key, contours, conf, mo, by in db.execute(
+                "SELECT key, contours, conf, mentions_others, by FROM label WHERE kind='event'"):
             try:
                 cs = json.loads(contours or "[]")
             except ValueError:
                 cs = []
-            out[key] = {"contours": cs, "conf": conf, "mentions_others": bool(mo)}
+            out[key] = {"contours": cs, "conf": conf, "mentions_others": bool(mo), "by": by}
         db.close()
     except sqlite3.Error:
         return {}
@@ -224,10 +238,11 @@ def load_labels(labels_dir: str) -> dict:
 
 
 class Interval:
-    __slots__ = ("a", "b", "own", "hidden", "all_day", "unseen")
+    __slots__ = ("a", "b", "own", "hidden", "all_day", "unseen", "trip_block", "model")
 
-    def __init__(self, a, b, own, hidden, all_day, unseen=False):
+    def __init__(self, a, b, own, hidden, all_day, unseen=False, trip_block=False, model=False):
         self.a, self.b, self.own, self.hidden, self.all_day, self.unseen = a, b, own, hidden, all_day, unseen
+        self.trip_block, self.model = trip_block, model
 
 
 def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseState, tz: ZoneInfo,
@@ -257,9 +272,10 @@ def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseSt
         own = all(c.get("organizer_self") is True and c.get("event_type") != "fromGmail" for c in cnt) \
             and not (e.get("others") or 0) and not shared
         hidden = not own or hidden_by_label(e, labels, rel)
-        out.append(Interval(a, b, own, hidden, bool(e.get("all_day")), unseen=not cur_seen))
+        out.append(Interval(a, b, own, hidden, bool(e.get("all_day")), unseen=not cur_seen,
+                            trip_block=blocks_trip(e, labels, rel), model=model_labelled(e, labels, rel)))
     if use_seen:
-        out += _seen_only(events, ch, tz)
+        out += _seen_only(events, ch, tz, labels, rel)
     for s in ch["slots"]:
         try:
             start = dt.datetime.fromisoformat(s["start"]).replace(tzinfo=ZoneInfo(s.get("tz") or str(tz)))
@@ -270,23 +286,33 @@ def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseSt
     return out
 
 
-def _seen_only(events: list, ch: dict, tz: ZoneInfo) -> list[Interval]:
-    """Events whose current version the owner has not seen, kept in the version he saw: the day signer keeps the
-    versions it showed (calendar.seen binds their hashes), in its private `versions` store, read by run()."""
+def _seen_only(events: list, ch: dict, tz: ZoneInfo, labels: dict | None = None,
+               rel: S.ReleaseState | None = None) -> list[Interval]:
+    """Events whose current version the owner has not seen, kept in the newest version he saw: the day signer keeps
+    the versions it showed (calendar.seen binds their hashes), in its private `versions` store, read by run(). The
+    event's labels still apply there (a never_out event that moved keeps blocking), and a calendar he has since
+    marked "not mine" no longer counts."""
     out = []
+    labels = labels or {}
     cur = {str(e.get("id")): e for e in events}
     for eid, versions in ch["seen"].items():
         e = cur.get(eid)
         if e is not None and versions.get(str(e.get("updated"))) == event_sha(e):
             continue
-        for _updated, sha in sorted(versions.items()):
-            v = ch.get("versions", {}).get(sha)
-            if v and v.get("counted"):
-                try:
-                    a, b = _ms(v["start"], bool(v.get("all_day")), tz), _ms(v["end"], bool(v.get("all_day")), tz)
-                except (KeyError, ValueError):
-                    continue
-                out.append(Interval(a, b, bool(v.get("own")), not v.get("own"), bool(v.get("all_day"))))
+        if not versions:
+            continue
+        v = ch.get("versions", {}).get(versions[max(versions)])          # only the newest version he saw
+        if not v or not v.get("counted") or ch["classes"].get(v.get("cal")) == "not_mine":
+            continue
+        try:
+            a, b = _ms(v["start"], bool(v.get("all_day")), tz), _ms(v["end"], bool(v.get("all_day")), tz)
+        except (KeyError, ValueError):
+            continue
+        ref = {"id": eid}
+        by_label = rel is not None and hidden_by_label(ref, labels, rel)
+        out.append(Interval(a, b, bool(v.get("own")), not v.get("own") or by_label or rel is None,
+                            bool(v.get("all_day")), trip_block=rel is None or blocks_trip(ref, labels, rel),
+                            model=rel is None or model_labelled(ref, labels, rel)))
     return out
 
 
@@ -400,11 +426,17 @@ def trips_for(rel: S.ReleaseState, circles_dir: str, ivs: list[Interval], tz: Zo
             continue
         lo = int(dt.datetime(a.year, a.month, a.day, tzinfo=tz).timestamp() * 1000)
         hi = int((dt.datetime(b.year, b.month, b.day, tzinfo=tz) + dt.timedelta(days=1)).timestamp() * 1000)
-        blocked = any(i.hidden and i.a < hi and i.b > lo for i in ivs)
+        blocked = any(i.trip_block and i.a < hi and i.b > lo for i in ivs)
         out.append({"record": h, "trip": t["trip"], "from": a, "to": b, "country": str(c["country"]),
                     "city": str(c.get("city") or "") or None, "contours": t["contours"], "receivers": t["receivers"],
                     "seq": t["seq"], "blocked": blocked})
     return out
+
+
+def midnight_after(now: int, tz) -> int:
+    """The next midnight in the home zone after `now`, in ms."""
+    d = dt.datetime.fromtimestamp(now / 1000, tz).date() + dt.timedelta(days=1)
+    return int(dt.datetime(d.year, d.month, d.day, tzinfo=tz).timestamp() * 1000)
 
 
 def trip_allowed(trip: dict, person: str, pol: dict, rel: S.ReleaseState, today: dt.date) -> bool:
@@ -412,6 +444,7 @@ def trip_allowed(trip: dict, person: str, pol: dict, rel: S.ReleaseState, today:
     lead = 3 if lead is None else int(lead)
     return (not trip["blocked"] and R.rank("whereabouts", pol["where"]) > 0 and trip["contours"]
             and all(c in pol["contours"] and rel.contour_ok(c) for c in trip["contours"])
+            and rel.marks_hold(trip["contours"], trip["seq"])
             and rel.receives(person, trip["receivers"], trip["seq"])
             and trip["from"] >= today + dt.timedelta(days=lead))
 
@@ -454,20 +487,25 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     tab_now = table(ivs_now, days, tz, segs)
     unseen = {d for d in days if [b for b, _ in tab_now[d]] != [b for b, _ in table(ivs_seen, [d], tz, segs)[d]]}
     unclassified = any(ch["classes"].get(calendar_hash(c["id"])) is None for c in cals)
-    trips = trips_for(rel, circles_dir, ivs_seen, tz)
+    trips = trips_for(rel, circles_dir, ivs_seen + ivs_now, tz)     # where he saw it, and where it is now
+    full_block = blocking_days(tab, unseen)                          # a run may have started before today
+    tab_model = smooth(table([Interval(i.a, i.b, False, True, i.all_day) for i in ivs_seen + ivs_now if i.model],
+                             ext, tz, segs))
+    auto_block = {d for d in days if any(b for b, _ in tab_model[d])}
     out = {"people": {}, "tz": tz, "today": today, "last": last, "unclassified": unclassified}
     for person, pol in people(rel).items():
         my_trips = [t for t in trips if trip_allowed(t, person, pol, rel, today)]
         travel = {t["from"] + dt.timedelta(days=i) for t in my_trips for i in range((t["to"] - t["from"]).days + 1)}
         withheld = {t["from"] + dt.timedelta(days=i) for t in trips if t not in my_trips
                     for i in range((t["to"] - t["from"]).days + 1)}
-        block = blocking_days({d: tab[d] for d in days}, unseen) | (withheld & set(days))
+        block = (full_block & set(days)) | (withheld & set(days))
         rows = []
         for d in days:
             rows.append(_day_obj(person, d, tab[d], pol, d in travel, d in withheld, tz, segs))
         trip_objs = [_trip_obj(person, t, pol) for t in my_trips if t["to"] >= today and t["from"] <= last] \
             if R.rank("whereabouts", pol["where"]) > 0 else []
-        out["people"][person] = {"days": rows, "trips": trip_objs, "block": block, "pol": pol}
+        out["people"][person] = {"days": rows, "trips": trip_objs, "block": block, "pol": pol,
+                                 "auto_block": auto_block}
     return out
 
 
@@ -532,7 +570,8 @@ def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, la
     ch["versions"] = versions
     out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"))
     seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
-    fresh = {"export_seq": seq, "heads": dict(st.heads), "not_after": now + NOT_AFTER_MS}
+    not_after = min(now + NOT_AFTER_MS, midnight_after(now, out["tz"]))   # "today" never outlives the day
+    fresh = {"export_seq": seq, "heads": dict(st.heads), "not_after": not_after}
     days_dir = os.path.join(circles_dir, "days")
     keep: set = set()
 
@@ -548,7 +587,8 @@ def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, la
             put(os.path.join(person, "trips", f"{o['trip']}.json"), "row", o)
         put(os.path.join(person, "manifest.json"), "manifest", {
             "v": 1, "k": "manifest", "person": person, "from": out["today"].isoformat(),
-            "to": out["last"].isoformat(), "trips": [o["id"] for o in p["trips"]], "quotes": [], "quote_stats": {}})
+            "to": out["last"].isoformat(), "tz": str(out["tz"]), "trips": [o["id"] for o in p["trips"]],
+            "quotes": [], "quote_stats": {}})
     flags = 0
     for person, a, b in flag_requests(circles_dir):
         p = out["people"].get(person)
@@ -556,13 +596,14 @@ def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, la
             continue
         lo, hi = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
         flag = out["unclassified"] or any(lo <= d <= hi for d in p["block"])
+        auto = not flag and not any(lo <= d <= hi for d in p["auto_block"])
         put(os.path.join("flags", f"{person}_{a}_{b}.json"), "flags",
-            {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag)})
+            {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag), "auto": auto})
         flags += 1
     RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")})
     RD.write_json(os.path.join(days_dir, "head.json"), compkey.sign_obj(priv, NAME, "head", {
         "v": 1, "k": "head", "signer": NAME, "export_seq": seq, "heads": dict(st.heads), "at": now,
-        "not_after": now + NOT_AFTER_MS}))
+        "not_after": not_after}))
     asked = DG.horizon_questions(st, circles_dir, cals, events, ch, priv, state_dir, now)
     RD.sign_mark(circles_dir, NAME, priv, st, now)
     return {"people": len(out["people"]), "flags": flags, "questions": asked, "export_seq": seq}
@@ -587,7 +628,7 @@ def _remember_versions(state_dir: str, versions: dict, cals: list, events: list,
             continue
         cls = cls_of.get(e.get("calendar_id"))
         versions[sha] = {"start": e.get("start"), "end": e.get("end"), "all_day": bool(e.get("all_day")),
-                         "counted": counts(e, cls, True),
+                         "counted": counts(e, cls, True), "cal": calendar_hash(str(e.get("calendar_id"))),
                          "own": e.get("organizer_self") is True and e.get("event_type") != "fromGmail"
                          and not (e.get("others") or 0) and cls == "mine"}
         changed = True

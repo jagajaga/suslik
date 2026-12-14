@@ -324,6 +324,8 @@ def test_a_run_signs_rows_a_sender_accepts_and_answers_flag_requests(cal, tmp_pa
     assert S._signed(man, "manifest", rel, "day-signer")["from"] == "2027-01-11"
     flag = json.load(open(os.path.join(cal.dir, "days", "flags", f"{PERSON}_2027-01-12_2027-01-14.json")))
     assert S._signed(flag, "flags", rel, "day-signer")["flag"] is False
+    assert S._signed(flag, "flags", rel, "day-signer")["auto"] is False   # e1 has no owner label: never automatic
+    assert S._signed(man, "manifest", rel, "day-signer")["tz"] == "UTC"
     # a person who leaves every circle loses every row at the next run
     cal.w.commit("release", "circle.members", f"members:{CIRCLE2}", {"circle": CIRCLE2, "people": []})
     DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)
@@ -354,3 +356,109 @@ def test_the_digest_question_is_signed_and_sealed_to_the_audit_key(cal):
             change = q["answers"][0]["change"]
             assert change["op"] == "calendar.seen" and change["body"]["items"][0][2] == DS.event_sha(cal.events[0])
     assert sorted(kinds) == ["calendar", "calendar", "seen"]
+
+
+# ------------------------------------------------------------------------------------------------ review #130
+
+OWNER_OPEN = {"contours": ["ct_open"], "conf": 0.9, "mentions_others": False, "by": "owner"}
+
+
+def test_a_trip_with_other_people_or_on_a_shared_calendar_is_not_held_back(cal):
+    """§7.4: only never_out, unsorted or still-labelling events hold a trip back."""
+    cal.ready()
+    _trip(cal, "2027-02-01", "2027-02-04")
+    for kw in ({"others": 2}, {"cal": SHARED, "own": False}):
+        cal.events = [ev("t1", "2027-02-01", "2027-02-05", all_day=True, **kw)]
+        cal.seen_all()
+        assert cal.compute({"t1": OWNER_OPEN})["people"][PERSON]["trips"], kw
+        assert not cal.compute({})["people"][PERSON]["trips"], kw                 # unlabelled: held back
+
+
+def test_a_never_out_event_keeps_holding_a_trip_back_after_it_moves_unseen(cal):
+    cal.ready()
+    never = {"n": {"contours": ["ct_never"], "conf": 0.9, "mentions_others": False, "by": "owner"}}
+    cal.events = [ev("n", "2027-02-02T08:00:00Z", "2027-02-02T12:00:00Z", updated="1")]
+    cal.seen_all()
+    _trip(cal, "2027-02-01", "2027-02-04")
+    assert not cal.compute(never)["people"][PERSON]["trips"]
+    cal.events = [ev("n", "2027-02-02T09:00:00Z", "2027-02-02T12:00:00Z", updated="2")]   # moved, not seen
+    assert not cal.compute(never)["people"][PERSON]["trips"]
+    cal.events = [ev("n", "2027-02-09T09:00:00Z", "2027-02-09T12:00:00Z", updated="3")]   # moved off the trip
+    assert not cal.compute(never)["people"][PERSON]["trips"]                  # where he saw it still counts
+
+
+def test_only_the_newest_seen_version_counts_and_not_mine_drops_old_versions(cal, tmp_path):
+    cal.ready()
+    for i, day in enumerate(("12", "13"), start=1):
+        cal.events = [ev("m", f"2027-01-{day}T08:00:00Z", f"2027-01-{day}T13:00:00Z", updated=str(i))]
+        cal.seen_all()
+        cal.compute()
+    cal.events = [ev("m", "2027-01-14T08:00:00Z", "2027-01-14T13:00:00Z", updated="3")]     # unseen
+    out = cal.compute()
+    assert [segs(out, PERSON, f"2027-01-{d}")["morning"] for d in ("12", "13", "14")] == ["free", "busy", "free"]
+    c2 = Cal(tmp_path / "second")
+    c2.classify(MINE, "mine")
+    c2.classify(SHARED, "shared")
+    c2.events = [ev("x", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z", cal=NOTMINE, updated="1")]
+    c2.seen_all()
+    assert segs(c2.compute(), PERSON, "2027-01-12")["morning"] == "busy"          # unclassified: plain busy
+    c2.classify(NOTMINE, "not_mine")
+    c2.events = [ev("x", "2027-01-12T14:00:00Z", "2027-01-12T15:00:00Z", cal=NOTMINE, updated="2")]
+    assert segs(c2.compute(), PERSON, "2027-01-12")["morning"] == "free"
+
+
+def test_a_hidden_run_that_began_before_today_still_flags(cal):
+    cal.ready()
+    cal.events = [ev(f"r{i}", f"2027-01-{i:02d}", f"2027-01-{i + 1:02d}", all_day=True) for i in (9, 10, 11, 12)]
+    cal.seen_all()
+    block = cal.compute()["people"][PERSON]["block"]
+    assert {TODAY, TODAY + dt.timedelta(days=1)} <= block and all(d >= TODAY for d in block)
+
+
+def test_unsorted_or_model_labelled_patterns_block_automatic_answers(cal):
+    """§7.6 phase 3: busy from events the owner has not labelled himself, or their weekly pattern, keeps a range from
+    going out automatically; owner-labelled events do not."""
+    cal.ready()
+    weeks = ("2027-01-13", "2027-01-27", "2027-02-10")
+    cal.events = [ev(f"w{k}", f"{d}T18:00:00Z", f"{d}T19:00:00Z") for k, d in enumerate(weeks)]
+    cal.seen_all()
+    model = {f"w{k}": {**OWNER_OPEN, "by": "model"} for k in range(3)}
+    block = cal.compute(model)["people"][PERSON]["auto_block"]
+    assert {dt.date(2027, 1, 13), dt.date(2027, 1, 20)} <= block          # the event and its smoothed pattern
+    assert dt.date(2027, 1, 14) not in block
+    assert not cal.compute({f"w{k}": OWNER_OPEN for k in range(3)})["people"][PERSON]["auto_block"]
+    assert dt.date(2027, 1, 13) in cal.compute({})["people"][PERSON]["auto_block"]       # unsorted
+
+
+def test_rows_never_outlive_the_home_zone_day(cal):
+    """The manifest and every row expire at the next home-zone midnight, so a run at 23:30 never answers "today"
+    for tomorrow."""
+    late = NOW + 14 * HOUR + 30 * 60 * 1000                                    # 23:30 UTC on Monday
+    assert DS.midnight_after(late, dt.timezone.utc) == NOW + 15 * HOUR
+    assert DS.midnight_after(NOW, dt.timezone.utc) == NOW + 15 * HOUR
+    cal.ready()
+    cal.seen_all()
+    cal.write_calendar(now=late)
+    with pytest.raises(RD.NotReady):                                     # first start: no marks yet
+        DS.run(cal.dir, NOW - 2 * HOUR, state_dir=cal.state_dir)
+    st = cal.w.state()
+    cal.w.commit("release", "heads.accept", "heads.accept",
+                 {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    DS.run(cal.dir, late, state_dir=cal.state_dir)
+    man = json.load(open(os.path.join(cal.dir, "days", PERSON, "manifest.json")))["obj"]
+    head = json.load(open(os.path.join(cal.dir, "days", "head.json")))["obj"]
+    assert man["not_after"] == head["not_after"] == NOW + 15 * HOUR and man["from"] == "2027-01-11"
+
+
+def test_a_contour_change_after_the_trip_was_confirmed_withholds_it(cal):
+    cal.ready()
+    cal.seen_all()
+    _trip(cal, "2027-01-25", "2027-01-27")
+    assert cal.compute()["people"][PERSON]["trips"]
+    cal.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_open", "version": 2, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False},
+        {"id": "ct_never", "version": 1, "never_out": True, "quotable_ok": False, "separate_storage": False,
+         "deleted": False}]})
+    out = cal.compute()
+    assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "busy"

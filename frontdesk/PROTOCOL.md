@@ -169,10 +169,14 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 - Receivers of a mark count a circle only for members who joined before the mark was signed: adding a member is a
   widening until the owner confirms the mark again. A trip is released to a person whose policy allows all its
   contours and whose whereabouts precision is not `none`.
+- A `statement.mark`, `quote.mark` or `trip.confirm` holds only while none of its contours changed version (a merge,
+  split or new description bumps it) or was deleted after it was signed (`marks_hold`; §5.5 of the circles design).
+- A change record signed in an `asks.decide` envelope counts only at leaf index 2 or 3, beside one card's decision
+  (page 0, sender 1). One further down the envelope came with a batch, and every reader skips it.
 - `budgets.set`'s scope is its `obj`: `budgets:default`, then `budgets:<circle>`, then `budgets:<person>`, over the
   defaults. Senders use `days_ask`, `days_month` and `gate_share`.
 - A `stop.all` holds until a `lift.stop` names its hash; `asks.undo` takes an ask back for good; `heads.min` raises
-  the oldest heads a sender accepts.
+  the oldest heads a sender accepts, per chain, and never lowers them.
 
 ## 5. Component signatures
 
@@ -264,15 +268,20 @@ release objects:
   - `mark` is the hash of the `statement.mark` or `quote.mark` record that confirmed it for this person.
   - `sha256` is the hash that mark binds: the salted content hash for a statement, or hex(H(UTF-8 text)) for a fact.
   - `salt` is the statement's content salt (`null` for a fact), so a sender recomputes the salted hash from `text`.
-- **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, trips, quotes, quote_stats}`.
-  - `from` and `to` bound the days this person has rows for.
+- **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, tz, trips, quotes, quote_stats}`.
+  - `from` and `to` bound the days this person has rows for. The day signer's `from` is today in the owner's home
+    zone `tz` (an IANA name), and its `not_after`, like every row and head of that run, is at most the next midnight
+    there. A sender takes "today" as its own clock's date in `tz` and refuses a manifest whose `from` is not today.
   - `trips` and `quotes` list ids; a left-out row shows.
   - Each signer signs a manifest of its own rows: the day signer's carries `from`, `to` and `trips` (with `quotes: []`,
     `quote_stats: {}`), desk-export's carries `quotes` and `quote_stats` (with `from` and `to` null, `trips: []`).
     Senders take only the day signer's; desk-core ranks quotes with desk-export's.
-- **Flag statement**: `{v, k: "flags", person, from, to, flag: bool, export_seq, heads, not_after}`.
+- **Flag statement**: `{v, k: "flags", person, from, to, flag: bool, auto: bool, export_seq, heads, not_after}`.
   - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the next run answers.
   - `flag: false` is an explicit "no flag".
+  - `auto: true` says the range may also go out automatically (phase 3): no flag, and no day in it is busy from an
+    unsorted event or one the owner has not labelled himself, nor from such events' smoothed pattern. A series marked
+    "may show" would clear that; no such record exists yet, so these days always fall back to approval.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
 - **Parse**: `{v, k: "parse", ask_sha256, parse, translations: [{lang, text}] (0–2), model, at}`.
   - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
@@ -281,6 +290,8 @@ release objects:
     the same shape.
 - **Verdict**: `{v, k: "verdict", body_sha256, class: "proceed" | "held" | "failed", detail, at}`.
   - `detail` is sealed (§6, purpose `verdict`) to the approver devices' audit key.
+  - Without the data it compares against, the class is `failed` with `detail.reason` `no_graph` (no driver, or the
+    graph refused) or `no_vault`: nothing is called clean unchecked.
 - **Receipt**: `{v, k: "receipt", ask, person, asker, released_days, at}`. This is the sender's own ledger entry. The
   app uses "a receipt exists for this person" as "not the first answered ask" (§15.2).
 - **Reader mark**: `{v, k: "mark", reader, seqs: {chain: n}, heads, at}`.
@@ -373,8 +384,16 @@ release objects:
   name all four chains, which the signatures cover, but a sender looks up, orders and checks `heads.min` only on the
   chains it verified.
 - **One card's decision** puts its page leaf at index 0 and its sender leaf at index 1. A decision that brings a
-  change leaf (a `policy.widen` of Remember, or `substitute`, the owner's `parse.substitute` when "No AI reads this")
-  must sit there, and the sender refuses a second decision under the same envelope (its ledger keeps `C`).
+  change leaf (a `policy.widen` of Remember, or `substitute`, the owner's `parse.substitute` when "No AI reads this",
+  at index 2 or 3) must sit there, and the sender refuses a second decision under the same envelope (its ledger
+  keeps `C`).
+- **An owner-written body** (`kind: "owner"`) is one card's decision too: page 0, sender 1, and no other decision
+  under that envelope, whichever goes first (`not_alone`).
+- **Batches.** Every decision of a batch shares the envelope's nonce and counter. A sender sends each once, by its ask
+  id, and refuses a nonce or counter it has seen under another envelope (`replay`). Its ledger keeps
+  `nonces` and `ctrs` as `{c: hex C, at}`.
+- **Recipients' devices.** When the gate knows which device credential sent the ask (`asks[ask].cred`), an
+  `asker.revoke` of that `cred_sha256` stops every answer to it (`device_revoked`), approved or automatic.
 - **Parts.** `n` is the part's index in the parse's `asks`. The sender leaf's `parts` (Adjust) is
   `[{n, precision?, range?, meeting?: "accept" | "suggest"}]`: only those parts are sent, each only narrower than the
   person's policy now and the parse's range (clamped to the day manifest's `from` and 366 days on). A
@@ -384,7 +403,8 @@ release objects:
   this person.
 - **Flags.** A body telling days needs a day-signer flag statement with `flag: false` over all of them, or the sender
   leaf's `flagged: true` on one card's decision (the owner saw the flag line and signed that card alone).
-- **The released-days budget** counts every distinct day a part tells and every day of a named trip inside it, against
+- **The released-days budget** counts every distinct day a part tells and every day of each trip the body names (the
+  whole trip, as its line shows it, even past the asked range), against
   `days_per_ask`, and against the channel's share of `days_per_month` over 30 days in the sender's own ledger.
 - **Refusal codes** (never the body, the question or a name): `stopped`, `unknown_ask`, `no_envelope`, `wrong_op`,
   `unknown_head`, `key_not_valid`, `decision_expired`, `bad_signature`, `bad_leaf`, `page_leaf_mismatch`, `wrong_ask`,
@@ -394,8 +414,9 @@ release objects:
   `unknown_signer`, `bad_component_signature`, `signed_shape`, `stale`, `older_than_head`, `below_heads_min`,
   `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
-  `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, and for phase 3
-  `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`.
+  `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
+  `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`, and for
+  phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`, `auto_blocked`.
 - On success the sender records the receipt (§9) in its ledger, and only then delivers.
 
 **Automatic answers (phase 3)** are items no one signed per ask, checked by `sender.check_auto` with the same
@@ -413,8 +434,9 @@ The sender sends one only when all of these hold:
   substitute;
 - the ask came from a confirmed device credential of that asker (`asks[ask].cred` in the gate's record, confirmed by
   `asker.confirm` on the askers chain), and it is not the person's first answered ask (a receipt exists);
-- no part tells today (every day is after the day manifest's `from`), a verified `flag: false` statement covers every
-  day it tells, the slices are fresh, and the budgets hold.
+- no part tells today (every day is after the day manifest's `from`, which is today in the home zone), a verified
+  flag statement with `flag: false` and `auto: true` covers every day it tells, the slices are fresh, and the budgets
+  hold.
 
 The sender's ledger keeps each automatic answer, `{ask, person, intents, days, at}`. `sender.publish_summary` writes
 the day's summary to `digest/summary/<from>.cbor` as dCBOR(`{obj, sig, by, sealed}`), signed by the sender with kind
@@ -444,9 +466,11 @@ chain from `GET /v1/approvers`.
      for the owner's and the asker's languages), or which is Common or Inherited and not a letter (`script`);
   6. per word (a run of letters, marks and digits): the UTS #39 resolved script set over augmented
      Script_Extensions is not empty (`mixed_script`); digits of one numbering system (`mixed_digits`); at most four
-     combining marks in a row, none twice (`marks`);
-  7. refuse URLs (`url`): a scheme and `//`, `www.`, a dot between a letter or digit and two letters, a dotted IPv4
-     address;
+     combining marks on a letter, none twice, counting the marks a composed letter carries in its NFD (`marks`);
+  7. refuse URLs (`url`), looked for in the text with each character folded by NFKC (and U+3002, U+FF61, U+FE12 as
+     "."), so look-alike dots, colons and slashes count; the code names the character as written: a scheme and `//`,
+     `www.`, a dot between a letter or digit and two letters, a dotted IPv4 address, and `mailto:`, `javascript:`,
+     `vbscript:`, `file:/` and `data:<type>/`;
   8. refuse an empty text (`empty`) and one over 2,000 code points (`too_long`).
 - **Templates** live in `frontdesk/lang/<lang>.json`: `scripts`, `months`, `weekdays`, and the templates `t`, whose
   `{placeholders}` the code fills. The owner's wording is in `wording.set` records in `release`; an override naming a

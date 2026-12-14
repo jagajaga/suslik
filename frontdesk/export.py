@@ -168,6 +168,8 @@ def compute(st: CH.State, circles_dir: str, check: PE.PersonCheck, facts: dict, 
             if not m["contours"] or any(c not in pol["contours"] or not rel.contour_ok(c, kind == "fact")
                                         for c in m["contours"]):
                 continue
+            if not rel.marks_hold(m["contours"], m["seq"]):
+                continue                                   # a contour merged, split or deleted since the mark
             if any(c in separate for c in m["contours"]) and keyring is None:
                 continue
             if not rel.receives(person, m["receivers"], m["seq"]):
@@ -191,11 +193,16 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
         registry = PE.load_registry(circles_dir)
     except PE.NoSnapshot as e:
         raise RD.NotReady("the registry snapshot cannot be read") from e
-    others, owner = PE.graph_person_names(driver)
-    check = PE.PersonCheck(registry, others, owner)
+    if driver is None:                   # no graph: no person nodes to check against, and every fact would lapse
+        raise RD.NotReady("the graph is not configured")
     rel = S.release_state(st)
     uuids = sorted({m["key"][5:] for m in rel.quotes.values() if m["key"].startswith("edge:")})
-    facts = graph_facts(driver, uuids)
+    try:
+        others, owner = PE.graph_person_names(driver)
+        facts = graph_facts(driver, uuids)
+    except Exception as e:               # noqa: BLE001 - the graph is down: release and lapse nothing this run
+        raise RD.NotReady("the graph cannot be read") from e
+    check = PE.PersonCheck(registry, others, owner)
     keyring = None
     sock = os.environ.get("KEYRING_SOCK", "")
     if sock:

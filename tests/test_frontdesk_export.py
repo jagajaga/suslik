@@ -168,3 +168,33 @@ def test_the_same_logs_make_the_same_rows(shop):
     a = shop.compute()
     CH.write_atomic(os.path.join(shop.dir, "release", PERSON, "quotes", "planted.json"), b'{"obj": {}}')
     assert shop.compute() == a
+
+
+class DownDriver(FakeDriver):
+    def run(self, q, **kw):
+        raise OSError("the graph is down")
+
+
+def test_without_the_graph_nothing_is_exported_or_lapsed(shop):
+    st = shop.w.state()
+    try:
+        EX.run(shop.dir, FakeDriver({UUID: FACT}), NOW - 2 * HOUR, shop.state)
+    except RD.NotReady:
+        pass
+    shop.w.commit("release", "heads.accept", "heads.accept",
+                  {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    for driver in (None, DownDriver()):
+        with pytest.raises(RD.NotReady):
+            EX.run(shop.dir, driver, NOW, shop.state)
+        assert not os.path.exists(os.path.join(shop.dir, "digest", "export"))     # no fact marked lapsed
+    assert EX.run(shop.dir, FakeDriver({UUID: FACT}), NOW, shop.state)["lapsed"] == 0
+
+
+def test_a_contour_change_drops_marked_quotes_from_the_export(shop):
+    assert shop.texts(shop.compute()) == [FACT, "I mostly cycle to work."]
+    shop.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_open", "version": 2, "never_out": False, "quotable_ok": True, "separate_storage": False,
+         "deleted": False},
+        {"id": "ct_vault", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": True,
+         "deleted": False}]})
+    assert shop.texts(shop.compute()) == []

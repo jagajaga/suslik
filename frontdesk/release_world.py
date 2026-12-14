@@ -127,12 +127,14 @@ class World:
 
     def manifest(self, person, frm, to, trips=(), **kw):
         return self.signed("day-signer", "manifest", {
-            "v": 1, "k": "manifest", "person": person, "from": frm, "to": to, "trips": list(trips), "quotes": [],
+            "v": 1, "k": "manifest", "person": person, "from": frm, "to": to, "tz": kw.pop("tz", "UTC"),
+            "trips": list(trips), "quotes": [],
             "quote_stats": {}, **self.fresh(**kw)})
 
-    def flags(self, person, frm, to, flag=False, **kw):
+    def flags(self, person, frm, to, flag=False, auto=None, **kw):
         return self.signed("day-signer", "flags", {"v": 1, "k": "flags", "person": person, "from": frm, "to": to,
-                                                    "flag": flag, **self.fresh(**kw)})
+                                                    "flag": flag, "auto": (not flag) if auto is None else auto,
+                                                    **self.fresh(**kw)})
 
     def head(self, signer, export_seq=1, heads=None):
         f = self.fresh(export_seq, heads)
