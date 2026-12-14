@@ -425,6 +425,12 @@ def askers_fold_vectors() -> dict:
         # a peer has no devices of its own: a revoke naming one revokes the whole peer, as federation reads it
         ("a revoke naming a device of the peer asker revokes the whole peer",
          ("asker.revoke", None, {"asker": pal, "cred_sha256": c7})),
+        # a peer's records signed in a batch of decisions change nothing either
+        ("the peer again: back, not suspended", peer(pal, "pe_pal")),
+        ("the peer asker suspended in a batch of decisions: no change",
+         batch(("asker.suspend", None, {"asker": pal, "on": True}))),
+        ("the peer asker revoked in a batch of decisions: no change",
+         batch(("asker.revoke", None, {"asker": pal, "cred_sha256": None}))),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         d = os.path.join(tmp, "circles")
