@@ -142,8 +142,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 
 **Ops of the other chains.** These are reserved names; each owner's reader enforces their bodies.
 
-- `askers`: `asker.invite`, `asker.pending`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
-  `root.pin` (ids and keys only).
+- `askers`: `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`,
+  `asker.peer`, `root.pin` (ids and keys only).
   - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.
   - How desk-gate folds them (`gate.fold`), failing closed: an `asker.revoke` without `cred_sha256` cuts off the
@@ -625,27 +625,43 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     characters, not base64url or not UTF-8. Anyone can forge a link, so the page treats `n` as the link's word
     only: it shows it as plain text with `asker.name_from_link` until the asker signs in, and from then on only the
     owner-signed `owner.name`, never both.
-  - **What the page binds to.** It pins two things from its invite link, and only from there: the genesis
-    `fingerprint` and the `asker` id; a session never changes either. At ask time it keeps `{id, ask, h}` with
-    `h = ask_sha256(ask)`. An answer is matched to its ask by `id` alone and checked against that `h` and the pinned
-    asker, never against an `ask_sha256` or asker the gate supplies. Every key comes from the approver chain replayed
-    from the pinned genesis (component keys from the genesis and `component.add`), never from the gate. The page
-    takes exactly the committed forms' fields, re-encodes each to the same bytes, and checks the fingerprint as
-    H of the committed genesis and each head as H of the committed record. It has no `ctr` or time to check and
-    no clock, so it counts a `recovery.rotate` at once, at its `seq`: the old recovery key is revoked there and the
-    new one valid from there; a `recovery.cancel` revokes the new key at its own `seq` and leaves the old one
-    revoked. A record of an `asks.decide` batch moves the head and changes no key.
-    - An owner's answer: the `decision.page` leaf's `ask_sha256` must be `h`, its `to.asker` the pinned asker, and its
-      `body_sha256` `dhash({text})` of the text shown.
+  - **What the page binds to** (the circles design §7.1 step 10). It pins two things from its invite links, and only
+    from there: the genesis `fingerprint` and the `asker` id; a session never changes either.
+    - The first link pins both (so does any link once storage is lost). A link with another fingerprint never
+      replaces the pin silently: the page shows `asker.reset`, and takes the link only once a fresh passkey for it
+      registers. A link with the same fingerprint and another asker re-pins the asker only when its token is fresh
+      (not one this browser has registered with) and its passkey then registers (`POST /v1/webauthn/register` 200); a
+      used token, or one desk-gate refuses, changes nothing.
+    - While a session is live the page takes no link for another asker: it shows only `asker.other_signed_in` and
+      an `asker.sign_out` button, which sends `DELETE /v1/session`, and then the link's own sign-in. Nothing of the
+      session shows beside that line. A load without the link shows the session as before.
+    - It keeps, for each genesis fingerprint, the highest approvers head it has seen, and every chain it fetches must
+      contain that head: a chain without it (revocations cut off, or a fork that leaves them out) verifies nothing,
+      and the page keeps the head it had. A chain that extends it moves the kept head forward.
+
+    At ask time it keeps `{id, ask, h}` with `h = ask_sha256(ask)`. An answer is matched to its ask by `id` alone and
+    checked against that `h` and the pinned asker, never against an `ask_sha256` or asker the gate supplies. Every key
+    comes from the approver chain replayed from the pinned genesis (component keys from the genesis and
+    `component.add`), never from the gate. The page takes exactly the committed forms' fields, re-encodes each to the
+    same bytes, and checks the fingerprint as H of the committed genesis and each head as H of the committed record. It
+    has no `ctr` or time to check and no clock, so it counts a `recovery.rotate` at once, at its `seq`: the old recovery
+    key is revoked there and the new one valid from there; a `recovery.cancel` revokes the new key at its own `seq` and
+    leaves the old one revoked. A record of an `asks.decide` batch moves the head and changes no key. A key revoked
+    anywhere in the chain it fetched verifies nothing; a revocation the gate serves beside the chain counts only when it
+    is signed as its own change, never from inside a batch of decisions.
+    - An owner's answer: the `decision.page` leaf has exactly the fields of `proto.PAGE_KEYS` (`t`, `salt`, `ask`,
+      `ask_sha256`, `body_sha256`, `to`, `heads_approvers`); its `ask` must be the kept `id`, its `ask_sha256` `h`,
+      its `to.asker` the pinned asker, its `heads_approvers` the head the answer names, and its `body_sha256`
+      `dhash({text})` of the text shown.
     - An automatic answer, failing closed on anything missing or unknown: `bind` verified under desk-core's key and
-      `cosig` under the day signer's (the auto co-signer), both over the same `obj` of exactly the fields above with
-      `v: 1` and `k: "auto"`; `obj.ask` the kept `id`, `obj.ask_sha256` `h`, `obj.to.channel` `link`, `obj.to.asker`
-      the pinned asker; `dhash({text})` of the text shown equal to `obj.body_sha256`; the flag's and every row's
-      `person` equal to `obj.to.person`; the parse for `h`, with template intents only, whose `asker` is the pinned
-      asker, whose `ask_lang` and `ask_tz` are the kept ask's `lang` and `tz`, and whose `cred_sha256` is this
-      browser's key hash when it holds the key (a synced passkey may not); the day signer's `flag: false` with
-      `auto: true`; and owner-signed switches, on, of one circle, covering every intent. It labels the answer as
-      automatic. The page has no clock it trusts, so it checks nothing about `at`.
+      `cosig` under the day signer's (the auto co-signer), both over the same `obj` of exactly the fields `ask`,
+      `ask_sha256`, `at`, `body_sha256`, `k`, `to` and `v`, with `v: 1` and `k: "auto"`; `obj.ask` the kept `id`,
+      `obj.ask_sha256` `h`, `obj.to.channel` `link`, `obj.to.asker` the pinned asker; `dhash({text})` of the text shown
+      equal to `obj.body_sha256`; the flag's and every row's `person` equal to `obj.to.person`; the parse for `h`, with
+      template intents only, whose `asker` is the pinned asker, whose `ask_lang` and `ask_tz` are the kept ask's `lang`
+      and `tz`, and whose `cred_sha256` is this browser's key hash when it holds the key (a synced passkey may not); the
+      day signer's `flag: false` with `auto: true`; and owner-signed switches, on, of one circle, covering every intent.
+      It labels the answer as automatic. The page has no clock it trusts, so it checks nothing about `at`.
     - An answer that fails, or whose ask this browser never kept, is never shown: the page says it could not check
       it (`asker.unchecked`), or, with no pin at all, to open the invite link on this device (`asker.new_device`).
 - **desk-core ← desk-gate** on `desk-core`:
