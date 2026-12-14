@@ -523,22 +523,61 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
     `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
   - Phase 3: an outbound `auto` item is `{type: "auto", ask, switches: [hash of each auto_switch.set record], rows,
-    manifest, flag, parse, slot_at}`. The gate takes only switches in its own release chain, on, the newest for their
-    circle and intent, all of one circle, and not switched off on the direct path; then the senders' `check_auto`.
+    manifest, flag, parse, bind, cosig, slot_at}`. The gate takes only switches in its own release chain, on, the
+    newest for their circle and intent, all of one circle, and not switched off on the direct path; then the senders'
+    `check_auto`. **The binding.** No one signs an automatic answer per ask, so two components bind it to its ask,
+    its asker and its text:
+    - `bind: {obj, sig, by: "desk-core"}`, where `obj` (dCBOR, every field required, no other) is
+      `{v: 1, k: "auto", ask, ask_sha256, to: {channel: "link", asker, person}, body_sha256, at}`: `ask_sha256` is
+      `ask_sha256(ask)`, `body_sha256` is `dhash({text})` of the rendered body (render.render for the parse, rows,
+      policy, quotes and first day, with no owner sentence), `at` is ms. desk-core signs it with its genesis component
+      key, kind `bind` (message `suslik-desk-core-bind-v1` ‖ H(dCBOR(obj))), only when its rendering equals the
+      card's body and its stored asker and person are those of `to`.
+    - `cosig: {sig, by: "day-signer"}`: the day signer's signature over the same `obj`, kind `bind` (message
+      `suslik-day-signer-bind-v1` ‖ H(dCBOR(obj))), made only when its own rendering from its own rows and the signed
+      parse hashes to `body_sha256` (its rules are in §10). The two messages differ from each other and from every
+      card's (`suslik-desk-core-card-v1`), and every verifier also requires `obj.k == "auto"`, which no card has.
+    - The parse desk-llm-proxy signs for an ask names it: `asker`, `cred_sha256`, `ask_lang` and `ask_tz` (the ask's
+      own `lang` and `tz`; the parse's `lang` stays the model's reading).
+
+    desk-gate refuses (`gate_bind`), at the fetch and again at the slot, an auto item without both, or whose `bind.by`
+    or `cosig.by` is not as above, whose signatures do not verify under the two components' keys in the approver
+    chain, whose `obj` has another shape, `v` or `k`, or whose `obj.ask`, `ask_sha256`, `to.channel` or `to.asker`
+    differ from the item's ask and its stored row. It also requires `received_at ≤ at ≤ slot_at`, `body_sha256` to
+    equal `dhash({text})` of the senders' rendering, and the parse's `asker`, `cred_sha256`, `ask_lang` and `ask_tz`
+    to equal the ask as it received it. The senders' `check_auto` checks the same (§10). desk-gate holds no key the
+    page needs and signs nothing of it: it relays `bind` and `cosig` unchanged.
     `slot_at` (ms) is the digest's release moment. The gate cannot read the digest times (they live in `changes`), so it
     takes a moment only on a whole minute, within 5 minutes of its own clock, 10 minutes or more after the ask, and
     at most 6 distinct moments in any 24 hours; it delivers at that moment exactly, never at a slot.
   - An automatic answer in `GET /v1/asks` is `{auto: true, ask_sha256, body: {text}, switches: [page form], parse,
-    flag, rows}`, the last three `{obj, sig, by}`. The page checks each against the approver chain (component keys
-    from the genesis and `component.add`): desk-llm-proxy's parse for this ask's hash with template intents only, the
-    day signer's `flag: false`, its rows for that same person, and owner-signed switches, on, of one circle, covering
-    every intent. It labels the answer as automatic. The wording itself is the senders' rendering, which the page
-    does not repeat.
+    flag, rows, bind, cosig}`, `parse`, `flag` and each row `{obj, sig, by}`, `bind` and `cosig` as above.
+  - **What the page binds to.** It pins two things from its invite link, and only from there: the genesis
+    `fingerprint` and the `asker` id; a session never changes either. At ask time it keeps `{id, ask, h}` with
+    `h = ask_sha256(ask)`. An answer is matched to its ask by `id` alone and checked against that `h` and the pinned
+    asker, never against an `ask_sha256` or asker the gate supplies. Every key comes from the approver chain replayed
+    from the pinned genesis (component keys from the genesis and `component.add`), never from the gate.
+    - An owner's answer: the `decision.page` leaf's `ask_sha256` must be `h`, its `to.asker` the pinned asker, and its
+      `body_sha256` `dhash({text})` of the text shown.
+    - An automatic answer, failing closed on anything missing or unknown: `bind` verified under desk-core's key and
+      `cosig` under the day signer's (the auto co-signer), both over the same `obj` of exactly the fields above with
+      `v: 1` and `k: "auto"`; `obj.ask` the kept `id`, `obj.ask_sha256` `h`, `obj.to.channel` `link`, `obj.to.asker`
+      the pinned asker; `dhash({text})` of the text shown equal to `obj.body_sha256`; the flag's and every row's
+      `person` equal to `obj.to.person`; the parse for `h`, with template intents only, whose `asker` is the pinned
+      asker, whose `ask_lang` and `ask_tz` are the kept ask's `lang` and `tz`, and whose `cred_sha256` is this
+      browser's key hash when it holds the key (a synced passkey may not); the day signer's `flag: false` with
+      `auto: true`; and owner-signed switches, on, of one circle, covering every intent. It labels the answer as
+      automatic. The page has no clock it trusts, so it checks nothing about `at`.
+    - An answer that fails, or whose ask this browser never kept, is never shown: the page says it could not check
+      it (`asker.unchecked`), or, with no pin at all, to open the invite link on this device (`asker.new_device`).
 - **desk-core ← desk-gate** on `desk-core`:
   - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`; desk-gate mints `ask_id` as `ak_`
     and 16 characters of upper-case base32 (80 random bits), the only form desk-core takes for a link ask;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`: `cred` is the credential id (base64url), the one each
     assertion's `cred` names; `cred_pub` the SEC1 key, whose hash (§7) desk-core computes itself;
+  - `POST /v1/inbound {type: "sent", ask}`: an answer or automatic answer passed its slot's check and is now the
+    page's to show. desk-gate queues it in the transaction that releases the answer, so it goes once, and never for
+    one taken back. desk-core then drops the ask's question and card. It answers `{ok, state: "sent" | "unknown"}`;
   - `POST /v1/inbound {type: "refused", ask, code}`: an `answer` or `auto` item that did not leave. `code` is the
     senders' own code (such as `older_than_head`; `error` when the check itself failed), or `gate_` and the gate's
     reason as a slug (such as `gate_auto_off`) when the gate's own checks refused it, always `[a-z][a-z0-9_]{0,39}`.
