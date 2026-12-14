@@ -276,6 +276,21 @@ def changed_files(base: str, head: str) -> list[str]:
     return [p for p in _git("diff", "--name-only", "--no-renames", f"{base}...{head}").splitlines() if p]
 
 
+def current_base(base: str, head: str) -> str:
+    """The base a pull request's run is planned against: its merge's first parent when HEAD is that merge.
+
+    The run checks out GitHub's merge of the pull request into its base branch as the branch is now
+    (refs/pull/N/merge), but the event's base.sha can be older, and a diff from it counts every commit the base
+    branch got since as this change's own (14 Dec 2026: a README change on a branch 24 commits behind main built
+    and scanned all 13 images, 2,556 runner-minutes that day). Any other base, or a HEAD that is not a merge
+    over it, is kept."""
+    parents = _git("rev-list", "--parents", "-n", "1", head).split()[1:]
+    if len(parents) == 2 and subprocess.run(["git", "-C", ROOT, "merge-base", "--is-ancestor", base, parents[0]],
+                                            capture_output=True).returncode == 0:
+        return parents[0]
+    return base
+
+
 def _pins():
     spec = importlib.util.spec_from_file_location("pins_for_changes", os.path.join(ROOT, "scripts", "pins.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -307,6 +322,8 @@ def main(argv: list[str]) -> int:
     changed = base_images = None
     if a.base:
         try:
+            if a.event == "pull_request":
+                a.base = current_base(a.base, a.head)
             changed = changed_files(a.base, a.head)
             base_images = _base_images(pins, a.base)
         except subprocess.CalledProcessError as e:
