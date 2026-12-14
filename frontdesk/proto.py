@@ -32,7 +32,7 @@ CHAINS = ("approvers", "askers", "release", "changes")
 LABEL_DECIDE = b"suslik-decide-v1"
 LABEL_CHANGE = b"suslik-change-v1"
 DECIDE_OPS = frozenset({"asks.decide"})
-LEAF_TYPES = frozenset({"change", "decision.page", "decision.sender"})
+LEAF_TYPES = frozenset({"change", "decision.page", "decision.sender", "text"})
 COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check",
               "contour-label", "graph-tools", "calendar-horizon", "federation", "fed-signer", "keyring")
 
