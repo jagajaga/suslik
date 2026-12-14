@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Decide which jobs of a pull request's CI run need to run (.github/workflows/test.yml).
 
-    ci-changes.py --event EVENT [--base SHA] [--push-base SHA] [--head SHA] [--summary FILE]
+    ci-changes.py --event EVENT [--tier fast|full [--fast-since SHA --pr-head SHA]] [--base SHA] [--push-base SHA] [--head SHA] [--summary FILE]
 
 Prints `key=value` lines for $GITHUB_OUTPUT:
 
@@ -22,6 +22,12 @@ Prints `key=value` lines for $GITHUB_OUTPUT:
                pull request's changes can move, plus the smoke screens (VISUAL_SMOKE); see VISUAL_SCREENS
     install    true/false   the from-scratch install test, quick profile (install.yml)
     images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
+
+A fast-tier run (`--tier fast`: a push to a pull request; test.yml) keeps the plan's quick part only: lint, the
+guards and gitleaks (not decided here), and the unit tests of the changed paths (fast_tests) on the newest Python,
+the paths this push changed (`--fast-since`, the pull request's head before it, to `--pr-head`) when it can tell,
+in up to FAST_SHARDS jobs; nothing else (no images, install, setup page, harness, Go, suites of suslik/, compose or
+landing page). The full tier (everything above) runs before a merge: on ready_for_review and the label full-ci.
 
 The publish guards (`make guard`: gitleaks on the exported tree, pins, licences), gitleaks on the new commits and `make lint` are not decided here: they run on
 every pull request.
@@ -233,6 +239,49 @@ def for_push(p: dict, pushed: list[str] | None) -> dict:
     return p
 
 
+# The fast tier's unit tests: the test files the change touches, those naming a changed file (docs_tests: its name,
+# a helper or script naming it, or a walk of the whole tree), and those importing a changed Python module. A
+# change to what every test loads (conftest, the locked requirements) runs them all. Over-inclusive on purpose,
+# and only feedback: the full tier runs every test the change needs before it merges.
+FAST_ALL = {"tests/conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg"} | PYTHON_FILES
+FAST_FILES_PER_SHARD = 12      # the 24 files every run takes (the tree-wide tests) ran 3.4 min in one job
+FAST_SHARDS = 4
+
+
+def fast_tests(changed: list[str], root: str = None) -> list[str] | None:
+    """The test files a fast-tier run takes, sorted; None when it takes them all."""
+    root = root or ROOT
+    if any(p in FAST_ALL for p in changed):
+        return None
+    out = {p for p in changed if re.fullmatch(r"tests/test_[^/]+\.py", p) and os.path.exists(os.path.join(root, p))}
+    out |= set(docs_tests(changed, root))
+    stems = {os.path.splitext(os.path.basename(p))[0] for p in changed if p.endswith(".py")} - {"__init__", "conftest"}
+    if stems:
+        imports = re.compile(r"^\s*(?:from|import)\s+[\w.]*\b(?:" + "|".join(map(re.escape, sorted(stems))) + r")\b", re.M)
+        for path in glob.glob(os.path.join(root, "tests", "test_*.py")):
+            if imports.search(_code(path)):
+                out.add(os.path.relpath(path, root).replace(os.sep, "/"))
+    return sorted(out)
+
+
+def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
+    """A fast-tier run's plan from the full one: the unit tests of the changed paths, nothing long."""
+    # every job the plan turns on or off (the suites of suslik/, compose, Go, the setup page, its harness, the landing
+    # page, the install): off; and no images
+    out = {**p, **{k: False for k, v in p.items() if isinstance(v, bool)}, "images": [], "pythons": PYTHONS[-1:]}
+    if not p["shards"]:
+        return out                                          # no Python test reads what changed
+    tests = None if changed is None else fast_tests(changed, root)
+    if tests is not None and p["pytests"]:
+        tests = sorted(set(tests) | set(p["pytests"].split()))
+    if tests is None or len(tests) > FAST_SHARDS * FAST_FILES_PER_SHARD:
+        return {**out, "shards": SHARD_SPECS, "pytests": ""}   # most of the suite: all of it, in the usual shards
+    if not tests:
+        return {**out, "shards": [], "pytests": ""}
+    n = min(FAST_SHARDS, -(-len(tests) // FAST_FILES_PER_SHARD))
+    return {**out, "shards": [f"{i}/{n}" for i in range(1, n + 1)], "pytests": " ".join(tests)}
+
+
 def plan(changed: list[str] | None, head_images: list[dict], base_images: list[dict] | None = None) -> dict:
     """What to run. `changed` is None when everything runs (not a pull request, or no base)."""
     if changed is None:
@@ -276,6 +325,21 @@ def changed_files(base: str, head: str) -> list[str]:
     return [p for p in _git("diff", "--name-only", "--no-renames", f"{base}...{head}").splitlines() if p]
 
 
+def current_base(base: str, head: str) -> str:
+    """The base a pull request's run is planned against: its merge's first parent when HEAD is that merge.
+
+    The run checks out GitHub's merge of the pull request into its base branch as the branch is now
+    (refs/pull/N/merge), but the event's base.sha can be older, and a diff from it counts every commit the base
+    branch got since as this change's own (14 Dec 2026: a README change on a branch 24 commits behind main built
+    and scanned all 13 images, 2,556 runner-minutes that day). Any other base, or a HEAD that is not a merge
+    over it, is kept."""
+    parents = _git("rev-list", "--parents", "-n", "1", head).split()[1:]
+    if len(parents) == 2 and subprocess.run(["git", "-C", ROOT, "merge-base", "--is-ancestor", base, parents[0]],
+                                            capture_output=True).returncode == 0:
+        return parents[0]
+    return base
+
+
 def _pins():
     spec = importlib.util.spec_from_file_location("pins_for_changes", os.path.join(ROOT, "scripts", "pins.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -300,6 +364,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--base", default="")
     ap.add_argument("--push-base", default="", help="a push's commit before it: the screens its diff draws")
     ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--tier", default="full", choices=("fast", "full"), help="fast: a push to a pull request (fast_tests)")
+    ap.add_argument("--fast-since", default="", help="fast tier: the pull request's head before this push")
+    ap.add_argument("--pr-head", default="", help="fast tier: the pull request's head")
     ap.add_argument("--summary")
     a = ap.parse_args(argv)
     pins = _pins()
@@ -307,6 +374,8 @@ def main(argv: list[str]) -> int:
     changed = base_images = None
     if a.base:
         try:
+            if a.event == "pull_request":
+                a.base = current_base(a.base, a.head)
             changed = changed_files(a.base, a.head)
             base_images = _base_images(pins, a.base)
         except subprocess.CalledProcessError as e:
@@ -321,11 +390,22 @@ def main(argv: list[str]) -> int:
             except subprocess.CalledProcessError as e:
                 print(f"ci-changes: cannot read the push's base {a.push_base} ({e.stderr.strip()})", file=sys.stderr)
         p = for_push(p, pushed)
+    if a.tier == "fast":
+        pushed = changed
+        if changed is not None and a.fast_since and a.pr_head and not set(a.fast_since) <= {"0"}:
+            try:     # what this push changed (three dots: after a rebase, also what the base got: more, not less)
+                pushed = changed_files(a.fast_since, a.pr_head)
+            except subprocess.CalledProcessError as e:
+                print(f"ci-changes: cannot read the push's before {a.fast_since} ({e.stderr.strip()})", file=sys.stderr)
+        p = for_fast(p, pushed)
     for key, value in p.items():
         print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests') else str(value).lower()}")
     if a.summary:
         with open(a.summary, "a", encoding="utf-8") as f:
             f.write("### What this run checks\n\n")
+            if a.tier == "fast":
+                f.write("The fast tier: lint, the guards, gitleaks and the unit tests of the changed paths. Everything else "
+                        "runs in the full tier (ready for review, or the label full-ci).\n\n")
             f.write("Every change: lint, the publish guards (gitleaks on the exported tree, pins, licences), gitleaks on the new commits.\n\n")
             if changed is None:
                 f.write(f"Not a pull request ({a.event}): everything.\n\n")

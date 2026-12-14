@@ -16,6 +16,7 @@ import { Auth } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { buildServer, buildBotServer, MAC_MCP_PATH } from '../src/server.js';
 import { MacTools, toolName, canonical, summarize, MAX_NAME, slug } from '../src/mac-tools.js';
+import { guards } from './mac-tools-guards.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 import { until } from './wait.js';
@@ -178,6 +179,8 @@ test('a Mac that drops keeps its tools for the grace period, then they go with l
   await until(async () => (await s.rpc('tools/list')).body.result.tools.length === 0, { what: 'the tools to go after the grace' });
   await until(() => ev.got.some((m) => m.method === 'notifications/tools/list_changed'), { what: 'list_changed after the grace' });
 });
+
+for (const [name, guard] of Object.entries(guards)) test(name, () => guard({ MacTools }));
 
 test('the Mac turning its tools off (kill switch: an empty list) takes them away at once', async (t) => {
   const s = await setup(t);
