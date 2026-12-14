@@ -115,8 +115,9 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     if page is None:
         return res("refused", "bad_leaf")
     pl = page["leaf"]
-    if pl.get("ask_sha256") != sl["ask_sha256"] or pl.get("body_sha256") != sl["body_sha256"] \
-            or pl.get("to") != sl["to"] or pl.get("heads_approvers") != env["heads"]["approvers"]:
+    if set(pl) != P.PAGE_KEYS or pl["ask"] != ask_id or pl["ask_sha256"] != sl["ask_sha256"] \
+            or pl["body_sha256"] != sl["body_sha256"] or pl["to"] != sl["to"] \
+            or pl["heads_approvers"] != env["heads"]["approvers"]:
         return res("refused", "bad_leaf")
     r = desk.db.one("SELECT * FROM asks WHERE id=?", ask_id) if isinstance(ask_id, str) else None
     if r is None:

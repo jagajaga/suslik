@@ -296,6 +296,7 @@ def merkle_root_from(leaf_h: bytes, index: int, path: list[str]) -> bytes:
 # ---------------------------------------------------------------------------------------------------- envelopes
 
 ENV_KEYS = {"salt", "id", "op", "ts", "nonce", "key", "ctr", "heads"}
+PAGE_KEYS = frozenset({"t", "salt", "ask", "ask_sha256", "body_sha256", "to", "heads_approvers"})   # §3
 
 
 def check_env(env: dict) -> None:

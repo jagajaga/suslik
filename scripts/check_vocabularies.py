@@ -70,6 +70,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/proto.py", "CHAINS"): "protocol ids: the names of the four signed chains (frontdesk/PROTOCOL.md)",
     ("frontdesk/proto.py", "COMPONENTS"): "protocol ids: the components whose keys sign (frontdesk/PROTOCOL.md)",
     ("frontdesk/proto.py", "ENV_KEYS"): "a wire format's field names: the signed envelope",
+    ("frontdesk/proto.py", "PAGE_KEYS"): "a wire format's field names: the decision page leaf (PROTOCOL.md §3)",
     ("frontdesk/proto.py", "GENESIS_KEYS"): "a wire format's field names: the genesis bundle",
     ("frontdesk/proto.py", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §12)",
     ("frontdesk/plural.py", "FORMS"): "protocol ids: CLDR's plural category names per language (plural_vectors.json)",

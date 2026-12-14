@@ -546,9 +546,9 @@ def check_decision(dec: dict, rel: ReleaseState, now: int, auto: bool = False,
         leaves[side] = it["leaf"]
     page, snd = leaves["page"], leaves["sender"]
     _need(page.get("t") == "decision.page" and snd.get("t") == "decision.sender", "bad_leaf")
-    _need(set(page) == {"t", "salt", "ask_sha256", "body_sha256", "to", "heads_approvers"}, "bad_leaf")
+    _need(set(page) == P.PAGE_KEYS, "bad_leaf")
     _need(snd.get("page_leaf") == P.leaf_hash(page).hex(), "page_leaf_mismatch")
-    for k in ("ask_sha256", "body_sha256", "to"):
+    for k in ("ask", "ask_sha256", "body_sha256", "to"):
         _need(page[k] == snd.get(k), "page_leaf_mismatch")
     _need(page["heads_approvers"] == env["heads"]["approvers"], "page_leaf_mismatch")
     _need(snd.get("do") == "send" and snd.get("kind") in ("template", "owner", "refusal"), "bad_leaf")

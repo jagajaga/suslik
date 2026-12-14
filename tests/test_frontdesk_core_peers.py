@@ -131,7 +131,7 @@ def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then.", member
     to = {"channel": "group", "asker": card["asker"], "person": card["person"],
           **({"members": members} if members is not None else {})}
     ah = P.dhash(card["question"]["frame"])
-    page = {"t": "decision.page", "salt": P.salt(), "ask_sha256": ah, "body_sha256": bsha, "to": to,
+    page = {"t": "decision.page", "salt": P.salt(), "ask": ask_id, "ask_sha256": ah, "body_sha256": bsha, "to": to,
             "heads_approvers": kit.owner.state().heads["approvers"]}
     sender = {"t": "decision.sender", "salt": P.salt(), "ask": ask_id, "ask_sha256": ah, "do": "send", "kind": "owner",
               "card_sha256": sha, "to": to, "body_sha256": bsha, "preview_sha256": bsha,

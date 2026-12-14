@@ -65,8 +65,9 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
 - **Leaf types** (closed). Every leaf carries `t` and a 128-bit `salt`.
   - `change`: `{t, salt, chain, op, obj, base_version, body}`. It becomes a record of `chain` (§4). `base_version`
     is the number of earlier records with the same `(chain, obj)`; a stale one is refused.
-  - `decision.page`: `{t, salt, ask_sha256, body_sha256, to, heads_approvers}`. This is the only leaf the asker page
-    receives.
+  - `decision.page`: `{t, salt, ask, ask_sha256, body_sha256, to, heads_approvers}`. This is the only leaf the
+    asker page receives. `ask` is the ask id, so the signed answer is bound to its ask: the page leaf, the sender
+    leaf and the outbound item name the same one, or the answer is refused.
   - `decision.sender`: `{t, salt, ask, ask_sha256, do, kind, card_sha256, to, body_sha256, preview_sha256, page_leaf,
     body?, check?, widen?, second?}`. `page_leaf` is the hex hash of its page leaf. The sender gets this leaf, the
     page leaf, and both paths.
@@ -398,7 +399,9 @@ release objects:
 **A decision** is §3's envelope with op `asks.decide` (a batch of cards) or `asks.decide1` (one card alone). Its
 leaves:
 
-- **page:** `{t: "decision.page", salt, ask_sha256, body_sha256, to: {channel, asker, person}, heads_approvers}`.
+- **page:** `{t: "decision.page", salt, ask, ask_sha256, body_sha256, to: {channel, asker, person},
+  heads_approvers}`. Its `ask`, `ask_sha256`, `body_sha256` and `to` equal the sender leaf's (`page_leaf_mismatch`),
+  whose `ask` is the outbound item's (`wrong_ask`); desk-core refuses the decision as `bad_leaf` first.
 - **sender:** `{t: "decision.sender", salt, ask, ask_sha256, do: "send", kind: "template" | "owner" | "refusal",
   card_sha256, to, body_sha256, preview_sha256, page_leaf, body?, check?, widen?, parts?, second?}`.
   - `kind: "owner"` carries `body: {text}` and `check`: the verdict's hash, plus `second: true` when the owner

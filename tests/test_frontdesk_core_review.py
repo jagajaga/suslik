@@ -744,10 +744,14 @@ def _result(kit, leaves):
 @pytest.mark.parametrize("page", [
     lambda pl: pl.update(to=dict(pl["to"], person="pe_BBBBBBBB")),
     lambda pl: pl.update(heads_approvers="00" * 32),
-], ids=["to", "heads_approvers"])
+    lambda pl: pl.update(ask="ak_" + "B" * 16),
+    lambda pl: pl.pop("ask"),
+    lambda pl: pl.update(extra="x"),
+], ids=["to", "heads_approvers", "another_ask", "no_ask", "unknown_field"])
 def test_the_page_leaf_binds_the_recipient_and_the_approvers_head(kit, page):
-    """What the asker page shows is bound to what the sender sends: the page's recipient and the approver head it
-    was signed under must be the sender leaf's and the envelope's."""
+    """What the asker page shows is bound to what the sender sends: the page's recipient, its ask (PROTOCOL §3:
+    the answer is bound to its ask) and the approver head it was signed under must be the sender leaf's and the
+    envelope's, and the page leaf has exactly its fields."""
     a = ready_ask(kit)
     r = _result(kit, _leaves(kit, a, page=page))
     assert (r["ask"], r["state"], r["code"]) == (a, "refused", "bad_leaf")

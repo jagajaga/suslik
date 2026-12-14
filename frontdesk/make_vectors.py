@@ -103,9 +103,10 @@ def envelope_vectors() -> dict:
     to = {"channel": "link", "asker": "as_aaaaaaaa", "person": "pp_aaaaaaaa"}
     leaves = []
     for j in range(2):
-        page = {"t": "decision.page", "salt": b64(f"leaf:page{j}"), "ask_sha256": f"{j + 1:02x}" * 32,
+        page = {"t": "decision.page", "salt": b64(f"leaf:page{j}"), "ask": f"ak_{'q' * 7}{j}",
+                "ask_sha256": f"{j + 1:02x}" * 32,
                 "body_sha256": f"{j + 5:02x}" * 32, "to": to, "heads_approvers": HEADS["approvers"]}
-        sender = {"t": "decision.sender", "salt": b64(f"leaf:sender{j}"), "ask": f"ak_{'q' * 7}{j}",
+        sender = {"t": "decision.sender", "salt": b64(f"leaf:sender{j}"), "ask": page["ask"],
                   "ask_sha256": page["ask_sha256"], "do": "send", "kind": "template",
                   "card_sha256": f"{j + 9:02x}" * 32, "to": to, "body_sha256": page["body_sha256"],
                   "preview_sha256": f"{j + 7:02x}" * 32, "page_leaf": P.leaf_hash(page).hex()}
