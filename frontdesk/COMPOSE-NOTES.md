@@ -92,9 +92,10 @@ both 700: `day-signer/`, whose auto ledger must survive a restore, and `desk-exp
 - Any process on the host that can reach desk-edge's loopback port (`EXPERIMENTAL_ASKER_PORT`) can set
   X-Forwarded-For and so pick the address it is counted as. That is accepted: the host is trusted (§3).
 
-## desk-llm's bearer (`keys/desk-llm-desk-llm-proxy/bearer`)
+## desk-llm's bearers (`keys/desk-core-desk-llm/bearer`, `keys/desk-llm-desk-llm-proxy/bearer`)
 
-0640 in a 0750 directory, both the installation's user and group, rather than 0600: two processes read the one file,
-desk-llm-proxy as `PUID` and desk-llm as nobody (65534, §13), so desk-llm gets the installation's group
-(`group_add: ["${PGID}"]`). Its only mount is that directory, so the group reaches nothing else; no other service
-mounts it but the proxy (read-only), and no other user on the host can read it.
+Each is 0640 in a 0750 directory, both the installation's user and group, rather than 0600: two processes read each
+file, desk-core or desk-llm-proxy as `PUID` and desk-llm as nobody (65534, §13), so desk-llm gets the installation's
+group (`group_add: ["${PGID}"]`). Its only mounts are those two files (`/keys/core.bearer`, `/keys/proxy.bearer`), so
+the group reaches nothing else; no other service mounts them but desk-core and the proxy (read-only), and no other user
+on the host can read them.

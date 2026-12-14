@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The installable stack: template rendering, secret scoping, the gateway-config renderer, and
 the hardening rules stack/compose.yml must keep (docs/PACKAGING.md §7)."""
+import ast
 import copy
 import functools
 import importlib.util
@@ -1733,17 +1734,112 @@ def _desk_nets(name):
     return set(nets) if isinstance(nets, (dict, list)) else set()
 
 
-def test_desk_llm_has_exactly_one_mount_and_one_network_and_writes_nothing():
+def test_desk_llm_mounts_only_its_two_bearers_has_one_network_and_writes_nothing():
     llm = SERVICES["desk-llm"]
-    assert llm["volumes"] == ["${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy:/bearer:ro"]
+    # the files llm.py's SETTINGS reads under DESK_LLM_KEYS: core.bearer (desk-core's) and proxy.bearer (its own)
+    assert llm["volumes"] == ["${DATA_DIR}/circles/keys/desk-core-desk-llm/bearer:/keys/core.bearer:ro",
+                              "${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy/bearer:/keys/proxy.bearer:ro"]
+    assert llm["environment"]["DESK_LLM_KEYS"] == "/keys"
     assert _desk_nets("desk-llm") == {"desk-llm"} and llm["user"] == "65534:65534"
     assert "env_file" not in llm and not any(k in llm["environment"] for k in ("NEO4J_PASSWORD", "DESK_LLM_API_KEY"))
-    # nobody, with the installation's group, which is what reads its bearer (0640 in a 0750 directory)
-    assert llm["group_add"] == ["${PGID:-1000}"] and init.GROUP_READABLE_BEARERS == ("desk-llm-desk-llm-proxy",)
-    # that directory reaches desk-llm and the proxy that checks the bearer, and no other service
-    holders = sorted(n for n in SERVICES if any("/keys/desk-llm-desk-llm-proxy" in m for m in _mounts(n)))
-    assert holders == ["desk-llm", "desk-llm-proxy"]
-    assert all(m.endswith(":ro") for m in _mounts("desk-llm-proxy") if "/keys/desk-llm-desk-llm-proxy" in m)
+    # nobody, with the installation's group, which is what reads its bearers (0640 in a 0750 directory)
+    assert llm["group_add"] == ["${PGID:-1000}"]
+    assert init.GROUP_READABLE_BEARERS == ("desk-core-desk-llm", "desk-llm-desk-llm-proxy")
+    # each reaches desk-llm and the one service on its other end, and no other service, read-only
+    for bearer, other in (("desk-core-desk-llm", "desk-core"), ("desk-llm-desk-llm-proxy", "desk-llm-proxy")):
+        holders = sorted(n for n in SERVICES if any(f"/keys/{bearer}" in m for m in _mounts(n)))
+        assert holders == sorted(["desk-llm", other]), bearer
+        assert all(m.endswith(":ro") for n in holders for m in _mounts(n) if f"/keys/{bearer}" in m), bearer
+
+
+# Each front-desk entry point's SETTINGS table (frontdesk/core.py, llm.py, llmproxy.py; #140) is everything it reads:
+# the environment and the files under it. Its compose service gives exactly those settings, and mounts every file the
+# table reads at the path the table names, from the bearer the other end of that link reads.
+DESK_ENTRY_POINTS = {"desk-core": "core", "desk-llm": "llm", "desk-llm-proxy": "llmproxy"}
+# what the system reads, not the entry point: the owner's zone for desk-core's day boundaries
+DESK_SYSTEM_ENV = {"desk-core": {"TZ"}}
+NET_VALUES = {"STACK_NET": "10.213.7"}
+
+
+def _entry_settings(module: str) -> dict:
+    """An entry point's SETTINGS, read from its source (its imports need the image's packages)."""
+    path = os.path.join(ROOT, "frontdesk", f"{module}.py")
+    assert os.path.exists(path), f"frontdesk/{module}.py is missing: it comes with #140 (feat/circles-core)"
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    found = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+             and [getattr(t, "id", "") for t in n.targets] == ["SETTINGS"]]
+    assert len(found) == 1, module
+    return found[0]
+
+
+def _container_file(svc: str, path: str) -> str | None:
+    """The host source (C/ for ${DATA_DIR}/circles/) of the file a container of `svc` reads at `path`, or None."""
+    best = None
+    for v in SERVICES[svc].get("volumes") or []:
+        src, target = v.split(":")[:2]
+        if (path == target or path.startswith(target.rstrip("/") + "/")) and (best is None or len(target) > len(best[1])):
+            best = (src, target, v.endswith(":ro"))
+    if best is None:
+        return None
+    src, target, ro = best
+    assert ro, f"{svc} mounts {target} writable, and reads a bearer under it"
+    return (src + path[len(target):]).replace("${DATA_DIR}/circles/", "C/")
+
+
+def _listen(value: str) -> tuple[str, str]:
+    host, _, port = _interpolate(value, NET_VALUES).rpartition(":")
+    return host, port
+
+
+def test_the_front_desk_services_give_their_entry_points_exactly_their_settings():
+    files = {}
+    for svc, module in DESK_ENTRY_POINTS.items():
+        table, s = _entry_settings(module), SERVICES[svc]
+        env = dict(s.get("environment") or {})
+        assert s["command"] == [f"/app/{module}.py"], svc
+        assert s["healthcheck"]["test"] == ["CMD", "python3", f"/app/{module}.py", "--check"], svc
+        # nothing the table does not list, and every setting it requires (the model key comes from its scope file)
+        assert set(env) - DESK_SYSTEM_ENV.get(svc, set()) <= set(table["env"]), (svc, set(env) - set(table["env"]))
+        given = set(env) | ({k for k in init.SCOPES["desk-llm"]} if s.get("env_file") else set())
+        missing = {k for k, e in table["env"].items() if e["required"] and k not in given}
+        assert not missing, (svc, missing)
+        # each listener on one of the service's own addresses, never a wildcard
+        own = {_interpolate(n["ipv4_address"], NET_VALUES) for n in s["networks"].values()}
+        for k in (k for k in env if k.endswith("_LISTEN")):
+            host, port = _listen(env[k])
+            assert host in own and port.isdigit(), (svc, k, env[k])
+        # every file the table reads when its setting is given: mounted read-only, from a bearer stack-init makes
+        for key, f in table["files"].items():
+            if f["when"] not in env:
+                continue
+            under = env.get(f["under"]) or table["env"][f["under"]]["default"]
+            src = _container_file(svc, f"{under.rstrip('/')}/{f['path']}")
+            assert src is not None, (svc, key, f"{under}/{f['path']}")
+            assert re.fullmatch(r"C/keys/[a-z-]+(/bearer)?", src) and src.split("/")[2] in init.CIRCLES_BEARERS, (svc, src)
+            files[(svc, key)] = src.removesuffix("/bearer")
+    # the two ends of each link read one bearer, and each address a client is given is its server's listener
+    core, llm, proxy = (SERVICES[n]["environment"] for n in ("desk-core", "desk-llm", "desk-llm-proxy"))
+    assert files[("desk-core", "llm_bearer")] == files[("desk-llm", "core_bearer")] == "C/keys/desk-core-desk-llm"
+    assert files[("desk-llm", "proxy_bearer")] == files[("desk-llm-proxy", "llm_bearer")] \
+        == "C/keys/desk-llm-desk-llm-proxy"
+    assert files[("desk-core", "gateway_bearer")] == "C/keys/suslik-gateway-desk-core"   # stack-init's desk-core.token
+    gate = SERVICES["desk-gate"]["environment"]
+    assert files[("desk-core", "gate_bearer")] == "C/keys/desk-gate-desk-core"
+    assert _container_file("desk-gate", gate["DESK_CORE_BEARER_FILE"]) == "C/keys/desk-gate-desk-core/bearer"
+    assert _interpolate(gate["DESK_CORE_URL"], NET_VALUES) == "http://" + _interpolate(core["DESK_GATE_LISTEN"], NET_VALUES)
+    assert _interpolate(core["DESK_LLM_URL"], NET_VALUES) == "http://" + _interpolate(llm["LLM_LISTEN"], NET_VALUES)
+    assert _interpolate(llm["PROXY_URL"], NET_VALUES) == "http://" + _interpolate(proxy["PROXY_LISTEN"], NET_VALUES)
+    egress = SERVICES["desk-egress"]
+    assert files[("desk-llm-proxy", "egress_bearer")] == "C/keys/desk-llm-proxy-desk-egress"
+    assert "${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro" in egress["volumes"]
+    host, port = _listen(proxy["DESK_EGRESS"])
+    listen = re.search(r"--listen (\S+)", egress["command"][-1]).group(1)
+    addrs, _, eport = _interpolate(listen, NET_VALUES).rpartition(":")
+    assert host in addrs.split(",") and port == eport
+    assert host == _interpolate(egress["networks"]["desk-llm"]["ipv4_address"], NET_VALUES)
+    # the gateway's bearer is the one stack-init copies to the gateway's desk-core.token
+    assert 'if b == "suslik-gateway-desk-core":' in open(os.path.join(ROOT, "scripts", "stack-init.py"),
+                                                          encoding="utf-8").read()
 
 
 def test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk():
@@ -1811,7 +1907,7 @@ def test_the_model_key_guards_can_fail(monkeypatch, tmp_path, what, plant, guard
     """Each guard of the model key's scope, broken in turn in memory, must then fail."""
     plant(monkeypatch)
     run = {"proxy": test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk,
-           "llm": test_desk_llm_has_exactly_one_mount_and_one_network_and_writes_nothing,
+           "llm": test_desk_llm_mounts_only_its_two_bearers_has_one_network_and_writes_nothing,
            "file": lambda: test_the_model_key_is_written_only_to_desk_llm_proxys_own_file(tmp_path)}[guard]
     with pytest.raises(AssertionError):
         run()
@@ -1830,8 +1926,9 @@ DESK_MOUNT_SOURCES = {
     "desk-core": {"C/anchor": RO, "C/log": RW, "C/desk": RW, "C/desk-open": RW, "C/check-in": RW, "C/check-out": RO,
                   "C/release": RO, "C/release-head": RO, "C/days": RO, "C/days-head": RO, "C/digest": RO,
                   "C/marks": RO, "C/pub": RO, "C/pub/desk-core": RW, "C/keys/desk-core": RW,
-                  "C/keys/gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO},
-    "desk-llm": {"C/keys/desk-llm-desk-llm-proxy": RO},
+                  "C/keys/suslik-gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO,
+                  "C/keys/desk-core-desk-llm": RO},
+    "desk-llm": {"C/keys/desk-core-desk-llm/bearer": RO, "C/keys/desk-llm-desk-llm-proxy/bearer": RO},
     "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
                        "C/pub/desk-llm-proxy": RW, "C/keys/desk-llm-proxy": RW, "C/keys/desk-llm-desk-llm-proxy": RO,
                        "C/keys/desk-llm-proxy-desk-egress": RO, "C/marks/desk-llm-proxy": RW, "C/llm-proxy": RW},
@@ -2521,20 +2618,20 @@ def test_the_front_desk_directories_keys_and_bearers(tmp_path, monkeypatch):
     assert mode(c / "desk") == mode(c / "desk-open") == mode(c / "queue") == mode(c / "keys" / "desk-gate") == "0o700"
     bearers = {b: (c / "keys" / b / "bearer").read_text() for b in init.CIRCLES_BEARERS}
     assert all(len(t) >= 43 for t in bearers.values()) and len(set(bearers.values())) == len(bearers)
-    # desk-llm's bearer: the user and its group (desk-llm's group_add), never others; every other one the user's alone
-    assert mode(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer") == "0o640"
-    assert mode(c / "keys" / "desk-llm-desk-llm-proxy") == "0o750"
+    # desk-llm's two bearers: the user and its group (desk-llm's group_add), never others; every other one the user's
+    for b in ("desk-core-desk-llm", "desk-llm-desk-llm-proxy"):
+        assert mode(c / "keys" / b / "bearer") == "0o640" and mode(c / "keys" / b) == "0o750", b
+        assert owners[os.path.normpath(c / "keys" / b / "bearer")] == (1000, 1001)
     for b in init.CIRCLES_BEARERS:
-        if b != "desk-llm-desk-llm-proxy":
+        if b not in ("desk-core-desk-llm", "desk-llm-desk-llm-proxy"):
             assert mode(c / "keys" / b / "bearer") == "0o600" and mode(c / "keys" / b) == "0o700", b
-    assert owners[os.path.normpath(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer")] == (1000, 1001)
     # a bearer an earlier version left world-readable is narrowed on the next run
     os.chmod(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer", 0o644)
     os.chmod(c / "keys" / "desk-llm-desk-llm-proxy", 0o755)
     init.make_desk_dirs(str(tmp_path), 1000, 1001)
     assert mode(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer") == "0o640"
     assert mode(c / "keys" / "desk-llm-desk-llm-proxy") == "0o750"
-    assert (tmp_path / "suslik" / "keys" / "desk-core.token").read_text() == bearers["gateway-desk-core"]
+    assert (tmp_path / "suslik" / "keys" / "desk-core.token").read_text() == bearers["suslik-gateway-desk-core"]
     assert all(v == (1000, 1001) for v in owners.values())
     init.make_desk_dirs(str(tmp_path), 1000, 1001)
     assert {b: (c / "keys" / b / "bearer").read_text() for b in init.CIRCLES_BEARERS} == bearers
@@ -2543,7 +2640,9 @@ def test_the_front_desk_directories_keys_and_bearers(tmp_path, monkeypatch):
         for m in _mounts(name):
             src = m.split(":")[0]
             if src.startswith("${DATA_DIR}/circles/"):
-                assert (c / src[len("${DATA_DIR}/circles/"):]).is_dir(), (name, src)
+                made = c / src[len("${DATA_DIR}/circles/"):]
+                # a directory, or a bearer file desk-llm mounts on its own
+                assert made.is_dir() or (made.name == "bearer" and made.is_file()), (name, src)
 
 
 def _circles_excludes():

@@ -736,11 +736,11 @@ CIRCLES_DIRS = (
 CIRCLES_COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
 CIRCLES_READERS = ("desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
 # The bearers, keys/<client>-<server>/bearer; the gateway's copy of its own also goes to DATA_DIR/suslik/keys.
-CIRCLES_BEARERS = ("gateway-desk-core", "desk-gate-desk-core", "desk-llm-desk-llm-proxy", "desk-gate-desk-egress",
-                   "desk-llm-proxy-desk-egress")
-# desk-llm runs as nobody with the installation's group added (stack/compose.yml group_add): its bearer is 0640 in a
-# 0750 directory, readable by the user and that group, never by others. Every other bearer is 0600 in a 0700 one.
-GROUP_READABLE_BEARERS = ("desk-llm-desk-llm-proxy",)
+CIRCLES_BEARERS = ("suslik-gateway-desk-core", "desk-gate-desk-core", "desk-core-desk-llm", "desk-llm-desk-llm-proxy",
+                   "desk-gate-desk-egress", "desk-llm-proxy-desk-egress")
+# desk-llm runs as nobody with the installation's group added (stack/compose.yml group_add): its two bearers are 0640
+# in a 0750 directory, readable by the user and that group, never by others. Every other bearer is 0600 in a 0700 one.
+GROUP_READABLE_BEARERS = ("desk-core-desk-llm", "desk-llm-desk-llm-proxy")
 
 
 def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
@@ -772,7 +772,7 @@ def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
         os.chmod(path, 0o640 if b in GROUP_READABLE_BEARERS else 0o600)
         if os.getuid() == 0:
             os.chown(path, uid, gid)
-        if b == "gateway-desk-core":
+        if b == "suslik-gateway-desk-core":
             keys = os.path.join(data_dir, "suslik", "keys")
             os.makedirs(keys, exist_ok=True)
             write_private(os.path.join(keys, "desk-core.token"), token)

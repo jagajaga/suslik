@@ -1105,10 +1105,11 @@ services:
       - ALL
     environment:
       CIRCLES_DIR: /circles
-      DESK_CORE_LISTEN_GATEWAY: ${STACK_NET:-10.213.7}.227:8791
-      DESK_CORE_LISTEN_GATE: ${STACK_NET:-10.213.7}.243:8792
+      DESK_LISTEN: ${STACK_NET:-10.213.7}.227:8791
+      DESK_GATE_LISTEN: ${STACK_NET:-10.213.7}.243:8792
       DESK_LLM_URL: http://${STACK_NET:-10.213.7}.251:8793
-      DESK_ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+      ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
+      ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
       TZ: ${OWNER_TZ:-UTC}
     volumes:
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
@@ -1126,8 +1127,9 @@ services:
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/desk-core:/circles/pub/desk-core
       - ${DATA_DIR}/circles/keys/desk-core:/circles/keys/desk-core
-      - ${DATA_DIR}/circles/keys/gateway-desk-core:/circles/keys/gateway-desk-core:ro
+      - ${DATA_DIR}/circles/keys/suslik-gateway-desk-core:/circles/keys/suslik-gateway-desk-core:ro
       - ${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro
+      - ${DATA_DIR}/circles/keys/desk-core-desk-llm:/circles/keys/desk-core-desk-llm:ro
     networks:
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.227
@@ -1143,9 +1145,10 @@ services:
       retries: 3
       start_period: 30s
 
-  # The parser: no data, no key, a fresh worker per request. Exactly one mount (its bearer for the proxy) and one
-  # network; it writes nothing, so it runs as nobody. The bearer is 0640 in a 0750 directory of the installation's
-  # user, so its group (PGID, added here) reads it and no one else on the host does.
+  # The parser: no data, no key, a fresh worker per request. Its two bearers (the one desk-core presents to it, the one
+  # it presents to the proxy) are its only mounts, each one file, and it has one network; it writes nothing, so it runs
+  # as nobody. Each bearer is 0640 in a 0750 directory of the installation's user, so its group (PGID, added here)
+  # reads it and no one else on the host does.
   desk-llm:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
@@ -1164,11 +1167,12 @@ services:
     cap_drop:
       - ALL
     environment:
-      DESK_LLM_LISTEN: ${STACK_NET:-10.213.7}.251:8793
-      DESK_LLM_PROXY_URL: http://${STACK_NET:-10.213.7}.252:8794
-      DESK_LLM_BEARER_FILE: /bearer/bearer
+      LLM_LISTEN: ${STACK_NET:-10.213.7}.251:8793
+      PROXY_URL: http://${STACK_NET:-10.213.7}.252:8794
+      DESK_LLM_KEYS: /keys
     volumes:
-      - ${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy:/bearer:ro
+      - ${DATA_DIR}/circles/keys/desk-core-desk-llm/bearer:/keys/core.bearer:ro
+      - ${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy/bearer:/keys/proxy.bearer:ro
     networks:
       desk-llm:
         ipv4_address: ${STACK_NET:-10.213.7}.251
@@ -1202,12 +1206,11 @@ services:
         required: false
     environment:
       CIRCLES_DIR: /circles
-      DESK_LLM_PROXY_LISTEN: ${STACK_NET:-10.213.7}.252:8794
-      DESK_LLM_BEARER_FILE: /circles/keys/desk-llm-desk-llm-proxy/bearer
-      DESK_LLM_HOST: ${DESK_LLM_HOST:-api.anthropic.com}
+      PROXY_LISTEN: ${STACK_NET:-10.213.7}.252:8794
       DESK_EGRESS: ${STACK_NET:-10.213.7}.253:3128
-      DESK_EGRESS_BEARER_FILE: /circles/keys/desk-llm-proxy-desk-egress/bearer
-      DESK_ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+      ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
+      PROXY_STATE: /circles/llm-proxy
+      ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
     volumes:
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
@@ -1223,9 +1226,9 @@ services:
     networks:
       desk-llm:
         ipv4_address: ${STACK_NET:-10.213.7}.252
-    command: ["/app/llm_proxy.py"]
+    command: ["/app/llmproxy.py"]
     healthcheck:
-      test: ["CMD", "python3", "/app/llm_proxy.py", "--check"]
+      test: ["CMD", "python3", "/app/llmproxy.py", "--check"]
       interval: 30s
       timeout: 5s
       retries: 3
