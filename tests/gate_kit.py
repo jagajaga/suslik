@@ -178,7 +178,7 @@ class World:
         t = int((self.clock.t if after is None else after) * 1000)
         return -(-t // 60_000) * 60_000
 
-    def auto(self, ask_id, switches, slot_at, person="pe_dana", ask_sha256="0" * 64, flag=False,
+    def auto(self, ask_id, switches, slot_at, person="pe_dana", ask_sha256="0" * 64, flag=False, flag_auto=None,
              intents=("availability",), row_person=None, **extra):
         """desk-core's automatic answer as the senders' `check_auto` reads it (frontdesk/sender.py). Its parts are
         signed with the owner's enrolled component keys where he has them, and carry a placeholder otherwise."""
@@ -196,7 +196,8 @@ class World:
                                                "heads": heads}, "day-signer")],
                 "manifest": signed("manifest", "manifest", {"person": person, "heads": heads}, "day-signer"),
                 "flag": signed("flags", "flags", {"person": person, "from": "2031-01-10", "to": "2031-01-10",
-                                                  "flag": flag, "heads": heads}, "day-signer"),
+                                                  "flag": flag, "auto": (not flag) if flag_auto is None else flag_auto,
+                                                  "heads": heads}, "day-signer"),
                 "parse": signed("parse", "parse", {"ask_sha256": ask_sha256, "parse": {
                     "asks": [{"intent": i, "range": None, "slot": None, "topic": None} for i in intents],
                     "about": "owner", "lang": "en"}}, "desk-llm-proxy"),

@@ -375,9 +375,10 @@ const AUTO_INTENTS = new Set(["availability", "whereabouts", "plans", "meeting_r
 const ROW_KINDS = new Set(["day", "trip"]);
 
 /** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows} for this
- *  page's ask: the parse desk-llm-proxy signed for exactly this question; a day signer's explicit "no flag"; rows the
- *  day signer signed, all for one person; and the owner's own `auto_switch.set` records, on, for one circle, covering
- *  every intent the parse found, each checked against the replayed approver chain. Returns "" or a short reason. */
+ *  page's ask: the parse desk-llm-proxy signed for exactly this question; a day signer's explicit "no flag" that also
+ *  lets the range go out automatically (`auto: true`); rows the day signer signed, all for one person; and the
+ *  owner's own `auto_switch.set` records, on, for one circle, covering every intent the parse found, each checked
+ *  against the replayed approver chain. Returns "" or a short reason. */
 export async function verifyAuto(ans, { chain, askSha256, minSeq = 0, revoked = new Set() }) {
   if (!ans || ans.auto !== true || typeof ans.body?.text !== "string" || !ans.body.text) return "shape";
   if (chain.seq < minSeq) return "chain cut";
@@ -387,7 +388,8 @@ export async function verifyAuto(ans, { chain, askSha256, minSeq = 0, revoked = 
   const intents = (parse.parse?.asks || []).map((a) => a?.intent);
   if (!intents.length || !intents.every((i) => AUTO_INTENTS.has(i))) return "intent";
   const flag = await verifyComponent(ans.flag, "day-signer", "flags", chain);
-  if (!flag || flag.k !== "flags" || flag.flag !== false || typeof flag.person !== "string") return "flag";
+  if (!flag || flag.k !== "flags" || flag.flag !== false || flag.auto !== true || typeof flag.person !== "string")
+    return "flag";
   if (!Array.isArray(ans.rows)) return "rows";
   for (const r of ans.rows) {
     const row = await verifyComponent(r, "day-signer", "row", chain);

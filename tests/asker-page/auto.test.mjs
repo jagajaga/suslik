@@ -20,7 +20,7 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 before(async () => {
   stand = await startStand();
   vectors.good = await stand.control("auto_vector");
-  for (const variant of ["flag", "row", "intent", "uncovered", "parse", "two_circles"])
+  for (const variant of ["flag", "noauto", "row", "intent", "uncovered", "parse", "two_circles"])
     vectors[variant] = await stand.control("auto_vector", { variant });
   // after every switch the stand signed, so the chain holds them all
   doc = await (await fetch(`${stand.base}/v1/approvers`)).json();
@@ -48,6 +48,7 @@ async function expectations(Lib) {
     "no body": [(a) => (a.body.text = ""), "shape"],
     "not marked automatic": [(a) => delete a.auto, "shape"],
     "the flag flipped": [(a) => (a.flag.obj.flag = true), "flag"],
+    "the flag's auto cleared": [(a) => (a.flag.obj.auto = false), "flag"],
     "the flag by desk-core": [(a) => (a.flag.by = "desk-core"), "flag"],
     "a row changed": [(a) => (a.rows[0].obj.state = "busy"), "rows"],
     "a row from desk-export": [(a) => (a.rows[0].by = "desk-export"), "rows"],
@@ -66,7 +67,7 @@ async function expectations(Lib) {
   await check("a chain served shorter than seen", answer, h, "chain cut", { minSeq: chain.seq + 1 });
   await check("a key revoked on the direct path", answer, h, "switch revoked",
               { revoked: new Set([answer.switches[0].key]) });
-  for (const [variant, want] of [["flag", "flag"], ["row", "rows"], ["intent", "intent"], ["uncovered", "switch"],
+  for (const [variant, want] of [["flag", "flag"], ["noauto", "flag"], ["row", "rows"], ["intent", "intent"], ["uncovered", "switch"],
                                  ["parse", "parse"], ["two_circles", "switch"]])
     await check(`signed, but ${variant}`, vectors[variant].answer, vectors[variant].ask_sha256, want);
   // an automatic answer is not an owner-signed one
@@ -87,6 +88,7 @@ const MUTANTS = [
   ["component signatures unchecked", "return (await verifyRaw(pub, msg, o.sig)) ? o.obj : null;", "return o.obj;"],
   ["quote intents automatic", "!intents.every((i) => AUTO_INTENTS.has(i))", "false"],
   ["a blocking flag", "flag.flag !== false || ", ""],
+  ["a range not cleared to go out automatically", "flag.auto !== true || ", ""],
   ["rows of another person", " || row.person !== flag.person", ""],
   ["a switch that is off", "l.body?.on !== true ||", ""],
   ["switches unsigned", "const why = await verifyOwnerSigned(pf, chain, revoked);", 'const why = "";'],

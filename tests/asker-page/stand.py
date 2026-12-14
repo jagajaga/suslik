@@ -149,7 +149,8 @@ class Stand(G.Handler):
                            "VALUES(?,?,?,?,?,?,?)", (ask_id, "as_dana", "cr_vec", h, json.dumps(ask),
                                                      w.clock.t - G.MIN_AFTER_ASK_S - 60, w.clock.t + 7 * 86400))
             v = body.get("variant", "")
-            extra = {"flag": True} if v == "flag" else {"row_person": "pe_other"} if v == "row" else \
+            extra = {"flag": True, "flag_auto": True} if v == "flag" else {"flag_auto": False} if v == "noauto" else \
+                {"row_person": "pe_other"} if v == "row" else \
                 {"intents": ("availability", "quote")} if v == "intent" else \
                 {"intents": ("availability", "plans")} if v == "uncovered" else \
                 {"parse_for": "0" * 64} if v == "parse" else {}
