@@ -1486,8 +1486,8 @@ reasons 2 and 3 above, and turning thin clients into clients that hold keys and 
 
 ### 10.4 Identity, credentials, pairing (the Authentication Service)
 
-**The root key.** An Ed25519 key, made by fed-signer when federation is first switched on. Its SHA-256 fingerprint, in
-base32, is the Suslik's id.
+**The root key.** An Ed25519 key, made by fed-signer when federation is first switched on. Its SHA-256 fingerprint, as
+64 lowercase hex characters (the same form as PROTOCOL.md's hashes and `root.pin`), is the Suslik's id.
 
 - **Switching federation on.** `./install module login federation` (or the apps, as trust on first use) enrols the
   component keys of federation, fed-signer and desk-egress, with an HMAC code the app checks. It records an
@@ -1507,8 +1507,8 @@ base32, is the Suslik's id.
 - **fed-signer** is its own container, with no network and its own UID.
   - **Its plain key** is on a named project volume that fed-signer initialises itself under that UID. The installer's
     ownership pass covers `DATA_DIR`, the checkout, the vault and the assistant's home, but never project volumes.
-  - **Its encrypted key** is written to `keys/fed-signer/`, a directory that group `PGID` can write, so the backup can
-    read it.
+  - **Its encrypted key** is written to `DATA_DIR/federation/root-sealed`, sealed under the seal purpose `root`
+    (PROTOCOL.md §6), and backed up through federation's own backup description.
   - **Access.** federation reaches it only over a Unix socket on a shared volume.
   - **Chains.** It mounts the chains it needs itself and keeps its own mark, so federation cannot hand it an old chain.
 - **What fed-signer signs**, each under a domain-separation label of its type:
