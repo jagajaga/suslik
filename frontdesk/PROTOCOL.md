@@ -341,6 +341,28 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     `POST /v1/webauthn/login`;
   - `POST /v1/asks/options` returns `{gate_nonce, ts}` for the next ask's challenge;
   - `POST /v1/asks`, `GET /v1/asks`, `GET /v1/approvers?head=`, `GET /v1/nonce`, `POST /v1/push`, `POST /v1/narrow`.
+- **desk-gate's details** (`frontdesk/gate.py`). Every route but `/v1/approvers`, `/v1/narrow`, `/v1/nonce` (POST)
+  and the WebAuthn routes needs the session cookie `__Host-desk`; without one the answer is a bare 404.
+  - `GET /v1/session` returns `{asker, cred, device}`, where `cred` is the credential's key hash and `device` is
+    `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`.
+  - `GET /v1/approvers` returns `{genesis, records, words, narrowed, vapid}`: the genesis and every `approvers`
+    record as base64url dCBOR, the `wording.set` page forms, the `approver.revoke` page forms received on the
+    narrowing path, and the push key's SEC1 (base64url), or null with push off. It always returns the whole chain.
+  - `POST /v1/push/options` returns `{gate_nonce, ts}`. `POST /v1/push {subscription: {endpoint, p256dh, auth},
+    assertion}` takes a subscription whose endpoint is `https` on a host of `DESK_PUSH_HOSTS`, with an assertion over
+    the §7 challenge in which `dhash(subscription)` takes the place of `ask_sha256`.
+  - `POST /v1/narrow {signed: {env, leaves: [{leaf, index, path}], sig}}` takes `change` leaves of `asker.revoke`,
+    `approver.revoke`, `auto_switch.set` (only with `on: false`), `stop.all`, `heads.min` and `asks.undo`, signed by
+    a key valid at the gate's current `approvers` head and not revoked on this path. It returns 202 `{applied}`.
+  - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way; `GET /v1/nonce` returns the page form for the
+    session's credential, or null.
+  - `GET /v1/asks` returns `{asks: [{id, ask_sha256, received_at, no_answer_after, state}]}`, `state` being `sent`,
+    `waiting`, `closed` or `answered`; an answered one adds `answer` (the `decision.page` page form and
+    `body: {text}`), `answered_at` and `visible_until`. Times are ms.
+  - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
+    index, path}}, body: {text}, rows, manifest}`. `body` is the text desk-core rendered from a template, which the
+    senders' check renders again from the signed rows; an owner's own text travels in the `decision.sender` leaf
+    instead. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
 - **desk-core ← desk-gate** on `desk-core`:
   - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`;
