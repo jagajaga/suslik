@@ -2,6 +2,7 @@
 """The installable stack: template rendering, secret scoping, the gateway-config renderer, and
 the hardening rules stack/compose.yml must keep (docs/PACKAGING.md §7)."""
 import copy
+import functools
 import importlib.util
 import json
 import os
@@ -1737,6 +1738,50 @@ def test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk():
             assert "env_file" not in SERVICES[name], name
     assert "DESK_LLM_API_KEY" not in open(os.path.join(ROOT, "secrets.template.env"), encoding="utf-8").read()
     assert not any("DESK_LLM_API_KEY" in keys for scope, keys in init.SCOPES.items() if scope != "desk-llm")
+
+
+def test_the_model_key_is_written_only_to_desk_llm_proxys_own_file(tmp_path):
+    """DESK_LLM_API_KEY, set in the host's secrets.env (`./install secret`), lands in secrets/desk-llm.env alone, mode
+    600 as every scope file, and in no other scope's file (docs/CIRCLES.md §13: read only by desk-llm-proxy)."""
+    (tmp_path / "secrets.env").write_text("ANTHROPIC_API_KEY=a\nDESK_LLM_API_KEY=sk-invented-0000\n")
+    state = str(tmp_path / "state")
+    init.write_secret_scopes(state, False, root=str(tmp_path), modules=frozenset({"suslik", "circles"}))
+    d = os.path.join(state, "secrets")
+    with open(os.path.join(d, "desk-llm.env"), encoding="utf-8") as f:
+        assert f.read() == "DESK_LLM_API_KEY=sk-invented-0000\n"
+    modes = {n: os.stat(os.path.join(d, n)).st_mode & 0o777 for n in os.listdir(d) if n.endswith(".env")}
+    assert modes["desk-llm.env"] == 0o600 and set(modes.values()) == {0o600}
+    for n in modes:
+        if n != "desk-llm.env":
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                assert "sk-invented-0000" not in f.read(), n
+
+
+def _plant_env_file(svc):
+    return lambda mp: mp.setitem(SERVICES[svc], "env_file", [{"path": "${STATE_DIR:-./state}/secrets/desk-llm.env"}])
+
+
+@pytest.mark.parametrize("what, plant, guard", [
+    ("desk-core reads the key's file", _plant_env_file("desk-core"), "proxy"),
+    ("the gateway reads the key's file", _plant_env_file("suslik-gateway"), "proxy"),
+    ("desk-llm is given the key", lambda mp: mp.setitem(SERVICES["desk-llm"], "environment",
+                                                        {**SERVICES["desk-llm"]["environment"],
+                                                         "DESK_LLM_API_KEY": "${DESK_LLM_API_KEY}"}), "llm"),
+    ("the gateway's scope takes the key", lambda mp: mp.setitem(init.SCOPES, "gateway",
+                                                                [*init.SCOPES["gateway"], "DESK_LLM_API_KEY"]), "proxy"),
+    ("another service reads the scope", lambda mp: mp.setitem(init.SCOPE_SERVICES, "desk-llm",
+                                                              ["desk-llm-proxy", "desk-core"]), "proxy"),
+    ("the scope file readable by others", lambda mp: mp.setattr(
+        init, "write_private", functools.partial(init.write_private, mode=0o644)), "file"),
+])
+def test_the_model_key_guards_can_fail(monkeypatch, tmp_path, what, plant, guard):
+    """Each guard of the model key's scope, broken in turn in memory, must then fail."""
+    plant(monkeypatch)
+    run = {"proxy": test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk,
+           "llm": test_desk_llm_has_exactly_one_mount_and_one_network_and_writes_nothing,
+           "file": lambda: test_the_model_key_is_written_only_to_desk_llm_proxys_own_file(tmp_path)}[guard]
+    with pytest.raises(AssertionError):
+        run()
 
 
 def test_desk_gate_mounts_no_store_of_owner_data():
