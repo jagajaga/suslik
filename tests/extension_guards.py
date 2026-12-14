@@ -94,6 +94,8 @@ SHRINK_ONLY_ALLOWED: dict[str, dict[str, str]] = {
         "federation": "docs/CIRCLES.md §13 (Modules): phase 4's module, Suslik-to-Suslik over MLS; off by default",
     },
     "profiles": {
+        "circles": "docs/CIRCLES.md §13: the circles module's services, desk-gate, desk-core, desk-llm, desk-llm-proxy "
+                   "and desk-egress",
         "federation": "docs/CIRCLES.md §13: the federation module's services, federation and fed-signer",
         "experimental-federation": "docs/CIRCLES.md §13: the experimental instance's opt-in for the federation module",
     },
