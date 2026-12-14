@@ -135,6 +135,13 @@ def render_template(text: str, values: dict[str, str], modules: set[str]) -> str
     return re.sub(r"\{\{([A-Z][A-Z0-9_]*)\}\}", sub, text)
 
 
+# The asker host as desk-gate takes it (frontdesk/gate.py asker_host_problem): a bare lowercase DNS name of two labels or
+# more, at most 253 characters, its last label starting with a letter, so never an IP literal in any spelling (a
+# passkey's RP ID cannot be one). The edge is built only for a host the gate will serve.
+ASKER_HOST_RE = re.compile(r"(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
+                           r"\.[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
 def public_caddyfile(values: dict[str, str], modules: frozenset = frozenset()) -> str:
     """The public name's proxy config. PUBLIC_EDGE_MODE: full (the Suslik server and /setup/*) or
     setup (only /setup/*; the rest answers 503). SUSLIK_TLS=external: plain HTTP behind a TLS
@@ -153,8 +160,7 @@ def public_caddyfile(values: dict[str, str], modules: frozenset = frozenset()) -
     asker = (values.get("ASKER_PUBLIC_NAME") or "").strip()      # as desk-gate reads it: nothing normalised
     on = set()
     if "circles" in modules and asker and mode == "full":
-        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", asker) \
-                or asker == name.lower():
+        if not ASKER_HOST_RE.fullmatch(asker) or asker == name.lower():
             raise ValueError(f"ASKER_PUBLIC_NAME must be a bare lowercase host name of its own (got {asker!r})")
         on.add("circles")
     with open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8") as f:

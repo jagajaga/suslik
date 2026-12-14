@@ -1970,6 +1970,27 @@ def test_the_asker_site_comes_with_circles_and_a_name_and_forces_its_headers():
             _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": bad})
 
 
+ASKER_HOSTS = ("ask.example.org", "a-1.b2.example.org", "x.y", "ask.example.org.", "Ask.Example.Org", "192.0.2.7",
+               "ask.example.123", "10.0.0.1", "2130706433", "0x7f.1", "ask..example.org", "-ask.example.org",
+               "ask-.example.org", "a" * 64 + ".example.org", ".".join(["a" * 63] * 4), "ask.example.org:443",
+               "ask.example.org/v1", "https://ask.example.org", "ask.example.o-g", "ask.example.org-", "asker", "")
+
+
+@pytest.mark.parametrize("host", ASKER_HOSTS)
+def test_the_edge_takes_exactly_the_asker_hosts_desk_gate_serves(host):
+    """fd-gate's rule (frontdesk/gate.py asker_host_problem): an IP literal or anything else desk-gate will not serve
+    gets no asker site either, so the edge is never built for a host whose passkeys cannot work."""
+    import gate
+    serves = host != "" and not gate.asker_host_problem({"DESK_ASKER_HOST": host})
+    try:
+        on = _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": host})
+        built = f"{host} {{" in on.splitlines()
+    except ValueError:
+        built = False
+    assert built is serves, host
+    assert serves is (host in ("ask.example.org", "a-1.b2.example.org", "x.y", "ask.example.o-g")), host
+
+
 def test_an_experimental_edge_serves_the_same_asker_routes():
     on = _asker(modules=frozenset({"suslik", "circles"}))
     edge = open(os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile"), encoding="utf-8").read()
