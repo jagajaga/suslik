@@ -1,5 +1,5 @@
 {
- "about": "what fed-signer co-signs for a peer's ask (PROTOCOL.md §10), computed here in Python from frontdesk/proto.py, independently of federation's Rust. Invented keys and text only.",
+ "about": "what fed-signer co-signs for a peer's ask (PROTOCOL.md §10), computed in Python from frontdesk/proto.py, independently of federation's Rust. Invented keys and text only.",
  "seed_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
  "root_pub": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
  "cases": [
