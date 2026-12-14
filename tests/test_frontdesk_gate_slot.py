@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The delivery slot (frontdesk/PROTOCOL.md §12): an answer desk-gate fetched and stored is checked again when its
+slot (or release moment) comes, on the chains as they are then, before anyone sees it. Stop all, a revoked asker or
+device, a narrowed circle or an approver key revoked since all hold it back. One taken back is un-counted from the
+gate's ledger, desk-core gets the refusal notice, and the asker sees what any unanswered ask shows. Invented names,
+ids and keys only."""
+import json
+import threading
+import time
+
+import pytest
+
+import gate as G
+import proto as P
+from gate_kit import World, Yes
+
+
+class ChainSender(Yes):
+    """The senders' check as a stand-in that reads the release chain it is handed, as the real one does: it refuses
+    once the circle's newest policy no longer allows availability, or a stop.all on the chain holds (with their
+    codes). The gate's own checks never see a policy."""
+
+    def __call__(self, item, state, ledger, now):
+        self.calls.append((item, ledger, now))
+        policy, stopped = None, False
+        for rec in state.records["release"]:
+            if rec.op == "policy.set" and rec.body.get("circle") == "ci_friends":
+                policy = rec.body
+            elif rec.op == "stop.all":
+                stopped = True
+        if stopped:
+            return {"ok": False, "code": "stopped"}
+        if policy is not None and "availability" not in (policy.get("intents") or {}):
+            return {"ok": False, "code": "policy"}
+        return {"ok": True}
+
+
+def _fetched(w):
+    """An approved answer desk-gate has fetched and stored for its slot, not yet seen by anyone."""
+    auth, sess, _ = w.register()
+    doc, ask = w.ask(auth, sess)
+    ask_id = doc["ask"]
+    w.gate.push_inbound()
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    deliver_at = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    assert w.gate.store.one("SELECT 1 FROM pending WHERE ask=?", (ask_id,))
+    return sess, ask_id, ask, deliver_at
+
+
+def _page(w, sess, ask_id):
+    return {a["id"]: a for a in w.gate.asks({"asker": sess["asker"]})}[ask_id]
+
+
+def _at_slot(w, deliver_at):
+    w.clock.t = deliver_at
+    w.gate.tick()
+
+
+def _taken_back(w, sess, ask_id):
+    """Nothing went out: no answer, no ledger row, no notice to the asker's devices, and the page shows what it shows
+    for an ask no one answered."""
+    assert w.gate.store.one("SELECT delivered, answer FROM asks WHERE id=?", (ask_id,)) == (0, None)
+    assert w.gate.store.q("SELECT * FROM ledger WHERE ask=?", (ask_id,)) == []
+    assert w.gate.store.q("SELECT * FROM pending WHERE ask=?", (ask_id,)) == []
+    assert w.push.sent == []
+    a = _page(w, sess, ask_id)
+    assert a["state"] == "waiting" and "answer" not in a
+    w.gate.push_inbound()
+    return [i for i in w.core.got if i.get("type") == "refused" and i.get("ask") == ask_id]
+
+
+def _with_push(w, sess):
+    w.gate.store.q("INSERT INTO push(cred, asker, sub, at) VALUES(?,?,?,?)",
+                   (sess["cred"], sess["asker"], json.dumps({"endpoint": "https://a.push.example.test/x"}), 0))
+
+
+def test_an_answer_shows_only_after_its_slot_let_it_go(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    _with_push(w, sess)
+    w.clock.t = deliver_at
+    assert _page(w, sess, ask_id)["state"] == "waiting"     # the slot has come, but nothing shows unchecked
+    w.gate.tick()
+    a = _page(w, sess, ask_id)
+    assert a["state"] == "answered" and a["answered_at"] == int(deliver_at * 1000) and len(w.push.sent) == 1
+    assert w.gate.store.q("SELECT * FROM pending") == [] and len(w.sender.calls) == 2
+    item, ledger, now = w.sender.calls[-1]
+    assert now == int(deliver_at * 1000) and [r["ask"] for r in ledger] == []   # the slot's clock, not itself
+
+
+def test_stop_all_after_the_fetch_holds_the_answer_back(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    _with_push(w, sess)
+    assert w.gate.narrow(w.narrow("stop.all", {"on": True}), forward=False) == 1     # the app, on the direct path
+    _at_slot(w, deliver_at)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_stop_all"}]
+
+
+def test_stop_all_on_the_chain_after_the_fetch_holds_the_answer_back(tmp_path):
+    w = World(tmp_path, sender=ChainSender())
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    w.owner.commit("release", "stop.all", "stop", {"on": True})
+    w.accept_heads()
+    _at_slot(w, deliver_at)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "stopped"}]
+
+
+def test_an_asker_revoked_after_the_fetch_gets_nothing(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+    w.accept_heads()
+    _at_slot(w, deliver_at)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_revoked"}]
+
+
+def test_a_device_revoked_after_the_fetch_gets_nothing(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    assert w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana", "cred_sha256": sess["cred"]},
+                                  chain="askers"), forward=False) == 1
+    _at_slot(w, deliver_at)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_revoked"}]
+
+
+def test_a_circle_narrowed_after_the_fetch_holds_the_answer_back(tmp_path):
+    w = World(tmp_path, sender=ChainSender())
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    w.owner.commit("release", "policy.set", "policy:ci_friends", {"circle": "ci_friends", "contours": [],
+                                                                   "intents": {}, "trip_lead_days": 3,
+                                                                   "quotes_auto": False})
+    w.accept_heads()
+    _at_slot(w, deliver_at)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "policy"}]
+
+
+def test_an_approver_key_revoked_after_the_fetch_holds_its_decision_back(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)                # signed by the phone
+    tablet = P.new_key()
+    w.owner.commit("approvers", "approver.add", f"approver:{P.key_id(P.pub_of(tablet))}",
+                   {"key": P.key_id(P.pub_of(tablet)), "pub": P.pub_of(tablet), "kind": "hardware"})
+    w.owner.commit("approvers", "approver.revoke", "revoke:phone", {"key": P.key_id(P.pub_of(w.owner.phone))},
+                   key=tablet)
+    w.owner.phone = tablet
+    w.accept_heads()
+    _at_slot(w, deliver_at)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_key"}]
+
+
+def test_a_senders_refusal_at_the_slot_uncounts_the_answer_and_a_decision_sent_again_leaves(tmp_path):
+    sender = Yes()
+    w = World(tmp_path, sender=sender)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    item = json.loads(w.gate.store.one("SELECT item FROM pending WHERE ask=?", (ask_id,))[0])
+    sender.ok = False
+    _at_slot(w, deliver_at)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "refused"}]
+    sender.ok = True
+    w.gate.accept_answer(item)                             # desk-core sends the same signed decision again
+    again = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    assert again >= w.clock.t
+    _at_slot(w, again)
+    assert _page(w, sess, ask_id)["state"] == "answered"
+    assert [r for (r,) in w.gate.store.q("SELECT ask FROM ledger")] == [ask_id]
+
+
+def test_chains_that_cannot_be_read_at_the_slot_hold_it_and_refuse_nothing(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    import shutil
+    shutil.rmtree(f"{w.circles}/marks/desk-gate")
+    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    _at_slot(w, deliver_at)
+    assert _page(w, sess, ask_id)["state"] == "waiting"
+    assert w.gate.store.one("SELECT 1 FROM pending WHERE ask=?", (ask_id,))
+    w.gate.push_inbound()
+    assert not [i for i in w.core.got if i.get("type") == "refused"]
+    w.accept_heads()
+    w.gate.tick()
+    assert _page(w, sess, ask_id)["state"] == "answered"
+
+
+def test_an_automatic_answer_is_checked_again_at_its_release_moment(tmp_path):
+    w = World(tmp_path)
+    sw = w.switch()
+    auth, sess, _ = w.register()
+    doc, ask = w.ask(auth, sess)
+    ask_id = doc["ask"]
+    w.clock.t += G.MIN_AFTER_ASK_S + 60
+    at = w.moment()
+    from gate_kit import AutoYes
+    w.gate.sender = AutoYes()
+    w.gate.accept_auto(w.auto(ask_id, [sw], at))
+    assert w.gate.narrow(w.narrow("auto_switch.set", {"circle": "ci_friends", "intent": "availability",
+                                                      "on": False}, obj="auto:ci_friends:availability"),
+                         forward=False) == 1
+    _at_slot(w, at / 1000)
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_auto_off"}]
+
+
+def test_the_take_back_uncounts_the_answer_from_the_senders_ledger_too(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    # what the senders' check recorded at the fetch (module_sender keeps it in the pending row), and a later answer's
+    before = {"released": [], "asks": {}, "receipts": {}}
+    after = {"released": [{"person": "pe_dana", "days": 1, "at": 1}], "asks": {ask_id: 1}, "receipts": {"pe_dana": 1}}
+    ctx = json.loads(w.gate.store.one("SELECT ctx FROM pending WHERE ask=?", (ask_id,))[0])
+    ctx["delta"] = G.ledger_delta(before, after)
+    w.gate.store.q("UPDATE pending SET ctx=? WHERE ask=?", (json.dumps(ctx), ask_id))
+    now = {**after, "asks": {ask_id: 1, "ak_LATER": 2}}
+    w.gate.store.set_kv("sender_ledger", json.dumps(now))
+    w.gate.sender.ok = False
+    _at_slot(w, deliver_at)
+    assert json.loads(w.gate.store.kv("sender_ledger")) == {"released": [], "asks": {"ak_LATER": 2}, "receipts": {}}
+
+
+def test_two_clocks_at_one_slot_take_an_answer_back_once(tmp_path):
+    """Each slot is checked once even when two ticks meet (a worker and a restart's first tick): one notice."""
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    inner = w.gate.sender
+
+    def slow(item, state, ledger, now):
+        time.sleep(0.2)
+        return {"ok": False, "code": "stale"}
+    w.gate.sender = slow
+    w.clock.t = deliver_at
+    ts = [threading.Thread(target=w.gate.release_due) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    w.gate.sender = inner
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "stale"}]
+
+
+@pytest.mark.parametrize("before, after, want", [
+    ({}, {"released": [{"person": "p", "days": 1, "at": 1}], "asks": {"ak_A": 1}, "receipts": {"p": 1}},
+     {"released": [], "asks": {}, "receipts": {}}),
+    ({"released": [{"person": "p", "days": 2, "at": 0}], "asks": {"ak_B": 0}, "receipts": {"p": 1}},
+     {"released": [{"person": "p", "days": 2, "at": 0}, {"person": "p", "days": 1, "at": 1}],
+      "asks": {"ak_B": 0, "ak_A": 1}, "receipts": {"p": 2}},
+     {"released": [{"person": "p", "days": 2, "at": 0}], "asks": {"ak_B": 0}, "receipts": {"p": 1}}),
+])
+def test_one_record_is_taken_out_of_the_senders_ledger_and_nothing_else(before, after, want):
+    delta = G.ledger_delta(before, after)
+    # later records of other answers stay
+    later = json.loads(json.dumps(after))
+    later.setdefault("asks", {})["ak_C"] = 2
+    later["released"].append({"person": "q", "days": 3, "at": 2})
+    got = G.ledger_unapply(later, delta)
+    assert got["asks"] == {**want["asks"], "ak_C": 2}
+    assert got["released"] == want["released"] + [{"person": "q", "days": 3, "at": 2}]
+    assert got["receipts"] == want["receipts"]

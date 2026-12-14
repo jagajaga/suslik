@@ -91,7 +91,8 @@ MUTANTS = [
     ("a query in the log", "gate.py", '        log(f"GET {route} {status}', '        log(f"GET {self.path} {status}'),
     ("no nosniff", "gate.py", '        self.send_header("X-Content-Type-Options", "nosniff")\n', ""),
     ("an answer sooner than ten minutes", "gate.py", "max(now, received + MIN_AFTER_ASK_S)", "now"),
-    ("released without marks", "gate.py", "        if v.state is None or not v.marks_ok:", "        if v.state is None:"),
+    ("released without marks", "gate.py", "        if v.state is None or not v.marks_ok:\n            raise Refuse(\"chains\")",
+     "        if v.state is None:\n            raise Refuse(\"chains\")"),
     ("an answer after the close", "gate.py", "        if self.clock() >= close_at:\n            raise Refuse(\"closed\")",
      "        if False:\n            raise Refuse(\"closed\")"),
 ]
@@ -132,7 +133,9 @@ MUTANTS += [(what, file, text, repl, AUTO) for what, file, text, repl in [
 ]]
 REFUSED = "test_frontdesk_gate_refused.py"
 MUTANTS += [(what, file, text, repl, REFUSED) for what, file, text, repl in [
-    ("no refusal notice", "gate.py", "                self.notify_refused(item, r)", "                pass"),
+    ("no refusal notice", "gate.py",
+     '                log(f"outbound refused: {r.why}")\n                self.notify_refused(item, r)',
+     '                log(f"outbound refused: {r.why}")'),
     ("a notice for an item that is not an answer", "gate.py",
      '        ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None',
      '        ask = item.get("ask") if isinstance(item, dict) else None'),
@@ -154,6 +157,40 @@ MUTANTS += [(what, file, text, repl, REFUSED) for what, file, text, repl in [
      "        if r is not None and r[0] >= 400:"),
     ("desk-core busy taken as a refusal", "gate.py", " and r[0] not in (408, 429):", ":"),
 ]]
+SLOT = "test_frontdesk_gate_slot.py"
+MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
+    ("no second check at the slot", "gate.py", "                self._recheck(kind, item, ctx, now, v)",
+     "                pass"),
+    ("the slot never comes", "gate.py", "    def tick(self) -> None:\n        self.release_due()\n",
+     "    def tick(self) -> None:\n"),
+    ("an answer shows before its slot let it go", "gate.py", "if delivered and deliver_at <= now and not held:",
+     "if delivered and deliver_at <= now:"),
+    ("the gate's own checks skipped at the slot", "gate.py",
+     "        else:\n            self.check_gate_side(item, v, asker, cred, ask_h)\n"
+     "        self._senders_check(item, v, now, recheck=ctx)",
+     "        self._senders_check(item, v, now, recheck=ctx)"),
+    ("the switches not checked again at a release moment", "gate.py",
+     "            self.check_narrowed(item, v, asker, cred)\n            self.auto_switches(item, v)\n"
+     "            self.check_heads_min(item, v)\n        else:",
+     "            self.check_narrowed(item, v, asker, cred)\n            self.check_heads_min(item, v)\n"
+     "        else:"),
+    ("taken back but still counted", "gate.py",
+     '            self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))\n'
+     '            self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))\n            delta = ctx.get("delta")',
+     '            self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))\n            delta = ctx.get("delta")'),
+    ("taken back but still in the senders' ledger", "gate.py",
+     '            if delta and self.store.kv("sender_ledger"):', "            if False:"),
+    ("an answer checked at its slot against itself", "gate.py",
+     '(item.get("ask") if recheck is not None else None,)', "(None,)"),
+    ("two clocks take one answer back twice", "gate.py",
+     "        with self._slot_lock:\n            return self._release_due()", "        return self._release_due()"),
+    ("chains that cannot be read refuse at the slot", "gate.py",
+     "            if v.state is None or not v.marks_ok:\n                break",
+     "            if False:\n                break"),
+    ("no notice for a slot's refusal", "gate.py",
+     "                self._take_back(ask_id, ctx)\n                self.notify_refused(item, r)",
+     "                self._take_back(ask_id, ctx)"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
@@ -163,7 +200,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
 
 
@@ -174,7 +211,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

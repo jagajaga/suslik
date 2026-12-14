@@ -37,6 +37,7 @@ def test_an_automatic_answer_leaves_at_its_release_moment_exactly_with_its_envel
     assert deliver_at == at / 1000                     # the moment itself: no slot, no random offset
     assert _state(w, sess, ask_id)["state"] in ("sent", "waiting")
     w.clock.t = at / 1000
+    w.gate.tick()                                      # the release moment's re-check
     a = _state(w, sess, ask_id)
     assert a["state"] == "answered" and a["answered_at"] == at
     ans = a["answer"]

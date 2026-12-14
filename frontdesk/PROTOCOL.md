@@ -548,7 +548,15 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
     other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
     owner gets the event `changed`. It answers `{ok, state: "reissued" | "changed" | "unknown"}`. The asker sees
-    nothing of it: the ask stays as any unanswered ask does on the page, and a later item for it is checked afresh;
+    nothing of it: the ask stays as any unanswered ask does on the page, and a later item for it is checked afresh.
+    The gate sends it from two places: when it fetches the item, and at the item's slot (or release moment). An item
+    that passed at the fetch is stored but not shown; when its slot comes, on the gate's own clock, the gate runs its
+    own checks and the senders' check again, against the chains as they are then and the slot's time. The day
+    signer's heads, the ask and the senders' ledger stay as they were at the fetch, and the item's own ledger row
+    is left out. So Stop all, a revoked asker, device or approver key, a narrowed circle, a switch turned off, or
+    rows past their `not_after` (home midnight) all hold it back. One that fails is taken back in one transaction:
+    its stored answer, its ledger row and the senders' record of it. Then this notice goes. If the chains cannot be
+    read at the slot, it waits for them and nothing is refused;
   - desk-gate sends these in order and stops at the first failure (desk-core down, 5xx, 408 or 429), and drops an
     item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it;
   - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce` and `narrow`:

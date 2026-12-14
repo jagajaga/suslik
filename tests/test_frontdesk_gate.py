@@ -240,6 +240,8 @@ def test_a_verified_answer_is_delivered_at_a_slot_with_a_signed_receipt_and_one_
     w.gate.tick()
     assert w.push.sent == []
     w.clock.t = deliver_at
+    assert by_id()["state"] == "waiting"               # its slot has come, but nothing shows before the re-check
+    w.gate.tick()                                      # the gate's clock: the slot's re-check lets it go
     a = by_id()
     assert a["state"] == "answered" and a["answer"]["body"]["text"] == "Mostly free on Friday."
     assert set(a["answer"]) == {"C", "key", "op", "heads_approvers", "leaf", "index", "path", "sig", "body"}

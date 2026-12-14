@@ -25,6 +25,7 @@ Its logs carry a route, a status and a duration: never a body, a question, an an
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.client
 import json
@@ -295,6 +296,7 @@ CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS pending (ask TEXT PRIMARY KEY, kind TEXT NOT NULL, item TEXT NOT NULL, ctx TEXT NOT NULL);
 """
 
 
@@ -314,6 +316,18 @@ class Store:
     def one(self, sql: str, args=()):
         rows = self.q(sql, args)
         return rows[0] if rows else None
+
+    @contextlib.contextmanager
+    def tx(self):
+        """One transaction: every statement inside lands, or none does."""
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            self.db.execute("COMMIT")
 
     def kv(self, k: str, default: str = "") -> str:
         r = self.one("SELECT v FROM kv WHERE k=?", (k,))
@@ -382,6 +396,8 @@ class Gate:
         publish_key(cfg.circles_dir, self.key)
         self._view = View(error="not read yet")
         self._view_lock = threading.Lock()
+        self._snd = threading.local()          # the senders' inputs at a fetch, and the ones a slot's re-check reuses
+        self._slot_lock = threading.Lock()     # one slot check at a time: each answer is released or taken back once
         self._challenges: dict[str, dict] = {}
         self._chal_lock = threading.Lock()
         self.core = core or CoreClient(cfg.core_url, cfg.core_bearer)
@@ -580,12 +596,14 @@ class Gate:
     def asks(self, sess: dict) -> list[dict]:
         now = self.clock()
         out = []
-        for (ask_id, h, received, close_at, deliver_at, delivered, answer, visible_until) in self.store.q(
-                "SELECT id, ask_sha256, received, close_at, deliver_at, delivered, answer, visible_until FROM asks "
-                "WHERE asker=? ORDER BY received", (sess["asker"],)):
+        # an answer shows once its slot's re-check let it go (release_due, on the gate's own clock): until then, and
+        # for good if that check refused it, the ask reads exactly like any ask not yet answered
+        for (ask_id, h, received, close_at, deliver_at, delivered, answer, visible_until, held) in self.store.q(
+                "SELECT id, ask_sha256, received, close_at, deliver_at, delivered, answer, visible_until, "
+                "id IN (SELECT ask FROM pending) FROM asks WHERE asker=? ORDER BY received", (sess["asker"],)):
             item = {"id": ask_id, "ask_sha256": h, "received_at": int(received * 1000),
                     "no_answer_after": int((received + self.cfg.ask_ttl_s) * 1000)}
-            if delivered and deliver_at <= now:
+            if delivered and deliver_at <= now and not held:
                 item.update(state="answered", answer=json.loads(answer), answered_at=int(deliver_at * 1000),
                             visible_until=int(visible_until * 1000))
             elif now >= close_at:
@@ -714,6 +732,7 @@ class Gate:
                         self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL, answer=NULL, visible_until=NULL "
                                      "WHERE id=?", (ask_id,))
                         self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))
+                        self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
             n += 1
         if forward and n:
             self.enqueue("narrow", {"type": "narrow", "signed": signed})
@@ -771,15 +790,23 @@ class Gate:
             raise Refuse("chains")
         return ask_id, asker, cred, ask_h, received, v
 
-    def _senders_check(self, item: dict, v: View, now: float):
+    def _senders_check(self, item: dict, v: View, now: float, recheck: dict | None = None):
+        """The senders' check. At a fetch, `module_sender` leaves its inputs and what it recorded in `self._snd.fetched`
+        for `_deliver` to keep. At the slot (`recheck`, those kept inputs) it runs again on the chains as they are
+        then and the slot's clock, but with the signer heads, asks and its own ledger as at the fetch, and the gate's
+        ledger without this answer, so it is checked as it was then, never as a replay of itself."""
         if self.sender is None:
             raise Refuse("no sender check")
         ledger = [{"ask": a, "person": p, "dates": json.loads(d), "released_days": n, "at": t}
-                  for a, p, d, n, t in self.store.q("SELECT ask, person, dates, released_days, at FROM ledger")]
+                  for a, p, d, n, t in self.store.q("SELECT ask, person, dates, released_days, at FROM ledger "
+                                                    "WHERE ask IS NOT ?", (item.get("ask") if recheck is not None else None,))]
+        self._snd.recheck, self._snd.fetched = recheck, None
         try:
             res = self.sender(item, v.state, ledger, int(now * 1000))
         except Exception as e:
             raise Refuse(f"sender: {type(e).__name__}", by="sender", code="error") from e
+        finally:
+            self._snd.recheck = None
         if not _passed(res):
             code = _field(res, "code")
             raise Refuse("sender refused", by="sender", code=code if isinstance(code, str) else "refused")
@@ -801,7 +828,7 @@ class Gate:
         if not isinstance(text, str) or body_sha256(text) != page["leaf"].get("body_sha256"):
             raise Refuse("body hash")
         self._deliver(item, v, asker, now, self.slot_after(max(now, received + MIN_AFTER_ASK_S)),
-                      {**page, "body": {"text": text}})
+                      {**page, "body": {"text": text}}, kind="answer")
 
     def accept_auto(self, item: dict) -> None:
         """Phase 3 (§7.2, §19): an answer no one signed per ask. It leaves only at a digest's release moment, after the
@@ -822,11 +849,15 @@ class Gate:
         answer = {"auto": True, "ask_sha256": ask_h, "body": {"text": text}, "switches": switches,
                   "parse": _signed_part(item.get("parse")), "flag": _signed_part(item.get("flag")),
                   "rows": [_signed_part(r) for r in item.get("rows") or []]}
-        self._deliver(item, v, asker, now, moment, answer, pin=int(moment * 1000))
+        self._deliver(item, v, asker, now, moment, answer, pin=int(moment * 1000), kind="auto")
 
     def _deliver(self, item: dict, v: View, asker: str, now: float, deliver_at: float, answer: dict,
-                 pin: int | None = None) -> None:
+                 pin: int | None = None, kind: str = "answer") -> None:
+        """Store the answer for its slot, with what its re-check there needs (release_due): the item, and the senders'
+        inputs and record at this fetch."""
         ask_id = item["ask"]
+        ctx = getattr(self._snd, "fetched", None) or {}
+        self._snd.fetched = None
         dates = released_dates(item.get("rows"))
         receipt = {"v": 1, "k": "receipt", "ask": ask_id, "person": v.persons.get(asker, ""), "asker": asker,
                    "released_days": len(dates), "at": int(now * 1000)}
@@ -840,6 +871,66 @@ class Gate:
             self.store.q("INSERT INTO ledger(ask, person, asker, dates, released_days, at, receipt) "
                          "VALUES(?,?,?,?,?,?,?)", (ask_id, receipt["person"], asker, json.dumps(dates), len(dates),
                                                     now, json.dumps(signed_receipt)))
+            self.store.q("INSERT OR REPLACE INTO pending(ask, kind, item, ctx) VALUES(?,?,?,?)",
+                         (ask_id, kind, json.dumps(item), json.dumps(ctx)))
+
+    # ── the slot: everything checked again, on the chains as they are then ──
+    def release_due(self) -> int:
+        """Every stored answer whose slot (or release moment) has come is checked again before anyone sees it: the
+        gate's own checks (stop.all, a revoked asker, device or approver key, a switch turned off, undo, heads.min)
+        and the senders' check, against the chains now and the slot's clock, so slices past their `not_after` (home
+        midnight) are stale. One that passes is released; one that does not is taken back as if it had never been
+        fetched (its answer, its ledger row and the senders' record of it, in one transaction), and desk-core gets the
+        refusal notice. To the asker it stays an ask not yet answered. Runs on the gate's clock only, never on a
+        page's request, so no request takes longer for what happens at a slot."""
+        with self._slot_lock:
+            return self._release_due()
+
+    def _release_due(self) -> int:
+        now = self.clock()
+        n = 0
+        for ask_id, kind, item_s, ctx_s in self.store.q(
+                "SELECT p.ask, p.kind, p.item, p.ctx FROM pending p JOIN asks a ON a.id = p.ask "
+                "WHERE a.delivered=1 AND a.deliver_at<=? ORDER BY a.deliver_at", (now,)):
+            item, ctx = json.loads(item_s), json.loads(ctx_s)
+            v = self.view()
+            if v.state is None or not v.marks_ok:
+                break                    # the chains cannot be told right now: nothing goes out, nothing is refused
+            try:
+                self._recheck(kind, item, ctx, now, v)
+            except Refuse as r:
+                log(f"refused at the slot: {r.why} ({notice_code(r)})")
+                self._take_back(ask_id, ctx)
+                self.notify_refused(item, r)
+                continue
+            self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
+            n += 1
+        return n
+
+    def _recheck(self, kind: str, item: dict, ctx: dict, now: float, v: View) -> None:
+        row = self.store.one("SELECT asker, cred, ask_sha256 FROM asks WHERE id=?", (item.get("ask"),))
+        if row is None:
+            raise Refuse("unknown ask")
+        asker, cred, ask_h = row
+        if kind == "auto":
+            self.check_narrowed(item, v, asker, cred)
+            self.auto_switches(item, v)
+            self.check_heads_min(item, v)
+        else:
+            self.check_gate_side(item, v, asker, cred, ask_h)
+        self._senders_check(item, v, now, recheck=ctx)
+
+    def _take_back(self, ask_id: str, ctx: dict) -> None:
+        asked = ((ctx.get("asks") or {}).get(ask_id) or {}).get("ask")    # the text, for the decision sent again
+        with self.store.tx():
+            self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL, answer=NULL, visible_until=NULL, "
+                         "ask=COALESCE(ask, ?) WHERE id=?", (json.dumps(asked) if asked else None, ask_id))
+            self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))
+            self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
+            delta = ctx.get("delta")
+            if delta and self.store.kv("sender_ledger"):
+                self.store.set_kv("sender_ledger", json.dumps(ledger_unapply(
+                    json.loads(self.store.kv("sender_ledger")), delta), sort_keys=True))
 
     def check_gate_side(self, item: dict, v: View, asker: str, cred: str, ask_h: str) -> dict:
         """The gate's own checks, before the senders' check: the direct narrowing path and the recipient."""
@@ -967,20 +1058,27 @@ class Gate:
         """frontdesk/sender.py's check_outbound with the state it wants: the fold of the chains this reader verified,
         the newest signed heads of the two signers (days-head/ and release-head/), this channel, and the asks as the
         gate received them. Its own ledger is kept beside the gate's, and records an outcome only when it passed."""
-        asks = {}
-        for ask_id, asker, cred, ask, received in self.store.q(
-                "SELECT id, asker, cred, ask, received FROM asks WHERE id=?", (item.get("ask"),)):
-            asks[ask_id] = {"asker": asker, "cred": cred, "ask": json.loads(ask) if ask else None,
-                            "received_at": int(received * 1000)}
+        recheck = getattr(self._snd, "recheck", None)
+        if recheck is not None:                   # at the slot: the inputs as they were at the fetch
+            asks, heads, before = recheck.get("asks") or {}, recheck.get("heads") or {}, recheck.get("ledger") or ""
+        else:
+            asks = {}
+            for ask_id, asker, cred, ask, received in self.store.q(
+                    "SELECT id, asker, cred, ask, received FROM asks WHERE id=?", (item.get("ask"),)):
+                asks[ask_id] = {"asker": asker, "cred": cred, "ask": json.loads(ask) if ask else None,
+                                "received_at": int(received * 1000)}
+            heads, before = self.signed_heads(), self.store.kv("sender_ledger", "")
         # only the chains this reader verified can be compared (it never mounts `changes`)
-        state = SENDER.SenderState(rel=SENDER.release_state(st), heads=self.signed_heads(), channel="link", asks=asks,
+        state = SENDER.SenderState(rel=SENDER.release_state(st), heads=heads, channel="link", asks=asks,
                                    chains=GATE_CHAINS)
-        ledger = SENDER.Ledger.from_json(self.store.kv("sender_ledger", "{}")) if self.store.kv("sender_ledger") \
-            else SENDER.Ledger()
+        ledger = SENDER.Ledger.from_json(before) if before else SENDER.Ledger()
         out = SENDER.check_outbound(item, state, ledger, now_ms)
-        if getattr(out, "ok", False) is True:
+        if getattr(out, "ok", False) is True and recheck is None:
             ledger.record(out, now_ms)
-            self.store.set_kv("sender_ledger", ledger.to_json())
+            after = ledger.to_json()
+            self.store.set_kv("sender_ledger", after)
+            self._snd.fetched = {"asks": asks, "heads": heads, "ledger": before,
+                                 "delta": ledger_delta(json.loads(before) if before else {}, json.loads(after))}
         return out
 
     def signed_heads(self) -> dict:
@@ -1005,9 +1103,11 @@ class Gate:
 
     # ── the clock's work: deliveries' notices, closes, pruning ──
     def tick(self) -> None:
+        self.release_due()
         now = self.clock()
         for ask_id, asker in self.store.q("SELECT id, asker FROM asks WHERE delivered=1 AND deliver_at<=? AND "
-                                          "id NOT IN (SELECT k FROM seen)", (now,)):
+                                          "id NOT IN (SELECT k FROM seen) AND id NOT IN (SELECT ask FROM pending)",
+                                          (now,)):
             self.store.q("INSERT OR IGNORE INTO seen(k, at) VALUES(?, ?)", (ask_id, now))
             self.notify(asker)
         # closed asks lose their text at once; their row stays until the page could have seen the close
@@ -1019,6 +1119,7 @@ class Gate:
         self.store.q("DELETE FROM nonces WHERE at<=?", (now - NONCE_AFTER_REGISTER_S,))
         self.store.q("DELETE FROM ledger WHERE at<=?", (now - 400 * 86400,))
         self.store.q("DELETE FROM moments WHERE at<=?", (int((now - 2 * 86400) * 1000),))
+        self.store.q("DELETE FROM pending WHERE ask NOT IN (SELECT id FROM asks)")
 
     def notify(self, asker: str, cred: str | None = None) -> None:
         rows = self.store.q("SELECT sub FROM push WHERE asker=?" + (" AND cred=?" if cred else ""),
@@ -1071,6 +1172,46 @@ def _field(res, name: str):
 def _signed_part(o) -> dict | None:
     """A component-signed object as the page gets it: {obj, sig, by} and nothing else."""
     return {"obj": o.get("obj"), "sig": o.get("sig"), "by": o.get("by")} if isinstance(o, dict) else None
+
+
+def ledger_delta(before: dict, after: dict) -> dict:
+    """What one record added to the senders' ledger (frontdesk/sender.py `Ledger`, as JSON): list items appended,
+    dict keys added, and counts raised, field by field."""
+    out = {}
+    for f, a in after.items():
+        b = before.get(f)
+        if isinstance(a, list):
+            b = b if isinstance(b, list) else []
+            added = a[len(b):] if a[:len(b)] == b else [x for x in a if x not in b]
+            if added:
+                out[f] = {"items": added}
+        elif isinstance(a, dict):
+            b = b if isinstance(b, dict) else {}
+            keys = {k: x for k, x in a.items() if k not in b}
+            more = {k: x - b[k] for k, x in a.items() if k in b and isinstance(x, int) and isinstance(b[k], int)
+                    and not isinstance(x, bool) and x != b[k]}
+            if keys or more:
+                out[f] = {"keys": keys, "more": more}
+    return out
+
+
+def ledger_unapply(cur: dict, delta: dict) -> dict:
+    """The ledger without that one record, whatever was recorded since."""
+    cur = json.loads(json.dumps(cur))
+    for f, d in delta.items():
+        if "items" in d and isinstance(cur.get(f), list):
+            for x in d["items"]:
+                if x in cur[f]:
+                    cur[f].remove(x)
+        elif isinstance(cur.get(f), dict):
+            for k in d.get("keys", {}):
+                cur[f].pop(k, None)
+            for k, x in d.get("more", {}).items():
+                if isinstance(cur[f].get(k), int):
+                    cur[f][k] -= x
+                    if cur[f][k] <= 0:
+                        cur[f].pop(k)
+    return cur
 
 
 def _passed(res) -> bool:
