@@ -39,7 +39,7 @@ test('every service Suslik connects to is listed once, grouped, and every key th
 // fails here until it is a service (or, for a module that connects no account, named in NOT_A_SERVICE).
 const MODULE_SERVICE = { sync: 'obsidian', telegram: 'telegram', whatsapp: 'whatsapp', gmail: 'gmail', calendar: 'calendar',
   meetings: 'fireflies', garmin: 'garmin', tailnet: 'tailnet', logins: 'logins' };
-const NOT_A_SERVICE = ['auth', 'media', 'people', 'proactive', 'backup', 'selfadmin', 'suslik'];
+const NOT_A_SERVICE = ['auth', 'media', 'people', 'proactive', 'backup', 'selfadmin', 'suslik', 'federation'];
 test('every connector, account module and owner-module example Suslik has is a service on the step', () => {
   const ids = new Set(SERVICES.map((s) => s.id));
   const dirs = (d) => readdirSync(join(repo, d), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
