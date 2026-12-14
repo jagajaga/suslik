@@ -1038,7 +1038,7 @@ def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     assert suspended() is False
 
 
-ASKERS_FOLD_SHA256 = "9c01d810b8e9ce84dd2f29343c4149e5dde9d431d0dc834a0a671a7f3c1c82b5"
+ASKERS_FOLD_SHA256 = "64f50e52e6da58b79cfad182891bed8bf30b70ee47201776107870613bac4430"
 
 
 def test_the_askers_fold_is_the_shared_vector(tmp_path):
@@ -1063,6 +1063,27 @@ def test_the_askers_fold_is_the_shared_vector(tmp_path):
         got = F.fold(CH.verify(d)).askers
         assert {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": v.creds}
                 for a, v in got.items()} == step["askers"], step["what"]
+
+
+def test_every_askers_record_in_the_vectors_has_the_obj_desk_core_writes():
+    """One obj form: core_ops.OPS derives an askers record's obj (the bare asker id; a peer asker's is its id), and
+    every askers record the vectors are made of (release_vectors, which make_release_vectors --check keeps equal to
+    the files) passes core_ops.obj_ok, the rule desk-core writes and refuses by. The only exceptions are
+    askers-fold.json's invites that are malformed on purpose, which change nothing."""
+    import core_ops as OPS
+    import proto as P
+    import release_vectors as RV
+    before, odd = {}, []
+    for step in RV.askers_fold_vectors()["steps"]:
+        rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
+        if not OPS.obj_ok(rec["leaf"]):
+            assert rec["leaf"]["op"] == "asker.invite" and step["askers"] == before, step["what"]
+            odd.append(step["what"])
+        before = step["askers"]
+    assert len(odd) == 2                                        # the two malformed invites, and nothing else
+    recs = [P.dcbor_decode(bytes.fromhex(h)) for h in RV.sender_vectors()["records_hex"]]
+    recs = [r for r in recs if isinstance(r, dict) and r.get("chain") == "askers"]
+    assert recs and all(OPS.obj_ok(r["leaf"]) for r in recs), [r["leaf"]["obj"] for r in recs]
 
 
 def test_after_a_reset_no_device_of_the_old_genesis_counts(kit):
