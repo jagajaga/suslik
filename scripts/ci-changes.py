@@ -71,6 +71,7 @@ every pull request that changed code: twice the unit jobs, for a difference main
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import glob
 import importlib.util
 import json
@@ -247,6 +248,61 @@ FAST_ALL = {"tests/conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg"} | 
 FAST_FILES_PER_SHARD = 12      # the 24 files every run takes (the tree-wide tests) ran 3.4 min in one job
 FAST_SHARDS = 4
 
+# The mutant harnesses copy the sources they break into a scratch tree instead of importing them, so no import and no
+# path in their code names what they test: each one's sources, by path prefix (tests/test_ci_changes.py fails when a
+# mutant file is not here, or names a source no prefix of its entry covers). A change under a prefix takes the file:
+# the full tier runs every shard for any such change anyway; the fast tier takes those that fit FAST_MUTANT_SECONDS
+# each (tests/shard-weights.json) and leaves the rest to the full tier, saying so in the run's summary.
+MUTANT_TARGETS = {
+    "tests/test_extension_mutants.py": ("scripts/", "connectors/", "config/", "suslik/src/", "suslik/connectors/",
+                                        "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
+                                        "tests/fixtures/instance.env", "tests/extension_guards.py"),
+    "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
+    "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
+    "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
+    "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
+    "tests/test_keyring_mutants.py": ("keyring/", "graph-tools/contour_seal.py", "graph-tools/profiles.py"),
+}
+MUTANT_FILES = "tests/test_*mutant*.py"
+FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier
+UNKNOWN_MUTANT_SECONDS = 60
+
+
+def mutant_tests(changed: list[str], root: str = None) -> list[str]:
+    """The mutant test files whose sources (MUTANT_TARGETS) a change touches, sorted."""
+    root = root or ROOT
+    out = set()
+    for path in glob.glob(os.path.join(root, MUTANT_FILES)):
+        rel = os.path.relpath(path, root).replace(os.sep, "/")
+        prefixes = [t for k, v in MUTANT_TARGETS.items() if fnmatch.fnmatchcase(rel, k) for t in v]
+        if any(p == t or p.startswith(t if t.endswith("/") else t + "/") for p in changed for t in prefixes):
+            out.add(rel)
+    return sorted(out)
+
+
+def _weights(root: str) -> dict:
+    try:
+        with open(os.path.join(root, "tests", "shard-weights.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def fast_mutants(changed: list[str], root: str = None) -> tuple[list[str], list[str]]:
+    """(taken, left to the full tier): the changed sources' mutant files, those of FAST_MUTANT_SECONDS or less taken."""
+    root = root or ROOT
+    weights = _weights(root)
+    taken, left, spent = [], [], 0.0
+    for t in sorted(mutant_tests(changed, root), key=lambda t: (weights.get(t, UNKNOWN_MUTANT_SECONDS), t)):
+        w = weights.get(t, UNKNOWN_MUTANT_SECONDS)
+        # one file within a job's minutes, and all of them within the fast tier's jobs (the other tests share them)
+        if w <= FAST_MUTANT_SECONDS and spent + w <= (FAST_SHARDS - 1) * FAST_MUTANT_SECONDS:
+            taken.append(t)
+            spent += w
+        else:
+            left.append(t)
+    return sorted(taken), sorted(left)
+
 
 def fast_tests(changed: list[str], root: str = None) -> list[str] | None:
     """The test files a fast-tier run takes, sorted; None when it takes them all."""
@@ -255,6 +311,7 @@ def fast_tests(changed: list[str], root: str = None) -> list[str] | None:
         return None
     out = {p for p in changed if re.fullmatch(r"tests/test_[^/]+\.py", p) and os.path.exists(os.path.join(root, p))}
     out |= set(docs_tests(changed, root))
+    out |= set(fast_mutants(changed, root)[0])
     stems = {os.path.splitext(os.path.basename(p))[0] for p in changed if p.endswith(".py")} - {"__init__", "conftest"}
     if stems:
         imports = re.compile(r"^\s*(?:from|import)\s+[\w.]*\b(?:" + "|".join(map(re.escape, sorted(stems))) + r")\b", re.M)
@@ -278,7 +335,9 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
         return {**out, "shards": SHARD_SPECS, "pytests": ""}   # most of the suite: all of it, in the usual shards
     if not tests:
         return {**out, "shards": [], "pytests": ""}
-    n = min(FAST_SHARDS, -(-len(tests) // FAST_FILES_PER_SHARD))
+    # enough jobs for the files and for their seconds (a mutant file alone can take minutes)
+    seconds = sum(_weights(root or ROOT).get(t, 1.0) for t in tests)
+    n = min(FAST_SHARDS, max(-(-len(tests) // FAST_FILES_PER_SHARD), -(-int(seconds) // FAST_MUTANT_SECONDS)))
     return {**out, "shards": [f"{i}/{n}" for i in range(1, n + 1)], "pytests": " ".join(tests)}
 
 
@@ -297,6 +356,8 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
               if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)]
     light = bool(areas) and areas <= LIGHT_AREAS and not ci
     pytests = docs_tests([p for p in changed if area(p) == "docs"]) if light and "docs" in areas else []
+    if light:      # a fixture of a mutant file can be a doc
+        pytests = sorted(set(pytests) | set(mutant_tests(changed)))
     if len(pytests) > DOCS_TESTS_MAX:       # most of the suite: its shards are quicker than one job
         light, pytests = False, []
     return {
@@ -406,6 +467,9 @@ def main(argv: list[str]) -> int:
             if a.tier == "fast":
                 f.write("The fast tier: lint, the guards, gitleaks and the unit tests of the changed paths. Everything else "
                         "runs in the full tier (ready for review, or the label full-ci).\n\n")
+                left = fast_mutants(pushed)[1] if pushed is not None and p["pytests"] else []
+                if left:
+                    f.write(f"Left to the full tier, longer than {FAST_MUTANT_SECONDS} s each: {', '.join(left)}.\n\n")
             f.write("Every change: lint, the publish guards (gitleaks on the exported tree, pins, licences), gitleaks on the new commits.\n\n")
             if changed is None:
                 f.write(f"Not a pull request ({a.event}): everything.\n\n")
