@@ -514,6 +514,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   - `POST /v1/narrow {signed: {env, leaves: [{leaf, index, path}], sig}}` takes `change` leaves of `asker.revoke`,
     `approver.revoke`, `auto_switch.set` (only with `on: false`), `stop.all`, `heads.min` and `asks.undo`, signed by
     a key valid at the gate's current `approvers` head and not revoked on this path. It returns 202 `{applied}`.
+    An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
+    signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
   - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way; `GET /v1/nonce` returns the page form for the
     session's credential, or null.
   - `GET /v1/asks` returns `{asks: [{id, ask_sha256, received_at, no_answer_after, state}]}`, `state` being `sent`,

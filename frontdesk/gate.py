@@ -241,6 +241,7 @@ class View:
     invites: dict = field(default_factory=dict)        # token_sha256 -> {asker, person, expires_ms, rec}
     persons: dict = field(default_factory=dict)        # asker -> person
     revoked_askers: set = field(default_factory=set)
+    invited_at: dict = field(default_factory=dict)      # asker -> the newest asker.invite's signed time (env.ts, ms)
     revoked_creds: set = field(default_factory=set)    # credential key hashes
     known_creds: dict = field(default_factory=dict)    # cred key hash -> asker (pending or confirmed)
     confirmed: set = field(default_factory=set)        # cred key hashes the owner confirmed
@@ -269,6 +270,7 @@ def fold(st: CH.State) -> View:
             if isinstance(b.get("person"), str):
                 v.persons[asker] = b["person"]
             v.revoked_askers.discard(asker)             # a re-invite after a revoke starts the person again
+            v.invited_at[asker] = max(v.invited_at.get(asker, 0), rec.env["ts"])
         elif op in ("asker.pending", "asker.confirm"):
             if isinstance(cred, str):
                 v.known_creds[cred] = asker
@@ -338,7 +340,7 @@ CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, a
   dates TEXT NOT NULL, released_days INTEGER NOT NULL, at REAL NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, sub TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
-  at REAL NOT NULL);
+  at REAL NOT NULL, ts INTEGER);
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
@@ -353,6 +355,9 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.executescript(SCHEMA)
+        # a store from before the narrowings kept their signed time: its rows keep ts NULL, which nothing lifts
+        if "ts" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
+            self.db.execute("ALTER TABLE narrow ADD COLUMN ts INTEGER")
         self.lock = threading.RLock()
         self._depth = 0                         # transactions nest: only the outermost begins and commits
 
@@ -549,6 +554,8 @@ class Gate:
         except (W.WebAuthnError, P.ProtoError, TypeError, KeyError) as e:
             raise Refuse("passkey") from e
         cid, cred = P.b64u(cred_id), W.cred_sha256(sec1)
+        if self.narrowed_out(inv["asker"], cred):
+            raise Refuse("link")                       # revoked on the direct path: the invite is not used up
         with self.store.lock:
             if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (inv["token_sha256"],)) or \
                     self.store.one("SELECT 1 FROM creds WHERE cred_id=?", (cid,)):
@@ -806,8 +813,9 @@ class Gate:
             if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:
                 raise Refuse("widens")                 # only "off" travels on the narrowing path
             h = P.leaf_hash(leaf).hex()
-            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at) VALUES(?,?,?,?,?)",
-                         (h, leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock()))
+            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts) VALUES(?,?,?,?,?,?)",
+                         (h, leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
+                          signed["env"]["ts"]))
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
                 # not yet at its slot: it never leaves, and its ledger row goes with it
                 with self.store.lock:
@@ -825,16 +833,30 @@ class Gate:
 
     def narrowings(self, op: str | None = None) -> list[dict]:
         lifted = self.view().lifted
-        rows = self.store.q("SELECT hash, op, body FROM narrow" + (" WHERE op=?" if op else ""), (op,) if op else ())
-        return [{"hash": h, "op": o, "body": json.loads(b)} for h, o, b in rows if h not in lifted]
+        rows = self.store.q("SELECT hash, op, body, ts, at FROM narrow" + (" WHERE op=?" if op else ""),
+                            (op,) if op else ())
+        return [{"hash": h, "op": o, "body": json.loads(b), "ts": ts, "at": at} for h, o, b, ts, at in rows
+                if h not in lifted]
 
     def narrow_revoked_keys(self) -> set:
         return {n["body"].get("key") for n in self.narrowings("approver.revoke")}
 
-    def narrowed_out(self, asker: str, cred: str) -> bool:
+    def narrowed_out(self, asker: str, cred: str, registered: float | None = None) -> bool:
+        """A revoke on the direct path holds until the chain says otherwise. One of the whole asker ends when the owner
+        signs a re-invite of that asker after it (as fold() lets the chain's own revoke go), and then only for a
+        device registered after the revoke arrived (`registered`, on the gate's clock; a new one is registered now):
+        the devices it cut off stay cut off. One of a device always holds."""
+        invited = self.view().invited_at.get(asker)
+        if registered is None:
+            row = self.store.one("SELECT at FROM creds WHERE cred=? AND asker=?", (cred, asker))
+            registered = row[0] if row else self.clock()
         for n in self.narrowings("asker.revoke"):
-            if n["body"].get("asker") == asker and n["body"].get("cred_sha256") in (None, cred):
-                return True
+            if n["body"].get("asker") != asker or n["body"].get("cred_sha256") not in (None, cred):
+                continue
+            if n["body"].get("cred_sha256") is None and n["ts"] is not None and invited is not None \
+                    and invited > n["ts"] and registered > n["at"]:
+                continue
+            return True
         return False
 
     # ── the confirmation nonce (§9.1 point 5) ──

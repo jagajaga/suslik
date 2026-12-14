@@ -668,6 +668,64 @@ def test_the_holding_reply_comes_after_two_to_three_seconds_whatever_happens(w, 
     assert all(G.HOLD_S <= t < G.HOLD_S + G.JITTER_S + 0.5 for t in times), times
 
 
+def test_a_re_invite_signed_after_a_direct_path_revoke_lets_the_asker_back(w):
+    """A revoke of the whole asker on the direct path holds until the owner signs a re-invite of that asker after it,
+    as the chain's own revoke does (review P1): before, the new invite was used up and no session ever worked."""
+    _, _, cookie = w.register()
+    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana"}, chain="askers", obj="asker:as_dana"))
+    assert w.gate.session(cookie) is None
+    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+    w.owner.now_ms += 60_000                                       # the owner re-invites her a minute later
+    w.clock.t += 60
+    tok = w.invite(asker="as_dana", person="pe_dana")
+    _, sess, cookie2 = w.register(token=tok)
+    assert sess is not None and sess["asker"] == "as_dana" and w.gate.session(cookie) is None
+
+
+def test_a_re_invite_signed_before_the_revoke_lifts_nothing(w):
+    """The order is the owner's signed one: an invite he signed before the revoke never undoes it (and is not used
+    up trying), and a narrowing kept by a store from before the gate kept its time is never lifted."""
+    tok = w.invite(asker="as_dana", person="pe_dana")              # signed at now_ms
+    w.owner.now_ms += 60_000
+    _, _, cookie = w.register()
+    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana"}, chain="askers", obj="asker:as_dana"))
+    w.clock.t += 60
+    with pytest.raises(G.Refuse) as e:
+        w.register(token=tok)
+    assert e.value.why == "link" and w.gate.session(cookie) is None
+    assert w.gate.invite(P.b64u(tok)) is not None                  # refused before it was used up
+    w.gate.store.q("UPDATE narrow SET ts=NULL")                     # a row from an older store
+    w.owner.now_ms += 60_000
+    w.clock.t += 60
+    with pytest.raises(G.Refuse):
+        w.register(token=w.invite(asker="as_dana", person="pe_dana"))
+
+
+def test_a_store_from_before_keeps_its_narrowings_and_gains_their_time(tmp_path):
+    import sqlite3
+    path = tmp_path / "old" / "gate.sqlite"
+    path.parent.mkdir()
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL, "
+               "at REAL NOT NULL)")
+    db.execute("INSERT INTO narrow VALUES('h', 'asker.revoke', '{\"asker\": \"as_dana\"}', '{}', 1.0)")
+    db.commit()
+    db.close()
+    st = G.Store(str(path))
+    assert st.q("SELECT hash, ts FROM narrow") == [("h", None)]
+
+
+def test_a_device_revoke_holds_through_a_re_invite(w):
+    auth, sess, cookie = w.register()
+    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana", "cred_sha256": sess["cred"]}, chain="askers",
+                           obj="asker:as_dana"))
+    assert w.gate.session(cookie) is None
+    w.owner.now_ms += 60_000
+    w.clock.t += 60
+    w.invite(asker="as_dana", person="pe_dana")
+    assert w.gate.session(cookie) is None and w.gate.narrowed_out("as_dana", sess["cred"])
+
+
 def test_strangers_starting_sign_ins_never_lock_out_signed_in_askers(w, srv, monkeypatch):
     """Anyone may ask for a sign-in challenge. A flood of them only pushes the oldest out of their own table: the
     newest still signs in, and a signed-in asker's ask and subscription challenges are untouched (review P7)."""
