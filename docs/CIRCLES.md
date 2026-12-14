@@ -214,10 +214,10 @@ never modified afterwards. Readers open it immutable, check the path's inode, an
 | `log/content/` | desk-core: the texts the records point to by hash, deleted when their record is superseded or past `audit_days` | yes |
 | `core/` | desk-core | yes |
 | `desk-open/` | desk-core: open asks' question and draft, deleted once the answer is delivered, the ask closes, or `ask_ttl` passes | no |
-| `check-in/` | desk-core, which deletes each text once it has read the verdict | no |
+| `check-in/` | desk-core, which deletes each text once it has read the verdict. In phase 3, `check-in/auto/` holds the automatic answers the day signer co-signs | no |
 | `check-out/` | draft-check | no |
 | `release/`, `release-head/` | desk-export | no (rebuilt) |
-| `days/` | the day signer | no (rebuilt) |
+| `days/`, `days-head/` | the day signer; in phase 3 `days/auto/` holds its signatures on automatic answers | no (rebuilt) |
 | `labels/` | contour-label: a snapshot published after each run | yes |
 | `calendar/` | the scheduler's raw calendar fetch (`calendar-horizon`), read only by the day signer, contour-label and draft-check | no |
 | `registry/` | a new run-on-demand service in the `jobs` profile, run as a step of `link-people`, with the registry mounted: merges, splits and folded names. Not graph-tools, which the assistant reaches | no |
@@ -639,11 +639,12 @@ desk-core never reads the graph, the vault or the calendar. desk-export, a run-o
 every 15 minutes, and within a minute of a signed change: a 1-minute scheduler job, `desk-dirty`, compares each log's
 head with desk-export's mark. Past 2 hours old, the store makes every ask come without a draft.
 
-**Two signers, neither of them desk-core.** The **day signer** (section 13): no Bolt, no
-egress, reading only `calendar/`, `labels/`, `anchor/` and the logs. It computes and signs the day table, trips and
-blocking flags. **desk-export**, which holds the shared Bolt user, signs only quote rows, and those are bound to
-owner-signed hashes in `log/release/`. So the one component that can read the whole graph never produces a released
-busy/free bit. Below, "desk-export" means whichever of the two signs the row in question.
+**Two signers, neither of them desk-core.** The **day signer** (section 13): no Bolt, no egress, reading only
+`calendar/`, `labels/`, `anchor/`, the logs and, in phase 3, `check-in/auto/`, and writing only `days/`, `days-head/`,
+`digest/horizon/` and its own state. It computes and signs the day table, trips and blocking flags. **desk-export**,
+which holds the shared Bolt user, signs only quote rows, and those are bound to owner-signed hashes in `log/release/`.
+So the one component that can read the whole graph never produces a released busy/free bit. Below, "desk-export" means
+whichever of the two signs the row in question.
 
 In phase 3 the day signer also co-signs each automatic answer. desk-core writes the signed answer to `check-in/auto/`; the
 day signer renders the body itself from its own rows and the parse desk-llm-proxy signed (which names the asker), and
