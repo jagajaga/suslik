@@ -80,8 +80,8 @@ class World:
         self.owner = Owner(self.circles, components=("desk-core",))
         self.token = os.urandom(16)
         self.owner.commit("askers", "asker.invite", "asker:as_dana",
-                          {"asker": "as_dana", "person": "pe_dana", "circle": "ci_friends",
-                           "token_sha256": hashlib.sha256(self.token).hexdigest()})
+                          {"asker": "as_dana", "person": "pe_dana", "token_sha256": hashlib.sha256(self.token).hexdigest(),
+                           "expires_at": int(time.time() * 1000) + 7 * 86400 * 1000, "fingerprint": ""})
         self.clock = clock or Clock()
         self.core, self.push, self.sender = FakeCore(), FakePush(), sender if sender is not None else Yes()
         cfg = G.Config(circles_dir=self.circles, queue_dir=os.path.join(self.tmp, "queue"),
@@ -108,7 +108,8 @@ class World:
     def invite(self, asker="as_eli", person="pe_eli", **extra) -> bytes:
         tok = os.urandom(16)
         self.owner.commit("askers", "asker.invite", f"asker:{asker}",
-                          {"asker": asker, "person": person, "token_sha256": hashlib.sha256(tok).hexdigest(), **extra})
+                          {"asker": asker, "person": person, "token_sha256": hashlib.sha256(tok).hexdigest(),
+                           "fingerprint": "", **extra})
         return tok
 
     def register(self, auth=None, token=None):

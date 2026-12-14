@@ -97,9 +97,9 @@ def test_the_invite_is_consumed_only_once_the_passkey_exists_and_only_once(w):
 
 
 def test_expired_revoked_and_unknown_invites_get_the_same_answer(w):
-    old = w.invite("as_old", "pe_old", expires_ms=int(w.clock.t * 1000) - 1)
+    old = w.invite("as_old", "pe_old", expires_at=int(w.clock.t * 1000) - 1)
     gone = w.invite("as_gone", "pe_gone")
-    w.owner.commit("askers", "asker.revoke", "revoke:as_gone", {"asker": "as_gone"})
+    w.owner.commit("askers", "asker.revoke", "asker:as_gone", {"asker": "as_gone", "cred_sha256": None})
     for tok in (old, gone, os.urandom(16)):
         with pytest.raises(G.Refuse) as e:
             w.register(token=tok)
@@ -115,7 +115,7 @@ def test_sign_in_with_the_passkey_and_a_revoked_device_cannot(w):
     # a replayed login challenge fails
     with pytest.raises(G.Refuse):
         w.gate.login({"id": x["cred"], "nonce": c["nonce"], **x})
-    w.owner.commit("askers", "asker.revoke", "revoke:dev", {"asker": "as_dana", "cred": W.cred_sha256(auth.sec1)})
+    w.owner.commit("askers", "asker.revoke", "revoke:dev", {"asker": "as_dana", "cred_sha256": W.cred_sha256(auth.sec1)})
     assert w.gate.session(cookie) is None
     c = w.gate.challenge("login", size=32)
     x = auth.assert_(P.unb64u(c["nonce"]))
@@ -311,7 +311,7 @@ def test_nothing_is_released_while_the_marks_are_missing(tmp_path):
     auth, sess, ask_id, ask = _asked(w)
     import shutil
     shutil.rmtree(os.path.join(w.circles, "marks", "desk-gate"))
-    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex"})    # any change re-reads the chains
+    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})    # any change re-reads the chains
     with pytest.raises(G.Refuse) as e:
         w.gate.accept_answer(w.answer(ask_id, ask))
     assert e.value.why == "chains"
@@ -348,7 +348,7 @@ def test_a_rendering_the_senders_check_makes_must_equal_the_body(tmp_path):
 
 def test_narrowings_on_the_direct_path_stop_releases_and_are_sticky(w):
     auth, sess, ask_id, ask = _asked(w)
-    stop = w.narrow("stop.all", {})
+    stop = w.narrow("stop.all", {"on": True})
     assert w.gate.narrow(stop) == 1
     with pytest.raises(G.Refuse) as e:
         w.gate.accept_answer(w.answer(ask_id, ask))
@@ -359,7 +359,7 @@ def test_narrowings_on_the_direct_path_stop_releases_and_are_sticky(w):
     assert [i["type"] for i in w.core.got].count("narrow") == 2
     # only an in-chain lift naming it by hash undoes it
     h = P.leaf_hash(stop["leaves"][0]["leaf"]).hex()
-    w.owner.commit("release", "lift.stop", "lift", {"hash": h})
+    w.owner.commit("release", "lift.stop", "stop", {"stop": h})
     w.gate.accept_answer(w.answer(ask_id, ask))
 
 
@@ -368,7 +368,7 @@ def test_a_revoked_asker_or_device_on_the_direct_path(w):
     c = w.gate.challenge("login", size=32)
     x = auth.assert_(P.unb64u(c["nonce"]))
     cookie, _ = w.gate.login({"id": x["cred"], "nonce": c["nonce"], **x})
-    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana", "cred": sess["cred"]}, chain="askers"))
+    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana", "cred_sha256": sess["cred"]}, chain="askers"))
     with pytest.raises(G.Refuse):
         w.gate.accept_answer(w.answer(ask_id, ask))
     assert w.gate.session(cookie) is None
@@ -432,7 +432,7 @@ def test_the_narrowing_path_takes_only_narrowings_signed_by_a_valid_approver(w):
 def test_the_confirmation_nonce_reaches_only_its_own_device(w):
     auth, sess, _ = w.register()
     nonce = P.b64u(os.urandom(8))
-    signed = w.narrow("asker.nonce", {"asker": "as_dana", "cred": sess["cred"], "nonce": nonce,
+    signed = w.narrow("asker.nonce", {"asker": "as_dana", "cred_sha256": sess["cred"], "nonce": nonce,
                                       "ts": int(time.time() * 1000)}, chain="askers")
     w.gate.store.q("INSERT INTO push(cred, asker, sub, at) VALUES(?,?,?,?)",
                    (sess["cred"], "as_dana", json.dumps({"endpoint": "https://a.push.example.test/y"}), 0))
@@ -602,9 +602,8 @@ def test_the_holding_reply_comes_after_two_to_three_seconds_whatever_happens(w, 
 
 
 def test_approvers_doc_holds_the_genesis_the_chain_and_the_signed_words(w):
-    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex"})
-    w.owner.commit("release", "wording.set", "wording:en:holding", {"lang": "en", "key": "holding",
-                                                                    "text": "I'll check with Alex."})
+    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    w.owner.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {"holding": "One moment."}})
     doc = w.gate.approvers_doc()
     assert P.fingerprint(P.unb64u(doc["genesis"])) == w.owner.state().fingerprint
     assert {x["leaf"]["op"] for x in doc["words"]} == {"owner.name", "wording.set"}
@@ -614,9 +613,42 @@ def test_approvers_doc_holds_the_genesis_the_chain_and_the_signed_words(w):
 
 
 def test_the_gate_mounts_no_changes_log_and_never_reads_it(w):
-    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex"})
+    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
     os.makedirs(os.path.join(w.circles, "log", "changes"), exist_ok=True)
     with open(os.path.join(w.circles, "log", "changes", "0000000001.cbor"), "wb") as f:
         f.write(b"garbage")
     w.gate._view.sig = ()
     assert w.gate.view().state is not None and w.gate.view().marks_ok
+
+
+def test_the_nonce_in_the_askers_chain_reaches_the_page_without_a_relay(w):
+    auth, sess, _ = w.register()
+    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"]})
+    w.owner.commit("askers", "asker.nonce", "asker:as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"],
+                                                              "nonce": P.b64u(os.urandom(8)), "ts": 1})
+    got = w.gate.nonce_for(sess)
+    assert got["leaf"]["op"] == "asker.nonce" and P.verify_page_leaf(
+        got["C"], got["heads_approvers"], got["op"], got["leaf"], got["index"], got["path"], got["sig"],
+        P.pub_of(w.owner.phone))
+
+
+def test_a_stop_desk_core_appended_is_lifted_by_its_record_hash(w):
+    auth, sess, ask_id, ask = _asked(w)
+    rec = w.owner.commit("release", "stop.all", "stop", {"on": True})
+    stop = {"env": rec.env, "leaves": [{"leaf": rec.leaf, "index": rec.index, "path": rec.path}], "sig": rec.sig}
+    w.gate.narrow(stop)
+    with pytest.raises(G.Refuse):
+        w.gate.accept_answer(w.answer(ask_id, ask))
+    w.owner.commit("release", "lift.stop", "stop", {"stop": rec.hash})
+    w.gate.accept_answer(w.answer(ask_id, ask))
+
+
+def test_a_suspended_asker_signs_in_again_once_lifted(w):
+    auth, sess, _ = w.register()
+    c = w.gate.challenge("login", size=32)
+    x = auth.assert_(P.unb64u(c["nonce"]))
+    cookie, _ = w.gate.login({"id": x["cred"], "nonce": c["nonce"], **x})
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
+    assert w.gate.session(cookie) is None
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": False})
+    assert w.gate.session(cookie) is not None
