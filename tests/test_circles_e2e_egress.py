@@ -5,6 +5,7 @@ It must stay a test's: only the e2e run's compose override mounts it; compose.ym
 from stack/cxegress/proxy.py and never name it; no image's build context takes it in. And it admits exactly one host
 name, one IPv4 address and port 443, and says at start that it is a test."""
 import asyncio
+import fnmatch
 import glob
 import importlib.util
 import ipaddress
@@ -48,26 +49,87 @@ def test_no_compose_file_names_the_e2e_egress_and_desk_egress_runs_the_real_prox
     assert "--static" in cmd[2] and "/e2e/" not in cmd[2]
 
 
-def test_no_image_takes_the_e2e_egress_in():
-    """Every build context (compose, its overlays, the release's image list) lies outside tests/e2e/, so no image can
-    carry the file, whatever its Dockerfile copies."""
-    contexts = set()
+def _builds():
+    """(context, Dockerfile) of every image: compose, its overlays, the release's image list."""
+    out = set()
     for rel in _compose_files():
         doc = yaml.load(open(os.path.join(ROOT, rel), encoding="utf-8"), Loader=yaml.BaseLoader) or {}
         for svc in (doc.get("services") or {}).values():
             b = svc.get("build") if isinstance(svc, dict) else None
             if b:
-                contexts.add(re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", b if isinstance(b, str) else b["context"]))
+                b = {"context": b} if isinstance(b, str) else b
+                ctx = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", b["context"])
+                out.add((ctx, os.path.join(ctx, b.get("dockerfile") or "Dockerfile")))
     pins = _load("pins_for_e2e", os.path.join("scripts", "pins.py"))
-    contexts |= {i["context"] for i in pins.build_matrix()}
-    assert len(contexts) >= 10, contexts
-    entry = os.path.realpath(os.path.join(ROOT, ENTRY))
-    for c in sorted(contexts):
-        ctx = os.path.realpath(os.path.join(ROOT, c))
-        assert os.path.commonpath([ctx, entry]) != ctx, f"build context {c} holds {ENTRY}"
+    out |= {(i["context"], os.path.join(i["context"], i["dockerfile"])) for i in pins.build_matrix()}
+    return {(os.path.normpath(c), os.path.normpath(d)) for c, d in out}
+
+
+def takes_in(ctx: str, dockerfile: str, rel: str) -> list[str]:
+    """Why a build of `dockerfile` with context `ctx` (both relative to ROOT) could carry the file `rel`; [] if it
+    cannot. Outside the context it cannot. Inside it (a context at the repository root) the Dockerfile's own
+    dockerignore must exclude everything (`*`) and re-include nothing `rel` matches, and every COPY or ADD from the
+    context must name literal paths, none of them `rel` or a directory above it."""
+    if os.path.commonpath([os.path.join(ROOT, ctx), os.path.join(ROOT, rel)]) != os.path.normpath(os.path.join(ROOT, ctx)):
+        return []
+    why = []
+    ignore = os.path.join(ROOT, dockerfile + ".dockerignore")
+    if not os.path.exists(ignore):
+        ignore = os.path.join(ROOT, ctx, ".dockerignore")
+    pats = [ln.strip() for ln in open(ignore, encoding="utf-8")] if os.path.exists(ignore) else []
+    pats = [p for p in pats if p and not p.startswith("#")]
+    inner = os.path.relpath(os.path.join(ROOT, rel), os.path.join(ROOT, ctx))
+    if pats[:1] != ["*"]:
+        why.append(f"{ctx}: its dockerignore does not start by excluding everything")
+    why += [f"{ctx}: its dockerignore lets {p[1:]} in" for p in pats if p.startswith("!") and
+            any(fnmatch.fnmatch(part, p[1:].rstrip("/")) for part in _prefixes(inner))]
+    for line in open(os.path.join(ROOT, dockerfile), encoding="utf-8"):
+        f = line.split()
+        if f[:1] not in (["COPY"], ["ADD"]) or any(a.startswith("--from") for a in f):
+            continue
+        for src in [a for a in f[1:-1] if not a.startswith("--")]:
+            src = os.path.normpath(src.lstrip("/"))
+            if any(c in src for c in "*?[") or src == "." or inner == src or inner.startswith(src + "/"):
+                why.append(f"{dockerfile}: {line.strip()}")
+    return why
+
+
+def _prefixes(path: str) -> list[str]:
+    parts = path.split("/")
+    return ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
+def test_no_image_takes_the_e2e_egress_in():
+    """No build can carry the file, whatever its context: a context outside tests/e2e/ cannot, and the one at the
+    repository root (the keyring's) lets in only what its dockerignore names and its Dockerfile copies."""
+    builds = _builds()
+    assert len(builds) >= 10 and (".", "keyring/Dockerfile") in builds, builds
+    assert [w for c, d in sorted(builds) for w in takes_in(c, d, ENTRY)] == []
     for df in glob.glob(os.path.join(ROOT, "**", "Dockerfile*"), recursive=True):
         if "node_modules" not in df:
             assert "circles_egress" not in open(df, encoding="utf-8", errors="replace").read(), df
+
+
+@pytest.mark.parametrize("ignore, copy, caught", [
+    (None, "COPY keyring/krstore.py ./", "dockerignore does not start"),
+    ("*\n!keyring/*.py\n", "COPY keyring/krstore.py ./", None),
+    ("*\n!tests\n", "COPY keyring/krstore.py ./", "lets tests in"),
+    ("*\n!tests/e2e/*.py\n", "COPY keyring/krstore.py ./", "lets tests/e2e/*.py in"),
+    ("*\n", "COPY . ./", "COPY . ./"),
+    ("*\n", "COPY tests/ ./", "COPY tests/ ./"),
+    ("*\n", "COPY tests/e2e/*.py ./", "COPY tests/e2e/*.py ./"),
+    ("*\n", "COPY tests/e2e/circles_egress.py ./", "COPY tests/e2e/circles_egress.py ./"),
+    ("*\n", "COPY --from=build tests/e2e/circles_egress.py /app/", None),     # another stage's file, not the context's
+])
+def test_a_root_context_is_read_through_its_dockerignore_and_copies(tmp_path, monkeypatch, ignore, copy, caught):
+    monkeypatch.setitem(globals(), "ROOT", str(tmp_path))
+    (tmp_path / "img").mkdir()
+    (tmp_path / "img" / "Dockerfile").write_text(f"FROM scratch\n{copy}\n")
+    if ignore is not None:
+        (tmp_path / "img" / "Dockerfile.dockerignore").write_text(ignore)
+    why = takes_in(".", "img/Dockerfile", ENTRY)
+    assert (caught is None and why == []) or (caught and any(caught in w for w in why)), why
+    assert takes_in("img", "img/Dockerfile", ENTRY) == []          # a context beside tests/ never holds it
 
 
 # ── exactly one host, one IPv4 address, port 443 ──
