@@ -65,6 +65,41 @@ def test_a_signed_question_is_parsed_signed_and_sent_alone(world):
     assert set(body["output_config"]) == {"effort", "format"}
 
 
+def test_the_parse_says_who_asked_in_the_proxys_own_words(world):
+    """§12 option B: the signed parse names the asker and credential from the assertion the proxy verified, and the
+    ask's own language and zone. The model cannot set them: output carrying them fails the schema."""
+    kit, proxy, rec = world
+    req = asked(kit, lang="ru")
+    rec.answers = [json.dumps({**GOOD, "asker": "as_ZZZZZZZZ", "cred_sha256": "00" * 32, "ask_lang": "en",
+                               "ask_tz": "UTC"})]
+    obj = proxy.parse(req)["obj"]
+    assert (obj["asker"], obj["cred_sha256"], obj["ask_lang"], obj["ask_tz"]) == \
+        (kit.asker, AS.cred_sha256(kit.cred_pub), "ru", "Europe/Lisbon")
+    assert obj["parse"] == PS.fallback("en")                  # the planted fields failed the schema
+    ask = {"text": "Free next week?", "owner_only": False, "lang": "en", "tz": "UTC"}
+    pv = proxy.parse({"text_obj": ask, "signature": {"kind": "preview",
+                                                     "signed": kit.text_signed("preview", P.ask_sha256(ask))}})["obj"]
+    assert (pv["asker"], pv["cred_sha256"], pv["ask_lang"], pv["ask_tz"]) == (None, None, "en", "UTC")
+
+
+@pytest.mark.parametrize("field, value", [("asker", "as_ZZZZZZZZ"), ("cred_sha256", "00" * 32), ("ask_lang", "fr"),
+                                          ("ask_tz", "UTC")])
+def test_desk_core_refuses_a_parse_about_someone_or_something_else(tmp_path, field, value):
+    import compkey
+    kit = Kit(tmp_path)
+    real = kit.llm
+
+    def lying(ask, sig):
+        out = real(ask, sig)
+        obj = dict(out["obj"], **{field: value})
+        return compkey.sign_obj(kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", obj)
+    kit.desk.llm = lying
+    kit.setup_person()
+    a, s, out = kit.ask()
+    kit.desk.process_pending()
+    assert kit.desk.read_open(a)["parse"] is None             # no parse: the ask still reaches him, undrafted
+
+
 def test_the_proxy_refuses_everything_else(world):
     kit, proxy, rec = world
     req = asked(kit)

@@ -293,7 +293,11 @@ release objects:
     unsorted event or one the owner has not labelled himself, nor from such events' smoothed pattern. A series marked
     "may show" would clear that; no such record exists yet, so these days always fall back to approval.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
-- **Parse**: `{v, k: "parse", ask_sha256, parse, translations: [{lang, text}] (0–2), model, at}`.
+- **Parse**: `{v, k: "parse", ask_sha256, asker, cred_sha256, ask_lang, ask_tz, parse, translations: [{lang, text}]
+  (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's own reading
+  of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
+  `ask_tz` are the ask's own, byte for byte. The model's output never sets them. desk-core takes a parse only when all
+  four match the ask it holds (§12).
   - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
   - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with

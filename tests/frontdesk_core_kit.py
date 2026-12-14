@@ -80,7 +80,10 @@ class Kit:
     def llm(self, ask, signature):
         self.llm_calls.append((ask, signature))
         h = P.dhash(signature["frame"]) if signature.get("kind") == "peer" else P.ask_sha256(ask)
-        obj = {"v": 1, "k": "parse", "ask_sha256": h, "parse": self.parse, "translations": [],
+        kind = signature.get("kind")
+        obj = {"v": 1, "k": "parse", "ask_sha256": h, "asker": signature.get("asker") if kind != "preview" else None,
+               "cred_sha256": AS.cred_sha256(signature["cred_pub"]) if kind == "assertion" else None,
+               "ask_lang": ask["lang"], "ask_tz": ask["tz"], "parse": self.parse, "translations": [],
                "model": "stand-in", "at": self.clock()}
         return compkey.sign_obj(self.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", obj)
 

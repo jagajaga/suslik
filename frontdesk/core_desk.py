@@ -525,15 +525,23 @@ class Desk:
             signed = self.llm(o["ask"], sig)
         except Exception:                                          # the provider down: the ask still reaches him
             return None
-        return signed if self._parse_ok(signed, r["ask_sha256"], len(o["ask"]["text"])) else None
+        who = {"asker": r["asker"], "cred_sha256": AS.cred_sha256(o["cred_pub"]) if r["channel"] != "group" else None}
+        return signed if self._parse_ok(signed, r["ask_sha256"], o["ask"], who) else None
 
-    def _parse_ok(self, signed, ask_hex: str, text_len: int) -> bool:
+    def _parse_ok(self, signed, ask_hex: str, ask: dict, who: dict) -> bool:
+        """The proxy's signed parse of this very ask: its hash, who asked (asker and credential, as the proxy read them
+        from the proof it verified) and the ask's own language and zone (§12, option B)."""
         pub = self.state().components.get("desk-llm-proxy")
         if not pub or not compkey.verify_obj(signed, "desk-llm-proxy", "parse", pub):
             return False
         obj = signed["obj"]
         if obj.get("k") != "parse" or obj.get("ask_sha256") != ask_hex:
             return False
+        if obj.get("asker") != who["asker"] or obj.get("cred_sha256") != who["cred_sha256"]:
+            return False
+        if obj.get("ask_lang") != ask["lang"] or obj.get("ask_tz") != ask["tz"]:
+            return False
+        text_len = len(ask["text"])
         try:
             PS.check(obj.get("parse"), text_len, LANGS)
         except PS.SchemaError:

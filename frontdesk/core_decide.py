@@ -599,7 +599,7 @@ def preview(desk: Desk, person: str, signed: dict, ask) -> dict:
             parse = desk.llm(ask, {"kind": "preview", "signed": _strip(signed)})
         except Exception:
             parse = None
-        if parse is not None and not desk._parse_ok(parse, ah, len(ask["text"])):
+        if parse is not None and not desk._parse_ok(parse, ah, ask, {"asker": None, "cred_sha256": None}):
             parse = None
     now = desk.clock()
     row = {"id": "ak_" + "A" * 16, "asker": asker or "", "person": person, "cred_sha": cred or "", "ask_sha256": ah,

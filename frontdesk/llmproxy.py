@@ -182,8 +182,9 @@ class Proxy:
         except CH.ChainError as e:
             raise Refused("chains") from e
 
-    def check(self, req) -> tuple[dict, str, str]:
-        """(the canonical ask, its hash, the owner's language), or Refused. Structural: unknown fields refuse."""
+    def check(self, req) -> tuple[dict, str, str, dict]:
+        """(the canonical ask, its hash, the owner's language, who asked), or Refused. Structural: unknown fields
+        refuse. Who asked is the proxy's own reading of the proof it verified, never the model's."""
         if not isinstance(req, dict) or set(req) != REQUEST_KEYS:
             raise Refused("fields")
         ask, sig = req["text_obj"], req["signature"]
@@ -199,8 +200,10 @@ class Proxy:
             raise Refused("signature")
         st = self.chains()
         now = self.clock()
+        who = {"asker": None, "cred_sha256": None}          # an owner's preview: nobody asked
         if sig["kind"] == "peer":
             h = check_peer_proof(st, sig, ask)
+            who["asker"] = sig["asker"]
         elif sig["kind"] == "assertion":
             v = F.fold(st)
             a = v.askers.get(sig["asker"])
@@ -212,6 +215,7 @@ class Proxy:
                 AS.check(sig["assertion"], ask, sig["cred_pub"], self.host, now, self.ttl_ms)
             except AS.AssertionError_ as e:
                 raise Refused("assertion") from e
+            who = {"asker": sig["asker"], "cred_sha256": AS.cred_sha256(sig["cred_pub"])}
         else:
             s = sig["signed"]
             try:
@@ -237,7 +241,7 @@ class Proxy:
         for rec in st.records["release"]:
             if rec.op == "owner.name" and isinstance(rec.body.get("lang"), str):
                 owner_lang = rec.body["lang"]
-        return ask, h, owner_lang
+        return ask, h, owner_lang, who
 
     # -- one parse and two translations per signed text, kept as hashes only
     def _served(self, h: str) -> str:
@@ -262,7 +266,7 @@ class Proxy:
                 continue
 
     def parse(self, req) -> dict:
-        ask, h, owner_lang = self.check(req)
+        ask, h, owner_lang, who = self.check(req)
         self.claim(h)
         try:
             from zoneinfo import ZoneInfo
@@ -288,7 +292,9 @@ class Proxy:
                     t = ""
                 if t:
                     translations.append({"lang": owner_lang, "text": t[:4000]})
-        obj = {"v": 1, "k": "parse", "ask_sha256": h, "parse": p, "translations": translations, "model": MODEL,
+        # who asked, in what language and zone (§12, option B): the asker page checks them against its own ask
+        obj = {"v": 1, "k": "parse", "ask_sha256": h, "asker": who["asker"], "cred_sha256": who["cred_sha256"],
+               "ask_lang": ask["lang"], "ask_tz": ask["tz"], "parse": p, "translations": translations, "model": MODEL,
                "at": self.clock()}
         return compkey.sign_obj(self.priv, "desk-llm-proxy", "parse", obj)
 
