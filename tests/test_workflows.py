@@ -19,6 +19,10 @@ NAMES = sorted(n for n in os.listdir(WF) if n.endswith(".yml")) if os.path.isdir
 GUARD = ("github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || "
          "github.event.pull_request.head.repo.full_name == github.repository)")
 POOL = ["self-hosted", "suslik-linux"]
+# test.yml's short jobs, a minute or two each, on runners of their own (a plan or a verdict never waits behind the
+# pool's long jobs); nothing else runs there
+QUICK = ["self-hosted", "suslik-quick"]
+QUICK_JOBS = {("test.yml", "changes"), ("test.yml", "lint"), ("test.yml", "history"), ("test.yml", "verdict")}
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 
 
@@ -471,7 +475,7 @@ def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
         for job_name, job in _load(name)["jobs"].items():
             if "uses" in job:
                 continue
-            assert job["runs-on"] == POOL, (name, job_name)
+            assert job["runs-on"] == (QUICK if (name, job_name) in QUICK_JOBS else POOL), (name, job_name)
             assert str(job.get("if", "")).startswith(GUARD), (name, job_name)
 
 

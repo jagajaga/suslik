@@ -21,7 +21,10 @@
 # Docker daemon is shared: jobs name their containers by run and prune nothing, and every job keeps
 # its tools and caches in its own RUNNER_TEMP (tests/test_workflows.py, tests/test_ci_containers.py). Each job
 # carries the owner guard: this repository's branches only, never a fork's pull request
-# (scripts/check_workflows.py).
+# (scripts/check_workflows.py). Four short jobs of every run, a minute or two each (what changed, lint,
+# gitleaks on the new commits, the verdict) run on three runners of their own (label suslik-quick), so a run's
+# plan and its verdict never queue behind the pool's long jobs: on 14 Dec those two waited 5.7 minutes of a pull
+# request's critical path at the median and 19.1 at p90, with every runner of the pool busy.
 name: test
 
 on:
@@ -63,7 +66,7 @@ env:
 jobs:
   changes:
     name: what changed, what to run
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 15         # 5 normally; a cold pull of the heal image may take longer
     permissions:
@@ -110,7 +113,7 @@ jobs:
 
   lint:
     name: lint (pins, ruff, shellcheck, actionlint)
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 20
     steps:
@@ -349,7 +352,7 @@ jobs:
   # secret committed and removed again in the same branch still fails (history is kept now).
   history:
     name: secrets in the new commits (gitleaks)
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 10
     permissions:
@@ -663,7 +666,7 @@ jobs:
     name: CI verdict
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always()
     needs: [changes, lint, guard, harness, history, unit, compose, go, go-proof, site, suslik, setup, install, image]
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     timeout-minutes: 5
     steps:
       - name: Every job that ran passed
