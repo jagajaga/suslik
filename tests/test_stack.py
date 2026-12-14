@@ -1814,6 +1814,65 @@ def test_the_model_key_guards_can_fail(monkeypatch, tmp_path, what, plant, guard
         run()
 
 
+
+# Every host-side source each front-desk service mounts, and whether read-only: C/ is ${DATA_DIR}/circles/. A mount
+# that is not here fails, whatever its target (the review's mutant mounted the whole circles root at /data).
+RO, RW = True, False
+VAULT = "${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}"
+DESK_MOUNT_SOURCES = {
+    "desk-gate": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO,
+                  "C/release-head": RO, "C/days-head": RO, "C/pub": RO, "C/pub/desk-gate": RW, "C/keys/desk-gate": RW,
+                  "C/keys/desk-gate-desk-core": RO, "C/keys/desk-gate-desk-egress": RO, "C/marks/desk-gate": RW,
+                  "C/queue": RW},
+    "desk-core": {"C/anchor": RO, "C/log": RW, "C/desk": RW, "C/desk-open": RW, "C/check-in": RW, "C/check-out": RO,
+                  "C/release": RO, "C/release-head": RO, "C/days": RO, "C/days-head": RO, "C/digest": RO,
+                  "C/marks": RO, "C/pub": RO, "C/pub/desk-core": RW, "C/keys/desk-core": RW,
+                  "C/keys/gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO},
+    "desk-llm": {"C/keys/desk-llm-desk-llm-proxy": RO},
+    "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
+                       "C/pub/desk-llm-proxy": RW, "C/keys/desk-llm-proxy": RW, "C/keys/desk-llm-desk-llm-proxy": RO,
+                       "C/keys/desk-llm-proxy-desk-egress": RO, "C/marks/desk-llm-proxy": RW, "C/llm-proxy": RW},
+    "desk-egress": {"./stack/cxegress/proxy.py": RO, "./selfadmin/domains.py": RO, "./connectors/engine": RO,
+                    "./connectors/schema.json": RO, "C/keys/desk-gate-desk-egress": RO,
+                    "C/keys/desk-llm-proxy-desk-egress": RO},
+    "day-signer": {"C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO, "C/check-in/auto": RO,
+                   "C/check-in/flags": RO, "C/pub": RO, "C/pub/day-signer": RW, "C/keys/day-signer": RW,
+                   "C/marks/day-signer": RW, "C/days": RW, "C/days-head": RW, "C/digest/horizon": RW,
+                   "C/day-signer": RW},
+    "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
+                    "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
+                    "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW},
+    "draft-check": {VAULT: RO, "C/anchor": RO, "C/log/approvers": RO, "C/labels": RO, "C/calendar": RO,
+                    "C/registry": RO, "C/check-in": RO, "C/pub": RO, "C/pub/draft-check": RW,
+                    "C/keys/draft-check": RW, "C/check-out": RW},
+    "desk-edge": {"./stack/public/asker-edge.Caddyfile": RO, "./stack/public/asker": RO},
+}
+
+
+def _sources(volumes) -> dict:
+    """{host source (C/ for ${DATA_DIR}/circles/): read-only} of short-syntax volumes; long syntax is refused."""
+    out = {}
+    for v in volumes or []:
+        assert isinstance(v, str), f"long-syntax volume: {v}"
+        m = re.fullmatch(r"(\$\{[^}]*\}[^:]*|[^:$]+):(/[^:]+)(?::(ro|rw))?", v)
+        assert m, v
+        src = m[1].replace("${DATA_DIR}/circles/", "C/")
+        assert src not in out, f"mounted twice: {v}"
+        out[src] = m[3] == "ro"
+    return out
+
+
+def test_every_front_desk_service_mounts_exactly_its_allowed_host_sources():
+    """M2 of the review: each front-desk service and job, and the experimental instance's desk-edge, mounts exactly
+    the host directories listed above, read-only where marked; the overlay adds none to them."""
+    overlay = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
+    for name, want in DESK_MOUNT_SOURCES.items():
+        svc = SERVICES.get(name) or overlay[name]
+        assert _sources(svc.get("volumes")) == want, name
+        assert not {"volumes_from", "devices"} & set(svc), name
+        if name in SERVICES:
+            assert "volumes" not in (overlay.get(name) or {}), name
+
 def test_desk_gate_mounts_no_store_of_owner_data():
     targets = [m.split(":")[1] for m in _mounts("desk-gate")]
     for never in ("/circles/core", "/circles/desk", "/circles/desk-open", "/circles/release", "/circles/days",
