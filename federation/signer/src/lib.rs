@@ -107,6 +107,8 @@ impl Signer {
             }
             Err(e) => return Err(e),
         };
+        // read the chains once at start, so a missing mark (a restore) is noticed now: only a later heads.accept counts
+        let _ = chains::load(&cfg.circles_dir, "fed-signer");
         let ledger = match std::fs::read(cfg.key_dir.join("ledger.json")) {
             Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other)?,
             Err(_) => Ledger::default(),

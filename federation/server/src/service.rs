@@ -160,6 +160,8 @@ impl Fed {
     /// At every start (§10.10): a database behind the tip, a group with no tip or no secrets, means a restore, and
     /// every group is quarantined. Otherwise every active group sends again only after a fresh Update.
     pub fn start_check(&self) -> Result<usize, Error> {
+        // read the chains once at start, so a missing mark is noticed now: only a later heads.accept counts
+        let _ = chains::load(&self.cfg.circles_dir, "federation");
         let db = self.db.lock().map_err(|_| Error::Store("poisoned".into()))?;
         let tip: serde_json::Map<String, Value> = std::fs::read(&self.cfg.tip_path)
             .ok()
@@ -172,12 +174,10 @@ impl Fed {
         };
         let mut restored = false;
         for (gid, t, _) in &groups {
-            let has_secrets: Option<i64> = db
-                .conn
-                .query_row("SELECT 1 FROM openmls_group_data_sec WHERE group_id = ?1 LIMIT 1", params![gid], |r| r.get(0))
-                .optional()?;
+            // the group's secrets and this side's own leaf key must both be there
+            let has_secrets = mls::load_group(&db, gid).and_then(|g| mls::own_signer(&db, &g)).is_ok();
             let file_tip = tip.get(&b64(gid)).and_then(Value::as_i64);
-            if has_secrets.is_none() || file_tip.is_none_or(|ft| *t < ft) {
+            if !has_secrets || file_tip.is_none_or(|ft| *t < ft) {
                 restored = true;
             }
         }
@@ -430,6 +430,9 @@ impl Fed {
     pub fn send(&self, req: &Value) -> Result<Value, Error> {
         let peer = req.get("peer").and_then(Value::as_str).ok_or_else(|| Error::Bad("peer".into()))?.to_owned();
         let mut fv = req.get("frame").cloned().ok_or_else(|| Error::Bad("frame".into()))?;
+        if !fv.get("type").and_then(Value::as_str).and_then(Kind::parse).is_some_and(Kind::cosigned) {
+            return Err(Error::Refused("desk-core sends only owner-approved messages".into()));
+        }
         let o = fv.as_object_mut().ok_or_else(|| Error::Bad("frame".into()))?;
         o.insert("v".into(), json!(1));
         o.entry("id").or_insert_with(|| json!(new_id()));
@@ -646,10 +649,14 @@ impl Fed {
             }
             Ok(())
         });
-        if res.is_err() {
+        if let Err(e) = &res {
             if let Ok(db) = self.db.lock() {
                 let _ = db.count("mls.failed");
-                let _ = db.log("mls.failed", Some(gid), &res.as_ref().err().map(|e| e.to_string()).unwrap_or_default());
+                let _ = db.log("mls.failed", Some(gid), &e.to_string());
+            }
+            // a message from an epoch or generation this side has left: tell the sender, which may have been restored
+            if matches!(e, Error::Mls(_)) {
+                let _ = self.mismatch_notice(gid);
             }
         }
         self.inbox.notify_waiters();
@@ -670,9 +677,10 @@ impl Fed {
             let recipients = self.recipients_of(db, gid, sender_fp)?;
             let ok = f.cosig.as_deref().is_some_and(|c| ed25519_verify(sender_root, &f.cosig_input(gid, &recipients), c));
             if !ok {
+                // dropped and counted (a probe signal, §7.6); the MLS message itself was valid and stays processed
                 db.count("frames.bad_cosig")?;
                 db.log("frame.bad_cosig", Some(gid), sender_fp)?;
-                return Err(Error::Refused("co-signature".into()));
+                return Ok(());
             }
         }
         match f.kind {
@@ -1097,6 +1105,190 @@ impl Fed {
         })?;
         self.flush().await;
         Ok(json!({"groups": n}))
+    }
+
+    // ------------------------------------------------------------------ rejoin after a restore (§10.7, §10.10)
+
+    /// The restored side's owner approved a rejoin of one quarantined group: a fresh leaf, a root statement, and the
+    /// request to the hub, which asks its own owner.
+    pub async fn rejoin(self: &Arc<Self>, approval: &Value) -> Result<Value, Error> {
+        let (gid, req, hub_ep) = self.with_db(|db| {
+            let b = self.approved(db, approval, "peer.rejoin")?;
+            let gid = b.get("group").and_then(b64v).ok_or_else(|| Error::Bad("group".into()))?;
+            let (state, role, hub_fp): (String, String, String) =
+                db.conn.query_row("SELECT state, role, hub_fp FROM groups WHERE gid = ?1", params![gid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            if state != "quarantined" || role != "member" {
+                return Err(Error::Refused("only a quarantined member rejoins; a hub regroups".into()));
+            }
+            let old_leaf: i64 = db.conn.query_row("SELECT leaf FROM members WHERE gid = ?1 AND how = 'self'", params![gid], |r| r.get(0))?;
+            let hub_ep: String = db.conn.query_row("SELECT endpoint FROM members WHERE gid = ?1 AND fp = ?2", params![gid, hub_fp], |r| r.get(0))?;
+            let kp = mls::key_package(db, self.signer.as_ref(), &gid, Some(approval))?;
+            let body = json!({"group": b64(&gid), "old_leaf": old_leaf, "ts": now_ms(), "nonce": b64(&rand::random::<[u8; 16]>())});
+            let (statement, sig) = self.signer.statement("rejoin", body, &Value::Null)?;
+            db.log("rejoin.asked", Some(&gid), "")?;
+            let req = json!({"group": b64(&gid), "statement": statement, "sig": b64(&sig), "key_package": b64(&kp)});
+            Ok((gid, req, hub_ep))
+        })?;
+        let r = self.net.send(Request { method: "POST", endpoint: hub_ep, path: "/rejoin".into(), bearer: None, headers: vec![], body: Some(req) }).await?;
+        if r.status != 202 {
+            return Err(Error::Refused("the hub did not take the rejoin".into()));
+        }
+        Ok(json!({"group": b64(&gid), "state": "waiting for the other owner"}))
+    }
+
+    /// The hub's side: a typed statement from the member's own root, for the leaf it held; a card for the owner.
+    pub fn on_rejoin(&self, v: &Value) -> Result<(), Error> {
+        let st = v.get("statement").cloned().ok_or_else(|| Error::Bad("statement".into()))?;
+        let sig = v.get("sig").and_then(b64v).ok_or_else(|| Error::Bad("sig".into()))?;
+        let gid = st.get("group").and_then(b64v).ok_or_else(|| Error::Bad("group".into()))?;
+        let old_leaf = st.get("old_leaf").and_then(Value::as_i64).ok_or_else(|| Error::Bad("old_leaf".into()))?;
+        let kp = v.get("key_package").and_then(b64v).ok_or_else(|| Error::Bad("key_package".into()))?;
+        if (now_ms() - st.get("ts").and_then(Value::as_i64).unwrap_or(0)).abs() > 600_000 {
+            return Err(Error::Refused("stale".into()));
+        }
+        self.with_db(|db| {
+            let role: String = db.conn.query_row("SELECT role FROM groups WHERE gid = ?1", params![gid], |r| r.get(0))?;
+            if role != "hub" {
+                return Err(Error::NotFound("group".into()));
+            }
+            let (fp, root): (String, Vec<u8>) =
+                db.conn.query_row("SELECT fp, root FROM members WHERE gid = ?1 AND leaf = ?2 AND how != 'self'", params![gid, old_leaf], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let label = labels::statement("rejoin").unwrap();
+            if st.get("root").and_then(b64v).as_deref() != Some(&root[..])
+                || !ed25519_verify(&root, &labels::with_label(label, &dcbor::encode(&st).map_err(|e| Error::Bad(e.to_string()))?), &sig)
+            {
+                return Err(Error::Refused("not a statement by that member's root".into()));
+            }
+            let (_kp, id) = mls::parse_key_package(db, &kp, &gid)?;
+            if id.fp() != fp {
+                return Err(Error::Refused("the fresh leaf is for another root".into()));
+            }
+            db.conn.execute(
+                "INSERT OR REPLACE INTO cards (id, kind, gid, peer_fp, created_at, payload) VALUES (?1, 'rejoin', ?2, ?3, ?4, ?5)",
+                params![format!("rejoin-{}", b64(&gid)), gid, fp, now_s() as i64,
+                        json!({"old_leaf": old_leaf, "key_package": b64(&kp)}).to_string()],
+            )?;
+            db.log("rejoin.received", Some(&gid), &fp)?;
+            Ok(())
+        })
+    }
+
+    /// The hub's owner accepted ("Dana's Suslik was restored and asks to rejoin; check with Dana"): swap the old leaf
+    /// for the fresh one in one commit, and send the Welcome with a statement from this root.
+    pub async fn accept_rejoin(self: &Arc<Self>, approval: &Value) -> Result<Value, Error> {
+        let (ep, body) = self.with_db(|db| {
+            let b = self.approved(db, approval, "peer.add")?;
+            let gid = b.get("group").and_then(b64v).ok_or_else(|| Error::Bad("group".into()))?;
+            let peer = b.get("peer").and_then(Value::as_str).ok_or_else(|| Error::Bad("peer".into()))?.to_owned();
+            let card: Option<(String, String)> = db
+                .conn
+                .query_row("SELECT peer_fp, payload FROM cards WHERE id = ?1 AND state = 'open'", params![format!("rejoin-{}", b64(&gid))], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let Some((fp, payload)) = card else { return Err(Error::NotFound("no rejoin waiting for that group".into())) };
+            if fp != peer {
+                return Err(Error::Refused("the owner approved another Suslik".into()));
+            }
+            let p: Value = serde_json::from_str(&payload).map_err(|e| Error::Store(e.to_string()))?;
+            let kp = b64v(&p["key_package"]).unwrap_or_default();
+            let (kp, id) = mls::parse_key_package(db, &kp, &gid)?;
+            let (commit, welcome, _leaf) = mls::hub_swap(db, &gid, p["old_leaf"].as_u64().unwrap_or(0) as u32, kp, &id)?;
+            self.queue_to_members(db, &gid, "/deliver", &commit, Some(&fp), "commit")?;
+            let tok: [u8; 32] = rand::random();
+            let (epoch, _) = mls::epoch_auth(db, &gid)?;
+            db.conn.execute("INSERT INTO my_tokens (gid, token_hash, epoch) VALUES (?1, ?2, ?3)", params![gid, sha_hex(&tok), epoch as i64])?;
+            let (st, sig) = self.signer.statement(
+                "welcome",
+                json!({"group": b64(&gid), "peer": fp, "ts": now_ms(), "nonce": b64(&rand::random::<[u8; 16]>())}),
+                approval,
+            )?;
+            db.conn.execute("UPDATE cards SET state = 'done' WHERE id = ?1", params![format!("rejoin-{}", b64(&gid))])?;
+            db.count("rejoins")?;
+            Ok((id.endpoint.clone(), json!({"group": b64(&gid), "welcome": b64(&welcome), "token": b64(&tok), "statement": st, "sig": b64(&sig)})))
+        })?;
+        let r = self.net.send(Request { method: "POST", endpoint: ep, path: "/welcome".into(), bearer: None, headers: vec![], body: Some(body) }).await?;
+        self.flush().await;
+        Ok(json!({"delivered": r.status == 202}))
+    }
+
+    /// A Welcome for a group this Suslik is quarantined in, from that group's hub: the rejoin completes. Any other
+    /// Welcome (a new group, 4b) only makes a card: nobody can pull this Suslik into a group.
+    pub fn on_welcome(&self, v: &Value) -> Result<(), Error> {
+        let st = v.get("statement").cloned().ok_or_else(|| Error::Bad("statement".into()))?;
+        let sig = v.get("sig").and_then(b64v).ok_or_else(|| Error::Bad("sig".into()))?;
+        let gid = st.get("group").and_then(b64v).ok_or_else(|| Error::Bad("group".into()))?;
+        let welcome = v.get("welcome").and_then(b64v).ok_or_else(|| Error::Bad("welcome".into()))?;
+        let token = v.get("token").and_then(b64v).filter(|t| t.len() == 32).ok_or_else(|| Error::Bad("token".into()))?;
+        if (now_ms() - st.get("ts").and_then(Value::as_i64).unwrap_or(0)).abs() > 600_000 || st.get("peer").and_then(Value::as_str) != Some(self.fp.as_str()) {
+            return Err(Error::Refused("stale or for another Suslik".into()));
+        }
+        self.with_db(|db| {
+            let row: Option<(String, String, String)> =
+                db.conn.query_row("SELECT state, role, hub_fp FROM groups WHERE gid = ?1", params![gid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+            let Some((state, role, hub_fp)) = row else { return Err(Error::NotFound("group".into())) };
+            if state != "quarantined" || role != "member" {
+                return Err(Error::Refused("not waiting for a rejoin".into()));
+            }
+            let root: Vec<u8> = db.conn.query_row("SELECT root FROM peers WHERE fp = ?1 AND blocked = 0", params![hub_fp], |r| r.get(0))?;
+            let label = labels::statement("welcome").unwrap();
+            if st.get("root").and_then(b64v).as_deref() != Some(&root[..])
+                || !ed25519_verify(&root, &labels::with_label(label, &dcbor::encode(&st).map_err(|e| Error::Bad(e.to_string()))?), &sig)
+            {
+                return Err(Error::Refused("not a statement by the hub's root".into()));
+            }
+            let person: Option<String> = db.conn.query_row("SELECT person FROM groups WHERE gid = ?1", params![gid], |r| r.get(0))?;
+            mls::delete_group(db, &gid)?;
+            db.conn.execute("DELETE FROM groups WHERE gid = ?1", params![gid])?;
+            db.conn.execute("DELETE FROM members WHERE gid = ?1", params![gid])?;
+            mls::join(db, &welcome, &gid, &hub_fp, person.as_deref())?;
+            db.conn.execute("INSERT OR REPLACE INTO peer_tokens (gid, fp, token) VALUES (?1, ?2, ?3)", params![gid, hub_fp, token])?;
+            db.conn.execute("UPDATE cards SET state = 'done' WHERE id = ?1", params![format!("quarantine-{}", b64(&gid))])?;
+            db.log("rejoined", Some(&gid), "")?;
+            db.count("rejoins")?;
+            self.issue_token(db, &gid)
+        })
+    }
+
+    // ------------------------------------------------------------------ mismatch notices (§10.10 "Peers detect")
+
+    /// A message this side cannot process: tell the group's other members, signed with this side's leaf key, the
+    /// epoch it is at. A member behind it learns it was restored and rejoins.
+    pub fn mismatch_notice(&self, gid: &[u8]) -> Result<(), Error> {
+        self.with_db(|db| {
+            let (epoch, _) = mls::epoch_auth(db, gid)?;
+            let (body, sig) = mls::leaf_sign(db, gid, &json!({"kind": "epoch_mismatch", "group": b64(gid), "epoch": epoch, "ts": now_ms(),
+                                                              "nonce": b64(&rand::random::<[u8; 16]>())}))?;
+            let m: Vec<(String, String)> = {
+                let mut s = db.conn.prepare("SELECT fp, endpoint FROM members WHERE gid = ?1 AND how != 'self'")?;
+                let r = s.query_map(params![gid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+                r
+            };
+            for (fp, ep) in m {
+                db.conn.execute(
+                    "INSERT INTO outbox (gid, dest, path, body, not_before, next_at, created_at, kind) VALUES (?1, ?2, '/notice', ?3, ?4, ?4, ?4, 'notice')",
+                    params![gid, format!("{fp} {ep}"), json!({"signed": body, "sig": b64(&sig)}).to_string().into_bytes(), now_s() as i64],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn on_notice(&self, v: &Value) -> Result<(), Error> {
+        let signed = v.get("signed").cloned().ok_or_else(|| Error::Bad("signed".into()))?;
+        let sig = v.get("sig").and_then(b64v).ok_or_else(|| Error::Bad("sig".into()))?;
+        let gid = signed.get("group").and_then(b64v).ok_or_else(|| Error::Bad("group".into()))?;
+        if signed.get("kind").and_then(Value::as_str) != Some("epoch_mismatch") || (now_ms() - signed.get("ts").and_then(Value::as_i64).unwrap_or(0)).abs() > 600_000 {
+            return Err(Error::Refused("notice".into()));
+        }
+        let behind = {
+            let db = self.db.lock().map_err(|_| Error::Store("poisoned".into()))?;
+            mls::leaf_verify(&db, &gid, &signed, &sig)?;
+            let (mine, _) = mls::epoch_auth(&db, &gid)?;
+            signed.get("epoch").and_then(Value::as_u64).unwrap_or(0) >= mine
+        };
+        if behind {
+            self.quarantine(&gid, "a member could not process this side's messages")?;
+        }
+        Ok(())
     }
 
     pub fn cards(&self) -> Result<Value, Error> {

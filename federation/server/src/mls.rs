@@ -344,6 +344,10 @@ pub fn process(db: &Db, gid: &[u8], pm: ProtocolMessage) -> Result<Processed, Er
     let sender_is_hub = sender.fp() == hub_fp;
     match pm_msg.into_content() {
         ProcessedMessageContent::ApplicationMessage(a) => {
+            // MLS still decrypts a past epoch's message from a member removed since: this layer does not take it
+            if !g.members().any(|m| identity_of(&m.credential).is_ok_and(|i| i.fp() == sender.fp())) {
+                return Err(Error::Refused("the sender is no longer a member".into()));
+            }
             let bytes = a.into_bytes();
             bump_tip(db, gid)?;
             match frame::unpad(&bytes) {

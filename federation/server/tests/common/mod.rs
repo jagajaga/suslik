@@ -78,6 +78,8 @@ pub struct Net {
     /// endpoints that are "down"
     pub down: RwLock<std::collections::HashSet<String>>,
     pub log: Mutex<Vec<(String, String, u16, usize)>>,
+    /// every request as sent: (endpoint, path, bearer, body)
+    pub sent: Mutex<Vec<(String, String, Option<String>, Option<Value>)>>,
 }
 
 impl Transport for Net {
@@ -86,6 +88,7 @@ impl Transport for Net {
             if self.down.read().unwrap().contains(&req.endpoint) {
                 return Err(Error::Net("down".into()));
             }
+            self.sent.lock().unwrap().push((req.endpoint.clone(), req.path.clone(), req.bearer.clone(), req.body.clone()));
             let r = self.routers.read().unwrap().get(&req.endpoint).cloned().ok_or_else(|| Error::Net("no such host".into()))?;
             let base = req.endpoint.strip_prefix("https://").unwrap();
             let host_path = base.split_once('/').map(|(_, p)| format!("/{p}")).unwrap();
@@ -193,4 +196,31 @@ pub fn inbox(n: &Node) -> Vec<Value> {
 
 pub fn counter(n: &Node, name: &str) -> i64 {
     n.fed.status().unwrap()["counters"][name].as_i64().unwrap_or(0)
+}
+
+/// Send B's owner-approved ask to A and deliver it.
+pub async fn ask(b: &mut Node, a: &Node, text: &str) -> Value {
+    let body = json!({"text": text, "owner_only": false});
+    let ap = ask_approval(b, &a.side.fp.clone(), &body);
+    let r = b.fed.send(&json!({"peer": a.side.fp, "frame": {"type": "ask", "body": body}, "approval": ap})).unwrap();
+    b.fed.flush().await;
+    r
+}
+
+/// Copy a directory tree (a backup, or a disk image).
+pub fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() { copy_dir(&e.path(), &t) } else { std::fs::copy(e.path(), t).unwrap(); }
+    }
+}
+
+/// Make every group of this Suslik due for its periodic Update, and run it.
+pub async fn force_update(n: &Node) {
+    { let db = n.fed.db.lock().unwrap(); db.conn.execute("UPDATE groups SET last_update_at = 0", []).unwrap(); }
+    n.fed.updates().await.unwrap();
+    n.fed.flush().await;
 }

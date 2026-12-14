@@ -101,6 +101,27 @@ async fn epoch(State(f): State<Arc<Fed>>, h: HeaderMap, Query(q): Query<HashMap<
     }
 }
 
+async fn rejoin(State(f): State<Arc<Fed>>, b: Bytes) -> Response {
+    match body(&b).map(|v| tokio::task::block_in_place(|| f.on_rejoin(&v))) {
+        Some(Ok(())) => padded(StatusCode::ACCEPTED, &json!({})),
+        _ => not_found(),
+    }
+}
+
+async fn welcome(State(f): State<Arc<Fed>>, b: Bytes) -> Response {
+    match body(&b).map(|v| tokio::task::block_in_place(|| f.on_welcome(&v))) {
+        Some(Ok(())) => padded(StatusCode::ACCEPTED, &json!({})),
+        _ => not_found(),
+    }
+}
+
+async fn notice(State(f): State<Arc<Fed>>, b: Bytes) -> Response {
+    match body(&b).map(|v| tokio::task::block_in_place(|| f.on_notice(&v))) {
+        Some(Ok(())) => padded(StatusCode::ACCEPTED, &json!({})),
+        _ => not_found(),
+    }
+}
+
 async fn fallback() -> Response {
     not_found()
 }
@@ -112,12 +133,24 @@ pub fn public(f: Arc<Fed>) -> Router {
         .route("/commit", post(commit))
         .route("/commits", get(commits))
         .route("/epoch", get(epoch))
+        .route("/rejoin", post(rejoin))
+        .route("/welcome", post(welcome))
+        .route("/notice", post(notice))
         .fallback(fallback)
         .with_state(f);
     Router::new()
         .nest("/federation/v1", v1)
         .fallback(fallback)
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(axum::middleware::map_response(uniform))
+}
+
+/// Whatever axum itself answers (too large, wrong method, unreadable body) looks like any other unknown path.
+async fn uniform(r: Response) -> Response {
+    match r.status().as_u16() {
+        200 | 202 | 409 => r,
+        _ => not_found(),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------- local
@@ -236,6 +269,24 @@ async fn l_remove(State(l): State<Local>, h: HeaderMap, b: Bytes) -> Response {
     l.fed.remove(&v["approval"], false).await.map(ok).unwrap_or_else(err)
 }
 
+async fn l_rejoin(State(l): State<Local>, h: HeaderMap, b: Bytes) -> Response {
+    guard!(l, h);
+    let v = match jbody(&b) {
+        Ok(v) => v,
+        Err(e) => return err(e),
+    };
+    l.fed.rejoin(&v["approval"]).await.map(ok).unwrap_or_else(err)
+}
+
+async fn l_accept_rejoin(State(l): State<Local>, h: HeaderMap, b: Bytes) -> Response {
+    guard!(l, h);
+    let v = match jbody(&b) {
+        Ok(v) => v,
+        Err(e) => return err(e),
+    };
+    l.fed.accept_rejoin(&v["approval"]).await.map(ok).unwrap_or_else(err)
+}
+
 async fn l_cards(State(l): State<Local>, h: HeaderMap) -> Response {
     guard!(l, h);
     l.fed.cards().map(ok).unwrap_or_else(err)
@@ -259,6 +310,8 @@ pub fn local(fed: Arc<Fed>, bearer: Vec<u8>) -> Router {
         .route("/v1/ack", post(l_ack))
         .route("/v1/remove", post(l_remove))
         .route("/v1/cards", get(l_cards))
+        .route("/v1/rejoin", post(l_rejoin))
+        .route("/v1/rejoin/accept", post(l_accept_rejoin))
         .route("/v1/status", get(l_status))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(Local { fed, bearer: Arc::new(bearer) })
