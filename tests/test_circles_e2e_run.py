@@ -5,6 +5,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import socket
 import ssl
 import sys
@@ -101,3 +102,12 @@ def test_the_stand_in_answers_the_provider_s_host_over_tls_from_the_run_s_ca_and
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_the_run_gives_every_variable_compose_requires_a_value():
+    # compose interpolates the whole file before it starts the few services the run asks for
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        required = set(re.findall(r"\$\{([A-Z0-9_]+):\?", f.read()))
+    assert "NEO4J_PASSWORD" in required
+    env = run._compose_env({"work": "/w", "project": "circles-e2e-1-1", "tag": "ci-1-1"})
+    assert {k for k in required if env.get(k)} == required
