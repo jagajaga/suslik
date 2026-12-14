@@ -69,8 +69,10 @@ circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
 `days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`, `registry/`,
 `calendar/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`, `desk-export`,
 `draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`, `check-out/`,
-`calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys), `desk-export/`. Backed
-up: `day-signer/` (700), whose auto ledger must survive a restore.
+`calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up, both 700:
+`day-signer/`, whose auto ledger must survive a restore, and `desk-export/`, whose `export_seq.json` and
+`digest_seq.json` must never go back (a reset export sequence would have the senders refuse every new row as
+`older_than_head` until it climbed back).
 
 ## The edges' rate limit (public-edge, desk-edge)
 

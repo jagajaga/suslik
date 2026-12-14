@@ -30,7 +30,8 @@ desk-gate never does). desk-gate reads both signed export heads, `days-head/` an
 numbers, log heads and validity times, nothing about people. The run-on-demand jobs desk-export and draft-check run in
 the `jobs` profile. Their directories live under `DATA_DIR/circles/`, one writer each; backups leave out what is rebuilt,
 the open asks' clear text, the marks and the component keys (`connectors/platform/circles`), and keep the day
-signer's own state (`day-signer/`: the automatic answers' ledger).
+signer's own state (`day-signer/`: the automatic answers' ledger) and desk-export's (`desk-export/`: its sequence
+counters, which must never go back).
 
 ## On an experimental instance
 

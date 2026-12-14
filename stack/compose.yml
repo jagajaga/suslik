@@ -1314,6 +1314,8 @@ services:
       - ${DATA_DIR}/circles/release:/circles/release
       - ${DATA_DIR}/circles/release-head:/circles/release-head
       - ${DATA_DIR}/circles/digest/export:/circles/digest/export
+      # its own state: export_seq.json and digest_seq.json, counters that must never go back (backed up)
+      - ${DATA_DIR}/circles/desk-export:/circles/desk-export
     networks:
       - graph
     command: ["/app/export.py"]

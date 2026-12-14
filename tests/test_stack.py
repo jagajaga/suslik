@@ -1932,6 +1932,21 @@ def test_no_new_service_writes_the_anchor_and_every_front_desk_directory_has_one
     assert writers["check-out"] == {"draft-check"} and writers["check-in"] == {"desk-core"}
 
 
+
+def test_desk_export_s_own_state_is_kept_and_only_desk_export_mounts_it():
+    """desk-export's state directory (frontdesk/export.py's default state_dir, CIRCLES.md §4 "desk-export/"): its
+    export and digest sequence counters, which must never go back. A reset export_seq after a restore would have the
+    senders refuse every new row as older_than_head, so it is backed up (no exclude names it or a parent), 700, and
+    desk-export alone mounts it, read-write, where export.py looks."""
+    assert ("desk-export", 0o700, True) in init.CIRCLES_DIRS
+    assert not any("desk-export" == e or "desk-export".startswith(e + "/") for e in _circles_excludes())
+    mounts = {n: [m for m in _mounts(n) if m.split(":")[0] == "${DATA_DIR}/circles/desk-export"] for n in SERVICES}
+    assert {n: m for n, m in mounts.items() if m} == {
+        "desk-export": ["${DATA_DIR}/circles/desk-export:/circles/desk-export"]}
+    assert SERVICES["desk-export"]["environment"]["CIRCLES_DIR"] == "/circles"
+    export = open(os.path.join(ROOT, "frontdesk", "export.py"), encoding="utf-8").read()
+    assert 'state_dir = state_dir or os.path.join(circles_dir, "desk-export")' in export
+
 def test_every_new_service_is_hardened():
     for name in DESK_SERVICES + DESK_JOBS:
         svc = SERVICES[name]
@@ -2256,7 +2271,8 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     assert {"queue", "keys", "marks", "check-in", "days", "release", "calendar"} <= set(excludes)
     # what the design keeps: the logs, the policy store, the anchor, the published keys
     kept = {d for d, b in dirs if b}
-    assert {"anchor", "log", "log/content", "desk", "pub", "labels", "day-signer"} <= kept and not kept & set(excludes)
+    assert {"anchor", "log", "log/content", "desk", "pub", "labels", "day-signer", "desk-export"} <= kept \
+        and not kept & set(excludes)
     # desk-core writes its open asks under that very name, and no other service mounts it
     assert f"${{DATA_DIR}}/circles/{P.OPEN_DIR}:/circles/{P.OPEN_DIR}" in _mounts("desk-core")
     assert [n for n in SERVICES if any(f"/circles/{P.OPEN_DIR}" in m for m in _mounts(n))] == ["desk-core"]
