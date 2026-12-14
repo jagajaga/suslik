@@ -2373,6 +2373,30 @@ def test_desk_egress_gives_each_client_its_own_bearer_and_hosts():
                                                   "${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro"]
 
 
+def _desk_egress_argv(env):
+    """desk-egress's compose command, run by a real sh with the proxy swapped for printf: the argv it would get."""
+    import subprocess
+    script = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", SERVICES["desk-egress"]["command"][2]).replace("$$", "$")
+    script = script.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
+    r = subprocess.run(["sh", "-c", script], env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True,
+                       check=True)
+    return r.stdout.splitlines()
+
+
+def test_desk_egress_is_given_each_of_this_server_s_public_names_to_refuse():
+    """The circles spec: desk-egress refuses the server's public IP. Each public name set becomes a --refuse-name (the
+    proxy looks it up itself, tests/test_desk_egress.py); an explicit CX_EGRESS_REFUSE still becomes --refuse."""
+    names = ("SUSLIK_PUBLIC_NAME", "SUSLIK_FALLBACK_NAME", "FEDERATION_PUBLIC_NAME")
+    argv = _desk_egress_argv({"SUSLIK_PUBLIC_NAME": "suslik.example.org", "SUSLIK_FALLBACK_NAME": "fallback.example.net",
+                              "FEDERATION_PUBLIC_NAME": "fed.example.org", "CX_EGRESS_REFUSE": "198.51.100.7/32"})
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--refuse-name"] == [
+        "suslik.example.org", "fallback.example.net", "fed.example.org"]
+    assert argv[argv.index("--refuse") + 1] == "198.51.100.7/32"
+    assert "--refuse-name" not in _desk_egress_argv({"SUSLIK_PUBLIC_NAME": "", "SUSLIK_FALLBACK_NAME": ""})
+    env = SERVICES["desk-egress"]["environment"]
+    assert {k: env[k] for k in names} == {k: f"${{{k}:-}}" for k in names}
+
+
 def _egress_provider() -> str:
     """The one host desk-egress lets desk-llm-proxy reach, as compose's command names it."""
     found = re.findall(r"--allow desk-llm-proxy ([^\s;]+);", SERVICES["desk-egress"]["command"][2])

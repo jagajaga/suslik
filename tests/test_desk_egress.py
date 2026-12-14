@@ -363,32 +363,6 @@ def test_the_heartbeat_says_refusing_all_and_the_healthcheck_fails_on_it(tmp_pat
         cx.parse_args(["--static", "--stack-net", STACK_NET, "--refuse-name", "203.0.113.9"])
 
 
-def _desk_egress_argv(env):
-    """desk-egress's compose command, run by a real sh with the proxy swapped for printf: the argv it would get."""
-    import re
-    import yaml
-    cmd = yaml.safe_load(open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8"))["services"]["desk-egress"]["command"]
-    script = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", cmd[2]).replace("$$", "$")
-    script = script.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
-    r = subprocess.run(["sh", "-c", script], env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True,
-                       check=True)
-    return r.stdout.splitlines()
-
-
-def test_compose_passes_each_of_this_server_s_public_names():
-    argv = _desk_egress_argv({"SUSLIK_PUBLIC_NAME": "suslik.example.org", "SUSLIK_FALLBACK_NAME": "fallback.example.net",
-                              "FEDERATION_PUBLIC_NAME": "fed.example.org", "CX_EGRESS_REFUSE": "198.51.100.7/32"})
-    pairs = [argv[i + 1] for i, a in enumerate(argv) if a == "--refuse-name"]
-    assert pairs == ["suslik.example.org", "fallback.example.net", "fed.example.org"]
-    assert argv[argv.index("--refuse") + 1] == "198.51.100.7/32"                # an explicit list still counts
-    assert "--refuse-name" not in _desk_egress_argv({"SUSLIK_PUBLIC_NAME": "", "SUSLIK_FALLBACK_NAME": ""})
-    import yaml
-    env = yaml.safe_load(open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8"))["services"]["desk-egress"][
-        "environment"]
-    assert {k: env[k] for k in ("SUSLIK_PUBLIC_NAME", "SUSLIK_FALLBACK_NAME", "FEDERATION_PUBLIC_NAME")} == {
-        k: f"${{{k}:-}}" for k in ("SUSLIK_PUBLIC_NAME", "SUSLIK_FALLBACK_NAME", "FEDERATION_PUBLIC_NAME")}
-
-
 @pytest.mark.parametrize("mode", [["--static"], ["--control", "/nonexistent/control.sock"]])
 def test_the_command_line_hands_each_name_to_the_proxy(monkeypatch, mode):
     seen = {}
