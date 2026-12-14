@@ -230,7 +230,7 @@ def test_a_fully_steered_parser_chooses_only_among_allowed_intents(world, text):
     kit, proxy, rec = world
     rec.answers = [json.dumps(STEERED)]
     kit.desk.llm = lambda ask, sig: proxy.parse({"text_obj": ask, "signature": sig})
-    kit.days(kit.person, "2027-01-15", 367)
+    kit.days(kit.person, "2027-01-15", 366)          # the day signer's horizon: today and 365 more days
     ask_id, s, out = kit.ask(text=text[:1000])
     kit.desk.process_pending()
     card, _ = kit.card(ask_id)
@@ -244,10 +244,10 @@ def test_a_fully_steered_parser_chooses_only_among_allowed_intents(world, text):
 def test_ranges_are_clamped_and_the_past_is_never_answered(world):
     kit, proxy, rec = world
     kit.desk.llm = lambda ask, sig: proxy.parse({"text_obj": ask, "signature": sig})
-    kit.days(kit.person, "2027-01-15", 367)
+    kit.days(kit.person, "2027-01-15", 366)          # the day signer's horizon: today and 365 more days
     for rng, want in (({"from": "2026-12-01", "to": "2026-12-31"}, "past"),
                       ({"from": "2026-12-30", "to": "2027-01-16"}, "today"),
-                      ({"from": "2027-01-20", "to": "2031-01-01"}, "ok")):
+                      ({"from": "2027-01-20", "to": "2027-06-30"}, "ok")):
         rec.answers = [json.dumps({**GOOD, "asks": [{**GOOD["asks"][0], "range": rng}]})]
         ask_id, _, _ = kit.ask(text=f"Free {rng['from']}?")
         kit.desk.process_pending()

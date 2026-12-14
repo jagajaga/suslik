@@ -49,6 +49,8 @@ MUTANTS = [
      CORE, "automatic"),
     ("desk-core's own released-log keys go out", "core_decide.py", 'rows_obj = item.pop("_rows_obj")',
      'rows_obj = item["_rows_obj"]', CORE, "bits_out"),
+    ("an automatic answer ignores the day signer's hold", "core_sched.py",
+     'if card["flag"]["obj"].get("auto") is not True:', "if False:", CORE, "day_signer_holds"),
     # desk-core's own checks
     ("a replayed assertion is taken", "core_desk.py", 'if db.one("SELECT 1 FROM replay WHERE key=?", rkey):',
      "if False:", CORE, None),

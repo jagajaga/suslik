@@ -7,12 +7,17 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import sqlite3
 
 import assertion as AS
 import chains as CH
 import compkey
 import core_routes as R
+import daysign as DS
+import export as EX
 import proto as P
+import reader as RD
+import sender as SND
 from core_desk import Desk
 from fdhttp import HttpError
 from frontdesk_kit import Owner
@@ -35,6 +40,22 @@ def _write_key(d, component, priv):
     CH.write_atomic(os.path.join(d, "keys", component, "key"), scalar.encode(), mode=0o600)
 
 
+class _NoGraph:
+    """The graph's Bolt session with no facts and no person nodes: desk-export writes empty quote manifests."""
+
+    def session(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def run(self, q, **kw):
+        return []
+
+
 class Kit:
     def __init__(self, tmp, parse=None):
         self.dir = str(tmp / "circles")
@@ -47,7 +68,12 @@ class Kit:
         self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock)
         self.router = R.owner_router(self.desk)
         self.gate = R.gate_router(self.desk)
-        self.export_seq = 1
+        self.state = str(tmp / "state")
+        self.accepted = {}
+        for c in ("day-signer", "desk-export"):
+            _write_key(self.dir, c, self.owner.comp_keys[c])
+        RD.write_json(os.path.join(self.dir, "registry", "names.json"),
+                      {"v": 1, "at": NOW, "owner": ["alex"], "others": [], "merged": {}})
 
     # -- the parser stand-in: what desk-llm-proxy returns
     def llm(self, ask, signature):
@@ -138,40 +164,91 @@ class Kit:
                            router=self.gate)
         return ask_id, s, out
 
-    # -- the release store, as the day signer writes it
-    def days(self, person, start, n, state="busy", precision="free_busy_day", not_after=None):
-        """The day signer's rows from today (its manifest's `from` is always today) to start + n - 1."""
-        k = self.owner.comp_keys["day-signer"]
-        st = self.owner.state()
-        na = not_after or self.clock() + 2 * 3600_000
-        today = dt.datetime.fromtimestamp(self.clock() / 1000, dt.timezone.utc).date()
-        d0 = dt.date.fromisoformat(start)
-        assert d0 >= today, "the day signer never writes a day before today"
-        for i in range((d0 - today).days + n):
-            d = (today + dt.timedelta(days=i)).isoformat()
-            obj = {"v": 1, "k": "day", "id": f"d:{person}:{d}", "person": person, "precision": precision,
-                   "date": d, "state": state, "segs": None, "export_seq": self.export_seq, "heads": dict(st.heads),
-                   "not_after": na}
-            CH.write_atomic(os.path.join(self.dir, "days", person, f"{d}.json"),
-                            json.dumps(compkey.sign_obj(k, "day-signer", "row", obj)).encode())
-        last = (d0 + dt.timedelta(days=n - 1)).isoformat()
-        man = {"v": 1, "k": "manifest", "person": person, "export_seq": self.export_seq, "heads": dict(st.heads),
-               "not_after": na, "from": today.isoformat(), "to": last, "trips": [], "quotes": [],
-               "quote_stats": {}}
-        CH.write_atomic(os.path.join(self.dir, "days", person, "manifest.json"),
-                        json.dumps(compkey.sign_obj(k, "day-signer", "manifest", man)).encode())
-        head = {"v": 1, "k": "head", "signer": "day-signer", "export_seq": self.export_seq, "heads": dict(st.heads),
-                "at": self.clock(), "not_after": na}
-        CH.write_atomic(os.path.join(self.dir, "days", "head.json"),
-                        json.dumps(compkey.sign_obj(k, "day-signer", "head", head)).encode())
+    # -- the release store, written by the real writers (frontdesk/daysign.py, frontdesk/export.py) so it cannot drift
+    CAL = "cal-mine@example.test"
 
-    def flag(self, person, rng, flag=False):
-        k = self.owner.comp_keys["day-signer"]
-        obj = {"v": 1, "k": "flags", "person": person, "from": rng["from"], "to": rng["to"], "flag": flag,
-               "export_seq": self.export_seq, "heads": dict(self.owner.state().heads),
-               "not_after": self.clock() + 2 * 3600_000}
-        CH.write_atomic(os.path.join(self.dir, "days", "flags", f"{person}_{rng['from']}_{rng['to']}.json"),
-                        json.dumps(compkey.sign_obj(k, "day-signer", "flags", obj)).encode())
+    def _calendar(self, busy: list, until: str, at: int, labelled_by: str = "owner") -> None:
+        """The owner's calendar as scripts/calendar-export.py writes it, classified and looked at: an event of his own
+        over the morning and afternoon of each busy day (busy, but no run of fully busy days for the flag rule)."""
+        evs = [{"account": "personal", "calendar_id": self.CAL, "id": f"ev-{d}", "uid": f"ev-{d}", "start": f"{d}T08:00:00Z",
+                "end": f"{d}T18:00:00Z", "all_day": False,
+                "status": "confirmed", "organizer_self": True, "event_type": "default", "transparency": "opaque",
+                "self_response": "accepted", "updated": "1", "assistant": False, "others": 0,
+                "summary": "Invented event", "location": "", "time_zone": "UTC"} for d in busy]
+        d = os.path.join(self.dir, "calendar")
+        RD.write_json(os.path.join(d, "calendars.json"), {
+            "calendars": [{"account": "personal", "id": self.CAL, "name": "Mine", "access_role": "owner"}],
+            "fetched_at": at, "until": until})
+        CH.write_atomic(os.path.join(d, "events.jsonl"), "".join(json.dumps(e) + "\n" for e in evs).encode())
+        st = self.owner.state()
+        ch = DS.changes_state(st, self.dir)
+        if not ch.get("home"):
+            self.owner.commit("changes", "home.set", "home", {"sha": self._content(json.dumps({"tz": "UTC",
+                                                                                                 "days": {}}))})
+        h = DS.calendar_hash(self.CAL)
+        if (ch.get("classes") or {}).get(h) is None:
+            self.owner.commit("changes", "calendar.classify", f"calendar:{h}", {"calendar": h, "class": "mine"})
+        self.owner.commit("changes", "calendar.seen", "seen",
+                          {"items": [[e["id"], e["updated"], DS.event_sha(e)] for e in evs]})
+        # contour-label's snapshot: the owner himself put each event in an open contour, so no pattern holds back
+        # an automatic answer (daysign.model_labelled)
+        if "ct_open" not in SND.release_state(self.owner.state()).contours:
+            self.owner.commit("release", "contours.set", "contours", {"contours": [
+                {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+                 "deleted": False}]})
+        path = os.path.join(self.dir, "labels", "labels.db")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        db = sqlite3.connect(path)
+        db.execute("CREATE TABLE IF NOT EXISTS label(kind TEXT, key TEXT, contours TEXT, conf REAL, "
+                   "mentions_others INTEGER, by TEXT)")
+        db.execute("DELETE FROM label")
+        db.executemany("INSERT INTO label VALUES('event', ?, '[\"ct_open\"]', 1.0, 0, ?)",
+                       [(e["id"], labelled_by) for e in evs])
+        db.commit()
+        db.close()
+
+    def _content(self, text: str) -> str:
+        raw = P.dcbor({"salt": P.b64u(os.urandom(16)), "text": text})
+        h = P.hx(raw)
+        CH.write_atomic(os.path.join(self.dir, "log", "content", f"{h}.cbor"), raw)
+        return h
+
+    def _accept_heads(self) -> None:
+        """A first run finds no marks; the owner's app signs the current heads once (PROTOCOL.md §4)."""
+        st = self.owner.state()
+        self.owner.commit("release", "heads.accept", "heads.accept",
+                          {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}}, ts=self.clock() + 1)
+
+    def release_run(self, at: int | None = None) -> None:
+        """One day-signer run and one desk-export run at `at` (default now), as their timers start them."""
+        at = at or self.clock()
+        for name, run in (("day-signer", lambda: DS.run(self.dir, at, state_dir=os.path.join(self.state, "ds"))),
+                          ("desk-export", lambda: EX.run(self.dir, _NoGraph(), at,
+                                                         state_dir=os.path.join(self.state, "ex")))):
+            try:
+                run()
+            except RD.NotReady:
+                if os.path.exists(os.path.join(self.dir, "marks", name, "restored.json")) and \
+                        not self.accepted.get(name):
+                    self._accept_heads()
+                    self.accepted[name] = True
+                    run()
+                else:
+                    raise
+
+    def days(self, person, start, n, state="busy", at=None, labelled_by="owner"):
+        """The owner's calendar busy (state "busy") or empty ("free") from start for n days, then a
+        real run: rows from today (the manifest's `from`) to start + n - 1 for every person in a circle."""
+        at = at or self.clock()
+        d0 = dt.date.fromisoformat(start)
+        busy = [(d0 + dt.timedelta(days=i)).isoformat() for i in range(n)] if state == "busy" else []
+        self._calendar(busy, (d0 + dt.timedelta(days=n - 1)).isoformat(), at, labelled_by)
+        self.release_run(at)
+
+    def flag(self, person, rng, at=None):
+        """desk-core's flag request for a range, and the day signer's next run answering it (`flag`, `auto`)."""
+        CH.write_atomic(os.path.join(self.dir, "check-in", "flags", f"{person}_{rng['from']}_{rng['to']}"), b"")
+        self.release_run(at)
 
     def card(self, ask_id):
         card, _, sha = self.desk.load_card(ask_id)

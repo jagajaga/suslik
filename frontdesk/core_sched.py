@@ -145,6 +145,8 @@ def _auto_blocker(card: dict, v: F.View, circle: str) -> str | None:
         return "today"
     if card["flag"] is None or card["flag"]["obj"].get("flag"):
         return "blocking"
+    if card["flag"]["obj"].get("auto") is not True:    # the day signer's: unsorted or model-labelled patterns
+        return "auto_blocked"
     for p in card["parts"]:                   # only at the circle's own precision: a widening falls back
         if (pol.get("intents") or {}).get(p["intent"]) != p["precision"]:
             return "policy_precision"

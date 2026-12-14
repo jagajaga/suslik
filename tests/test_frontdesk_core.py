@@ -121,7 +121,7 @@ def test_a_policy_without_the_intent_drafts_nothing_and_offers_remember(kit):
 
 def test_a_stale_or_missing_release_store_drafts_nothing(kit):
     kit.setup_person()
-    kit.days(kit.person, "2027-01-20", 3, not_after=NOW - 1)
+    kit.days(kit.person, "2027-01-20", 3, at=NOW - 3 * 3600_000)      # its rows lapsed an hour ago
     ask_id, _, _ = kit.ask()
     kit.desk.process_pending()
     card, _ = kit.card(ask_id)
@@ -161,8 +161,10 @@ def sender_state(kit, ask_id):
     import sender as SND
     st = CH.verify(kit.dir)
     o = {"asker": kit.asker, "ask": kit.desk.read_open(ask_id)["ask"] if kit.desk.read_open(ask_id) else None}
-    heads = {"day-signer": json.load(open(os.path.join(kit.dir, "days", "head.json")))}
-    return SND.SenderState(rel=SND.release_state(st), heads=heads, channel="link", asks={ask_id: o})
+    heads = {"day-signer": json.load(open(os.path.join(kit.dir, "days", "head.json"))),
+             "desk-export": json.load(open(os.path.join(kit.dir, "release-head", "head.json")))}
+    return SND.SenderState(rel=SND.release_state(st), heads=heads, channel="link", asks={ask_id: o},
+                           chains=SND.GATE_CHAINS)
 
 
 def test_the_sender_accepts_what_desk_core_hands_it(kit):
@@ -481,6 +483,26 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     bad["rows"][0]["obj"]["state"] = "free"
     assert not SND.check_outbound(bad, state, ledger, NOW).ok
     assert kit.desk.load_card(second) is None                 # decided: its open text is gone
+
+
+def test_an_automatic_answer_falls_back_when_the_day_signer_holds_it(kit):
+    """A pattern the owner never labelled himself (the day signer's flag says auto: false) keeps the ask a card."""
+    import core_sched as S
+    (s, out), _ = kit.decide(kit.decision_leaves(ready_ask(kit)))
+    assert out["results"][0]["state"] == "queued", out
+    kit.days(kit.person, "2027-01-20", 3, labelled_by="model")
+    second, s, out = kit.ask(text="And on the 22nd?")
+    kit.desk.process_pending()
+    card, _ = kit.card(second)
+    assert card["flag"]["obj"]["flag"] is False and card["flag"]["obj"]["auto"] is False
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", kit.signed([
+        ("release", "auto_switch.set", f"auto:{kit.circle}:availability",
+         {"circle": kit.circle, "intent": "availability", "on": True})]))
+    assert s == 200, out
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []
+    day = kit.desk.today(kit.desk.home_tz()).isoformat()
+    assert [x["reason"] for x in kit.desk.db.meta(f"auto_summary:{day}")["fell_back"]] == ["auto_blocked"]
+    assert kit.card(second)[0] is not None
 
 
 def test_desk_core_publishes_its_heads_for_the_readers_trigger(kit):
