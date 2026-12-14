@@ -3,6 +3,29 @@
 Everything CI checks can be run on your own machine with the same commands. You need
 `docker`, `git`, `make` and `python3` (3.11 or newer).
 
+## Three tiers
+
+A change is checked three times, each tier slower and wider than the one before:
+
+1. **Before every push, on your machine: `scripts/ci-local`** (seconds to about two minutes).
+   It takes the files changed since the merge base with the pull request's base branch
+   (`origin/main` when there is none), uncommitted edits included, asks CI's planner
+   (`scripts/ci-changes.py`) what they touch, and runs only what can see them: ruff, the
+   vocabulary, pins, docs and workflows checks, gitleaks on the branch's commits, the pytest
+   files and node tests that name or import a changed file, and the tests that walk the whole
+   tree, within a time budget. It needs Python and node, never Docker. The first line is the
+   verdict, then each failing test with its first error lines; the full log is in
+   `.git/.../ci-local/last.log`. The pre-push hook runs it: `scripts/ci-local --install-hook`
+   once per clone (all its worktrees share the hook; the hook that was there keeps running
+   first). A failure stops the push. A failure your branch did not cause: push with
+   `CI_LOCAL_SKIP='<why>'` set; the reason is logged for the owner (`.git/ci-local-skips.log`).
+2. **On every push: the fast CI.** What tier 0 cannot do: every test shard, Python 3.11 and
+   3.12, shellcheck and actionlint, the builds and suites that need Docker, Lean or a browser.
+3. **The full CI, when the pull request is labelled `full-ci` or marked ready for review.**
+   Merging waits for a green **CI verdict** on the pull request's head commit.
+
+`scripts/ci-local --plan` prints what it would run, and `--json` the report as JSON.
+
 ## The checks
 
 ```
