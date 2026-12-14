@@ -556,6 +556,21 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     at most 6 distinct moments in any 24 hours; it delivers at that moment exactly, never at a slot.
   - An automatic answer in `GET /v1/asks` is `{auto: true, ask_sha256, body: {text}, switches: [page form], parse,
     flag, rows, bind, cosig}`, `parse`, `flag` and each row `{obj, sig, by}`, `bind` and `cosig` as above.
+  - **The invite link** is `https://<asker host>/#i=<asker>&t=<token>&f=<fingerprint>`, with `&n=<name>` optional.
+    It is all in the fragment, so no server receives it or logs it, and the page takes it out of the address bar.
+    `i` is the asker id (`[A-Za-z0-9_\-:.]{1,80}`), `t` base64url of the 16-byte invite token, `f` the hex
+    fingerprint. `n` is the owner's display name as his app had it, as base64url (no padding) of its UTF-8, cleaned
+    by the writer and again by the reader with one rule (`vectors/invite_name.json`):
+    1. drop every code point of general category Cc, Zl or Zp, and the Bidi_Control set (U+061C, U+200E, U+200F,
+       U+202A to U+202E, U+2066 to U+2069); other format characters (ZWJ among them) stay;
+    2. trim White_Space code points at both ends;
+    3. keep at most the first 64 extended grapheme clusters (UAX #29);
+    4. while its UTF-8 is over 512 bytes, drop the last cluster.
+
+    An empty result leaves `n` out, and a link without it opens as before. The page ignores an `n` over 4096
+    characters, not base64url or not UTF-8. Anyone can forge a link, so the page treats `n` as the link's word
+    only: it shows it as plain text with `asker.name_from_link` until the asker signs in, and from then on only the
+    owner-signed `owner.name`, never both.
   - **What the page binds to.** It pins two things from its invite link, and only from there: the genesis
     `fingerprint` and the `asker` id; a session never changes either. At ask time it keeps `{id, ask, h}` with
     `h = ask_sha256(ask)`. An answer is matched to its ask by `id` alone and checked against that `h` and the pinned
