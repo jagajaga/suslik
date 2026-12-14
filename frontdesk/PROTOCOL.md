@@ -355,3 +355,20 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   holds a contour key.
 - **desk-core → desk-llm** on `desk-llm`: `POST /v1/parse` with the same body. desk-llm forwards it to the proxy in a
   fresh worker per request.
+
+## 14. Adding a device, and the audit key's wrap
+
+- **The relay.** The new device makes its approver key (P-256, signing) and a P-256 key-agreement key (the Secure
+  Enclave; on Android a Keystore `PURPOSE_AGREE_KEY` key). It shows a fresh 128-bit secret as a typed code (§4) or
+  QR, and posts `POST /api/v1/approvers/pending {pub, agree_pub, mac}`, where `mac` = base64url(HMAC-SHA256(secret,
+  "suslik-approver-v1" ‖ dCBOR({pub, agree_pub}))).
+- **The enrolled device** types or scans the code, fetches the entry, checks `mac`, shows both fingerprints for
+  comparison, and signs `approver.add {key, pub, kind: "hardware", audit_wrap}`. It then posts the pins with
+  `POST /api/v1/approvers/pending/pins {pins: {fingerprint}, mac}`, where `mac` = HMAC(secret, "suslik-pins-v1" ‖
+  dCBOR(pins)), and the new device reads them back with `GET`. The gateway and desk-core only relay, and each entry
+  expires after 15 minutes, single use.
+- **`audit_wrap`** = base64url of HPKE base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, to
+  `agree_pub`. `info` is "suslik-audit-wrap-v1", `aad` is empty, and the output is `enc ‖ ct`. The plaintext is
+  dCBOR({audit_seeds: [hex, newest last]}). A device keeps its own copy wrapped by its own hardware key.
+- **Recovery blob pins** are `{components: hex(H(dCBOR(genesis.components))), recovery_pub}`, not the genesis
+  fingerprint, which would be circular because the genesis carries `blob_sha256`.
