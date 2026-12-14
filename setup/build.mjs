@@ -14,7 +14,7 @@ const fail = (msg) => { throw new Error(msg); };
 const sha256b64 = (text) => createHash('sha256').update(text, 'utf8').digest('base64');
 
 function parseArgs(argv) {
-  const flags = new Set(['--prerelease']);
+  const flags = new Set(['--prerelease', '--allow-dirty']);
   const values = new Set(['--release', '--setup-sha256', '--setup-url', '--out', '--gate-dir', '--commit']);
   const args = {};
   for (let i = 0; i < argv.length; i++) {
@@ -223,6 +223,14 @@ export function build(argv) {
   ].join('; ');
 
   const { sha, dirty } = gitStamp(args);
+  // A page people download says the commit it is built from, and nothing else: never "+dirty". A release build comes
+  // from a clean tree (or names its commit, as release-draft.yml does); --allow-dirty is for the tests' own test
+  // releases (v0.0.0-test, a pre-release form) built in a working tree, never for a release.
+  if (release !== null && /dirty/i.test(release)) fail(`--release must not say dirty, got ${release}`);
+  if (release !== null && dirty) {
+    if (!args['allow-dirty']) fail('a release page is built from a clean commit: commit your changes first, or name the commit with --commit');
+    if (!/-/.test(release)) fail(`--allow-dirty is for test builds, never for a release (${release})`);
+  }
   const stamp = `Built from <a href="https://github.com/jagajaga/suslik/tree/${sha}">${sha.slice(0, 12)}${dirty ? '+dirty' : ''}</a>`;
   const info = {
     release,
@@ -244,6 +252,7 @@ export function build(argv) {
   const html = readFileSync(join(here, 'index.html'), 'utf8')
     .replace(/\{\{([A-Z_]+)\}\}/g, (_, k) => parts[k] ?? fail(`index.html: unknown placeholder {{${k}}}`));
 
+  if (release !== null && !args['allow-dirty'] && html.includes('+dirty')) fail('the release page says +dirty');
   const out = resolve(args.out ?? join(here, 'dist/suslik-setup.html'));
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, html);

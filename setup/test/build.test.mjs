@@ -93,6 +93,43 @@ test('the git stamp is the real HEAD and marks a dirty tree', () => {
   assert.ok(readFileSync(out, 'utf8').includes(`>${head.slice(0, 12)}${dirty ? '+dirty' : ''}</a>`));
 });
 
+// A release page never says "+dirty": built in a tree with changes, a release is refused unless it names its commit
+// (as release-draft.yml does); the tests' own test releases may say so with --allow-dirty, a release never.
+test('a release page is built from a clean commit and never says dirty', () => {
+  const probe = join(setupDir, `zz-dirty-probe-${process.pid}.txt`);
+  const rel = ['--release', 'v1.2.3', '--setup-sha256', '0'.repeat(64), '--setup-url', 'https://example.org/setup.sh'];
+  const own = (extra, out) => spawnSync('node', [join(setupDir, 'build.mjs'), '--gate-dir', gateDir, '--out', join(work, out), ...extra], { encoding: 'utf8' });
+  writeFileSync(probe, 'a change\n');
+  try {
+    const r = own(rel, 'dirty-release.html');
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /a release page is built from a clean commit/);
+    const forced = own([...rel, '--allow-dirty'], 'dirty-forced.html');
+    assert.notEqual(forced.status, 0, 'never for a release');
+    assert.match(forced.stderr, /--allow-dirty is for test builds/);
+    const test = own(['--release', 'v0.0.0-test', '--setup-sha256', '0'.repeat(64), '--setup-url', 'https://example.org/setup.sh', '--allow-dirty'], 'dirty-test.html');
+    assert.equal(test.status, 0, test.stderr);
+    assert.ok(readFileSync(join(work, 'dirty-test.html'), 'utf8').includes('+dirty</a>'), 'a test build says what it is');
+    // with its commit named, as release-draft.yml builds it: the stamp is that commit, clean
+    const named = run(join(setupDir, 'build.mjs'), ['--out', join(work, 'named.html'), ...rel]);
+    assert.equal(named.status, 0, named.stderr);
+    const page = readFileSync(join(work, 'named.html'), 'utf8');
+    assert.doesNotMatch(page, /\+dirty/);
+    assert.ok(page.includes('"dirty":false'), 'its build info says clean');
+  } finally {
+    rmSync(probe, { force: true });
+  }
+  const said = run(join(setupDir, 'build.mjs'), ['--out', join(work, 'said.html'), '--release', 'v1.2.3-dirty', '--setup-sha256', '0'.repeat(64), '--setup-url', 'https://example.org/setup.sh']);
+  assert.notEqual(said.status, 0);
+  assert.match(said.stderr, /must not say dirty/);
+});
+
+test('the release workflow names the commit it builds the page from', () => {
+  const wf = readFileSync(join(setupDir, '../.github/workflows/release-draft.yml'), 'utf8');
+  assert.match(wf, /node setup\/build\.mjs --release "v\$VERSION" --commit "\$GITHUB_SHA"/);
+  assert.doesNotMatch(wf, /--allow-dirty/);
+});
+
 test('two builds are byte-identical', () => {
   assert.equal(buildTo('one.html'), buildTo('two.html'));
 });

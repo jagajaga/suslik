@@ -669,6 +669,31 @@ def make_connector_dirs(state: str, uid: int, gid: int, home: str | None = None)
     return out
 
 
+def make_circles_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
+    """`<DATA_DIR>/circles` (docs/CIRCLES.md §4): one writer per directory, made here before Docker makes them as root.
+    core/ (700) and defs/ are the gateway's, labels/ the labelling job's, bearer/ holds the token graph-tools's
+    /circles routes take from the gateway (made once, 0640; the assistant never mounts it). Every installation has
+    them: the gateway and graph-tools mount them whether circles is on or not. As root they are handed to uid:gid."""
+    out = []
+    root = os.path.join(data_dir, "circles")
+    for sub, mode in (("", 0o755), ("core", 0o700), ("defs", 0o755), ("labels", 0o755), ("bearer", 0o750)):
+        path = os.path.join(root, sub) if sub else root
+        os.makedirs(path, mode=mode, exist_ok=True)
+        os.chmod(path, mode)
+        if os.getuid() == 0:
+            os.chown(path, uid, gid)
+        out.append(path)
+    token = os.path.join(root, "bearer", "token")
+    try:
+        with open(token, encoding="utf-8") as f:
+            has = bool(f.read().strip())
+    except FileNotFoundError:
+        has = False
+    if not has:
+        write_private(token, pysecrets.token_hex(32), mode=0o640)
+    return out
+
+
 def own_private_dir(d: str, uid: int, gid: int) -> str:
     """`d` made (700) for the installation's user: as root, a directory root owns (Docker makes a missing bind source as
     root) is handed to uid:gid. As that user, a directory someone else owns is left as it is and the reason returned,
@@ -905,6 +930,8 @@ def main(argv: list[str]) -> int:
     # before Docker makes the missing ones as root (make_connector_dirs)
     make_connector_dirs(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
                         int(get("PUID") or 1000), int(get("PGID") or 1000), home=os.path.join(get("DATA_DIR"), "home"))
+    # circles: the gateway's store and definitions, the labelling job's labels, graph-tools's bearer (make_circles_dirs)
+    make_circles_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
     moved = make_roster_dir(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
                             int(get("PUID") or 1000), int(get("PGID") or 1000), ROOT)
     if moved:

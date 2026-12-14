@@ -141,10 +141,22 @@ test('each service to finish in the app is one Inbox item that opens its own pag
   assert.deepEqual(connectNotices(['nope']), []);
 });
 
+test('a module the apps cannot add yet is an item that opens its guide; Fireflies opens Settings ▸ Connections', () => {
+  const n = setupNotices({ graphState: 'on', connectInApp: ['obsidian', 'fireflies', 'linkedin'] });
+  assert.deepEqual(n.map((x) => [x.title, x.target, x.dedupe]), [
+    ['Finish connecting Obsidian sync', 'https://github.com/jagajaga/suslik/blob/main/docs/modules/sync.md', 'setup-connect-obsidian'],
+    ['Finish connecting Fireflies', 'suslik://settings/connections', 'setup-connect-fireflies'],
+    ['Finish connecting LinkedIn', 'https://github.com/jagajaga/suslik/blob/main/docs/examples/owner-modules/linkedin/README.md', 'setup-connect-linkedin'],
+  ]);
+  assert.match(n[0].body, /^On the setup page you chose to connect Obsidian sync\. The apps cannot add it yet: it is added on your server\. Tap to open its guide\. /);
+  assert.match(n[1].body, /Switch meeting notes on there/);
+});
+
 test('every page a service to finish opens is one the Inbox takes and the apps open', () => {
   const inbox = new Inbox({ db: openDb(':memory:'), limits: { minute: 100, hour: 100 } });
   for (const [id, c] of Object.entries(CONNECT_IN_APP)) {
-    assert.match(c.target, /^suslik:\/\/settings\/(google-setup|memory-import|connections-(telegram|whatsapp|bot|tailnet)|ext-[a-z-]+)$/, id);
+    if (c.guide) assert.match(c.target, /^https:\/\/github\.com\/jagajaga\/suslik\/blob\/main\/docs\/[A-Za-z/-]+\.md$/, id);
+    else assert.match(c.target, /^suslik:\/\/settings\/(connections|google-setup|memory-import|connections-(telegram|whatsapp|bot|tailnet)|ext-[a-z-]+)$/, id);
     assert.ok(inbox.create(1, { title: 'x', target: c.target }).item, id);
   }
 });

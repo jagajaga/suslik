@@ -19,7 +19,7 @@
 #                     by digest, and images.lock (the digests) goes into the tarball and beside it, so
 #                     a server pulls exactly those (scripts/images_lock.py); the packages stay private
 #                     until release day makes them public (scripts/release/flip.py).
-# A run that fails once the draft exists deletes that draft.
+# A run that fails (or is cancelled by a newer upstream build) once the draft exists deletes that draft.
 # When the tree has the page, the run first re-checks every proof of the gate (setup/gate) and builds
 # gate.wasm and connect-src.txt exactly as setup.yml's gate job does, caching only the toolchains and
 # never .lake, so the released page always comes from a freshly proven gate.
@@ -97,6 +97,9 @@ jobs:
       attestations: write
     with:
       release: v${{ inputs.version }}
+      # an upstream build (one per green push to main) reuses the build cache, which the nightly from-scratch
+      # build refreshes; a release made by hand is built from scratch
+      cached: ${{ inputs.upstream }}
 
   assets:
     name: build the assets, create the release
@@ -331,7 +334,7 @@ jobs:
       # next run would refuse it). Only this run's draft: never a release that existed before (the
       # version check fails on one, and that failure must not delete it), never a published one.
       - name: Delete the unfinished draft
-        if: failure() && steps.draft.outputs.made == 'true'
+        if: (failure() || cancelled()) && steps.draft.outputs.made == 'true'
         run: |
           set -euo pipefail
           if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then

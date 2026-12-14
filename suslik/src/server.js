@@ -34,6 +34,7 @@ import { registerUpdates } from './updates.js';
 import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
+import { Contours, registerContours } from './contours.js';
 import { registerLive } from './live.js';
 import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
@@ -200,7 +201,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, contours = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -349,7 +350,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   // Digital Asset Links: the app's release certificate (link handling; SUSLIK_ANDROID_CERT_SHA256 overrides it) and,
   // for passkeys, SUSLIK_APP_CERT_SHA256.
   app.get('/.well-known/assetlinks.json', async () => [
-    ...assetLinks(config.androidCertSha256),
+    ...assetLinks(config.androidCertSha256, { experimental: config.appReleases.channel === 'experimental' }),
     ...(config.appCertSha256.length ? [{
       relation: ['delegate_permission/common.get_login_creds'],
       target: { namespace: 'android_app', package_name: config.appPackage, sha256_cert_fingerprints: config.appCertSha256 },
@@ -365,7 +366,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
 
   // The QR code's landing page: static, never reads or spends the code (a link preview must not).
   app.get('/pair', async (req, reply) => {
-    const { html, styleHash } = pairPage({ origin: config.publicOrigin, code: req.query?.code, userAgent: req.headers['user-agent'] });
+    const { html, styleHash } = pairPage({ origin: config.publicOrigin, code: req.query?.code, userAgent: req.headers['user-agent'],
+      experimental: config.appReleases.channel === 'experimental', basePath: config.basePath });
     return reply
       .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
       .header('Referrer-Policy', 'no-referrer')
@@ -859,6 +861,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     const memorySources = sources || new Sources({ dir: config.sourcesDir, graphs, memoryImport: theImport, transcription });
     if (!sources && fs.existsSync(path.join(config.sourcesDir, 'status.json'))) memorySources.warm();
     registerSources(api, memorySources);
+    // Memory ▸ Contours (src/contours.js; circles phase 1, docs/CIRCLES.md §5): his own labels, the review, statements.
+    registerContours(api, contours || new Contours({ dir: config.circles?.dir, graphTools: config.graphTools?.url, bearerFile: config.circles?.bearerFile, log: requestLog || (() => {}) }));
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };

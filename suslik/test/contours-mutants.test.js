@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Every guard of Memory ▸ Contours (src/contours.js) can fail: each mutant copies src/ and test/ inside the package (so
+// its dependencies resolve), breaks one rule in the copy of src/contours.js, and test/contours.test.js must then fail.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const MUTANTS = [
+  ['merge keeps never_out of either', 'a.never_out || b.never_out ? 1 : 0', 'b.never_out ? 1 : 0'],
+  ['merge allows quoting only if both did', 'a.quotable_ok && b.quotable_ok ? 1 : 0', 'a.quotable_ok || b.quotable_ok ? 1 : 0'],
+  ['merge voids both contours\' marks', 'this.voidMarks([a.id, b.id]);', ''],
+  ['a split never inherits quotable_ok', ".run(newId('ct_'), p.name, p.description, rank, p.never_out, 0, seq, 'split', at, at);", ".run(newId('ct_'), p.name, p.description, rank, p.never_out, a.quotable_ok, seq, 'split', at, at);"],
+  ['a stale version is refused', 'if (Number(v) !== c.version) throw', 'if (false) throw'],
+  ['a new description raises the version', "const version = c.version + (set.description != null ? 1 : 0);", 'const version = c.version;'],
+  ['a later contour queues every item', "? 'add' : 'proposal';", "? 'proposal' : 'proposal';"],
+  ['statements are about him only', 'if (check.names_someone) throw', 'if (false) throw'],
+  ['a quote of a fact about someone else is refused', "if (a.do === 'quote' && !r.quote?.ok)", 'if (false)'],
+  ['an answer to a changed item is stale', 'if (!r || !r.current) { stale.push(a.ref); continue; }', 'if (!r) { stale.push(a.ref); continue; }'],
+  ['the changes chain', '.run(seq, op, JSON.stringify(body), by, at, h.hash, sha(', '.run(seq, op, JSON.stringify(body), by, at, GENESIS, sha('],
+  ['the log keeps statements out', "this.change('statement.add', { text: sha(s.text),", "this.change('statement.add', { text: s.text,"],
+  ['a deleted floor contour unconfirms the source', '.filter((f) => JSON.parse(f.contours).some((id) => !live.has(this.resolve(id)))).map((f) => f.source));', '.filter(() => false).map((f) => f.source));'],
+  ['only the owner', "if (req.device.user_id !== 1) return reply.code(403)", 'if (false) return reply.code(403)'],
+];
+
+function runCopy (mutate) {
+  const dir = fs.mkdtempSync(path.join(PKG, '.mutant-'));
+  try {
+    for (const d of ['src', 'assets', 'connectors']) fs.cpSync(path.join(PKG, d), path.join(dir, d), { recursive: true });
+    fs.cpSync(path.join(PKG, 'test'), path.join(dir, 'test'), { recursive: true, filter: (p) => !/mutants/.test(path.basename(p)) });
+    if (mutate) mutate(path.join(dir, 'src', 'contours.js'));
+    // a test runner of its own, reporting in TAP (inside node --test a child would otherwise report to this one)
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    return spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(dir, 'test', 'contours.test.js')], { encoding: 'utf8', timeout: 120_000, env });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('the unbroken copy passes, so a failing mutant run means the mutant', () => {
+  const r = runCopy(null);
+  assert.equal(r.status, 0, r.stdout.slice(-2000));
+  assert.match(r.stdout, /# pass [1-9]\d*\n# fail 0/);
+});
+
+for (const [guard, from, to] of MUTANTS) {
+  test(`mutant: ${guard}`, () => {
+    const r = runCopy((file) => {
+      const text = fs.readFileSync(file, 'utf8');
+      assert.equal(text.split(from).length, 2, `the mutant's text is in src/contours.js once: ${from}`);
+      fs.writeFileSync(file, text.replace(from, to));
+    });
+    assert.notEqual(r.status, 0, `no test caught the mutant: ${guard}`);
+    assert.match(r.stdout, /# fail [1-9]/, `the copy did not run its tests: ${r.stdout.slice(-1000)}`);
+  });
+}

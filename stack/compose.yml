@@ -303,9 +303,16 @@ services:
       PEOPLE_DB: /people-db/people.db
       PEOPLE_REGISTRY_CODE: /people-registry
       CONNECTORS_REGISTRY_FILE: /connectors/registry.json
+      # Memory ▸ Contours (circles_api.py): the owner's definitions and the labels, read-only; the routes take the
+      # gateway's bearer, which the assistant (also on `suslik`) does not hold. No bearer file: the routes answer 404.
+      CIRCLES_DIR: /circles
+      CIRCLES_BEARER_FILE: /circles-bearer/token
     volumes:
       - *config
       - ./graphiti-feeder:/graphiti-feeder:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/bearer:/circles-bearer:ro
       - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:ro
       - ./openclaw/skills/people-registry:/people-registry:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people-db
@@ -798,6 +805,9 @@ services:
       SUSLIK_MAC_TOOLS_TOKEN_FILE: ${SUSLIK_MAC_TOOLS_TOKEN_FILE:-}
       SUSLIK_ELEVENLABS_KEY_FILE: ${SUSLIK_ELEVENLABS_KEY_FILE:-}
       GRAPH_TOOLS_URL: http://graph-tools:8000
+      # Memory ▸ Contours (src/contours.js; docs/CIRCLES.md): /circles when the instance turns circles on; empty: off.
+      SUSLIK_CIRCLES_DIR: ${SUSLIK_CIRCLES_DIR:-}
+      SUSLIK_CIRCLES_BEARER_FILE: /circles-bearer/token
       # Tidy up's embedder (src/tidy.js); empty: off. It must be reachable on one of this service's networks.
       SUSLIK_EMBEDDER_URL: ${SUSLIK_EMBEDDER_URL:-}
       SUSLIK_VAULT_DIR: /vault
@@ -847,6 +857,11 @@ services:
       - ${SETUP_STATE_DIR:-/var/lib/suslik-setup}/paired.d:/setup-paired
       - ${DATA_DIR}/suslik/data:/data
       - ${DATA_DIR}/suslik/keys:/keys
+      # circles: its store and the definitions it publishes (its own), the labelling job's output (read-only)
+      - ${DATA_DIR}/circles/core:/circles/core
+      - ${DATA_DIR}/circles/defs:/circles/defs
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/bearer:/circles-bearer:ro
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/media/inbound/suslik:/uploads
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/media:/oc-media:ro
@@ -1345,6 +1360,59 @@ services:
       PYTHONUNBUFFERED: "1"
     entrypoint: ["uv", "run", "--no-sync", "python", "/feeder/connectors_feeder.py"]
 
+  # contour-label (graph-tools/contour_label.py; docs/CIRCLES.md §5): labels the owner's memory with his own contours,
+  # one item per model call, under its own daily budget; proposes his starter set and source floors. A one-off run
+  # started by ./contour-label.sh (config/jobs.toml). Bolt and the graph's model, as the feeders have; it reads his
+  # definitions and writes only labels/ and its own state. It never edits a fact.
+  contour-label:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
+    # run only (`docker-compose run contour-label`), like the feeders: no `up` starts it, here or on an experimental
+    # instance (which runs it through scripts/experimental.py label)
+    profiles: ["feeder"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 1g
+    cap_drop:
+      - ALL
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/graph.env
+        required: false
+    volumes:
+      - *config
+      - ./graphiti-feeder:/graphiti-feeder:ro
+      - ./suslik/meetings/server/app/claude_subscription.py:/feeder-lib/claude_subscription.py:ro
+      - ${OPENCLAW_CONFIG_DIR:-./openclaw}/state:/oc-state:ro
+      - ./data/graph-subcap:/subcap
+      - ${DATA_DIR}/home/.local/state/suslik/connectors/_registry:/connectors:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels
+      - contour_label_state:/contour-state
+    environment:
+      <<: [*graph-env, *subscription-env]
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      GRAPHITI_FEEDER_DIR: /graphiti-feeder
+      CONNECTORS_REGISTRY_FILE: /connectors/registry.json
+      CIRCLES_DIR: /circles
+      CONTOUR_LABEL_STATE: /contour-state
+      CONTOUR_LABEL_DAY_USD: ${CONTOUR_LABEL_DAY_USD:-2}
+      CONTOUR_LABEL_RUN_USD: ${CONTOUR_LABEL_RUN_USD:-0.5}
+      CONTOUR_LABEL_MODEL: ${CONTOUR_LABEL_MODEL:-}
+      CONTOUR_PROPOSE_MODEL: ${CONTOUR_PROPOSE_MODEL:-}
+      GRAPH_TOOLS_PEOPLE: "0"
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      - memgraph
+    networks:
+      - graph
+      - egress
+    entrypoint: ["python", "contour_label.py"]
+    command: ["run"]
+
   gmail-feeder:
     <<: *feeder
     volumes:
@@ -1533,6 +1601,7 @@ networks:
 
 volumes:
   graphiti_feeder_state:
+  contour_label_state:
   graphiti_mcp_pending:
   graph_tools_rawindex:
   couchdb_data:

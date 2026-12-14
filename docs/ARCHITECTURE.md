@@ -101,6 +101,7 @@ for containers the scheduler starts).
 | `notes-feeder` | `feeder` | graph, egress |
 | `meetings-feeder` | `feeder` | graph, egress |
 | `connectors-feeder` | `feeder` | graph, egress |
+| `contour-label` | `feeder` | graph, egress |
 | `gmail-feeder` | `feeder` | graph, egress |
 | `whatsapp-feeder` | `feeder` | graph, egress |
 | `maps-feeder` | `feeder` | graph, egress |
@@ -267,6 +268,7 @@ Every workflow, generated from its header comment and triggers:
 | `cancel-closed.yml` | pull_request | A pull request that is merged or closed stops its CI at once. |
 | `cla.yml` | issue_comment, pull_request_target | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
+| `experimental.yml` | workflow_run, schedule, workflow_dispatch | The experimental channel (docs/CHANNELS.md): the branch `experimental` is main plus the features under trial. |
 | `images.yml` | push, schedule, workflow_dispatch, workflow_call | Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only for a full release — publish it. |
 | `install.yml` | workflow_call, push, schedule, workflow_dispatch | The from-scratch install test (scripts/e2e-install-test.sh): a nested Docker daemon with nothing from the runner, the tree as a stranger would clone it, stand-ins for Telegram and the model, … |
 | `janitor.yml` | schedule, workflow_dispatch | The build server's janitor (scripts/ci-janitor.sh): what this repository's CI left on the box's shared Docker daemon, by its label suslik.ci, older than 6 hours; and a red run when the daemon's disk … |

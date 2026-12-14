@@ -117,6 +117,8 @@ export function loadConfig (env = process.env) {
     newThread: { perDay: Number(env.SUSLIK_NEW_THREAD_PER_DAY ?? 60) },
     /** graph-tools' JSON graph routes (src/graphs.js) on the bot's compose network; empty = Graphs off. */
     graphTools: { url: env.GRAPH_TOOLS_URL || '' },
+    /** Circles (src/contours.js): the circles directory (empty = off: the routes answer 404) and graph-tools's bearer. */
+    circles: { dir: env.SUSLIK_CIRCLES_DIR || '', bearerFile: env.SUSLIK_CIRCLES_BEARER_FILE || '' },
     /** Characters of meeting context (summaries + transcripts) a chat started from meetings may carry. */
     meetingContextChars: Number(env.SUSLIK_MEETING_CONTEXT_CHARS) || 150_000,
     /** Characters of the context block the bot gets for a message's @-mentions (mentions.js). */
@@ -139,6 +141,9 @@ export function loadConfig (env = process.env) {
       /** Only for releases that are not public: a read-only token. Never generated. */
       token: keyFile(env.SUSLIK_RELEASES_TOKEN, env.SUSLIK_RELEASES_TOKEN_FILE || path.join(dataDir, '..', 'keys', 'releases-token')),
       everyMs: Math.max(60, Number(env.SUSLIK_APP_RELEASES_EVERY_S) || 600) * 1000,
+      /** experimental: an experimental instance (docs/CHANNELS.md), whose apps are the separate "Suslik Exp" builds: only
+       *  `exp-` releases and their own asset names. Anything else: the update channel decides (stable or upstream). */
+      channel: env.SUSLIK_APP_CHANNEL === 'experimental' ? 'experimental' : null,
       api: env.SUSLIK_GITHUB_API || 'https://api.github.com',
     },
     /** 32-byte key (hex or base64) that encrypts the TOTP secret at rest. */

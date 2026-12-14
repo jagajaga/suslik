@@ -59,6 +59,7 @@
 +docs/DEVELOPMENT.md
 +docs/SELF_ADMIN.md
 +docs/UPDATES.md
++docs/CHANNELS.md
 +docs/LANGUAGE_PACK.md
 +docs/NO_VOCABULARIES.md
 +docs/LICENSING.md

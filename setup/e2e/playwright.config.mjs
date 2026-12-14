@@ -15,7 +15,8 @@ const build = [
   `--release ${RELEASE}`,
   `--setup-sha256 ${'0'.repeat(64)}`,
   `--setup-url https://github.com/jagajaga/suslik/releases/download/${RELEASE}/setup.sh`,
-  ...(COMMIT ? [`--commit ${COMMIT}`] : []),
+  // a test release built in a working tree says +dirty (build.mjs refuses that for a release)
+  ...(COMMIT ? [`--commit ${COMMIT}`] : ['--allow-dirty']),
 ].join(' ');
 
 export default defineConfig({

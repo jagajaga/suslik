@@ -27,7 +27,7 @@ test('the page, the wire, the gate and the server list the same keys, in the sam
   // where backups go (backups.js) travels as four more keys of the same kind
   // and the services to finish in the app (services.js), which the page fills in itself
   const taken = [...KEY_NAMES, ...KEYS_NOT_ASKED, ...BACKUP_KEY_NAMES, ...KEYS_MADE].sort();
-  assert.equal(KEY_NAMES.length, 9);
+  assert.equal(KEY_NAMES.length, 10);
   assert.ok(!KEYS_NOT_ASKED.some((k) => KEY_NAMES.includes(k)), 'a key is asked or not asked, never both');
   assert.deepEqual(KEYS_MADE, ['CONNECT_IN_APP']);
   assert.deepEqual(taken, [...envNames].sort(), 'keys.js and Gate/Encode.lean FeatureKey.envName');
@@ -48,11 +48,11 @@ test('every key says what it unlocks, where to get it and what stays off; its li
   }
 });
 
-test('meeting notes are not offered: a server the page sets up cannot switch them on (no meetings server in a release)', () => {
-  const said = JSON.stringify(KEY_GROUPS);
-  for (const word of [/meeting/i, /fireflies/i]) assert.doesNotMatch(said, word);
-  assert.deepEqual(KEYS_NOT_ASKED, ['FIREFLIES_API_KEY']);
-  assert.equal(safeLink('https://app.fireflies.ai/settings'), null, 'no link to a key the page does not ask for');
+test('Fireflies is asked, for meeting notes, with a link to where its key is; no key is left unasked', () => {
+  assert.deepEqual(KEYS_NOT_ASKED, []);
+  assert.ok(KEY_NAMES.includes('FIREFLIES_API_KEY'));
+  assert.equal(safeLink('https://app.fireflies.ai/integrations/custom/fireflies'), 'https://app.fireflies.ai/integrations/custom/fireflies');
+  assert.equal(safeLink('https://app.fireflies.ai/settings'), null, 'only the page with the key');
 });
 
 test('sign-ins a key cannot replace are lines that point to the app, not fields', () => {
@@ -109,6 +109,7 @@ test('the done screen groups what the server says is off and shows how to add a 
   assert.deepEqual(featuresOff(undefined), []);
   assert.deepEqual(featuresOff(['FIREFLIES_API_KEY', 'SERPAPI_KEY', 'NOT_A_KEY']), [
     { title: 'Flight search', keys: ['SERPAPI_KEY'] },
+    { title: 'Meeting notes', keys: ['FIREFLIES_API_KEY'] },
   ]);
   const result = { server_url: 'https://x.sslip.io', pair_code: 'ABCDEFGH', pair_expires: 2e9, graph: 'on',
     owner: { username: 'o', password: 'p', totp_uri: 'otpauth://totp/x?secret=AB' }, features_off: ['SERPAPI_KEY'] };

@@ -398,7 +398,8 @@ function runPage(gate) {
         }
       },
       subscribe: (cb) => gate.onOutput(cb),
-      onDone: (result) => showDone(result, mode === 'cloud' ? provider : null, services ? services.googleParts() : []),
+      onDone: (result) => showDone(result, mode === 'cloud' ? provider : null, services ? services.googleParts() : [],
+        services ? services.notSent(result && result.late_keys === 'missed') : []),
       onChangeAnswers,
       // a cloud server that never came up: delete it and create a new one (cloud.js again)
       onTryAgain,
@@ -426,13 +427,13 @@ function runPage(gate) {
     showStep(...before, box, services ? servicesCard(services) : null);
   }
 
-  function showDone(result, provider, googleParts = []) {
+  function showDone(result, provider, googleParts = [], servicesLeft = []) {
     finished = true;
     if (current) current.dispose();
     current = null;
     progress.dispose();
     notify('Your Suslik is ready', 'Scan the code on the setup page with your phone.');
-    done = renderDone(doneModel(result, Date.now(), provider, googleParts), { card, button, anchor, disclosure, copy: copyText });
+    done = renderDone(doneModel(result, Date.now(), provider, googleParts, servicesLeft), { card, button, anchor, disclosure, copy: copyText });
     if (wizardPath !== null) {
       done.element.prepend(stepper(wizardPath, wizardPath === 'linux' ? 6 : 5));
       done.element.classList.add('step');
@@ -481,6 +482,9 @@ function runPage(gate) {
       ready: () => step.model().ready,
       values: () => step.values(),
       googleParts: () => step.model().connectInApp.filter((id) => GOOGLE_SIGNIN_PARTS.includes(id)),
+      // what did not reach the server: everything not skipped when its late round timed out (missed), else the rows
+      // never decided (an older server that asks no late round)
+      notSent: (missed) => step.model().services.filter((x) => (missed ? x.state !== 'skipped' : x.state === 'todo')).map((x) => x.id),
       setServer: (info) => step.setServer(info),
       dispose: () => step.dispose(),
     };

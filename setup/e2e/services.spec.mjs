@@ -14,7 +14,7 @@ import { LOOK, bundle } from '../build.mjs';
 const setupDir = join(import.meta.dirname, '..');
 const HARNESS = '/services-harness.html';
 const SERVICE_IDS = ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin',
-  'elevenlabs', 'flights', 'deepseek', 'tailnet'];
+  'elevenlabs', 'flights', 'deepseek', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet'];
 const WIDTHS = [1280, 390];
 
 function harnessHtml() {
@@ -61,6 +61,7 @@ const row = (page, id) => page.getByTestId('service-' + id);
 
 for (const width of WIDTHS) {
   test(`every row has its own Connect and Skip, inside its row and the card; no Skip-all (${width}px)`, async ({ page }) => {
+    test.slow(); // every one of the 19 rows: WebKit on the shared box took over 2 minutes
     await open(page, width);
     const rows = page.locator('.service-row');
     await expect(rows).toHaveCount(SERVICE_IDS.length);
@@ -91,6 +92,7 @@ for (const width of WIDTHS) {
   });
 
   test(`Continue waits for every row; a skipped row can be undone (${width}px)`, async ({ page }) => {
+    test.slow(); // every one of the 19 rows: WebKit on the shared box took over 2 minutes
     await open(page, width);
     const next = page.getByTestId('services-continue');
     await expect(next).toBeDisabled();

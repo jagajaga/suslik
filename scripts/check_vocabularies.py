@@ -58,6 +58,13 @@ MIN_TABLE_LETTERS = 16
 # Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
 ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
+    ("scripts/stack-init.py", "make_circles_dirs"): "file-system names: the circles directories and their modes",
+    ("suslik/src/contours.js", "WORDS"): "interface text: the words of the Contours screens, by key",
+    ("suslik/src/contours.js", "texts"): "interface text: a page's sentence per state (the state ids are the API's)",
+    ("suslik/src/contours.js", "answer"): "the API's ids of the owner's answers to the review",
+    ("graph-tools/contours.py", "<module>"): "the protocol ids of why an item is unsorted (never shown; the gateway words them)",
+    ("graph-tools/contours.py", "tally.per"): "the JSON field names of the per-contour counts",
+    ("graph-tools/contour_label.py", "PROPOSE_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
     ("connectors/engine/addon.py", "proof.result"): "the add-on proof report's JSON field names",
     ("connectors/engine/definition.py", "ADDON_NOT_WITH"): "schema field names an add-on may not have beside its addon block",
     ("suslik/src/connector-def.js", "ADDON_NOT_WITH"): "schema field names an add-on may not have beside its addon block",

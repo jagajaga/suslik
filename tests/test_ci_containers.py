@@ -590,3 +590,37 @@ def test_the_janitor_never_prunes_and_spares_builders():
         text = f.read()
     assert "prune" not in text.split("set -uo pipefail", 1)[1]
     assert "--filter label=suslik.ci" in text and "builder" in text and "suslik-ship-" in text and "buildx_buildkit_" in text
+
+
+def test_every_registry_login_lives_in_its_own_jobs_docker_config():
+    """docker/login-action logs out when its job ends (`logout: true`). In the shared ~/.docker that took the ghcr.io
+    login of every other job still building, and a release's images failed to attest (2026-12-13). Every job that
+    logs in first points DOCKER_CONFIG at a directory under its own RUNNER_TEMP."""
+    logins = []
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            steps = spec.get("steps", [])
+            at = [i for i, s in enumerate(steps) if "docker/login-action" in s.get("uses", "")]
+            if not at:
+                continue
+            logins.append(f"{name}:{job}")
+            own = [i for i, s in enumerate(steps)
+                   if re.search(r'DOCKER_CONFIG=\$RUNNER_TEMP/home/\.docker"? >> "\$GITHUB_ENV"', s.get("run", ""))]
+            assert own and own[0] < at[0], f"{name}:{job} logs in to a registry in the shared ~/.docker"
+            # nothing that uses Docker runs before the job has its own config
+            assert all("docker/" not in s.get("uses", "") for s in steps[:own[0]]), f"{name}:{job}"
+    assert set(logins) == {"images.yml:build", "images.yml:tags"}
+
+
+def test_every_attestation_pushed_to_a_registry_reads_its_jobs_own_login():
+    """actions/attest reads only $HOME/.docker/config.json (it ignores DOCKER_CONFIG), so with the login in the job's
+    own config it found none: "No credentials found for registry ghcr.io" (2026-12-13, run 49155582245)."""
+    seen = 0
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            for step in spec.get("steps", []):
+                if step.get("uses", "").startswith("actions/attest") and step.get("with", {}).get("push-to-registry"):
+                    seen += 1
+                    home = str(step.get("env", {}).get("HOME", "")).split("#")[0].strip()
+                    assert home == "${{ runner.temp }}/home", f"{name}:{job}: {step.get('name')}"
+    assert seen == 2

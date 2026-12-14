@@ -203,15 +203,18 @@ async function certificateDoneOrFinished(page, timeoutMs, pollMs) {
   }
 }
 
-// The one "More features" key a scenario gives (FIREFLIES_API_KEY, a synthetic value: the importer
-// stays off without the meetings module, so no real key is needed): it went to the new server and
-// nowhere else, in any form (never to Hetzner inside the cloud-init), and the server has it: its
-// result does not list it as off. `serverHosts`: the server's names.
+// The one "More features" key a scenario gives (SERPAPI_KEY, a synthetic value: the page checks it by its shape only,
+// and nothing asks SerpApi during setup, so no real key is needed; a key the page checks live with its service, as it
+// does Fireflies' since it asks for it, would be refused there): it went to the new server and nowhere else but its
+// own service's check, in any form (never to Hetzner inside the cloud-init), and the server has it: its result does
+// not list it as off. `serverHosts`: the server's names.
+export const KEY_CHECK_HOST = {ELEVENLABS_API_KEY: 'api.elevenlabs.io', DEEPSEEK_API_KEY: 'api.deepseek.com', FIREFLIES_API_KEY: 'api.fireflies.ai'};
+export const EXTRA_KEY = 'SERPAPI_KEY';
 export function assertExtraKeys(X, carriers, result, serverHosts) {
   for (const [name, value] of Object.entries(X.extraKeys ?? {})) {
     const hosts = [...(carriers?.get(value) ?? [])];
     if (!hosts.length) throw new ScenarioFailed('extra-key-sent', `${name} was never sent`);
-    const elsewhere = hosts.filter((h) => !serverHosts.has(h));
+    const elsewhere = hosts.filter((h) => !serverHosts.has(h) && h !== KEY_CHECK_HOST[name]);
     if (elsewhere.length) throw new ScenarioFailed('extra-key-destinations', `${name} went to ${elsewhere.join(', ')}`);
     if (!Array.isArray(result?.features_off)) throw new ScenarioFailed('extra-key-stored', 'the result has no features_off');
     if (result.features_off.includes(name)) throw new ScenarioFailed('extra-key-stored', `the server says ${name} is off`);
@@ -822,7 +825,7 @@ export async function main(argv, {env = process.env, stdout = console.log, stder
   secrets.add('owner-name', persona.ownerName);
   const prerelease = !!values.fetch;
   // One optional key, synthetic and new each run, registered (masked) before the page sees it.
-  const extraKeys = {FIREFLIES_API_KEY: 'e2e-ff-' + createHash('sha256').update(`${runId}:${Math.random()}`).digest('hex').slice(0, 32)};
+  const extraKeys = {[EXTRA_KEY]: 'e2e-serp-' + createHash('sha256').update(`${runId}:${Math.random()}`).digest('hex').slice(0, 32)};
   for (const [name, value] of Object.entries(extraKeys)) secrets.add(`more-key-${name}`, value);
   const base = {...persona, extraKeys, aiChoice: provider.choice, [provider.field]: values[providerName], ...(prerelease ? {fetchToken: values.fetch} : {})};
 

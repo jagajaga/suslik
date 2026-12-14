@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The experimental instance beside a main one on the same machine (docs/CHANNELS.md). Standard library only.
+
+    experimental.py check-settings [COMPOSE_VERSION]
+        scripts/stack runs it whenever EXPERIMENTAL_OF_DATA_DIR is set: refuses settings under which this
+        instance could write anything of the main one's (exit 1, each reason on stderr).
+    experimental.py refresh-graph [--until HH:MM] [--dry-run]
+        on the machine, nightly: restarts this instance's Memgraph so that it loads the main instance's newest
+        snapshot (mounted read-only, stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml), and graph-tools after it.
+        Skips, and says why, during a live call (tried again every 20 minutes until --until), while the newest
+        snapshot is still changing, when free disk would fall below its floor, or when the memory left would be
+        too little for the main instance. Exit 0: refreshed; 2: skipped; 1: failed.
+    experimental.py label [--max-usd X] [--dry-run]
+        on the machine (cron, every 10 minutes in the day and right after refresh-graph): one pass of contour-label
+        (graph-tools/contour_label.py, docs/CIRCLES.md §5) where circles is on (SUSLIK_CIRCLES_DIR): it proposes the
+        owner's starter set when he asks and labels his memory into this instance's own DATA_DIR/circles/labels,
+        never the graph. Quiet when nothing changed; capped per run (--max-usd, else CONTOUR_LABEL_RUN_USD) and per
+        day (CONTOUR_LABEL_DAY_USD). Skips, and says why, during a live call, without a loaded graph, when free disk
+        would fall below its floors or when the memory left would be too little for the main instance.
+        Exit 0: ran (or nothing to do); 2: skipped; 1: failed.
+    experimental.py ship --target HOST --target-dir DIR [--release exp-N] [--repo OWNER/NAME] [--dry-run]
+        from the operator's computer: the release's images.lock (checked against SHA256SUMS), each image the
+        instance runs pulled here by digest and streamed to the machine (docker save | ssh docker load), the
+        instance's checkout moved to the release's commit, the gateway started, and the graph started through
+        refresh-graph (with its guards). Never during a live call.
+
+Settings, in this instance's config/instance.env (beside its own DATA_DIR, STATE_DIR, OPENCLAW_CONFIG_DIR,
+SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
+    EXPERIMENTAL_OF_DATA_DIR        the main instance's DATA_DIR (read-only here)
+    EXPERIMENTAL_OF_ASSISTANT_DIR   the main instance's OPENCLAW_CONFIG_DIR (read-only here)
+    EXPERIMENTAL_OF_PROJECT         the main instance's compose project (its live-call check)
+    EXPERIMENTAL_GATEWAY_PORT       the loopback port of this instance's gateway
+    EXPERIMENTAL_MIN_FREE_GB        free disk kept where this instance writes (8)
+    EXPERIMENTAL_MIN_DOCKER_FREE_GB free disk kept where Docker keeps its data (5)
+    EXPERIMENTAL_MIN_MEMORY_LEFT_GB memory left to the machine once this Memgraph is at its cap (4)
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(ROOT, "config"))
+import instance_settings as settings  # noqa: E402
+
+GB = 1024 ** 3
+LIVE_CALL = 3                 # `suslik-admin live status` exits 3 while a call is live
+SETTLED_S = 10 * 60           # the newest snapshot must be older than this
+RETRY_S = 20 * 60
+COMPOSE_MIN = (2, 24)         # `!override` in the settings fragment
+OWN = ("DATA_DIR", "STATE_DIR", "OPENCLAW_CONFIG_DIR", "SETUP_STATE_DIR")
+MEM_UNITS = {"b": 1, "k": 1024, "m": 1024 ** 2, "g": GB}
+
+
+def get(key: str, default: str = "") -> str:
+    return os.environ.get(key) or settings.get(key, default)
+
+
+def _real(p: str) -> str:
+    return os.path.realpath(os.path.expanduser(p)) if p else ""
+
+
+def _inside(a: str, b: str) -> bool:
+    """Whether path a is b or anything under it."""
+    return bool(a and b) and (a == b or a.startswith(b.rstrip("/") + "/"))
+
+
+def settings_problems(s: dict[str, str], compose_version: str = "") -> list[str]:
+    """Why these settings could let this instance write the main one's, or collide with it; [] when they cannot."""
+    out = []
+    main_data, main_home = _real(s.get("EXPERIMENTAL_OF_DATA_DIR", "")), _real(s.get("EXPERIMENTAL_OF_ASSISTANT_DIR", ""))
+    if not main_data or not main_home:
+        out.append("EXPERIMENTAL_OF_DATA_DIR and EXPERIMENTAL_OF_ASSISTANT_DIR name the main instance's directories")
+    for key in OWN:
+        mine = _real(s.get(key, ""))
+        if not mine:
+            out.append(f"{key} must be set to this instance's own directory (its default is the main instance's)")
+            continue
+        for theirs in (main_data, main_home):
+            if theirs and (_inside(mine, theirs) or _inside(theirs, mine)):
+                out.append(f"{key} ({mine}) overlaps the main instance's {theirs}")
+    for key in ("COMPOSE_PROJECT_NAME", "STACK_NET"):
+        if not s.get(key):
+            out.append(f"{key} must be set (the default is the main instance's)")
+    if s.get("STACK_NET") == "10.213.7":
+        out.append("STACK_NET 10.213.7 is the stack's default, a main instance's")
+    if s.get("COMPOSE_PROJECT_NAME") and s.get("COMPOSE_PROJECT_NAME") == s.get("EXPERIMENTAL_OF_PROJECT"):
+        out.append("COMPOSE_PROJECT_NAME is the main instance's")
+    if not re.fullmatch(r"\d{2,5}", s.get("EXPERIMENTAL_GATEWAY_PORT", "")):
+        out.append("EXPERIMENTAL_GATEWAY_PORT must be a port number")
+    if s.get("STACK_LAYOUT", "legacy") != "hardened":
+        out.append("STACK_LAYOUT must be hardened")
+    if compose_version:
+        m = re.match(r"v?(\d+)\.(\d+)", compose_version)
+        if not m or (int(m.group(1)), int(m.group(2))) < COMPOSE_MIN:
+            out.append(f"docker compose {compose_version} is older than {'.'.join(map(str, COMPOSE_MIN))} (no !override)")
+    return out
+
+
+def current_settings() -> dict[str, str]:
+    keys = set(OWN) | {"COMPOSE_PROJECT_NAME", "STACK_NET", "STACK_LAYOUT", "EXPERIMENTAL_OF_DATA_DIR",
+                       "EXPERIMENTAL_OF_ASSISTANT_DIR", "EXPERIMENTAL_OF_PROJECT", "EXPERIMENTAL_GATEWAY_PORT"}
+    return {k: get(k) for k in keys if get(k)}
+
+
+# ----------------------------------------------------------------------------- refresh-graph: the decisions
+
+def newest_snapshot(entries: list[tuple[str, float, int]]) -> tuple[str, float, int] | None:
+    """(name, mtime, size) of the newest snapshot file; Memgraph's own names sort by time."""
+    files = [e for e in entries if re.fullmatch(r"\d{20}_timestamp_\d+", e[0])]
+    return max(files, key=lambda e: e[0]) if files else None
+
+
+def snapshot_problem(before: list[tuple[str, float, int]], after: list[tuple[str, float, int]], now: float) -> str | None:
+    """None when the main instance's snapshots are settled: one exists, none changed between the two looks, and the
+    newest was last written over SETTLED_S ago (Memgraph may still be writing a new one)."""
+    if not newest_snapshot(after):
+        return "the main instance has no snapshot"
+    if sorted(before) != sorted(after):
+        return "the main instance's snapshots are changing"
+    youngest = max(e[1] for e in after)
+    if now - youngest < SETTLED_S:
+        return f"a snapshot was written {int(now - youngest)} s ago"
+    return None
+
+
+def disk_problem(free_here: int, need_here: int, free_docker: int, floor_here: int, floor_docker: int) -> str | None:
+    if free_here - need_here < floor_here:
+        return (f"free disk where this instance writes would fall to {(free_here - need_here) / GB:.1f} GB "
+                f"(floor {floor_here / GB:.0f} GB)")
+    if free_docker < floor_docker:
+        return f"free disk where Docker keeps its data is {free_docker / GB:.1f} GB (floor {floor_docker / GB:.0f} GB)"
+    return None
+
+
+def memory_problem(available: int, cap: int, floor: int) -> str | None:
+    """With this Memgraph stopped, `available` is what the machine has; once it fills its cap, floor must be left."""
+    if available - cap < floor:
+        return (f"only {(available - cap) / GB:.1f} GB would be left to the main instance once this graph is at its "
+                f"{cap / GB:.1f} GB cap (floor {floor / GB:.0f} GB)")
+    return None
+
+
+def mem_bytes(text: str) -> int:
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([bkmg]?)b?\s*", text.lower())
+    if not m:
+        raise ValueError(f"not a memory size: {text!r}")
+    return int(float(m.group(1)) * MEM_UNITS[m.group(2) or "b"])
+
+
+def mem_available(meminfo: str) -> int:
+    m = re.search(r"^MemAvailable:\s+(\d+) kB", meminfo, re.M)
+    if not m:
+        raise ValueError("no MemAvailable in /proc/meminfo")
+    return int(m.group(1)) * 1024
+
+
+def dir_size(path: str) -> int:
+    total = 0
+    for dirpath, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(dirpath, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def snapshot_entries(d: str) -> list[tuple[str, float, int]]:
+    out = []
+    for name in os.listdir(d):
+        try:
+            st = os.stat(os.path.join(d, name))
+        except OSError:
+            continue
+        out.append((name, st.st_mtime, st.st_size))
+    return out
+
+
+# ----------------------------------------------------------------------------- refresh-graph: the run
+
+def log(msg: str) -> None:
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} experimental: {msg}"
+    print(line, flush=True)
+    d = os.path.join(get("DATA_DIR"), "experimental")
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "refresh.log"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def stack(*args: str, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run([os.path.join(ROOT, "scripts", "stack"), *args], check=check, text=True,
+                          capture_output=capture, cwd=ROOT)
+
+
+def live_call(project: str, runner=subprocess.run) -> bool:
+    """True while the main instance has a live call (or cannot say: the safe answer)."""
+    r = runner(["docker", "exec", f"{project}-suslik-gateway-1", "suslik-admin", "live", "status"],
+               capture_output=True, text=True, timeout=60)
+    return r.returncode == LIVE_CALL
+
+
+def container(service: str) -> str:
+    return f"{get('COMPOSE_PROJECT_NAME')}-{service}-1"
+
+
+def graph_nodes() -> int | None:
+    q = "echo 'MATCH (n) RETURN count(n) AS n;' | mgconsole --username \"$MEMGRAPH_USER\" --password \"$MEMGRAPH_PASSWORD\" --output-format=csv"
+    r = subprocess.run(["docker", "exec", container("memgraph"), "bash", "-c", q], capture_output=True, text=True, timeout=600)
+    nums = re.findall(r"^\"?(\d+)\"?$", r.stdout, re.M)
+    return int(nums[-1]) if r.returncode == 0 and nums else None
+
+
+def snapshot_files_open() -> list[str]:
+    """Files of the snapshot directory any process in this Memgraph's container holds open."""
+    sh = ("for f in /proc/[0-9]*/fd/*; do l=$(readlink \"$f\" 2>/dev/null) || continue; "
+          "case \"$l\" in /var/lib/memgraph/snapshots/*) echo \"$l\";; esac; done")
+    r = subprocess.run(["docker", "exec", container("memgraph"), "sh", "-c", sh], capture_output=True, text=True, timeout=60)
+    return sorted(set(r.stdout.split()))
+
+
+def wait_healthy(service: str, timeout_s: int) -> bool:
+    end = time.time() + timeout_s
+    while time.time() < end:
+        r = subprocess.run(["docker", "inspect", "-f", "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                            container(service)], capture_output=True, text=True)
+        state = r.stdout.split()
+        if state[:1] == ["running"] and state[1:2] in ([], ["healthy"]):
+            return True
+        if state[:1] in (["exited"], ["dead"]):
+            return False
+        time.sleep(10)
+    return False
+
+
+def refresh_graph(until: str | None, dry_run: bool) -> int:
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"refused: {p}")
+        return 1
+    snaps = os.path.join(get("EXPERIMENTAL_OF_DATA_DIR"), "memgraph", "data", "snapshots")
+    data = get("DATA_DIR")
+    while live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        if not until or time.strftime("%H:%M") >= until:
+            log("skipped: a live call is on in the main instance")
+            return 2
+        log(f"a live call is on in the main instance; trying again in {RETRY_S // 60} minutes")
+        time.sleep(RETRY_S)
+    before = snapshot_entries(snaps)
+    time.sleep(0 if dry_run else 30)
+    after = snapshot_entries(snaps)
+    if why := snapshot_problem(before, after, time.time()):
+        log(f"skipped: {why}")
+        return 2
+    # the text indexes are rebuilt at start: about as large as the main instance's
+    need = dir_size(os.path.join(get("EXPERIMENTAL_OF_DATA_DIR"), "memgraph", "data", "text_indices"))
+    docker_root = subprocess.run(["docker", "info", "-f", "{{.DockerRootDir}}"], capture_output=True, text=True).stdout.strip()
+    why = disk_problem(shutil.disk_usage(data).free + dir_size(os.path.join(data, "memgraph", "data", "text_indices")),
+                       need, shutil.disk_usage(docker_root or "/").free,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"skipped: {why}")
+        return 2
+    cap = mem_bytes(get("MEMGRAPH_MEM_LIMIT", "5g"))
+    newest = newest_snapshot(after)
+    if dry_run:
+        log(f"dry run: would load {newest[0]} ({newest[2] / GB:.1f} GB); disk and snapshots fine")
+        return 0
+    stack("stop", "graph-tools", "memgraph")
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), cap, int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"skipped, and this graph stays stopped until the next refresh: {why}")
+        return 2
+    shutil.rmtree(os.path.join(data, "memgraph", "data", "text_indices"), ignore_errors=True)
+    started = time.time()
+    stack("up", "-d", "--no-deps", "memgraph")
+    if not wait_healthy("memgraph", 3600):
+        log("failed: this Memgraph did not become healthy (docker logs " + container("memgraph") + ")")
+        return 1
+    nodes, held = graph_nodes(), snapshot_files_open()
+    stack("up", "-d", "--no-deps", "graph-tools")
+    if not nodes or held:
+        log(f"failed: loaded {newest[0]}, nodes {nodes}, snapshot files still open: {held or 'none'}")
+        return 1
+    log(f"refreshed: {newest[0]} ({newest[2] / GB:.1f} GB), {nodes} nodes, in {int(time.time() - started)} s")
+    return 0
+
+
+LABEL_DISK = 512 * 1024 ** 2   # labels.db and the job's own state, with room to spare
+LABEL_MEMORY = "1g"            # contour-label's mem_limit (stack/compose.yml)
+
+
+def free_disk(data: str) -> tuple[int, int]:
+    """Free bytes where this instance writes, and where Docker keeps its data."""
+    docker_root = subprocess.run(["docker", "info", "-f", "{{.DockerRootDir}}"], capture_output=True, text=True).stdout.strip()
+    return shutil.disk_usage(data).free, shutil.disk_usage(docker_root or "/").free
+
+
+def label(max_usd: float | None, dry_run: bool, runner=None) -> int:
+    """One contour-label pass, behind the live-call, graph, disk and memory guards."""
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"label refused: {p}")
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR"):
+        log("label skipped: circles is off on this instance")
+        return 2
+    if live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        log("label skipped: a live call is on in the main instance")
+        return 2
+    free_here, free_docker = free_disk(get("DATA_DIR"))
+    why = disk_problem(free_here, LABEL_DISK, free_docker,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"label skipped: {why}")
+        return 2
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), mem_bytes(LABEL_MEMORY),
+                             int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"label skipped: {why}")
+        return 2
+    if not graph_nodes():
+        log("label skipped: this instance's graph is not loaded")
+        return 2
+    if dry_run:
+        log("dry run: would run contour-label; guards fine")
+        return 0
+    args = ["run", "--rm", "--no-deps", "contour-label", "run"]
+    if max_usd is not None:
+        args += ["--max-usd", f"{max_usd:.2f}"]
+    r = (runner or stack)(*args, check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"label failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"labelled: {result[-1][7:] if result else 'nothing new'}")
+    return 0
+
+
+# ----------------------------------------------------------------------------- ship
+
+def lock_lines(text: str) -> dict[str, str]:
+    """images.lock -> {name: ref@digest}."""
+    out = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            name, ref = line.split()
+            out[name] = ref
+    return out
+
+
+def sums_ok(sums: str, name: str, data: bytes) -> bool:
+    want = next((l.split()[0] for l in sums.splitlines() if l.split()[1:] in ([name], [f"*{name}"])), None)
+    return want == hashlib.sha256(data).hexdigest()
+
+
+def run(cmd, dry_run: bool, **kw) -> subprocess.CompletedProcess:
+    print("+ " + (cmd if isinstance(cmd, str) else shlex.join(cmd)), flush=True)
+    if dry_run:
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    return subprocess.run(cmd, check=True, text=True, **kw)
+
+
+def ssh(target: str, script: str, dry_run: bool = False, capture: bool = False) -> subprocess.CompletedProcess:
+    # `bash -s` with the script on stdin: the login shell of the machine never parses it
+    print(f"+ ssh {target} bash -s <<< {script!r}", flush=True)
+    if dry_run:
+        return subprocess.CompletedProcess([], 0, "", "")
+    return subprocess.run(["ssh", target, "bash", "-s"], input=script, text=True, check=True, capture_output=capture)
+
+
+def ship(target: str, target_dir: str, release: str | None, repo: str, dry_run: bool) -> int:
+    with tempfile.TemporaryDirectory(prefix="suslik-exp-ship-") as tmp:
+        if not release:
+            out = subprocess.run(["gh", "release", "list", "-R", repo, "--limit", "100", "--json", "tagName,isDraft",
+                                  "--jq", '[.[] | select(.isDraft | not) | .tagName | select(startswith("exp-"))][0]'],
+                                 check=True, capture_output=True, text=True).stdout.strip()
+            release = out or None
+        if not release or not re.fullmatch(r"exp-\d+", release):
+            print(f"ship: no experimental release ({release!r})", file=sys.stderr)
+            return 1
+        subprocess.run(["gh", "release", "download", release, "-R", repo, "-p", "images.lock", "-p", "SHA256SUMS",
+                        "-p", "experimental.json", "-D", tmp], check=True)
+        lock_bytes = open(os.path.join(tmp, "images.lock"), "rb").read()
+        sums = open(os.path.join(tmp, "SHA256SUMS"), encoding="utf-8").read()
+        meta = json.load(open(os.path.join(tmp, "experimental.json"), encoding="utf-8"))
+        if not sums_ok(sums, "images.lock", lock_bytes) or not sums_ok(sums, "experimental.json", open(os.path.join(tmp, "experimental.json"), "rb").read()):
+            print("ship: images.lock or experimental.json disagrees with SHA256SUMS", file=sys.stderr)
+            return 1
+        commit = meta.get("commit", "")
+        if not re.fullmatch(r"[0-9a-f]{40}", commit):
+            print("ship: experimental.json names no commit", file=sys.stderr)
+            return 1
+        lock = lock_lines(lock_bytes.decode())
+        d = shlex.quote(target_dir)
+        # never during a live call of the main instance; the instance's own settings say which that is
+        ssh(target, f"""set -euo pipefail; cd {d}
+p="$(sed -n 's/^EXPERIMENTAL_OF_PROJECT=//p' config/instance.env)"; [ -n "$p" ] || {{ echo "no EXPERIMENTAL_OF_PROJECT" >&2; exit 1; }}
+rc=0; docker exec "$p-suslik-gateway-1" suslik-admin live status >/dev/null 2>&1 || rc=$?
+[ "$rc" != {LIVE_CALL} ] || {{ echo "a live call is on in the main instance: not now" >&2; exit 3; }}
+git fetch -q origin "+refs/tags/{release}:refs/tags/{release}" experimental
+[ "$(git rev-parse '{release}^{{commit}}')" = {commit} ] || {{ echo "{release} is not {commit}" >&2; exit 1; }}
+git rev-parse HEAD > .git/experimental-prev-head
+git checkout -q --detach {commit}
+sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG={release}/' config/instance.env
+grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}' >> config/instance.env
+""", dry_run)
+        want = ssh(target, f"cd {d} && scripts/stack config --images", dry_run, capture=True).stdout.split()
+        prefix = f"ghcr.io/{repo.lower()}/"
+        names = sorted({w[len(prefix):].split(":")[0] for w in want if w.startswith(prefix)})
+        missing = [n for n in names if n not in lock]
+        if missing:
+            print(f"ship: {release} has no image for {', '.join(missing)}", file=sys.stderr)
+            return 1
+        cfg = os.path.join(tmp, "docker")
+        os.makedirs(cfg)
+        env = {**os.environ, "DOCKER_CONFIG": cfg}
+        if not dry_run:
+            token = subprocess.run(["gh", "auth", "token"], check=True, capture_output=True, text=True).stdout.strip()
+            user = subprocess.run(["gh", "api", "user", "--jq", ".login"], check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(["docker", "login", "ghcr.io", "-u", user, "--password-stdin"], input=token, text=True,
+                           check=True, env=env, capture_output=True)
+        try:
+            for name in names:
+                ref, local = lock[name], f"{prefix}{name}:{release}"
+                run(["docker", "pull", "-q", ref], dry_run, env=env)
+                run(["docker", "tag", ref, local], dry_run, env=env)
+                run(f"docker save {shlex.quote(local)} | gzip -1 | ssh {shlex.quote(target)} 'gzip -dc | docker load'",
+                    dry_run, shell=True, env=env)
+                run(["docker", "rmi", local, ref], dry_run, env=env, capture_output=True)
+        finally:
+            if not dry_run:
+                subprocess.run(["docker", "logout", "ghcr.io"], env=env, capture_output=True)
+        # the gateway now; the graph through refresh-graph, behind the same live-call, snapshot, disk and memory guards
+        ssh(target, f"set -euo pipefail; cd {d}; scripts/stack up -d --no-build --no-deps suslik-gateway", dry_run)
+        try:
+            ssh(target, f"cd {d} && python3 scripts/experimental.py refresh-graph", dry_run)
+        except subprocess.CalledProcessError as e:
+            print(f"shipped {release}, but the graph did not start (refresh-graph exit {e.returncode}): see its log line above",
+                  file=sys.stderr)
+            return e.returncode
+        print(f"shipped {release} ({commit[:12]}) to {target}: {len(names)} images; back: experimental.py ship --release <the previous exp-N>")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(prog="experimental.py", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check-settings")
+    c.add_argument("compose_version", nargs="?", default="")
+    r = sub.add_parser("refresh-graph")
+    r.add_argument("--until", default=None, help="HH:MM: keep retrying a live call until then")
+    r.add_argument("--dry-run", action="store_true")
+    lb = sub.add_parser("label")
+    lb.add_argument("--max-usd", type=float, default=None, help="this pass's budget (default CONTOUR_LABEL_RUN_USD)")
+    lb.add_argument("--dry-run", action="store_true")
+    s = sub.add_parser("ship")
+    s.add_argument("--target", required=True)
+    s.add_argument("--target-dir", required=True)
+    s.add_argument("--release", default=None)
+    s.add_argument("--repo", default="jagajaga/suslik")
+    s.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)
+    if a.cmd == "check-settings":
+        problems = settings_problems(current_settings(), a.compose_version)
+        for p in problems:
+            print(f"experimental: {p}", file=sys.stderr)
+        return 1 if problems else 0
+    if a.cmd == "refresh-graph":
+        return refresh_graph(a.until, a.dry_run)
+    if a.cmd == "label":
+        return label(a.max_usd, a.dry_run)
+    return ship(a.target, a.target_dir, a.release, a.repo, a.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

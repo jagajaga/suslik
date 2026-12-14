@@ -13,7 +13,9 @@ Not checked on a new installation: an upload going all the way into a note.
 **Not in a release's images yet.** `./install module add meetings` builds the image on this machine. The apps
 switch a module on through the server's Docker proxy, which builds nothing, so on a server installed from a release
 (the setup page's) they leave meeting notes out of Settings ▸ Connections until the image is here: add the module in
-a terminal once, and the apps can switch it off and on from then on.
+a terminal once, and the apps can switch it off and on from then on. Fireflies connected on the setup page's
+"Connect your services" builds that image during setup (`scripts/setup_boot.py` meetings_image), so on such a server
+the apps offer meeting notes from the start.
 
 ```
 ./install secret UPLOAD_TOKEN          # a long random string the recorder sends as its Bearer token

@@ -286,3 +286,37 @@ test('chat imports are never listed as off: their keys only add to the imports',
   const off = featuresOff(['ELEVENLABS_API_KEY', 'WHATSAPP_DECRYPTION_KEY', 'TG_API_ID', 'TG_API_HASH', 'DEEPSEEK_API_KEY']);
   assert.deepEqual(off.map((g) => g.title), ['Voice']);
 });
+
+import { DONE_SERVICES_MISSED, DONE_SERVICES_TITLE, DONE_SERVICES_UNDECIDED, doneServicesLeft } from '../src/done.js';
+
+test('services that did not reach the server are listed, each with how to connect it after setup', () => {
+  assert.equal(doneServicesLeft([], true), null);
+  assert.equal(doneServicesLeft(['nope'], false), null);
+  const left = doneServicesLeft(['elevenlabs', 'telegram', 'obsidian'], true);
+  assert.equal(left.missed, true);
+  assert.deepEqual(left.items.map((i) => [i.id, i.title, i.text]), [
+    ['elevenlabs', 'ElevenLabs', 'In the app: Settings ▸ Secrets, ElevenLabs API key.'],
+    ['telegram', 'Telegram account', 'In the app: Settings ▸ Connections ▸ Telegram account.'],
+    ['obsidian', 'Obsidian sync', 'Added on your server, by its guide.'],
+  ]);
+  assert.equal(left.items[2].guide, 'https://github.com/jagajaga/suslik/blob/main/docs/modules/sync.md');
+  // the server's word decides which sentence: it stopped waiting, or the rows were never decided
+  assert.equal(doneModel(result({ late_keys: 'missed' }), 0, null, [], ['oura']).servicesLeft.missed, true);
+  assert.equal(doneModel(result(), 0, null, [], ['oura']).servicesLeft.missed, false);
+  assert.equal(doneModel(result(), 0, null, [], []).servicesLeft, null);
+});
+
+test('the done screen says which services are not connected yet, after the phone, with each one\'s way to finish', () => {
+  doneForgetSaved();
+  const h = harness();
+  const { element, dispose } = renderDone(doneModel(result({ late_keys: 'missed' }), 0, null, [], ['flights', 'logins']), h.deps);
+  assert.deepEqual(sectionsOf(element), ['Connect your phone', DONE_SERVICES_TITLE]);
+  const flat = JSON.stringify(element);
+  assert.ok(flat.includes(DONE_SERVICES_MISSED) && !flat.includes(DONE_SERVICES_UNDECIDED));
+  assert.ok(flat.includes('done-service-flights') && flat.includes('SerpApi key or Travelpayouts API token'));
+  assert.ok(flat.includes('done-service-logins') && flat.includes('Open its guide'));
+  dispose();
+  const undecided = renderDone(doneModel(result(), 0, null, [], ['oura']), h.deps);
+  assert.ok(JSON.stringify(undecided.element).includes(DONE_SERVICES_UNDECIDED));
+  undecided.dispose();
+});
