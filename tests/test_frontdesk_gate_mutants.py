@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Every guard of desk-gate and its passkey checks can fail: each mutant breaks one rule in a copy of frontdesk/, and
-tests/test_frontdesk_gate.py must then fail (the circles design, jagajaga/suslik#94, §16.1 "Release", §16.3 "Passkeys
-and the page" and "Timing")."""
+tests/test_frontdesk_gate.py (for phase 3's automatic answers, tests/test_frontdesk_gate_auto.py) must then fail (the
+circles design, jagajaga/suslik#94, §16.1 "Release", §16.3 "Passkeys and the page" and "Timing")."""
 import os
 import shutil
 import subprocess
@@ -79,9 +79,45 @@ MUTANTS = [
     ("no nosniff", "gate.py", '        self.send_header("X-Content-Type-Options", "nosniff")\n', ""),
     ("an answer sooner than ten minutes", "gate.py", "max(now, received + MIN_AFTER_ASK_S)", "now"),
     ("released without marks", "gate.py", "        if v.state is None or not v.marks_ok:", "        if v.state is None:"),
-    ("an answer after the close", "gate.py", "        if now >= close_at:\n            raise Refuse(\"closed\")",
+    ("an answer after the close", "gate.py", "        if self.clock() >= close_at:\n            raise Refuse(\"closed\")",
      "        if False:\n            raise Refuse(\"closed\")"),
 ]
+
+# phase 3's automatic answers: caught by tests/test_frontdesk_gate_auto.py
+AUTO = "test_frontdesk_gate_auto.py"
+MUTANTS += [(what, file, text, repl, AUTO) for what, file, text, repl in [
+    ("a decision the sender calls automatic", "gate.py", '        if _field(res, "auto") is True:', "        if False:"),
+    ("the module sender without the device", "gate.py", '"cred": cred, ', ""),
+    ("the senders' check over every chain", "gate.py", "asks=asks,\n                                   chains=GATE_CHAINS)",
+     "asks=asks)"),
+    ("an automatic answer at a slot", "gate.py", "self._deliver(item, v, asker, now, moment, answer,",
+     "self._deliver(item, v, asker, now, self.slot_after(now), answer,"),
+    ("a switch off in the chain", "gate.py", "            if newest.get(key) is not rec or key in off:",
+     "            if key in off:"),
+    ("a switch off on the direct path", "gate.py", "            if newest.get(key) is not rec or key in off:",
+     "            if newest.get(key) is not rec:"),
+    ("a switch that is off", "gate.py", 'rec.body.get("on") is not True:', 'rec.body.get("on") is False:'),
+    ("switches of two circles", "gate.py", "        if len(circles) != 1:", "        if not circles:"),
+    ("any minute", "gate.py", "        if not isinstance(at, int) or isinstance(at, bool) or at % 60_000:",
+     "        if not isinstance(at, int):"),
+    ("a moment far from the clock", "gate.py", "        if not now - RELEASE_LATE_S <= t <= now + RELEASE_AHEAD_S:",
+     "        if False:"),
+    ("a moment too soon after the ask", "gate.py", "        if t < received + MIN_AFTER_ASK_S:", "        if False:"),
+    ("unbounded moments", "gate.py", "        if at not in recent and len(recent) >= MAX_MOMENTS_PER_DAY:",
+     "        if False:"),
+    ("moments never kept", "gate.py", '                self.store.q("INSERT OR IGNORE INTO moments(at) VALUES(?)", (pin,))',
+     "                pass"),
+    ("automatic without the sender's word", "gate.py", '        if _field(res, "auto") is not True:', "        if False:"),
+    ("an empty automatic body", "gate.py", "        if not isinstance(text, str) or not text:",
+     "        if not isinstance(text, str):"),
+    ("narrowings skipped for automatic answers", "gate.py",
+     "        self.check_narrowed(item, v, asker, cred)\n        switches", "        switches"),
+    ("heads.min skipped for automatic answers", "gate.py", "        self.check_heads_min(item, v)\n        res = self._sen",
+     "        res = self._sen"),
+    ("the manifest to the page", "gate.py", '"rows": [_signed_part(r) for r in item.get("rows") or []]}',
+     '"rows": [_signed_part(r) for r in item.get("rows") or []], "manifest": item.get("manifest")}'),
+]]
+MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
 def copy_tree(tmp_path):
@@ -90,29 +126,30 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS,):
+    for f in KIT + (TESTS, AUTO):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
 
 
-def run_copy(tmp_path):
+def run_copy(tmp_path, tests=TESTS):
     env = {**{k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}, "PYTHONPATH": f"{tmp_path / 'frontdesk'}:{tmp_path / 'tests'}", "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
-                           str(tmp_path), "-c", os.devnull, str(tmp_path / "tests" / TESTS)], cwd=tmp_path, env=env,
+                           str(tmp_path), "-c", os.devnull, str(tmp_path / "tests" / tests)], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=600)
 
 
-def test_the_unbroken_copy_passes(tmp_path):
+@pytest.mark.parametrize("tests", [TESTS, AUTO])
+def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
-    r = run_copy(tmp_path)
+    r = run_copy(tmp_path, tests)
     assert r.returncode == 0, r.stdout[-3000:]
 
 
-@pytest.mark.parametrize("what, file, text, repl", MUTANTS, ids=[m[0] for m in MUTANTS])
-def test_mutant_is_caught(tmp_path, what, file, text, repl):
+@pytest.mark.parametrize("what, file, text, repl, tests", MUTANTS, ids=[m[0] for m in MUTANTS])
+def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
     copy_tree(tmp_path)
     path = tmp_path / "frontdesk" / file
     src = path.read_text(encoding="utf-8")
     assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
     path.write_text(src.replace(text, repl), encoding="utf-8")
-    r = run_copy(tmp_path)
+    r = run_copy(tmp_path, tests)
     assert r.returncode != 0, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"

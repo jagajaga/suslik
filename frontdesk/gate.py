@@ -15,6 +15,8 @@ What it does, and nothing else:
   - before anything leaves: its own checks (the direct narrowing path, the recipient, the ask's hash, the approver
     signature at the current head) and then the senders' check (frontdesk/sender.py `check_outbound`); delivery at
     the next slot; a signed receipt and a ledger row per delivered answer;
+  - phase 3's automatic answers: the owner's switches as this reader verified them, the senders' `check_auto`, and
+    delivery only at a digest's release moment, never at a slot, with the envelope the page verifies;
   - GET /v1/approvers for the page to verify answers; the confirmation nonce relay; opt-in, content-free Web Push
     through desk-egress to the push hosts a setting names; POST /v1/narrow, the owner's direct narrowing path.
 
@@ -57,6 +59,13 @@ HOLD_S, JITTER_S = 2.0, 1.0             # the holding reply: 2 s plus up to 1 s,
 SENT_FOR_S = 120                        # "sent" becomes "waiting" after this, on the gate's clock alone
 SLOT_S = 1800                           # delivery slots: every 30 minutes, at a random offset inside the slot (§7.3)
 MIN_AFTER_ASK_S = 600                   # never sooner than 10 minutes after the ask
+# Phase 3: automatic answers leave only at a digest's release moment (its time plus a fixed delay, §7.2), never at the
+# slots. The digest times are a `changes` setting, which the gate never mounts (§4), so it takes the moment desk-core
+# names (`slot_at`) only within these bounds: a whole minute, near the gate's own clock, and at most a few distinct
+# moments in any 24 hours, so a faulty desk-core cannot turn automatic answers into per-ask timing.
+RELEASE_LATE_S = 5 * 60                 # an automatic answer may reach the gate up to this long after its moment
+RELEASE_AHEAD_S = 5 * 60                # ... or this long before it
+MAX_MOMENTS_PER_DAY = 6                 # distinct release moments the gate takes in any 24 hours
 VISIBLE_S = 7 * 86400                   # a delivered answer stays 7 days after delivery
 INVITE_TTL_MS = 7 * 86400 * 1000        # an invite is valid 7 days unless its record says less
 QUEUE_CAP = 1000                        # asks waiting for desk-core while it is down
@@ -277,6 +286,7 @@ CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body
   at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
 """
 
 
@@ -604,6 +614,8 @@ class Gate:
         kind = (item or {}).get("type")
         if kind == "answer":
             self.accept_answer(item)
+        elif kind == "auto":
+            self.accept_auto(item)
         elif kind == "close":
             # the owner's Deny, Later or a hold: drop the question's text; the page still sees "waiting" until the
             # gate's own close, so a "no" looks the same as every other outcome (§7.2)
@@ -704,22 +716,24 @@ class Gate:
         return page if asker == sess["asker"] else None
 
     # ── answers: checked, then delivered at a slot ──
-    def accept_answer(self, item: dict) -> None:
+    def _open_ask(self, item: dict) -> tuple:
+        """The ask an outbound item answers, still open and undelivered, and the chains as this reader verified them."""
         ask_id = item.get("ask")
         row = self.store.one("SELECT asker, cred, ask_sha256, received, close_at, delivered FROM asks WHERE id=?",
                              (ask_id,)) if isinstance(ask_id, str) else None
         if row is None:
             raise Refuse("unknown ask")
         asker, cred, ask_h, received, close_at, delivered = row
-        now = self.clock()
         if delivered:
             raise Refuse("answered")
-        if now >= close_at:
+        if self.clock() >= close_at:
             raise Refuse("closed")
         v = self.view()
         if v.state is None or not v.marks_ok:
             raise Refuse("chains")
-        page, text = self.check_gate_side(item, v, asker, cred, ask_h)
+        return ask_id, asker, cred, ask_h, received, v
+
+    def _senders_check(self, item: dict, v: View, now: float):
         if self.sender is None:
             raise Refuse("no sender check")
         ledger = [{"ask": a, "person": p, "dates": json.loads(d), "released_days": n, "at": t}
@@ -730,16 +744,52 @@ class Gate:
             raise Refuse(f"sender: {type(e).__name__}") from e
         if not _passed(res):
             raise Refuse("sender refused")
+        return res
+
+    def accept_answer(self, item: dict) -> None:
+        ask_id, asker, cred, ask_h, received, v = self._open_ask(item)
+        now = self.clock()
+        page, text = self.check_gate_side(item, v, asker, cred, ask_h)
+        res = self._senders_check(item, v, now)
+        if _field(res, "auto") is True:
+            raise Refuse("sender took a decision for an automatic answer")
         rendered = _field(res, "body")
         if rendered is not None and rendered != text:
             raise Refuse("sender rendered another body")
+        self._deliver(item, v, asker, now, self.slot_after(max(now, received + MIN_AFTER_ASK_S)),
+                      {**page, "body": {"text": text}})
+
+    def accept_auto(self, item: dict) -> None:
+        """Phase 3 (§7.2, §19): an answer no one signed per ask. It leaves only at a digest's release moment, after the
+        gate's own narrowing checks and the senders' check of its whole envelope (frontdesk/sender.py `check_auto`),
+        and the page gets that envelope to verify itself: the owner's switches, the signed parse, rows and flag."""
+        ask_id, asker, cred, ask_h, received, v = self._open_ask(item)
+        now = self.clock()
+        self.check_narrowed(item, v, asker, cred)
+        switches = self.auto_switches(item, v)
+        moment = self.release_moment(item, received, now)
+        self.check_heads_min(item, v)
+        res = self._senders_check(item, v, now)
+        if _field(res, "auto") is not True:
+            raise Refuse("sender did not check an automatic answer")
+        text = _field(res, "body")
+        if not isinstance(text, str) or not text:
+            raise Refuse("no body")
+        answer = {"auto": True, "ask_sha256": ask_h, "body": {"text": text}, "switches": switches,
+                  "parse": _signed_part(item.get("parse")), "flag": _signed_part(item.get("flag")),
+                  "rows": [_signed_part(r) for r in item.get("rows") or []]}
+        self._deliver(item, v, asker, now, moment, answer, pin=int(moment * 1000))
+
+    def _deliver(self, item: dict, v: View, asker: str, now: float, deliver_at: float, answer: dict,
+                 pin: int | None = None) -> None:
+        ask_id = item["ask"]
         dates = released_dates(item.get("rows"))
         receipt = {"v": 1, "k": "receipt", "ask": ask_id, "person": v.persons.get(asker, ""), "asker": asker,
                    "released_days": len(dates), "at": int(now * 1000)}
         signed_receipt = {"obj": receipt, "sig": P.component_sign(self.key, READER, "receipt", receipt), "by": READER}
-        deliver_at = self.slot_after(max(now, received + MIN_AFTER_ASK_S))
-        answer = {**page, "body": {"text": text}}
         with self.store.lock:
+            if pin is not None:
+                self.store.q("INSERT OR IGNORE INTO moments(at) VALUES(?)", (pin,))
             self.store.q("UPDATE asks SET delivered=1, deliver_at=?, answer=?, visible_until=?, ask=NULL, "
                          "assertion=NULL WHERE id=? AND delivered=0",
                          (deliver_at, json.dumps(answer), deliver_at + VISIBLE_S, ask_id))
@@ -749,12 +799,7 @@ class Gate:
 
     def check_gate_side(self, item: dict, v: View, asker: str, cred: str, ask_h: str) -> dict:
         """The gate's own checks, before the senders' check: the direct narrowing path and the recipient."""
-        if any(n["body"].get("on") is not False for n in self.narrowings("stop.all")):
-            raise Refuse("stop.all")
-        if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):
-            raise Refuse("revoked")
-        if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):
-            raise Refuse("undone")
+        self.check_narrowed(item, v, asker, cred)
         dec = item.get("decision")
         if not isinstance(dec, dict) or not isinstance(dec.get("page"), dict) or not isinstance(dec.get("sender"), dict):
             raise Refuse("no envelope")
@@ -797,6 +842,59 @@ class Gate:
         self.check_heads_min(item, v)
         return page_form(env, pl, dec["page"]["index"], dec["page"]["path"], sig), text
 
+    def check_narrowed(self, item: dict, v: View, asker: str, cred: str) -> None:
+        """What the direct narrowing path and the askers chain stop: everything, this device or asker, this ask."""
+        if any(n["body"].get("on") is not False for n in self.narrowings("stop.all")):
+            raise Refuse("stop.all")
+        if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):
+            raise Refuse("revoked")
+        if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):
+            raise Refuse("undone")
+
+    def auto_switches(self, item: dict, v: View) -> list[dict]:
+        """The owner's `auto_switch.set` records the item names: each in this reader's release chain, on, the newest for
+        its circle and intent, all for one circle, and not switched off on the direct path. Their page forms go to the
+        page, which verifies them itself."""
+        named = item.get("switches")
+        if not isinstance(named, list) or not named or len(named) > 8 or not all(isinstance(h, str) for h in named):
+            raise Refuse("auto_off")
+        newest = {}
+        for rec in v.state.records["release"]:
+            if rec.op == "auto_switch.set":
+                newest[(rec.body.get("circle"), rec.body.get("intent"))] = rec
+        off = {(n["body"].get("circle"), n["body"].get("intent")) for n in self.narrowings("auto_switch.set")
+               if n["body"].get("on") is False}
+        out, circles = [], set()
+        for h in dict.fromkeys(named):
+            seq = v.state.positions["release"].get(h)
+            rec = v.state.records["release"][seq - 1] if seq else None
+            if rec is None or rec.op != "auto_switch.set" or rec.body.get("on") is not True:
+                raise Refuse("auto_off")
+            key = (rec.body.get("circle"), rec.body.get("intent"))
+            if newest.get(key) is not rec or key in off:
+                raise Refuse("auto_off")
+            circles.add(key[0])
+            out.append(page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
+        if len(circles) != 1:
+            raise Refuse("auto_off")
+        return out
+
+    def release_moment(self, item: dict, received: float, now: float) -> float:
+        """The digest release moment desk-core names, taken only within the gate's bounds (see RELEASE_LATE_S)."""
+        at = item.get("slot_at")
+        if not isinstance(at, int) or isinstance(at, bool) or at % 60_000:
+            raise Refuse("not a release moment")
+        t = at / 1000
+        if not now - RELEASE_LATE_S <= t <= now + RELEASE_AHEAD_S:
+            raise Refuse("not a release moment")
+        if t < received + MIN_AFTER_ASK_S:
+            raise Refuse("too soon after the ask")
+        recent = {m for (m,) in self.store.q("SELECT at FROM moments WHERE at > ?", (at - 86_400_000,))
+                  if m < at + 86_400_000}
+        if at not in recent and len(recent) >= MAX_MOMENTS_PER_DAY:
+            raise Refuse("too many release moments")
+        return t
+
     def check_heads_min(self, item: dict, v: View) -> None:
         """Slices computed from heads older than a minimum-heads record on the direct path are refused (§8.2)."""
         mins = [n["body"].get("heads") or {} for n in self.narrowings("heads.min")]
@@ -827,10 +925,13 @@ class Gate:
         the newest signed heads of the two signers (days-head/ and release-head/), this channel, and the asks as the
         gate received them. Its own ledger is kept beside the gate's, and records an outcome only when it passed."""
         asks = {}
-        for ask_id, asker, ask, received in self.store.q("SELECT id, asker, ask, received FROM asks WHERE id=?",
-                                                         (item.get("ask"),)):
-            asks[ask_id] = {"asker": asker, "ask": json.loads(ask) if ask else None, "received_at": int(received * 1000)}
-        state = SENDER.SenderState(rel=SENDER.release_state(st), heads=self.signed_heads(), channel="link", asks=asks)
+        for ask_id, asker, cred, ask, received in self.store.q(
+                "SELECT id, asker, cred, ask, received FROM asks WHERE id=?", (item.get("ask"),)):
+            asks[ask_id] = {"asker": asker, "cred": cred, "ask": json.loads(ask) if ask else None,
+                            "received_at": int(received * 1000)}
+        # only the chains this reader verified can be compared (it never mounts `changes`)
+        state = SENDER.SenderState(rel=SENDER.release_state(st), heads=self.signed_heads(), channel="link", asks=asks,
+                                   chains=GATE_CHAINS)
         ledger = SENDER.Ledger.from_json(self.store.kv("sender_ledger", "{}")) if self.store.kv("sender_ledger") \
             else SENDER.Ledger()
         out = SENDER.check_outbound(item, state, ledger, now_ms)
@@ -874,6 +975,7 @@ class Gate:
         self.store.q("DELETE FROM sessions WHERE expires<=?", (now,))
         self.store.q("DELETE FROM nonces WHERE at<=?", (now - NONCE_AFTER_REGISTER_S,))
         self.store.q("DELETE FROM ledger WHERE at<=?", (now - 400 * 86400,))
+        self.store.q("DELETE FROM moments WHERE at<=?", (int((now - 2 * 86400) * 1000),))
 
     def notify(self, asker: str, cred: str | None = None) -> None:
         rows = self.store.q("SELECT sub FROM push WHERE asker=?" + (" AND cred=?" if cred else ""),
@@ -921,6 +1023,11 @@ def _field(res, name: str):
         return _field(res[1], name)
     v = getattr(res, name, None)
     return v.get("text") if isinstance(v, dict) else v
+
+
+def _signed_part(o) -> dict | None:
+    """A component-signed object as the page gets it: {obj, sig, by} and nothing else."""
+    return {"obj": o.get("obj"), "sig": o.get("sig"), "by": o.get("by")} if isinstance(o, dict) else None
 
 
 def _passed(res) -> bool:
