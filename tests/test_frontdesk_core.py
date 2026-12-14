@@ -197,6 +197,9 @@ def test_a_decision_replayed_moved_or_on_a_changed_card_is_refused(kit):
     # a body desk-core did not draft
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id, body_text="Alex is free all month"))
     assert out["results"][0]["code"] == "bad_body"
+    # signed over a card desk-core no longer shows
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id, extra={"card_sha256": "0" * 64}))
+    assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card")
     (s, out), signed = kit.decide(leaves)
     assert out["results"][0]["state"] == "queued"
     s, out = kit.call("POST", "/v1/asks/decisions", signed)
