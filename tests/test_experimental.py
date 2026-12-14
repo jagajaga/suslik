@@ -151,3 +151,40 @@ def test_label_skips_rather_than_risk_the_main_instance(labelling, monkeypatch, 
 
 def test_a_failed_pass_is_a_failure(labelling):
     assert exp.label(None, False, runner=_Ran(code=1)) == 1
+
+
+UPCOMING = [
+    {"account": "personal", "calendar": "Invented", "id": "e1", "summary": "Invented standup",
+     "start": "2027-01-12T09:00:00+00:00", "end": "2027-01-12T09:30:00+00:00", "all_day": False,
+     "attendees": ["me@example.test", "a@example.test"], "self_email": "me@example.test",
+     "organizer": "me@example.test", "self_response": "accepted", "uid": "u1"},
+    {"account": "personal", "calendar": "Invented", "id": "e2", "summary": "Someone's invite",
+     "start": "2027-01-13", "end": "2027-01-14", "all_day": True, "attendees": [], "self_email": "",
+     "organizer": "x@example.test", "self_response": ""}]
+
+
+def test_horizon_fills_what_the_main_export_lacks_strictly():
+    import json
+    meta, events = exp.horizon_from_upcoming([json.dumps(r) for r in UPCOMING] + ["not json"], 1_799_658_000_000)
+    assert [c["id"] for c in meta["calendars"]] == ["personal/Invented"] and meta["until"] == "2027-01-18"
+    e1, e2 = events
+    assert e1["organizer_self"] is True and e1["others"] == 1 and e2["organizer_self"] is False
+    assert all(e["assistant"] is True and e["transparency"] == "opaque" for e in events)
+    changed = exp.horizon_from_upcoming([json.dumps({**UPCOMING[0], "start": "2027-01-12T10:00:00+00:00"})],
+                                        1)[1][0]
+    assert changed["updated"] != e1["updated"]                 # any change is a new, unseen version
+
+
+def test_horizon_writes_only_this_instances_circles_calendar(labelling, tmp_path, monkeypatch):
+    import json
+    src = tmp_path / "main-upcoming.jsonl"
+    src.write_text("".join(json.dumps(r) + "\n" for r in UPCOMING))
+    labelling["EXPERIMENTAL_OF_CALENDAR"] = str(src)
+    assert exp.horizon(False) == 0
+    out = tmp_path / "circles" / "calendar"
+    assert json.loads((out / "calendars.json").read_text())["calendars"][0]["name"] == "Invented"
+    assert len((out / "events.jsonl").read_text().splitlines()) == 2
+    labelling["EXPERIMENTAL_OF_DATA_DIR"] = str(tmp_path)          # its output would be inside the main instance's
+    assert exp.horizon(False) == 1
+    labelling["SUSLIK_CIRCLES_DIR"] = ""
+    assert exp.horizon(False) == 2

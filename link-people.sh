@@ -41,4 +41,9 @@ for attempt in 1 2 3; do
   break
 done
 rm -f "$out"
+# Circles: the registry's folded names for the front desk's person check (scripts/registry-snapshot.py).
+if [ -n "${SUSLIK_CIRCLES_DIR:-}" ]; then
+  python3 scripts/registry-snapshot.py --db "${OPENCLAW_CONFIG_DIR:-openclaw}/people-registry/people.db" \
+    --out "$SUSLIK_CIRCLES_DIR/registry" >> "$LOG" 2>&1 || echo "[$(date '+%F %T')] registry snapshot failed" >> "$LOG"
+fi
 echo "[$(date '+%F %T')] link-people END" >> "$LOG"

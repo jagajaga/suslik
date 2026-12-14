@@ -1,0 +1,1111 @@
+{
+ "about": "frontdesk/render.py: render(parts, rows, lang, wording, owner_name='Alex', asker_tz='America/New_York', owner_lang, person='pe_dana') -> (body, preview), byte for byte. Rows are the signed rows' objects; an override naming a placeholder the code does not supply is ignored.",
+ "asker_tz": "America/New_York",
+ "cases": [
+  {
+   "body": "Alex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "724c0cd83e8c90af5912731ce2cc9e7bd17004b979eb78a9e30f03a6bb857bce",
+   "lang": "en",
+   "name": "availability by day",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "724c0cd83e8c90af5912731ce2cc9e7bd17004b979eb78a9e30f03a6bb857bce",
+   "wording": {}
+  },
+  {
+   "body": "Alex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Wed 13 Jan.\nAlex is away on Thu 14 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "3119c558fbf08e0556372a5d87f0fc34143d03f76b142db0deb1f28acfea03ba",
+   "lang": "en",
+   "name": "availability with travel",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_travel_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Wed 13 Jan.\nAlex is away on Thu 14 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "3119c558fbf08e0556372a5d87f0fc34143d03f76b142db0deb1f28acfea03ba",
+   "wording": {}
+  },
+  {
+   "body": "Tue 12 Jan: busy all day.\nWed 13 Jan: Alex's morning busy; Alex's afternoon mostly free; Alex's evening mostly free.",
+   "body_sha256": "bfb52e27cd44e8341318b6b5947cae8a04165a774a45325d5dafbc3be0a8cb9a",
+   "lang": "en",
+   "name": "segments without times (no whereabouts)",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "meeting": null,
+     "n": 0,
+     "precision": "segments",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-12",
+      "to": "2027-01-13"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Tue 12 Jan: busy all day.\nWed 13 Jan: Alex's morning busy; Alex's afternoon mostly free; Alex's evening mostly free.",
+   "preview_sha256": "bfb52e27cd44e8341318b6b5947cae8a04165a774a45325d5dafbc3be0a8cb9a",
+   "wording": {}
+  },
+  {
+   "body": "Tue 12 Jan: busy all day.\nWed 13 Jan: Alex's morning (03:00\u201308:00 your time) busy; Alex's afternoon (08:00\u201313:00 your time) mostly free; Alex's evening (13:00\u201318:00 your time) mostly free.",
+   "body_sha256": "19cc8aee1c63ae511df82a4945259a691b2389bc455cd2096d11d3aef72a3413",
+   "lang": "en",
+   "name": "segments with the asker's times",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "meeting": null,
+     "n": 0,
+     "precision": "segments",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-12",
+      "to": "2027-01-13"
+     },
+     "slot": null,
+     "where": "country"
+    }
+   ],
+   "preview": "Tue 12 Jan: busy all day.\nWed 13 Jan: Alex's morning (08:00\u201313:00; 03:00\u201308:00 their time) busy; Alex's afternoon (13:00\u201318:00; 08:00\u201313:00 their time) mostly free; Alex's evening (18:00\u201323:00; 13:00\u201318:00 their time) mostly free.",
+   "preview_sha256": "842ad6e2a9e9f54ba4fc1d64f191f92555d5f27ffb96035d5033de0195715e9a",
+   "wording": {}
+  },
+  {
+   "body": "Alex is away in Freedonia, Thu 14 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "89a84558a6f02ccb6ae78063c639c49264e924802fefbb06d88552d8d5fcc2b4",
+   "lang": "en",
+   "name": "whereabouts by country",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "whereabouts",
+     "meeting": null,
+     "n": 0,
+     "precision": "country",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is away in Freedonia, Thu 14 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "89a84558a6f02ccb6ae78063c639c49264e924802fefbb06d88552d8d5fcc2b4",
+   "wording": {}
+  },
+  {
+   "body": "Alex is away in Fredville, Freedonia, Thu 14 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "b86df7b5ff7cd1d9fd0657785008b6175b12ffd8e284e87b1409050ce450f052",
+   "lang": "en",
+   "name": "whereabouts by city",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "whereabouts",
+     "meeting": null,
+     "n": 0,
+     "precision": "city",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is away in Fredville, Freedonia, Thu 14 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "b86df7b5ff7cd1d9fd0657785008b6175b12ffd8e284e87b1409050ce450f052",
+   "wording": {}
+  },
+  {
+   "body": "Alex has no trips to share for Mon 18 Jan\u2013Tue 19 Jan.",
+   "body_sha256": "3af53cc79de6596ef38c50c80f00719c28c60ebee69ddc34ead7a7f3a1790515",
+   "lang": "en",
+   "name": "whereabouts, no trips",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "whereabouts",
+     "meeting": null,
+     "n": 0,
+     "precision": "country",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-18",
+      "to": "2027-01-19"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex has no trips to share for Mon 18 Jan\u2013Tue 19 Jan.",
+   "preview_sha256": "3af53cc79de6596ef38c50c80f00719c28c60ebee69ddc34ead7a7f3a1790515",
+   "wording": {}
+  },
+  {
+   "body": "Alex is away in Freedonia, Thu 14 Jan\u2013Fri 15 Jan.\nAlex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "7922549020914266634dd50865e4d3aa4f1ab54767fd698a7f4e1c98c025864a",
+   "lang": "en",
+   "name": "plans with trips",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "plans",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "country"
+    }
+   ],
+   "preview": "Alex is away in Freedonia, Thu 14 Jan\u2013Fri 15 Jan.\nAlex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "7922549020914266634dd50865e4d3aa4f1ab54767fd698a7f4e1c98c025864a",
+   "wording": {}
+  },
+  {
+   "body": "Alex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "724c0cd83e8c90af5912731ce2cc9e7bd17004b979eb78a9e30f03a6bb857bce",
+   "lang": "en",
+   "name": "plans without whereabouts",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "plans",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "724c0cd83e8c90af5912731ce2cc9e7bd17004b979eb78a9e30f03a6bb857bce",
+   "wording": {}
+  },
+  {
+   "body": "From Alex: \u00abI mostly cycle to work.\u00bb\nFrom Alex's notes: \u00abAlex plays the cello.\u00bb",
+   "body_sha256": "0cc9d92781df6926cabac9efadaf769dfed556d8e2fd333c470249da0b117dfc",
+   "lang": "en",
+   "name": "quotes",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "status",
+     "meeting": null,
+     "n": 0,
+     "precision": "quotable",
+     "quotes": [
+      "q:pe_dana:st_1",
+      "q:pe_dana:fa_1"
+     ],
+     "range": null,
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "From Alex: \u00abI mostly cycle to work.\u00bb\nFrom Alex's notes: \u00abAlex plays the cello.\u00bb",
+   "preview_sha256": "0cc9d92781df6926cabac9efadaf769dfed556d8e2fd333c470249da0b117dfc",
+   "wording": {}
+  },
+  {
+   "body": "Wed 13 Jan: Alex's morning (03:00\u201308:00 your time) busy; Alex's afternoon (08:00\u201313:00 your time) mostly free; Alex's evening (13:00\u201318:00 your time) mostly free.",
+   "body_sha256": "c8f5d4b6b7d2509716fe506c6598f4f84382e67f9016db7b77166063f508c2f8",
+   "lang": "en",
+   "name": "meeting, availability around the slot",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "meeting_request",
+     "meeting": null,
+     "n": 0,
+     "precision": "segments",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-13",
+      "to": "2027-01-13"
+     },
+     "slot": {
+      "minutes": 60,
+      "start": "2027-01-13T10:00"
+     },
+     "where": "country"
+    }
+   ],
+   "preview": "Wed 13 Jan: Alex's morning (08:00\u201313:00; 03:00\u201308:00 their time) busy; Alex's afternoon (13:00\u201318:00; 08:00\u201313:00 their time) mostly free; Alex's evening (18:00\u201323:00; 13:00\u201318:00 their time) mostly free.",
+   "preview_sha256": "dc2a9f5d58f98f6fb3be1e0b47334c742ab7ef83bfd06a085e77efd03ea9c84f",
+   "wording": {}
+  },
+  {
+   "body": "That works: Wed 13 Jan, 10:00\u201311:30.",
+   "body_sha256": "73b48caa42718741752009821fb36b4ec6fecf2e18f5d6114f72cb468f37c3f8",
+   "lang": "en",
+   "name": "meeting accepted",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "meeting_request",
+     "meeting": "accept",
+     "n": 0,
+     "precision": "segments",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-13",
+      "to": "2027-01-13"
+     },
+     "slot": {
+      "minutes": 90,
+      "start": "2027-01-13T10:00"
+     },
+     "where": "none"
+    }
+   ],
+   "preview": "That works: Wed 13 Jan, 10:00\u201311:30.",
+   "preview_sha256": "73b48caa42718741752009821fb36b4ec6fecf2e18f5d6114f72cb468f37c3f8",
+   "wording": {}
+  },
+  {
+   "body": "Alex can't make that. How about Wed 13 Jan, 08:00\u201309:00 or Wed 13 Jan, 13:00\u201314:00 or Sat 16 Jan, 03:00\u201304:00?",
+   "body_sha256": "8c84c5eccb130f453cb0221cf8db261345d1328d3df2494436752eb66adad897",
+   "lang": "en",
+   "name": "meeting, another time by segment",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "meeting_request",
+     "meeting": "suggest",
+     "n": 0,
+     "precision": "segments",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-12",
+      "to": "2027-01-17"
+     },
+     "slot": {
+      "minutes": 60,
+      "start": "2027-01-13T10:00"
+     },
+     "where": "country"
+    }
+   ],
+   "preview": "Alex can't make that. How about Wed 13 Jan, 08:00\u201309:00 or Wed 13 Jan, 13:00\u201314:00 or Sat 16 Jan, 03:00\u201304:00?",
+   "preview_sha256": "8c84c5eccb130f453cb0221cf8db261345d1328d3df2494436752eb66adad897",
+   "wording": {}
+  },
+  {
+   "body": "Alex can't make that day. Another day at 10:00 could work: Sat 16 Jan, Sun 17 Jan.",
+   "body_sha256": "0695d4dbf38823ea8c0600734116d98d4a68cd4797613a1429703b285b19c741",
+   "lang": "en",
+   "name": "meeting, another day",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "meeting_request",
+     "meeting": "suggest",
+     "n": 0,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-12",
+      "to": "2027-01-17"
+     },
+     "slot": {
+      "minutes": 60,
+      "start": "2027-01-13T10:00"
+     },
+     "where": "none"
+    }
+   ],
+   "preview": "Alex can't make that day. Another day at 10:00 could work: Sat 16 Jan, Sun 17 Jan.",
+   "preview_sha256": "0695d4dbf38823ea8c0600734116d98d4a68cd4797613a1429703b285b19c741",
+   "wording": {}
+  },
+  {
+   "body": "Alex is mostly free on Mon 11 Jan.\nAlex is busy on Tue 12 Jan\u2013Wed 13 Jan.\nAlex is away in Freedonia, Thu 14 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "64d791aad265f1bd85a268e85b9f945d1b88bfae38152f32f7209ab326f92690",
+   "lang": "en",
+   "name": "two parts",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-13"
+     },
+     "slot": null,
+     "where": "none"
+    },
+    {
+     "intent": "whereabouts",
+     "meeting": null,
+     "n": 1,
+     "precision": "country",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is mostly free on Mon 11 Jan.\nAlex is busy on Tue 12 Jan\u2013Wed 13 Jan.\nAlex is away in Freedonia, Thu 14 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "64d791aad265f1bd85a268e85b9f945d1b88bfae38152f32f7209ab326f92690",
+   "wording": {}
+  },
+  {
+   "body": "Alex: \u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e \u2014 \u043f\u043d, 11 \u044f\u043d\u0432; \u0441\u0431, 16 \u044f\u043d\u0432 \u2013 \u0432\u0441, 17 \u044f\u043d\u0432.\nAlex: \u0437\u0430\u043d\u044f\u0442\u043e \u2014 \u0432\u0442, 12 \u044f\u043d\u0432 \u2013 \u0441\u0440, 13 \u044f\u043d\u0432.\nAlex: \u0432 \u043e\u0442\u044a\u0435\u0437\u0434\u0435 \u2014 \u0447\u0442, 14 \u044f\u043d\u0432 \u2013 \u043f\u0442, 15 \u044f\u043d\u0432.\nAlex \u0432 \u043f\u043e\u0435\u0437\u0434\u043a\u0435: Fredville, Freedonia, \u0447\u0442, 14 \u044f\u043d\u0432 \u2013 \u043f\u0442, 15 \u044f\u043d\u0432.",
+   "body_sha256": "cb50e49e41ec6125edbb52580ba14d446e2281be76357180b4e8f0e31d503ff9",
+   "lang": "ru",
+   "name": "in Russian, preview in English",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_travel_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    },
+    {
+     "intent": "whereabouts",
+     "meeting": null,
+     "n": 1,
+     "precision": "city",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Wed 13 Jan.\nAlex is away on Thu 14 Jan\u2013Fri 15 Jan.\nAlex is away in Fredville, Freedonia, Thu 14 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "475919bb75d9c17f2fd0ee050894285de486c1e7585cf10733bd7480cd3e71c8",
+   "wording": {}
+  },
+  {
+   "body": "Alex has room on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "07b3432c871c098caad63317ebac5fcd42c118370f7eef712220184a5d0f70a1",
+   "lang": "en",
+   "name": "the owner's wording",
+   "owner_lang": "en",
+   "parts": [
+    {
+     "intent": "availability",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex has room on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "preview_sha256": "07b3432c871c098caad63317ebac5fcd42c118370f7eef712220184a5d0f70a1",
+   "wording": {
+    "en": {
+     "avail.busy": "{owner} is booked {nope}.",
+     "avail.free": "{owner} has room on {dates}."
+    }
+   }
+  }
+ ],
+ "holding": {
+  "en": "I'll check with Alex.",
+  "ru": "\u042f \u0441\u043f\u0440\u043e\u0448\u0443, \u0447\u0442\u043e \u043e\u0442\u0432\u0435\u0442\u0438\u0442 Alex."
+ },
+ "owner_name": "Alex",
+ "person": "pe_dana",
+ "refusal": {
+  "body": "Alex \u043d\u0435 \u043c\u043e\u0436\u0435\u0442 \u043e\u0442\u0432\u0435\u0442\u0438\u0442\u044c \u043d\u0430 \u044d\u0442\u043e\u0442 \u0432\u043e\u043f\u0440\u043e\u0441.",
+  "lang": "ru",
+  "owner_lang": "en",
+  "preview": "Alex can't answer this one."
+ },
+ "rows": {
+  "d:pe_dana:2027-01-11": {
+   "date": "2027-01-11",
+   "id": "d:pe_dana:2027-01-11",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "free",
+    "evening": "free",
+    "morning": "free"
+   },
+   "state": "free",
+   "times": {
+    "afternoon": [
+     1799672400000,
+     1799690400000
+    ],
+    "evening": [
+     1799690400000,
+     1799708400000
+    ],
+    "morning": [
+     1799654400000,
+     1799672400000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-12": {
+   "date": "2027-01-12",
+   "id": "d:pe_dana:2027-01-12",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "busy",
+    "evening": "busy",
+    "morning": "busy"
+   },
+   "state": "busy",
+   "times": {
+    "afternoon": [
+     1799758800000,
+     1799776800000
+    ],
+    "evening": [
+     1799776800000,
+     1799794800000
+    ],
+    "morning": [
+     1799740800000,
+     1799758800000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-13": {
+   "date": "2027-01-13",
+   "id": "d:pe_dana:2027-01-13",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "free",
+    "evening": "free",
+    "morning": "busy"
+   },
+   "state": "busy",
+   "times": {
+    "afternoon": [
+     1799845200000,
+     1799863200000
+    ],
+    "evening": [
+     1799863200000,
+     1799881200000
+    ],
+    "morning": [
+     1799827200000,
+     1799845200000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-14": {
+   "date": "2027-01-14",
+   "id": "d:pe_dana:2027-01-14",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "travel",
+    "evening": "travel",
+    "morning": "travel"
+   },
+   "state": "travel",
+   "times": {
+    "afternoon": [
+     1799931600000,
+     1799949600000
+    ],
+    "evening": [
+     1799949600000,
+     1799967600000
+    ],
+    "morning": [
+     1799913600000,
+     1799931600000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-15": {
+   "date": "2027-01-15",
+   "id": "d:pe_dana:2027-01-15",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "travel",
+    "evening": "travel",
+    "morning": "travel"
+   },
+   "state": "travel",
+   "times": {
+    "afternoon": [
+     1800018000000,
+     1800036000000
+    ],
+    "evening": [
+     1800036000000,
+     1800054000000
+    ],
+    "morning": [
+     1800000000000,
+     1800018000000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-16": {
+   "date": "2027-01-16",
+   "id": "d:pe_dana:2027-01-16",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "free",
+    "evening": "free",
+    "morning": "free"
+   },
+   "state": "free",
+   "times": {
+    "afternoon": [
+     1800104400000,
+     1800122400000
+    ],
+    "evening": [
+     1800122400000,
+     1800140400000
+    ],
+    "morning": [
+     1800086400000,
+     1800104400000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-17": {
+   "date": "2027-01-17",
+   "id": "d:pe_dana:2027-01-17",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "free",
+    "evening": "free",
+    "morning": "free"
+   },
+   "state": "free",
+   "times": {
+    "afternoon": [
+     1800190800000,
+     1800208800000
+    ],
+    "evening": [
+     1800208800000,
+     1800226800000
+    ],
+    "morning": [
+     1800172800000,
+     1800190800000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-18": {
+   "date": "2027-01-18",
+   "id": "d:pe_dana:2027-01-18",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "free",
+    "evening": "free",
+    "morning": "free"
+   },
+   "state": "free",
+   "times": {
+    "afternoon": [
+     1800277200000,
+     1800295200000
+    ],
+    "evening": [
+     1800295200000,
+     1800313200000
+    ],
+    "morning": [
+     1800259200000,
+     1800277200000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-19": {
+   "date": "2027-01-19",
+   "id": "d:pe_dana:2027-01-19",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "busy",
+    "evening": "busy",
+    "morning": "busy"
+   },
+   "state": "busy",
+   "times": {
+    "afternoon": [
+     1800363600000,
+     1800381600000
+    ],
+    "evening": [
+     1800381600000,
+     1800399600000
+    ],
+    "morning": [
+     1800345600000,
+     1800363600000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-20": {
+   "date": "2027-01-20",
+   "id": "d:pe_dana:2027-01-20",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "free",
+    "evening": "free",
+    "morning": "busy"
+   },
+   "state": "busy",
+   "times": {
+    "afternoon": [
+     1800450000000,
+     1800468000000
+    ],
+    "evening": [
+     1800468000000,
+     1800486000000
+    ],
+    "morning": [
+     1800432000000,
+     1800450000000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-21": {
+   "date": "2027-01-21",
+   "id": "d:pe_dana:2027-01-21",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "travel",
+    "evening": "travel",
+    "morning": "travel"
+   },
+   "state": "travel",
+   "times": {
+    "afternoon": [
+     1800536400000,
+     1800554400000
+    ],
+    "evening": [
+     1800554400000,
+     1800572400000
+    ],
+    "morning": [
+     1800518400000,
+     1800536400000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-22": {
+   "date": "2027-01-22",
+   "id": "d:pe_dana:2027-01-22",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "travel",
+    "evening": "travel",
+    "morning": "travel"
+   },
+   "state": "travel",
+   "times": {
+    "afternoon": [
+     1800622800000,
+     1800640800000
+    ],
+    "evening": [
+     1800640800000,
+     1800658800000
+    ],
+    "morning": [
+     1800604800000,
+     1800622800000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-23": {
+   "date": "2027-01-23",
+   "id": "d:pe_dana:2027-01-23",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "free",
+    "evening": "free",
+    "morning": "free"
+   },
+   "state": "free",
+   "times": {
+    "afternoon": [
+     1800709200000,
+     1800727200000
+    ],
+    "evening": [
+     1800727200000,
+     1800745200000
+    ],
+    "morning": [
+     1800691200000,
+     1800709200000
+    ]
+   },
+   "v": 1
+  },
+  "d:pe_dana:2027-01-24": {
+   "date": "2027-01-24",
+   "id": "d:pe_dana:2027-01-24",
+   "k": "day",
+   "local": {
+    "afternoon": [
+     "13:00",
+     "18:00"
+    ],
+    "evening": [
+     "18:00",
+     "23:00"
+    ],
+    "morning": [
+     "08:00",
+     "13:00"
+    ]
+   },
+   "person": "pe_dana",
+   "precision": "segments",
+   "segs": {
+    "afternoon": "free",
+    "evening": "free",
+    "morning": "free"
+   },
+   "state": "free",
+   "times": {
+    "afternoon": [
+     1800795600000,
+     1800813600000
+    ],
+    "evening": [
+     1800813600000,
+     1800831600000
+    ],
+    "morning": [
+     1800777600000,
+     1800795600000
+    ]
+   },
+   "v": 1
+  },
+  "q:pe_dana:fa_1": {
+   "id": "q:pe_dana:fa_1",
+   "k": "quote",
+   "kind": "fact",
+   "mark": "3434343434343434343434343434343434343434343434343434343434343434",
+   "person": "pe_dana",
+   "salt": null,
+   "sha256": "1212121212121212121212121212121212121212121212121212121212121212",
+   "text": "Alex plays the cello.",
+   "v": 1
+  },
+  "q:pe_dana:st_1": {
+   "id": "q:pe_dana:st_1",
+   "k": "quote",
+   "kind": "statement",
+   "mark": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+   "person": "pe_dana",
+   "salt": "c2FsdA",
+   "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+   "text": "I mostly cycle to work.",
+   "v": 1
+  },
+  "t:pe_dana:tr_1": {
+   "city": "Fredville",
+   "country": "Freedonia",
+   "from": "2027-01-14",
+   "id": "t:pe_dana:tr_1",
+   "k": "trip",
+   "person": "pe_dana",
+   "precision": "city",
+   "record": "abababababababababababababababababababababababababababababababab",
+   "to": "2027-01-15",
+   "trip": "tr_1",
+   "v": 1
+  }
+ }
+}

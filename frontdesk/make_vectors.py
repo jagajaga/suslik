@@ -111,6 +111,15 @@ def envelope_vectors() -> dict:
                   "preview_sha256": f"{j + 7:02x}" * 32, "page_leaf": P.leaf_hash(page).hex()}
         leaves += [page, sender]
     cases.append(("a batch of two decisions", env_for("asks.decide", phone, 7), leaves))
+    # one card's decision (asks.decide1) with its Remember: page 0, sender 1, then the change leaf
+    page, sender = leaves[0], dict(leaves[1], widen=None)
+    widen = {"t": "change", "salt": b64("leaf:widen"), "chain": "release", "op": "policy.widen",
+             "obj": "widen:pp_aaaaaaaa:whereabouts", "base_version": 0,
+             "body": {"person": "pp_aaaaaaaa", "intent": "whereabouts", "contour": None, "precision": "city",
+                      "from_ask": sender["ask"], "once": False, "void": False}}
+    sender["widen"] = P.leaf_hash(widen).hex()
+    cases.append(("one card's decision with its change leaf", env_for("asks.decide1", phone, 8),
+                  [page, sender, widen]))
     out = []
     for name, env, lv in cases:
         hs = [P.leaf_hash(x) for x in lv]

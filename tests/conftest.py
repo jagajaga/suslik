@@ -21,33 +21,27 @@ os.environ["PANEL_TRUSTED_PROXY"] = "127.0.0.1"
 # refresh-secrets-status.py copies the panel's API token to the gateway's key dir: never the real one.
 os.environ["SUSLIK_GATEWAY_KEYS"] = os.path.join(_HERE, "fixtures", "no-suslik-gateway-keys")
 os.environ.pop("MYBOT_CONFIG_DIR", None)
-sys.path.insert(0, os.path.abspath(os.path.join(_HERE, "..", "config")))
-
-_SKILLS_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "openclaw", "skills")
-)
-if os.path.isdir(_SKILLS_ROOT):
-    for _name in sorted(os.listdir(_SKILLS_ROOT)):
-        _dir = os.path.join(_SKILLS_ROOT, _name)
-        if os.path.isdir(_dir) and _dir not in sys.path:
-            sys.path.insert(0, _dir)
-
-# Phase 4b: the graphiti-feeder lives outside openclaw/skills (it's a batch tool,
-# not an agent skill). Add it so tests can `import feeder`.
-_FEEDER_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "graphiti-feeder"))
-if os.path.isdir(_FEEDER_DIR) and _FEEDER_DIR not in sys.path:
-    sys.path.insert(0, _FEEDER_DIR)
-
-# graph-tools is an MCP server outside openclaw/skills; add it so tests can
-# `import vault_search` (stdlib-only; server.py/engine.py need neo4j+mcp, not imported here).
-_GRAPH_TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "graph-tools"))
-if os.path.isdir(_GRAPH_TOOLS_DIR) and _GRAPH_TOOLS_DIR not in sys.path:
-    sys.path.insert(0, _GRAPH_TOOLS_DIR)
-
-# The front desk (docs/CIRCLES.md §4): its modules import each other by name, as in its image.
-_FRONTDESK_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontdesk"))
-if os.path.isdir(_FRONTDESK_DIR) and _FRONTDESK_DIR not in sys.path:
-    sys.path.insert(0, _FRONTDESK_DIR)
+# The directories whose modules tests import by bare name, each put first on sys.path in this order (so the
+# last wins a clash). tests/test_frontdesk_import_names.py reads this list: no frontdesk module shares a name here.
+_ROOT = os.path.abspath(os.path.join(_HERE, ".."))
+_SKILLS_ROOT = os.path.join(_ROOT, "openclaw", "skills")
+IMPORT_DIRS = [
+    os.path.join(_ROOT, "config"),
+    # Each skill's script lives in its own skill dir under openclaw/skills/<name>/.
+    *[os.path.join(_SKILLS_ROOT, n) for n in (sorted(os.listdir(_SKILLS_ROOT)) if os.path.isdir(_SKILLS_ROOT) else [])
+      if os.path.isdir(os.path.join(_SKILLS_ROOT, n))],
+    # Phase 4b: the graphiti-feeder lives outside openclaw/skills (a batch tool, not an agent skill): `import feeder`.
+    os.path.join(_ROOT, "graphiti-feeder"),
+    # graph-tools is an MCP server outside openclaw/skills: `import vault_search` (stdlib-only; server.py/engine.py
+    # need neo4j+mcp, not imported here).
+    os.path.join(_ROOT, "graph-tools"),
+    # The front desk (docs/CIRCLES.md §4): its modules import each other by name, as in its image.
+    os.path.join(_ROOT, "frontdesk"),
+]
+sys.path.insert(0, IMPORT_DIRS[0])
+for _dir in IMPORT_DIRS[1:]:
+    if os.path.isdir(_dir) and _dir not in sys.path:
+        sys.path.insert(0, _dir)
 
 
 # CI splits the suite into shards (.github/workflows/test.yml): PYTEST_SHARD=i/n keeps the tests of
