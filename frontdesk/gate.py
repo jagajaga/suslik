@@ -1653,19 +1653,48 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; "
                                            f"Max-Age={SESSION_S}")
         self.end_headers()
-        self.wfile.write(raw)
+        if self.command != "HEAD":                 # a body after HEAD's headers would be read as the next answer
+            self.wfile.write(raw)
 
-    def _body(self) -> dict | None:
+    def send_error(self, code, message=None, explain=None):
+        """What the standard library would answer as an HTML page (a method it has no do_ for, a malformed request
+        line or header): a method desk-gate does not serve is a path it does not serve, the same 404; anything else is
+        a bare 400 (the review's L8: no HTML page). The connection closes after either, since what follows cannot be
+        trusted to be in step."""
+        self.close_connection = True
+        if code == 501:
+            self._send(404, {"error": "not_found"})
+        else:
+            self._send(400, {"error": "bad_request"})
+
+    def _take_body(self) -> bytes | None:
+        """The request's whole body, read off the connection whatever the method and the route, so the next request on
+        it starts where this one ends (the #131 review's H2: an unread body, or a chunked one, was read as a request of
+        its own, and through the edge another client got its answer). Chunked bodies and bodies over MAX_BODY are
+        refused and the connection closed; a request without a body reads as an empty one."""
+        if self.headers.get("Transfer-Encoding") is not None:
+            self.close_connection = True
+            return None
+        raw = self.headers.get("Content-Length")
         try:
-            n = int(self.headers.get("Content-Length") or 0)
+            n = int(raw) if raw is not None else 0
         except ValueError:
             n = -1
-        if n <= 0 or n > MAX_BODY:
-            if n != 0:
-                self.close_connection = True      # a body left unread would be read as the next request
+        if n < 0 or n > MAX_BODY or (raw is not None and not raw.strip().isdigit()):
+            self.close_connection = True
+            return None
+        data = self.rfile.read(n) if n else b""
+        if len(data) != n:
+            self.close_connection = True
+            return None
+        return data
+
+    @staticmethod
+    def _json(data: bytes | None) -> dict | None:
+        if not data:
             return None
         try:
-            doc = json.loads(self.rfile.read(n))
+            doc = json.loads(data)
         except ValueError:
             return None
         return doc if isinstance(doc, dict) else None
@@ -1686,6 +1715,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
+
     def _dispatch(self, method: str) -> None:
         t0 = time.monotonic()
         route = self._route()
@@ -1697,9 +1727,13 @@ class Handler(BaseHTTPRequestHandler):
         expired, or a device cut off), get the same 404 (CIRCLES.md §7.1 step 1), whatever the body. The body is read
         first all the same, so the connection stays in step."""
         g = self.gate
-        body = self._body() if method == "POST" else None
+        data = self._take_body()
+        body = self._json(data) if method == "POST" else None
         entry = ROUTES.get((method, route))
-        if not g.cfg.rp_id or entry is None:
+        # a POST from another page (its browser names it in Origin) is a request to no path here (the review's L6);
+        # the owner's app and desk-core's calls name none
+        origin = self.headers.get("Origin")
+        if not g.cfg.rp_id or entry is None or (method == "POST" and origin is not None and origin != g.cfg.origin):
             self._not_found()
             return 404
         access, name = entry
@@ -1709,6 +1743,9 @@ class Handler(BaseHTTPRequestHandler):
             if sess is None:
                 self._not_found()
                 return 404
+        if data is None:                                 # chunked, oversized or cut short: refused, connection closed
+            self._send(400, {"error": "bad_request"})
+            return 400
         if method == "POST" and body is None:
             self._send(400, {"error": "bad_request"})
             return 400

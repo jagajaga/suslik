@@ -413,6 +413,109 @@ def test_a_stranger_post_leaves_the_connection_in_step(tmp_path):
         srv.close()
 
 
+def _raw(srv, req: bytes) -> bytes:
+    """One connection: send `req` whole, read until desk-gate closes it."""
+    with socket.create_connection(("127.0.0.1", srv.port), timeout=10) as s:
+        s.sendall(req)
+        raw = b""
+        while chunk := s.recv(65536):
+            raw += chunk
+    return raw
+
+
+SMUGGLED = b"GET /v1/smuggled HTTP/1.1\r\nHost: x\r\n\r\n"
+
+
+def test_a_get_with_a_body_leaves_the_connection_in_step(tmp_path, capsys):
+    """The review's H2: a GET's body is read off the connection too, never taken as a request of its own."""
+    w = World(tmp_path)
+    srv = Server(w.gate)
+    try:
+        raw = _raw(srv, b"GET /v1/session HTTP/1.1\r\nHost: x\r\nContent-Length: " + str(len(SMUGGLED)).encode()
+                   + b"\r\n\r\n" + SMUGGLED + b"GET /nothing HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    finally:
+        srv.close()
+    assert re.findall(rb"HTTP/1\.1 (\d{3})", raw) == [b"404", b"404"], raw[:400]
+    log = capsys.readouterr().err
+    assert "/v1/smuggled" not in log and "GET /nothing 404" in log
+
+
+def _one_answer(raw: bytes) -> bytes:
+    """The status of the one answer `raw` holds, asserting nothing follows its body on the connection (a line the
+    gate took as another request would be answered, with or without a status line)."""
+    head, sep, rest = raw.partition(b"\r\n\r\n")
+    n = int(re.search(rb"(?i)\r\ncontent-length: *(\d+)", head).group(1))
+    assert sep and len(rest) == n, raw[:600]
+    return head[9:12]
+
+
+@pytest.mark.parametrize("method,route,signed_in,status", [("POST", "/v1/asks", True, b"400"),
+                                                           ("GET", "/v1/session", True, b"400"),
+                                                           ("POST", "/v1/asks", False, b"404"),
+                                                           ("POST", "/nothing", True, b"404")])
+def test_a_chunked_body_is_refused_and_the_connection_closed(tmp_path, capsys, method, route, signed_in, status):
+    """A body of unknown length (chunked, as an edge may forward one) is never read as requests: one answer, then the
+    connection closes, and what the chunks held never reaches a route. Without a session it is the same 404 as ever."""
+    w = World(tmp_path)
+    cookie = w.register()[2] if signed_in else None
+    srv = Server(w.gate)
+    chunk = b'{"x": 1}' + SMUGGLED
+    try:
+        raw = _raw(srv, method.encode() + b" " + route.encode() + b" HTTP/1.1\r\nHost: x\r\n"
+                   b"Transfer-Encoding: chunked\r\n" + (f"Cookie: {G.COOKIE}={cookie}\r\n".encode() if cookie else b"")
+                   + b"\r\n" + f"{len(chunk):x}".encode() + b"\r\n" + chunk + b"\r\n0\r\n\r\n" + SMUGGLED)
+    finally:
+        srv.close()
+    assert _one_answer(raw) == status
+    assert "/v1/smuggled" not in capsys.readouterr().err
+
+
+def test_a_body_over_the_limit_is_not_read_and_the_connection_closes(tmp_path):
+    w = World(tmp_path)
+    srv = Server(w.gate)
+    try:
+        raw = _raw(srv, b"POST /v1/webauthn/login/options HTTP/1.1\r\nHost: x\r\nContent-Length: "
+                   + str(G.MAX_BODY + 1).encode() + b"\r\n\r\n" + SMUGGLED)
+    finally:
+        srv.close()
+    assert _one_answer(raw) == b"400"
+
+
+@pytest.mark.parametrize("method", ["HEAD", "PUT", "DELETE", "PATCH", "OPTIONS", "BREW"])
+def test_any_other_method_gets_the_same_404_as_an_unknown_path(tmp_path, method):
+    """The review's L8: no 501 page; the same JSON 404 as a path desk-gate does not serve, headers only for HEAD."""
+    w = World(tmp_path)
+    srv = Server(w.gate)
+    try:
+        raw = _raw(srv, method.encode() + b" /v1/session HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        unknown = _raw(srv, b"GET /nothing HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    finally:
+        srv.close()
+    head, _, body = raw.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.1 404") and b"application/json" in head and b"text/html" not in raw
+    assert body == (b"" if method == "HEAD" else unknown.partition(b"\r\n\r\n")[2])
+
+
+def test_a_post_another_page_sends_gets_the_same_404(tmp_path):
+    """The review's L6: a POST whose browser names another origin is answered as a path desk-gate does not serve; one
+    from the asker page, or with no Origin (the owner's app, desk-core), is served."""
+    w = World(tmp_path)
+    srv = Server(w.gate)
+    body = b'{"x": 1}'
+
+    def post(origin):
+        extra = b"Origin: " + origin.encode() + b"\r\n" if origin else b""
+        return _raw(srv, b"POST /v1/webauthn/login/options HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                    + extra + b"Content-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+    try:
+        assert post("https://elsewhere.example.test").startswith(b"HTTP/1.1 404")
+        assert post(ORIGIN + ".example.test").startswith(b"HTTP/1.1 404")
+        assert post(ORIGIN).startswith(b"HTTP/1.1 200")
+        assert post(None).startswith(b"HTTP/1.1 200")
+    finally:
+        srv.close()
+
+
 def test_the_edges_rate_limit_and_desk_gates_answer_alike(tmp_path, monkeypatch):
     """C §9.1: both limits show one line, so both answer the same 429 body (the page reads the status)."""
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "stack", "public",

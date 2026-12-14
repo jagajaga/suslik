@@ -343,10 +343,12 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
     ("a code-ready notice to every device of the asker", "gate.py",
      '            self.notify(b["asker"], cred=b["cred_sha256"])', '            self.notify(b["asker"])'),
     ("a stranger's body left unread on the connection", "gate.py",
-     '        body = self._body() if method == "POST" else None\n        entry = ROUTES.get((method, route))\n',
-     '        entry = ROUTES.get((method, route))\n        body = None\n'
+     '        data = self._take_body()\n        body = self._json(data) if method == "POST" else None\n'
+     '        entry = ROUTES.get((method, route))\n',
+     '        entry = ROUTES.get((method, route))\n        data = b""\n'
      '        if entry is not None and (entry[0] == "open" or g.session(self._cookie())):\n'
-     '            body = self._body() if method == "POST" else None\n'),
+     '            data = self._take_body()\n'
+     '        body = self._json(data) if method == "POST" else None\n'),
     ("desk-gate's 429 unlike the edge's", "gate.py", '            self._send(429, {"error": "rate"})',
      '            self._send(429, {"error": "slow down"})'),
 ]]
