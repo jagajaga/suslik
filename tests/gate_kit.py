@@ -87,7 +87,8 @@ def sha(text: str) -> str:
 class World:
     """An owner with one invited asker ("Dana", as_dana / pe_dana), and a gate reading his circles directory."""
 
-    def __init__(self, tmp, sender=None, push_hosts=("*.push.example.test",), clock=None, components=("desk-core",)):
+    def __init__(self, tmp, sender=None, push_hosts=("*.push.example.test",), clock=None,
+                 components=("desk-core", "day-signer", "desk-llm-proxy")):
         self.tmp = str(tmp)
         self.circles = os.path.join(self.tmp, "circles")
         self.owner = Owner(self.circles, components=components)
@@ -179,9 +180,12 @@ class World:
         return -(-t // 60_000) * 60_000
 
     def auto(self, ask_id, switches, slot_at, person="pe_dana", ask_sha256="0" * 64, flag=False, flag_auto=None,
-             intents=("availability",), row_person=None, **extra):
-        """desk-core's automatic answer as the senders' `check_auto` reads it (frontdesk/sender.py). Its parts are
-        signed with the owner's enrolled component keys where he has them, and carry a placeholder otherwise."""
+             intents=("availability",), row_person=None, body="Free on Friday.", bind=None, parse_extra=None,
+             cosign=True, **extra):
+        """desk-core's automatic answer as the senders' `check_auto` reads it (frontdesk/sender.py), with desk-core's
+        `bind` and the day signer's `cosig` (PROTOCOL.md §12) over the ask as the gate stored it. Its parts are signed
+        with the owner's enrolled component keys where he has them, and carry a placeholder otherwise. `bind` replaces
+        fields of the bound obj, `parse_extra` of the parse; `cosign=False` leaves the cosig out."""
         heads = dict(self.owner.state().heads)
 
         def signed(k, kind, obj, by):
@@ -189,7 +193,19 @@ class World:
             key = self.owner.comp_keys.get(by)
             return {"obj": obj, "sig": P.component_sign(key, by, kind, obj) if key else "s" * 86, "by": by}
 
-        return {"type": "auto", "ask": ask_id, "switches": list(switches),
+        row = self.gate.store.one("SELECT asker, cred, ask_sha256, ask, received FROM asks WHERE id=?", (ask_id,))
+        asker, cred, stored_h, asked, received = row if row else ("as_dana", "", ask_sha256, None, 0)
+        asked = json.loads(asked) if asked else {"lang": "en", "tz": "Europe/Lisbon"}
+        obj = {"v": 1, "k": "auto", "ask": ask_id, "ask_sha256": stored_h,
+               "to": {"channel": "link", "asker": asker, "person": person}, "body_sha256": P.dhash({"text": body}),
+               "at": int(received * 1000) + 1, **(bind or {})}
+        dc, ds = self.owner.comp_keys.get("desk-core"), self.owner.comp_keys.get("day-signer")
+        bound = {"bind": {"obj": obj, "sig": P.component_sign(dc, "desk-core", "bind", obj) if dc else "s" * 86,
+                          "by": "desk-core"}}
+        if cosign:
+            bound["cosig"] = {"sig": P.component_sign(ds, "day-signer", "bind", obj) if ds else "s" * 86,
+                              "by": "day-signer"}
+        return {"type": "auto", "ask": ask_id, "switches": list(switches), **bound,
                 "rows": [signed("day", "row", {"id": f"d:{row_person or person}:2031-01-10",
                                                "person": row_person or person, "precision": "free_busy_day",
                                                "date": "2031-01-10", "state": "free", "segs": None,
@@ -200,7 +216,8 @@ class World:
                                                   "heads": heads}, "day-signer"),
                 "parse": signed("parse", "parse", {"ask_sha256": ask_sha256, "parse": {
                     "asks": [{"intent": i, "range": None, "slot": None, "topic": None} for i in intents],
-                    "about": "owner", "lang": "en"}}, "desk-llm-proxy"),
+                    "about": "owner", "lang": "en"}, "asker": asker, "cred_sha256": cred, "ask_lang": asked["lang"],
+                    "ask_tz": asked["tz"], **(parse_extra or {})}, "desk-llm-proxy"),
                 "slot_at": slot_at, **extra}
 
     def narrow(self, op, body, chain="release", obj=None, key=None):

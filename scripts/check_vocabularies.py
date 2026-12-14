@@ -507,6 +507,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/stack-init.py", "CIRCLES_BEARERS"): "file-system names: one bearer file per client and server pair (compose service names)",
     ("frontdesk/gate.py", "Gate.signed_heads"): "the signers' component names and the head directories they write (circles design §4)",
     ("frontdesk/gate.py", "ERRORS"): "the gate API's error codes and their HTTP statuses (frontdesk/PROTOCOL.md)",
+    ("frontdesk/gate.py", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §12)",
     ("stack/public/asker/app.js", "fmtDate"): "Intl.DateTimeFormat's own option names and values",
     ("stack/public/asker/app.js", "PANELS"): "the page's own element ids",
     ("stack/public/asker/sw.js", "TEXT"): "interface text shown to the user (i18n output): the notification's title",

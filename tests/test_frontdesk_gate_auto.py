@@ -32,7 +32,8 @@ def test_an_automatic_answer_leaves_at_its_release_moment_exactly_with_its_envel
     sw = w.switch()
     sess, ask_id, ask = _asked(w)
     at = w.moment()
-    w.gate.accept_auto(w.auto(ask_id, [sw], at))
+    item = w.auto(ask_id, [sw], at)
+    w.gate.accept_auto(item)
     deliver_at = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
     assert deliver_at == at / 1000                     # the moment itself: no slot, no random offset
     assert _state(w, sess, ask_id)["state"] in ("sent", "waiting")
@@ -41,7 +42,8 @@ def test_an_automatic_answer_leaves_at_its_release_moment_exactly_with_its_envel
     a = _state(w, sess, ask_id)
     assert a["state"] == "answered" and a["answered_at"] == at
     ans = a["answer"]
-    assert set(ans) == {"auto", "ask_sha256", "body", "switches", "parse", "flag", "rows"}
+    assert set(ans) == {"auto", "ask_sha256", "body", "switches", "parse", "flag", "rows", "bind", "cosig"}
+    assert ans["bind"] == item["bind"] and ans["cosig"] == item["cosig"]   # relayed unchanged: the gate signs none
     assert ans["auto"] is True and ans["body"] == {"text": "Free on Friday."} and ans["ask_sha256"] == P.ask_sha256(ask)
     # the switch as a page form the page checks against the approver chain itself
     (pf,) = ans["switches"]

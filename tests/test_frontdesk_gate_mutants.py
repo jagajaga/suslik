@@ -21,9 +21,10 @@ TESTS = "test_frontdesk_gate.py"
 MUTANTS = [
     ("desk-gate starts without an asker host", "gate.py", "    if problem:                                        # the",
      "    if False:                                          # the"),
-    ("an asker host with a scheme or path", "gate.py", "    if not HOST_RE.match(host):\n        return (",
+    ("an asker host with a scheme or path", "gate.py",
+     "    if not HOST_RE.match(host) or dns_name(host) != host:\n        return (",
      "    if not host.replace('.', ''):\n        return ("),
-    ("a host taken as it comes", "gate.py", '        host = host if HOST_RE.match(host) else ""', "        pass"),
+    ("a host taken as it comes", "gate.py", '        host = host if not asker_host_problem(env) else ""', "        pass"),
     ("an origin from elsewhere", "gate.py", '                   rp_id=host, origin=f"https://{host}" if host else "",',
      '                   rp_id=host, origin=env.get("DESK_ASKER_ORIGIN") or f"https://{host}",'),
     ("a passkey from another origin", "webauthn.py", '    if cd.get("origin") != origin:', "    if False:"),
@@ -124,10 +125,11 @@ MUTANTS += [(what, file, text, repl, AUTO) for what, file, text, repl in [
      "        if not isinstance(text, str):"),
     ("narrowings skipped for automatic answers", "gate.py",
      "        self.check_narrowed(item, v, asker, cred)\n        switches", "        switches"),
-    ("heads.min skipped for automatic answers", "gate.py", "        self.check_heads_min(item, v)\n        res = self._sen",
-     "        res = self._sen"),
-    ("the manifest to the page", "gate.py", '"rows": [_signed_part(r) for r in item.get("rows") or []]}',
-     '"rows": [_signed_part(r) for r in item.get("rows") or []], "manifest": item.get("manifest")}'),
+    ("heads.min skipped for automatic answers", "gate.py",
+     '        self.check_heads_min(item, v)\n        row = self.store.one("SELECT ask FROM asks',
+     '        row = self.store.one("SELECT ask FROM asks'),
+    ("the manifest to the page", "gate.py", '"rows": [_signed_part(r) for r in item.get("rows") or []],\n',
+     '"rows": [_signed_part(r) for r in item.get("rows") or []], "manifest": item.get("manifest"),\n'),
 ]]
 REFUSED = "test_frontdesk_gate_refused.py"
 MUTANTS += [(what, file, text, repl, REFUSED) for what, file, text, repl in [
@@ -164,14 +166,13 @@ MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
     ("an answer shows before its slot let it go", "gate.py", "if delivered and deliver_at <= now and not held:",
      "if delivered and deliver_at <= now:"),
     ("the gate's own checks skipped at the slot", "gate.py",
-     "        else:\n            self.check_gate_side(item, v, asker, cred, ask_h)\n"
-     "        self._senders_check(item, v, now, recheck=ctx)",
+     "        self.check_gate_side(item, v, asker, cred, ask_h)\n        self._senders_check(item, v, now, recheck=ctx)",
      "        self._senders_check(item, v, now, recheck=ctx)"),
     ("the switches not checked again at a release moment", "gate.py",
      "            self.check_narrowed(item, v, asker, cred)\n            self.auto_switches(item, v)\n"
-     "            self.check_heads_min(item, v)\n        else:",
+     "            self.check_heads_min(item, v)\n            received",
      "            self.check_narrowed(item, v, asker, cred)\n            self.check_heads_min(item, v)\n"
-     "        else:"),
+     "            received"),
     ("taken back but still counted", "gate.py",
      '            self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))\n'
      '            self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))\n            delta = ctx.get("delta")',
@@ -233,6 +234,37 @@ MUTANTS += [(what, file, text, repl, PUSH) for what, file, text, repl in [
     ("desk-gate starting on a malformed push list", "gate.py",
      "    problem = asker_host_problem() or push_hosts_problem()", "    problem = asker_host_problem()"),
 ]]
+BIND = "test_frontdesk_gate_bind.py"
+MUTANTS += [(what, file, text, repl, BIND) for what, file, text, repl in [
+    ("no binding check at the fetch", "gate.py",
+     "        self.check_bind(item, v, asker, cred, ask_h, received, meta)\n", ""),
+    ("no binding check at the release moment", "gate.py",
+     '            self.check_bind(item, v, asker, cred, ask_h, received, ctx.get("meta") or {})\n', ""),
+    ("only desk-core's signature verified", "gate.py",
+     '        for signer, sig in ((BIND_SIGNER, b["sig"]), (AUTO_COSIGNER, c["sig"])):',
+     '        for signer, sig in ((BIND_SIGNER, b["sig"]),):'),
+    ("a card's signature taken as a binding", "gate.py",
+     "P.component_verify(pub, signer, BIND_KIND, o, sig):",
+     '(P.component_verify(pub, signer, BIND_KIND, o, sig) or P.component_verify(pub, signer, "card", o, sig)):'),
+    ("the cosig's signer unchecked", "gate.py", ' or c["by"] != AUTO_COSIGNER:', ":"),
+    ("the bound obj's shape unchecked", "gate.py", " or set(o) != BIND_FIELDS or", " or"),
+    ("the bound obj's version unchecked", "gate.py", ' o.get("v") != 1 or', ""),
+    ("the bound obj's kind unchecked", "gate.py", ' or o.get("k") != "auto":', ":"),
+    ("the bound ask unchecked", "gate.py", '        if o.get("ask") != item.get("ask") or o.get("ask_sha256")',
+     '        if o.get("ask_sha256")'),
+    ("the bound ask hash unchecked", "gate.py", ' or o.get("ask_sha256") != ask_h or', " or"),
+    ("the bound asker unchecked", "gate.py", 'or to.get("channel") != "link" or to.get("asker") != asker \\\n',
+     'or to.get("channel") != "link" \\\n'),
+    ("the bound channel unchecked", "gate.py", ' or to.get("channel") != "link"', ""),
+    ("the binding's time unchecked", "gate.py", " or not int(received * 1000) <= o[\"at\"] <= slot:", ":"),
+    ("the bound text unchecked", "gate.py",
+     '        if P.dhash({"text": text}) != item["bind"]["obj"]["body_sha256"]:', "        if False:"),
+    ("the parse's asker unchecked", "gate.py", ' or parse.get("asker") != asker', ""),
+    ("the parse's key unchecked", "gate.py", ' or parse.get("cred_sha256") != cred', ""),
+    ("the parse's lang unchecked", "gate.py", ' or parse.get("ask_lang") != meta.get("lang")', ""),
+    ("the parse's tz unchecked", "gate.py", ' or parse.get("ask_tz") != meta.get("tz")', ""),
+    ("the ask's lang and tz not kept for the release moment", "gate.py", '            ctx["meta"] = meta', "            pass"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
@@ -242,7 +274,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "connectors" / "engine").mkdir(parents=True)             # desk-egress's host rule, for PUSH
     for f in ("__init__.py", "schema.json", "engine/__init__.py", "engine/definition.py", "engine/template.py",
@@ -257,7 +289,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

@@ -83,6 +83,10 @@ TZ_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}")
 ID_RE = re.compile(r"[A-Za-z0-9_\-:.]{1,80}")
 # The asker host (ASKER_PUBLIC_NAME): a bare DNS name of two labels or more, lowercase. No scheme, port, path or
 # trailing dot: it is the passkeys' RP ID exactly, and the origin is https:// and it, nothing else.
+# PROTOCOL.md §12: the binding of an automatic answer, signed by desk-core and co-signed by the day signer
+BIND_SIGNER, AUTO_COSIGNER, BIND_KIND = "desk-core", "day-signer", "bind"
+BIND_FIELDS = frozenset({"v", "k", "ask", "ask_sha256", "to", "body_sha256", "at"})
+
 LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
@@ -910,24 +914,67 @@ class Gate:
         switches = self.auto_switches(item, v)
         moment = self.release_moment(item, received, now)
         self.check_heads_min(item, v)
+        row = self.store.one("SELECT ask FROM asks WHERE id=?", (ask_id,))
+        asked = json.loads(row[0]) if row and row[0] else {}
+        meta = {"lang": asked.get("lang"), "tz": asked.get("tz")}
+        self.check_bind(item, v, asker, cred, ask_h, received, meta)
         res = self._senders_check(item, v, now)
         if _field(res, "auto") is not True:
             raise Refuse("sender did not check an automatic answer")
+        text = self._auto_text(item, res)
+        answer = {"auto": True, "ask_sha256": ask_h, "body": {"text": text}, "switches": switches,
+                  "parse": _signed_part(item.get("parse")), "flag": _signed_part(item.get("flag")),
+                  "rows": [_signed_part(r) for r in item.get("rows") or []],
+                  "bind": _signed_part(item.get("bind")),
+                  "cosig": {"sig": item["cosig"].get("sig"), "by": item["cosig"].get("by")}}
+        self._deliver(item, v, asker, now, moment, answer, pin=int(moment * 1000), kind="auto", meta=meta)
+
+    def _auto_text(self, item: dict, res) -> str:
+        """The senders' rendering, which must be the text desk-core and the day signer bound (`body_sha256`)."""
         text = _field(res, "body")
         if not isinstance(text, str) or not text:
             raise Refuse("no body")
-        answer = {"auto": True, "ask_sha256": ask_h, "body": {"text": text}, "switches": switches,
-                  "parse": _signed_part(item.get("parse")), "flag": _signed_part(item.get("flag")),
-                  "rows": [_signed_part(r) for r in item.get("rows") or []]}
-        self._deliver(item, v, asker, now, moment, answer, pin=int(moment * 1000), kind="auto")
+        if P.dhash({"text": text}) != item["bind"]["obj"]["body_sha256"]:
+            raise Refuse("bind")
+        return text
+
+    def check_bind(self, item: dict, v: View, asker: str, cred: str, ask_h: str, received: float, meta: dict) -> None:
+        """PROTOCOL.md §12: desk-core's `bind` and the day signer's `cosig` over one obj that names this ask, this
+        asker and the text; the signed parse names the same asker, key and the ask's own lang and tz. desk-gate only
+        relays them; it checks them so that an item the page would refuse never takes a slot."""
+        b, c = item.get("bind"), item.get("cosig")
+        if not isinstance(b, dict) or set(b) != {"obj", "sig", "by"} or b["by"] != BIND_SIGNER \
+                or not isinstance(c, dict) or set(c) != {"sig", "by"} or c["by"] != AUTO_COSIGNER:
+            raise Refuse("bind")
+        o = b["obj"]
+        if not isinstance(o, dict) or set(o) != BIND_FIELDS or o.get("v") != 1 or o.get("k") != "auto":
+            raise Refuse("bind")
+        for signer, sig in ((BIND_SIGNER, b["sig"]), (AUTO_COSIGNER, c["sig"])):
+            pub = v.state.components.get(signer)
+            if not pub or not isinstance(sig, str) or not P.component_verify(pub, signer, BIND_KIND, o, sig):
+                raise Refuse("bind")
+        to = o.get("to")
+        slot = item.get("slot_at")
+        if o.get("ask") != item.get("ask") or o.get("ask_sha256") != ask_h or not isinstance(to, dict) \
+                or to.get("channel") != "link" or to.get("asker") != asker \
+                or not isinstance(o.get("body_sha256"), str) or not isinstance(o.get("at"), int) \
+                or isinstance(o.get("at"), bool) or not isinstance(slot, int) \
+                or not int(received * 1000) <= o["at"] <= slot:
+            raise Refuse("bind")
+        parse = (item.get("parse") or {}).get("obj") if isinstance(item.get("parse"), dict) else None
+        if not isinstance(parse, dict) or parse.get("asker") != asker or parse.get("cred_sha256") != cred \
+                or parse.get("ask_lang") != meta.get("lang") or parse.get("ask_tz") != meta.get("tz"):
+            raise Refuse("bind")
 
     def _deliver(self, item: dict, v: View, asker: str, now: float, deliver_at: float, answer: dict,
-                 pin: int | None = None, kind: str = "answer") -> None:
-        """Store the answer for its slot, with what its re-check there needs (release_due): the item, and the senders'
-        inputs and record at this fetch."""
+                 pin: int | None = None, kind: str = "answer", meta: dict | None = None) -> None:
+        """Store the answer for its slot, with what its re-check there needs (release_due): the item, the senders'
+        inputs and record at this fetch, and the ask's own lang and tz (its text is gone by then)."""
         ask_id = item["ask"]
-        ctx = getattr(self._snd, "fetched", None) or {}
+        ctx = dict(getattr(self._snd, "fetched", None) or {})
         self._snd.fetched = None
+        if meta is not None:
+            ctx["meta"] = meta
         dates = released_dates(item.get("rows"))
         receipt = {"v": 1, "k": "receipt", "ask": ask_id, "person": v.persons.get(asker, ""), "asker": asker,
                    "released_days": len(dates), "at": int(now * 1000)}
@@ -990,8 +1037,11 @@ class Gate:
             self.check_narrowed(item, v, asker, cred)
             self.auto_switches(item, v)
             self.check_heads_min(item, v)
-        else:
-            self.check_gate_side(item, v, asker, cred, ask_h)
+            received = self.store.one("SELECT received FROM asks WHERE id=?", (item.get("ask"),))[0]
+            self.check_bind(item, v, asker, cred, ask_h, received, ctx.get("meta") or {})
+            self._auto_text(item, self._senders_check(item, v, now, recheck=ctx))
+            return
+        self.check_gate_side(item, v, asker, cred, ask_h)
         self._senders_check(item, v, now, recheck=ctx)
 
     def _take_back(self, ask_id: str, ctx: dict) -> None:
