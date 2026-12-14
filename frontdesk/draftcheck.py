@@ -180,8 +180,11 @@ def graph_facts(driver) -> list[tuple[str, str, str]]:
 # ------------------------------------------------------------------------------------------------ the verdict
 
 def verdict(text: str, langs: tuple, check: PE.PersonCheck | None, corpus: Corpus, labels: dict,
-            contours: dict) -> tuple[str, dict]:
-    """(class, detail). detail is sealed before it leaves; it holds ids and folded names, never the overlap."""
+            contours: dict, missing: str | None = None) -> tuple[str, dict]:
+    """(class, detail). detail is sealed before it leaves; it holds ids and folded names, never the overlap. Without
+    the data it compares against (`missing`: the graph or the vault) it cannot say a body is clean: `failed`."""
+    if missing:
+        return "failed", {"reason": missing}
     try:
         if CN.canonical(text, langs) != text:
             return "failed", {"reason": "not_canonical"}
@@ -215,12 +218,17 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
     if st.components.get(NAME) != P.pub_of(priv):
         raise RD.NotReady("draft-check's key is not enrolled")
     rel = S.release_state(st)
+    missing = None if driver is not None else "no_graph"
+    if not vault or not os.path.isdir(vault):
+        missing = missing or "no_vault"
     try:
         registry = PE.load_registry(circles_dir)
-        others, owner = PE.graph_person_names(driver)
+        others, owner = PE.graph_person_names(driver) if driver is not None else (set(), set())
         check = PE.PersonCheck(registry, others, owner)
     except PE.NoSnapshot:
         check = None
+    except Exception:                    # noqa: BLE001 - the graph is down or refused: nothing is clean without it
+        check, missing = None, missing or "no_graph"
     inbox = os.path.join(circles_dir, "check-in")
     names = sorted(n for n in os.listdir(inbox) if n.endswith(".json")) if os.path.isdir(inbox) else []
     todo = []
@@ -239,12 +247,16 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
     if not todo:
         RD.sign_mark(circles_dir, NAME, priv, st, now)
         return {"checked": 0, "skipped": len(names)}
-    corpus = Corpus(graph_facts(driver) + vault_notes(vault) + calendar_entries(circles_dir), stats)
+    try:
+        facts = graph_facts(driver)
+    except Exception:                    # noqa: BLE001 - as above
+        facts, missing = [], missing or "no_graph"
+    corpus = Corpus(facts + vault_notes(vault) + calendar_entries(circles_dir), stats)
     labels = load_labels(circles_dir)
     pub = DG.audit_pub(st, now)
     for ask, req, text in todo:
         langs = tuple(x for x in (req.get("owner_lang"), req.get("asker_lang"), req.get("lang")) if isinstance(x, str))
-        cls, detail = verdict(text, langs, check, corpus, labels, rel.contours)
+        cls, detail = verdict(text, langs, check, corpus, labels, rel.contours, missing)
         obj = {"v": P.VERSION, "k": "verdict", "body_sha256": CN.body_sha256(text), "class": cls,
                "detail": P.seal(pub, "verdict", P.dcbor(detail)), "at": now}
         RD.write_json(os.path.join(circles_dir, "check-out", f"{ask}.json"), compkey.sign_obj(priv, NAME, "verdict",

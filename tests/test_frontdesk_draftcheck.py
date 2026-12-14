@@ -40,6 +40,10 @@ class Desk:
     def __init__(self, tmp_path):
         self.w = w = World(str(tmp_path / "circles"))
         self.dir = w.dir
+        self.vault = str(tmp_path / "vault")
+        os.makedirs(self.vault)
+        with open(os.path.join(self.vault, "garden.md"), "w", encoding="utf-8") as f:
+            f.write("Notes on the balcony tomatoes and the watering rota.\n")
         w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
         w.commit("release", "contours.set", "contours", {"contours": [
             {"id": "ct_hobby", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
@@ -74,7 +78,7 @@ class Desk:
                        "ask": ask})
 
     def run(self):
-        return DC.run(self.dir, FakeDriver(), None, NOW)
+        return DC.run(self.dir, FakeDriver(), self.vault, NOW)
 
     def verdict(self, ask):
         path = os.path.join(self.dir, "check-out", f"{ask}.json")
@@ -170,3 +174,38 @@ def test_rare_word_grams_use_the_owners_corpus_statistics():
     assert DC.Corpus([("note", "a.md", "x")], None).grams("sailing boats harbour") == ["sailing boats harbour"]
     check = PE.PersonCheck({"owner": ["alex"], "others": ["alex", "mirela"]})
     assert not check.names_someone("Alex is here") and check.names_someone("MIRELA is here")
+
+
+class DownDriver(FakeDriver):
+    def run(self, q, **kw):
+        raise OSError("the graph is down")
+
+
+def test_without_the_graph_or_the_vault_nothing_proceeds(desk):
+    """draft-check compares against the owner's data; when it cannot read it, a body is never called clean."""
+    body = "Happy to meet on Friday!"
+    for i, (driver, vault, reason) in enumerate(((None, desk.vault, "no_graph"),
+                                                 (FakeDriver(), None, "no_vault"),
+                                                 (FakeDriver(), desk.vault + "-gone", "no_vault"),
+                                                 (DownDriver(), desk.vault, "no_graph"))):
+        desk.submit(f"ak_{i}", body)
+        DC.run(desk.dir, driver, vault, NOW)
+        obj, detail, _ = desk.verdict(f"ak_{i}")
+        assert obj["class"] == "failed" and detail == {"reason": reason}, (i, detail)
+    desk.submit("ak_ok", body)
+    desk.run()
+    assert desk.verdict("ak_ok")[0]["class"] == "proceed"
+
+
+def test_an_unsorted_item_it_touches_holds_the_body(desk):
+    """A fact with no label row at all is unsorted (§5.1): a body that shares its rare words is held."""
+    global FACTS
+    saved = list(FACTS)
+    FACTS.append(("f-bare", "Alex can restore antique harmoniums at Wexcombe."))
+    try:
+        desk.submit("ak_u", "I restore antique harmoniums now and then.")
+        desk.run()
+        obj, detail, _ = desk.verdict("ak_u")
+        assert obj["class"] == "held" and detail["hidden"] == 1 and detail["touched"] == 1
+    finally:
+        FACTS[:] = saved
