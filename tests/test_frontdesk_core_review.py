@@ -566,12 +566,16 @@ def test_an_assertion_from_the_future_another_origin_or_a_registration_is_refuse
 
 # ------------------------------------------------------------------------------------------------ what must pass
 
-def _decide_with(kit, a, leaf):
-    """The owner's app renders the body with his own change leaf applied, signs both under one envelope."""
+def _decide_with(kit, a, leaf, name=True):
+    """The owner's app renders the body with his own change leaf applied, signs both under one envelope; the
+    sender leaf names a Remember's widen leaf (unless `name` is False)."""
     r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
     eff = kit.desk.draft(r, kit.desk.read_open(a), pending=[leaf])
     assert eff["body"] is not None, [(p["status"], p["reason"]) for p in eff["parts"]]
-    leaves = kit.decision_leaves(a, body_text=eff["body"]["text"], preview_text=eff["body"]["preview"]) + [leaf]
+    import proto as P
+    extra = {"widen": P.leaf_hash(leaf).hex()} if leaf["op"] == "policy.widen" and name else None
+    leaves = kit.decision_leaves(a, body_text=eff["body"]["text"], preview_text=eff["body"]["preview"],
+                                 extra=extra) + [leaf]
     return kit.decide(leaves)
 
 
@@ -614,6 +618,32 @@ def test_a_widening_in_the_decision_is_sent_at_its_precision(kit, once):
     (s, out), _ = _decide_with(kit, a, w)
     assert out["results"][0]["state"] == "queued", out
     _sender_ok(kit, a)
+
+
+@pytest.mark.parametrize("wrong", ["unnamed", "another_person", "another_ask"])
+def test_a_remember_is_the_widen_its_card_names_for_its_person_and_ask(kit, wrong):
+    """As the senders check (wrong_widen): desk-core refuses a Remember its sender leaf does not name, or one for
+    another person or ask, before anything is queued."""
+    kit.setup_person(intents={"whereabouts": "country"})
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    body = {"person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
+            "from_ask": a, "once": False, "void": False}
+    body.update({"another_person": {"person": "pe_BBBBBBBB"}, "another_ask": {"from_ask": "ak_" + "B" * 16}}.get(
+        wrong, {}))
+    w = kit.owner.change("release", "policy.widen", f"widen:{body['person']}:availability", body)
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    ok = dict(w, body=dict(body, person=kit.person, from_ask=a))
+    eff = kit.desk.draft(r, kit.desk.read_open(a), pending=[ok])
+    import proto as P
+    extra = None if wrong == "unnamed" else {"widen": P.leaf_hash(w).hex()}
+    leaves = kit.decision_leaves(a, body_text=eff["body"]["text"], preview_text=eff["body"]["preview"],
+                                 extra=extra) + [w]
+    (s, out), _ = kit.decide(leaves)
+    assert out["results"][0]["code"] == "wrong_widen", out
+    assert answers(kit, a) == []
 
 
 def test_after_undo_the_ask_can_be_decided_again(kit):

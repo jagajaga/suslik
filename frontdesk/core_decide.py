@@ -172,6 +172,12 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
             return res("refused", "bad_body")
         sent_text = rb["text"]
     pending = [i["leaf"] for i in checked["changes"]]
+    widens = [x for x in pending if x.get("op") == "policy.widen"]
+    if widens or sl.get("widen") is not None:     # a Remember: the one widen leaf this card names, for its person
+        wb = (widens[0].get("body") or {}) if widens else {}             # and its ask, as the senders check
+        if batch or len(widens) != 1 or sl.get("widen") != P.leaf_hash(widens[0]).hex() \
+                or wb.get("person") != r["person"] or wb.get("from_ask") != ask_id:
+            return res("refused", "wrong_widen")
     eff = card                     # what is sent: the card, or with this decision's own change leaves applied to it
     if kind == "template":
         if pending and o is not None:

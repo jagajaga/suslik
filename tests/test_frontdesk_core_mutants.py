@@ -194,6 +194,12 @@ MUTANTS = [
     ("revoking leaves the asker's asks open", "core_routes.py",
      '            desk.db.x("UPDATE asks SET state=\'closed\' WHERE id=?", x["id"])\n            desk.db.x("UPDATE decisions',
      '            desk.db.x("UPDATE decisions', REVIEW, "revoking_the_asker_closes"),
+    ("a Remember the card does not name", "core_decide.py",
+     ' or sl.get("widen") != P.leaf_hash(widens[0]).hex() \\\n', " \\\n", REVIEW, "remember_is_the_widen"),
+    ("a Remember for another person", "core_decide.py", 'or wb.get("person") != r["person"] or ', "or ", REVIEW,
+     "remember_is_the_widen"),
+    ("a Remember for another ask", "core_decide.py", ' or wb.get("from_ask") != ask_id:', ":", REVIEW,
+     "remember_is_the_widen"),
     # a re-invite brings back no device the revoke cut off
     ("a revoke of the asker leaves its devices", "core_fold.py",
      '            for c in a.creds:\n                a.creds[c] = "revoked"', "            pass", REVIEW, "reinvite"),
