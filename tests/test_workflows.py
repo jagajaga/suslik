@@ -572,7 +572,7 @@ def test_the_unit_job_is_skipped_only_when_the_plan_has_no_shard_and_the_verdict
     site = jobs["site"]
     assert site["if"] == GUARD + " && needs.changes.outputs.site == 'true'" and "site" in jobs["verdict"]["needs"]
     runs = " ".join(s.get("run", "") for s in site["steps"])
-    assert "node --test site/test/*.test.mjs" in runs and "node site/build.mjs" in runs and "site/test/browser.mjs" in runs
+    assert "ci-quarantine.py node --title \"node --test site/test\" -- site/test/*.test.mjs" in runs and "node site/build.mjs" in runs and "site/test/browser.mjs" in runs
     assert "ci-slot" not in runs and "--cpus 2" in runs and "--cgroup-parent ghr-browsers.slice" in runs
 
 
@@ -671,7 +671,8 @@ def test_the_setup_e2e_browser_tests_run_in_the_harness_job_and_fail_without_chr
     assert ("npm ci", "tests/setup-e2e", {}) in runs
     assert any(r[0].startswith("npx playwright install chromium") and r[1] == "tests/setup-e2e" for r in runs)
     unit = next(r for r in runs if r[0] == "scripts/dev setup-e2e unit")
-    assert unit[2] == {"E2E_REQUIRE_BROWSER": "1", "PLAYWRIGHT_BROWSERS_PATH": "${{ runner.temp }}/ms-playwright"}
+    assert unit[2] == {"E2E_REQUIRE_BROWSER": "1", "PLAYWRIGHT_BROWSERS_PATH": "${{ runner.temp }}/ms-playwright",
+                       "SUSLIK_TEST_RETRIES": "${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}"}
 
 
 def test_the_harness_job_keeps_chromium_in_its_own_temp_directory():
@@ -1489,3 +1490,33 @@ def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
     mark = steps[names.index("Remember that it passed")]
     assert mark["if"].startswith("success() && steps.passed.outputs.cache-hit != 'true'") and "== 'push'" in mark["if"]
     assert steps[names.index("Keep the mark")]["with"]["key"] == "${{ steps.passed-key.outputs.key }}"
+
+
+# Quarantine (tests/quarantine.yml, scripts/ci-quarantine.py): a failed test runs once more in the full tier only, so a
+# fast verdict never passes on a second try, and every suite that retries is told so (test.yml's own steps, and setup.yml
+# and suslik.yml through their input; the browsers' container through its environment).
+def test_a_failed_test_runs_again_in_the_full_tier_only():
+    full_only = "${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}"
+    jobs = _load("test.yml")["jobs"]
+    told = {(j, s.get("name")) for j, job in jobs.items() for s in job.get("steps", [])
+            if "SUSLIK_TEST_RETRIES" in (s.get("env") or {})}
+    assert told == {("unit", "make test"), ("harness", "scripts/dev setup-e2e unit"),
+                    ("site", "The landing page's tests and build")}
+    for j, name in told:
+        step = next(s for s in jobs[j]["steps"] if s.get("name") == name)
+        assert step["env"]["SUSLIK_TEST_RETRIES"] == full_only, (j, name)
+    assert jobs["setup"]["with"]["retries"] == full_only and jobs["suslik"]["with"]["retries"] == full_only
+    for name, steps in (("setup.yml", ["node --test setup/test/*.test.mjs", "npx playwright test (in the Playwright image)"]),
+                        ("suslik.yml", ["scripts/dev suslik gateway"])):
+        wf = _load(name)
+        assert wf["on"]["workflow_call"]["inputs"]["retries"] == {"type": "string", "default": "0"}, name
+        found = {s["name"]: s for job in wf["jobs"].values() for s in job.get("steps", []) if s.get("name") in steps}
+        assert set(found) == set(steps), name
+        for s in found.values():
+            assert s["env"]["SUSLIK_TEST_RETRIES"] == "${{ inputs.retries || '0' }}", (name, s["name"])
+    browsers = next(s for job in _load("setup.yml")["jobs"].values() for s in job.get("steps", [])
+                    if s.get("name") == "npx playwright test (in the Playwright image)")["run"]
+    assert '-e SUSLIK_TEST_RETRIES="${SUSLIK_TEST_RETRIES:-0}"' in browsers and "-e GITHUB_STEP_SUMMARY=" in browsers
+    page = next(s for job in _load("setup.yml")["jobs"].values() for s in job.get("steps", [])
+                if s.get("name") == "node --test setup/test/*.test.mjs")["run"]
+    assert page.startswith("python3 scripts/ci-quarantine.py node ") and "node --test" not in page.split('"')[2]

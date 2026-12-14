@@ -15,6 +15,10 @@ on:
       meetings:
         type: boolean
         default: true
+      retries:
+        # SUSLIK_TEST_RETRIES: "1" in test.yml's full tier (one retry, a flaky pass named), "0" otherwise
+        type: string
+        default: "0"
   workflow_dispatch:
     inputs:
       gateway:
@@ -54,6 +58,7 @@ jobs:
       - name: scripts/dev suslik gateway
         run: scripts/dev suslik gateway
         env:
+          SUSLIK_TEST_RETRIES: ${{ inputs.retries || '0' }}
           GH_TOKEN: ${{ github.token }}  # features.py issues: the app repositories' open issues (public; avoids the rate limit)
       - name: Remove the scratch files
         if: always()

@@ -321,6 +321,7 @@ jobs:
         env:
           E2E_REQUIRE_BROWSER: "1"
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+          SUSLIK_TEST_RETRIES: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}   # one retry, full tier only; a flaky pass is named (scripts/ci-quarantine.py)
         run: scripts/dev setup-e2e unit
       - name: Save the Playwright browser cache (main only; pull requests read main's)
         if: github.event_name != 'pull_request' && steps.cache-restore-the-playwright-browser.outputs.cache-hit != 'true'
@@ -458,6 +459,7 @@ jobs:
         run: make test
         env:
           PYTHON: python
+          SUSLIK_TEST_RETRIES: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}   # one retry, full tier only (scripts/ci-quarantine.py)
           # A home of this job: the CI box's runners share one user, and tests keep state under ~.
           HOME: ${{ env.CI_HOME }}
           PYTEST_SHARD: ${{ matrix.shard }}
@@ -750,6 +752,7 @@ jobs:
     with:
       gateway: ${{ needs.changes.outputs.gateway == 'true' }}
       meetings: ${{ needs.changes.outputs.meetings == 'true' }}
+      retries: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}
 
   # The landing page (site/): its tests and its build, then the built page in Chromium at a phone's, a laptop's and
   # a wide screen's width (site/test/browser.mjs). Light, so it takes no browsers slot: one Chromium on two cores
@@ -768,7 +771,9 @@ jobs:
         with:
           node-version: "24"
       - name: The landing page's tests and build
-        run: node --test site/test/*.test.mjs && node site/build.mjs
+        env:
+          SUSLIK_TEST_RETRIES: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}
+        run: python3 scripts/ci-quarantine.py node --title "node --test site/test" -- site/test/*.test.mjs && node site/build.mjs
       # Playwright's library, of the version the image has (setup/e2e/package.json); the image's browsers.
       - name: Install Playwright (setup/e2e's lock)
         working-directory: setup/e2e
@@ -803,6 +808,7 @@ jobs:
     uses: ./.github/workflows/setup.yml
     with:
       visual: ${{ needs.changes.outputs.visual }}
+      retries: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}
 
   install:
     name: install
