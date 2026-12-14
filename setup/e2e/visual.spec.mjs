@@ -56,8 +56,7 @@ async function ready(page, mocks) {
 // (18 tests, CI run 49265711988, 2026-12-14). Held, the page runs as in a background tab, which it
 // supports (flow.spec), and costs next to nothing: one page at 1920 took 3.4 cores moving, 3.2 with only
 // coaurora's frames held, 0.2 with its CSS animations paused too (2026-12-14). The pictures show a
-// frame of the moving background, as users see it: a frame some way into the motion, drawn by the same
-// code as every other frame.
+// frame of the moving background, as users see it, drawn by the same code as every other frame.
 // Held means both what moves the page: the frames coaurora asks for, and the CSS animations (look.css drifts
 // a layer under the glass panes for ever, and each of its frames has software GL blur every pane again).
 // The CSS ones are paused by a style sheet adopted by the document, so no element is added to the page.
@@ -98,11 +97,13 @@ async function holdMotion(page) {
   });
 }
 
-// coaurora draws at most 30 frames a second: 4 frames and 150 ms let it draw a few, so the picture is a
-// frame of the motion, not the first one. Called again after the picture's viewport has grown, which
-// clears the canvas (coaurora's resize sets its width and height).
-async function stepMotion(page) {
-  await page.evaluate(() => window.__stepMotion?.(4, 150));
+// A frame of the background is the dear part: software GL took about 30 CPU seconds per frame at 1920,
+// and the GPU process works them off for seconds after the step returns (2026-12-14: 32 s for one frame,
+// 95 s for four, 36 s for the resize to the picture's height). coaurora draws from the clock, so even one
+// frame shows the motion at some moment of it. A test steps one frame once it has reached its state, so
+// what the page itself waits on runs; shoot() steps two at the picture's size, which a resize cleared.
+async function stepMotion(page, frames = 2) {
+  await page.evaluate((n) => window.__stepMotion?.(n, 0), frames);
 }
 
 // Step 1 with an Anthropic key, then step 2 with a name (steps.js). fillAi stops on step 2;
@@ -514,8 +515,7 @@ async function shoot(page, name) {
     await page.setViewportSize({ width: size.width, height: tall });
     await page.waitForTimeout(500);
   }
-  // the resize cleared the background's canvas: a few frames at the picture's size
-  if (page.viewportSize().height !== size.height) await stepMotion(page);
+  await stepMotion(page);
   // From the top: a field filled at the short viewport scrolled the page, and the page can still
   // be a few pixels taller than the grown viewport (its padding is in vh), so that scroll stayed
   // and cut the top of the picture (the mascot's head at y = 2 on the cloud form at 360).
@@ -701,7 +701,7 @@ for (const [state, reach] of Object.entries(STATES)) {
       await page.setViewportSize(viewport(width));
       await holdMotion(page);
       await reach(page);
-      await stepMotion(page);
+      await stepMotion(page, 1);
       await page.evaluate(() => document.fonts.ready);
       if (browserName === 'chromium') await shoot(page, `${state}-${width}`);
       // Soft: a clipped glyph and a hand-built card are reported together, neither hides the other.
@@ -751,7 +751,7 @@ for (const state of ['progress', 'refused', 'silent', 'signin', 'deleted']) {
       await page.setViewportSize({ width, height: 780 });
       await holdMotion(page);
       await STATES[state](page);
-      await stepMotion(page);
+      await stepMotion(page, 1);
       await page.evaluate(() => document.fonts.ready);
       await expect(page.locator('.progress-steps li').first()).toBeVisible();
       if (browserName === 'chromium') await shoot(page, `${state}-steps-${width}`);
@@ -804,7 +804,7 @@ for (const width of [320, 360]) {
       await page.setViewportSize({ width, height: 780 });
       await holdMotion(page);
       await STATES[state](page);
-      await stepMotion(page);
+      await stepMotion(page, 1);
       await page.evaluate(() => document.fonts.ready);
       // open every collapsed section, so the paths in it are laid out and measured too
       await page.evaluate(() => { for (const d of document.querySelectorAll('details')) d.open = true; });
