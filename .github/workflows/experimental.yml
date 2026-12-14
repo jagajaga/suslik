@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # The experimental channel (docs/CHANNELS.md): the branch `experimental` is main plus the features under trial.
 #
-#   sync     daily (and by hand): merges main into experimental, with a merge commit, in the scratch branch
+#   sync     daily, by hand, and after a green push to main once main's oldest commit that experimental lacks is 20 hours
+#            old (GitHub fires the schedule hours late or not at all; none fired on 14 Dec 2026, so a push is what keeps
+#            experimental going, about once a day): merges main into experimental, with a merge commit, in the scratch branch
 #            experimental-sync, and starts test.yml on it as a pull request onto experimental would run. A merge
 #            that conflicts moves nothing: an issue names the files.
 #   advance  that test run passed: experimental moves to the merged commit (a fast forward, never forced), if it
@@ -21,7 +23,7 @@ on:
   workflow_run:
     workflows: [test]
     types: [completed]
-    branches: [experimental, experimental-sync]
+    branches: [experimental, experimental-sync, main]
   schedule:
     - cron: "40 5 * * *"   # after the nightly test run has had its slot
   workflow_dispatch:
@@ -34,9 +36,10 @@ on:
 permissions:
   contents: read
 
-# One at a time, in order: a sync, its advance and the builds never overtake each other.
+# One at a time, in order: a sync, its advance and the builds never overtake each other. A run after main's tests has a
+# group of its own: GitHub keeps one waiting run per group, so main's many runs would otherwise cancel a waiting build.
 concurrency:
-  group: experimental
+  group: experimental${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && '-after-main' || '' }}
   cancel-in-progress: false
 
 env:
@@ -61,6 +64,7 @@ jobs:
           RUN_RESULT: ${{ github.event.workflow_run.conclusion }}
           RUN_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          MIN_LAG_HOURS: "20"
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -76,6 +80,16 @@ jobs:
               if [ "$RUN_REPO" = "$GITHUB_REPOSITORY" ] && [ "$RUN_RESULT" = success ]; then
                 if [ "$RUN_BRANCH" = experimental ] && [ "$RUN_EVENT" = push ]; then action=build sha="$RUN_SHA"; fi
                 if [ "$RUN_BRANCH" = experimental-sync ] && [ "$RUN_EVENT" = workflow_dispatch ]; then action=advance sha="$RUN_SHA"; fi
+                # main's own push: a sync once the oldest commit of main that experimental lacks is MIN_LAG_HOURS old
+                # (committer time: when it reached main); the compare lists them oldest first
+                if [ "$RUN_BRANCH" = main ] && [ "$RUN_EVENT" = push ]; then
+                  oldest="$(gh api "repos/$GITHUB_REPOSITORY/compare/experimental...main" --jq '.commits[0].commit.committer.date // ""')"
+                  if [ -n "$oldest" ] && [ $(( $(date +%s) - $(date -d "$oldest" +%s) )) -ge $(( MIN_LAG_HOURS * 3600 )) ]; then
+                    action=sync
+                  else
+                    echo "main's oldest commit that experimental lacks: ${oldest:-none}; a sync waits for ${MIN_LAG_HOURS} h" >> "$GITHUB_STEP_SUMMARY"
+                  fi
+                fi
               fi ;;
           esac
           [ -z "$sha" ] || [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit: $sha" >&2; exit 1; }

@@ -268,11 +268,37 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
     assert exp["uses"] == "./.github/workflows/images.yml" and exp["with"]["release"] == "exp-${{ github.run_number }}"
 
 
+# GitHub fires this repository's schedules hours late or not at all (none on 14 Dec 2026), so a green push to main
+# starts the sync too, once main's oldest commit that experimental lacks has waited MIN_LAG_HOURS: about one merge
+# (and one full test run of it) a day, not one per push.
+@pytest.mark.parametrize("oldest_hours_ago, action", [(21, "sync"), (1, "none"), (None, "none")])
+def test_a_green_push_to_main_syncs_experimental_once_main_has_waited(tmp_path, oldest_hours_ago, action):
+    import datetime
+    wf = _load("experimental.yml")
+    step = wf["jobs"]["plan"]["steps"][0]
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    oldest = "" if oldest_hours_ago is None else (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=oldest_hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (bindir / "gh").write_text(f"#!/bin/sh\ncase \"$*\" in *compare/experimental...main*) echo '{oldest}';; *) exit 1;; esac\n")
+    (bindir / "gh").chmod(0o755)
+    out, summary = tmp_path / "out", tmp_path / "summary"
+    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary),
+           "GITHUB_REPOSITORY": "o/r", "EVENT": "workflow_run", "RUN_BRANCH": "main", "RUN_EVENT": "push",
+           "RUN_RESULT": "success", "RUN_REPO": "o/r", "RUN_SHA": "a" * 40, "MIN_LAG_HOURS": step["env"]["MIN_LAG_HOURS"]}
+    subprocess.run(["bash", "-c", step["run"]], env=env, check=True)
+    assert f"action={action}\n" in out.read_text()
+    assert step["env"]["MIN_LAG_HOURS"] == "20"
+    # main's runs wait in a group of their own: one waiting run per group, and theirs must never cancel a waiting build
+    group = wf["concurrency"]["group"]
+    assert group.startswith("experimental${{") and "head_branch == 'main' && '-after-main'" in group
+
+
 def test_experimental_follows_main_only_through_a_green_merge_and_publishes_only_exp_pre_releases():
     wf, text = _load("experimental.yml"), _text("experimental.yml")
     jobs = wf["jobs"]
     assert wf["on"]["workflow_run"] == {"workflows": ["test"], "types": ["completed"],
-                                        "branches": ["experimental", "experimental-sync"]}
+                                        "branches": ["experimental", "experimental-sync", "main"]}
     plan = jobs["plan"]["steps"][0]["run"]
     # only this repository's own green runs; a push to experimental builds, the tested merge advances
     assert '[ "$RUN_REPO" = "$GITHUB_REPOSITORY" ] && [ "$RUN_RESULT" = success ]' in plan
