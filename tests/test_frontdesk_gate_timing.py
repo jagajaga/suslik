@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Timing (the circles design, jagajaga/suslik#94, §16.3): the holding reply's latency and the page's states are the
-same for allowed, refused, over-budget, held, unconfirmed and unverified asks. desk-gate knows none of these; what
+same for allowed, refused, over-budget, held, unconfirmed and unverified asks, and for an ask whose approved answer the
+senders' check refused and desk-core sent again (the refusal notice of PROTOCOL.md §12 goes to desk-core only). desk-gate knows none of these; what
 differs is what desk-core and the chains do around it, so each category is made of that: desk-core slow to take the
 ask, down, closing it at once, the device pending or unknown. A two-sample (Kolmogorov-Smirnov) test compares each
 category's latencies with the allowed asks'.
@@ -23,7 +24,7 @@ import webauthn as W
 from gate_kit import ORIGIN, RP, World
 
 FULL = os.environ.get("GATE_TIMING_FULL") == "1"
-CATEGORIES = ("allowed", "refused", "over_budget", "held", "unconfirmed", "unverified")
+CATEGORIES = ("allowed", "refused", "over_budget", "held", "unconfirmed", "unverified", "reissued")
 
 
 def ks(a: list[float], b: list[float]) -> float:
@@ -47,16 +48,30 @@ def ks_critical(n: int, m: int, alpha_c: float = 1.95) -> float:
 
 
 class CategoryCore:
-    """desk-core as each category sees it: slow, down, or closing the ask, keyed by a marker in the question."""
+    """desk-core as each category sees it: slow, down, closing the ask, or sending an approved answer that the senders'
+    check refuses and sending it again once told (the refusal notice), keyed by a marker in the question."""
 
-    def __init__(self, gate):
-        self.gate, self.got, self.items, self.lock = gate, [], [], threading.Lock()
+    def __init__(self, w):
+        self.w, self.got, self.items, self.lock = w, [], [], threading.Lock()
+        self.answers, self.notices, self.back_up = {}, [], False
 
     def inbound(self, item):
+        if item.get("type") == "refused":
+            with self.lock:
+                self.notices.append(item)
+                if sum(n["ask"] == item["ask"] for n in self.notices) == 1:
+                    self.items.append(self.answers[item["ask"]])          # sent again, once, with "fresh rows"
+            return True
         text = (item.get("ask") or {}).get("text", "")
+        if "[reissued]" in text:
+            to = {"channel": "link", "asker": item["asker"], "person": "pe_" + item["asker"][3:]}
+            answer = self.w.answer(item["ask_id"], item["ask"], to=to)
+            with self.lock:
+                self.answers[item["ask_id"]] = answer
+                self.items.append(answer)
         if "[over_budget]" in text:
             time.sleep(0.05)
-        if "[held]" in text and random.random() < 0.7:
+        if "[held]" in text and not self.back_up and random.random() < 0.7:
             return False                                       # down: the gate keeps it and tries again
         if "[refused]" in text:
             with self.lock:
@@ -66,9 +81,9 @@ class CategoryCore:
         return True
 
     def outbound(self, cursor, wait_s):
-        n = int(cursor or 0)
+        n = int(cursor or 0)                # desk-core's shape: {items: [{cursor, item}], cursor}, cursors integers
         with self.lock:
-            return self.items[n:], str(len(self.items))
+            return [{"cursor": i + 1, "item": it} for i, it in enumerate(self.items) if i >= n], len(self.items)
 
 
 def test_ks_statistic_sanity():
@@ -84,8 +99,9 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
         monkeypatch.setattr(G, "JITTER_S", 0.04)
     monkeypatch.setattr(G, "RATE_MAX", 10 ** 6)
     monkeypatch.setattr(G, "QUEUE_CAP", 10 ** 6)
-    w = World(tmp_path)
-    w.gate.core = CategoryCore(w.gate)
+    # the senders' check refuses every approved answer: older than the newest head, as after a day signer's run
+    w = World(tmp_path, sender=lambda item, state, ledger, now: {"ok": False, "code": "older_than_head"})
+    w.gate.core = core = CategoryCore(w)
     w.gate.stop.clear()
     workers = G.workers(w.gate)
     for t in workers:
@@ -136,9 +152,16 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
     with ThreadPoolExecutor(48) as pool:
         for f in [pool.submit(one, *j) for j in jobs]:
             f.result()
+    core.back_up = True                                    # desk-core steady again: the queue drains
+    deadline = time.monotonic() + 120
+    while len(core.notices) < 2 * n and time.monotonic() < deadline:  # each answer refused, sent again, refused
+        time.sleep(0.05)
     srv.shutdown()
     srv.server_close()
     w.gate.stop.set()
+    assert len(core.notices) == 2 * n and {x["code"] for x in core.notices} == {"older_than_head"}
+    assert {x["ask"] for x in core.notices} == set(core.answers)
+    assert w.gate.store.q("SELECT * FROM ledger") == []
 
     for cat in CATEGORIES:
         assert len(lat[cat]) == n and set(codes[cat]) == {(200, ("ask", "state"))}, cat

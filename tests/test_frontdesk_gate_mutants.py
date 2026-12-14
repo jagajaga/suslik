@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Every guard of desk-gate and its passkey checks can fail: each mutant breaks one rule in a copy of frontdesk/, and
-tests/test_frontdesk_gate.py (for phase 3's automatic answers, tests/test_frontdesk_gate_auto.py) must then fail (the
+tests/test_frontdesk_gate.py (for phase 3's automatic answers, tests/test_frontdesk_gate_auto.py; for the refusal notice,
+tests/test_frontdesk_gate_refused.py) must then fail (the
 circles design, jagajaga/suslik#94, §16.1 "Release", §16.3 "Passkeys and the page" and "Timing")."""
 import os
 import shutil
@@ -129,6 +130,29 @@ MUTANTS += [(what, file, text, repl, AUTO) for what, file, text, repl in [
     ("the manifest to the page", "gate.py", '"rows": [_signed_part(r) for r in item.get("rows") or []]}',
      '"rows": [_signed_part(r) for r in item.get("rows") or []], "manifest": item.get("manifest")}'),
 ]]
+REFUSED = "test_frontdesk_gate_refused.py"
+MUTANTS += [(what, file, text, repl, REFUSED) for what, file, text, repl in [
+    ("no refusal notice", "gate.py", "                self.notify_refused(item, r)", "                pass"),
+    ("a notice for an item that is not an answer", "gate.py",
+     '        ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None',
+     '        ask = item.get("ask") if isinstance(item, dict) else None'),
+    ("a notice without the senders' code", "gate.py",
+     '            raise Refuse("sender refused", by="sender", code=code if isinstance(code, str) else "refused")',
+     '            raise Refuse("sender refused", by="sender", code="refused")'),
+    ("a code in any form", "gate.py",
+     '    return code if isinstance(code, str) and NOTICE_CODE_RE.fullmatch(code) else "refused"', "    return code"),
+    ("a failing senders' check as the gate's", "gate.py",
+     '            raise Refuse(f"sender: {type(e).__name__}", by="sender", code="error") from e',
+     '            raise Refuse(f"sender: {type(e).__name__}") from e'),
+    ("every notice by the gate", "gate.py", '{"type": "refused", "ask": ask, "by": r.by,',
+     '{"type": "refused", "ask": ask, "by": "gate",'),
+    ("an item desk-core can never take holds the queue", "gate.py", '            if took == "refused":',
+     "            if False:"),
+    ("desk-core failing taken as a refusal", "gate.py",
+     "        if r is not None and 400 <= r[0] < 500 and r[0] not in (408, 429):",
+     "        if r is not None and r[0] >= 400:"),
+    ("desk-core busy taken as a refusal", "gate.py", " and r[0] not in (408, 429):", ":"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
@@ -138,7 +162,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO):
+    for f in KIT + (TESTS, AUTO, REFUSED):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
 
 
@@ -149,7 +173,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

@@ -326,11 +326,21 @@ class Store:
 # ---------------------------------------------------------------------------------------------------- the gate
 
 class Refuse(Exception):
-    """An outbound item that must not leave; `why` is a short fixed code for the log."""
+    """An outbound item that must not leave; `why` is a short fixed code for the log. `by` says whose check refused
+    it (the gate's own, or the senders' check with its `code`), for the notice desk-core gets (PROTOCOL.md §12)."""
 
-    def __init__(self, why: str):
+    def __init__(self, why: str, by: str = "gate", code: str | None = None):
         super().__init__(why)
-        self.why = why
+        self.why, self.by, self.code = why, by, code
+
+
+NOTICE_CODE_RE = re.compile(r"[a-z0-9_.]{1,40}")
+
+
+def notice_code(r: Refuse) -> str:
+    """The refusal's code as desk-core gets it: the senders' own code, or the gate's reason as a slug."""
+    code = r.code if r.code is not None else re.sub(r"[^a-z0-9_.]+", "_", r.why.lower()).strip("_")[:40]
+    return code if isinstance(code, str) and NOTICE_CODE_RE.fullmatch(code) else "refused"
 
 
 def body_sha256(text: str) -> str:
@@ -591,15 +601,20 @@ class Gate:
         self.store.q("INSERT INTO inbound(kind, item) VALUES(?, ?)", (kind, json.dumps(item)))
 
     def push_inbound(self) -> int:
-        """Send what waits for desk-core, oldest first; stops at the first failure (desk-core down)."""
+        """Send what waits for desk-core, oldest first; stops at the first failure (desk-core down, or answering 5xx).
+        An item desk-core refuses outright (a 4xx: one it cannot take, ever) is dropped and logged, so it never holds
+        up what waits behind it."""
         sent = 0
         for seq, kind, item in self.store.q("SELECT seq, kind, item FROM inbound ORDER BY seq LIMIT 50"):
-            if not self.core.inbound(json.loads(item)):
+            took = self.core.inbound(json.loads(item))
+            if took == "refused":
+                log(f"inbound {kind} refused by desk-core: dropped")
+            elif took is not True:
                 break
             self.store.q("DELETE FROM inbound WHERE seq=?", (seq,))
             if kind == "ask":
                 self.store.q("UPDATE asks SET queued=0 WHERE id=?", (json.loads(item)["ask_id"],))
-            sent += 1
+            sent += took is True
         return sent
 
     def poll_outbound(self, wait_s: float = 25) -> int:
@@ -617,11 +632,20 @@ class Gate:
                 self.handle_outbound(item)
             except Refuse as r:
                 log(f"outbound refused: {r.why}")
+                self.notify_refused(item, r)
             except Exception as e:                       # one bad item never stops the queue
                 log(f"outbound item failed: {type(e).__name__}")
         if isinstance(new_cursor, int) and not isinstance(new_cursor, bool) and new_cursor >= 0:
             self.store.set_kv("outbound_cursor", str(new_cursor))
         return len(items)
+
+    def notify_refused(self, item, r: Refuse) -> None:
+        """Tell desk-core that an answer it sent did not leave, and why, so it can send it again with fresh rows or
+        put it back to the owner (PROTOCOL.md §12). Over the inbound queue, never to the asker: the ask stays as it
+        was on the page, "asking the owner", exactly as for any ask not yet answered."""
+        ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None
+        if isinstance(ask, str) and 0 < len(ask) <= 64:
+            self.enqueue("refused", {"type": "refused", "ask": ask, "by": r.by, "code": notice_code(r)})
 
     def handle_outbound(self, item: dict) -> None:
         kind = (item or {}).get("type")
@@ -754,9 +778,10 @@ class Gate:
         try:
             res = self.sender(item, v.state, ledger, int(now * 1000))
         except Exception as e:
-            raise Refuse(f"sender: {type(e).__name__}") from e
+            raise Refuse(f"sender: {type(e).__name__}", by="sender", code="error") from e
         if not _passed(res):
-            raise Refuse("sender refused")
+            code = _field(res, "code")
+            raise Refuse("sender refused", by="sender", code=code if isinstance(code, str) else "refused")
         return res
 
     def accept_answer(self, item: dict) -> None:
@@ -1083,9 +1108,15 @@ class CoreClient:
         finally:
             conn.close()
 
-    def inbound(self, item: dict) -> bool:
+    def inbound(self, item: dict) -> bool | str:
+        """True: taken. "refused": a 4xx desk-core will answer again for the same item (not 408 or 429), so it is
+        dropped. False: down or failing, try again later."""
         r = self._call("POST", "/v1/inbound", item)
-        return r is not None and 200 <= r[0] < 300
+        if r is not None and 200 <= r[0] < 300:
+            return True
+        if r is not None and 400 <= r[0] < 500 and r[0] not in (408, 429):
+            return "refused"
+        return False
 
     def outbound(self, cursor: str, wait_s: float):
         r = self._call("GET", "/v1/outbound?" + urllib.parse.urlencode({"after": cursor, "wait": int(wait_s)}),

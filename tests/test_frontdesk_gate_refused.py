@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-gate's refusal notice (frontdesk/PROTOCOL.md §12): an `answer` or `auto` item that does not leave is reported
+to desk-core as `{type: "refused", ask, by, code}` over the inbound queue, so desk-core can send the same signed
+decision again with fresh rows or put the card back to the owner. Nothing of it reaches the asker: the page sees the
+ask as any ask not yet answered, and a later item for it is checked afresh. An inbound item desk-core can never take
+(a 4xx) is dropped, so it holds up nothing behind it. Invented names and ids only."""
+import json
+
+import pytest
+
+import gate as G
+from gate_kit import World, Yes
+
+
+class Says(Yes):
+    """The senders' check saying no with a code, until told otherwise."""
+
+    def __init__(self, code="older_than_head"):
+        super().__init__(ok=False)
+        self.code = code
+
+    def __call__(self, item, state, ledger, now):
+        self.calls.append((item, ledger, now))
+        return {"ok": self.ok, "code": None if self.ok else self.code}
+
+
+def _asked(w):
+    auth, sess, _ = w.register()
+    doc, ask = w.ask(auth, sess)
+    w.gate.push_inbound()
+    w.auth = auth
+    return sess, doc["ask"], ask
+
+
+def _notices(w):
+    return [i for i in w.core.got if i.get("type") == "refused"]
+
+
+def _page(w, sess):
+    return [{k: v for k, v in a.items()} for a in w.gate.asks({"asker": sess["asker"]})]
+
+
+def test_a_refused_answer_tells_desk_core_why_and_a_reissue_is_checked_afresh(tmp_path):
+    w = World(tmp_path, sender=Says())
+    sess, ask_id, ask = _asked(w)
+    before = _page(w, sess)
+    item = w.answer(ask_id, ask)
+    w.core.items.append(item)
+    w.gate.poll_outbound(wait_s=0)
+    assert w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
+    assert w.gate.store.q("SELECT * FROM ledger") == []
+    assert _page(w, sess) == before                        # the asker sees nothing of the refusal
+    w.gate.push_inbound()
+    assert _notices(w) == [{"type": "refused", "ask": ask_id, "by": "sender", "code": "older_than_head"}]
+    # desk-core sends the same signed decision again (fresh rows): the gate checks it as any other and lets it leave
+    w.sender.ok = True
+    w.core.items.append(item)
+    w.gate.poll_outbound(wait_s=0)
+    delivered, deliver_at = w.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
+    assert delivered == 1 and deliver_at >= w.clock.t
+    w.gate.push_inbound()
+    assert len(_notices(w)) == 1                           # a delivered item sends no notice
+
+
+@pytest.mark.parametrize("code, want", [("older_than_head", "older_than_head"), ("flagged", "flagged"),
+                                        ("Not A Code!", "refused"), (None, "refused"), ("x" * 41, "refused")])
+def test_the_senders_code_reaches_desk_core_only_in_its_fixed_form(tmp_path, code, want):
+    w = World(tmp_path, sender=Says(code))
+    sess, ask_id, ask = _asked(w)
+    w.core.items.append(w.answer(ask_id, ask))
+    w.gate.poll_outbound(wait_s=0)
+    w.gate.push_inbound()
+    assert _notices(w) == [{"type": "refused", "ask": ask_id, "by": "sender", "code": want}]
+
+
+def test_a_senders_check_that_fails_is_reported_as_an_error(tmp_path):
+    def boom(item, state, ledger, now):
+        raise ValueError("invented")
+    w = World(tmp_path, sender=boom)
+    sess, ask_id, ask = _asked(w)
+    w.core.items.append(w.answer(ask_id, ask))
+    w.gate.poll_outbound(wait_s=0)
+    w.gate.push_inbound()
+    assert _notices(w) == [{"type": "refused", "ask": ask_id, "by": "sender", "code": "error"}]
+
+
+def test_the_gates_own_refusals_are_reported_by_the_gate_as_slugs(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask = _asked(w)
+    w.core.items.append(w.answer(ask_id, ask, body_text="Free all week."))     # not the body the owner signed
+    w.core.items.append({"type": "auto", "ask": ask_id})                       # no switch, rows or moment
+    w.gate.poll_outbound(wait_s=0)
+    w.gate.push_inbound()
+    got = _notices(w)
+    assert [(n["ask"], n["by"]) for n in got] == [(ask_id, "gate"), (ask_id, "gate")]
+    assert got[0]["code"] == "body_hash" and all(G.NOTICE_CODE_RE.fullmatch(n["code"]) for n in got)
+    assert got[1]["code"] not in ("refused", "body_hash")
+
+
+def test_items_that_are_not_answers_send_no_notice(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask = _asked(w)
+    w.core.items += [{"type": "nonce", "signed": None}, {"type": "mystery", "ask": ask_id},
+                     {"type": "answer", "ask": None}, {"type": "answer", "ask": "a" * 65}]
+    w.gate.poll_outbound(wait_s=0)
+    w.gate.push_inbound()
+    assert _notices(w) == []
+
+
+class PickyCore:
+    """desk-core taking asks, refusing notices outright (an older desk-core: 400 bad_type), or down."""
+
+    def __init__(self, core):
+        self.core, self.up, self.seen = core, True, []
+
+    def inbound(self, item):
+        self.seen.append(item["type"])
+        if not self.up:
+            return False
+        return "refused" if item["type"] == "refused" else self.core.inbound(item)
+
+    def outbound(self, cursor, wait_s):
+        return self.core.outbound(cursor, wait_s)
+
+
+def test_an_item_desk_core_can_never_take_is_dropped_and_holds_up_nothing(tmp_path):
+    w = World(tmp_path, sender=Says())
+    sess, ask_id, ask = _asked(w)
+    w.gate.core = picky = PickyCore(w.core)
+    w.core.items.append(w.answer(ask_id, ask))
+    w.gate.poll_outbound(wait_s=0)
+    w.clock.t += 120                                       # past the per-device rate
+    w.ask(w.auth, sess, text="And on Saturday?")
+    assert w.gate.push_inbound() == 1                      # the notice dropped, the ask behind it taken
+    assert picky.seen == ["refused", "ask"] and w.gate.store.q("SELECT * FROM inbound") == []
+    # down: nothing is dropped, everything waits in order
+    picky.up = False
+    w.core.items.append(w.answer(ask_id, ask))
+    w.gate.poll_outbound(wait_s=0)
+    assert w.gate.push_inbound() == 0
+    assert [k for (k,) in w.gate.store.q("SELECT kind FROM inbound")] == ["refused"]
+
+
+@pytest.mark.parametrize("status, want", [(200, True), (202, True), (400, "refused"), (404, "refused"),
+                                          (408, False), (429, False), (500, False), (503, False), (None, False)])
+def test_desk_cores_answer_to_an_inbound_item(status, want, monkeypatch):
+    c = G.CoreClient("http://desk-core.example.test:8793", "b" * 43)
+    monkeypatch.setattr(c, "_call", lambda *a, **k: None if status is None else (status, json.dumps({}).encode()))
+    assert c.inbound({"type": "refused", "ask": "ak_X"}) == want

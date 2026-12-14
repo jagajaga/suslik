@@ -539,6 +539,14 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     and 16 characters of upper-case base32 (80 random bits), the only form desk-core takes for a link ask;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`: `cred` is the credential id (base64url), the one each
     assertion's `cred` names; `cred_pub` the SEC1 key, whose hash (§7) desk-core computes itself;
+  - `POST /v1/inbound {type: "refused", ask, by, code}`: an `answer` or `auto` item that did not leave. `by` is
+    `"sender"` (the senders' check refused it, and `code` is its own code, such as `older_than_head`, or `error`) or
+    `"gate"` (the gate's own checks, and `code` is the gate's reason as a slug, such as `auto_off`). Every code is
+    `[a-z0-9_.]{1,40}`. desk-core decides what each code means: send the same signed decision again with fresh rows,
+    put the card back to the owner, or let it be. The asker sees nothing of it: the ask stays as any unanswered ask
+    does on the page, and a later item for it is checked afresh;
+  - desk-gate sends these in order and stops at the first failure (desk-core down, 5xx, 408 or 429), and drops an
+    item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it;
   - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce` and `narrow`:
     `{items: [{cursor, item}], cursor}`, cursors being integers; the gate keeps the last one and asks after it.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
