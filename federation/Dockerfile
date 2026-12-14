@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # federation and fed-signer (docs/CIRCLES.md §10, §13): one codebase, two binaries, one image; compose runs each
-# with its own user, networks and volumes. The builder is the pinned Rust toolchain; the runtime has no shell.
+# with its own user, networks and volumes. The builder is the pinned Rust toolchain; the runtime is the matching
+# Debian release, slim, run as an unnamed non-root UID with a read-only root and no capabilities (compose).
 FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -14,7 +15,7 @@ RUN cargo build --release --locked --bin federation --bin fed-signer \
  && install -d -o 64011 -g 0 -m 0700 /dirs/var/lib/fed-signer \
  && install -d -o 64011 -g 0 -m 0711 /dirs/run/fed-signer
 
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+FROM debian:12.15-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 COPY --from=build /out/ /usr/local/bin/
 # fed-signer's volumes take these owners when Docker first creates them: its key directory is its own (0700), and
 # its socket directory lets federation through to the socket (0660, the stack's group)

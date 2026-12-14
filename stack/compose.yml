@@ -1059,9 +1059,10 @@ services:
       - ALL
     mem_limit: 512m
     pids_limit: 128
+    # desk-egress (module circles, which federation requires) is not a dependency: a profile set without it stays a
+    # valid project, and federation keeps its outbox until the proxy answers
     depends_on:
       - fed-signer
-      - desk-egress
     networks:
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.228
