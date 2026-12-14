@@ -13,12 +13,14 @@ import chains as CH
 import core_fold as F
 import core_ops as OPS
 import proto as P
+import render as R
+import sender as SND
 from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk
 from fdhttp import HttpError
 
 TO_KEYS = {"channel", "asker", "person"}
-OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "slot_at", "card",
-                 "switch", "signed", "asker", "nonce"}
+OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes", "slot_at",
+                 "card", "switch", "signed", "asker", "nonce"}
 
 
 def body_sha256(text: str) -> str:
@@ -81,7 +83,7 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
         return {"ask": ask_id, "state": state, "code": code, "slot_at": slot}
     need = {"t", "salt", "ask", "ask_sha256", "do", "kind", "card_sha256", "to", "body_sha256", "preview_sha256",
             "page_leaf"}
-    if not need <= set(sl) or set(sl) - need - {"body", "check", "widen", "parts", "second"}:
+    if not need <= set(sl) or set(sl) - need - {"body", "check", "widen", "parts", "second", "flagged"}:
         return res("refused", "bad_leaf")
     page = pages.get(sl["page_leaf"])
     if page is None:
@@ -112,28 +114,48 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     kind = sl["kind"]
     if sl["do"] != "send" or kind not in ("template", "owner", "refusal"):
         return res("refused", "bad_leaf")
-    if kind == "owner":
+    if sl.get("flagged") is not None and (batch or sl.get("flagged") is not True or s["index"] != 1
+                                          or page["index"] != 0):
+        return res("refused", "bad_leaf")
+    if blocking and sl.get("flagged") is not True:
+        return res("refused", "flagged")
+    if kind in ("owner",) or (kind == "template" and sl.get("body") is not None):
         if batch:
             return res("refused", "owner_in_batch")
         body = sl.get("body")
-        if not isinstance(body, dict) or set(body) != {"text"} or body_sha256(body["text"]) != sl["body_sha256"]:
+        if not isinstance(body, dict) or set(body) != {"text"} or not isinstance(body["text"], str):
+            return res("refused", "bad_leaf")
+        if kind == "owner" and body_sha256(body["text"]) != sl["body_sha256"]:
             return res("refused", "bad_leaf")
         chk = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
         verdict = json.loads(chk["verdict"]) if chk and chk["verdict"] else None
-        if verdict is None or chk["body_sha256"] != sl["body_sha256"] or sl.get("check") != P.dhash(verdict["obj"]):
+        if verdict is None or chk["body_sha256"] != body_sha256(body["text"]) \
+                or sl.get("check") != P.dhash(verdict["obj"]):
             return res("refused", "no_check")
         cls = verdict["obj"].get("class")
         if cls == "failed" or (cls == "held" and sl.get("second") is not True):
             return res("refused", "held_needs_second")
+    o = desk.read_open(ask_id)
+    if kind == "refusal":
+        rb = desk.refusal_body(r)
+        if rb is None or body_sha256(rb["text"]) != sl["body_sha256"] \
+                or body_sha256(rb["preview"]) != sl["preview_sha256"]:
+            return res("refused", "bad_body")
     elif kind == "template":
-        b = card.get("body")
-        if sl.get("parts") is None:
-            if b is None or body_sha256(b["text"]) != sl["body_sha256"] \
-                    or body_sha256(b["preview"]) != sl["preview_sha256"]:
-                return res("refused", "bad_body")
+        mat = material(desk, r, o, card)
+        if mat is None:
+            return res("changed", "changed")
+        b = desk.render_body(mat["parse"], sl.get("parts"), mat["policy"], mat["quotes"], mat["first_day"],
+                             mat["rows"], mat["rel"], r)
+        if b is None:
+            return res("refused", "bad_body")
+        text, prev = b["text"], b["preview"]
+        if sl.get("body") is not None:
+            text, prev = R.with_sentence(text, sl["body"]["text"]), R.with_sentence(prev, sl["body"]["text"])
+        if body_sha256(text) != sl["body_sha256"] or body_sha256(prev) != sl["preview_sha256"]:
+            return res("refused", "bad_body")
     # step 8: the rows, recipients and the person's state again, now
     v = desk.view()
-    o = desk.read_open(ask_id)
     if o is not None and kind == "template":
         fresh = desk.draft(r, o)
         if fresh["body"] != card["body"] or [p["rows"] for p in fresh["parts"]] != [p["rows"] for p in card["parts"]] \
@@ -145,7 +167,7 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
         return res("refused", "recipient")
     slot = next_slot(desk, r["received_at"])
     send_now = bool(desk.view().settings.get("delivery") == "now")
-    item = _answer_item(desk, env, s, page, signed, card, o, slot if not send_now else desk.clock())
+    item = _answer_item(desk, env, s, page, signed, card, o, slot if not send_now else desk.clock(), checked)
     with desk.db.tx() as db:
         cur = db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
         unedited = int(kind == "template" and sl.get("parts") is None)
@@ -170,35 +192,59 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     return res("queued", None, item["slot_at"])
 
 
-def _answer_item(desk, env, s, page, signed, card, o, slot) -> dict:
-    """PROTOCOL.md §10's outbound item: only the signed rows the body renders from, never a whole slice."""
-    store_rows = {}
-    rows = []
+def material(desk: Desk, r, o, card: dict) -> dict | None:
+    """What the card's body was rendered from, fetched again from the release store: the parse, the policy now, the
+    ranked quotes per part, the day manifest and every signed row the card names."""
     from core_release import ReleaseStore
     st = desk.state()
+    rel = SND.release_state(st)
     store = ReleaseStore(desk.dir, st.components, desk.clock())
+    manifest = store.day_manifest(card["person"])
+    parse = (card.get("parse") or {}).get("obj", {}).get("parse") if card.get("parse") else None
+    sub = desk.view().substitutes.get(card["ask"])
+    parse = sub if sub is not None else parse
+    if manifest is None or parse is None:
+        return None
+    rows, quotes = {}, {}
+    qrows = {q["obj"]["id"]: q for q in store.quotes(card["person"])}
     for p in card["parts"]:
         for rid in p["rows"]:
-            kind, person, rest = rid.split(":", 2)
-            x = store.day(person, rest) if kind == "d" else next(
-                (t for t in store.trips(person, p["range"] or {"from": "0000", "to": "9999"})
-                 if t["obj"]["id"] == rid), None)
-            if x is not None:
-                rows.append(x)
-                store_rows[rid] = x["obj"]
-        for qid in p["quotes"]:
-            q = next((y for y in store.quotes(card["person"]) if y["obj"]["id"] == qid), None)
-            if q is not None:
-                rows.append(q)
+            x = store.day(card["person"], rid.split(":", 2)[2]) if rid.startswith("d:") else \
+                store.trip(card["person"], rid)
+            if x is None:
+                return None
+            rows[rid] = x
+        if p["quotes"]:
+            quotes[str(p["n"])] = list(p["quotes"])
+            for q in p["quotes"]:
+                if q not in qrows:
+                    return None
+                rows[q] = qrows[q]
+    for tid in manifest["obj"].get("trips") or []:
+        t = store.trip(card["person"], tid)
+        if t is None:
+            return None
+        rows[tid] = t
+    return {"parse": parse, "policy": rel.policy_for(card["person"], card["ask"]), "quotes": quotes,
+            "first_day": manifest["obj"]["from"], "rows": rows, "manifest": manifest, "rel": rel}
+
+
+def _answer_item(desk, env, s, page, signed, card, o, slot, checked) -> dict:
+    """PROTOCOL.md §10's outbound item: only the signed rows the body renders from, never a whole slice."""
+    mat = material(desk, None, o, card) if s["leaf"]["kind"] == "template" else None
     chk = desk.db.one("SELECT verdict FROM checks WHERE ask=?", card["ask"])
-    return {"type": "answer", "ask": card["ask"],
-            "decision": {"C": P.commitment(env).hex(), "env": env,
-                         "page": {k: page[k] for k in ("leaf", "index", "path")},
-                         "sender": {k: s[k] for k in ("leaf", "index", "path")}, "sig": signed["sig"]},
-            "rows": rows, "manifest": store.manifest(card["person"]), "flag": card.get("flag"),
-            "parse": card.get("parse"),
-            "verdict": json.loads(chk["verdict"]) if chk and chk["verdict"] and s["leaf"]["kind"] == "owner" else None,
-            "slot_at": slot, "_rows_obj": store_rows}
+    dec = {"C": P.commitment(env).hex(), "env": env, "page": {k: page[k] for k in ("leaf", "index", "path")},
+           "sender": {k: s[k] for k in ("leaf", "index", "path")}, "sig": signed["sig"]}
+    sub = next((i for i in checked["changes"] if i["leaf"]["op"] == "parse.substitute"), None)
+    if sub is not None:
+        dec["substitute"] = {k: sub[k] for k in ("leaf", "index", "path")}
+    with_verdict = s["leaf"]["kind"] == "owner" or s["leaf"].get("body") is not None
+    return {"type": "answer", "ask": card["ask"], "decision": dec,
+            "rows": list(mat["rows"].values()) if mat else [], "manifest": mat["manifest"] if mat else None,
+            "flag": card.get("flag"), "parse": card.get("parse"),
+            "verdict": json.loads(chk["verdict"]) if chk and chk["verdict"] and with_verdict else None,
+            "quotes": mat["quotes"] if mat else {}, "slot_at": slot,
+            "_rows_obj": {k: x["obj"] for k, x in (mat["rows"] if mat else {}).items()}}
 
 
 # ------------------------------------------------------------------------------------------------ other owner acts

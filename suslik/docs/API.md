@@ -965,7 +965,9 @@ only a hint.
    - the **typed code**: the same 26 characters (`proto.typed_code`), in groups of 5 for reading, for the Mac;
    - the short fingerprint of each component key, for a person to compare if he wants.
 
-   It writes `circles/enrol/session.json` (no secret in it): `{v: 1, id, components: {name: pub}, mac, expires_at}`,
+   The genesis names every phase-2 component: `desk-core`, `desk-gate`, `desk-export`, `day-signer`,
+   `desk-llm-proxy` and `draft-check`, so the apps pin them all from the QR. It writes `circles/enrol/session.json`
+   (no secret in it): `{v: 1, id, components: {name: pub}, mac, expires_at}`,
    with `mac` = base64url(HMAC-SHA256(secret, `"suslik-components-v1"` ‖ dCBOR(components))). It waits 15 minutes.
 2. The app scans the QR (phones) or takes the typed code (the Mac), then reads the session:
 
@@ -989,7 +991,9 @@ only a hint.
    confirmed in the terminal; the anchor is being written), `done`, `expired`, `refused` (the terminal refused the
    bundle: start again).
 3. The app makes the approver key, the audit key, the recovery code (shown once, typed back), the recovery approver key
-   and the recovery blob (PROTOCOL.md §6), and posts the **genesis bundle** (PROTOCOL.md §4), its `hmac` under the
+   and the recovery blob (PROTOCOL.md §6; its pins are `{components: hex(sha256(dCBOR(components))), recovery_pub}`,
+   PROTOCOL.md §14: the genesis fingerprint itself would be circular, since the genesis binds the blob's hash), and
+   posts the **genesis bundle** (PROTOCOL.md §4), its `hmac` under the
    enrolment secret:
 
    ```json
@@ -1036,6 +1040,27 @@ POST   /api/v1/approvers/recovery/rotate   signed: recovery.rotate (approvers), 
 POST   /api/v1/approvers/recovery/cancel   signed: recovery.cancel (approvers)
 ```
 
+**Adding a device by typed code** (PROTOCOL.md §14; the gateway and desk-core only relay, each entry expires after 15
+minutes and is read once):
+
+```json
+POST /api/v1/approvers/pending       {"pub", "agree_pub", "mac"}     → {"ok": true, "expires_in": 900}   (the new device)
+GET  /api/v1/approvers/pending       → {"pending": null | {"pub", "agree_pub", "mac"}}                (the enrolled device)
+POST /api/v1/approvers/pending/pins  {"pins": {"fingerprint"}, "mac"} → {"ok": true}                 (the enrolled device)
+GET  /api/v1/approvers/pending/pins  → {"pins": null | {"pins", "mac"}}                              (the new device)
+```
+
+`mac` = base64url(HMAC-SHA256(secret, `"suslik-approver-v1"` ‖ dCBOR({pub, agree_pub}))) and, for the pins,
+HMAC(secret, `"suslik-pins-v1"` ‖ dCBOR(pins)), with the 128-bit secret the new device shows as its typed code or QR.
+The enrolled device checks the mac, shows both fingerprints for comparison, signs `approver.add {key, pub, kind:
+"hardware", audit_wrap}` (`audit_wrap`: PROTOCOL.md §14) and posts it to `POST /api/v1/approvers`.
+
+**Component keys enrolled later** (federation in phase 4 and later): the host's `./install module login <module>`
+shows a typed code and publishes `{name, pub, mac, expires_at}`, `mac` = base64url(HMAC-SHA256(secret,
+`"suslik-component-v1"` ‖ dCBOR({name, pub}))). The app reads it with `GET /api/v1/circles/components/pending` →
+`{"pending": null | {name, pub, mac, expires_at}}`, checks the mac with the code the terminal shows, and pins the key;
+until then a later `component.add` is unpinned in the app.
+
 `counters` is the highest `ctr` the chains hold per key: an app that lost its own counter (a reinstall keeps the key
 only on the same device) continues above it. `blob` is the newest recovery blob: the genesis one, or the one a
 `recovery.rotate` names by `blob_sha256`. The app checks its hash against the chain before deriving anything, and the
@@ -1055,6 +1080,8 @@ CardItem = {
   "check": null | {"state": "checking" | "done" | "failed", "verdict": {"obj", "sig", "by": "draft-check"} | null},
   "previous": null | {"ask": "ak_…", "question": "<text>", "body": "<text>" | null, "at": 1795620000000},
   "receipt": null | {"obj", "sig", "by": "desk-gate"},
+  "refusal": null | {"text", "preview"},
+  "partial": null | {"parts": [{"n": 0}], "text", "preview"},
   "learned": null | Learned,
   "names": {"person": "<hint>", "circle": "<hint>" | null},
   "decided": null | {"state": "queued" | "sent" | "undone", "slot_at": 1795620000000 | null, "line": "<one sentence>"} }
@@ -1079,6 +1106,12 @@ It works out "ready" itself from the signed inputs (§15.2), whatever `ready` sa
   smallest widening that would have drafted the part; the app renders the diff in its own words
   (`widen.line`, app-local).
 - **`previous`** is this person's last ask and the answer that went (owner-visible clear text until `ask_ttl`).
+- **`refusal`**: the polite no, rendered from the language pack (and the owner's wording) for this asker; the app
+  shows it literally and signs `kind: "refusal"` with `body_sha256` = `dhash({"text": text})` and `preview_sha256` =
+  `dhash({"text": preview})`. The sender renders it again and refuses any byte of difference.
+- **`partial`** ("Send the parts I can answer", only when some parts have a draft and some do not): the body of the
+  drafted parts alone; the app signs it as a template decision with the sender leaf's `parts` = `partial.parts`.
+- **Part numbers.** `parts[].n` is the part's index in the parse's `asks` (from 0), as Adjust names them.
 - **`receipt`**: desk-gate's signed receipt for this person, if any: the app's "not the first answered ask" (§15.2).
 - **`state`**: `open`, `sent`, `closed`, `changed` ("This ask changed": the rows, recipients or the person's state
   changed between signing and sending; decide again).
@@ -1117,8 +1150,12 @@ One envelope holds one or more decisions, two leaves each (`decision.page`, `dec
 {channel: "link", asker, person}`. Only a single card's decision may carry change leaves: a Remember (`policy.widen`,
 whose leaf hash is the sender leaf's `widen`), "Send at this precision once" (`policy.widen` with `once: true`), or
 "No AI reads this" (`parse.substitute`). `kind: "owner"` bodies are signed one at a time, after their check (below).
-`kind: "refusal"` is the polite no (its body is the language pack's refusal, re-rendered by the sender). `parts` on
-the sender leaf is "Send the parts I can answer" and Adjust (`[{n, precision?, range?}]`, narrowing only). A decision
+`kind: "refusal"` is the polite no (the card item's `refusal`, re-rendered by the sender). `parts` on the sender leaf
+is "Send the parts I can answer" and Adjust (`[{n, precision?, range?, meeting?: "accept" | "suggest"}]`, narrowing
+only). "Add a sentence" is a template decision with `body: {text}` (the owner's sentence alone, checked first like an
+owner body, its verdict in `check`); the signed body is the template body, a blank line, then the sentence. A card
+with a blocking flag is signed alone, its sender leaf carrying `flagged: true`. A single card's decision puts the page
+leaf at index 0 and the sender leaf at 1, its change leaves after them. A decision
 stays valid for 24 hours; desk-core accepts a queued offline one if the card's body and the rows behind it are
 unchanged, otherwise the card returns as `changed` ("Decide again"). `results[].code`: `changed`, `decided` (decided
 already), `expired`, `stale_card` (the card was redrafted: `card_sha256` differs), `batch_change` (a change leaf in a
@@ -1309,7 +1346,7 @@ otherwise the route named above.
 | release | `owner.name` | `owner.name` | `{name, lang}` (his display name, and the language his previews are in) | C |
 | release | `statement.mark` | `statement:<st>` | `{sha, contours, receivers: {circles: [tc], people: [pe]}}` | C |
 | release | `quote.mark` | `quote:<key>` | `{key: "edge:<uuid>", sha256, contours, receivers}` | C |
-| release | `trip.confirm` | `trip:<tr>` | `{trip, sha, contours, deleted: bool}` (content: `{from, to, country, city}` as JSON text) | C |
+| release | `trip.confirm` | `trip:<tr>` | `{trip, sha, contours, receivers?, deleted: bool}` (content: `{from, to, country, city}` as JSON text; without `receivers`, everyone whose policy allows all its contours and some whereabouts) | C |
 | release | `auto_switch.set` | `auto:<circle>:<intent>` | `{circle, intent, on: bool}` | `PUT …/auto` (phase 3) |
 | release | `stop.all` | `stop` | `{on: true}` | C, and the direct path |
 | release | `lift.stop` | `stop` | `{stop: "<record hash>"}` | C |
@@ -1326,7 +1363,7 @@ otherwise the route named above.
 | changes | `home.set` | `home` | `{sha}` (content: `{tz, days}` as JSON text: home zone, segments per weekday) | C |
 | changes | `calendar.classify` | `calendar:<id>` | `{calendar, class: "mine" \| "shared" \| "not_mine"}` | C |
 | changes | `calendar.seen` | `seen` | `{items: [[event id, updated, sha256]]}` (the exact list shown) | C |
-| changes | `slot.accept` | `slot:<ask>` | `{ask, sha}` (content: `{start, minutes}` as JSON text, salted) | decisions (meeting Accept) |
+| changes | `slot.accept` | `slot:<ask>` | `{ask, sha}` (content: `{start, minutes, tz}` as JSON text, salted; `tz` the asker's zone) | decisions (meeting Accept) |
 
 `Budgets = {asks_day, asks_month, first_week_day, first_week_total, days_ask, days_month, quotes_week, repeat_days,
 gate_share, global_days_month: null | n}` (defaults 10, 40, 5, 10, 120, 180, 5, 7, 100 (%), null).

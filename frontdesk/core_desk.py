@@ -25,6 +25,8 @@ import core_fold as F
 import core_ops as OPS
 import parse_schema as PS
 import proto as P
+import render as R
+import sender as SND
 from core_db import DB, Audit
 from core_release import ReleaseStore
 from fdhttp import HttpError
@@ -72,7 +74,6 @@ class Desk:
         self._st, self._st_key = None, None
         self._lock = threading.RLock()
         self._wake = threading.Condition()
-        self.render = _try_import("render")
         self.canonical = _try_import("canonical")
         self.peers = None                                   # a mounted federation module (core_routes.mount_peers)
 
@@ -544,10 +545,13 @@ class Desk:
         return ",".join(rs) or None
 
     def draft(self, r, o: dict, held: str | None = None, preview: bool = False) -> dict:
-        """The card (PROTOCOL.md §10). Only the release store is read, and only what each part's intent allows."""
+        """The card (PROTOCOL.md §10). Only the release store is read, and only what each part's intent allows. The
+        parts and the body come from sender.resolve_parts and render.render, the same code every sender re-runs."""
         st, v = self.state(), self.view()
+        rel = SND.release_state(st)
         now = self.clock()
         person, asker = r["person"], r["asker"]
+        policy = rel.policy_for(person)
         store = ReleaseStore(self.dir, st.components, now)
         dev = "confirmed" if v.device_state(asker, r["cred_sha"]) == "confirmed" else "pending"
         signed_parse = o.get("parse")
@@ -555,24 +559,25 @@ class Desk:
         sub = v.substitutes.get(r["id"])
         if sub is not None:
             parse = sub
-        today = self.today(v.settings.get("home_tz") or None)
+        manifest = store.day_manifest(person)
+        stale = manifest is None or not store.heads_ok()
+        first_day = manifest["obj"]["from"] if manifest else self.today(r["tz"]).isoformat()
         prior = self.ledger_days(person, now - self.audit_days * DAY_MS)
-        receipts = self.db.one("SELECT 1 FROM released WHERE person_id=?", person)
-        first = receipts is None
-        risk, parts, rows_used, quotes_used = [], [], {}, {}
+        first = self.db.one("SELECT 1 FROM released WHERE person_id=?", person) is None
+        risk, parts, rows_used, quotes_by_n = [], [], {}, {}
         circle = v.circle_of(person)
-        stale = not store.heads_ok()
+        for n, a in enumerate((parse or {}).get("asks") or []):
+            parts.append(self._part(n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day,
+                                    prior, o, rows_used, quotes_by_n, stale))
         flag = None
-        for n, a in enumerate((parse or {}).get("asks") or [], start=1):
-            part = self._part(n, a, parse, v, person, held, dev, store, today, prior, o, rows_used, quotes_used,
-                              stale)
-            parts.append(part)
-            if part["range"] and part["intent"] in F.TEMPLATE_INTENTS and part["status"] == "draft":
-                f = store.flag(person, part["range"])
-                if f is None:
-                    store.request_flag(person, part["range"])
-                elif flag is None or f["obj"].get("flag"):
-                    flag = f
+        told = sorted({d for p in parts if p["status"] == "draft" and p["range"] and p["intent"] != "whereabouts"
+                       and p["intent"] not in F.QUOTE_INTENTS for d in R.dates_of(p["range"])})
+        told = [d.isoformat() for d in told]
+        if told:
+            rng = {"from": told[0], "to": told[-1]}
+            flag = store.flag(person, rng)
+            if flag is None:
+                store.request_flag(person, rng)
         if r["owner_only"] and sub is None:
             risk.append({"code": "no_ai", "dates": [], "blocking": False})
         if flag and flag["obj"].get("flag"):
@@ -582,27 +587,27 @@ class Desk:
         if dev != "confirmed":
             risk.append({"code": "unconfirmed_device", "dates": [], "blocking": False})
         if any(p["reason"] == "today" for p in parts):
-            risk.append({"code": "today", "dates": [today.isoformat()], "blocking": False})
+            risk.append({"code": "today", "dates": [first_day], "blocking": False})
         if any(p["intent"] in F.QUOTE_INTENTS and p["status"] == "draft" for p in parts):
             risk.append({"code": "quote", "dates": [], "blocking": False})
-        travel = sorted(d for d, s in self._values(rows_used).get("days", {}).items() if s == "travel")
+        vals = self._values(rows_used)
+        travel = sorted(d for d, s in vals["days"].items() if s == "travel")
         if travel:
             risk.append({"code": "union", "dates": [travel[0], travel[-1]], "blocking": False})
-        changed = sorted(d for d, s in self._values(rows_used).get("days", {}).items() if d in prior and prior[d] != s)
-        if changed:
-            risk.append({"code": "told_changed", "dates": changed, "blocking": False})
         tr = ((signed_parse or {}).get("obj") or {}).get("translations") or []
         if len(tr) == 2 and tr[0].get("text") != tr[1].get("text"):
             risk.append({"code": "translations_differ", "dates": [], "blocking": False})
         cap = v.budgets_for(person).get("global_days_month")
         if cap:
-            told = self.ledger_days(None, now - 30 * DAY_MS)
-            if len(set(told) | set(self._values(rows_used).get("days", {}))) > cap:
+            told_all = self.ledger_days(None, now - 30 * DAY_MS)
+            if len(set(told_all) | set(vals["days"])) > cap:
                 risk.append({"code": "cross_reader", "dates": [], "blocking": False})
-        body = self._body(parts, rows_used, quotes_used, v, r, o) if parts else None
+        body = None
+        if parts and all(p["status"] == "draft" for p in parts):
+            body = self.render_body(parse, None, policy, quotes_by_n, first_day, rows_used, rel, r)
         reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale)
         widen = self._widen(parts, v, person)
-        export_seq = (store.day_head or {}).get("obj", {}).get("export_seq", 0) if store.day_head else 0
+        export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
                 "channel": "link", "asker": asker, "person": person, "circle": circle,
                 "question": {"ask": o["ask"], "ask_sha256": P.ask_sha256(o["ask"]),
@@ -612,10 +617,39 @@ class Desk:
                 "state": "open", "received_at": r["received_at"], "expires_at": r["expires_at"],
                 "heads": dict(st.heads), "export_seq": export_seq}
 
-    def _part(self, n, a, parse, v, person, held, dev, store, today, prior, o, rows_used, quotes_used, stale) -> dict:
+    def render_body(self, parse, adjust, policy, quotes_by_n, first_day, rows_used, rel, r) -> dict | None:
+        """The body and preview the sender will render byte for byte, or None (no draft)."""
+        owner = rel.owner or {}
+        if not owner.get("name") or not owner.get("lang"):
+            return None
+        try:
+            parts = SND.resolve_parts(parse, adjust, policy, quotes_by_n, first_day)
+            rows = {k: s["obj"] for k, s in rows_used.items()}
+            lang = R.body_lang(parse["lang"], owner["lang"])
+            text, preview = R.render(parts, rows, lang, rel.wording, owner["name"], r["tz"], owner["lang"],
+                                     r["person"])
+            if self.canonical is not None:
+                langs = (owner["lang"], r["lang"], lang)
+                if self.canonical.canonical(text, langs) != text:
+                    return None
+        except Exception:                                          # RenderError, Refusal, canonical refusals
+            return None
+        return {"kind": "template", "text": text, "lang": lang, "preview": preview, "preview_lang": owner["lang"]}
+
+    def refusal_body(self, r) -> dict | None:
+        rel = SND.release_state(self.state())
+        owner = rel.owner or {}
+        try:
+            lang = R.body_lang(r["lang"], owner["lang"])
+            text, preview = R.render_refusal(lang, rel.wording, owner["name"], owner["lang"])
+        except Exception:
+            return None
+        return {"text": text, "preview": preview}
+
+    def _part(self, n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day, prior, o, rows_used,
+              quotes_by_n, stale) -> dict:
         intent = a.get("intent")
-        rng, why = PS.clamp(a.get("range"), today) if a.get("range") else (None, None)
-        part = {"n": n, "intent": intent, "range": rng, "slot": a.get("slot"), "precision": "none",
+        part = {"n": n, "intent": intent, "range": None, "slot": a.get("slot"), "precision": "none",
                 "status": "no_draft", "reason": "other", "rows": [], "quotes": []}
 
         def no(reason):
@@ -627,64 +661,57 @@ class Desk:
             return no("unconfirmed")
         if (parse or {}).get("about") != "owner":
             return no("about_other")
-        if intent not in F.PRECISIONS:
+        if intent not in R.LADDER or intent == "other":
             return no("other")
-        prec = v.allowed(person, intent)
-        part["precision"] = prec
-        if prec == "none":
+        allowed = policy["intents"].get(intent, "none")
+        part["precision"] = allowed
+        if allowed == "none":
             return no("policy_intent")
-        if intent in F.QUOTE_INTENTS:
-            if v.stopped:
-                return no("hold")
-            if stale:
-                return no("stale")
-            qs = self._rank_quotes(store.quotes(person), a, o)
-            if not qs:
-                return no("no_match")
-            part["quotes"] = [q["obj"]["id"] for q in qs]
-            for q in qs:
-                quotes_used[q["obj"]["id"]] = q
-            part["status"], part["reason"] = "draft", "quotable"
-            return part
-        if why == "past" or (a.get("range") and rng is None):
-            return no("past")
-        if rng is None:
-            if intent == "meeting_request" and a.get("slot"):
-                d = a["slot"]["start"][:10]
-                rng = {"from": d, "to": d}
-                part["range"] = rng
-            else:
-                return no("no_match")
         if v.stopped:
             return no("hold")
+        quotes = []
+        if intent in F.QUOTE_INTENTS:
+            qs = self._rank_quotes(store.quotes(person), a, o)
+            if not qs:
+                return no("no_match" if not stale else "stale")
+            quotes = [q["obj"]["id"] for q in qs]
+            quotes_by_n[str(n)] = quotes
+        try:
+            (res,) = SND.resolve_parts(parse, [{"n": n}], policy, quotes_by_n, first_day)
+        except SND.Refusal as e:
+            return no({"past": "past", "no_range": "no_match", "policy_intent": "policy_intent",
+                       "no_template": "other"}.get(e.code, "other"))
+        part["range"], part["quotes"] = res["range"], quotes
+        if intent in F.QUOTE_INTENTS:
+            for q in qs:
+                rows_used[q["obj"]["id"]] = q
+            part["status"], part["reason"] = "draft", "quotable"
+            return part
         if stale:
             return no("stale")
-        days = store.days(person, rng)
+        days = store.days(person, res["range"])
         if days is None:
             return no("no_calendar" if not any(v.calendars.values()) else "stale")
-        if any(d["obj"].get("precision") != self._row_precision(intent, prec, v, person) for d in days):
+        if any(R.rank("availability", d["obj"].get("precision", "segments")) >
+               R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
+                                          key=lambda p: R.rank("availability", p))) for d in days):
             return no("policy_precision")
-        trips = store.trips(person, rng) if intent in ("whereabouts", "plans") and \
-            v.allowed(person, "whereabouts") != "none" else []
         for d in days:
             date, s = d["obj"]["date"], d["obj"]["state"]
             if date in prior and prior[date] != s:
                 return no("told_changed")
+        trips = [t for t in (store.trip(person, tid) for tid in manifest["obj"].get("trips") or [])]
+        if any(t is None for t in trips):
+            return no("stale")
         rows = ([] if intent == "whereabouts" else days) + trips
         part["rows"] = [x["obj"]["id"] for x in rows]
         for x in rows:
             rows_used[x["obj"]["id"]] = x
-        if rng["from"] <= today.isoformat() <= rng["to"]:
+        if res["range"]["from"] <= first_day <= res["range"]["to"]:
             part["status"], part["reason"] = "draft", "today"
             return part
         part["status"], part["reason"] = "draft", "ok"
         return part
-
-    @staticmethod
-    def _row_precision(intent: str, prec: str, v, person: str) -> str:
-        if intent == "whereabouts":
-            return v.allowed(person, "availability")
-        return prec
 
     @staticmethod
     def _values(rows: dict) -> dict:
@@ -725,23 +752,6 @@ class Desk:
                 scored.append((-s, q["obj"]["id"], q))
         scored.sort(key=lambda x: (x[0], x[1]))
         return [q for _, _, q in scored[:3]]
-
-    def _body(self, parts, rows_used, quotes_used, v, r, o):
-        """One outgoing body and the owner-language preview, from the template (frontdesk/render.py), only when
-        every part has a draft. The sender re-renders it byte for byte."""
-        if self.render is None or not parts or any(p["status"] != "draft" for p in parts):
-            return None
-        values = {"rows": {k: s["obj"] for k, s in rows_used.items()},
-                  "quotes": {k: s["obj"] for k, s in quotes_used.items()}}
-        try:
-            out = self.render.render(parts, values, r["lang"] if r["lang"] in LANGS else v.owner_lang,
-                                     v.wording, v.owner_name or "", r["tz"], v.settings.get("home_tz") or "UTC")
-        except Exception:
-            return None
-        text, preview = (out.get("text"), out.get("preview")) if isinstance(out, dict) else out
-        if not isinstance(text, str) or not isinstance(preview, str):
-            return None
-        return {"kind": "template", "text": text, "lang": r["lang"], "preview": preview, "preview_lang": v.owner_lang}
 
     @staticmethod
     def _ready_reason(parts, body, flag, first, dev, v, circle, stale) -> str:

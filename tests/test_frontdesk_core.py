@@ -36,7 +36,7 @@ def test_an_ask_becomes_a_signed_card_with_a_draft(kit):
     assert P.dhash(card) == sha
     assert [p["status"] for p in card["parts"]] == ["draft"]
     assert card["parts"][0]["rows"] == [f"d:{kit.person}:2027-01-2{i}" for i in range(3)]
-    assert card["body"]["text"].startswith("2027-01-20 busy")
+    assert card["body"]["text"] and card["body"]["preview"] and card["body"]["lang"] == "en"
     assert card["first"] is True and card["ready"] is False and card["ready_reason"] == "first_ask"
     assert card["device"] == "confirmed"
     # the parser got the question and its assertion, and nothing else
@@ -154,6 +154,35 @@ def test_a_decision_queues_an_answer_and_forgets_the_question(kit):
     assert it["ask"] == ask_id and it["decision"]["C"] == P.commitment(signed["env"]).hex()
     assert len(it["rows"]) == 3 and all(r["by"] == "day-signer" for r in it["rows"])
     assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released WHERE ask_id=?", ask_id)["n"] == 1
+
+
+def sender_state(kit, ask_id):
+    import sender as SND
+    st = CH.verify(kit.dir)
+    o = {"asker": kit.asker, "ask": kit.desk.read_open(ask_id)["ask"] if kit.desk.read_open(ask_id) else None}
+    heads = {"day-signer": json.load(open(os.path.join(kit.dir, "days", "head.json")))}
+    return SND.SenderState(rel=SND.release_state(st), heads=heads, channel="link", asks={ask_id: o})
+
+
+def test_the_sender_accepts_what_desk_core_hands_it(kit):
+    """The real check (frontdesk/sender.py) over the item desk-core built: a card desk-core drafted, a decision the
+    owner signed, and nothing desk-core could change without the sender refusing."""
+    import sender as SND
+    ask_id = ready_ask(kit)
+    state = sender_state(kit, ask_id)
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "answer"]
+    res = SND.check_outbound(it, state, SND.Ledger(), NOW)
+    assert res.ok, res.code
+    # a day row desk-core changes is refused by the sender
+    bad = json.loads(json.dumps(it))
+    bad["rows"][0]["obj"]["state"] = "free"
+    assert not SND.check_outbound(bad, state, SND.Ledger(), NOW).ok
+    bad = json.loads(json.dumps(it))
+    bad["rows"] = bad["rows"][1:]
+    assert not SND.check_outbound(bad, state, SND.Ledger(), NOW).ok
 
 
 def test_a_decision_replayed_moved_or_on_a_changed_card_is_refused(kit):
@@ -354,6 +383,7 @@ def test_a_preview_drafts_and_counts_nothing(kit):
 # ------------------------------------------------------------------------------------------------ bits out
 
 ANSWER_UNSIGNED = {"type", "ask", "slot_at"}
+ANSWER_BOUND = {"quotes"}              # desk-core's ranked choice of quotes: bound by the body hash the owner signed
 
 
 def test_bits_out_of_desk_core(kit):
@@ -367,14 +397,15 @@ def test_bits_out_of_desk_core(kit):
         it = i["item"]
         assert set(it) <= D.OUTBOUND_KEYS
         if it["type"] == "answer":
-            assert set(it) == ANSWER_UNSIGNED | {"decision", "rows", "manifest", "flag", "parse", "verdict"}
+            assert set(it) == ANSWER_UNSIGNED | ANSWER_BOUND | {"decision", "rows", "manifest", "flag", "parse",
+                                                                "verdict"}
             assert set(it["decision"]) == {"C", "env", "page", "sender", "sig"}
             for r in it["rows"]:
                 assert set(r) == {"obj", "sig", "by"} and r["by"] in ("day-signer", "desk-export")
             for k in ("manifest", "flag", "parse", "verdict"):
                 assert it[k] is None or set(it[k]) == {"obj", "sig", "by"}
-    assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "slot_at",
-                               "card", "switch", "signed", "asker", "nonce"}
+    assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes",
+                               "slot_at", "card", "switch", "signed", "asker", "nonce"}
 
 
 def test_the_mount_for_federation(kit):

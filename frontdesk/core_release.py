@@ -7,10 +7,11 @@ counts as missing, so the part comes without a draft.
 Layout (fd-release writes it; PROTOCOL.md §9's objects, one {obj, sig, by} per file):
   days/head.json                              the day signer's head
   days/<person>/<YYYY-MM-DD>.json             a day row
-  days/<person>/trips/<trip>.json             a trip row
+  days/<person>/trips/<trip>.json             a trip row (id t:<person>:<trip>)
+  days/<person>/manifest.json                 the day signer's manifest: from, to, trips (what senders take)
   days/flags/<person>_<from>_<to>.json        a flag statement
   release-head/head.json                      desk-export's head
-  release/<person>/manifest.json              the person's manifest
+  release/<person>/manifest.json              desk-export's manifest: quotes, quote_stats (what desk-core ranks)
   release/<person>/quotes/<sha256 of id>.json a quote row
 """
 from __future__ import annotations
@@ -81,6 +82,25 @@ class ReleaseStore:
             out.append(s)
             d += dt.timedelta(days=1)
         return out
+
+    def day_manifest(self, person: str):
+        s = self._signed(os.path.join("days", person, "manifest.json"), "day-signer", "manifest") \
+            if _SAFE.match(person) else None
+        if s is None or s["obj"].get("k") != "manifest" or s["obj"].get("person") != person \
+                or not self._fresh(s, self.day_head):
+            return None
+        return s
+
+    def trip(self, person: str, tid: str):
+        if not _SAFE.match(person) or not isinstance(tid, str) or not tid.startswith(f"t:{person}:"):
+            return None
+        name = tid.split(":", 2)[2]
+        if not _SAFE.match(name):
+            return None
+        s = self._signed(os.path.join("days", person, "trips", f"{name}.json"), "day-signer", "row")
+        if s is None or not self._fresh(s, self.day_head) or s["obj"].get("id") != tid:
+            return None
+        return s
 
     def trips(self, person: str, rng: dict) -> list:
         d = os.path.join(self.dir, "days", person, "trips")

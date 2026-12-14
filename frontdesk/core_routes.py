@@ -134,6 +134,44 @@ def owner_router(desk: Desk) -> Router:
                      "words": words(_lang(desk))}
     add("GET", "/v1/approvers/recovery", recovery)
 
+    def pending_post(req):
+        b = _body(req)
+        if set(b) != {"pub", "agree_pub", "mac"} or not all(isinstance(b[k], str) and len(b[k]) < 512 for k in b):
+            raise HttpError(400, "bad_pending", "{pub, agree_pub, mac}")
+        try:
+            P.load_pub(b["pub"])
+            P.load_pub(b["agree_pub"])
+        except P.ProtoError as e:
+            raise HttpError(400, "bad_pending", "not P-256 keys") from e
+        _relay(desk, "pending_approver", dict(b))
+        _relay(desk, "pending_pins", None, take=True)
+        return 200, {"ok": True, "expires_in": PENDING_TTL_MS // 1000}
+    add("POST", "/v1/approvers/pending", pending_post)
+    add("GET", "/v1/approvers/pending", lambda q: (200, {"pending": _relay(desk, "pending_approver", take=True)}))
+
+    def pins_post(req):
+        b = _body(req)
+        if set(b) != {"pins", "mac"} or not isinstance(b["pins"], dict) or not isinstance(b["mac"], str) \
+                or len(json.dumps(b)) > 4096:
+            raise HttpError(400, "bad_pins", "{pins, mac}")
+        _relay(desk, "pending_pins", dict(b))
+        return 200, {"ok": True}
+    add("POST", "/v1/approvers/pending/pins", pins_post)
+
+    def components_pending(req):
+        """A component key enrolled later (phase 4 on), as the host's `./install module login <module>` published
+        it in circles/enrol/component.json: {name, pub, mac, expires_at}; relayed unread."""
+        try:
+            with open(os.path.join(desk.dir, "enrol", "component.json"), encoding="utf-8") as f:
+                c = json.load(f)
+        except (OSError, ValueError):
+            c = None
+        if not isinstance(c, dict) or not isinstance(c.get("expires_at"), int) or c["expires_at"] <= desk.clock():
+            c = None
+        return 200, {"pending": {k: c[k] for k in ("name", "pub", "mac", "expires_at") if k in c} if c else None}
+    add("GET", "/v1/circles/components/pending", components_pending)
+    add("GET", "/v1/approvers/pending/pins", lambda q: (200, {"pins": _relay(desk, "pending_pins", take=True)}))
+
     def rotate(req):
         b = _body(req)
         blob = b.pop("blob", None)
@@ -183,6 +221,7 @@ def owner_router(desk: Desk) -> Router:
             prev = desk.db.one("SELECT id FROM asks WHERE person=? AND received_at < ? AND state='decided' "
                                "ORDER BY received_at DESC LIMIT 1", x["person"], x["received_at"])
             items.append({"card": {"obj": card, "sig": sig, "by": "desk-core"}, "card_sha256": sha,
+                          "refusal": desk.refusal_body(x), "partial": _partial(desk, x, card),
                           "check": None if chk["state"] == "none" else {"state": chk["state"],
                                                                          "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
@@ -465,6 +504,39 @@ def owner_router(desk: Desk) -> Router:
             raise HttpError(404, "no_head") from e
     add("GET", "/v1/audit-head", audit_head)
     return r
+
+
+def _partial(desk: Desk, r, card: dict):
+    """"Send the parts I can answer": the body of the drafted parts only, which the sender re-renders from the
+    sender leaf's `parts` (PROTOCOL.md §10)."""
+    drafted = [p["n"] for p in card["parts"] if p["status"] == "draft"]
+    if not drafted or len(drafted) == len(card["parts"]):
+        return None
+    mat = D.material(desk, r, None, card)
+    if mat is None:
+        return None
+    adjust = [{"n": n} for n in drafted]
+    b = desk.render_body(mat["parse"], adjust, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
+                         mat["rel"], r)
+    return None if b is None else {"parts": adjust, "text": b["text"], "preview": b["preview"]}
+
+
+# the device-add relay (PROTOCOL.md §14): relayed only, 15 minutes, single use
+PENDING_TTL_MS = 15 * 60_000
+
+
+def _relay(desk: Desk, slot: str, value=None, take: bool = False):
+    now = desk.clock()
+    cur = desk.db.meta(slot)
+    if cur and cur["until"] < now:
+        cur = None
+        desk.db.set_meta(slot, None)
+    if value is not None:
+        desk.db.set_meta(slot, {"until": now + PENDING_TTL_MS, "value": value})
+        return value
+    if take and cur:
+        desk.db.set_meta(slot, None)
+    return cur["value"] if cur else None
 
 
 def _presets(v: F.View) -> list:

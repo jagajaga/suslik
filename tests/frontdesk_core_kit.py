@@ -7,7 +7,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-import types
 
 import assertion as AS
 import chains as CH
@@ -36,16 +35,6 @@ def _write_key(d, component, priv):
     CH.write_atomic(os.path.join(d, "keys", component, "key"), scalar.encode(), mode=0o600)
 
 
-def stand_in_render():
-    def render(parts, values, lang, wording, owner_name, asker_tz, owner_tz):
-        days = sorted((r["date"], r["state"]) for r in values["rows"].values() if r.get("k") == "day")
-        body = "; ".join(f"{d} {s}" for d, s in days) or "-"
-        quotes = [q["text"] for q in values["quotes"].values()]
-        text = " ".join([body] + quotes)
-        return {"text": text, "preview": f"[{lang}] {text}"}
-    return types.SimpleNamespace(render=render)
-
-
 class Kit:
     def __init__(self, tmp, parse=None):
         self.dir = str(tmp / "circles")
@@ -56,7 +45,6 @@ class Kit:
                                          "slot": None, "topic": None}], "about": "owner", "lang": "en"}
         self.llm_calls = []
         self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock)
-        self.desk.render = stand_in_render()
         self.router = R.owner_router(self.desk)
         self.gate = R.gate_router(self.desk)
         self.export_seq = 1
@@ -93,6 +81,10 @@ class Kit:
     def setup_person(self, person="pe_AAAAAAAA", circle="tc_AAAAAAAA", intents=None, asker="as_AAAAAAAA",
                      confirm=True):
         intents = intents if intents is not None else {"availability": "free_busy_day"}
+        if self.owner.state().versions.get(("release", "owner.name"), 0) == 0:
+            s, out = self.call("POST", "/v1/circles/changes", self.signed([
+                ("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})]))
+            assert s == 200, out
         h, row = CH.content_row("Inner circle")
         s, out = self.call("POST", "/v1/trust-circles", self.signed([
             ("changes", "circle.name", f"circle:{circle}", {"circle": circle, "name_sha": h, "urgent": False}),
@@ -146,7 +138,7 @@ class Kit:
         return ask_id, s, out
 
     # -- the release store, as the day signer writes it
-    def days(self, person, start, n, state="busy", precision="free_busy_day", not_after=None):
+    def days(self, person, start, n, state="busy", precision="free_busy_day", not_after=None, manifest_from=None):
         k = self.owner.comp_keys["day-signer"]
         st = self.owner.state()
         na = not_after or self.clock() + 2 * 3600_000
@@ -158,6 +150,12 @@ class Kit:
                    "not_after": na}
             CH.write_atomic(os.path.join(self.dir, "days", person, f"{d}.json"),
                             json.dumps(compkey.sign_obj(k, "day-signer", "row", obj)).encode())
+        last = (d0 + dt.timedelta(days=n - 1)).isoformat()
+        man = {"v": 1, "k": "manifest", "person": person, "export_seq": self.export_seq, "heads": dict(st.heads),
+               "not_after": na, "from": manifest_from or start, "to": last, "trips": [], "quotes": [],
+               "quote_stats": {}}
+        CH.write_atomic(os.path.join(self.dir, "days", person, "manifest.json"),
+                        json.dumps(compkey.sign_obj(k, "day-signer", "manifest", man)).encode())
         head = {"v": 1, "k": "head", "signer": "day-signer", "export_seq": self.export_seq, "heads": dict(st.heads),
                 "at": self.clock(), "not_after": na}
         CH.write_atomic(os.path.join(self.dir, "days", "head.json"),
