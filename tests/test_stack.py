@@ -1833,7 +1833,8 @@ def test_desk_egress_listens_on_its_two_stack_addresses_only():
 
 
 DAY_SIGNER_MOUNTS = {
-    "anchor": True, "log": True, "labels": True, "calendar": True, "check-in": True, "pub": True,
+    "anchor": True, "log": True, "labels": True, "calendar": True, "check-in/auto": True, "check-in/flags": True,
+    "pub": True,
     "pub/day-signer": False, "keys/day-signer": False, "marks/day-signer": False, "days": False, "days-head": False,
     "digest/horizon": False, "day-signer": False}
 
@@ -1897,6 +1898,24 @@ def test_the_day_signer_s_command_and_healthcheck_parse_with_daysign_s_own_argum
     assert test[:2] == ["CMD", "python3"], test
     check = parsed(test[2:])
     assert check["check"] == run["heartbeat"] and not check["serve"], check      # it checks the file the loop beats
+
+
+def test_the_day_signer_mounts_exactly_its_list_and_of_check_in_only_auto_and_flags_read_only():
+    """The day signer's volumes, exactly: of desk-core's check-in/ (the drafts draft-check reads) only check-in/flags/
+    and check-in/auto/, read-only; stack-init makes both (700) so Docker never makes a bind source as root. The
+    experimental overlay leaves its volumes alone."""
+    D = "${DATA_DIR}/circles"
+    assert SERVICES["day-signer"]["volumes"] == [
+        f"{D}/anchor:/circles/anchor:ro", f"{D}/log:/circles/log:ro", f"{D}/labels:/circles/labels:ro",
+        f"{D}/calendar:/circles/calendar:ro", f"{D}/check-in/auto:/circles/check-in/auto:ro",
+        f"{D}/check-in/flags:/circles/check-in/flags:ro", f"{D}/pub:/circles/pub:ro",
+        f"{D}/pub/day-signer:/circles/pub/day-signer", f"{D}/keys/day-signer:/circles/keys/day-signer",
+        f"{D}/marks/day-signer:/circles/marks/day-signer", f"{D}/days:/circles/days",
+        f"{D}/days-head:/circles/days-head", f"{D}/digest/horizon:/circles/digest/horizon",
+        f"{D}/day-signer:/circles/day-signer"]
+    assert "volumes" not in OPTIONAL["suslik"][EXPERIMENTAL]["services"]["day-signer"]
+    made = {d: m for d, m, _ in init.CIRCLES_DIRS}
+    assert made["check-in/auto"] == made["check-in/flags"] == made["check-in"] == 0o700
 
 def test_desk_gate_sees_the_day_signer_s_head_only_and_desk_core_its_days_read_only():
     assert [m for m in _mounts("desk-gate") if "/circles/days" in m] == [

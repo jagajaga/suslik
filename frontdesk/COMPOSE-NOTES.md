@@ -22,7 +22,7 @@ circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
 |---|---|
 | networks | **none** (`network_mode: none`) |
 | env | `CIRCLES_DIR=/circles` |
-| read-only | `C/anchor`, `C/log`, `C/labels`, `C/calendar`, `C/check-in` (`check-in/flags/`, and `check-in/auto/<ask>.json`: the automatic answers it co-signs), `C/pub` |
+| read-only | `C/anchor`, `C/log`, `C/labels`, `C/calendar`, `C/check-in/flags` (desk-core's flag requests) and `C/check-in/auto` (`<ask>.json`: the automatic answers it co-signs), never the rest of `C/check-in`; `C/pub` |
 | read-write | `C/days` (with `days/auto/<ask>.json`), `C/days-head`, `C/digest/horizon`, `C/keys/day-signer`, `C/pub/day-signer`, `C/marks/day-signer`, `C/day-signer` (its private state: the auto ledger, the event versions it showed, its export sequence; backed up) |
 | health | the loop touches `/tmp/heartbeat` (tmpfs, noexec); `daysign.py --check /tmp/heartbeat` passes while it is under 120 s old |
 | limits | 512 MB, 1 CPU, 64 processes |
@@ -66,11 +66,12 @@ circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
 
 ## Directories to create (`scripts/stack-init.py`)
 
-`days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`, `registry/`,
-`calendar/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`, `desk-export`,
-`draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`, `check-out/`,
-`calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up, both 700:
-`day-signer/`, whose auto ledger must survive a restore, and `desk-export/`, whose `export_seq.json` and
+`days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`,
+`check-in/auto/` and `check-in/flags/` (700: the day signer's two binds, made before Docker would make them as root),
+`registry/`, `calendar/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`,
+`desk-export`, `draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`,
+`check-out/`, `calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up,
+both 700: `day-signer/`, whose auto ledger must survive a restore, and `desk-export/`, whose `export_seq.json` and
 `digest_seq.json` must never go back (a reset export sequence would have the senders refuse every new row as
 `older_than_head` until it climbed back).
 
