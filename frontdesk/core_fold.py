@@ -172,7 +172,9 @@ def _askers(v: View, rec) -> None:
         return
     cred = b.get("cred_sha256")
     if op == "asker.pending" and cred and a.creds.get(cred) != "revoked":
-        a.creds.setdefault(cred, "pending")
+        # a device registered while the whole asker is revoked is cut off with it: a re-invite (a new Asker that
+        # keeps these creds) lets in only devices registered after it, as the gate does (§7.1)
+        a.creds[cred] = "revoked" if a.revoked else a.creds.get(cred, "pending")
         v.cred_asker[cred] = aid
     elif op == "asker.nonce" and a.creds.get(cred) in ("pending", "nonce_sent"):
         a.creds[cred] = "nonce_sent"

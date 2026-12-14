@@ -66,6 +66,7 @@ class Kit:
         self.parse = parse or {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-22"},
                                          "slot": None, "topic": None}], "about": "owner", "lang": "en"}
         self.llm_calls = []
+        self.cred_id = "Y3JlZA"                    # the WebAuthn credential id the asker's assertions name
         self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock)
         self.router = R.owner_router(self.desk)
         self.gate = R.gate_router(self.desk)
@@ -158,7 +159,7 @@ class Kit:
 
     def ask(self, text="Is Alex free on the 21st?", owner_only=False, ts=None, ask_id=None, tamper=None):
         ask = {"text": text, "owner_only": owner_only, "lang": "en", "tz": "Europe/Lisbon"}
-        a = AS.make(self.cred, ask, HOST, P.b64u(os.urandom(16)), ts or self.clock())
+        a = AS.make(self.cred, ask, HOST, P.b64u(os.urandom(16)), ts or self.clock(), cred=self.cred_id)
         sent = dict(ask)
         if tamper:
             sent.update(tamper)

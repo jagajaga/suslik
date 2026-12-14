@@ -683,3 +683,168 @@ def test_change_leaves_and_owner_words_ride_only_under_decide1(kit):
     assert s == 400 and out["code"] == "bad_envelope", out
     (s, out), _ = kit.decide(kit.decision_leaves(a) + kit.decision_leaves(b))      # the batch op: both go
     assert [x["state"] for x in out["results"]] == ["queued", "queued"], out
+
+
+# -- the decision's own guards, each on its own (the review's survivors)
+
+def _leaves(kit, a, page=None, **kw):
+    """decision_leaves with the page leaf changed by `page` and the sender re-pointed at it."""
+    import proto as P
+    pl, sl = kit.decision_leaves(a, **kw)
+    if page:
+        page(pl)
+        sl["page_leaf"] = P.leaf_hash(pl).hex()
+    return [pl, sl]
+
+
+def _result(kit, leaves):
+    (s, out), _ = kit.decide(leaves)
+    assert s == 200, out
+    return out["results"][0]
+
+
+@pytest.mark.parametrize("page", [
+    lambda pl: pl.update(to=dict(pl["to"], person="pe_BBBBBBBB")),
+    lambda pl: pl.update(heads_approvers="00" * 32),
+], ids=["to", "heads_approvers"])
+def test_the_page_leaf_binds_the_recipient_and_the_approvers_head(kit, page):
+    """What the asker page shows is bound to what the sender sends: the page's recipient and the approver head it
+    was signed under must be the sender leaf's and the envelope's."""
+    a = ready_ask(kit)
+    r = _result(kit, _leaves(kit, a, page=page))
+    assert (r["ask"], r["state"], r["code"]) == (a, "refused", "bad_leaf")
+    assert _result(kit, _leaves(kit, a))["state"] == "queued"
+
+
+def test_an_ask_past_its_life_is_never_decided(kit):
+    a = ready_ask(kit)
+    kit.desk.db.x("UPDATE asks SET expires_at=? WHERE id=?", kit.clock(), a)     # the sweep has not run yet
+    assert _result(kit, _leaves(kit, a))["code"] == "expired"
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+
+
+def _blocking(kit, monkeypatch, a):
+    """The card as signed, with a blocking risk (a busy run that never leaves), so only the guards differ."""
+    real = kit.desk.load_card
+
+    def load(ask_id):
+        got = real(ask_id)
+        if ask_id != a or got is None:
+            return got
+        card = dict(got[0], risk=got[0]["risk"] + [{"code": "blocking_run", "dates": [], "blocking": True}])
+        return (card, *got[1:])
+    monkeypatch.setattr(kit.desk, "load_card", load)
+
+
+def test_a_blocking_card_never_goes_in_a_batch(kit, monkeypatch):
+    first, a = first_then_another(kit)
+    b = another_day(kit, day="2027-01-21", text="And on the 21st?")
+    _blocking(kit, monkeypatch, a)
+    (s, out), _ = kit.decide(kit.decision_leaves(a) + kit.decision_leaves(b))
+    assert s == 200, out
+    assert [(r["ask"], r["state"], r["code"]) for r in out["results"]] == [
+        (a, "refused", "blocking_in_batch"), (b, "queued", None)]
+
+
+def test_a_blocking_card_goes_only_flagged(kit, monkeypatch):
+    a = ready_ask(kit)
+    _blocking(kit, monkeypatch, a)
+    assert _result(kit, _leaves(kit, a))["code"] == "flagged"
+    assert _result(kit, _leaves(kit, a, extra={"flagged": True}))["state"] == "queued"
+
+
+def _checked(kit, a, text, cls):
+    """An owner body checked by draft-check with verdict `cls`; the verdict's hash for the leaf."""
+    import os
+
+    import chains as CH
+    import compkey
+    import proto as P
+    sha = P.dhash({"text": text})
+    s, out = kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": text})
+    assert s == 200, out
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": cls, "detail": "", "at": NOW}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
+    kit.call("GET", f"/v1/asks/{a}/check")
+    return P.dhash(verdict)
+
+
+def test_an_owner_body_is_the_one_the_leaves_hash(kit):
+    """The checked text rides in the sender leaf; its hash must be the one the page and sender leaves bind."""
+    a = ready_ask(kit)
+    text = "Sorry, I'm away then."
+    check = _checked(kit, a, text, "proceed")
+    other = {"body": {"text": text}, "check": check}
+    assert _result(kit, _leaves(kit, a, kind="owner", body_text="Yes, I'm free then.", extra=other))["code"] == \
+        "bad_leaf"
+    assert _result(kit, _leaves(kit, a, kind="owner", body_text=text, extra=other))["state"] == "queued"
+
+
+def test_a_failed_check_never_sends_even_confirmed(kit):
+    a = ready_ask(kit)
+    text = "Sorry, I'm away then."
+    check = _checked(kit, a, text, "failed")
+    extra = {"body": {"text": text}, "check": check, "second": True}
+    assert _result(kit, _leaves(kit, a, kind="owner", body_text=text, extra=extra))["state"] == "refused"
+
+
+def test_a_template_decision_binds_the_owners_preview_too(kit):
+    a = ready_ask(kit)
+    card, _ = kit.card(a)
+    assert _result(kit, _leaves(kit, a, preview_text=card["body"]["preview"] + " "))["code"] == "bad_body"
+    assert _result(kit, _leaves(kit, a))["state"] == "queued"
+
+
+def test_an_owner_only_ask_is_never_parsed(kit):
+    kit.setup_person()
+    a, s, out = kit.ask(text="Just for you: are you around?", owner_only=True)
+    assert s == 200, out
+    kit.desk.process_pending()
+    assert kit.llm_calls == [] and kit.desk.read_open(a).get("parse") is None
+    assert kit.desk.ensure_parsed(a).get("parse") is None and kit.llm_calls == []
+
+
+def test_a_reinvite_after_a_revoke_brings_back_no_old_device(kit):
+    """Revoking the asker cuts every device it had, and any it registers while revoked; a later re-invite lets in
+    only devices registered after it (the gate's own rule, #131), and a device revoke always holds."""
+    import os
+
+    import assertion as AS
+    import proto as P
+    kit.setup_person()
+    old_key, old_sha = kit.cred, AS.cred_sha256(kit.cred_pub)
+    s, r = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker})]))
+    assert s == 200, r
+    stray = AS.cred_sha256(P.pub_of(P.new_key()))                    # put on the chain while the asker was revoked
+    kit.owner.commit("askers", "asker.pending", kit.asker, {"asker": kit.asker, "cred_sha256": stray})
+    token = os.urandom(16)
+    s, out = kit.call("POST", "/v1/askers/invites", kit.signed([
+        ("askers", "asker.invite", kit.asker, {"asker": kit.asker, "person": kit.person,
+                                                "token_sha256": P.hx(token), "expires_at": NOW + 7 * 86400_000,
+                                                "fingerprint": kit.owner.state().fingerprint})]))
+    assert s == 200, out
+    new = P.new_key()
+    new_sha = AS.cred_sha256(P.pub_of(new))
+    s, out = kit.call("POST", "/v1/inbound", {"type": "register", "asker": kit.asker, "cred": "bmV3",
+                                              "cred_pub": P.pub_of(new)}, router=kit.gate)
+    assert s == 200, out
+    for op, extra in (("asker.pending", {}), ("asker.nonce", {"nonce": P.b64u(os.urandom(8)), "ts": kit.clock()})):
+        s, out = kit.call("POST", f"/v1/askers/{kit.asker}/nonce", kit.signed([
+            (("askers", op, kit.asker, {"asker": kit.asker, "cred_sha256": new_sha, **extra}))]))
+        assert s == 200, out
+    for sha in (old_sha, stray):                                     # the old devices cannot be brought back
+        s, out = kit.call("POST", f"/v1/askers/{kit.asker}/nonce", kit.signed([
+            ("askers", "asker.pending", kit.asker, {"asker": kit.asker, "cred_sha256": sha})]))
+    v = kit.desk.view()
+    assert v.device_state(kit.asker, old_sha) == v.device_state(kit.asker, stray) == "revoked"
+    assert v.device_state(kit.asker, new_sha) == "nonce_sent"
+    _, s, out = kit.ask()
+    assert s == 403, out                                             # an ask from the old device
+    kit.cred, kit.cred_pub, kit.cred_id = new, P.pub_of(new), "bmV3"
+    _, s, out = kit.ask()
+    assert s == 200, out
+    kit.cred, kit.cred_id = old_key, "Y3JlZA"
+    _, s, out = kit.ask()
+    assert s == 403, out                                             # and still not from the old one
