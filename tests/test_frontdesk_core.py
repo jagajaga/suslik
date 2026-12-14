@@ -290,7 +290,8 @@ def opened_summary(kit, day=None):
 def sender_state(kit, ask_id):
     import sender as SND
     st = CH.verify(kit.dir)
-    o = {"asker": kit.asker, "ask": kit.desk.read_open(ask_id)["ask"] if kit.desk.read_open(ask_id) else None}
+    o = {"asker": kit.asker, "ask": kit.desk.read_open(ask_id)["ask"] if kit.desk.read_open(ask_id) else None,
+         "received_at": kit.desk.db.one("SELECT received_at FROM asks WHERE id=?", ask_id)["received_at"]}
     heads = {"day-signer": json.load(open(os.path.join(kit.dir, "days", "head.json"))),
              "desk-export": json.load(open(os.path.join(kit.dir, "release-head", "head.json")))}
     return SND.SenderState(rel=SND.release_state(st), heads=heads, channel="link", asks={ask_id: o},
@@ -742,7 +743,7 @@ def test_settings_fill_every_line_from_the_words(kit):
 
 def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit):
     """Phase 3: at a release moment desk-core hands desk-gate {type: "auto", ask, switches, rows, manifest, flag, parse,
-    slot_at} for an open ask the owner's signed switch covers, and sender.check_auto accepts exactly that item."""
+    slot_at} for an open ask the owner's signed switch covers, and the sender (_check_auto) accepts exactly that item."""
     import core_sched as S
     import sender as SND
     first = ready_ask(kit)
@@ -768,9 +769,13 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "bind", "cosig", "slot_at",
                        "approved"} \
         and set(it) <= D.OUTBOUND_KEYS
-    ledger = SND.Ledger(receipts={kit.person: 1})
+    ledger = SND.Ledger()
     res = SND.check_outbound(it, state, ledger, NOW)
     assert res.ok, res.code
+    assert SND.check_approved(it["approved"], state.rel, kit.person) == it["approved"]["C"]   # the first answer's proof
+    for gone in (None, {**it["approved"], "C": "00" * 32}):        # no proof, or one that is not the owner's decision
+        bad = {**json.loads(json.dumps(it)), "approved": gone}
+        assert SND.check_outbound(bad, state, ledger, NOW).code == "first_ask"
     bad = json.loads(json.dumps(it))
     bad["switches"] = []
     assert SND.check_outbound(bad, state, ledger, NOW).code == "auto_off"
