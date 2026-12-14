@@ -245,16 +245,17 @@ class Side:
         return max(ats)
 
 
-def answer_decision(side: Side, ask_frame: dict, answer_body: dict, peer_fp: str, person: str, asker: str):
+def answer_decision(side: Side, ask_frame: dict, answer_body: dict, person: str, asker: str):
     """The owner's decision for an owner-written answer and draft-check's verdict, as server/tests/common/mod.rs
-    answer_decision builds them."""
+    answer_decision builds them. The recipient is named as desk-core's card names it: the asker and person the askers
+    chain binds to the peer's root, with no members (fed-signer checks members only when a decision carries them)."""
     o = side.owner
     body_sha = P.dhash(answer_body)
     ask_sha = P.dhash(ask_frame)
     vobj = {"v": 1, "k": "verdict", "body_sha256": body_sha, "class": "proceed", "detail": "", "at": 1}
     verdict = {"obj": vobj, "sig": P.component_sign(o.comp_keys["draft-check"], "draft-check", "verdict", vobj),
                "by": "draft-check"}
-    to = {"channel": "group", "asker": asker, "person": person, "members": [peer_fp]}
+    to = {"channel": "group", "asker": asker, "person": person}
     page = {"t": "decision.page", "salt": P.salt(), "ask_sha256": ask_sha, "body_sha256": body_sha, "to": to,
             "heads_approvers": o.state().heads["approvers"]}
     sender = {"t": "decision.sender", "salt": P.salt(), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
@@ -359,7 +360,7 @@ def scenario(stack: Stack) -> None:
 
     say("alex's owner answers (a decision and draft-check's verdict); dana receives it")
     answer = {"text": "Yes, from the 10th."}
-    decision, verdict = answer_decision(alex, got["frame"], answer, dana.fp, "pr_dana", "as_dana")
+    decision, verdict = answer_decision(alex, got["frame"], answer, "pr_dana", "as_dana")
     alex.local.call("POST", "/v1/send", {"peer": dana.fp, "frame": {"type": "answer", "re": sent["id"], "body": answer},
                                          "decision": decision, "verdict": verdict})
     ans, d_cur = dana.local.wait_for("answer", d_cur, 60)
