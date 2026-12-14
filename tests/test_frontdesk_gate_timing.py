@@ -48,6 +48,15 @@ def ks_critical(n: int, m: int, alpha_c: float = 1.95) -> float:
     return alpha_c * ((n + m) / (n * m)) ** 0.5
 
 
+class Synced(W.SoftAuthenticator):
+    """A synced passkey, whose sign count is always 0 (PROTOCOL.md §7). Here 48 threads sign for one device at once and
+    their requests reach desk-gate in another order than they were signed in, which a counting passkey's could not
+    (one page sends its asks one after another): with counts, the gate would refuse the late ones for their count."""
+    def assert_(self, *a, **k):
+        self.count = -1
+        return super().assert_(*a, **k)
+
+
 class CategoryCore:
     """desk-core as each category sees it: slow, down, closing the ask, or sending an approved answer that the senders'
     check refuses and sending it again once told (the refusal notice), keyed by a marker in the question."""
@@ -124,7 +133,7 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
     sessions = {}
     for cat in CATEGORIES:
         tok = w.invite(f"as_{cat}", f"pe_{cat}")
-        auth, sess, cookie = w.register(auth=W.SoftAuthenticator(RP, ORIGIN), token=tok)
+        auth, sess, cookie = w.register(auth=Synced(RP, ORIGIN), token=tok)
         if cat != "unverified":
             w.owner.commit("askers", "asker.pending", f"as_{cat}",
                            {"asker": f"as_{cat}", "cred_sha256": sess["cred"]})
