@@ -360,7 +360,8 @@ def settle_rotations(st: State, now_ms: int) -> None:
 
 # ------------------------------------------------------------------------------------------------ marks
 
-def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, now_ms: int | None = None) -> dict:
+def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, now_ms: int | None = None,
+                chains=P.CHAINS) -> dict:
     """Refuse any chain behind this reader's mark; then move the mark up. Returns {chain: "ok" | "missing"}.
 
     A missing mark (after a restore) means nothing is released until an approver signs the current heads: the reader
@@ -372,7 +373,7 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
     out = {}
     d = os.path.join(circles_dir, "marks", reader)
     restored = os.path.join(d, "restored.json")
-    if any(not os.path.exists(os.path.join(d, f"{c}.json")) for c in P.CHAINS):
+    if any(not os.path.exists(os.path.join(d, f"{c}.json")) for c in chains):
         if not os.path.exists(restored):
             at = now_ms if now_ms is not None else int(time.time() * 1000)
             if write:
@@ -380,10 +381,10 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
         else:
             with open(restored, encoding="utf-8") as f:
                 at = int(json.load(f)["at"])
-        accepted = _accepted_since(st, at)
+        accepted = _accepted_since(st, at, chains)
     else:
         accepted = True
-    for chain in P.CHAINS:
+    for chain in chains:
         path = os.path.join(d, f"{chain}.json")
         try:
             with open(path, encoding="utf-8") as f:
@@ -402,7 +403,7 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
                 raise ChainError(f"{chain} was rewritten below {reader}'s mark")
             out[chain] = "ok"
     if write and all(v == "ok" for v in out.values()):
-        for chain in P.CHAINS:
+        for chain in chains:
             write_atomic(os.path.join(d, f"{chain}.json"),
                          json.dumps({"seq": st.seq(chain), "head": st.heads[chain]}).encode())
         try:
@@ -412,13 +413,13 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
     return out
 
 
-def _accepted_since(st: State, at_ms: int) -> bool:
+def _accepted_since(st: State, at_ms: int, chains=P.CHAINS) -> bool:
     """A heads.accept signed after the reader found its marks missing, naming heads every chain has."""
     for rec in reversed(st.records["release"]):
         if rec.op != "heads.accept" or rec.env["ts"] <= at_ms:
             continue
         heads = rec.body.get("heads") or {}
-        return all(isinstance(heads.get(c), str) and heads[c] in st.positions[c] for c in P.CHAINS)
+        return all(isinstance(heads.get(c), str) and heads[c] in st.positions[c] for c in chains)
     return False
 
 
