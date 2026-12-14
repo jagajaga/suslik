@@ -112,11 +112,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0          # the diff against the pull request's base
-      # fast: a push to a pull request; full: everything else (see "on" above)
+      # fast: a push to a pull request; full: everything else (see "on" above). A push takes the label full-ci off,
+      # unless it was put on with the push: up to a minute before it, or after it (the label's own run and this one
+      # race, and the later cancels the earlier, so each must see the label as it is now, not as the push's event
+      # saw it). Unsure (the API failed): the fast tier, which no merge waits for.
       - id: tier
         env:
           ACTION: ${{ github.event.action }}
           HAS_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          PUSHED_AT: ${{ github.event.pull_request.updated_at }}
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -128,9 +132,23 @@ jobs:
               *) [ "$HAS_FULL" = true ] || tier=fast ;;
             esac
           fi
-          if [ "$ACTION" = synchronize ] && [ "$HAS_FULL" = true ]; then
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/full-ci" >/dev/null || true
-            echo "A push took the label full-ci off: label the pull request again for its full verdict." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ACTION" = synchronize ]; then
+            if labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name'); then
+              has_now=false; grep -qx full-ci <<<"$labels" && has_now=true
+            else
+              has_now=$HAS_FULL
+            fi
+            if [ "$has_now" = true ]; then
+              added=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/events" \
+                --jq '.[] | select(.event == "labeled" and .label.name == "full-ci") | .created_at' | sort | tail -n 1) || added=
+              if [ -n "$added" ] && [ -n "$PUSHED_AT" ] && [ "$(date -u -d "$added" +%s)" -ge "$(( $(date -u -d "$PUSHED_AT" +%s) - 60 ))" ]; then
+                tier=full
+                echo "The label full-ci was put on with this push ($added, the push $PUSHED_AT): the full tier." >> "$GITHUB_STEP_SUMMARY"
+              else
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/full-ci" >/dev/null || true
+                echo "A push took the label full-ci off: label the pull request again for its full verdict." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
           fi
           echo "tier=$tier" | tee -a "$GITHUB_OUTPUT"
       - id: plan

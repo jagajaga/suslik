@@ -1296,24 +1296,37 @@ def test_a_push_to_a_pull_request_runs_the_fast_tier_and_a_merge_waits_for_the_f
     assert plan["env"]["FAST_SINCE"] == "${{ github.event.action == 'synchronize' && github.event.before || '' }}"
     assert '--fast-since "$FAST_SINCE" --pr-head "$PR_HEAD"' in plan["run"]
 
-    def tier_of(event, action="", labels=()):
+    # labels: the event's; now: the pull request's when the step asks (None: the API fails); added: when full-ci was
+    # last put on; the push at 12:00:00
+    def tier_of(event, action="", labels=(), now=(), added=""):
+        if (STUB / "calls").exists():
+            (STUB / "calls").unlink()
         env = {**os.environ, "GITHUB_EVENT_NAME": event, "ACTION": action, "PR": "1",
-               "HAS_FULL": "true" if "full-ci" in labels else "false", "GITHUB_OUTPUT": os.devnull,
-               "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_REPOSITORY": "o/r", "PATH": f"{STUB}:{os.environ['PATH']}"}
+               "HAS_FULL": "true" if "full-ci" in labels else "false", "PUSHED_AT": "2026-12-14T12:00:00Z",
+               "STUB_LABELS": " ".join(now or ()), "STUB_FAIL": "1" if now is None else "", "STUB_ADDED": added,
+               "GITHUB_OUTPUT": os.devnull, "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_REPOSITORY": "o/r",
+               "PATH": f"{STUB}:{os.environ['PATH']}"}
         out = subprocess.run(["bash", "-c", tier["run"]], env=env, capture_output=True, text=True, check=True).stdout
-        return out.strip().splitlines()[-1]
+        calls = (STUB / "calls").read_text().splitlines() if (STUB / "calls").exists() else []
+        return out.strip().splitlines()[-1], "removed" if "api -X DELETE repos/o/r/issues/1/labels/full-ci" in calls else "kept"
 
-    assert tier_of("pull_request", "opened") == "tier=fast"
-    assert tier_of("pull_request", "synchronize") == "tier=fast"
-    assert tier_of("pull_request", "synchronize", ["full-ci"]) == "tier=fast"      # a push takes the label off
-    assert tier_of("pull_request", "reopened") == "tier=fast"
-    assert tier_of("pull_request", "reopened", ["full-ci"]) == "tier=full"
-    assert tier_of("pull_request", "ready_for_review") == "tier=full"
-    assert tier_of("pull_request", "labeled", ["full-ci"]) == "tier=full"
+    fast, full = ("tier=fast", "kept"), ("tier=full", "kept")
+    assert tier_of("pull_request", "opened") == fast
+    assert tier_of("pull_request", "synchronize") == fast
+    # a push takes off a label put on for the head before it...
+    assert tier_of("pull_request", "synchronize", ["full-ci"], ["full-ci"], "2026-12-14T11:40:00Z") == ("tier=fast", "removed")
+    assert tier_of("pull_request", "synchronize", ["full-ci"], None) == ("tier=fast", "removed")    # the API failed
+    # ...but not one put on with it: up to a minute before, or after (missing from the push's event, or not)
+    assert tier_of("pull_request", "synchronize", ["full-ci"], ["full-ci"], "2026-12-14T11:59:10Z") == full
+    assert tier_of("pull_request", "synchronize", [], ["full-ci"], "2026-12-14T12:00:04Z") == full
+    assert tier_of("pull_request", "synchronize", [], ["full-ci"], "") == ("tier=fast", "removed")  # no record of it
+    assert tier_of("pull_request", "synchronize", ["full-ci"], []) == fast         # taken off since: nothing to do
+    assert tier_of("pull_request", "reopened") == fast
+    assert tier_of("pull_request", "reopened", ["full-ci"]) == full
+    assert tier_of("pull_request", "ready_for_review") == full
+    assert tier_of("pull_request", "labeled", ["full-ci"]) == full
     for event in ("push", "schedule", "workflow_dispatch"):
-        assert tier_of(event) == "tier=full", event
-    removed = (STUB / "calls").read_text().splitlines() if (STUB / "calls").exists() else []
-    assert removed == ["api -X DELETE repos/o/r/issues/1/labels/full-ci"]           # only the push that had it
+        assert tier_of(event) == full, event
     # one verdict job named for its tier: no job of a fast run, skipped or not, is named "CI verdict" (a skipped required
     # check counts as passed); nor of a run started by another label
     assert jobs["verdict"]["name"] == VERDICT_NAME
@@ -1326,7 +1339,16 @@ def test_a_push_to_a_pull_request_runs_the_fast_tier_and_a_merge_waits_for_the_f
 
 
 STUB = pathlib.Path(tempfile.mkdtemp())
-(STUB / "gh").write_text(f'#!/bin/sh\necho "$*" >> {STUB}/calls\n')
+# gh for the tier step: the labels now (STUB_LABELS, or a failure with STUB_FAIL), the label's last "labeled" event
+# (STUB_ADDED); every call logged
+(STUB / "gh").write_text(f'''#!/bin/sh
+echo "$*" >> {STUB}/calls
+case "$*" in
+  *"-X DELETE"*) ;;
+  *"/labels --jq"*) [ -z "$STUB_FAIL" ] || exit 1; for l in $STUB_LABELS; do echo "$l"; done ;;
+  *"/events"*) [ -z "$STUB_ADDED" ] || echo "$STUB_ADDED" ;;
+esac
+''')
 (STUB / "gh").chmod(0o755)
 
 
