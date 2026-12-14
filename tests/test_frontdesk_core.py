@@ -397,7 +397,9 @@ def test_bits_out_of_desk_core(kit):
     ask_id = ready_ask(kit)
     kit.decide(kit.decision_leaves(ask_id))
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    assert ob["items"]
     for i in ob["items"]:
+        assert set(i) == {"cursor", "item"} and isinstance(i["cursor"], int)
         it = i["item"]
         assert set(it) <= D.OUTBOUND_KEYS
         if it["type"] == "answer":
@@ -452,7 +454,7 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     first = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(first))
     assert out["results"][0]["state"] == "queued", out
-    kit.days(kit.person, "2027-01-20", 3, manifest_from="2027-01-19")     # the asked days are not today
+    kit.days(kit.person, "2027-01-20", 3)                 # the manifest starts today; the asked days are later
     # no switch: the second ask stays a card
     second, s, out = kit.ask(text="And on the 22nd?")
     assert s == 200, out

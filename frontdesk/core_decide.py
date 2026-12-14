@@ -173,10 +173,11 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     slot = next_slot(desk, r["received_at"])
     send_now = bool(desk.view().settings.get("delivery") == "now")
     item = _answer_item(desk, env, s, page, signed, card, o, slot if not send_now else desk.clock(), checked)
+    rows_obj = item.pop("_rows_obj")                     # desk-core's own, for the released log; never on the wire
     if group:
         # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py)
         from core_routes import PeerCtx
-        out = desk.peers.send_answer(PeerCtx(desk), {k: x for k, x in item.items() if k != "_rows_obj"})
+        out = desk.peers.send_answer(PeerCtx(desk), dict(item))
         item["slot_at"] = (out or {}).get("send_at") or item["slot_at"]
     with desk.db.tx() as db:
         cur = None if group else db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
@@ -186,15 +187,12 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
              item["slot_at"], desk.clock(), kind, r["person"], json.dumps(sorted({p["intent"] for p in card["parts"]})),
              unedited)
         db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), ask_id)
-        values = desk._values({k: {"obj": x} for k, x in (item.get("_rows_obj") or {}).items()})
+        values = desk._values({k: {"obj": x} for k, x in rows_obj.items()})
         for p in card["parts"]:
             if p["status"] == "draft":
                 db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                      "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], p["intent"], "[]", json.dumps(p["rows"] + p["quotes"]),
                      json.dumps(values), item["slot_at"])
-    item.pop("_rows_obj", None)
-    if cur is not None:
-        desk.db.x("UPDATE outbound SET item=? WHERE cursor=?", json.dumps(item), cur)
     texts = {"do": kind, "body": (sl.get("body") or {}).get("text") or (card.get("body") or {}).get("text")}
     desk.audit.append("owner.decided", r["person"], ask_id, texts, now_ms=desk.clock())
     desk.drop_open(ask_id)

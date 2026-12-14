@@ -139,13 +139,16 @@ class Kit:
         return ask_id, s, out
 
     # -- the release store, as the day signer writes it
-    def days(self, person, start, n, state="busy", precision="free_busy_day", not_after=None, manifest_from=None):
+    def days(self, person, start, n, state="busy", precision="free_busy_day", not_after=None):
+        """The day signer's rows from today (its manifest's `from` is always today) to start + n - 1."""
         k = self.owner.comp_keys["day-signer"]
         st = self.owner.state()
         na = not_after or self.clock() + 2 * 3600_000
+        today = dt.datetime.fromtimestamp(self.clock() / 1000, dt.timezone.utc).date()
         d0 = dt.date.fromisoformat(start)
-        for i in range(n):
-            d = (d0 + dt.timedelta(days=i)).isoformat()
+        assert d0 >= today, "the day signer never writes a day before today"
+        for i in range((d0 - today).days + n):
+            d = (today + dt.timedelta(days=i)).isoformat()
             obj = {"v": 1, "k": "day", "id": f"d:{person}:{d}", "person": person, "precision": precision,
                    "date": d, "state": state, "segs": None, "export_seq": self.export_seq, "heads": dict(st.heads),
                    "not_after": na}
@@ -153,7 +156,7 @@ class Kit:
                             json.dumps(compkey.sign_obj(k, "day-signer", "row", obj)).encode())
         last = (d0 + dt.timedelta(days=n - 1)).isoformat()
         man = {"v": 1, "k": "manifest", "person": person, "export_seq": self.export_seq, "heads": dict(st.heads),
-               "not_after": na, "from": manifest_from or start, "to": last, "trips": [], "quotes": [],
+               "not_after": na, "from": today.isoformat(), "to": last, "trips": [], "quotes": [],
                "quote_stats": {}}
         CH.write_atomic(os.path.join(self.dir, "days", person, "manifest.json"),
                         json.dumps(compkey.sign_obj(k, "day-signer", "manifest", man)).encode())

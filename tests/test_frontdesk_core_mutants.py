@@ -47,6 +47,8 @@ MUTANTS = [
      "automatic"),
     ("an automatic answer carries no rows", "core_sched.py", '"rows": list(mat["rows"].values()),', '"rows": [],',
      CORE, "automatic"),
+    ("desk-core's own released-log keys go out", "core_decide.py", 'rows_obj = item.pop("_rows_obj")',
+     'rows_obj = item["_rows_obj"]', CORE, "bits_out"),
     # desk-core's own checks
     ("a replayed assertion is taken", "core_desk.py", 'if db.one("SELECT 1 FROM replay WHERE key=?", rkey):',
      "if False:", CORE, None),
