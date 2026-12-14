@@ -43,6 +43,10 @@ async fn pair_ask_hold_answer() {
     assert_eq!(got[0]["peer"], json!(b.side.fp));
     assert_eq!(got[0]["frame"]["body"]["text"], body["text"]);
     assert_eq!(got[0]["frame"]["id"], sent["id"]);
+    // the peer's root as its credential named it, for desk-core's co-signature check, and the arrival in ms
+    let root = suslik_fedproto::crypto::unb64(got[0]["root"].as_str().unwrap()).unwrap();
+    assert_eq!(suslik_fedproto::crypto::root_fingerprint(&root.try_into().unwrap()), b.side.fp);
+    assert!(got[0]["received_at"].as_i64().unwrap() > 1_700_000_000_000);
 
     // federation's own holding reply, on its own clock
     a.fed.timers().unwrap();
