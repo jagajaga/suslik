@@ -72,13 +72,12 @@ async function expectations(Lib) {
 
   // the ask it answers, by id as well as by hash (the review's M3): an earlier ask in the same words has the same hash
   await answer("the owner's answer to an earlier ask in the same words", F.answers.earlier_ask, real, "another ask");
-  await answer("an answer whose leaf names no ask", F.answers.no_ask_id, real, "another ask");
+  await answer("an answer whose leaf names no ask", F.answers.no_ask_id, real, "shape");
+  await answer("an answer whose leaf has a field more", F.answers.extra_field, real, "shape");
   await answer("an answer under another of this page's ids", F.answers.phone, real, "another ask",
                { askId: "ak_friday_1" });
   await answer("an answer under another hash", F.answers.phone, real, "another ask", { askSha256: "0".repeat(64) });
   await answer("an ask this page never kept", F.answers.phone, real, "not mine", { askId: undefined });
-  await answer("an ask this page never kept, a leaf with no id", F.answers.no_ask_id, real, "not mine",
-               { askId: undefined });
 
   // keys and askers (the review's J1, J4, J5): a key is good only from where the chain added it, an answer only for
   // the asker the page pinned, and a revocation on the direct path counts as one in the chain
@@ -110,14 +109,18 @@ const MUTANTS = [
    "  const l = ans.leaf;"],
   ["the leaf's ask id unchecked (M3)", "  if (l.ask !== askId || l.ask_sha256 !== askSha256)",
    "  if (l.ask_sha256 !== askSha256)"],
+  ["a page leaf of other fields",
+   '  if (Object.keys(ans.leaf).sort().join() !== PAGE_KEYS.join()) return "shape";\n', ""],
   ["the leaf's ask hash unchecked", "  if (l.ask !== askId || l.ask_sha256 !== askSha256)", "  if (l.ask !== askId)"],
   ["an answer to an ask this page never kept",
    '  if (!askId || !askSha256 || !asker) return "not mine";\n  if (seenHead', "  if (seenHead"],
-  ["an answer to another asker (J1)", '  if (l.to?.channel !== "link" || l.to?.asker !== asker) return "another asker";',
+  ["an answer to another asker (J1)",
+   '  if (l.to?.channel !== "link" || l.to?.asker !== asker) return "another asker";',
    '  if (l.to?.channel !== "link") return "another asker";'],
   ["a key valid before it was added (J4)", '  if (!a || a.added > at) return "key";', '  if (!a) return "key";'],
   ["direct-path revocations ignored (J5)", '    if (typeof b?.key === "string") out.add(b.key);', "    void b;"],
-  ["a direct-path revocation of any kind", '    const b = await ownerChange(pf, chain, "approvers", "approver.revoke");',
+  ["a direct-path revocation of any kind",
+   '    const b = await ownerChange(pf, chain, "approvers", "approver.revoke");',
    '    const b = (await verifyOwnerSigned(pf, chain)) === "" ? pf.leaf.body : null;'],
   ["the kept head taken whatever the chain", "  return holdsHead(chain, seenHead) ? chain.head : null;",
    "  return chain.head;"],

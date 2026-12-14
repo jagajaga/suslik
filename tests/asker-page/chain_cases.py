@@ -50,14 +50,14 @@ ASK = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz
 ASK_ID = "ak_friday_2"           # the page's own ask; ak_friday_1 is an earlier one in the same words
 
 
-def answer(o: Owner, key, text="Yes, come by at nine.", asker="as_dana", heads=None, ask_id=ASK_ID) -> dict:
+def answer(o: Owner, key, text="Yes, come by at nine.", asker="as_dana", heads=None, ask_id=ASK_ID, extra=None) -> dict:
     """An owner's answer to ASK as GET /v1/asks serves it: the decision.page page form and the text, signed by `key`
-    at the heads as they are now (or `heads`). `ask_id` None leaves the leaf's `ask` out."""
+    at the heads as they are now (or `heads`). `ask_id` None leaves the leaf's `ask` out; `extra` adds fields."""
     env = o.envelope("asks.decide", key=key, heads=heads)
     page = {"t": "decision.page", "salt": P.salt(), **({"ask": ask_id} if ask_id else {}),
             "ask_sha256": P.ask_sha256(ASK),
             "body_sha256": P.dhash({"text": text}), "to": {"channel": "link", "asker": asker, "person": "pe_dana"},
-            "heads_approvers": env["heads"]["approvers"]}
+            "heads_approvers": env["heads"]["approvers"], **(extra or {})}
     s = P.sign_envelope(key, env, [page])
     it = s["leaves"][0]
     return {**G.page_form(s["env"], it["leaf"], it["index"], it["path"], s["sig"]), "body": {"text": text}}
@@ -191,6 +191,7 @@ def main() -> None:
             "phone": answer(o, o.phone),
             "earlier_ask": answer(o, o.phone, "Yes, the door code is 4711.", ask_id="ak_friday_1"),
             "no_ask_id": answer(o, o.phone, "Yes, the door code is 4711.", ask_id=None),
+            "extra_field": answer(o, o.phone, "Yes, the door code is 4711.", extra={"note": "from the gate"}),
             "stolen_before": answer(o, stolen, "Free all week.", heads=before_revoke)}}
         o.dir = os.path.join(tmp, "fork-thief")
         add_approver(o, P.new_key(), by=stolen)

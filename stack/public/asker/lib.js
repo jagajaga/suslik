@@ -422,14 +422,18 @@ function holdsHead(chain, head) {
   return typeof head === "string" && Object.hasOwn(chain.positions, head);
 }
 
+/** A decision.page leaf's fields, exactly (PROTOCOL.md §3; proto.PAGE_KEYS), sorted. */
+const PAGE_KEYS = ["ask", "ask_sha256", "body_sha256", "heads_approvers", "salt", "t", "to"];
+
 /** An answer {C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body: {text}} for this page's ask: the
- *  id and hash it kept when it asked (`askId`, `askSha256`), the asker its invite pinned. The page leaf names the ask
- *  by id as well as by hash, so an answer to an earlier, identical question never stands for a later one. Returns ""
+ *  id and hash it kept when it asked (`askId`, `askSha256`), the asker its invite pinned. The page leaf has exactly
+ *  PAGE_KEYS and names the ask by id as well as by hash, so an answer to an earlier, identical question never stands for a later one. Returns ""
  *  when it verifies, or a short reason.
  *  `seenHead` is the highest approvers head this browser has seen: a chain that does not hold it (revocations cut off,
  *  or a fork without them) fails. */
 export async function verifyAnswer(ans, { chain, askId, askSha256, asker, seenHead = null, revoked = new Set() }) {
   if (!ans || !DECIDE_OPS.has(ans.op) || ans.leaf?.t !== "decision.page") return "shape";
+  if (Object.keys(ans.leaf).sort().join() !== PAGE_KEYS.join()) return "shape";
   if (!askId || !askSha256 || !asker) return "not mine";
   if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";
   const l = ans.leaf;
