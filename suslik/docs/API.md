@@ -930,7 +930,8 @@ reads come from the cache).
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `tripLeadDays`, `askerHost`,
   `autoSwitch`, `autoRecommended`, `learnedFrom`, `dailySummary`, `save`, `cancel`, `confirm`, `done`,
   `delete`, `newCircle`, `people`, `scan`, `recover`, `recoveryShown`, `recoveryTypeBack`, `devices`, `history`, `name`,
-  `needsServer`, `offline`, `unverified`. `{…}` placeholders are filled by the app from fields beside them.
+  `needsServer`, `offline`, `unverified`, `stopAll`, `liftStop`, `addTrip`, `tripFormat` (an example of the typed
+  trip line: dates, country, city). `{…}` placeholders are filled by the app from fields beside them.
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an
   `Idempotency-Key`, and are refused when stale and shown again (§15.4). Refused offline, with `words.needsServer`:
   `POST /api/v1/circles/people/:id/preview`, `POST /api/v1/askers/invites`, "Send at this precision once" and

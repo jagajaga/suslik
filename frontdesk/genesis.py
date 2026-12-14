@@ -1,0 +1,304 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The circles genesis (the circles design, jagajaga/suslik#94, §8.2; PROTOCOL.md §4, §13; suslik/docs/API.md "The state, and the genesis").
+
+Two paths write anchor/, and nothing else ever does:
+
+- **The terminal** (`./install module login circles`, run in the scheduler image, which has `cryptography`):
+  `python3 frontdesk/genesis.py login` makes any missing component key, picks a one-time 128-bit enrolment secret,
+  prints the QR text and the typed code, publishes enrol/session.json (no secret in it: the components and their HMAC
+  under the secret), waits for the app's bundle (suslik-connect writes it to enrol-in/), checks the HMAC and the
+  components, shows the fingerprint, and writes anchor/ only after the owner confirms in the terminal.
+- **The app** (trust on first use; only where config/instance.env says SETUP_ORIGIN=cloud or mac): suslik-connect's
+  `circles` login (`app_get`, `app_post` below) hands out a fresh secret, checks the bundle, and writes anchor/ once:
+  it refuses when anchor/ exists, and has no reset and no delete.
+
+`--reset-approvers` (host only) moves the old anchor and logs aside and runs the terminal path again.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import importlib.util
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chains as CH  # noqa: E402
+import compkey  # noqa: E402
+import proto as P  # noqa: E402
+
+PHASE2 = P.COMPONENTS[:6]                     # the phase-2 components the genesis names (desk-core .. draft-check)
+BLOB_KEYS = {"v", "salt", "nonce", "ct"}       # PROTOCOL.md §6: the recovery blob
+SESSION_TTL_S = 15 * 60
+APP_ORIGINS = ("cloud", "mac")
+
+
+class GenesisError(Exception):
+    def __init__(self, status: int, code: str, msg: str):
+        super().__init__(msg)
+        self.status, self.code = status, code
+
+
+def components_hash(components: dict) -> str:
+    return P.dhash(components)
+
+
+def components_mac(secret: bytes, components: dict) -> str:
+    return P.b64u(hmac.new(secret, b"suslik-components-v1" + P.dcbor(components), hashlib.sha256).digest())
+
+
+def qr_text(secret: bytes, components: dict) -> str:
+    return f"suslik-genesis:v1:{P.typed_code(secret)}:{components_hash(components)}"
+
+
+def qr_symbol(text: str) -> str:
+    """The QR drawn for a terminal by the repository's own encoder (scripts/qr_text.py), else nothing: the typed
+    code below it carries the same secret, and the components are checked through the session's mac."""
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "qr_text.py")
+    try:
+        spec = importlib.util.spec_from_file_location("suslik_qr_text", p)
+        q = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(q)
+        return q.render(q.matrix(text))
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def anchored(d: str) -> bool:
+    return os.path.exists(os.path.join(d, "anchor", "genesis.cbor"))
+
+
+def published(d: str, make: bool) -> dict:
+    """The phase-2 components' public keys: made here when `make` (the host terminal), else as published."""
+    out = {}
+    for c in PHASE2:
+        out[c] = P.pub_of(compkey.load_or_make(d, c)) if make else CH.published_pub(d, c)
+    return out
+
+
+def check_bundle(bundle, blob_b64: str, secret: bytes, components: dict) -> tuple[bytes, bytes]:
+    """(genesis bytes, blob bytes), or GenesisError: the HMAC under the secret, exactly the components pinned, the
+    genesis rules (one recovery approver, a device, X-Wing keys) and the blob's hash."""
+    if not isinstance(bundle, dict) or set(bundle) != P.GENESIS_KEYS:
+        raise GenesisError(400, "bad_bundle", "the genesis bundle has the wrong fields")
+    try:
+        CH.check_genesis(bundle)
+    except (CH.ChainError, P.ProtoError, ValueError, TypeError) as e:
+        raise GenesisError(400, "bad_bundle", str(e)) from e
+    if not isinstance(bundle.get("hmac"), str) or not hmac.compare_digest(P.genesis_mac(secret, bundle), bundle["hmac"]):
+        raise GenesisError(400, "bad_bundle", "the bundle is not under this enrolment's secret")
+    if bundle["components"] != components:
+        raise GenesisError(400, "bad_bundle", "the bundle names other component keys than this server's")
+    try:
+        blob = P.unb64u(blob_b64)
+        b = P.dcbor_decode(blob)
+    except (P.ProtoError, TypeError, ValueError) as e:
+        raise GenesisError(400, "bad_blob", "the recovery blob is not dCBOR") from e
+    if not isinstance(b, dict) or set(b) != BLOB_KEYS or P.hx(blob) != bundle["blob_sha256"]:
+        raise GenesisError(400, "bad_blob", "the recovery blob does not match blob_sha256")
+    return P.dcbor(bundle), blob
+
+
+def write_anchor(d: str, genesis: bytes, blob: bytes) -> str:
+    """Once only: O_EXCL on genesis.cbor, so a second writer fails rather than replaces."""
+    a = os.path.join(d, "anchor")
+    os.makedirs(a, exist_ok=True)
+    CH.write_atomic(os.path.join(a, "recovery-blob.cbor"), blob)
+    try:
+        fd = os.open(os.path.join(a, "genesis.cbor"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError as e:
+        raise GenesisError(409, "anchored", "circles is already set up on this server") from e
+    with os.fdopen(fd, "wb") as f:
+        f.write(genesis)
+        f.flush()
+        os.fsync(f.fileno())
+    return P.fingerprint(genesis)
+
+
+def _done(d: str) -> dict:
+    with open(os.path.join(d, "anchor", "genesis.cbor"), "rb") as f:
+        fp = P.fingerprint(f.read())
+    return {"state": "done", "fingerprint": fp, "short_fingerprint": P.short_fingerprint(fp)}
+
+
+# ------------------------------------------------------------------------------------------------ suslik-connect
+
+def _words(lang: str = "en") -> dict:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "core_words.json"), encoding="utf-8") as f:
+        w = json.load(f)
+    return w.get(lang) or w["en"]
+
+
+def _page(st: dict) -> dict:
+    """The genesis answer with its words (before the genesis the owner's language is not known: English, or the
+    language the app asked for)."""
+    w = _words()
+    key = "app" if st["path"] == "app" and st["state"] == "waiting" else st["state"]
+    return {**st, "title": w.get("title.state", ""), "text": w.get(f"text.genesis.{key}", ""), "words": w}
+
+
+def app_get(d: str, origin: str, now: float | None = None) -> dict:
+    """GET /v1/logins/circles: the state, and what the app needs for the next step."""
+    return _page(_state(d, origin, now))
+
+
+def _state(d: str, origin: str, now: float | None = None) -> dict:
+    now = now or time.time()
+    base = {"state": "none", "path": "app" if origin in APP_ORIGINS else "terminal", "session": None,
+            "components": None, "components_mac": None, "tofu_secret": None, "fingerprint": None,
+            "short_fingerprint": None, "expires_at": None}
+    if anchored(d):
+        return {**base, **_done(d)}
+    if origin in APP_ORIGINS:
+        comps = published(d, make=False)
+        if any(not v for v in comps.values()):
+            return base                                    # the front desk has not started yet
+        p = os.path.join(d, "enrol-app", "tofu.json")
+        try:
+            with open(p, encoding="utf-8") as f:
+                t = json.load(f)
+            if t["expires_at"] <= now:
+                raise ValueError
+        except (OSError, ValueError, KeyError):
+            t = {"secret": P.b64u(os.urandom(16)), "expires_at": int(now) + SESSION_TTL_S}
+            CH.write_atomic(p, json.dumps(t).encode(), mode=0o600)
+        return {**base, "state": "waiting", "components": comps, "tofu_secret": t["secret"],
+                "expires_at": t["expires_at"]}
+    try:
+        with open(os.path.join(d, "enrol", "session.json"), encoding="utf-8") as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        return base
+    state = s.get("state", "waiting")
+    if state == "waiting" and s.get("expires_at", 0) <= now:
+        state = "expired"
+    if state == "waiting" and os.path.exists(os.path.join(d, "enrol-in", f"{s.get('id')}.json")):
+        state = "received"
+    return {**base, "state": state, "session": s.get("id"), "components": s.get("components"),
+            "components_mac": s.get("mac"), "expires_at": s.get("expires_at")}
+
+
+def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
+    """POST /v1/logins/circles {session?, bundle, blob}: the terminal path relays it to the waiting login; the app
+    path (trust on first use) checks it and writes anchor/ once."""
+    now = now or time.time()
+    if anchored(d):
+        raise GenesisError(409, "anchored", "circles is already set up on this server")
+    if not isinstance(body, dict):
+        raise GenesisError(400, "bad_bundle", "a JSON object")
+    bundle, blob = body.get("bundle"), body.get("blob")
+    if origin in APP_ORIGINS:
+        st = _state(d, origin, now)
+        if st["state"] != "waiting":
+            raise GenesisError(409, "not_ready", "the front desk has not published its keys yet")
+        g, b = check_bundle(bundle, blob, P.unb64u(st["tofu_secret"]), st["components"])
+        fp = write_anchor(d, g, b)
+        try:
+            os.unlink(os.path.join(d, "enrol-app", "tofu.json"))
+        except FileNotFoundError:
+            pass
+        return _page({**st, "state": "done", "tofu_secret": None, "fingerprint": fp,
+                      "short_fingerprint": P.short_fingerprint(fp)})
+    st = _state(d, origin, now)
+    if st["state"] != "waiting" or body.get("session") != st["session"]:
+        raise GenesisError(409, "not_app_path" if st["state"] == "none" else "no_session",
+                           "run ./install module login circles on the server first")
+    try:
+        fp = P.fingerprint(P.dcbor(bundle))
+    except P.ProtoError as e:
+        raise GenesisError(400, "bad_bundle", str(e)) from e
+    CH.write_atomic(os.path.join(d, "enrol-in", f"{st['session']}.json"),
+                    json.dumps({"bundle": bundle, "blob": blob}).encode(), mode=0o600)
+    return _page({**st, "state": "received", "fingerprint": fp, "short_fingerprint": P.short_fingerprint(fp)})
+
+
+# ------------------------------------------------------------------------------------------------ the terminal
+
+def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: float = 2.0, reset: bool = False,
+          secret: bytes | None = None, now=time.time) -> int:
+    if anchored(d) and not reset:
+        say("Circles is already set up here. To start again with new approvers: "
+            "./install module login circles --reset-approvers")
+        return 1
+    if reset:
+        if ask("This makes a new genesis: every approving device, the recovery code and every invite link stop "
+               "working, and everyone must be re-invited. Type RESET to go on: ").strip() != "RESET":
+            say("Nothing changed.")
+            return 1
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for sub in ("anchor", "log"):
+            p = os.path.join(d, sub)
+            if os.path.exists(p):
+                os.rename(p, os.path.join(d, f"{sub}-before-{stamp}"))
+        say(f"The old anchor and logs are kept beside, as anchor-before-{stamp} and log-before-{stamp}.")
+    comps = published(d, make=True)
+    secret = secret or os.urandom(16)
+    sid = P.b64u(os.urandom(12))
+    session = {"v": 1, "id": sid, "components": comps, "mac": components_mac(secret, comps),
+               "expires_at": int(now()) + wait_s, "state": "waiting"}
+    CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+    code = P.typed_code(secret)
+    say("Enrol your phone or Mac as the first approving device.\n"
+        "  Scan this with the Suslik app (phones), or type the code below (the Mac):\n" + qr_symbol(qr_text(secret, comps)) +
+        "\n"
+        f"  Code: {' '.join(code[i:i + 5] for i in range(0, 26, 5))}\n"
+        "  The component keys it pins:")
+    for c, pub in comps.items():
+        say(f"    {c:<16} {P.short_fingerprint(P.hx(P.unb64u(pub)))}")
+    inbox = os.path.join(d, "enrol-in", f"{sid}.json")
+    deadline = now() + wait_s
+    try:
+        while not os.path.exists(inbox):
+            if now() > deadline:
+                session["state"] = "expired"
+                CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+                say("The code expired. Run the login again.")
+                return 1
+            time.sleep(poll_s)
+        with open(inbox, encoding="utf-8") as f:
+            got = json.load(f)
+        try:
+            g, b = check_bundle(got.get("bundle"), got.get("blob"), secret, comps)
+        except GenesisError as e:
+            session["state"] = "refused"
+            CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+            say(f"Refused: {e}. Nothing was written.")
+            return 1
+        fp = P.fingerprint(g)
+        say(f"The app should now show this number:\n    {P.short_fingerprint(fp)}")
+        if ask("Is it the same on the app? Type yes to finish: ").strip().lower() != "yes":
+            session["state"] = "refused"
+            CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+            say("Nothing was written.")
+            return 1
+        session["state"] = "confirmed"
+        CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+        write_anchor(d, g, b)
+        session["state"] = "done"
+        CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+        say(f"Done. The genesis fingerprint is {fp}.")
+        return 0
+    finally:
+        try:
+            os.unlink(inbox)
+        except FileNotFoundError:
+            pass
+
+
+def main(argv: list[str]) -> int:
+    d = os.environ.get("CIRCLES_DIR", "/circles")
+    if argv[:1] == ["login"]:
+        flags = set(argv[1:])
+        if "--new-recovery-code" in flags:
+            print("Not in this version: replace a lost recovery code from an approving device (Settings ▸ Circles ▸ "
+                  "Recovery code), or start again with --reset-approvers.")
+            return 2
+        return login(d, reset="--reset-approvers" in flags)
+    print("usage: genesis.py login [--reset-approvers]")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

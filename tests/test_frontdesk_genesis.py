@@ -1,0 +1,273 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The circles genesis (frontdesk/genesis.py): the terminal login, suslik-connect's once-only `circles` login for the
+app path, and SETUP_ORIGIN from scripts/setup_boot.py. Invented keys only."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+import chains as CH
+import genesis as G
+import proto as P
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NOW = 1_800_000_000.0
+
+
+def bundle_for(comps, secret, ts=1_800_000_000_000, extra_approver=False):
+    """What the app posts: its approver key, the recovery approver, both X-Wing keys, the components it pinned, the
+    blob and its hash, the hmac under the enrolment secret."""
+    phone, rec = P.new_key(), P.new_key()
+    blob = P.dcbor({"v": 1, "salt": P.salt(), "nonce": P.salt(), "ct": P.b64u(os.urandom(48))})
+    apps = [{"key": P.key_id(P.pub_of(phone)), "pub": P.pub_of(phone), "kind": "hardware"},
+            {"key": P.key_id(P.pub_of(rec)), "pub": P.pub_of(rec), "kind": "recovery"}]
+    if extra_approver:
+        r2 = P.new_key()
+        apps.append({"key": P.key_id(P.pub_of(r2)), "pub": P.pub_of(r2), "kind": "recovery"})
+    g = {"v": 1, "approvers": apps, "audit_pub": P.xwing_pub(os.urandom(32)),
+         "recovery_pub": P.xwing_pub(os.urandom(32)), "components": dict(comps), "blob_sha256": P.hx(blob),
+         "ts": ts, "hmac": ""}
+    g["hmac"] = P.genesis_mac(secret, g)
+    return g, P.b64u(blob)
+
+
+def publish_all(d):
+    return G.published(d, make=True)
+
+
+# ---------------------------------------------------------------------------------------------- the terminal path
+
+class Terminal:
+    """The login on the host, in a thread, with the app's answers fed through suslik-connect's app_post."""
+
+    def __init__(self, d, answer="yes"):
+        self.d, self.out, self.answer, self.secret = d, [], answer, os.urandom(16)
+        self.rc = None
+        self.t = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        self.rc = G.login(self.d, say=self.out.append, ask=lambda q: (self.out.append(q), self.answer)[1],
+                          wait_s=30, poll_s=0.01, secret=self.secret)
+
+    def start(self):
+        self.t.start()
+        for _ in range(500):
+            if any("Code:" in line for line in self.out):
+                return self
+            threading.Event().wait(0.01)
+        raise AssertionError("no session")
+
+    def join(self):
+        self.t.join(10)
+        return self.rc
+
+
+def test_the_terminal_login_writes_the_anchor_only_after_the_owner_confirms(tmp_path):
+    d = str(tmp_path / "circles")
+    t = Terminal(d).start()
+    st = G.app_get(d, "linux", now=None)
+    assert st["state"] == "waiting" and st["path"] == "terminal" and st["tofu_secret"] is None
+    comps = st["components"]
+    assert set(comps) == set(G.PHASE2)
+    # the app pins from the QR (the components hash) or from the typed code (the mac under the secret)
+    shown = "".join(t.out)
+    assert G.components_hash(comps) == P.dhash(comps)
+    assert G.components_mac(t.secret, comps) == st["components_mac"]
+    assert P.typed_code(t.secret) in shown.split("Code:")[1].replace(" ", "")
+    sym = G.qr_symbol(G.qr_text(t.secret, comps))
+    assert len(sym.splitlines()) > 10 and sym in shown
+    # the session file has no secret in it
+    raw = open(os.path.join(d, "enrol", "session.json")).read()
+    assert P.b64u(t.secret) not in raw and P.typed_code(t.secret) not in raw
+    g, blob = bundle_for(comps, t.secret)
+    got = G.app_post(d, "linux", {"session": st["session"], "bundle": g, "blob": blob})
+    assert got["state"] == "received" and got["fingerprint"] == P.fingerprint(P.dcbor(g))
+    assert t.join() == 0
+    with open(os.path.join(d, "anchor", "genesis.cbor"), "rb") as f:
+        assert f.read() == P.dcbor(g)
+    assert CH.load_genesis(d)[0] == g
+    assert any(P.short_fingerprint(P.fingerprint(P.dcbor(g))) in line for line in t.out)
+    done = G.app_get(d, "linux")
+    assert done["state"] == "done" and done["fingerprint"] == P.fingerprint(P.dcbor(g))
+    assert not os.listdir(os.path.join(d, "enrol-in"))          # the relayed bundle does not stay
+
+
+@pytest.mark.parametrize("why", ["no", "other_secret", "other_components", "bad_blob", "two_recovery"])
+def test_the_terminal_refuses_and_writes_nothing(tmp_path, why):
+    d = str(tmp_path / "circles")
+    t = Terminal(d, answer="no" if why == "no" else "yes").start()
+    st = G.app_get(d, "linux")
+    comps = dict(st["components"])
+    secret = os.urandom(16) if why == "other_secret" else t.secret
+    if why == "other_components":
+        comps["desk-gate"] = P.pub_of(P.new_key())
+    g, blob = bundle_for(comps, secret, extra_approver=why == "two_recovery")
+    if why == "bad_blob":
+        blob = P.b64u(P.dcbor({"v": 1, "salt": "x", "nonce": "y", "ct": "z"}))
+    G.app_post(d, "linux", {"session": st["session"], "bundle": g, "blob": blob})
+    assert t.join() == 1
+    assert not os.path.exists(os.path.join(d, "anchor", "genesis.cbor"))
+    assert G.app_get(d, "linux")["state"] == "refused"
+
+
+def test_the_terminal_path_needs_a_running_login_and_its_session(tmp_path):
+    d = str(tmp_path / "circles")
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, "linux", {"session": "x", "bundle": {}, "blob": ""})
+    assert e.value.code == "not_app_path" and e.value.status == 409
+    t = Terminal(d).start()
+    st = G.app_get(d, "linux")
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, "linux", {"session": "another", "bundle": {}, "blob": ""})
+    assert e.value.code == "no_session"
+    g, blob = bundle_for(st["components"], t.secret)
+    G.app_post(d, "linux", {"session": st["session"], "bundle": g, "blob": blob})
+    assert t.join() == 0
+
+
+def test_a_second_login_refuses_while_anchored(tmp_path):
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    secret = os.urandom(16)
+    g, blob = bundle_for(G.published(d, make=False), secret)
+    G.write_anchor(d, P.dcbor(g), P.unb64u(blob))
+    out = []
+    assert G.login(d, say=out.append, ask=lambda q: "yes") == 1
+    assert "already set up" in out[0]
+    with pytest.raises(G.GenesisError) as e:
+        G.write_anchor(d, P.dcbor(g), P.unb64u(blob))
+    assert e.value.code == "anchored"
+
+
+def test_reset_approvers_keeps_the_old_anchor_beside_and_asks_first(tmp_path):
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+    G.write_anchor(d, P.dcbor(g), P.unb64u(blob))
+    assert G.login(d, say=lambda s: None, ask=lambda q: "no", reset=True) == 1
+    assert G.anchored(d)
+    # typed RESET: the old anchor moves aside, a new login starts (and expires here at once)
+    assert G.login(d, say=lambda s: None, ask=lambda q: "RESET", reset=True, wait_s=0, poll_s=0.01) == 1
+    assert not G.anchored(d)
+    assert any(n.startswith("anchor-before-") for n in os.listdir(d))
+    assert G.app_get(d, "linux")["state"] == "expired"
+
+
+# ---------------------------------------------------------------------------------------------- the app path
+
+def test_the_app_path_hands_out_a_secret_and_writes_the_anchor_once(tmp_path):
+    d = str(tmp_path / "circles")
+    assert G.app_get(d, "cloud")["state"] == "none"          # nothing published yet
+    publish_all(d)
+    st = G.app_get(d, "cloud", now=NOW)
+    assert st["state"] == "waiting" and st["path"] == "app" and st["components_mac"] is None
+    assert st["text"] == G._words()["text.genesis.app"] and st["words"]
+    secret = P.unb64u(st["tofu_secret"])
+    assert len(secret) == 16
+    assert G.app_get(d, "cloud", now=NOW + 1)["tofu_secret"] == st["tofu_secret"]      # the same attempt
+    assert G.app_get(d, "cloud", now=NOW + G.SESSION_TTL_S + 1)["tofu_secret"] != st["tofu_secret"]
+    st = G.app_get(d, "cloud", now=NOW + G.SESSION_TTL_S + 2)
+    # a bundle under any other secret is refused
+    g, blob = bundle_for(st["components"], os.urandom(16))
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, "cloud", {"bundle": g, "blob": blob}, now=NOW + G.SESSION_TTL_S + 3)
+    assert e.value.code == "bad_bundle" and not G.anchored(d)
+    g, blob = bundle_for(st["components"], P.unb64u(st["tofu_secret"]))
+    done = G.app_post(d, "cloud", {"bundle": g, "blob": blob}, now=NOW + G.SESSION_TTL_S + 3)
+    assert done["state"] == "done" and done["tofu_secret"] is None
+    assert done["fingerprint"] == P.fingerprint(P.dcbor(g))
+    # once only: no second genesis, no secret handed out again
+    g2, blob2 = bundle_for(st["components"], P.unb64u(st["tofu_secret"]))
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, "cloud", {"bundle": g2, "blob": blob2})
+    assert e.value.code == "anchored" and e.value.status == 409
+    assert G.app_get(d, "cloud")["tofu_secret"] is None
+    with open(os.path.join(d, "anchor", "genesis.cbor"), "rb") as f:
+        assert f.read() == P.dcbor(g)
+
+
+def test_the_app_path_is_refused_on_a_linux_server(tmp_path):
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    st = G.app_get(d, "linux")
+    assert st["path"] == "terminal" and st["tofu_secret"] is None and st["state"] == "none"
+    g, blob = bundle_for(st.get("components") or G.published(d, make=False), os.urandom(16))
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(d, "linux", {"bundle": g, "blob": blob})
+    assert e.value.code == "not_app_path" and not G.anchored(d)
+
+
+# ---------------------------------------------------------------------------------------------- suslik-connect
+
+def _connector():
+    spec = importlib.util.spec_from_file_location("connector_for_genesis", os.path.join(ROOT, "scripts", "connector.py"))
+    C = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(C)
+    return C
+
+
+@pytest.mark.parametrize("origin", ["cloud", "mac", "linux", None])
+def test_the_connector_circles_login_route(tmp_path, origin):
+    C = _connector()
+    data = tmp_path / "data"
+    settings = {"DATA_DIR": str(data), **({"SETUP_ORIGIN": origin} if origin else {})}
+
+    class Host(C.Host):
+        def settings(self):
+            return dict(settings)
+
+    conn = C.Connector(Host(ROOT), state_dir=str(tmp_path / "st"), log=lambda *a: None)
+    srv = C.ThreadingHTTPServer(("127.0.0.1", 0), C.make_handler(conn, lambda: "t0ken"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+    def call(method, body=None):
+        req = urllib.request.Request(base + "/v1/logins/circles", method=method,
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers={"authorization": "Bearer t0ken", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            return e.code, json.load(e)
+    try:
+        d = str(data / "circles")
+        publish_all(d)
+        status, st = call("GET")
+        assert status == 200
+        if origin in ("cloud", "mac"):
+            assert st["state"] == "waiting" and st["tofu_secret"]
+            g, blob = bundle_for(st["components"], P.unb64u(st["tofu_secret"]))
+            status, done = call("POST", {"bundle": g, "blob": blob})
+            assert status == 200 and done["state"] == "done" and G.anchored(d)
+            assert call("POST", {"bundle": g, "blob": blob}) == (
+                409, {"error": "circles is already set up on this server", "code": "anchored"})
+        else:
+            assert st["state"] == "none" and st["tofu_secret"] is None and st["path"] == "terminal"
+            g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+            status, err = call("POST", {"bundle": g, "blob": blob})
+            assert status == 409 and err["code"] == "not_app_path" and not G.anchored(d)
+        # no reset and no delete through the connector
+        assert call("DELETE")[0] == 404 if origin else True
+    finally:
+        srv.shutdown()
+
+
+# ---------------------------------------------------------------------------------------------- SETUP_ORIGIN
+
+def test_setup_origin_comes_from_the_machine_never_from_the_answers():
+    spec = importlib.util.spec_from_file_location("setup_boot_for_genesis", os.path.join(ROOT, "scripts", "setup_boot.py"))
+    B = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(B)
+    assert B.setup_origin(True, "Linux") == "cloud"
+    assert B.setup_origin(True, "Darwin") == "cloud"
+    assert B.setup_origin(False, "Darwin") == "mac"
+    assert B.setup_origin(False, "Linux") == "linux"
+    src = open(os.path.join(ROOT, "scripts", "setup_boot.py"), encoding="utf-8").read()
+    assert 'merged["SETUP_ORIGIN"] = setup_origin(self.cloud_server)' in src

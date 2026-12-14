@@ -1542,6 +1542,8 @@ def cmd_module(args: list[str]) -> int:
         say("Maps Timeline is not a module: three scripts over an export (docs/modules/timeline.md; experimental).")
         say("State = what the from-scratch install test shows (docs/INSTALL.md, section 6).")
         return 0
+    if action == "login" and args[1:2] == ["circles"]:
+        return circles_login(settings, args[2:])
     if len(args) < 2 or args[1] not in MODULES:
         raise Stop(f"usage: ./install module {action} NAME   (names: {', '.join(MODULES)})")
     name = args[1]
@@ -1741,6 +1743,26 @@ TELEGRAM_APP_STEPS = ("Telegram signs the backup in with your own Telegram appli
 # what the apps say (Settings ▸ Connections ▸ Telegram account asks for the two keys by these labels)
 TELEGRAM_APP_HELP = (TELEGRAM_APP_STEPS + " Copy App api_id (a number) into Telegram api_id and App api_hash "
                      "(32 characters) into Telegram api_hash, then sign in again.")
+
+
+CIRCLES_LOGIN_FLAGS = ("--reset-approvers", "--new-recovery-code")
+
+
+def circles_login(settings: dict[str, str], flags: list[str]) -> int:
+    """The circles genesis on the host (frontdesk/genesis.py; suslik/docs/API.md "The state, and the genesis"): the
+    component keys, the enrolment QR text and typed code, the app's bundle, the fingerprint compared here, anchor/.
+    It runs in suslik-connect's image (Python with cryptography), with the data directory at its host path, so the
+    files it writes are the ones the front desk reads."""
+    bad = [f for f in flags if f not in CIRCLES_LOGIN_FLAGS]
+    if bad:
+        raise Stop(f"usage: ./install module login circles [{' | '.join(CIRCLES_LOGIN_FLAGS)}]")
+    data = settings.get("DATA_DIR", "")
+    if not data:
+        raise Stop("DATA_DIR is not set in config/instance.env")
+    os.makedirs(os.path.join(data, "circles"), mode=0o700, exist_ok=True)
+    take_ownership(settings)
+    return stack("run", "--rm", "--no-deps", "-e", f"CIRCLES_DIR={os.path.join(data, 'circles')}", "suslik-connect",
+                 "python3", "frontdesk/genesis.py", "login", *flags, check=False).returncode
 
 
 def module_login(name: str, settings: dict[str, str]) -> int:

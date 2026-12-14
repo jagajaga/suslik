@@ -69,6 +69,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/proto.py", "COMPONENTS"): "protocol ids: the components whose keys sign (frontdesk/PROTOCOL.md)",
     ("frontdesk/proto.py", "ENV_KEYS"): "a wire format's field names: the signed envelope",
     ("frontdesk/proto.py", "GENESIS_KEYS"): "a wire format's field names: the genesis bundle",
+    ("frontdesk/genesis.py", "BLOB_KEYS"): "a wire format's field names: the recovery blob (PROTOCOL.md §6)",
     ("frontdesk/chains.py", "RECORD_KEYS"): "a wire format's field names: a chain record",
     ("frontdesk/chains.py", "_parse_record"): "a wire format's field names: a change leaf",
     ("frontdesk/make_vectors.py", "dcbor_vectors.bad_cbor"): "test vectors: invented values and why each is refused",
