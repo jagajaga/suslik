@@ -184,7 +184,7 @@ def stack(tmp_path_factory):
     path = os.path.join(tmp, "compose.yml")
     with open(path, "w") as f:
         yaml.safe_dump(project(tmp, bearers), f)
-    env = {**os.environ, "STACK_NET": NET, "DESK_PUSH_HOSTS": PUSH, "DESK_LLM_HOST": PROVIDER,
+    env = {**os.environ, "STACK_NET": NET, "DESK_PUSH_HOSTS": PUSH,
            "PUID": "65534", "PGID": "65534", "CX_EGRESS_REFUSE": ""}
     base = ["docker", "compose", "-p", name, "--project-directory", ROOT, "-f", path]
     try:

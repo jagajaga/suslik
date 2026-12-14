@@ -1251,7 +1251,6 @@ services:
     environment:
       CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
       DESK_PUSH_HOSTS: ${DESK_PUSH_HOSTS:-}
-      DESK_LLM_HOST: ${DESK_LLM_HOST:-api.anthropic.com}
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     working_dir: /app
@@ -1273,7 +1272,7 @@ services:
     # It listens on its own two addresses only (desk-public for desk-gate, desk-llm for desk-llm-proxy), never on the
     # egress network. Each setting becomes the --allow list of its client, split on spaces as desk-gate splits DESK_PUSH_HOSTS (a comma
     # stops both); `set -f`: a `*.` entry is never a shell glob. A client with no host is left out (no notices: no push)
-    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy $$DESK_LLM_HOST; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy api.anthropic.com; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
     tmpfs:
       - /tmp:size=1m,mode=1777,noexec
     healthcheck:

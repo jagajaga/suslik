@@ -741,6 +741,8 @@ CIRCLES_BEARERS = ("suslik-gateway-desk-core", "desk-gate-desk-core", "desk-core
 # desk-llm runs as nobody with the installation's group added (stack/compose.yml group_add): its two bearers are 0640
 # in a 0750 directory, readable by the user and that group, never by others. Every other bearer is 0600 in a 0700 one.
 GROUP_READABLE_BEARERS = ("desk-core-desk-llm", "desk-llm-desk-llm-proxy")
+# the gateway's bearer's name before it was suslik-gateway-desk-core (make_desk_dirs removes it)
+RENAMED_BEARER = "gateway-desk-core"
 
 
 def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
@@ -778,6 +780,15 @@ def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
             write_private(os.path.join(keys, "desk-core.token"), token)
             if os.getuid() == 0:
                 os.chown(os.path.join(keys, "desk-core.token"), uid, gid)
+    # The gateway's bearer under its name before #140 (keys/gateway-desk-core): the renamed one exists by now and the
+    # gateway's copy follows it, so the old one is a secret nothing reads and nothing rotates, and it goes. A link is
+    # removed as a link, never followed.
+    old = os.path.join(root, "keys", RENAMED_BEARER)
+    if os.path.lexists(old):
+        if os.path.islink(old) or not os.path.isdir(old):
+            os.unlink(old)
+        else:
+            shutil.rmtree(old)
     return out
 
 

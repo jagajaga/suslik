@@ -2331,11 +2331,33 @@ def test_desk_egress_gives_each_client_its_own_bearer_and_hosts():
     cmd = eg["command"][2]
     assert "--static" in cmd and "--control" not in cmd
     assert cmd.startswith("set -f; ")                                  # a `*.` host is never a shell glob
-    assert "--bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy $$DESK_LLM_HOST" in cmd
+    assert f"--bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy {_egress_provider()};" in cmd
     assert "--bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS" in cmd
     assert eg["environment"]["DESK_PUSH_HOSTS"] == "${DESK_PUSH_HOSTS:-}"            # a setting, empty by default
     assert sorted(_mounts("desk-egress"))[:2] == ["${DATA_DIR}/circles/keys/desk-gate-desk-egress:/bearers/desk-gate:ro",
                                                   "${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro"]
+
+
+def _egress_provider() -> str:
+    """The one host desk-egress lets desk-llm-proxy reach, as compose's command names it."""
+    found = re.findall(r"--allow desk-llm-proxy ([^\s;]+);", SERVICES["desk-egress"]["command"][2])
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_desk_egress_lets_the_proxy_reach_only_the_host_llmproxy_calls():
+    """One source for the provider's host: llmproxy.py's PROVIDER_HOST (#140), fixed in code. desk-egress allows the
+    proxy exactly that host, written out in compose, and no setting can move either one."""
+    path = os.path.join(ROOT, "frontdesk", "llmproxy.py")
+    assert os.path.exists(path), "frontdesk/llmproxy.py is missing: it comes with #140 (feat/circles-core)"
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    host = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+            and [getattr(t, "id", "") for t in n.targets] == ["PROVIDER_HOST"]]
+    assert host and _egress_provider() == host[0], (_egress_provider(), host)
+    assert "PROVIDER_HOST" not in json.dumps(_entry_settings("llmproxy")["env"])
+    for where, services in (("compose", SERVICES), ("overlay", OPTIONAL["suslik"][EXPERIMENTAL]["services"])):
+        for name, svc in services.items():
+            assert "DESK_LLM_HOST" not in json.dumps(svc), (where, name)
 
 
 def _egress_argv(tmp_path, env):
@@ -2367,7 +2389,7 @@ def test_desk_egress_reads_the_push_hosts_exactly_as_desk_gate_does(tmp_path):
     both rather than letting them read the setting apart."""
     import gate
     cx = _load("cxegress_for_stack", "stack/cxegress/proxy.py")
-    llm = {"DESK_LLM_HOST": "api.model.example.com"}
+    llm = {"DESK_LLM_HOST": "api.model.example.com"}        # no longer read: the host is written out in compose
     for sample in ("fcm.push.example.net *.push.example.org web.push.example.com  updates.push.example.net",
                    "fcm.push.example.net", " *.push.example.org  ", "a.push.example.net\tb.push.example.net"):
         want = gate.push_hosts_of(sample)
@@ -2376,7 +2398,7 @@ def test_desk_egress_reads_the_push_hosts_exactly_as_desk_gate_does(tmp_path):
         args = cx.parse_args(argv[1:])
         clients = cx.static_clients(args.bearer, args.allow)
         assert want and clients["desk-gate"][1] == want, sample
-        assert clients["desk-llm-proxy"][1] == ["api.model.example.com"]
+        assert clients["desk-llm-proxy"][1] == [_egress_provider()]
         cx.StaticProxy(clients, "10.213.7", psl=cx.psl_list.Suffixes("// test list\ncom\nnet\norg\n"))
     # a comma: desk-gate does not start, and desk-egress refuses the same setting
     for bad in ("fcm.push.example.net,web.push.example.com", "fcm.push.example.net, web.push.example.com"):
@@ -2643,6 +2665,31 @@ def test_the_front_desk_directories_keys_and_bearers(tmp_path, monkeypatch):
                 made = c / src[len("${DATA_DIR}/circles/"):]
                 # a directory, or a bearer file desk-llm mounts on its own
                 assert made.is_dir() or (made.name == "bearer" and made.is_file()), (name, src)
+
+
+def test_the_gateway_s_bearer_under_its_old_name_is_removed_once_renamed(tmp_path, monkeypatch):
+    """keys/gateway-desk-core, the gateway's bearer before #140's names: once keys/suslik-gateway-desk-core exists
+    (and the gateway's desk-core.token follows it), stack-init removes the old one; a link there goes as a link."""
+    monkeypatch.setattr(init.os, "getuid", lambda: 1000)
+    keys = tmp_path / "circles" / "keys"
+    old = keys / init.RENAMED_BEARER
+    old.mkdir(parents=True)
+    (old / "bearer").write_text("o" * 43)
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    assert not os.path.lexists(old) and (keys / "suslik-gateway-desk-core" / "bearer").is_file()
+    assert init.RENAMED_BEARER not in init.CIRCLES_BEARERS
+    token = (tmp_path / "suslik" / "keys" / "desk-core.token").read_text()
+    assert token == (keys / "suslik-gateway-desk-core" / "bearer").read_text() != "o" * 43
+    # a link in its place: removed, and what it points to left alone
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    old.symlink_to(outside, target_is_directory=True)
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    assert not os.path.lexists(old) and (outside / "keep").read_text() == "x"
+    # and nothing else under keys/ goes
+    assert sorted(p.name for p in keys.iterdir()) == sorted(
+        {*init.CIRCLES_BEARERS, *(c for c in init.CIRCLES_COMPONENTS)})
 
 
 def _circles_excludes():
