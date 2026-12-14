@@ -552,11 +552,13 @@ def test_every_screen_is_pictured_nightly_and_a_full_run_stands_aside_for_shorte
     run = _step(_load("setup.yml"), "npx playwright test (in the Playwright image)")
     assert run["env"]["RANK"] == "${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}"
     assert 'scripts/ci-slot.sh outranked setup-browsers "$RANK"' in run["run"] and '[ "$RANK" -ge 6 ]' in run["run"]
-    # two suites at a time, 8 of the box's 20 CPUs each (three, with the emulators, ran the box at a load of 87)
-    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 2 5400 4200 "$RANK"' in run["run"]
+    # one suite at a time, with 8 of the box's 20 CPUs (three, with the emulators, ran the box at a load of 87; two got
+    # 4.2 cores each of their 8 at a load of 120, and webkit's clicks ran out of time, 14 Dec), and the harness takes
+    # the same one slot
+    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 1 5400 4200 "$RANK"' in run["run"]
     assert "--cpus 8 " in run["run"]
-    assert all("take setup-browsers 2 " in s["run"] for _j, s in _steps(_load("setup.yml"))
-               if "ci-slot.sh take setup-browsers" in s.get("run", ""))
+    takes = [s["run"] for _j, s in _steps(_load("setup.yml")) if "ci-slot.sh take setup-browsers" in s.get("run", "")]
+    assert len(takes) == 3 and all("take setup-browsers 1 " in r for r in takes)   # the harness, the suite, a suite that stood aside
 
 
 def test_the_publish_guards_run_on_every_pull_request():
