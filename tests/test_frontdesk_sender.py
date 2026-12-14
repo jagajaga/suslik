@@ -1178,21 +1178,23 @@ def test_no_chain_applies_a_change_signed_in_a_batch(scene):
 
 def test_a_remember_widens_only_for_its_own_cards_person_and_ask(scene):
     """Under asks.decide1 the sender leaf names its widen leaf by hash; the widen must be for the card's person and
-    ask. A card whose widen is for another person or ask, or that does not name it, is refused. A widen under
+    ask. A card whose widen is for another person or ask, that does not name it, or that carries a second one, is
+    refused. A widen under
     asks.decide1 with no ask is no Remember, and no reader applies it. (The chain holds change leaves only, so a
     reader of it cannot see the card's person; the owner's key signs the widen leaf either way.)"""
     w = scene.w
     to = {"channel": "link", "asker": ASKER, "person": PERSON}
 
-    def remember(person=PERSON, from_ask="ak_1", name_it=True):
+    def remember(person=PERSON, from_ask="ak_1", name_it=True, widens=1):
         st = w.state()
-        widen = w.change("release", "policy.widen", f"widen:{person}:whereabouts:{w.n}", {
-            "person": person, "intent": "whereabouts", "contour": None, "precision": "city", "from_ask": from_ask,
-            "once": False, "void": False}, st)
+        leaves = [w.change("release", "policy.widen", f"widen:{person}:{intent}:{w.n}", {
+            "person": person, "intent": intent, "contour": None, "precision": "city", "from_ask": from_ask,
+            "once": False, "void": False}, st) for intent in ("whereabouts", "plans")[:widens]]
+        widen = leaves[0]
         item = scene.item()
         body, preview = rendered(scene, item)
         fields = {"widen": P.leaf_hash(widen).hex()} if name_it else {}
-        dec = w.decision("ak_1", scene.ask_sha, to, "template", body, preview, extra_leaves=[widen], **fields)
+        dec = w.decision("ak_1", scene.ask_sha, to, "template", body, preview, extra_leaves=leaves, **fields)
         CH.append(w.dir, dec["_signed"], st)
         heads = item["rows"][0]["obj"]["heads"]
         state = scene.state({"day-signer": w.head("day-signer", heads=heads),
@@ -1205,6 +1207,7 @@ def test_a_remember_widens_only_for_its_own_cards_person_and_ask(scene):
     assert remember(person="pe_eve") == "wrong_widen"
     assert remember(from_ask="ak_9") == "wrong_widen"
     assert remember(name_it=False) == "wrong_widen"
+    assert remember(widens=2) == "wrong_widen"                     # one card carries one widening: it names the first
     assert remember() == "ok"
     assert S.release_state(w.state()).policy_for(PERSON)["where"] == "city"
 

@@ -406,6 +406,7 @@ MUTANTS = [
      SND),
     ("a manifest with no from passes", "sender.py", '    _need(isinstance(manifest.get("from"), str), "wrong_manifest")\n',
      "", SND),
+    ("a card may carry two widenings", "sender.py", "_need(single and len(widens) == 1 and", "_need(single and", SND),
 ]
 
 
