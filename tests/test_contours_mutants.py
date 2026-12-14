@@ -64,7 +64,7 @@ def run_copy(tmp_path, tests):
 @pytest.mark.parametrize("tests", ["test_contours.py", "test_contour_label.py"])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     """The harness itself: the same copy without a mutant passes, so a failing mutant run means the mutant."""
-    for f in ("contours.py", "contour_label.py", "circles_api.py"):
+    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py"):
         shutil.copy(GT / f, tmp_path / f)
     r = run_copy(tmp_path, tests)
     assert r.returncode == 0, r.stdout[-2000:]
@@ -72,7 +72,7 @@ def test_the_unbroken_copy_passes(tmp_path, tests):
 
 @pytest.mark.parametrize("what, file, text, repl, tests", MUTANTS, ids=[m[0] for m in MUTANTS])
 def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
-    for f in ("contours.py", "contour_label.py", "circles_api.py"):
+    for f in ("contours.py", "contour_label.py", "circles_api.py", "rawindex.py"):
         shutil.copy(GT / f, tmp_path / f)
     src = (tmp_path / file).read_text(encoding="utf-8")
     assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"

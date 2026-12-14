@@ -51,25 +51,39 @@ import rawindex as _rawindex
 import threading as _threading
 import time as _time
 
+# On a read-only copy the vault is read without the raw-text units of the locked-away contours (the sealed store's,
+# _COPY_GATE.units): the raw-text index never stores one and serves nothing while one is there (rawindex.py), and
+# every other reader of the vault blanks their lines (vault_search.View).
+if _COPY_GATE is not None:
+    _vault_search.VIEW = _vault_search.View(_VAULT_DIR, _COPY_GATE.units)
+
 # The raw-text index (rawindex.py), in graph-tools' own state directory (RAW_INDEX_DB; empty: off). One updater
-# thread keeps it in step with the vault: a full pass at start, then every RAW_INDEX_EVERY_S seconds only what changed.
+# thread keeps it in step with the vault: a full pass at start, then every RAW_INDEX_EVERY_S seconds only what changed,
+# and on a read-only copy at once when units are sealed (checked every RAW_INDEX_SEALED_S seconds).
 _RAW_DB = os.environ.get("RAW_INDEX_DB", "/rawindex/raw.sqlite")
-_RAW = _rawindex.RawIndex(_VAULT_DIR, _RAW_DB, _ask.SKIP_DIRS) if _RAW_DB else None
+_RAW = _rawindex.RawIndex(_VAULT_DIR, _RAW_DB, _ask.SKIP_DIRS,
+                          withheld=_COPY_GATE.units if _COPY_GATE is not None else None) if _RAW_DB else None
 
 
 def _raw_updater():
     every = int(os.environ.get("RAW_INDEX_EVERY_S") or "600")
+    sealed = max(1, int(os.environ.get("RAW_INDEX_SEALED_S") or "15"))
     while True:
         try:
             st = _RAW.update()
             if st.get("error"):
                 print(f"raw index: update failed ({st['error']})", file=sys.stderr)
-            elif st.get("added") or st.get("changed") or st.get("removed"):
-                print(f"raw index: +{st['added']} ~{st['changed']} -{st['removed']} files, {st['chunks']} units",
-                      file=sys.stderr)
+            elif st.get("added") or st.get("changed") or st.get("removed") or st.get("withheld"):
+                print(f"raw index: +{st['added']} ~{st['changed']} -{st['removed']} files, {st['chunks']} units, "
+                      f"{st['withheld']} withheld", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 - the server keeps answering without passages
             print(f"raw index: update failed ({type(e).__name__})", file=sys.stderr)
-        _time.sleep(every)
+        waited = 0
+        while waited < every:
+            _time.sleep(min(sealed, every - waited))
+            waited += sealed
+            if _RAW.withheld is not None and _RAW.behind():
+                break
 
 
 if _RAW is not None:

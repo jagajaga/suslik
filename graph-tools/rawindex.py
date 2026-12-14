@@ -30,12 +30,23 @@ occur together and seldom with another language's, so each group is one language
 The bot, which reads any language, recognises them and writes its queries in each (ask.py puts them in every pack).
 No language list, no detector, no word list.
 
+Withheld units. On the experimental instance's read-only copy (GRAPH_READ_ONLY_COPY) the units of the owner's
+locked-away contours are sealed (contour_seal.py, keyed `path#unit`) and must never be served. `Withheld` names them
+per note by number and text hash: a unit is withheld where its text now is (it moved when the note grew or a day was
+put before it), else at its number (its text changed in place). The index stores no withheld unit, only a row in
+`held`; re-cuts the notes whose withheld units changed before any other; and `search` returns nothing when the
+withheld set cannot be read, or, in the same read transaction as the query, any stored unit is withheld.
+`note_units`, `lines_of` and `read_note` give vault_search.View the same units, so a reader of the vault that does not
+use the index blanks the same text.
+
 The index is private data: a second copy of the vault's text. It lives in graph-tools' own state directory (never in
 the vault, so the vault's snapshots do not take it), its file is created 0600, and nothing here logs any text.
 One writer (the updater thread); readers open their own read-only connections. Standard library only.
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import random
@@ -52,7 +63,7 @@ DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
 WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
 UNIT_MAX = 3000          # chars: a longer day or note is cut on a message or paragraph boundary
 ALWAYS_SKIP = (".obsidian", ".smart-env", ".trash", "_trash")
-SCHEMA_VERSION = "2"     # 2: wide letters indexed one by one (`keys`)
+SCHEMA_VERSION = "3"     # 2: wide letters indexed one by one (`keys`); 3: each unit's number and hash
 TOKENIZE = "unicode61 remove_diacritics 2"
 FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
 MESSAGE_HEADER = re.compile(r"^\*\*\d{4}-\d{2}-\d{2}[^\n]*$", re.M)
@@ -193,41 +204,129 @@ def written_in(body: str, group: dict) -> bool:
     return len(ws & unit_words(body)) >= min(2, len(ws))
 
 
-def cut(text: str, limit: int = UNIT_MAX, boundary: re.Pattern | None = None) -> list[str]:
-    """`text` in pieces of at most `limit` chars, cut before a boundary line when there is one."""
-    text = text.strip()
+def _stripped(text: str, a: int, b: int) -> tuple[int, int]:
+    """text[a:b] without the whitespace at either end (as str.strip), as a span of `text`."""
+    while a < b and text[a].isspace():
+        a += 1
+    while b > a and text[b - 1].isspace():
+        b -= 1
+    return a, b
+
+
+def spans(text: str, limit: int = UNIT_MAX, boundary: re.Pattern | None = None) -> list[tuple[int, int]]:
+    """Where `cut` cuts `text`: each piece as a (start, end) span of it."""
+    s, e = _stripped(text, 0, len(text))
     out = []
-    while len(text) > limit:
-        window = text[:limit]
+    while e - s > limit:
+        window = text[s:s + limit]
         cuts = [m.start() for m in (boundary or re.compile(r"\n\s*\n")).finditer(window) if m.start() > limit // 3]
         at = cuts[-1] if cuts else (window.rfind("\n") if window.rfind("\n") > limit // 3 else limit)
-        out.append(text[:at].strip())
-        text = text[at:].strip()
-    if text:
-        out.append(text)
+        out.append(_stripped(text, s, s + at))
+        s, e = _stripped(text, s + at, e)
+    if e > s:
+        out.append((s, e))
     return out
 
 
-def units(rel: str, text: str) -> list[tuple[str, str]]:
-    """(day, unit text) for one note: one per conversation-day for a log, else the note in pieces."""
+def cut(text: str, limit: int = UNIT_MAX, boundary: re.Pattern | None = None) -> list[str]:
+    """`text` in pieces of at most `limit` chars, cut before a boundary line when there is one."""
+    return [text[a:b] for a, b in spans(text, limit, boundary)]
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One unit of a note: its number in the note (the `#unit` of its label key, docs/CIRCLES.md §5.2), its day,
+    its text as the index stores it (a header line, then the piece), and where the piece is in the note: spans of
+    the note's text (a day's messages need not be next to each other)."""
+    n: int
+    day: str
+    body: str
+    at: tuple
+
+
+def note_units(rel: str, text: str) -> list[Unit]:
+    """Every unit of one note: one per conversation-day for a log (a long day in pieces, cut on message
+    boundaries), else the note in pieces cut on paragraph boundaries."""
     folder, _, rest = rel.partition("/")
     title = Path(rel).stem
-    parts = DAY_HEADER.split(text)
-    out: list[tuple[str, str]] = []
-    if len(parts) > 2:
-        days: dict[str, list[str]] = {}
-        for i in range(1, len(parts), 2):
-            days.setdefault(parts[i], []).append("**" + parts[i] + parts[i + 1])
+    starts = [m.start() for m in DAY_HEADER.finditer(text)]
+    out: list[tuple[str, str, tuple]] = []
+    if starts:
+        # each message is "**YYYY-MM-DD…" up to the next one; a day is its messages, joined in their order
+        days: dict[str, list[tuple[int, int]]] = {}
+        for a, b in zip(starts, starts[1:] + [len(text)]):
+            days.setdefault(text[a + 2:a + 12], []).append((a, b))
         for day, msgs in days.items():
-            for piece in cut("".join(msgs), boundary=re.compile(r"^\*\*\d{4}-\d{2}-\d{2}", re.M)):
-                out.append((day, piece))
+            joined = "".join(text[a:b] for a, b in msgs)
+            where, at = [], 0                           # (start in joined, start in text, length) of each message
+            for a, b in msgs:
+                where.append((at, a, b - a))
+                at += b - a
+            for ps, pe in spans(joined, boundary=re.compile(r"^\*\*\d{4}-\d{2}-\d{2}", re.M)):
+                piece = tuple((t + max(ps, j) - j, t + min(pe, j + n) - j) for j, t, n in where
+                              if max(ps, j) < min(pe, j + n))
+                out.append((day, joined[ps:pe], piece))
     else:
         m = DATE.search(title) or DATE.search(text[:600])
         day = m.group(0) if m else ""
-        for piece in cut(text):
-            out.append((day, piece))
+        for a, b in spans(text):
+            out.append((day, text[a:b], ((a, b),) if b > a else ()))
     head = f"{folder} · {title}" if rest else title
-    return [(day, f"{head} · {day}\n{piece}" if day else f"{head}\n{piece}") for day, piece in out]
+    return [Unit(i, day, f"{head} · {day}\n{piece}" if day else f"{head}\n{piece}", at)
+            for i, (day, piece, at) in enumerate(out)]
+
+
+def units(rel: str, text: str) -> list[tuple[str, str]]:
+    """(day, unit text) for one note, in the note's order (note_units)."""
+    return [(u.day, u.body) for u in note_units(rel, text)]
+
+
+def unit_sha(body: str) -> str:
+    """The hash a unit's label and seal carry (contours.sha256 of its text)."""
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def decode_note(raw: bytes) -> str:
+    """A note's bytes as its text (what Path.read_text makes of them: UTF-8, bad bytes replaced, any line ending
+    read as \n)."""
+    return io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="replace").read()
+
+
+def read_note(path) -> str:
+    """A note's text, read the one way the index, contour-label, contour-seal and the copy's vault readers read it."""
+    return decode_note(Path(path).read_bytes())
+
+
+def lines_of(text: str, at) -> set[int]:
+    """The numbers (1-based, lines ending in \\n, as grep counts them) of every line any of the spans touches."""
+    out: set[int] = set()
+    for a, b in at:
+        if b > a:
+            first = text.count("\n", 0, a) + 1
+            out.update(range(first, first + text.count("\n", a, b - 1) + 1))
+    return out
+
+
+def skipped(rel: str, skip=()) -> bool:
+    """Whether a vault path is left out of the index: the app's own folders, hidden ones, `_filtered`, `skip`."""
+    top = rel.split("/", 1)[0]
+    return top in ALWAYS_SKIP or top.startswith(".") or "/_filtered" in rel or \
+        any(rel == d or rel.startswith(d + "/") for d in skip)
+
+
+def vault_files(vault, skip=()):
+    """Every note of the vault the index reads (relative paths), in the order it reads them."""
+    vault = Path(vault)
+    skip = tuple(d.strip("/") for d in skip if d and d.strip("/"))
+    for dirpath, dirnames, files in os.walk(vault):
+        reld = os.path.relpath(dirpath, vault)
+        reld = "" if reld == "." else reld
+        dirnames[:] = [d for d in dirnames if not skipped(f"{reld}/{d}" if reld else d, skip)]
+        for fn in files:
+            if fn.endswith(".md"):
+                rel = f"{reld}/{fn}" if reld else fn
+                if not skipped(rel, skip):
+                    yield rel
 
 
 @dataclass
@@ -236,14 +335,42 @@ class UpdateStats:
     changed: int = 0
     removed: int = 0
     chunks: int = 0
+    withheld: int = 0
     done: bool = True
 
 
+@dataclass(frozen=True)
+class Withheld:
+    """The units the index must never hold (on a read-only copy, sealed_copy.withheld: the sealed store's units),
+    per note: each one's number (the `#unit` of its key) and the hash of its text when it was sealed.
+
+    In the note as it is now, a sealed unit is the unit with its text, wherever it is (a day put before it moves it
+    down); when no unit has its text any more (it was changed), the unit at its number, whatever that holds now,
+    until contour-seal has seen the note again (contour_seal.py)."""
+    notes: dict                      # path -> frozenset of (unit number, sha256)
+    digest: str = ""
+
+    def locked(self, path: str, units) -> set:
+        """The numbers of the withheld units of a note whose units are `units`: (number, sha256) of each."""
+        sealed = self.notes.get(path)
+        if not sealed:
+            return set()
+        units = list(units)
+        out: set = set()
+        for n, sha in sealed:
+            moved = {m for m, s in units if s == sha}
+            out |= moved or {n}
+        return out
+
+
 class RawIndex:
-    def __init__(self, vault_dir, db_path, skip_dirs=()):
+    def __init__(self, vault_dir, db_path, skip_dirs=(), withheld=None):
         self.vault = Path(vault_dir)
         self.db = Path(db_path)
         self.skip = tuple(d.strip("/") for d in skip_dirs if d and d.strip("/"))
+        # None: every unit is indexed and served. Else a callable returning the Withheld set now (raising when it
+        # cannot tell): no such unit is stored, and nothing is served while one is there (search).
+        self.withheld = withheld
         self._lock = threading.Lock()
         self.last_update = 0.0
         self.last_error = ""
@@ -264,13 +391,16 @@ class RawIndex:
                 con.executescript("""
                     DROP TRIGGER IF EXISTS chunks_ai; DROP TRIGGER IF EXISTS chunks_ad;
                     DROP TABLE IF EXISTS vocab; DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS chunks;
-                    DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta;
+                    DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS held;
                 """)
         con.executescript("""
             CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
             CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER);
-            CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, path TEXT, day TEXT, body TEXT, keys TEXT);
-            CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path);
+            CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, path TEXT, day TEXT, body TEXT, keys TEXT,
+                unit INTEGER, sha TEXT);
+            CREATE TABLE IF NOT EXISTS held(path TEXT, unit INTEGER, sha TEXT);
+            CREATE INDEX IF NOT EXISTS held_path ON held(path);
+            CREATE INDEX IF NOT EXISTS chunks_path ON chunks(path, unit);
             CREATE VIRTUAL TABLE IF NOT EXISTS docs USING fts5(body, content='chunks', content_rowid='id',
                 tokenize='{TOKENIZE}', prefix='3 4 5');
             CREATE VIRTUAL TABLE IF NOT EXISTS vocab USING fts5vocab(docs, 'row');
@@ -285,21 +415,41 @@ class RawIndex:
             con.commit()
         return con
 
-    def _skipped(self, rel: str) -> bool:
-        top = rel.split("/", 1)[0]
-        return top in ALWAYS_SKIP or top.startswith(".") or "/_filtered" in rel or \
-            any(rel == d or rel.startswith(d + "/") for d in self.skip)
-
     def _walk(self):
-        for dirpath, dirnames, files in os.walk(self.vault):
-            reld = os.path.relpath(dirpath, self.vault)
-            reld = "" if reld == "." else reld
-            dirnames[:] = [d for d in dirnames if not self._skipped(f"{reld}/{d}" if reld else d)]
-            for fn in files:
-                if fn.endswith(".md"):
-                    rel = f"{reld}/{fn}" if reld else fn
-                    if not self._skipped(rel):
-                        yield rel
+        return vault_files(self.vault, self.skip)
+
+    @staticmethod
+    def _held(con: sqlite3.Connection, w: Withheld) -> int:
+        """How many stored units `w` withholds, in each note as the index cut it (its stored units and the ones it
+        left out, `held`)."""
+        n = 0
+        for path in w.notes:
+            stored = con.execute("SELECT unit, sha FROM chunks WHERE path = ?", (path,)).fetchall()
+            out = con.execute("SELECT unit, sha FROM held WHERE path = ?", (path,)).fetchall()
+            locked = w.locked(path, stored + out)
+            n += sum(1 for u, _ in stored if u in locked)
+        return n
+
+    def _cut(self, con: sqlite3.Connection, rel: str, w: Withheld | None) -> tuple | None:
+        """(its signature, units stored, units withheld) after one note is cut again; None when it cannot be read."""
+        try:
+            st = os.stat(self.vault / rel)
+            text = read_note(self.vault / rel)
+        except OSError:
+            return None
+        us = [(u, unit_sha(u.body)) for u in note_units(rel, text)]
+        locked = w.locked(rel, [(u.n, sha) for u, sha in us]) if w is not None else set()
+        con.execute("DELETE FROM chunks WHERE path=?", (rel,))
+        con.execute("DELETE FROM held WHERE path=?", (rel,))
+        # `keys` is what the full-text index reads when it differs from the text: wide letters spaced
+        con.executemany("INSERT INTO chunks(path, day, body, keys, unit, sha) VALUES (?,?,?,?,?,?)",
+                        [(rel, u.day, u.body, spaced(u.body) if WIDE.search(u.body) else None, u.n, sha)
+                         for u, sha in us if u.n not in locked])
+        con.executemany("INSERT INTO held(path, unit, sha) VALUES (?,?,?)",
+                        [(rel, u.n, sha) for u, sha in us if u.n in locked])
+        sig = (int(st.st_mtime), st.st_size)
+        con.execute("INSERT OR REPLACE INTO files VALUES (?,?,?)", (rel, *sig))
+        return sig, len(us) - len(locked), len(locked)
 
     def update(self, max_seconds: float | None = None) -> dict:
         """Bring the index up to date with the vault. Returns counts; stops early after max_seconds (resumes next
@@ -309,12 +459,35 @@ class RawIndex:
         t0 = time.monotonic()
         res = UpdateStats()
         try:
+            w = self.withheld() if self.withheld is not None else None
+        except Exception as e:  # noqa: BLE001 - what is withheld cannot be told: nothing is written (search refuses)
+            self._lock.release()
+            self.last_error = f"withheld: {type(e).__name__}"
+            return {**asdict(UpdateStats(done=False)), "error": self.last_error}
+        try:
             con = self._connect_rw()
             known = {p: (m, s) for p, m, s in con.execute("SELECT path, mtime, size FROM files")}
+            done: set = set()
+            if w is not None:
+                row = con.execute("SELECT v FROM meta WHERE k='withheld'").fetchone()
+                if row is None or row[0] != w.digest:
+                    # what is withheld changed: every note that has or had a withheld unit is cut again, first
+                    con.execute("DELETE FROM meta WHERE k IN ('withheld', 'languages_at')")
+                    was = con.execute("SELECT v FROM meta WHERE k='withheld_notes'").fetchone()
+                    for rel in sorted(set(w.notes) | set(json.loads(was[0]) if was else [])):
+                        if not skipped(rel, self.skip) and (got := self._cut(con, rel, w)) is not None:
+                            done.add(rel)
+                            res.changed += rel in known
+                            res.added += rel not in known
+                            res.chunks += got[1]
+                            res.withheld += got[2]
+                    con.commit()
             seen = set()
             pending = 0
             for rel in self._walk():
                 seen.add(rel)
+                if rel in done:
+                    continue
                 try:
                     st = os.stat(self.vault / rel)
                 except OSError:
@@ -322,22 +495,15 @@ class RawIndex:
                 sig = (int(st.st_mtime), st.st_size)
                 if known.get(rel) == sig:
                     continue
-                try:
-                    text = (self.vault / rel).read_text(encoding="utf-8", errors="replace")
-                except OSError:
+                got = self._cut(con, rel, w)
+                if got is None:
                     continue
-                con.execute("DELETE FROM chunks WHERE path=?", (rel,))
-                rows = units(rel, text)
-                # `keys` is what the full-text index reads when it differs from the text: wide letters spaced
-                con.executemany("INSERT INTO chunks(path, day, body, keys) VALUES (?,?,?,?)",
-                                [(rel, day, body, spaced(body) if WIDE.search(body) else None)
-                                 for day, body in rows])
-                con.execute("INSERT OR REPLACE INTO files VALUES (?,?,?)", (rel, *sig))
                 if rel in known:
                     res.changed += 1
                 else:
                     res.added += 1
-                res.chunks += len(rows)
+                res.chunks += got[1]
+                res.withheld += got[2]
                 pending += 1
                 if pending >= 200:
                     con.commit(); pending = 0
@@ -347,9 +513,13 @@ class RawIndex:
             if res.done:
                 for rel in set(known) - seen:
                     con.execute("DELETE FROM chunks WHERE path=?", (rel,))
+                    con.execute("DELETE FROM held WHERE path=?", (rel,))
                     con.execute("DELETE FROM files WHERE path=?", (rel,))
                     res.removed += 1
                 con.execute("INSERT OR REPLACE INTO meta VALUES ('updated', ?)", (str(int(time.time())),))
+                if w is not None:
+                    con.execute("INSERT OR REPLACE INTO meta VALUES ('withheld', ?)", (w.digest,))
+                    con.execute("INSERT OR REPLACE INTO meta VALUES ('withheld_notes', ?)", (json.dumps(sorted(w.notes)),))
                 con.commit()
                 self._profile_languages(con, res.added + res.changed + res.removed > 0)
             con.commit()
@@ -409,6 +579,35 @@ class RawIndex:
         finally:
             con.close()
 
+    def behind(self) -> bool:
+        """Whether the withheld set changed since the last full pass (the updater then runs one at once). True when
+        it cannot tell."""
+        if self.withheld is None:
+            return False
+        con = self._connect_ro()
+        if con is None:
+            return True
+        try:
+            row = con.execute("SELECT v FROM meta WHERE k='withheld'").fetchone()
+            return row is None or row[0] != self.withheld().digest
+        except Exception:  # noqa: BLE001
+            return True
+        finally:
+            con.close()
+
+    def held(self) -> int:
+        """How many stored units are withheld now (0 without `withheld`). Raises when it cannot tell."""
+        if self.withheld is None:
+            return 0
+        w = self.withheld()
+        con = self._connect_ro()
+        if con is None:
+            return 0
+        try:
+            return self._held(con, w)
+        finally:
+            con.close()
+
     def languages(self) -> list[dict]:
         """The languages the records are written in (`language_groups`, as of the last update): [] before the
         first one."""
@@ -429,10 +628,29 @@ class RawIndex:
         fused by reciprocal rank; units on the asked days or in the asked years rank higher. `only_years` keeps
         units dated in those years alone, and `skip_prefixes` leaves out vault paths that start with one of them
         (both inside the query, so they do not use up `per_query`).
-        -> [{"path", "day", "body", "score"}]"""
+        -> [{"path", "day", "body", "score"}]
+
+        With `withheld` (a read-only copy): nothing, unless what is withheld now can be told and the index holds
+        none of it. The check and the search read one snapshot of the index (one read transaction), so what the
+        check found absent is absent from what the search returns."""
+        w = None
+        if self.withheld is not None:
+            try:
+                w = self.withheld()
+            except Exception:  # noqa: BLE001 - cannot tell what is withheld: no passage
+                return []
         con = self._connect_ro()
         if con is None:
             return []
+        if w is not None:
+            try:
+                con.execute("BEGIN")
+                if self._held(con, w):
+                    con.close()
+                    return []
+            except sqlite3.Error:
+                con.close()
+                return []
         years = {str(y) for y in years}
         days = {str(d) for d in days}
         only = sorted({str(y) for y in only_years})

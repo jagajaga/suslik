@@ -14,9 +14,10 @@
     experimental.py label [--max-usd X] [--dry-run]
         on the machine (cron, every 10 minutes in the day and right after refresh-graph): one pass of contour-label
         (graph-tools/contour_label.py, docs/CIRCLES.md §5) where circles is on (SUSLIK_CIRCLES_DIR): it proposes the
-        owner's starter set when he asks and labels his memory into this instance's own DATA_DIR/circles/labels,
-        never the graph. Quiet when nothing changed; capped per run (--max-usd, else CONTOUR_LABEL_RUN_USD) and per
-        day (CONTOUR_LABEL_DAY_USD). Skips, and says why, during a live call, without a loaded graph, when free disk
+        owner's starter set when he asks and labels his memory (the graph's facts and conversations, and the raw-text
+        units of the vault, mounted read-only) into this instance's own DATA_DIR/circles/labels, never the graph.
+        Quiet when nothing changed; capped per run (--max-usd, else CONTOUR_LABEL_RUN_USD) and per day
+        (CONTOUR_LABEL_DAY_USD). Skips, and says why, during a live call, without a loaded graph, when free disk
         would fall below its floors or when the memory left would be too little for the main instance.
         Exit 0: ran (or nothing to do); 2: skipped; 1: failed.
     experimental.py seal [--dry-run]
@@ -26,8 +27,10 @@
         keyring. Never `--delete`: this instance's graph is the main one's snapshot, so nothing is deleted from that
         snapshot or re-encrypted in it (GRAPH_READ_ONLY_COPY, which the job also checks); instead the pass ends by
         deleting every sealed item from this Memgraph's copy, in memory only (contour-seal --prune,
-        graph-tools/sealed_copy.py), and graph-tools serves nothing until that copy is clean. Resumable, and quiet
-        when nothing changed. The same guards as label. Exit 0: ran; 2: skipped; 1: failed.
+        graph-tools/sealed_copy.py), and graph-tools serves nothing until that copy is clean. Their raw-text units
+        are sealed from the vault mount and withheld by graph-tools' raw-text index and its readers of the vault,
+        never deleted. Resumable, and quiet when nothing changed. The same guards as label. Exit 0: ran; 2: skipped;
+        1: failed.
     experimental.py horizon [--dry-run]
         on the machine (cron, hourly, after the main instance's calendar export), where circles is on: this instance
         has no scheduler and no Google token, so it turns what the main instance already exports

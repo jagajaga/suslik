@@ -5,18 +5,21 @@
 
 One pass:
 
-1. **Select.** From `labels/labels.db` and the owner's definitions: every fact or conversation whose contours (its own
-   labels down to the low floor 0.2, its source's floor, the owner's own labels, and for a fact its conversations')
-   include a separate contour. Strictest wins: an unsure label to a separate contour counts. An item with no label at
-   all is not selected (W1: labelling comes first).
+1. **Select.** From `labels/labels.db` and the owner's definitions: every fact, conversation or raw-text unit of the
+   vault whose contours (its own labels down to the low floor 0.2, its source's floor, the owner's own labels, and for
+   a fact its conversations') include a separate contour. Strictest wins: an unsure label to a separate contour counts.
+   An item with no label at all is not selected (W1: labelling comes first).
 2. **Copy.** Its text, embedding and the rest of its properties, as one JSON document, sealed by the keyring under
-   every separate contour it carries. Items already sealed with the same text and contours are skipped, so a pass
-   resumes where the last stopped.
+   every separate contour it carries. A unit (`path#unit`) is read from the vault (VAULT_DIR, read-only) and cut as
+   graph-tools/rawindex.py cuts it; its document is its text, note, number and day. Items already sealed with the
+   same text and contours are skipped, so a pass resumes where the last stopped; one whose text changed since it was
+   labelled waits for the labeller.
 3. **Check.** The keyring confirms each envelope holds exactly what was sent (by hash, without returning it). A count
    that does not match stops the pass before anything is deleted.
 4. **Delete** (only with --delete, and never on an instance whose graph is a read-only copy: GRAPH_READ_ONLY_COPY=1,
-   the experimental instance): the checked items are deleted from the main graph. Until this step, `--undo` drops the
-   sealed copies and nothing else changed. On a read-only copy every pass ends instead with sealed_copy.run_pass,
+   the experimental instance): the checked facts and conversations are deleted from the main graph. Units are never
+   deleted: the vault is not changed (docs/CIRCLES.md D14). Until this step, `--undo` drops the sealed copies and
+   nothing else changed. On a read-only copy every pass ends instead with sealed_copy.run_pass,
    which deletes every sealed item from the copy, in that Memgraph's memory only, and blanks or deletes the entities
    they touched (sealed_copy.py); `--prune` runs that alone (scripts/experimental.py refresh-graph, after each reload).
 
@@ -35,6 +38,7 @@ import sys
 import time
 
 import contours as C
+import rawindex as R
 import sealed_copy as SC
 import sealed_store as S
 
@@ -116,10 +120,44 @@ def read_only_copy() -> bool:
     return os.environ.get("GRAPH_READ_ONLY_COPY", "") in ("1", "true", "yes")
 
 
+def note_units(vault: str | None, path: str):
+    """A vault note's units as rawindex.py cuts it; None when there is no vault, or the note is not in it."""
+    if not vault or not os.path.isdir(vault):
+        return None
+    full = os.path.join(vault, path)
+    if os.path.relpath(os.path.realpath(full), os.path.realpath(vault)).startswith(".."):
+        return None                             # a key that names a note outside the vault names none
+    try:
+        return R.note_units(path, R.read_note(full))
+    except OSError:
+        return None
+
+
+def fetch_units(vault: str | None, keys: list) -> dict:
+    """{key: record} of the raw-text units that are in the vault now ("path#unit": the note cut as rawindex.py cuts
+    it). A note that is not there, or has fewer units, has none to give."""
+    out: dict = {}
+    notes: dict = {}
+    for key in keys:
+        path, _, n = key.rpartition("#")
+        if n.isdigit():
+            notes.setdefault(path, []).append((int(n), key))
+    for path, want in notes.items():
+        units = note_units(vault, path)
+        if units is None:
+            continue
+        for n, key in want:
+            if n < len(units):
+                u = units[n]
+                out[key] = {"key": key, "text": u.body, "path": path, "unit": n, "day": u.day or None}
+    return out
+
+
 class Sealer:
-    def __init__(self, circles_dir: str, graph, keyring, clock=time.time):
+    def __init__(self, circles_dir: str, graph, keyring, clock=time.time, vault: str | None = None):
         self.dir = circles_dir
         self.graph, self.kr, self.clock = graph, keyring, clock
+        self.vault = vault if vault is not None else os.environ.get("VAULT_DIR", "/vault")
 
     def _labels(self) -> dict:
         con = C.open_snapshot(os.path.join(self.dir, "labels", "labels.db"))
@@ -149,7 +187,7 @@ class Sealer:
     def _pass(self, store, defs, delete, undo, rewrap) -> dict:
         have = store.rows()
         stats = {"selected": 0, "sealed": 0, "checked": 0, "kept": 0, "deleted": 0, "undone": 0, "rewrapped": 0,
-                 "gone": 0}
+                 "gone": 0, "released": 0}
         if undo:
             for (kind, key), r in have.items():
                 if r["state"] == "sealed":
@@ -158,10 +196,11 @@ class Sealer:
             return stats
         if rewrap:
             items = [(S.ref(k, key), r["envelope"]) for (k, key), r in have.items()]
+            named = {S.ref(k, key): (k, key) for (k, key) in have}
             for i in range(0, len(items), BATCH):
                 got = self.kr.rewrap(items[i:i + BATCH])
                 for refx, env in got.items():
-                    kind, _, key = refx.partition(":")
+                    kind, key = named[refx]
                     r = have[(kind, key)]
                     store.put(kind, key, r["sha256"], r["psha"], r["contours"], gens_of(env), env, r["state"], int(self.clock()))
                     stats["rewrapped"] += 1
@@ -172,9 +211,9 @@ class Sealer:
         want = separate_of(rows, defs)
         stats["selected"] = len(want)
         fresh = []
-        for kind in ("edge", "episode"):
+        for kind in ("edge", "episode", "unit"):
             keys = sorted(k for (kd, k) in want if kd == kind)
-            texts = self.graph.fetch(kind, keys)
+            texts = fetch_units(self.vault, keys) if kind == "unit" else self.graph.fetch(kind, keys)
             for key in keys:
                 rec = texts.get(key)
                 prior = have.get((kind, key))
@@ -195,6 +234,7 @@ class Sealer:
                 store.put(kind, key, sha, psha, cs, gens_of(env), env, "sealed", int(self.clock()))
                 fresh.append((kind, key, env, psha))
                 stats["sealed"] += 1
+        stats["released"] = self._release(store, have, want, rows)
         # check everything just sealed, by hash only
         for i in range(0, len(fresh), BATCH):
             part = fresh[i:i + BATCH]
@@ -217,6 +257,27 @@ class Sealer:
                     store.set_state(kind, key, "deleted")
                 stats["deleted"] += n
         return stats
+
+    def _release(self, store, have: dict, want: dict, rows: dict) -> int:
+        """Drops a sealed unit whose text no note holds any more, once the labeller has labelled what its number
+        holds now and that is not separate: a read-only copy would otherwise keep withholding that number (rawindex.
+        Withheld), whatever it holds. Nothing is dropped while it cannot be told (no vault, no note)."""
+        n_out, notes = 0, {}
+        for (kind, key), r in sorted(have.items()):
+            if kind != "unit" or r["state"] != "sealed" or (kind, key) in want:
+                continue
+            path, _, n = key.rpartition("#")
+            if path not in notes:
+                us = note_units(self.vault, path)
+                notes[path] = None if us is None else {u.n: C.sha256(u.body) for u in us}
+            now = notes[path]
+            if now is None or r["sha256"] in now.values() or not n.isdigit():
+                continue
+            label = rows.get((kind, key))
+            if int(n) in now and label is not None and label.sha256 == now[int(n)]:
+                store.drop(kind, key)
+                n_out += 1
+        return n_out
 
     def _status(self, stats: dict) -> None:
         rows = S.Reader(os.path.join(self.dir, "sealed")).rows()

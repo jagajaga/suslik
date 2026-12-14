@@ -1889,7 +1889,8 @@ services:
   # contour-label (graph-tools/contour_label.py; docs/CIRCLES.md §5): labels the owner's memory with his own contours,
   # one item per model call, under its own daily budget; proposes his starter set and source floors. A one-off run
   # started by ./contour-label.sh (config/jobs.toml). Bolt and the graph's model, as the feeders have; it reads his
-  # definitions and writes only labels/ and its own state. It never edits a fact.
+  # definitions and the vault (read-only: its raw-text units, cut as graph-tools' raw-text index cuts them) and writes
+  # only labels/ and its own state. It never edits a fact or a note.
   contour-label:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
@@ -1918,12 +1919,14 @@ services:
       - ${DATA_DIR}/circles/defs:/circles/defs:ro
       - ${DATA_DIR}/circles/labels:/circles/labels
       - contour_label_state:/contour-state
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
     environment:
       <<: [*graph-env, *subscription-env]
       MYBOT_CONFIG_DIR: /opt/mybot/config
       GRAPHITI_FEEDER_DIR: /graphiti-feeder
       CONNECTORS_REGISTRY_FILE: /connectors/registry.json
       CIRCLES_DIR: /circles
+      VAULT_DIR: /vault
       CONTOUR_LABEL_STATE: /contour-state
       CONTOUR_LABEL_DAY_USD: ${CONTOUR_LABEL_DAY_USD:-2}
       CONTOUR_LABEL_RUN_USD: ${CONTOUR_LABEL_RUN_USD:-0.5}
@@ -2074,7 +2077,8 @@ services:
 
   # contour-seal (graph-tools/contour_seal.py; docs/CIRCLES.md §18 step 6): copies items of the owner's separate
   # contours into the sealed store through the keyring (a wrap-only grant: it never reads them back), checks them, and
-  # with --delete removes them from the main graph. Run on demand only, like contour-label.
+  # with --delete removes them from the main graph. Raw-text units are read from the vault (read-only) and never
+  # deleted from it. Run on demand only, like contour-label.
   contour-seal:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
@@ -2098,10 +2102,12 @@ services:
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
       - ${DATA_DIR}/circles/sealed:/circles/sealed
       - ${DATA_DIR}/circles/keyring-sock/contour-seal:/keyring-sock:ro
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
     environment:
       <<: *graph-env
       MYBOT_CONFIG_DIR: /opt/mybot/config
       CIRCLES_DIR: /circles
+      VAULT_DIR: /vault
       KEYRING_SOCKET_DIR: /keyring-sock
       GRAPH_READ_ONLY_COPY: ${GRAPH_READ_ONLY_COPY:-}
       PYTHONUNBUFFERED: "1"

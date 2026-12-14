@@ -160,7 +160,7 @@ RX, AK = "graph-tools/rawindex.py", "graph-tools/ask.py"
 MUTANTS = [
     ("one fixed language instead of those in the records", RX,
      'for g in groups]\n\n\ndef written_in', 'for g in groups][:1]\n\n\ndef written_in'),
-    ("unspaced text indexed as whole runs", RX, "spaced(body) if WIDE.search(body) else None", "None"),
+    ("unspaced text indexed as whole runs", RX, "spaced(u.body) if WIDE.search(u.body) else None", "None"),
     ("unspaced words not found by their letters", RX, 'return WIDE.sub(r" \\g<0> ", text)', "return text"),
     ("the pack does not name the languages", AK, "out += self.languages_note(found)", "pass"),
     ("the pack does not say which language found nothing", AK, "if missed and len(groups) > 1:", "if False:"),

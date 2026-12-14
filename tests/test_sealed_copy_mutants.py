@@ -207,12 +207,14 @@ MUTANTS = [
 ]
 
 
-def run_copy(tmp_path: Path, mutate=None, only=None) -> dict:
-    """{test id: (outcome, message)} of the copy's run: passed, skipped, error or failure."""
-    for d in COPY:
+def run_copy(tmp_path: Path, mutate=None, only=None, tests=None, dirs=None) -> dict:
+    """{test id: (outcome, message)} of the copy's run: passed, skipped, error or failure. `tests`: the test files
+    the copy holds (TESTS); `dirs`: the tree's directories it holds (COPY)."""
+    tests = TESTS if tests is None else tests
+    for d in COPY if dirs is None else dirs:
         shutil.copytree(ROOT / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__", "node_modules", "*.pyc"))
     (tmp_path / "tests").mkdir(exist_ok=True)
-    for t in TESTS:
+    for t in tests:
         shutil.copy(ROOT / "tests" / t, tmp_path / "tests" / t)
     for f in COPY_FILES:
         (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
@@ -221,7 +223,7 @@ def run_copy(tmp_path: Path, mutate=None, only=None) -> dict:
         mutate(tmp_path)
     for cache in tmp_path.rglob("__pycache__"):
         shutil.rmtree(cache, ignore_errors=True)
-    files = sorted({t.split("::")[0] for t in only}) if only else TESTS[1:]
+    files = sorted({t.split("::")[0] for t in only}) if only else tests[1:]
     ids = [str(tmp_path / "tests" / t) for t in (only or files)]
     report = tmp_path / "report.xml"
     # the copy runs only what it is given: never the outer run's selection or shard (PYTEST_ADDOPTS, PYTEST_SHARD)

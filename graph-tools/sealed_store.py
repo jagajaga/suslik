@@ -3,16 +3,20 @@
 
 `DATA_DIR/circles/sealed/sealed.db` has one writer, the contour-seal job (contour_seal.py), which builds a new copy and
 renames it into place, so readers (graph-tools) open it immutable and reopen it when its inode changes. Each row is one
-graph item (a fact or a conversation) whose effective contours include a separate one: its keys and the hash of its
-text in clear (as `labels/labels.db` already has them), and its content, embedding included, only as the keyring's
-envelope (keyring/krstore.py), wrapped by the key of every separate contour it carries. Nothing here holds a key.
+item (a fact, a conversation, or a raw-text unit of the vault, `path#unit`) whose effective contours include a separate
+one: its keys and the hash of its text in clear (as `labels/labels.db` already has them), and its content, embedding
+included, only as the keyring's envelope (keyring/krstore.py), wrapped by the key of every separate contour it carries.
+Nothing here holds a key.
 
     state  sealed    copied and checked; still in the main graph (or, on an instance whose graph is a read-only copy,
-                     deleted from that copy in memory by every pass of sealed_copy.py, never from its files)
+                     deleted from that copy in memory by every pass of sealed_copy.py, never from its files). A unit
+                     stays in this state: the vault is not changed (docs/CIRCLES.md D14); on a read-only copy
+                     graph-tools neither indexes nor serves it (sealed_copy.withheld)
            deleted   also deleted from the main graph (the step that is not reversible)
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -28,6 +32,10 @@ CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 
 
 def ref(kind: str, key: str) -> str:
+    """The keyring's name for an item. A raw-text unit's key is its note's path, which can name a person and can be
+    longer than the keyring takes: its hash stands for it."""
+    if kind == "unit":
+        return "unit:" + hashlib.sha256(key.encode("utf-8")).hexdigest()
     return f"{kind}:{key}"
 
 
@@ -105,8 +113,9 @@ class Reader:
                 con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
                 con.execute("PRAGMA trusted_schema=OFF")
                 try:
-                    self._rows = {(k, key_): {"contours": json.loads(c), "envelope": bytes(e), "state": s}
-                                  for k, key_, c, e, s in con.execute("SELECT kind, key, contours, envelope, state FROM item")}
+                    self._rows = {(k, key_): {"contours": json.loads(c), "envelope": bytes(e), "state": s, "sha256": h}
+                                  for k, key_, c, e, s, h in con.execute(
+                                      "SELECT kind, key, contours, envelope, state, sha256 FROM item")}
                 finally:
                     con.close()
                 self._key = key
