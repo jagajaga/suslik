@@ -130,6 +130,66 @@ def test_every_route_is_under_the_mount_prefixes():
     assert all(p.startswith(("/v1/peers", "/v1/asks/outgoing")) for _, p, _ in peers.ROUTES)
 
 
+# Every write but a card's dismissal changes what this Suslik shares or with whom: it must carry the owner's envelope
+# and desk-core must verify it before federation hears of it (CIRCLES.md §14.1: "writes that change what can leave are
+# signed"). Dismissing one of federation's own cards changes nothing that leaves, like Deny (`asks/dismiss`).
+SIGNED_WRITES = {
+    ("POST", "/v1/peers/invites"): {"peer.invite"},
+    ("POST", "/v1/peers/accept"): {"peer.accept", "asker.peer", "person.name"},
+    ("POST", "/v1/peers/rejoin"): {"peer.rejoin"},
+    ("POST", "/v1/peers/rejoin/accept"): {"peer.add"},
+    ("POST", "/v1/peers/revocation"): {"peer.revocation"},
+    ("POST", "/v1/peers/:fp/verify"): {"peer.verify"},
+    ("POST", "/v1/peers/:fp/bind"): {"asker.peer", "person.name"},
+    ("POST", "/v1/peers/:fp/asks"): {"peer.ask"},
+    ("DELETE", "/v1/peers/:fp"): {"peer.remove", "asker.revoke"},
+}
+UNSIGNED_WRITES = {("POST", "/v1/peers/cards/:id/dismiss")}
+
+
+class RefusingCtx(FakeCtx):
+    """desk-core when the envelope's signature does not verify: it refuses, and records which ops the route named."""
+
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        self.named = []
+
+    def verify_envelope(self, signed, ops=frozenset(), text_ops=frozenset()):
+        self.named.append(set(ops))
+        raise peers.HttpError(403, "bad_signature", "")
+
+
+def _write_body(path):
+    return {"_params": {"fp": A, "id": "c1"}, "code": "c0de", "text": "Free on Friday?", "owner_only": True}
+
+
+def test_every_write_is_listed_as_signed_or_unsigned():
+    writes = {(m, p) for m, p, _ in peers.ROUTES if m != "GET"}
+    assert writes == set(SIGNED_WRITES) | UNSIGNED_WRITES
+
+
+@pytest.mark.parametrize("method,path", sorted(SIGNED_WRITES))
+def test_a_write_without_the_owners_envelope_reaches_nothing(fed, tmp_path, method, path):
+    rc = RefusingCtx(tmp_path)
+    bound(rc)
+    with pytest.raises(peers.HttpError) as e:
+        route(method, path)(rc, _write_body(path))
+    # refused at the door: an absent envelope is never handed on as an empty one a lenient check could pass
+    assert (e.value.status, e.value.code) == (400, "bad_request") and rc.named == []
+    assert fed.calls == [] and rc.appended == []
+
+
+@pytest.mark.parametrize("method,path", sorted(SIGNED_WRITES))
+def test_a_write_whose_signature_fails_reaches_nothing(fed, tmp_path, method, path):
+    rc = RefusingCtx(tmp_path)
+    bound(rc)
+    body = dict(_write_body(path), signed={"changes": [leaf(sorted(SIGNED_WRITES[(method, path)])[0], {})]})
+    with pytest.raises(peers.HttpError) as e:
+        route(method, path)(rc, body)
+    assert e.value.status == 403 and fed.calls == [] and rc.appended == []
+    assert rc.named == [SIGNED_WRITES[(method, path)]], "the route names exactly its own ops"
+
+
 def test_invite_asks_federation_then_appends(fed, ctx):
     st, out = route("POST", "/v1/peers/invites")(ctx, {"signed": {"changes": [leaf("peer.invite", {})]}})
     assert st == 200 and out["code"] == "c0de" and fed.paths() == ["/v1/invite"] and ctx.appended == ["peer.invite"]
