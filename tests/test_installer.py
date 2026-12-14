@@ -413,18 +413,16 @@ def test_the_logins_module_asks_for_a_password_manager_and_shows_its_steps(tmp_p
     env = tmp_path / "instance.env"
     env.write_text("STACK_LAYOUT=hardened\n")
     monkeypatch.setattr(ins, "INSTANCE_ENV", str(env))
-    ins.logins_questions(ins.Asker({"LOGINS_PROVIDER": "bitwarden", "LOGINS_BW_SERVER": "https://vault.example.org"}),
-                         ins.settings_now())
-    s = ins.settings_now()
-    assert (s["LOGINS_PROVIDER"], s["LOGINS_BW_SERVER"], s["LOGINS_BW_RESTRICT"], s["LOGINS_VAULT"]) == (
-        "bitwarden", "https://vault.example.org", "collection", "Bot")
-    out = capsys.readouterr().out
-    assert "Bitwarden" in out and "scripts/logins install-cli" in out and "collection" in out
     ins.logins_questions(ins.Asker({}), {})
-    assert ins.settings_now()["LOGINS_PROVIDER"] == "protonpass" and "Proton" in capsys.readouterr().out
-    for bad in ({"LOGINS_PROVIDER": "fake"}, {"LOGINS_PROVIDER": "bitwarden", "LOGINS_BW_RESTRICT": "all"}):
+    s = ins.settings_now()
+    assert (s["LOGINS_PROVIDER"], s["LOGINS_VAULT"]) == ("protonpass", "Bot")
+    out = capsys.readouterr().out
+    assert "Proton" in out and "scripts/logins install-cli" in out
+    for bad in ({"LOGINS_PROVIDER": "fake"}, {"LOGINS_PROVIDER": "keepass-not-yet"}):
         with pytest.raises(ins.Stop):
             ins.logins_questions(ins.Asker(bad), {})
+    with pytest.raises(ins.Stop, match="Bitwarden was removed.*add-on"):      # an answers file from before
+        ins.logins_questions(ins.Asker({"LOGINS_PROVIDER": "bitwarden"}), {})
     assert ins.MODULES["logins"]["requires"] == ["selfadmin"] and ins.STATES["logins"][0] == "experimental"
 
 

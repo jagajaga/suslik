@@ -18,6 +18,7 @@ import { mergeDuplicateReplies } from './reply-dupes.js';
 import { FolderError } from './folders.js';
 import { TidyError } from './tidy.js';
 import { NewThreadError } from './new-thread.js';
+import { startAddonChat } from './addon-chat.js';
 import { DossierError } from './dossier.js';
 import { LINK_CSP, LINK_PERMISSIONS } from './widgets.js';
 import { nowSec } from './db.js';
@@ -801,6 +802,12 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.post('/api/v1/chats/:id/continue/automations', async (req) => {
       const b = req.body || {};
       return needNewThread().moveAutomations(req.device.user_id, req.params.id, b.chatId, b.jobIds);
+    });
+    // Add-ons → "Add your add-on": a new chat whose first message asks what to make; his answer goes to the bot as an
+    // add-on request (src/addon-chat.js). Add-ons are the owner's, like connections.
+    api.post('/api/v1/addons/chat', async (req) => {
+      if (req.device.user_id !== 1) throw new BridgeError(403, 'Add-ons are only available to the owner');
+      return startAddonChat(bridge, store, req.device.user_id);
     });
     // Meetings → "Discuss": a Suslik chat bound to the recordings (see Bridge.discussMeetings).
     api.post('/api/v1/discussions', async (req) => {

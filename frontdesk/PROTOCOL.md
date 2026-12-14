@@ -139,6 +139,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 
 - `askers`: `asker.invite`, `asker.pending`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
   `root.pin` (ids and keys only).
+  - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
+  - `root.pin`: `obj` = our own root fingerprint, body `{}`.
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;
@@ -167,8 +169,10 @@ Kinds include `card` (desk-core), `slice`, `manifest`, `flags` and `head` (desk-
   `info` is `"suslik-seal-<purpose>-v1"` and `aad` is empty. The sealed value is base64url(enc ‖ ciphertext).
 - **Private keys** are 32-byte seeds. SHAKE256(seed, 96) gives `[0:64]` as ML-KEM-768's d‖z and `[64:96]` as the
   X25519 key. A public key is mlkem_pk (1184 bytes) ‖ x25519_pk (32 bytes).
-- **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`. The keyring escrows its 32-byte
-  master key as `seal(effective_recovery_pub, "keyring", master)` (§4).
+- **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
+  32-byte master key as `seal(effective_recovery_pub, "keyring", master)` (§4). fed-signer escrows its root key the
+  same way as `seal(effective_recovery_pub, "root", root)`, kept in `DATA_DIR/federation/root-sealed` as
+  `{v, fp, root, recovery_sha256, sealed, at}` and backed up.
 - **The recovery code and its keys.** The recovery code is 128 random bits, typed as 26 base32 characters (§4). The
   app keeps the recovery blob on the server: `anchor/recovery-blob.cbor`, written with the genesis and replaced by
   each `recovery.rotate`, as `{v, salt, nonce, ct}`.
@@ -296,6 +300,20 @@ release objects:
   - `widen` is the hash of a `policy.widen` change leaf in the same envelope (one card only).
 - `asks.undo`: `{ask}`, posted to desk-core and on the direct narrowing path.
 
+**Hashes the leaves bind:**
+
+- **Bodies.** `body_sha256` = `dhash({"text": T})` for every kind (template, owner and refusal), where `T` is the
+  outgoing body exactly as sent. A sender refuses a body whose `T` is not already in canonical form (§11). Likewise,
+  `preview_sha256` = `dhash({"text": P})` over the owner-language preview.
+- **`check`** = `dhash(verdict.obj)`. The verdict travels beside the decision as `{obj, sig, by: "draft-check"}`. A
+  verdict of class `held` also needs `second: true` in the sender leaf, and `failed` is never sent.
+- **`ask_sha256`.** For a link asker it is §7's canonical ask. For a peer it is `dhash(frame)` over the inbound MLS
+  ask frame, co-signature included: `{v, type: "ask", id, at, body: {text, owner_only, lang?, tz?}, cosig}`. The
+  frame names which peer asked which ask, which the link canonical ask does not.
+- **Recipients.** For a link asker, `to` = `{channel: "link", asker, person}`. For a peer, `to` = `{channel: "group",
+  asker, person, members: [peer root fingerprints, sorted]}`. The page and sender leaves carry the same `to`, and
+  every sender (desk-gate, fed-signer) refuses a decision whose two `to`s differ or whose `channel` is not its own.
+
 **The sender's checks** (desk-gate now, fed-signer in phase 4) are in frontdesk/sender.py (to come), with
 `vectors/sender-checks.json` (§7.1 step 9). The outbound item from desk-core:
 
@@ -339,3 +357,20 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   holds a contour key.
 - **desk-core → desk-llm** on `desk-llm`: `POST /v1/parse` with the same body. desk-llm forwards it to the proxy in a
   fresh worker per request.
+
+## 14. Adding a device, and the audit key's wrap
+
+- **The relay.** The new device makes its approver key (P-256, signing) and a P-256 key-agreement key (the Secure
+  Enclave; on Android a Keystore `PURPOSE_AGREE_KEY` key). It shows a fresh 128-bit secret as a typed code (§4) or
+  QR, and posts `POST /api/v1/approvers/pending {pub, agree_pub, mac}`, where `mac` = base64url(HMAC-SHA256(secret,
+  "suslik-approver-v1" ‖ dCBOR({pub, agree_pub}))).
+- **The enrolled device** types or scans the code, fetches the entry, checks `mac`, shows both fingerprints for
+  comparison, and signs `approver.add {key, pub, kind: "hardware", audit_wrap}`. It then posts the pins with
+  `POST /api/v1/approvers/pending/pins {pins: {fingerprint}, mac}`, where `mac` = HMAC(secret, "suslik-pins-v1" ‖
+  dCBOR(pins)), and the new device reads them back with `GET`. The gateway and desk-core only relay, and each entry
+  expires after 15 minutes, single use.
+- **`audit_wrap`** = base64url of HPKE base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, to
+  `agree_pub`. `info` is "suslik-audit-wrap-v1", `aad` is empty, and the output is `enc ‖ ct`. The plaintext is
+  dCBOR({audit_seeds: [hex, newest last]}). A device keeps its own copy wrapped by its own hardware key.
+- **Recovery blob pins** are `{components: hex(H(dCBOR(genesis.components))), recovery_pub}`, not the genesis
+  fingerprint, which would be circular because the genesis carries `blob_sha256`.

@@ -2,13 +2,13 @@
 
 The assistant can do real-world tasks end to end ("find me a tennis court in SF tomorrow around
 12 and book it"): sign in to sites with **your saved logins from your password manager**
-(Proton Pass, or Bitwarden / a self-hosted Vaultwarden; others can be added:
+(Proton Pass; others can be added, in core or as an add-on:
 [LOGIN_PROVIDERS.md](../LOGIN_PROVIDERS.md)), and pay or book
 only after **you approve with a code, every time**. It never sees a password, user name or
 one-time code; it never presses a final Pay / Book / Reserve button itself.
 
 Status: **experimental, off by default.** Proven end to end with a fake
-vault and a local test site (below); not yet with a real Proton or Bitwarden account.
+vault and a local test site (below); not yet with a real Proton account.
 
 Code: `selfadmin/logins.py` (the verbs), `selfadmin/domains.py` (which site an address belongs
 to), `selfadmin/passvault.py` (the one vault, the same for every password manager),
@@ -33,8 +33,8 @@ assistant: "login https://www.rec.us"  ──request file──▶  host service
 assistant  ◀── "logged in as j***@e***.com"  ────────────────┘   (or why not; never a value)
 ```
 
-**Where the secrets live.** In your password manager, in one vault (default `Bot`: a Proton
-Pass vault, or a Bitwarden collection or folder). `LOGINS_PROVIDER` says which manager. The
+**Where the secrets live.** In your password manager, in one vault (default `Bot`, a Proton
+Pass vault). `LOGINS_PROVIDER` says which manager. The
 host reads it with the manager's official CLI; its session lives under
 `~/.local/state/suslik/logins/` (mode 700), a directory no container mounts. Each secret
 is read only when a login runs, held in the service's memory in an object that cannot be
@@ -111,24 +111,27 @@ assistant cannot set or change a limit. Default: none, every purchase asks.
 
 ```bash
 scripts/logins providers              # the managers, their capabilities and how each is restricted to one vault
-scripts/logins providers bitwarden    # one manager's steps, in order
-scripts/logins use bitwarden          # LOGINS_PROVIDER=bitwarden (default: protonpass)
+scripts/logins providers protonpass   # one manager's steps, in order
+scripts/logins use protonpass         # LOGINS_PROVIDER=protonpass (the default)
 ```
 
 On the packaged layout `./install module add logins` asks the same question and prints the
 steps; `./install module login logins` runs `scripts/logins login`; `./install doctor logins`
 runs `scripts/logins doctor` (the CLI, the session, the vault, one line each).
 
-| | Proton Pass (`protonpass`) | Bitwarden / Vaultwarden (`bitwarden`) |
-|---|---|---|
-| CLI | Proton's `pass-cli` (`scripts/logins install-cli`) | Bitwarden's `bw`, open-source build (`scripts/logins install-cli`) |
-| Plan | Pass Plus, Family, Professional or a bundle | any; the free two-person organization is enough; Vaultwarden is free |
-| The one vault | a vault, default `Bot` | an organization collection (default), or a folder |
-| Who limits the host to it | Proton's server (shared vault, or a token for that vault) | Bitwarden's server with a collection and a separate account; with a folder only this host's code |
-| Session on the host | `logins/pass-cli/` (file key provider); tokens re-login on their own | `logins/bitwarden/` (`bw` data + the session key, mode 600); lasts until `logout` |
-| One-time codes | computed by `pass-cli` | computed by `bw` (a paid plan or an organization), else by the host for plain TOTP secrets |
+| | Proton Pass (`protonpass`) |
+|---|---|
+| CLI | Proton's `pass-cli` (`scripts/logins install-cli`) |
+| Plan | Pass Plus, Family, Professional or a bundle |
+| The one vault | a vault, default `Bot` |
+| Who limits the host to it | Proton's server (shared vault, or a token for that vault) |
+| Session on the host | `logins/pass-cli/` (file key provider); tokens re-login on their own |
+| One-time codes | computed by `pass-cli` |
 
-### 2a. Proton Pass
+Bitwarden / Vaultwarden was removed from the core in 2026-12; it can come back as an add-on.
+An `instance.env` that still says `LOGINS_PROVIDER=bitwarden` gets an error saying so.
+
+### 2. Proton Pass
 
 **The plan and the vault.** The CLI needs Pass Plus, Pass Family, Pass Professional or a Proton
 bundle. In your own Proton Pass create a vault named **`Bot`** and put in it only the logins
@@ -170,55 +173,6 @@ call, never into its arguments). Renew before it expires (`pass-cli pat renew`, 
 
 In both cases the vault name is `LOGINS_VAULT` (default `Bot`) in `config/instance.env`.
 
-### 2b. Bitwarden and Vaultwarden
-
-Bitwarden has no token that sees only part of a vault: its API keys sign the whole account in,
-and its Secrets Manager is a different product. What it can restrict on the **server** is an
-organization **collection**: a member given access to one collection is never sent the
-items of any other. So the setup mirrors Proton's option A.
-
-*Recommended: one collection, a separate account (`LOGINS_BW_RESTRICT=collection`, the
-default).*
-
-1. Create an organization if you have none (Bitwarden's free plan allows two members and two
-   collections; any organization on Vaultwarden) and in it a collection **`Bot`** with only
-   the logins the assistant may use (with the site's address; put the TOTP secret into the
-   item's authenticator key where the site uses one). No cards. Items that ask for the
-   master password again ("master password re-prompt") are left out.
-2. Create a separate Bitwarden account for the server, invite it to the organization as a
-   **User** with access to the `Bot` collection only (**Can view**), confirm it. Turn on its
-   two-step login with an authenticator app.
-3. On the server:
-
-```bash
-scripts/logins use bitwarden
-# Vaultwarden or the EU cloud: LOGINS_BW_SERVER=https://vault.example.org in config/instance.env
-scripts/logins install-cli     # bw-oss (GPL-3.0 build) from Bitwarden's GitHub release, SHA-256 checked
-scripts/logins login           # the server account: e-mail, master password, the authenticator code
-                               # (or: scripts/logins login --apikey  with the account's personal API key)
-scripts/logins check
-```
-
-`LOGINS_VAULT` is the collection's name or id; when two organizations have a collection of that
-name, set `LOGINS_BW_ORGANIZATION` (name or id) or use the id. The host checks every item
-itself as well: it must be a login of that collection, not deleted, without re-prompt.
-
-*Weaker: one folder of your own account (`LOGINS_BW_RESTRICT=folder`).* Put the logins into a
-folder `Bot` and sign the host in with your own account. Bitwarden cannot limit a session to a
-folder: **the host's session can decrypt your whole vault**; only this code keeps to the
-folder. `scripts/logins status` and `doctor` say so. Use it to try things out, not to keep.
-
-**How the host keeps the session.** `scripts/logins login` reads the master password with the
-terminal's echo off and gives it to `bw` in a mode-600 file in
-`~/.local/state/suslik/logins/bitwarden/`, deleted right after (never in an argument or an
-environment variable); with `--apikey` the client id and secret go into the environment of
-that one `bw login` call. The session key `bw unlock` returns is stored mode 600 in
-`logins/bitwarden/session`, beside `bw`'s own data (`BITWARDENCLI_APPDATA_DIR`), and is put
-into the environment of each `bw` call and of nothing else. It stays valid until
-`scripts/logins logout` (or until the account's password changes or its sessions are
-deauthorised). A two-step code typed at sign-in is passed to `bw` as an argument: it is valid
-for 30 seconds. Nothing is printed, including the session key `bw` itself would print.
-
 ### 3. Switch it on
 
 Self-administration must be on and enrolled ([modules/selfadmin.md](selfadmin.md)). Then:
@@ -237,12 +191,8 @@ Settings (`config/instance.env`, none writable by the assistant):
 | Key | Default | |
 |---|---|---|
 | `LOGINS` | `off` | the switch for `login`, `purchase.confirm`, `logins.sites` |
-| `LOGINS_PROVIDER` | `protonpass` | the password manager: `protonpass` or `bitwarden` (`scripts/logins use`) |
-| `LOGINS_VAULT` | `Bot` | the only vault read (Bitwarden: the collection or folder, name or id) |
-| `LOGINS_BW_SERVER` | empty (bitwarden.com) | Bitwarden: `https://vault.bitwarden.eu` or your Vaultwarden's address |
-| `LOGINS_BW_RESTRICT` | `collection` | Bitwarden: `collection` (server-enforced) or `folder` (this host only) |
-| `LOGINS_BW_ORGANIZATION` | empty | Bitwarden: the collection's organization, when several share its name |
-| `LOGINS_BW_CLI` | `bw` on PATH, else `~/.local/bin/bw` | Bitwarden: the CLI binary |
+| `LOGINS_PROVIDER` | `protonpass` | the password manager: `protonpass` (`scripts/logins use`) |
+| `LOGINS_VAULT` | `Bot` | the only vault read |
 | `LOGINS_NOTIFY_ALWAYS` | `on` | FYI message when a login runs on an "always" grant |
 | `LOGINS_LOGOUT_AFTER_PURCHASE` | `on` | clear the site's cookies after the host pressed Pay |
 | `LOGINS_FILLER_IMAGE` | `python:3.11-slim` | the image of the filler container (needs Python 3.9+) |
@@ -264,8 +214,8 @@ approve anything; make "always" cover a purchase; set a purchase limit.
 |---|---|
 | One site's "always allow" | the approval page (Revoke), or `scripts/selfadmin grants` / `revoke <id>` |
 | Everything at once | `scripts/logins disable` (or `scripts/selfadmin lock`) |
-| The server's vault access | Proton option A: remove the server account from the vault's members (Proton Pass → Bot → Manage access); option B: `pass-cli pat delete` in your account. Bitwarden: remove the server account from the organization (or from the collection), or deauthorise its sessions. Then `scripts/logins logout` on the server |
-| A login | remove or move the item out of the `Bot` vault / collection / folder (the index refreshes within ten minutes, at once on a miss) |
+| The server's vault access | Proton option A: remove the server account from the vault's members (Proton Pass → Bot → Manage access); option B: `pass-cli pat delete` in your account. Then `scripts/logins logout` on the server |
+| A login | remove or move the item out of the `Bot` vault (the index refreshes within ten minutes, at once on a miss) |
 | Logged-in browser sessions | `site.logout` (the assistant), or ask it to; the browser profile is `openclaw/browser/` |
 
 Audit: `scripts/selfadmin audit` (`login_result site=… result=…`, `purchase_click site=… amount=…
@@ -302,18 +252,14 @@ result=…`, approvals, grants).
 - `pass-cli`'s JSON item format is not a documented interface; the parser looks for the field
   names (`urls`, `username`, `email`, `totp_uri`). `scripts/logins check` shows whether it
   reads your vault.
-- Bitwarden's `bw` is checked against a fake of it; its status and help output were compared
-  with the real 2026.10.0 build, but signing in to a real account has not been tried. With
-  `LOGINS_BW_RESTRICT=folder` the host can read your whole vault (above).
-- The Bitwarden session does not expire on its own; Proton token sessions do, every two
-  hours. Log the host out when you stop using logins.
+- Proton token sessions expire every two hours. Log the host out when you stop using logins.
 - The packaged ("hardened") layout is not supported yet: the filler is started with the host's
   Docker.
 
 ## Tests
 
 - `tests/test_vault_providers.py`: the conformance suite every password manager passes
-  against a fake of its CLI (`tests/fixtures/fake-pass-cli`, `tests/fixtures/fake-bw`):
+  against a fake of its CLI (`tests/fixtures/fake-pass-cli`):
   listing only the vault's logins, credentials and codes, the not-signed-in and unknown-vault
   errors, an item of another vault never returned whatever its id, and no secret in any
   error, traceback, log, output, argument list, index, audit, result or written file, even

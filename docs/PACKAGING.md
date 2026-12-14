@@ -97,7 +97,7 @@ then tune them.
 | Media (encrypted attachments) | rclone crypt remote, HMAC secret | `MEDIA_S3_ENV`, `MEDIA_REMOTE` |
 | Backups, health, updates | restic password, rclone remotes | `BACKUP_*`, `HEALTH_EXTERNAL_CONTAINERS` |
 | Self-administration | an authenticator app (approval codes) | `SELFADMIN`, `SELFADMIN_APPROVAL`, `SELFADMIN_NOTIFY`, `SELFADMIN_UPDATES`, `SELFADMIN_CODE`, `SECRETS_PANEL_URL` |
-| Logins and guarded payments | a password manager (Proton Pass, Bitwarden / Vaultwarden: [LOGIN_PROVIDERS.md](LOGIN_PROVIDERS.md)), self-administration | `LOGINS`, `LOGINS_PROVIDER`, `LOGINS_VAULT`, `LOGINS_BW_*`, `LOGINS_PASS_CLI` |
+| Logins and guarded payments | a password manager (Proton Pass: [LOGIN_PROVIDERS.md](LOGIN_PROVIDERS.md)), self-administration | `LOGINS`, `LOGINS_PROVIDER`, `LOGINS_VAULT`, `LOGINS_BW_*`, `LOGINS_PASS_CLI` |
 
 A service that already runs moves in two releases: see [A service that already runs](modules/connectors.md#a-service-that-already-runs-two-releases).
 
