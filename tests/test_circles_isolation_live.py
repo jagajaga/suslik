@@ -6,8 +6,8 @@ path the design says is closed, and leave open the few it needs.
 The project is built from stack/compose.yml itself: each front-desk service, Memgraph, graph-tools, the embedder and
 the gateway keep their real `networks` (names, addresses, `internal`), so a change there changes what is tested.
 What runs inside is a stand-in (a listener on the service's real port, from the front desk's own pinned base image),
-except desk-egress, which runs the real proxy with its real command, and desk-edge, which runs the real Caddy and
-asker-edge.Caddyfile of the experimental overlay.
+except desk-egress, which runs the real proxy with its real command, and desk-edge, which runs the edge's real image
+(stack/public-edge, built from this checkout) and asker-edge.Caddyfile of the experimental overlay.
 
     CIRCLES_LIVE=1 python -m pytest -m docker tests/test_circles_isolation_live.py
 
@@ -142,7 +142,9 @@ def project(tmp: str, bearers: dict[str, str]) -> dict:
                                "mem_limit": "128m", "memswap_limit": "128m", "pids_limit": 128}
     edge = overlay["services"]["desk-edge"]
     used |= set(edge["networks"])
-    services["desk-edge"] = {**cap, "image": edge["image"], "networks": edge["networks"],
+    # the edge's own image (stack/public-edge: Caddy with the rate limit), built here from the checkout
+    services["desk-edge"] = {**cap, "build": {"context": edge["build"]["context"]},
+                             "image": "circles-iso/public-edge:test", "networks": edge["networks"],
                              "environment": edge["environment"], "volumes": edge["volumes"],
                              "ports": ["127.0.0.1::8080"], "mem_limit": "64m", "memswap_limit": "64m"}
     # a browser on the internet side of the edge
@@ -176,7 +178,7 @@ def stack(tmp_path_factory):
            "PUID": "65534", "PGID": "65534", "CX_EGRESS_REFUSE": ""}
     base = ["docker", "compose", "-p", name, "--project-directory", ROOT, "-f", path]
     try:
-        sh(*base, "up", "-d", "--quiet-pull", env=env, timeout=600)
+        sh(*base, "up", "-d", "--build", "--quiet-pull", env=env, timeout=900)
         ids = {s: sh(*base, "ps", "-q", s, env=env).stdout.strip() for s in (*FRONT, *TARGETS, "desk-egress",
                                                                             "desk-edge", "client")}
         port = sh(*base, "port", "desk-edge", "8080", env=env).stdout.strip().rsplit(":", 1)[1]
