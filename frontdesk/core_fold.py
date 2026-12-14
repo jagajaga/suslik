@@ -156,17 +156,20 @@ def fold(st) -> View:
 def _askers(v: View, rec) -> None:
     b, op = rec.body, rec.op
     aid = b.get("asker")
-    if op == "asker.invite":
+    if op in ("asker.invite", "asker.peer"):
+        if op == "asker.invite":
+            if rec.leaf.get("obj") != aid:                 # malformed (PROTOCOL.md §4): refused, nothing changes
+                return
+            a = Asker(aid, b.get("person"), b.get("token_sha256"), b.get("expires_at", 0), b.get("fingerprint"),
+                      rec.seq)
+        else:
+            aid = rec.leaf["obj"]                          # a peer asker's obj is the asker, by definition
+            a = Asker(aid, b.get("person"), "", 0, "", rec.seq, channel="peer", root=b.get("root"))
         old = v.askers.get(aid)
-        a = Asker(aid, b.get("person"), b.get("token_sha256"), b.get("expires_at", 0), b.get("fingerprint"), rec.seq)
-        if old is not None:
+        if old is not None:                                # back again: devices as they were, revoked ones stay so
             a.creds, a.nonces = old.creds, old.nonces
-            a.suspended = old.suspended                    # a re-invite lifts no suspension: only suspend on:false
+            a.suspended = old.suspended                    # and it lifts no suspension: only suspend on:false does
         v.askers[aid] = a
-        return
-    if op == "asker.peer":
-        aid = rec.leaf["obj"]
-        v.askers[aid] = Asker(aid, b.get("person"), "", 0, "", rec.seq, channel="peer", root=b.get("root"))
         return
     a = v.askers.get(aid)
     if a is None:

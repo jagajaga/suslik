@@ -159,9 +159,15 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 
 **Ops of the other chains.** These are reserved names; each owner's reader enforces their bodies.
 
-- `askers`: `asker.invite`, `asker.pending`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
+- `askers`: `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
   `root.pin` (ids and keys only).
+  - `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`: `obj` = the
+    bare asker id, the body's `asker` (core_ops.OPS derives it; never `revoke:<id>` or the like). Every reader refuses
+    an `asker.invite` whose `obj` is not its body's `asker`, with no change to any asker; it would name one asker to
+    the readers that key by `obj` and another to those that key by the body.
   - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
+  - An `asker.invite` or `asker.peer` for an asker already known brings it back (`revoked` cleared) with its devices
+    as they were (revoked ones stay revoked) and its suspension, if any (`vectors/askers-fold.json`).
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);
