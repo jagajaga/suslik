@@ -1333,7 +1333,10 @@ What remains is reflex approval (W6). The risk lines, and every text in the batc
      sharing. It is plain text of at most 64 characters and 512 bytes, with control and direction-override characters
      removed. The invite screen marks it as coming from the link. After sign-in, the page shows only the name desk-gate
      serves.
-   - The person's page shows the invite's state (not opened, used, awaiting confirmation, expired), with "Send again".
+   - The person's page shows the invite's state (not opened, used, awaiting confirmation, expired), with "Re-invite".
+     A person has at most one live link asker: Re-invite signs a new `asker.invite` for the same asker id, and desk-core
+     refuses one that names a new asker id for a person who already has a live link asker (`422 person_has_asker`). A
+     peer asker for the same person is a separate channel and is allowed alongside it.
 2. **Send.** The app shows a link and a QR, for the owner to pass on by a channel he trusts.
 3. **Open.** The link opens the asker page on its own host name: the owner's own subdomain, set per instance (D18,
    decided). Only when none is set is it a random label in front of the server's sslip.io name
@@ -2142,8 +2145,8 @@ outgoing asks (section 9.2), which a test pins.
 re-invite gets the same 404 as an unknown path, on every route that reads the cookie. Each device sees only its own
 session, nonce and asker. A suspension holds new answers and nothing else: the asker's devices stay confirmed,
 delivered answers stay visible, push keeps working, and the page looks as it does for any slow answer. Revoking a
-device deletes its push subscription, and a "code ready" notice goes only to the device whose code it is. "Send again"
-issues a new token and leaves existing devices working. A test enumerates desk-gate's routes and checks each against
+device deletes its push subscription, and a "code ready" notice goes only to the device whose code it is. "Re-invite"
+issues a new token, which replaces the old one in every reader, and leaves existing devices working. A test enumerates desk-gate's routes and checks each against
 every caller state.
 
 **desk-core, internal.**
