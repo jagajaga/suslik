@@ -126,10 +126,10 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
         tok = w.invite(f"as_{cat}", f"pe_{cat}")
         auth, sess, cookie = w.register(auth=W.SoftAuthenticator(RP, ORIGIN), token=tok)
         if cat != "unverified":
-            w.owner.commit("askers", "asker.pending", f"asker:as_{cat}",
+            w.owner.commit("askers", "asker.pending", f"as_{cat}",
                            {"asker": f"as_{cat}", "cred_sha256": sess["cred"]})
         if cat not in ("unverified", "unconfirmed"):
-            w.owner.commit("askers", "asker.confirm", f"asker:as_{cat}",
+            w.owner.commit("askers", "asker.confirm", f"as_{cat}",
                            {"asker": f"as_{cat}", "cred_sha256": sess["cred"]})
         sessions[cat] = (auth, cookie)
 

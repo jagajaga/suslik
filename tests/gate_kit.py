@@ -222,7 +222,9 @@ class World:
                 "slot_at": slot_at, **extra}
 
     def narrow(self, op, body, chain="release", obj=None, key=None):
-        leaf = self.owner.change(chain, op, obj or f"narrow:{op}", body)
+        # an askers leaf names its asker as desk-core writes it (core_ops.OPS: obj = body.asker)
+        obj = obj or (body.get("asker") if chain == "askers" else None) or f"narrow:{op}"
+        leaf = self.owner.change(chain, op, obj, body)
         return P.sign_envelope(key or self.owner.phone, self.owner.envelope(op, key=key), [leaf])
 
 

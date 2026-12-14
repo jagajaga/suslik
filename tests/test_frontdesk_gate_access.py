@@ -68,12 +68,12 @@ class Caller:
 
 
 def _confirm(w, asker, cred, nonce=True, confirm=True):
-    w.owner.commit("askers", "asker.pending", f"asker:{asker}", {"asker": asker, "cred_sha256": cred})
+    w.owner.commit("askers", "asker.pending", asker, {"asker": asker, "cred_sha256": cred})
     if nonce:
-        w.owner.commit("askers", "asker.nonce", f"asker:{asker}", {"asker": asker, "cred_sha256": cred,
+        w.owner.commit("askers", "asker.nonce", asker, {"asker": asker, "cred_sha256": cred,
                                                                    "nonce": P.b64u(os.urandom(8)), "ts": 1})
     if confirm:
-        w.owner.commit("askers", "asker.confirm", f"asker:{asker}", {"asker": asker, "cred_sha256": cred})
+        w.owner.commit("askers", "asker.confirm", asker, {"asker": asker, "cred_sha256": cred})
 
 
 def _device(w, asker, token=None):
@@ -144,13 +144,13 @@ def build(tmp, state) -> Caller:
     w.invite(asker="as_dana", person="pe_dana")      # "Send again": cuts nothing (C §14.2)
     w.clock.t += 60
     if state == "revoked":
-        w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana", "cred_sha256": c.cred})
+        w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana", "cred_sha256": c.cred})
     elif state == "revoked_direct":
         w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana", "cred_sha256": c.cred}, chain="askers"))
     elif state == "suspended":
-        w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
+        w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": True})
     elif state == "reinvited":
-        w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+        w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana"})
         w.clock.t += 60
         w.owner.now_ms = int(w.clock.t * 1000)
         w.invite(asker="as_dana", person="pe_dana")
@@ -371,7 +371,7 @@ def test_revoking_a_device_deletes_its_push_subscription(tmp_path):
         devices.append(sess["cred"])
     subs = lambda: {r[0] for r in w.gate.store.q("SELECT cred FROM push")}  # noqa: E731
     assert subs() == set(devices)
-    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana", "cred_sha256": devices[0]})
+    w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana", "cred_sha256": devices[0]})
     w.gate.view()
     assert subs() == set(devices[1:])
     w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana", "cred_sha256": devices[1]}, chain="askers"))

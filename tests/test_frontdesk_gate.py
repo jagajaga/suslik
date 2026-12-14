@@ -104,7 +104,7 @@ def test_the_invite_is_consumed_only_once_the_passkey_exists_and_only_once(w):
 def test_expired_revoked_and_unknown_invites_get_the_same_answer(w):
     old = w.invite("as_old", "pe_old", expires_at=int(w.clock.t * 1000) - 1)
     gone = w.invite("as_gone", "pe_gone")
-    w.owner.commit("askers", "asker.revoke", "asker:as_gone", {"asker": "as_gone", "cred_sha256": None})
+    w.owner.commit("askers", "asker.revoke", "as_gone", {"asker": "as_gone", "cred_sha256": None})
     for tok in (old, gone, os.urandom(16)):
         with pytest.raises(G.Refuse) as e:
             w.register(token=tok)
@@ -120,7 +120,7 @@ def test_sign_in_with_the_passkey_and_a_revoked_device_cannot(w):
     # a replayed login challenge fails
     with pytest.raises(G.Refuse):
         w.gate.login({"id": x["cred"], "nonce": c["nonce"], **x})
-    w.owner.commit("askers", "asker.revoke", "revoke:dev", {"asker": "as_dana", "cred_sha256": W.cred_sha256(auth.sec1)})
+    w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana", "cred_sha256": W.cred_sha256(auth.sec1)})
     assert w.gate.session(cookie) is None
     c = w.gate.challenge("login", size=32)
     x = auth.assert_(P.unb64u(c["nonce"]))
@@ -649,9 +649,9 @@ def test_a_re_invite_signed_after_a_direct_path_revoke_lets_the_asker_back(w):
     """A revoke of the whole asker on the direct path holds until the owner signs a re-invite of that asker after it,
     as the chain's own revoke does (review P1): before, the new invite was used up and no session ever worked."""
     _, _, cookie = w.register()
-    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana"}, chain="askers", obj="asker:as_dana"))
+    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana"}, chain="askers", obj="as_dana"))
     assert w.gate.session(cookie) is None
-    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+    w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana"})
     w.owner.now_ms += 60_000                                       # the owner re-invites her a minute later
     w.clock.t += 60
     tok = w.invite(asker="as_dana", person="pe_dana")
@@ -665,7 +665,7 @@ def test_a_re_invite_signed_before_the_revoke_lifts_nothing(w):
     tok = w.invite(asker="as_dana", person="pe_dana")              # signed at now_ms
     w.owner.now_ms += 60_000
     _, _, cookie = w.register()
-    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana"}, chain="askers", obj="asker:as_dana"))
+    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana"}, chain="askers", obj="as_dana"))
     w.clock.t += 60
     with pytest.raises(G.Refuse) as e:
         w.register(token=tok)
@@ -684,16 +684,16 @@ def test_after_a_revoke_and_a_re_invite_only_new_devices_act(w):
     registered before the revoke stay cut off; a device from the new invite works."""
     w.owner.now_ms = int(w.clock.t * 1000) - 60_000          # the owner's clock a minute behind the gate's
     _, named, c_named = w.register()
-    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": named["cred"]})
+    w.owner.commit("askers", "asker.pending", "as_dana", {"asker": "as_dana", "cred_sha256": named["cred"]})
     tok2 = w.invite(asker="as_dana", person="pe_dana")
     _, local, c_local = w.register(token=tok2)                # registered at the gate, never named in the chain
     tok3 = w.invite(asker="as_dana", person="pe_dana")
     _, stray, c_stray = w.register(token=tok3)
     w.clock.t += 600
     w.owner.now_ms = int(w.clock.t * 1000)
-    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+    w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana"})
     w.owner.now_ms += 1000
-    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": stray["cred"]})
+    w.owner.commit("askers", "asker.pending", "as_dana", {"asker": "as_dana", "cred_sha256": stray["cred"]})
     w.clock.t += 600
     w.owner.now_ms = int(w.clock.t * 1000)
     tok = w.invite(asker="as_dana", person="pe_dana")
@@ -710,12 +710,12 @@ def test_the_chain_keeps_its_cut_off_devices_whatever_the_clocks(w):
     the chain still can: a device it named before the revoke, or while she was revoked, never acts again."""
     w.owner.now_ms = int(w.clock.t * 1000) - 3_600_000
     _, named, c_named = w.register()
-    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": named["cred"]})
+    w.owner.commit("askers", "asker.pending", "as_dana", {"asker": "as_dana", "cred_sha256": named["cred"]})
     _, stray, c_stray = w.register(token=w.invite(asker="as_dana", person="pe_dana"))
     w.owner.now_ms += 1000
-    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+    w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana"})
     w.owner.now_ms += 1000
-    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": stray["cred"]})
+    w.owner.commit("askers", "asker.pending", "as_dana", {"asker": "as_dana", "cred_sha256": stray["cred"]})
     w.owner.now_ms += 1000
     w.owner.commit("askers", "asker.invite", "as_dana",
                    {"asker": "as_dana", "person": "pe_dana", "token_sha256": "0" * 64, "fingerprint": ""})
@@ -727,16 +727,16 @@ def test_a_confirm_counts_only_after_the_devices_nonce(w):
     that device, or with another asker's, confirms nothing (fail closed)."""
     _, sess, _ = w.register()
     cred = sess["cred"]
-    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred})
-    w.owner.commit("askers", "asker.confirm", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    w.owner.commit("askers", "asker.pending", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
     assert cred not in w.gate.view().confirmed
-    w.owner.commit("askers", "asker.nonce", "asker:as_eli", {"asker": "as_eli", "cred_sha256": cred,
+    w.owner.commit("askers", "asker.nonce", "as_eli", {"asker": "as_eli", "cred_sha256": cred,
                                                              "nonce": P.b64u(os.urandom(8)), "ts": 1})
-    w.owner.commit("askers", "asker.confirm", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
     assert cred not in w.gate.view().confirmed
-    w.owner.commit("askers", "asker.nonce", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred,
+    w.owner.commit("askers", "asker.nonce", "as_dana", {"asker": "as_dana", "cred_sha256": cred,
                                                               "nonce": P.b64u(os.urandom(8)), "ts": 1})
-    w.owner.commit("askers", "asker.confirm", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
     assert cred in w.gate.view().confirmed
 
 
@@ -744,12 +744,12 @@ def test_a_confirm_counts_only_after_the_devices_nonce(w):
 def test_a_suspend_whose_on_is_not_a_boolean_changes_nothing(w, on):
     """`on` must be true or false; any other asker.suspend changes nothing, held or not."""
     body = {"asker": "as_dana"} if on == "missing" else {"asker": "as_dana", "on": on}
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", body)
+    w.owner.commit("askers", "asker.suspend", "as_dana", body)
     assert "as_dana" not in w.gate.view().suspended_askers
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", body)
+    w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": True})
+    w.owner.commit("askers", "asker.suspend", "as_dana", body)
     assert "as_dana" in w.gate.view().suspended_askers
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": False})
+    w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": False})
     assert "as_dana" not in w.gate.view().suspended_askers
 
 
@@ -762,9 +762,9 @@ def test_a_device_the_owner_has_not_confirmed_sees_only_its_own_asks(w):
     second, _ = w.ask(auth2, sess2, text="And on Saturday?")
     assert [a["id"] for a in w.gate.asks(sess2)] == [second["ask"]]
     assert [a["id"] for a in w.gate.asks(sess)] == [first["ask"]]
-    w.owner.commit("askers", "asker.nonce", "asker:as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"],
+    w.owner.commit("askers", "asker.nonce", "as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"],
                                                               "nonce": P.b64u(os.urandom(8)), "ts": 1})
-    w.owner.commit("askers", "asker.confirm", "asker:as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"]})
+    w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"]})
     assert [a["id"] for a in w.gate.asks(sess)] == [first["ask"], second["ask"]]
     assert [a["id"] for a in w.gate.asks(sess2)] == [second["ask"]]
 
@@ -786,7 +786,7 @@ def test_a_store_from_before_keeps_its_narrowings_and_gains_their_time(tmp_path)
 def test_a_device_revoke_holds_through_a_re_invite(w):
     auth, sess, cookie = w.register()
     w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana", "cred_sha256": sess["cred"]}, chain="askers",
-                           obj="asker:as_dana"))
+                           obj="as_dana"))
     assert w.gate.session(cookie) is None
     w.owner.now_ms += 60_000
     w.clock.t += 60
@@ -908,8 +908,8 @@ def test_the_gate_mounts_no_changes_log_and_never_reads_it(w):
 
 def test_the_nonce_in_the_askers_chain_reaches_the_page_without_a_relay(w):
     auth, sess, _ = w.register()
-    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"]})
-    w.owner.commit("askers", "asker.nonce", "asker:as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"],
+    w.owner.commit("askers", "asker.pending", "as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"]})
+    w.owner.commit("askers", "asker.nonce", "as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"],
                                                               "nonce": P.b64u(os.urandom(8)), "ts": 1})
     got = w.gate.nonce_for(sess)
     assert got["leaf"]["op"] == "asker.nonce" and P.verify_page_leaf(
@@ -942,7 +942,7 @@ def test_a_suspended_asker_is_held_and_never_shown_it(w):
     doc, ask2 = w.ask(auth, sess, text="And on Saturday?")
     held = doc["ask"]
     w.gate.accept_answer(w.answer(held, ask2))                    # fetched before the suspension: due at its slot
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
+    w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": True})
     assert w.gate.session(cookie) is not None
     w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (held,))[0] + 1
     w.gate.tick()                                                 # the slot's re-check refuses it
@@ -952,14 +952,14 @@ def test_a_suspended_asker_is_held_and_never_shown_it(w):
     with pytest.raises(G.Refuse) as e:
         w.gate.accept_answer(w.answer(doc["ask"], ask3))
     assert e.value.why == "suspended" and G.notice_code(e.value) == "gate_suspended"
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": False})
+    w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": False})
     w.gate.accept_answer(w.answer(doc["ask"], ask3))
 
 
 def test_a_suspended_asker_signs_in_and_registers(w):
     """Nothing on the page tells a suspended asker apart: sign-in works, and so does a new device's invite."""
     auth, sess, _ = w.register()
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
+    w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": True})
     c = w.gate.challenge("login", size=32)
     x = auth.assert_(P.unb64u(c["nonce"]))
     cookie, _ = w.gate.login({"id": x["cred"], "nonce": c["nonce"], **x})

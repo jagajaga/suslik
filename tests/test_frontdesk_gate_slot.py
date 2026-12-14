@@ -149,7 +149,7 @@ def test_stop_all_on_the_chain_after_the_fetch_holds_the_answer_back(tmp_path):
 def test_an_asker_revoked_after_the_fetch_gets_nothing(tmp_path):
     w = World(tmp_path)
     sess, ask_id, ask, deliver_at = _fetched(w)
-    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+    w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana"})
     w.accept_heads()
     _at_slot(w, deliver_at)
     assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_revoked"}]

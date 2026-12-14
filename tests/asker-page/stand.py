@@ -162,17 +162,17 @@ class Stand(G.Handler):
         if what in ("pending", "nonce"):
             cred, asker = creds[-1]
             if what == "pending":
-                w.owner.commit("askers", "asker.pending", f"asker:{asker}", {"asker": asker, "cred_sha256": cred})
+                w.owner.commit("askers", "asker.pending", asker, {"asker": asker, "cred_sha256": cred})
             if body.get("nonce") is False:
                 return self._reply({})
             nonce = P.b64u(os.urandom(8))
-            w.owner.commit("askers", "asker.nonce", f"asker:{asker}",
+            w.owner.commit("askers", "asker.nonce", asker,
                            {"asker": asker, "cred_sha256": cred, "nonce": nonce, "ts": 1})
             pub = w.gate.store.one("SELECT pub FROM creds WHERE cred=?", (cred,))[0]
             out = {"code": P.confirmation_code(pub, asker, nonce)}
         elif what == "confirm":
             cred, asker = creds[-1]
-            w.owner.commit("askers", "asker.confirm", f"asker:{asker}", {"asker": asker, "cred_sha256": cred})
+            w.owner.commit("askers", "asker.confirm", asker, {"asker": asker, "cred_sha256": cred})
         elif what == "answer":
             ask_id, ask = w.gate.store.one("SELECT id, ask FROM asks WHERE delivered=0 ORDER BY received DESC")
             item = w.answer(ask_id, json.loads(ask), text=body.get("text", "Mostly free on Friday."))
