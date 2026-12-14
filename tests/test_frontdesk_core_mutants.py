@@ -69,6 +69,16 @@ MUTANTS = [
      "                pass  # ", RULES, "replay"),
     ("the current state never settles a revocation", "chains.py", "    _settle_by(st, now_ms, None)\n",
      "    pass\n", RULES, "waits_72"),
+    # the shared vector every chain reader ports the rules against (frontdesk/vectors/approvers-fold.json)
+    ("the shared approvers fold: a device that revoked exactly 72 hours ago is revoked at once", "chains.py",
+     "ts - x.last_revoke_ms < APPROVER_WAIT_MS", "ts - x.last_revoke_ms <= APPROVER_WAIT_MS", RULES,
+     "approvers_fold"),
+    ("the shared approvers fold: a device added through recovery is provisional at its 72nd hour", "chains.py",
+     "if s.provisional_until > ts and x.added[0] < s.added[0]:", "if s.provisional_until >= ts and x.added[0] < "
+     "s.added[0]:", RULES, "approvers_fold"),
+    ("the shared approvers fold: the recovery key cancels a revocation", "chains.py",
+     "        if not _seasoned(s, ts):", "        if s.kind != \"recovery\" and not _seasoned(s, ts):", RULES,
+     "approvers_fold"),
     ("a writer takes a change signed far from its clock", "chains.py",
      "    if now_ms is not None and abs(ts - now_ms) > APPROVER_SKEW_MS:", "    if False:", RULES, "clock"),
     ("desk-core checks the rules without its clock", "core_desk.py",

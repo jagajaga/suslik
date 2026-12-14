@@ -172,6 +172,11 @@ the same function with their own clock before they take a change, and refuse one
   wins.
 - When the wait is over, a reader replaying the chain revokes the target (or the old recovery key, and adds the new
   one) at the first approvers record signed after it. `settle_rotations(st, now)` does the same for the current state.
+- `vectors/approvers-fold.json` holds these rules as signed steps that every chain reader replays (desk-core,
+  desk-gate, fed-signer, federation, the apps). Each step gives the writer's verdict at the step's clock
+  (`now_ms`), whether the clock-less replay takes the record, and the whole settled state after it. Every rule
+  has a step a writer takes and one it refuses, and each 72-hour boundary has a step 1 ms before it and one
+  exactly on it.
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.

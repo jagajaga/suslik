@@ -286,3 +286,82 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     with pytest.raises(CH.ChainError, match="suspended before it"):
         owner.commit("release", "policy.set", "tc_c", {"by": "stash"}, key=mac, heads=heads, ts=t + H)
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
+
+
+APPROVERS_FOLD_SHA256 = "b62bc8ba73a32b2ae3a11e812b6ec931f46c9bc6ecdd13aa7e9a02acf03752a1"
+
+
+def test_the_approvers_fold_is_the_shared_vector(tmp_path):
+    """frontdesk/vectors/approvers-fold.json, the vector every chain reader ports the 72-hour rules against (fed-signer,
+    federation, desk-gate, the apps), replayed through chains.py as a reader would: each step's writer verdict at its
+    clock, whether the clock-less replay takes the record, and the whole settled state after it."""
+    import hashlib
+    import json
+
+    with open(os.path.join(os.path.dirname(__file__), "..", "frontdesk", "vectors", "approvers-fold.json"), "rb") as f:
+        data = f.read()
+    assert hashlib.sha256(data).hexdigest() == APPROVERS_FOLD_SHA256        # vendored byte for byte, never edited here
+    vec = json.loads(data)
+    names = {v: k for k, v in vec["names"].items()}
+    d = str(tmp_path)
+    CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
+
+    def settled(now):
+        st = CH.verify(d)
+        CH.settle_rotations(st, now)
+        return st
+
+    def verdict(st, rec, now):
+        env, leaf, k = rec["env"], rec["leaf"], rec["env"]["key"]
+        ap = st.approvers_seq_of(env["heads"]["approvers"])
+        narrow = leaf["chain"] != "approvers" and leaf["op"] in CH.SUSPENDED_MAY
+        if k not in st.approvers or not st.key_valid(k, narrowing=True) or not st.key_valid(k, ap, narrowing=True):
+            return "not_approver"
+        if not narrow and (st.suspended(k) or st.suspended(k, ap)):
+            return "suspended"
+        if leaf["chain"] == "approvers":
+            try:
+                CH.approver_rule(st, k, leaf["op"], leaf["body"], env["ts"], now)
+            except CH.ApproverRefused as e:
+                return e.code
+        return "accepted"
+
+    def view(st, now):
+        def state(k, a):
+            return "revoked" if a.revoked_at is not None else "suspended" if st.suspended(k) else \
+                "provisional" if st.provisional(k, now) else "valid"
+        return {"approvers": {names[k]: {"kind": a.kind, "state": state(k, a), "added": a.added[0],
+                                         "added_ms": a.added_ms, "revoked_at": a.revoked_at,
+                                         "provisional_until": a.provisional_until, "last_revoke_ms": a.last_revoke_ms,
+                                         "key_valid": {"decision": st.key_valid(k),
+                                                       "narrowing": st.key_valid(k, narrowing=True)}}
+                              for k, a in st.approvers.items()},
+                "pending_revocations": [{"seq": r["seq"], "target": names[r["target"]], "by": names[r["by"]],
+                                         "effective_ms": r["effective_ms"], "cancelled": r["cancelled"],
+                                         "settled": bool(r.get("settled"))} for r in st.pending_revocations],
+                "pending_rotations": [{"seq": r["seq"], "old": names[r["old"]], "new": names[r["new"]["key"]],
+                                       "effective_ms": r["effective_ms"], "cancelled": r["cancelled"],
+                                       "settled": bool(r.get("settled"))} for r in st.pending_rotations],
+                "recovery_pub": st.effective_recovery_pub(now)}
+
+    seen = set()
+    for step in vec["steps"]:
+        rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
+        assert (rec["env"]["ts"], rec["chain"], rec["leaf"]["op"], names[rec["env"]["key"]]) == \
+            (step["ts"], step["chain"], step["op"], step["by"]), step["what"]
+        assert verdict(settled(step["now_ms"]), rec, step["now_ms"]) == step["verdict"], step["what"]
+        path = CH.record_path(d, rec["chain"], rec["seq"])
+        CH.write_atomic(path, bytes.fromhex(step["record_hex"]))
+        try:
+            CH.verify(d)
+            on_replay = True
+        except CH.ChainError:
+            on_replay = False
+        assert on_replay == step["on_replay"], step["what"]
+        if step["verdict"] != "accepted":
+            os.unlink(path)
+        assert view(settled(step["now_ms"]), step["now_ms"]) == step["state"], step["what"]
+        seen.add(step["verdict"])
+    # every refusal approver_rule and the writer can give a signed change, and the taken ones
+    assert seen >= {"accepted", "clock", "not_approver", "suspended", "unknown_key", "recovery_approver", "pending",
+                    "provisional", "rotation_pending", "bad_cancel", "not_seasoned", "not_recovery"}, seen
