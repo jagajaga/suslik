@@ -23,11 +23,19 @@ def auto_on(kit, intent="availability"):
     assert s == 200, out
 
 
-def first_then_another(kit):
+def first_then_another(kit, day_range=None):
+    """A first answer (for the 20th to the 22nd), then a ready card about another range (the 22nd alone, or
+    day_range: the same range again after the repeat window)."""
     first = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(first))
     assert out["results"][0]["state"] == "queued", out
-    return first, another_day(kit)
+    if day_range is None:
+        return first, another_day(kit)
+    kit.budget(kit.person, repeat_days=0)
+    kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": day_range[0], "to": day_range[1]})])
+    a, s, out = kit.ask(text="And those days again?")
+    kit.desk.process_pending()
+    return first, a
 
 
 # ------------------------------------------------------------------------------------------------ budgets (§7.6)
@@ -92,7 +100,7 @@ def test_a_hold_raised_after_the_digest_stops_the_automatic_answer(kit):
     kit.desk._alert(kit.person, "sweep")
     assert S.auto_release(kit.desk, NOW + 3600_000) == []
     day = kit.desk.today(kit.desk.home_tz()).isoformat()
-    assert [x["reason"] for x in kit.desk.db.meta(f"auto_summary:{day}")["fell_back"]] == ["hold"]
+    assert [x["reason"] for x in S.read_summary(kit.desk, day)["fell_back"]] == ["hold"]
 
 
 # ------------------------------------------------------------------------------------------------ the ledger (§7.4)
@@ -104,3 +112,246 @@ def test_an_automatic_answer_is_written_to_the_released_ledger(kit):
     rows = kit.desk.db.q("SELECT row_ids, values_json, sent_at FROM released WHERE ask_id=?", a)
     assert rows and rows[0]["sent_at"] == NOW + 3600_000
     assert json.loads(rows[0]["values_json"])["days"] == {"2027-01-22": "busy"}
+
+
+def test_with_phase_3_on_an_owner_decision_waits_for_the_release_moment(kit):
+    """§7.2: every decision the owner makes in a digest goes with its automatic answers, not at its own slot."""
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    m = D.digest_moments(kit.desk, kit.desk.today(kit.desk.home_tz()), kit.desk.view())[0]
+    kit.clock.t = m + 60_000
+    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=kit.clock())
+    assert out["results"][0]["state"] == "queued", out
+    assert out["results"][0]["slot_at"] == m + D.RELEASE_DELAY_MS
+
+
+# ------------------------------------------------------------------------------------------------ the peer hooks
+
+def test_an_approval_only_peer_op_is_recent_and_spent_once(kit):
+    """peer.ask is never appended, so no base_version stops a second use: it is a 24-hour, one-use approval."""
+    from core_routes import PeerCtx
+    from fdhttp import HttpError
+    import proto as P
+    kit.setup_person()
+    ctx = PeerCtx(kit.desk)
+    body_sha = P.dhash({"text": "Are you free on Friday?"})
+
+    def approval(ts):
+        leaf = kit.owner.change("changes", "peer.ask", f"ask:{body_sha}", {"body_sha256": body_sha, "peer": "f" * 64})
+        return kit.owner.sign("peer.ask", [leaf], ts=ts)
+    with pytest.raises(HttpError) as e:
+        ctx.verify_envelope(approval(NOW - 30 * 86400_000), {"peer.ask"})
+    assert e.value.code == "too_old"
+    signed = approval(NOW)
+    assert ctx.verify_envelope(signed, {"peer.ask"})["changes"]
+    with pytest.raises(HttpError) as e:
+        ctx.verify_envelope(json.loads(json.dumps(signed)), {"peer.ask"})
+    assert e.value.code == "replay"
+
+
+def test_desk_core_verifies_a_peers_cosignature_itself(kit):
+    """Our own federation cannot forge a peer's ask: the co-signature must verify under the root pinned in askers."""
+    from core_routes import PeerCtx
+    from fdhttp import HttpError
+    from test_frontdesk_core_peers import GROUP, Peer, bind
+    import proto as P
+    peer = Peer()
+    ours = bind(kit, peer)
+    ctx = PeerCtx(kit.desk)
+    f = peer.frame(ours)
+    junk = dict(f, cosig=P.b64u(b"\0" * 64))
+    with pytest.raises(HttpError) as e:
+        ctx.inbound_peer(junk["id"], peer.fp, GROUP, junk, NOW, peer.pub)
+    assert e.value.code == "bad_cosig"
+    other = Peer()
+    forged = other.frame(ours)
+    with pytest.raises(HttpError) as e:                     # federation names another key as the peer's root
+        ctx.inbound_peer(forged["id"], peer.fp, GROUP, forged, NOW, other.pub)
+    assert e.value.code == "bad_cosig"
+    assert ctx.inbound_peer(f["id"], peer.fp, GROUP, f, NOW, peer.pub)["ok"]
+
+
+# ------------------------------------------------------------------------------------------------ nothing in clear
+
+def _raw_db(kit):
+    import os
+    with open(os.path.join(kit.dir, "desk", "circles.db"), "rb") as f:
+        return f.read()
+
+
+def test_answer_items_and_the_daily_summary_never_sit_in_circles_db(kit):
+    """circles.db is backed up: an owner's own words, the rows an answer carries and who got what automatically live
+    only in desk-open/ (never backed up), and go after OUTBOUND_KEEP_MS."""
+    import os
+    import compkey
+    import chains as CH
+    import proto as P
+    a = ready_ask(kit)
+    canon = "Sorry, I am away with Jordan Placeholder then."
+    sha = P.dhash({"text": canon})
+    kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": NOW}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
+    S.tick(kit.desk)
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", f"{a}.json"))     # collected without the app
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon,
+                                                 extra={"body": {"text": canon}, "check": P.dhash(verdict)}))
+    assert out["results"][0]["state"] == "queued", out
+    (it,) = answers(kit, a)
+    assert it["decision"]["sender"]["leaf"]["kind"] == "owner"
+    raw = _raw_db(kit)
+    assert canon.encode() not in raw and b"Jordan" not in raw
+    second = another_day(kit)
+    auto_on(kit)
+    sent = S.auto_release(kit.desk, NOW + 3600_000)
+    assert [x["ask"] for x in sent] == [second]
+    body = sent[0]["body"]
+    assert body.encode() not in _raw_db(kit) and b'"day-signer"' not in _raw_db(kit)
+    assert S.read_summary(kit.desk, kit.desk.today(kit.desk.home_tz()).isoformat())["sent"][0]["body"] == body
+    kit.clock.t = NOW + D.OUTBOUND_KEEP_MS + 3600_000 + 1
+    S._prune(kit.desk, kit.clock())
+    assert answers(kit, a) == [] and not os.listdir(os.path.join(kit.desk.open_dir, "out"))
+
+
+# ------------------------------------------------------------------------------------------------ the asker's assertion
+
+N_P256 = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+
+
+def _inbound(kit, ask, a, ask_id):
+    return kit.call("POST", "/v1/inbound", {"type": "ask", "ask_id": ask_id, "asker": kit.asker, "ask": ask,
+                                            "assertion": a, "received_at": NOW}, router=kit.gate)
+
+
+def test_the_same_assertion_asks_once_whatever_its_signature_encoding(kit):
+    """(r, s) and (r, n - s) sign the same message: the replay set keys on what was signed, so a gate cannot ask
+    twice with the twin signature."""
+    import os
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
+    import assertion as AS
+    import proto as P
+    from frontdesk_core_kit import HOST
+    kit.setup_person()
+    ask = {"text": "Is Alex free on the 21st?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
+    a = AS.make(kit.cred, ask, HOST, P.b64u(os.urandom(16)), kit.clock())
+    r, s_ = decode_dss_signature(P.unb64u(a["signature"]))
+    twin = dict(a, signature=P.b64u(encode_dss_signature(r, N_P256 - s_)))
+    assert _inbound(kit, ask, a, "ak_" + "B" * 16)[0] == 200
+    s, out = _inbound(kit, ask, twin, "ak_" + "C" * 16)
+    assert s == 409 and out["code"] == "replay", out
+    assert _inbound(kit, ask, a, "ak_" + "D" * 16)[0] == 409
+
+
+@pytest.mark.parametrize("bad", ["future", "cross_origin", "create"])
+def test_an_assertion_from_the_future_another_origin_or_a_registration_is_refused(kit, bad):
+    import base64
+    import hashlib
+    import os
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    import assertion as AS
+    import proto as P
+    from frontdesk_core_kit import HOST
+    kit.setup_person()
+    ask = {"text": "Is Alex free on the 21st?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
+    ts = kit.clock() + (AS.MAX_SKEW_MS + 60_000 if bad == "future" else 0)
+    a = AS.make(kit.cred, ask, HOST, P.b64u(os.urandom(16)), ts)
+    if bad != "future":
+        cd = json.loads(base64.urlsafe_b64decode(a["clientDataJSON"] + "=="))
+        cd.update({"crossOrigin": True} if bad == "cross_origin" else {"type": "webauthn.create"})
+        cdj = json.dumps(cd).encode()
+        ad = P.unb64u(a["authenticatorData"])
+        sig = kit.cred.sign(ad + hashlib.sha256(cdj).digest(), ec.ECDSA(hashes.SHA256()))
+        a = dict(a, clientDataJSON=P.b64u(cdj), signature=P.b64u(sig))
+    s, out = _inbound(kit, ask, a, "ak_" + "E" * 16)
+    assert s in (400, 401, 403) and kit.desk.db.one("SELECT 1 FROM asks WHERE id=?", "ak_" + "E" * 16) is None, out
+
+
+# ------------------------------------------------------------------------------------------------ what must pass
+
+def _decide_with(kit, a, leaf):
+    """The owner's app renders the body with his own change leaf applied, signs both under one envelope."""
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    eff = kit.desk.draft(r, kit.desk.read_open(a), pending=[leaf])
+    assert eff["body"] is not None, [(p["status"], p["reason"]) for p in eff["parts"]]
+    leaves = kit.decision_leaves(a, body_text=eff["body"]["text"], preview_text=eff["body"]["preview"]) + [leaf]
+    return kit.decide(leaves)
+
+
+def _sender_ok(kit, a):
+    import sender as SND
+    from test_frontdesk_core import sender_state
+    (it,) = answers(kit, a)
+    res = SND.check_outbound(it, sender_state(kit, a), SND.Ledger(), NOW)
+    assert res.ok, res.code
+
+
+def test_no_ai_reads_this_with_a_substitute_parse_is_sent(kit):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask(owner_only=True)
+    kit.desk.process_pending()
+    assert kit.card(a)[0]["parts"] == [] and kit.llm_calls == []
+    sub = {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-22"},
+                     "slot": None, "topic": None}], "about": "owner", "lang": "en"}
+    leaf = kit.owner.change("release", "parse.substitute", f"parse:{a}",
+                            {"ask": a, "ask_sha256": kit.card(a)[0]["question"]["ask_sha256"], "parse": sub})
+    (s, out), _ = _decide_with(kit, a, leaf)
+    assert out["results"][0]["state"] == "queued", out
+    assert out["applied"]["records"]
+    _sender_ok(kit, a)
+
+
+@pytest.mark.parametrize("once", [True, False], ids=["send_once", "remember"])
+def test_a_widening_in_the_decision_is_sent_at_its_precision(kit, once):
+    kit.setup_person(intents={"whereabouts": "country"})
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    assert kit.card(a)[0]["parts"][0]["reason"] == "policy_intent"
+    w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability",
+                         {"person": kit.person, "intent": "availability", "contour": None,
+                          "precision": "free_busy_day", "from_ask": a, "once": once, "void": False})
+    (s, out), _ = _decide_with(kit, a, w)
+    assert out["results"][0]["state"] == "queued", out
+    _sender_ok(kit, a)
+
+
+def test_after_undo_the_ask_can_be_decided_again(kit):
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    s, out = kit.call("POST", f"/v1/asks/{a}/undo", kit.signed([("release", "asks.undo", f"undo:{a}", {"ask": a})]))
+    assert s == 200, out
+    assert kit.desk.read_open(a) is not None and kit.desk.load_card(a) is not None
+    kit.desk.redraft()
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    assert out["results"][0]["state"] == "queued", out
+
+
+def test_the_ledger_records_what_the_body_tells(kit):
+    """An Adjust that keeps one day records that day only; a polite no records nothing (the person is still asking
+    for the first time)."""
+    first, a = first_then_another(kit, day_range=("2027-01-20", "2027-01-22"))
+    card, _ = kit.card(a)
+    mat = D.material(kit.desk, None, kit.desk.read_open(a), card)
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    adjust = [{"n": 0, "range": {"from": "2027-01-21", "to": "2027-01-21"}}]
+    b = kit.desk.render_body(mat["parse"], adjust, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
+                             mat["rel"], r)
+    (s, out), _ = kit.decide(kit.decision_leaves(a, body_text=b["text"], preview_text=b["preview"],
+                                                 extra={"parts": adjust}))
+    assert out["results"][0]["state"] == "queued", out
+    (row,) = kit.desk.db.q("SELECT row_ids, values_json FROM released WHERE ask_id=?", a)
+    assert json.loads(row["values_json"])["days"] == {"2027-01-21": "busy"}
+    assert json.loads(row["row_ids"]) == [f"d:{kit.person}:2027-01-21"]
+
+
+def test_a_polite_no_tells_nothing(kit):
+    a = ready_ask(kit)
+    rb = kit.desk.refusal_body(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="refusal", body_text=rb["text"], preview_text=rb["preview"]))
+    assert out["results"][0]["state"] == "queued", out
+    assert kit.desk.db.q("SELECT 1 FROM released WHERE ask_id=?", a) == []

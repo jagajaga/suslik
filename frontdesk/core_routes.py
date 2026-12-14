@@ -14,7 +14,7 @@ import core_fold as F
 import core_ops as OPS
 import core_sched as S
 import proto as P
-from core_desk import DAY_MS, Desk
+from core_desk import DAY_MS, DECISION_VALID_MS, Desk
 from fdhttp import HttpError, Router
 
 _WORDS = None
@@ -579,7 +579,15 @@ class PeerCtx:
         self._desk = desk
 
     def verify_envelope(self, signed: dict, ops=frozenset(), text_ops=frozenset()) -> dict:
-        return self._desk.verify_envelope(signed, frozenset(ops), text_ops=frozenset(text_ops))
+        """An approval-only op (peer.ask, peer.revocation) is never appended, so no base_version stops a second use:
+        like a decision it must be recent (§8.2) and is spent once, by its id, counter and nonce."""
+        checked = self._desk.verify_envelope(signed, frozenset(ops), text_ops=frozenset(text_ops))
+        if any(it["leaf"]["op"] in OPS.NEVER_APPENDED for it in checked["changes"]):
+            env, now = signed["env"], self._desk.clock()
+            if not now - DECISION_VALID_MS <= env["ts"] <= now + 5 * 60_000:
+                raise HttpError(422, "too_old", "an approval is valid for 24 hours")
+            self._desk._replay_check(env, env["ts"] + DECISION_VALID_MS)
+        return checked
 
     @property
     def chains(self):

@@ -615,7 +615,7 @@ def test_an_automatic_answer_falls_back_when_the_day_signer_holds_it(kit):
     assert s == 200, out
     assert S.auto_release(kit.desk, NOW + 3600_000) == []
     day = kit.desk.today(kit.desk.home_tz()).isoformat()
-    assert [x["reason"] for x in kit.desk.db.meta(f"auto_summary:{day}")["fell_back"]] == ["auto_blocked"]
+    assert [x["reason"] for x in S.read_summary(kit.desk, day)["fell_back"]] == ["auto_blocked"]
     assert kit.card(second)[0] is not None
 
 

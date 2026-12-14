@@ -187,11 +187,12 @@ class Desk:
             raise HttpError(400, "op_not_here", "the envelope's op")
         if out["changes"] and not decision and env["op"] != out["changes"][0]["leaf"]["op"]:
             raise HttpError(400, "bad_envelope", "an envelope's op is its first leaf's op")
-        self._content(signed, out["changes"])
+        out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
         out["items"] = leaves
         return out
 
-    def _content(self, signed: dict, changes: list) -> None:
+    def _content(self, signed: dict, changes: list) -> list:
+        pending = []
         rows = signed.get("content") or {}
         if not isinstance(rows, dict):
             raise HttpError(400, "bad_content", "content")
@@ -214,7 +215,8 @@ class Desk:
             raw = P.dcbor(row)
             if P.hx(raw) != h:
                 raise HttpError(400, "bad_content", "a content row does not match its hash")
-            self._pending_content = getattr(self, "_pending_content", []) + [(path, raw)]
+            pending.append((path, raw))
+        return pending
 
     def _replay_check(self, env: dict, until: int) -> None:
         with self.db.tx() as db:
@@ -230,10 +232,9 @@ class Desk:
             raise HttpError(422, "refused", "an approval that is never appended")
         recs = []
         with self._lock:
-            for path, raw in getattr(self, "_pending_content", []):
+            for path, raw in checked.get("content") or []:
                 if not os.path.exists(path):
                     CH.write_atomic(path, raw)
-            self._pending_content = []
             if checked["changes"]:
                 try:
                     recs = CH.append(self.dir, {"env": signed["env"], "leaves": checked["changes"],
@@ -390,8 +391,9 @@ class Desk:
     def inbound_peer(self, ask_id: str, peer_fp: str, group: str, frame: dict, received_at: int | None,
                      root_pub: str | None = None) -> dict:
         """An ask frame from a bound peer (PROTOCOL.md §10: channel "group", ask_sha256 = dhash(frame)) becomes a card
-        like a link ask. The co-signature is checked again by desk-llm-proxy against the root pinned in `askers`;
-        `root_pub` (base64url Ed25519) is what federation saw the peer's credential name."""
+        like a link ask. `root_pub` (base64url Ed25519) is what federation saw the peer's credential name; desk-core
+        (and desk-llm-proxy again) verify the co-signature under the root pinned in `askers` (§7.1 step 1), so our own
+        federation cannot forge a peer's ask."""
         if not isinstance(ask_id, str) or not re.fullmatch(r"[0-9a-f]{32}", ask_id):
             raise HttpError(400, "bad_ask_id")
         if not isinstance(peer_fp, str) or not re.fullmatch(r"[0-9a-f]{64}", peer_fp) or not isinstance(group, str):
@@ -409,8 +411,14 @@ class Desk:
             return {"ok": True, "dup": True}
         v = self.view()
         lang = body.get("lang") if body.get("lang") in LANGS else (v.owner_lang or "en")
-        tz = body.get("tz") if isinstance(body.get("tz"), str) else self.home_tz()
+        tz = body.get("tz") if isinstance(body.get("tz"), str) else "UTC"        # never the owner's own zone
         ask = {"text": body["text"], "owner_only": bool(body.get("owner_only", False)), "lang": lang, "tz": tz}
+        import llmproxy as LP
+        try:
+            LP.check_peer_proof(self.state(), {"asker": asker, "frame": frame, "group": group, "root_pub": root_pub},
+                                ask)
+        except LP.Refused as e:
+            raise HttpError(403, "bad_cosig", "the co-signature does not verify under the pinned root") from e
         now = self.clock()
         with self.db.tx() as db:
             db.x("INSERT INTO asks(id, asker, person, cred_sha, ask_sha256, owner_only, lang, tz, received_at, "
@@ -666,7 +674,25 @@ class Desk:
         rs = sorted(f"{p['range']['from']}..{p['range']['to']}" for p in card["parts"] if p.get("range"))
         return ",".join(rs) or None
 
-    def draft(self, r, o: dict, held: str | None = None, preview: bool = False) -> dict:
+    @staticmethod
+    def with_pending(rel, policy: dict, parse, pending: list, person: str, ask: str):
+        """The policy and parse as they will be once a decision's own change leaves are appended (they are appended
+        only if it is queued): a parse.substitute for this ask, a policy.widen for this person (once: for this ask)."""
+        policy = {**policy, "intents": dict(policy["intents"]), "contours": set(policy["contours"])}
+        for leaf in pending or []:
+            b = leaf.get("body") or {}
+            if leaf.get("op") == "parse.substitute" and b.get("ask") == ask:
+                parse = b.get("parse")
+            elif leaf.get("op") == "policy.widen" and b.get("person") == person and not b.get("void") \
+                    and (not b.get("once") or b.get("from_ask") == ask):
+                i, p = b.get("intent"), b.get("precision")
+                if i in R.LADDER and p in R.LADDER[i] and R.rank(i, p) > R.rank(i, policy["intents"].get(i, "none")):
+                    policy["intents"][i] = p
+                if b.get("contour") is not None and rel.contour_ok(b["contour"]):
+                    policy["contours"].add(b["contour"])
+        return policy, parse
+
+    def draft(self, r, o: dict, held: str | None = None, preview: bool = False, pending: list | None = None) -> dict:
         """The card (PROTOCOL.md §10). Only the release store is read, and only what each part's intent allows. The
         parts and the body come from sender.resolve_parts and render.render, the same code every sender re-runs."""
         st, v = self.state(), self.view()
@@ -686,6 +712,9 @@ class Desk:
         sub = v.substitutes.get(r["id"])
         if sub is not None:
             parse = sub
+        if pending:
+            policy, parse = self.with_pending(rel, policy, parse, pending, person, r["id"])
+            sub = sub if sub is not None else next((1 for x in pending if x.get("op") == "parse.substitute"), None)
         manifest = store.day_manifest(person)
         stale = manifest is None or not store.heads_ok()
         first_day = manifest["obj"]["from"] if manifest else self.today(r["tz"]).isoformat()

@@ -71,7 +71,7 @@ def test_an_unknown_or_revoked_root_is_refused(kit):
     f = peer.frame(ours)
     with pytest.raises(Exception) as e:
         ctx.inbound_peer(f["id"], peer.fp, GROUP, f, NOW, peer.pub)
-    assert e.value.status == 403
+    assert e.value.status == 403 and e.value.code == "unknown_peer"     # the binding, before the co-signature
 
 
 def test_a_peer_ask_becomes_a_group_card_with_no_draft_until_verified(kit):
@@ -103,7 +103,7 @@ def test_a_peer_ask_becomes_a_group_card_with_no_draft_until_verified(kit):
     assert all(p["reason"] == "unverified" for p in card["parts"])
 
 
-def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then."):
+def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then.", members=None):
     bsha = P.dhash({"text": text})
     verdict = {"v": 1, "k": "verdict", "body_sha256": bsha, "class": "proceed", "detail": "", "at": NOW}
     s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", bsha), "text": text})
@@ -111,7 +111,8 @@ def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then."):
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{ask_id}.json"), json.dumps(
         compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     assert kit.call("GET", f"/v1/asks/{ask_id}/check")[1]["state"] == "done"
-    to = {"channel": "group", "asker": card["asker"], "person": card["person"]}
+    to = {"channel": "group", "asker": card["asker"], "person": card["person"],
+          **({"members": members} if members is not None else {})}
     ah = P.dhash(card["question"]["frame"])
     page = {"t": "decision.page", "salt": P.salt(), "ask_sha256": ah, "body_sha256": bsha, "to": to,
             "heads_approvers": kit.owner.state().heads["approvers"]}
@@ -151,7 +152,10 @@ def test_a_group_decision_goes_to_the_peers_module_not_desk_gate(kit):
     from fdhttp import Router
     mount_peers(Router(), kit.desk, mod)
     assert len(mod.started) == 1                                  # its receive loop starts with the mount
-    (s, out), _ = kit.decide(_owner_decision(kit, f["id"], card, sha))
+    # fed-signer's form of `to` may name the recipients' roots: only this peer's
+    (s, out), _ = kit.decide(_owner_decision(kit, f["id"], card, sha, members=[peer.fp, "e" * 64]))
+    assert out["results"][0]["code"] == "recipient", out
+    (s, out), _ = kit.decide(_owner_decision(kit, f["id"], card, sha, members=[peer.fp]))
     assert s == 200 and out["results"][0]["state"] == "queued", out
     (item,) = mod.sent
     assert item["type"] == "answer" and item["ask"] == f["id"]

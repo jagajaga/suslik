@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 
+import chains as CH
 import core_decide as D
 import core_fold as F
 import proto as P
 import sender as SND
 from core_desk import DAY_MS, Desk
 
-RELEASE_DELAY_MS = 45 * 60_000
+RELEASE_DELAY_MS = D.RELEASE_DELAY_MS
 RECOMMENDED_UNEDITED = 20
 LEARN_MIN = 3
 
@@ -24,6 +26,8 @@ def tick(desk: Desk) -> None:
     _expire(desk, now)
     desk.refresh_flags()
     drop_sent(desk, now)
+    for c in desk.db.q("SELECT * FROM checks WHERE state='checking'"):    # the owner body leaves check-in/ at once
+        D._collect_verdict(desk, c["ask"], c)
     v = desk.view()
     today = desk.today(desk.home_tz())
     for m in D.digest_moments(desk, today, v):
@@ -67,6 +71,8 @@ def _prune(desk: Desk, now: int) -> None:
     desk.db.x("DELETE FROM seen_env WHERE until < ?", now)
     desk.db.x("DELETE FROM asks WHERE state IN ('closed', 'dismissed', 'decided') AND received_at < ?", keep)
     desk.db.x("DELETE FROM events WHERE at < ?", now - 30 * DAY_MS)
+    D.prune_outbound(desk, now)
+    prune_summaries(desk, now)
     with desk.db.lock:
         desk.db.c.execute("VACUUM")
 
@@ -125,7 +131,7 @@ def auto_release(desk: Desk, release_at: int) -> list:
         item = {"type": "auto", "ask": r["id"], "switches": switches, "rows": list(mat["rows"].values()),
                 "manifest": mat["manifest"], "flag": mat["flag"], "parse": card["parse"], "slot_at": release_at}
         with desk.db.tx() as db:
-            cur = db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
+            cur = D.put_outbound(desk, db, item)
             db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), r["id"])
             db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
                  "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", r["id"], "auto", json.dumps({"cursor": cur}), "queued",
@@ -138,11 +144,32 @@ def auto_release(desk: Desk, release_at: int) -> list:
         desk.audit.append("message.sent", r["person"], r["id"], {"auto": card["body"]["text"]}, now_ms=desk.clock())
         sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"]})
     day = desk.today(desk.home_tz()).isoformat()
-    prev = desk.db.meta(f"auto_summary:{day}") or {"day": day, "sent": [], "fell_back": []}
+    prev = read_summary(desk, day) or {"day": day, "sent": [], "fell_back": []}
     prev["sent"] += sent
     prev["fell_back"] += fell
-    desk.db.set_meta(f"auto_summary:{day}", prev)
+    CH.write_atomic(_summary_path(desk, day), json.dumps(prev, ensure_ascii=False).encode(), mode=0o600)
     return sent
+
+
+def _summary_path(desk: Desk, day: str) -> str:
+    """Who got what automatically (bodies as sent): clear text, so in desk-open/, never in circles.db."""
+    return os.path.join(desk.open_dir, "summary", f"{dt.date.fromisoformat(day).isoformat()}.json")
+
+
+def read_summary(desk: Desk, day: str) -> dict | None:
+    try:
+        with open(_summary_path(desk, day), encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def prune_summaries(desk: Desk, now: int) -> None:
+    d = os.path.join(desk.open_dir, "summary")
+    keep = dt.datetime.fromtimestamp((now - 2 * DAY_MS) / 1000, dt.timezone.utc).date().isoformat()
+    for n in os.listdir(d) if os.path.isdir(d) else []:
+        if n[:10] < keep:
+            os.unlink(os.path.join(d, n))
 
 
 def _auto_blocker(card: dict, v: F.View, circle: str) -> str | None:

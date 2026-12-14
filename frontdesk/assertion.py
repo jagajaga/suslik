@@ -23,7 +23,12 @@ class AssertionError_(ValueError):
 
 
 def check(assertion: dict, ask: dict, cred_pub: str, host: str, now_ms: int, ttl_ms: int) -> str:
-    """Verify; return the assertion's replay key (hex sha256 of its signature). Raises AssertionError_."""
+    """Verify; return the assertion's replay key. Raises AssertionError_.
+
+    The key is the hash of what was signed (authenticatorData and the clientDataJSON hash), never of the signature
+    bytes: an ECDSA signature has a twin (s, n - s) for the same message, so a key over the signature would let the
+    same assertion ask twice. Its s is not otherwise restricted: authenticators sign with either half (ES256 has no
+    low-s rule), and refusing high s would refuse genuine asks."""
     if not isinstance(assertion, dict) or set(assertion) != ASSERTION_KEYS:
         raise AssertionError_("fields")
     try:
@@ -55,7 +60,7 @@ def check(assertion: dict, ask: dict, cred_pub: str, host: str, now_ms: int, ttl
         raise
     except (InvalidSignature, P.ProtoError, ValueError, TypeError, KeyError) as e:
         raise AssertionError_("signature" if isinstance(e, InvalidSignature) else "malformed") from e
-    return hashlib.sha256(sig).hexdigest()
+    return hashlib.sha256(ad + hashlib.sha256(cdj).digest()).hexdigest()
 
 
 def make(priv, ask: dict, host: str, gate_nonce: str, ts: int, cred: str = "Y3JlZA", uv: bool = True) -> dict:
