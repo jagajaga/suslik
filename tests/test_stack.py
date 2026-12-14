@@ -2268,7 +2268,7 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     excludes = _circles_excludes()
     assert sorted(excludes) == topmost and len(excludes) == len(set(excludes))
     assert P.OPEN_DIR == init.OPEN_DIR == "desk-open" and P.OPEN_DIR in excludes
-    assert {"queue", "keys", "marks", "check-in", "days", "release", "calendar"} <= set(excludes)
+    assert {"queue", "keys", "marks", "check-in", "days", "release", "calendar", "llm-proxy"} <= set(excludes)
     # what the design keeps: the logs, the policy store, the anchor, the published keys
     kept = {d for d, b in dirs if b}
     assert {"anchor", "log", "log/content", "desk", "pub", "labels", "day-signer", "desk-export"} <= kept \
