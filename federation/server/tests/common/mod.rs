@@ -71,6 +71,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tower::ServiceExt;
 
+/// One request as sent: (endpoint, path, bearer, body).
+pub type Sent = (String, String, Option<String>, Option<Value>);
+
 /// Every Suslik's public router, by endpoint: requests go straight in, as through desk-egress and public-edge.
 #[derive(Default)]
 pub struct Net {
@@ -79,7 +82,11 @@ pub struct Net {
     pub down: RwLock<std::collections::HashSet<String>>,
     pub log: Mutex<Vec<(String, String, u16, usize)>>,
     /// every request as sent: (endpoint, path, bearer, body)
-    pub sent: Mutex<Vec<(String, String, Option<String>, Option<Value>)>>,
+    pub sent: Mutex<Vec<Sent>>,
+    /// how long each request takes on the wire, in milliseconds (0: no time at all)
+    pub latency_ms: std::sync::atomic::AtomicU64,
+    /// how many of the next replies the network loses after the receiver has handled the request
+    pub lose_replies: std::sync::atomic::AtomicU64,
 }
 
 impl Transport for Net {
@@ -89,6 +96,10 @@ impl Transport for Net {
                 return Err(Error::Net("down".into()));
             }
             self.sent.lock().unwrap().push((req.endpoint.clone(), req.path.clone(), req.bearer.clone(), req.body.clone()));
+            let latency = self.latency_ms.load(std::sync::atomic::Ordering::SeqCst);
+            if latency > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(latency)).await;
+            }
             let r = self.routers.read().unwrap().get(&req.endpoint).cloned().ok_or_else(|| Error::Net("no such host".into()))?;
             let base = req.endpoint.strip_prefix("https://").unwrap();
             let host_path = base.split_once('/').map(|(_, p)| format!("/{p}")).unwrap();
@@ -104,6 +115,10 @@ impl Transport for Net {
             let status = resp.status().as_u16();
             let bytes = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
             self.log.lock().unwrap().push((req.endpoint.clone(), req.path.clone(), status, bytes.len()));
+            let lose = &self.lose_replies;
+            if lose.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return Err(Error::Net("reply lost".into()));
+            }
             let body = if bytes.iter().all(|c| c.is_ascii_whitespace()) { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
             Ok(Reply { status, body })
         })

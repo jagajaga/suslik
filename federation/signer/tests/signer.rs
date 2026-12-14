@@ -121,7 +121,7 @@ fn co_signs_an_approved_ask_for_exactly_that_peer_and_body() {
     let req = json!({"op": "cosign", "group": b64(&group), "frame": f.to_value(), "recipients": [peer], "approval": a});
     let r = k.s.handle(&req).unwrap();
     let sig = unb64(r["cosig"].as_str().unwrap()).unwrap();
-    assert!(ed25519_verify(&k.s.root_pub(), &f.cosig_input(&group, &[peer.clone()]), &sig));
+    assert!(ed25519_verify(&k.s.root_pub(), &f.cosig_input(&group, std::slice::from_ref(&peer)), &sig));
     // replay of the same approval
     assert!(refused(k.s.handle(&req)).contains("already used"));
     // a reworded body under a fresh approval for the original wording
@@ -233,7 +233,7 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
     let group = [8u8; 32];
     let fp = k.s.fp();
     let mut ask = ask_frame("What are you up to in January?");
-    ask.cosig = Some(k.peer_root.sign(&ask.cosig_input(&group, &[fp.clone()])).to_bytes().to_vec());
+    ask.cosig = Some(k.peer_root.sign(&ask.cosig_input(&group, std::slice::from_ref(&fp))).to_bytes().to_vec());
     let answer = Frame { kind: Kind::Answer, id: new_id(), re: Some(ask.id.clone()), to: None, at: 29_000_100,
                          body: json!({"text": "Skiing, mostly."}), cosig: None };
     let d = answer_decision(&mut k, &ask, &answer, "proceed");
@@ -243,7 +243,7 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
 
     // the decision for one ask re-attached to another
     let mut other = ask_frame("Where do you live?");
-    other.cosig = Some(k.peer_root.sign(&other.cosig_input(&group, &[fp.clone()])).to_bytes().to_vec());
+    other.cosig = Some(k.peer_root.sign(&other.cosig_input(&group, std::slice::from_ref(&fp))).to_bytes().to_vec());
     let moved = Frame { re: Some(other.id.clone()), ..answer.clone() };
     let d2 = answer_decision(&mut k, &ask, &moved, "proceed");
     assert!(refused(k.s.handle(&answer_req(&k, &group, &moved, d2, &other))).contains("another ask"));

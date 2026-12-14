@@ -43,7 +43,7 @@ fn pair_and_exchange_under_x_wing() {
     match mls::process(&da, &gid, pm).unwrap() {
         mls::Processed::App { sender, frame } => {
             assert_eq!(sender.fp(), b.fp);
-            assert_eq!(frame, f);
+            assert_eq!(*frame, f);
         }
         _ => panic!("expected an application message"),
     }

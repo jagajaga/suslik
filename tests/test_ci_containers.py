@@ -38,7 +38,7 @@ HOST_SCRIPTS = ["scripts/ci-image-scan.sh", "scripts/ci-browsers.sh", "scripts/c
                 "setup/gate/scripts/check-subset.sh", "scripts/dev", "scripts/e2e-install-test.sh",
                 "scripts/e2e-modules.sh", "setup/gate/wasm/build.sh", "scripts/ci-containers.sh",
                 "telegram-backup/tools/release-build.sh", "scripts/ci-buildkit.sh", "scripts/ci-tmpfs.sh",
-                "scripts/ci-slot.sh", "scripts/ci-images.sh", "scripts/ci-janitor.sh"]
+                "scripts/ci-slot.sh", "scripts/ci-images.sh", "scripts/ci-janitor.sh", "tests/federation_kat.sh"]
 
 # A stop, kill or removal whose target is computed (a filter, a list, a project, a prune) instead of
 # a name the job gave its own container.

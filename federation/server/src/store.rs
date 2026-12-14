@@ -88,7 +88,11 @@ CREATE TABLE IF NOT EXISTS main.invites (
   token_hash TEXT PRIMARY KEY, gid BLOB NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS main.hub_commits (gid BLOB NOT NULL, epoch INTEGER NOT NULL, msg BLOB NOT NULL, PRIMARY KEY (gid, epoch));
 CREATE TABLE IF NOT EXISTS main.my_tokens (gid BLOB NOT NULL, token_hash TEXT NOT NULL, epoch INTEGER NOT NULL, PRIMARY KEY (gid, token_hash));
-CREATE TABLE IF NOT EXISTS main.seen_msgs (gid BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (gid, id));
+-- delivery is idempotent: each accepted MLS message's hash, and each frame id with its hash, kept for the sender's
+-- retry window plus ask_ttl, in the same transaction as the MLS state that processed them
+CREATE TABLE IF NOT EXISTS main.seen_wire (gid BLOB NOT NULL, h TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (gid, h));
+CREATE TABLE IF NOT EXISTS main.seen_frames (gid BLOB NOT NULL, id TEXT NOT NULL, h TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY (gid, id));
 CREATE TABLE IF NOT EXISTS main.cards (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, gid BLOB, peer_fp TEXT, created_at INTEGER NOT NULL,
   payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open');

@@ -113,10 +113,10 @@ async fn main() {
             tracing::warn!("timers: {e}");
         }
         fed.flush().await;
-        if tick % 60 == 0 {
+        if tick.is_multiple_of(60) {
             let _ = fed.updates().await;
         }
-        if tick % 3600 == 0 {
+        if tick.is_multiple_of(3600) {
             let _ = fed.prune_epochs();
             let _ = fed.check_equivocation().await;
         }

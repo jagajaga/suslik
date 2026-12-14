@@ -35,15 +35,85 @@ async fn post(net: &Net, ep: &str, path: &str, bearer: Option<String>, body: Val
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_replayed_message_is_processed_once() {
+async fn a_third_party_replay_is_dropped_and_quarantines_nobody() {
     let (net, a, mut b, _) = two().await;
     ask(&mut b, &a, "When are you free next week?").await;
     assert_eq!(kinds(&a), ["ask"]);
     let (bearer, body) = last_deliver(&net, &a.side.endpoint);
-    // the network replays the same delivery: accepted on the wire, refused by MLS (a used generation)
-    assert_eq!(post(&net, &a.side.endpoint, "/deliver", bearer, body).await, 202);
+    // anyone holding the token replays the same delivery: the same 202, dropped, counted, nothing to the sender
+    for _ in 0..3 {
+        assert_eq!(post(&net, &a.side.endpoint, "/deliver", bearer.clone(), body.clone()).await, 202);
+    }
     assert_eq!(kinds(&a), ["ask"]);
-    assert!(counter(&a, "mls.failed") >= 1);
+    assert_eq!(counter(&a, "deliver.duplicate"), 3);
+    assert_eq!(counter(&a, "mls.failed"), 0);
+    a.fed.flush().await;
+    assert!(!net.sent.lock().unwrap().iter().any(|(ep, p, _, _)| ep == &b.side.endpoint && p == "/notice"));
+    assert_eq!(b.fed.peers().unwrap()["peers"][0]["state"], json!("active"));
+    // and dana's Suslik still gets through
+    ask(&mut b, &a, "And the week after?").await;
+    assert_eq!(kinds(&a), ["ask", "ask"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_senders_retry_after_a_lost_reply_is_accepted_once() {
+    let (net, a, mut b, _) = two().await;
+    let body = json!({"text": "Dinner on Saturday?", "owner_only": false});
+    let ap = ask_approval(&mut b, &a.side.fp.clone(), &body);
+    b.fed.send(&json!({"peer": a.side.fp, "frame": {"type": "ask", "body": body}, "approval": ap})).unwrap();
+    // alex's Suslik takes it, and the 202 is lost on the way back: dana's outbox keeps it and retries
+    net.lose_replies.store(1, std::sync::atomic::Ordering::SeqCst);
+    b.fed.flush().await;
+    assert_eq!(kinds(&a), ["ask"]);
+    b.side.db().conn.execute("UPDATE outbox SET next_at = 0", []).unwrap();
+    b.fed.flush().await;
+    let delivers = net.sent.lock().unwrap().iter().filter(|(ep, p, _, _)| ep == &a.side.endpoint && p == "/deliver").count();
+    assert!(delivers >= 2, "the outbox sent it again");
+    assert_eq!(kinds(&a), ["ask"]);
+    assert_eq!(counter(&a, "deliver.duplicate"), 1);
+    assert_eq!(counter(&a, "mls.failed"), 0);
+    assert_eq!(b.side.db().conn.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    a.fed.flush().await;
+    assert_eq!(b.fed.peers().unwrap()["peers"][0]["state"], json!("active"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_id_reused_with_other_words_is_equivocation() {
+    // two different MLS messages carrying one frame id: the second is dropped and the owner told; no quarantine
+    let (_net, a, mut b, _) = two().await;
+    ask(&mut b, &a, "Free on the 3rd?").await;
+    let id = inbox(&a)[0]["frame"]["id"].as_str().unwrap().to_owned();
+    let body = json!({"text": "Free on the 4th?", "owner_only": false});
+    let ap = ask_approval(&mut b, &a.side.fp.clone(), &body);
+    // dana's federation refuses a reused id itself; a misbehaving one would not: forget it, and send again
+    assert!(b.fed.send(&json!({"peer": a.side.fp, "frame": {"type": "ask", "id": id, "body": body}, "approval": ap})).is_err());
+    b.side.db().conn.execute("DELETE FROM outgoing_asks", []).unwrap();
+    let ap = ask_approval(&mut b, &a.side.fp.clone(), &body);
+    b.fed.send(&json!({"peer": a.side.fp, "frame": {"type": "ask", "id": id, "body": body}, "approval": ap})).unwrap();
+    b.fed.flush().await;
+    let got = inbox(&a);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["frame"]["body"]["text"], json!("Free on the 3rd?"));
+    assert_eq!(counter(&a, "frames.equivocation"), 1);
+    assert_eq!(counter(&a, "frames.replayed"), 0);
+    assert!(a.fed.cards().unwrap()["cards"].as_array().unwrap().iter().any(|c| c["kind"] == "equivocation"));
+    assert_eq!(counter(&a, "mls.failed"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_flushes_at_once_send_a_message_once() {
+    // the timer's flush and the one after a send overlap whenever the network is slow: each message still goes once
+    let (net, a, mut b, _) = two().await;
+    let body = json!({"text": "Lunch on Friday?", "owner_only": false});
+    let ap = ask_approval(&mut b, &a.side.fp.clone(), &body);
+    b.fed.send(&json!({"peer": a.side.fp, "frame": {"type": "ask", "body": body}, "approval": ap})).unwrap();
+    let to_a = |net: &Net| net.sent.lock().unwrap().iter().filter(|(ep, p, _, _)| ep == &a.side.endpoint && p == "/deliver").count();
+    let before = to_a(&net);
+    net.latency_ms.store(300, std::sync::atomic::Ordering::SeqCst);
+    tokio::join!(b.fed.flush(), b.fed.flush());
+    assert_eq!(to_a(&net) - before, 1);
+    assert_eq!(kinds(&a), ["ask"]);
+    assert_eq!(counter(&a, "mls.failed"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -8,8 +8,10 @@ COPY Cargo.toml Cargo.lock ./
 COPY proto proto
 COPY signer signer
 COPY server server
+# The cores cargo may use (the CI box is shared: tests/federation-e2e/run.py caps it); unset, every core.
+ARG BUILD_JOBS
 # --locked: exactly the crates Cargo.lock names (openmls =0.9.2 and its release's crates, see Cargo.toml)
-RUN cargo build --release --locked --bin federation --bin fed-signer \
+RUN cargo build --release --locked ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} --bin federation --bin fed-signer \
  && install -D -m 0755 target/release/federation /out/federation \
  && install -D -m 0755 target/release/fed-signer /out/fed-signer \
  && install -d -o 64011 -g 0 -m 0700 /dirs/var/lib/fed-signer \
