@@ -11,7 +11,7 @@
 //! federation or fed-signer would accept. Anything that does not verify is an error, and the reader releases
 //! nothing.
 
-use crate::approval::{check_env, commitment, signed_message, Approval, ApprovalError, SignedLeaf, CHAINS};
+use crate::approval::{check_env, commitment, signed_message, Approval, ApprovalError, SignedLeaf, CHAINS, DECIDE_BATCH};
 use crate::crypto::{h, p256_key_id, p256_verify, unb64};
 use crate::dcbor;
 use serde_json::{json, Value};
@@ -74,6 +74,11 @@ impl Record {
     }
     pub fn body(&self) -> &Value {
         &self.leaf["body"]
+    }
+    /// Signed in a batch of decisions (`asks.decide`): it stays on its chain and no reader applies it, on any chain
+    /// (PROTOCOL.md §2). One card's change leaves come under `asks.decide1`.
+    pub fn in_batch(&self) -> bool {
+        self.env["op"].as_str() == Some(DECIDE_BATCH)
     }
 }
 
@@ -384,7 +389,7 @@ pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, C
             versions.insert(vk, sl.leaf["base_version"].as_i64().unwrap() + 1);
             let hash = record_hash(&r)?;
             let rec = Record { chain: chain.into(), seq: i, hash: hash.clone(), env, leaf: sl.leaf };
-            if chain == "approvers" {
+            if chain == "approvers" && !rec.in_batch() {
                 apply_approver(&mut st, &rec, circles_dir)?;
             }
             st.records.get_mut(chain).unwrap().push(rec);
@@ -478,7 +483,7 @@ fn derive_peers(st: &mut State) {
     let recs = st.records["askers"].clone();
     // per asker id, whatever kind of asker: a suspension may come before the asker is a peer, and outlives a revoke
     let mut suspended: HashMap<String, bool> = HashMap::new();
-    for r in &recs {
+    for r in recs.iter().filter(|r| !r.in_batch()) {
         match r.op() {
             "root.pin" => st.root_pin = Some(r.obj().to_owned()),
             "asker.peer" => {
@@ -570,7 +575,7 @@ pub fn check_marks_in(d: &Path, reader: &str, st: &mut State, write: bool) -> Re
 }
 
 fn accepted_since(st: &State, at_ms: i64) -> bool {
-    for r in st.records["release"].iter().rev() {
+    for r in st.records["release"].iter().rev().filter(|r| !r.in_batch()) {
         if r.op() != "heads.accept" || r.env["ts"].as_i64().unwrap_or(0) <= at_ms {
             continue;
         }
@@ -683,17 +688,27 @@ pub mod testchains {
 
         /// A signed approval at the current heads (what the app sends), not appended.
         pub fn approval(&mut self, chain: &str, op: &str, obj: &str, body: Value) -> Value {
+            self.approval_under(op, chain, op, obj, body)
+        }
+
+        /// The same, signed under another envelope op (`asks.decide`: a change leaf inside a batch of decisions).
+        pub fn approval_under(&mut self, env_op: &str, chain: &str, op: &str, obj: &str, body: Value) -> Value {
             self.ctr += 1;
             let hs = self.heads();
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-            let env = testsign::env(&self.approver, op, [&hs[0], &hs[1], &hs[2], &hs[3]], now, self.ctr);
+            let env = testsign::env(&self.approver, env_op, [&hs[0], &hs[1], &hs[2], &hs[3]], now, self.ctr);
             let bv = *self.versions.get(&(chain.into(), obj.into())).unwrap_or(&0);
             testsign::sign(&self.approver, &env, &[testsign::change(chain, op, obj, bv, body)])
         }
 
         /// Sign and append a change record; returns the wire approval.
         pub fn append(&mut self, chain: &str, op: &str, obj: &str, body: Value) -> Value {
-            let w = self.approval(chain, op, obj, body);
+            self.append_under(op, chain, op, obj, body)
+        }
+
+        /// Sign under another envelope op and append (a record signed in a batch of decisions stays on its chain).
+        pub fn append_under(&mut self, env_op: &str, chain: &str, op: &str, obj: &str, body: Value) -> Value {
+            let w = self.approval_under(env_op, chain, op, obj, body);
             let seq = self.seqs[chain] + 1;
             let l = &w["leaves"][0];
             let rec = json!({"v": 1, "chain": chain, "seq": seq, "prev": self.heads[chain], "env": w["env"],
@@ -967,6 +982,35 @@ mod tests {
     fn add_body(k: &SigningKey) -> Value {
         let (id, s) = key_of(k);
         json!({"key": id, "pub": b64(&s), "kind": "hardware"})
+    }
+
+    /// PROTOCOL.md §2: a change leaf signed inside a batch of decisions (`asks.decide`) stays on its chain and no
+    /// reader applies it, on any chain: it binds, suspends, revokes, adds and accepts nothing.
+    #[test]
+    fn a_change_signed_in_a_batch_of_decisions_counts_for_nothing_on_any_chain() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let peer = json!({"person": "pr_1", "root": "fp-dana"});
+        let _ = load(&d, "r").unwrap();                   // the marks go missing now: only a later heads.accept counts
+        w.append_under(DECIDE_BATCH, "askers", "asker.peer", "as_1", peer.clone());
+        assert!(verify(&d).unwrap().peers.is_empty(), "a batch-signed asker.peer binds nobody");
+        w.append("askers", "asker.peer", "as_1", peer);
+        w.append_under(DECIDE_BATCH, "askers", "asker.suspend", "as_1", json!({"on": true}));
+        w.append_under(DECIDE_BATCH, "askers", "asker.revoke", "as_1", json!({}));
+        let st = verify(&d).unwrap();
+        assert!(!st.peers["as_1"].suspended && !st.peers["as_1"].revoked, "neither suspended nor revoked by a batch");
+        assert_eq!(st.records["askers"].len(), 4, "they stay on the chain");
+        let k2 = testkeys::approver(2);
+        let (id2, _) = key_of(&k2);
+        w.append_under(DECIDE_BATCH, "approvers", "approver.add", &id2, add_body(&k2));
+        assert!(!verify(&d).unwrap().valid_keys().contains(&id2), "a batch-signed approver.add adds no key");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let heads: serde_json::Map<String, Value> = CHAINS.iter().map(|c| (c.to_string(), json!(w.heads[*c]))).collect();
+        let seqs: serde_json::Map<String, Value> = CHAINS.iter().map(|c| (c.to_string(), json!(w.seqs[*c]))).collect();
+        w.append_under(DECIDE_BATCH, "release", "heads.accept", "heads", json!({"heads": heads, "seqs": seqs}));
+        assert!(load(&d, "r").unwrap().marks_missing(), "a batch-signed heads.accept accepts nothing");
+        w.accept_heads();
+        assert!(!load(&d, "r").unwrap().marks_missing(), "its own envelope does");
     }
 
     #[test]
