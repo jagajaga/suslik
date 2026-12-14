@@ -177,7 +177,8 @@ class View:
     known_creds: dict = field(default_factory=dict)    # cred key hash -> asker (pending or confirmed)
     pending_askers: set = field(default_factory=set)   # askers with a registered device (their invite is used)
     words: list = field(default_factory=list)          # page forms of owner.name and wording.set
-    lifted: set = field(default_factory=set)           # hashes of narrowings an in-chain lift.stop names
+    lifted: set = field(default_factory=set)           # leaf hashes of narrowings an in-chain lift.stop names
+    nonces: dict = field(default_factory=dict)         # cred key hash -> (asker, page form of asker.nonce)
     sig: tuple = ()
 
 
@@ -188,35 +189,50 @@ def fold(st: CH.State) -> View:
         asker = b.get("asker")
         if not isinstance(asker, str):
             continue
+        cred = b.get("cred_sha256")
         if op == "asker.invite":
             tok = b.get("token_sha256")
             if isinstance(tok, str) and len(tok) == 64:
-                exp = b.get("expires_ms")
-                exp = exp if isinstance(exp, int) else rec.env["ts"] + INVITE_TTL_MS
+                exp = b.get("expires_at")
+                exp = min(exp, rec.env["ts"] + INVITE_TTL_MS) if isinstance(exp, int) and not isinstance(exp, bool) \
+                    else rec.env["ts"] + INVITE_TTL_MS
                 v.invites[tok] = {"asker": asker, "person": b.get("person"), "expires_ms": exp, "rec": rec.hash}
             if isinstance(b.get("person"), str):
                 v.persons[asker] = b["person"]
+            v.revoked_askers.discard(asker)             # a re-invite after a revoke starts the person again
         elif op in ("asker.pending", "asker.confirm"):
-            cred = b.get("cred")
             if isinstance(cred, str):
                 v.known_creds[cred] = asker
             v.pending_askers.add(asker)
+        elif op == "asker.nonce":
+            if isinstance(cred, str) and isinstance(b.get("nonce"), str):
+                v.nonces[cred] = (asker, page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
         elif op == "asker.revoke":
-            if isinstance(b.get("cred"), str):
-                v.revoked_creds.add(b["cred"])
+            if isinstance(cred, str):
+                v.revoked_creds.add(cred)
             else:
                 v.revoked_askers.add(asker)
+                for tok, inv in list(v.invites.items()):
+                    if inv["asker"] == asker:
+                        del v.invites[tok]
         elif op == "asker.suspend":
-            v.revoked_askers.add(asker)
+            (v.revoked_askers.add if b.get("on") is not False else v.revoked_askers.discard)(asker)
     newest_name = None
     wording = {}
     for rec in st.records["release"]:
         if rec.op == "owner.name":
             newest_name = rec
         elif rec.op == "wording.set":
-            wording[(rec.body.get("lang"), rec.body.get("key"))] = rec
-        elif rec.op == "lift.stop" and isinstance(rec.body.get("hash"), str):
-            v.lifted.add(rec.body["hash"])
+            wording[rec.body.get("lang")] = rec
+        elif rec.op == "lift.stop":
+            # it names the stop's record (desk-core appended the narrowing) or, for one that only ever travelled
+            # on the direct path, the narrowing's own leaf hash
+            named = rec.body.get("stop")
+            seq = st.positions["release"].get(named) if isinstance(named, str) else None
+            if seq:
+                v.lifted.add(P.leaf_hash(st.records["release"][seq - 1].leaf).hex())
+            elif isinstance(named, str):
+                v.lifted.add(named)
     for rec in ([newest_name] if newest_name else []) + list(wording.values()):
         v.words.append(page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
     return v
@@ -655,7 +671,7 @@ class Gate:
 
     def narrowed_out(self, asker: str, cred: str) -> bool:
         for n in self.narrowings("asker.revoke"):
-            if n["body"].get("asker") == asker and n["body"].get("cred") in (None, cred):
+            if n["body"].get("asker") == asker and n["body"].get("cred_sha256") in (None, cred):
                 return True
         return False
 
@@ -663,16 +679,21 @@ class Gate:
     def relay_nonce(self, signed) -> None:
         for it, page in self._verify_owner(signed, frozenset({"asker.nonce"})):
             b = it["leaf"]["body"]
-            if not isinstance(b.get("asker"), str) or not isinstance(b.get("cred"), str) \
+            if not isinstance(b.get("asker"), str) or not isinstance(b.get("cred_sha256"), str) \
                     or not isinstance(b.get("nonce"), str):
                 raise Refuse("nonce")
             self.store.q("INSERT OR REPLACE INTO nonces(cred, asker, page, at) VALUES(?,?,?,?)",
-                         (b["cred"], b["asker"], json.dumps(page), self.clock()))
-            self.notify(b["asker"], cred=b["cred"])
+                         (b["cred_sha256"], b["asker"], json.dumps(page), self.clock()))
+            self.notify(b["asker"], cred=b["cred_sha256"])
 
     def nonce_for(self, sess: dict) -> dict | None:
+        """The owner's signed nonce for this device: relayed (outbound, or posted by the app), or as the askers
+        chain holds it. The page checks the signature itself."""
         row = self.store.one("SELECT page FROM nonces WHERE cred=? AND asker=?", (sess["cred"], sess["asker"]))
-        return json.loads(row[0]) if row else None
+        if row:
+            return json.loads(row[0])
+        asker, page = self.view().nonces.get(sess["cred"], (None, None))
+        return page if asker == sess["asker"] else None
 
     # ── answers: checked, then delivered at a slot ──
     def accept_answer(self, item: dict) -> None:
@@ -720,7 +741,7 @@ class Gate:
 
     def check_gate_side(self, item: dict, v: View, asker: str, cred: str, ask_h: str) -> dict:
         """The gate's own checks, before the senders' check: the direct narrowing path and the recipient."""
-        if self.narrowings("stop.all"):
+        if any(n["body"].get("on") is not False for n in self.narrowings("stop.all")):
             raise Refuse("stop.all")
         if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):
             raise Refuse("revoked")
