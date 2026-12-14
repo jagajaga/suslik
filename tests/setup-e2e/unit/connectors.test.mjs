@@ -64,8 +64,10 @@ test('connectorCustom waits out a source that is unknown for a while, and sends 
     assert.equal(fake.state.connect.connectors.size, 0);
   }));
 
+// The source never appears: a late one (listed 150 ms on) raced the 40 ms wait, and on a busy box the poll after
+// 40 ms came past 150 ms and found it there (CI, 14 Dec: "Missing expected rejection").
 test('connectorCustom gives up on a source that never appears, naming it', () =>
-  withDevice({connectorSourceLate: true}, {sourceTimeoutMs: 40}, async ({fake, dev, opts}) => {
+  withDevice({connectorSourceNever: true}, {sourceTimeoutMs: 40}, async ({fake, dev, opts}) => {
     await assert.rejects(connectorCustom(dev, opts), failsAt('wait for episodes', /still unknown after/));
     assert.equal(fake.state.connect.connectors.size, 0);
   }));
