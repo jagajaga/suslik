@@ -1387,13 +1387,14 @@ class Gate:
         v = self.view()
         if v.state is None:
             raise Refuse("chains")
+        # the committed forms only (PROTOCOL.md §4): what checks every signature and every link, and no time or
+        # counter of the owner's (those stay in the files, as the openings of C)
         d = self.cfg.circles_dir
-        with open(os.path.join(d, "anchor", "genesis.cbor"), "rb") as f:
-            genesis = f.read()
+        genesis = P.dcbor(P.genesis_committed(v.state.genesis))
         records = []
         for rec in v.state.records["approvers"]:
             with open(CH.record_path(d, "approvers", rec.seq), "rb") as f:
-                records.append(P.b64u(f.read()))
+                records.append(P.b64u(P.dcbor(CH.committed(P.dcbor_decode(f.read())))))
         narrowed = [json.loads(p) for (p,) in self.store.q("SELECT page FROM narrow WHERE op='approver.revoke'")]
         return {"genesis": P.b64u(genesis), "records": records, "words": v.words, "narrowed": narrowed,
                 "vapid": P.pub_of(self.vapid) if self.cfg.push_hosts and self.cfg.egress else None}

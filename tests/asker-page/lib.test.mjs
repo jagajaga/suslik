@@ -59,20 +59,26 @@ test("the canonical ask, the WebAuthn challenge and the confirmation code", asyn
   await assert.rejects(L.askSha256({ ...v.ask, extra: 1 }));
 });
 
-test("the approvers chain replays from the pinned genesis to the vector's head and keys", async () => {
+test("the approvers chain replays from the committed forms to the vector's fingerprint, head and keys", async () => {
   const v = V("chain");
   const recs = v.records.map((r) => L.dcborDecode(fromHex(r.cbor_hex)));
-  const approvers = v.records.filter((r, i) => recs[i].chain === "approvers").map((r) => L.b64u(fromHex(r.cbor_hex)));
-  const chain = await L.replayApprovers(fromHex(v.genesis_hex), approvers);
+  const mine = v.records.filter((r, i) => recs[i].chain === "approvers");
+  const approvers = mine.map((r) => L.b64u(fromHex(r.committed_hex)));
+  const chain = await L.replayApprovers(fromHex(v.genesis_committed_hex), approvers);
   assert.equal(chain.fingerprint, v.fingerprint);
   assert.equal(chain.head, v.heads.approvers);
+  assert.equal(chain.head, mine.at(-1).hash);
   const valid = Object.entries(chain.approvers).filter(([, a]) => a.revokedAt === null).map(([k]) => k).sort();
   assert.deepEqual(valid, [...v.valid_keys].sort());
   // a record out of place, or tampered, fails the whole chain
   const bad = L.unb64u(approvers[0]);
   bad[bad.length - 3] ^= 1;
-  await assert.rejects(L.replayApprovers(fromHex(v.genesis_hex), [L.b64u(bad)]));
-  await assert.rejects(L.replayApprovers(fromHex(v.genesis_hex), [...approvers, ...approvers]));
+  await assert.rejects(L.replayApprovers(fromHex(v.genesis_committed_hex), [L.b64u(bad)]));
+  await assert.rejects(L.replayApprovers(fromHex(v.genesis_committed_hex), [...approvers, ...approvers]));
+  // the files themselves (with the owner's time and counter) are not what the page takes, nor a re-encoding
+  await assert.rejects(L.replayApprovers(fromHex(v.genesis_hex), approvers), /committed form/);
+  await assert.rejects(L.replayApprovers(fromHex(v.genesis_committed_hex), mine.map((r) => L.b64u(fromHex(r.cbor_hex)))),
+                       /committed form/);
 });
 
 test("the invite fragment", () => {

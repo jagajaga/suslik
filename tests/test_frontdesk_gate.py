@@ -843,11 +843,58 @@ def test_approvers_doc_holds_the_genesis_the_chain_and_the_signed_words(w):
     w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
     w.owner.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {"holding": "One moment."}})
     doc = w.gate.approvers_doc()
-    assert P.fingerprint(P.unb64u(doc["genesis"])) == w.owner.state().fingerprint
+    assert P.hx(P.unb64u(doc["genesis"])) == w.owner.state().fingerprint
     assert {x["leaf"]["op"] for x in doc["words"]} == {"owner.name", "wording.set"}
     for x in doc["words"]:
         assert "env" not in x and P.verify_page_leaf(x["C"], x["heads_approvers"], x["op"], x["leaf"], x["index"],
                                                      x["path"], x["sig"], P.pub_of(w.owner.phone))
+
+
+def _walk(v, out):
+    """Every dict a served value holds, base64url dCBOR included (the genesis and the records)."""
+    if isinstance(v, dict):
+        out.append(v)
+        for x in v.values():
+            _walk(x, out)
+    elif isinstance(v, list):
+        for x in v:
+            _walk(x, out)
+    elif isinstance(v, str) and len(v) > 8:
+        try:
+            _walk(P.dcbor_decode(P.unb64u(v)), out)
+        except (P.ProtoError, ValueError, TypeError, IndexError):
+            pass
+    return out
+
+
+def test_approvers_doc_serves_the_committed_forms_and_no_time(w):
+    """PROTOCOL.md §4: the page gets the committed genesis and committed records, whose hashes are the fingerprint and
+    the heads; no field of the owner's envelope or of the genesis's opening (when, how often) reaches it."""
+    tablet = P.new_key()
+    w.owner.commit("approvers", "approver.add", f"approver:{P.key_id(P.pub_of(tablet))}",
+                   {"key": P.key_id(P.pub_of(tablet)), "pub": P.pub_of(tablet), "kind": "hardware"})
+    w.owner.commit("approvers", "approver.revoke", "revoke:tablet", {"key": P.key_id(P.pub_of(tablet))})
+    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    w.gate.narrow(w.narrow("approver.revoke", {"key": P.key_id(P.pub_of(tablet))}, chain="approvers",
+                           obj="revoke:tablet2"), forward=False)
+    st = w.owner.state()
+    doc = w.gate.approvers_doc()
+    raw = P.unb64u(doc["genesis"])
+    assert P.dcbor_decode(raw) == P.genesis_committed(st.genesis) and P.hx(raw) == st.fingerprint
+    assert len(doc["records"]) == len(st.records["approvers"]) == 2
+    prev = st.fingerprint
+    for rec, served in zip(st.records["approvers"], doc["records"]):
+        with open(G.CH.record_path(w.circles, "approvers", rec.seq), "rb") as f:
+            assert P.dcbor_decode(P.unb64u(served)) == G.CH.committed(P.dcbor_decode(f.read()))
+        assert P.hx(P.unb64u(served)) == rec.hash and P.dcbor_decode(P.unb64u(served))["prev"] == prev
+        prev = rec.hash
+    # what C hides: the envelope's fields not in the committed form, and the genesis's opening; but a salt, which
+    # every leaf has of its own
+    opening = ((set(st.records["approvers"][0].env) - {"key", "op", "heads"})
+               | (set(st.genesis) - set(P.dcbor_decode(raw)))) - {"salt"}
+    assert opening >= {"ts", "ctr", "nonce", "id"}
+    seen = _walk(doc, [])
+    assert len(seen) > 10 and not [d for d in seen if opening & set(d) or "env" in d]
 
 
 def test_the_gate_mounts_no_changes_log_and_never_reads_it(w):

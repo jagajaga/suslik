@@ -531,8 +531,9 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     `POST /v1/asks/options` and `POST /v1/push/options`. The page shows one line for either.
   - `GET /v1/session` returns `{asker, cred, device}`, where `cred` is the credential's key hash and `device` is
     `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`.
-  - `GET /v1/approvers` returns `{genesis, records, words, narrowed, vapid}`: the genesis and every `approvers`
-    record as base64url dCBOR, the `wording.set` page forms, the `approver.revoke` page forms received on the
+  - `GET /v1/approvers` returns `{genesis, records, words, narrowed, vapid}`: the committed genesis and every
+    `approvers` record's committed form (§4) as base64url dCBOR, never the files, so no owner's time or counter
+    leaves desk-gate on this path; the `wording.set` page forms, the `approver.revoke` page forms received on the
     narrowing path, and the push key's SEC1 (base64url), or null with push off. It always returns the whole chain.
   - `POST /v1/push/options` returns `{gate_nonce, ts}`. `POST /v1/push {subscription: {endpoint, p256dh, auth},
     assertion}` takes a subscription whose endpoint is `https` on a host of `DESK_PUSH_HOSTS`, with an assertion over
@@ -607,7 +608,12 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     `fingerprint` and the `asker` id; a session never changes either. At ask time it keeps `{id, ask, h}` with
     `h = ask_sha256(ask)`. An answer is matched to its ask by `id` alone and checked against that `h` and the pinned
     asker, never against an `ask_sha256` or asker the gate supplies. Every key comes from the approver chain replayed
-    from the pinned genesis (component keys from the genesis and `component.add`), never from the gate.
+    from the pinned genesis (component keys from the genesis and `component.add`), never from the gate. The page
+    takes exactly the committed forms' fields, re-encodes each to the same bytes, and checks the fingerprint as
+    H of the committed genesis and each head as H of the committed record. It has no `ctr` or time to check and
+    no clock, so it counts a `recovery.rotate` at once, at its `seq`: the old recovery key is revoked there and the
+    new one valid from there; a `recovery.cancel` revokes the new key at its own `seq` and leaves the old one
+    revoked. A record of an `asks.decide` batch moves the head and changes no key.
     - An owner's answer: the `decision.page` leaf's `ask_sha256` must be `h`, its `to.asker` the pinned asker, and its
       `body_sha256` `dhash({text})` of the text shown.
     - An automatic answer, failing closed on anything missing or unknown: `bind` verified under desk-core's key and

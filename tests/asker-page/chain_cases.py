@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Approver chains for the asker page's replay (tests/asker-page/chain.test.mjs), each as desk-gate serves it
+(gate.approvers_doc: committed forms), with owner-signed page forms to check against it. Invented keys only.
+
+  python3 tests/asker-page/chain_cases.py      prints one JSON object {case: {genesis, records, raw_genesis, files,
+                                               forms: {name: page form}}}"""
+import json
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path[:0] = [os.path.join(ROOT, "frontdesk"), os.path.join(ROOT, "tests")]
+
+import chains as CH  # noqa: E402
+import gate as G  # noqa: E402
+import proto as P  # noqa: E402
+from frontdesk_kit import Owner  # noqa: E402
+
+
+def served(o: Owner) -> dict:
+    """What GET /v1/approvers gives the page, and the files themselves, which it must refuse."""
+    st = o.state()
+    files = []
+    for rec in st.records["approvers"]:
+        with open(CH.record_path(o.dir, "approvers", rec.seq), "rb") as f:
+            files.append(f.read())
+    with open(os.path.join(o.dir, "anchor", "genesis.cbor"), "rb") as f:
+        raw_genesis = f.read()
+    return {"genesis": P.b64u(P.dcbor(P.genesis_committed(st.genesis))),
+            "records": [P.b64u(P.dcbor(CH.committed(P.dcbor_decode(r)))) for r in files],
+            "raw_genesis": P.b64u(raw_genesis), "files": [P.b64u(r) for r in files],
+            "fingerprint": st.fingerprint, "head": st.heads["approvers"]}
+
+
+def form(o: Owner, key, name: str) -> dict:
+    """An owner.name signed by `key` at the approvers head as it is now, as a page form. Not appended: a key the
+    chain does not count yet signs nothing a reader of the files takes, but a compromised gate could serve it."""
+    leaf = o.change("release", "owner.name", "owner.name", {"name": name, "lang": "en"})
+    signed = o.sign("owner.name", [leaf], key=key)
+    it = signed["leaves"][0]
+    return G.page_form(signed["env"], it["leaf"], it["index"], it["path"], signed["sig"])
+
+
+def new_recovery(o: Owner, key):
+    return {"new": {"key": P.key_id(P.pub_of(key)), "pub": P.pub_of(key)},
+            "recovery_pub": P.xwing_pub(os.urandom(32)), "audit_pub": P.xwing_pub(os.urandom(32))}
+
+
+def main() -> None:
+    out = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        # no approvers record yet: the genesis alone, whose file says when circles was set up
+        o = Owner(os.path.join(tmp, "empty"))
+        out["empty"] = {**served(o), "forms": {"phone": form(o, o.phone, "Alex")}}
+
+        # a rotation of the recovery key: its revocation of the old key counts at once, the new key is valid from it
+        o = Owner(os.path.join(tmp, "rotation"))
+        before = form(o, o.recovery, "Alex")
+        nu = P.new_key()
+        o.commit("approvers", "recovery.rotate", "recovery", new_recovery(o, nu), key=o.recovery)
+        out["rotation"] = {**served(o), "forms": {"old_before": before, "old_after": form(o, o.recovery, "Alex"),
+                                                  "new_after": form(o, nu, "Alex"), "phone": form(o, o.phone, "Alex")}}
+
+        # the same rotation cancelled by a hardware approver: the new key is revoked there, the old one stays revoked
+        o = Owner(os.path.join(tmp, "cancel"))
+        nu = P.new_key()
+        rot = o.commit("approvers", "recovery.rotate", "recovery", new_recovery(o, nu), key=o.recovery)
+        new_between = form(o, nu, "Alex")
+        o.commit("approvers", "recovery.cancel", "recovery:cancel", {"seq": rot.seq})
+        out["cancel"] = {**served(o), "forms": {"new_after": new_between, "old_after": form(o, o.recovery, "Alex"),
+                                                "phone": form(o, o.phone, "Alex")}}
+
+        # an approver.add signed in a batch of decisions: on the chain, applied by no reader
+        o = Owner(os.path.join(tmp, "batch"))
+        stray = P.new_key()
+        leaf = o.change("approvers", "approver.add", f"approver:{P.key_id(P.pub_of(stray))}",
+                        {"key": P.key_id(P.pub_of(stray)), "pub": P.pub_of(stray), "kind": "hardware"})
+        CH.append(o.dir, o.sign(P.DECIDE_BATCH, [leaf]))
+        assert P.key_id(P.pub_of(stray)) not in o.state().approvers
+        out["batch"] = {**served(o), "forms": {"stray": form(o, stray, "Mallory"), "phone": form(o, o.phone, "Alex")}}
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()

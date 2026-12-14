@@ -510,6 +510,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/gate.py", "ROUTES"): "the gate API's routes, their access and handlers: the router (frontdesk/PROTOCOL.md §12)",
     ("frontdesk/proto.py", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §12)",
     ("stack/public/asker/lib.js", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §12)",
+    ("stack/public/asker/lib.js", "GENESIS_COMMITTED"): "field names of the committed genesis (frontdesk/PROTOCOL.md §4), checked against proto.genesis_committed",
+    ("stack/public/asker/lib.js", "RECORD_COMMITTED"): "field names of a committed chain record (frontdesk/PROTOCOL.md §4), checked against chains.committed",
     ("stack/public/asker/app.js", "fmtDate"): "Intl.DateTimeFormat's own option names and values",
     ("stack/public/asker/app.js", "PANELS"): "the page's own element ids",
     ("stack/public/asker/sw.js", "TEXT"): "interface text shown to the user (i18n output): the notice's title and text, generated from frontdesk/core_words.json",

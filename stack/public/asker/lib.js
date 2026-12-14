@@ -254,14 +254,33 @@ export async function verifyPageForm(pf, pub) {
 }
 
 // ── the approver chain, replayed from the pinned genesis ──
-const RECOVERY_DELAY_MS = 24 * 3600 * 1000;
+// What desk-gate serves is the committed forms (PROTOCOL.md §4): the genesis with its `ts` and `salt` replaced by C,
+// and each record with its envelope replaced by C, key, op and heads_approvers. No time and no counter reaches the
+// page, so it checks no counter (that is inside C) and has no clock to wait out a delay with.
+// Both key lists equal frontdesk/proto.py genesis_committed and chains.py committed (tests/test_asker_page_committed.py).
+const GENESIS_COMMITTED = ["C", "approvers", "audit_pub", "blob_sha256", "components", "hmac", "recovery_pub", "v"];
+const RECORD_COMMITTED = ["C", "chain", "heads_approvers", "index", "key", "leaf", "op", "path", "prev", "seq", "sig", "v"];
 
-/** Replays the approvers chain: genesis bytes plus the records' bytes (base64url). Throws ProtoError on anything
- *  that does not verify. Returns {fingerprint, approvers: {key: {pub, kind, added, revokedAt}}, positions, head,
- *  seq, components: {name: pub}}. A revocation anywhere in it counts against a key (the page refuses keys revoked anywhere it has seen). */
+function committedForm(raw, keys, what) {
+  const o = dcborDecode(raw);
+  if (!o || typeof o !== "object" || Array.isArray(o) || Object.keys(o).sort().join() !== keys.join())
+    throw new ProtoError(`${what} is not in its committed form`);
+  if (hex(dcbor(o)) !== hex(raw)) throw new ProtoError(`${what} is not in canonical dCBOR`);
+  return o;
+}
+
+/** Replays the approvers chain: the committed genesis's bytes plus the committed records' (base64url). Throws
+ *  ProtoError on anything that does not verify. Returns {fingerprint, approvers: {key: {pub, kind, added, revokedAt}},
+ *  positions, head, seq, components: {name: pub}}. The fingerprint and every head are sha256 of those bytes. A
+ *  revocation anywhere in it counts against a key (the page refuses keys revoked anywhere it has seen). A recovery
+ *  rotation takes effect 24 hours after a time the page is not given, so the page takes it at once: the old recovery
+ *  key revoked and the new one valid from the rotation, and a cancel revokes the new one where it stands without
+ *  bringing the old one back. Every revocation counts early, none late. A record signed in a batch of
+ *  decisions is checked and linked but applied by no reader (PROTOCOL.md §2), so not here either. */
 export async function replayApprovers(genesisBytes, recordsB64u) {
-  const g = dcborDecode(genesisBytes);
-  if (!g || g.v !== 1 || !Array.isArray(g.approvers)) throw new ProtoError("the genesis has the wrong fields");
+  const g = committedForm(genesisBytes, GENESIS_COMMITTED, "the genesis");
+  if (g.v !== 1 || !Array.isArray(g.approvers))
+    throw new ProtoError("the genesis has the wrong fields");
   const fingerprint = hex(await sha256(genesisBytes));
   const approvers = {};
   for (const a of g.approvers) {
@@ -274,34 +293,31 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
   for (const [name, pub] of Object.entries(g.components || {})) if (typeof pub === "string") components[name] = pub;
   const positions = { [fingerprint]: 0 };
   let head = fingerprint;
-  const ctrs = {};
   const versions = {};
-  const pending = [];
+  const rotations = [];
   let seq = 0;
   for (const rb of recordsB64u) {
     const raw = unb64u(rb);
-    const r = dcborDecode(raw);
     seq += 1;
-    if (!r || r.v !== 1 || r.chain !== "approvers" || r.seq !== seq || r.prev !== head)
+    const r = committedForm(raw, RECORD_COMMITTED, `approvers #${seq}`);
+    if (r.v !== 1 || r.chain !== "approvers" || r.seq !== seq || r.prev !== head)
       throw new ProtoError(`approvers #${seq} is out of place`);
-    const leaf = r.leaf, env = r.env;
+    const leaf = r.leaf;
     if (!leaf || leaf.t !== "change" || leaf.chain !== "approvers" || typeof leaf.body !== "object")
       throw new ProtoError(`approvers #${seq} is not an approvers change`);
-    const ap = positions[env?.heads?.approvers];
+    const ap = positions[r.heads_approvers];
     if (ap === undefined) throw new ProtoError(`approvers #${seq} was signed against an unknown head`);
-    const signer = approvers[env.key];
+    const signer = approvers[r.key];
     if (!signer || signer.added > ap || (signer.revokedAt !== null && signer.revokedAt <= ap))
       throw new ProtoError(`approvers #${seq} is not signed by a valid approver`);
     const root = await merkleRootFrom(await leafHash(leaf), r.index, r.path);
-    const msg = concat(labelFor(env.op), await commitment(env), unhex32(env.heads.approvers), root);
+    const msg = concat(labelFor(r.op), unhex32(r.C), unhex32(r.heads_approvers), root);
     if (!(await verifyRaw(signer.pub, msg, r.sig))) throw new ProtoError(`approvers #${seq}: bad signature`);
-    const c = hex(await commitment(env));
-    ctrs[env.key] ??= {};
-    if (ctrs[env.key][env.ctr] !== undefined && ctrs[env.key][env.ctr] !== c)
-      throw new ProtoError(`approvers #${seq} reuses a counter`);
-    ctrs[env.key][env.ctr] = c;
     if (leaf.base_version !== (versions[leaf.obj] ?? 0)) throw new ProtoError(`approvers #${seq} is stale`);
     versions[leaf.obj] = leaf.base_version + 1;
+    head = hex(await sha256(raw));
+    positions[head] = seq;
+    if (r.op === "asks.decide") continue;           // in a batch of decisions: on the chain, applied by no reader
     const b = leaf.body;
     if (leaf.op === "approver.add") {
       if (b.kind !== "hardware" || (await keyId(b.pub)) !== b.key || approvers[b.key])
@@ -313,25 +329,22 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
       t.revokedAt = seq;
     } else if (leaf.op === "recovery.rotate") {
       if (signer.kind !== "recovery") throw new ProtoError(`approvers #${seq}: a rotation needs the recovery key`);
-      pending.push({ seq, at: env.ts + RECOVERY_DELAY_MS, old: env.key, nu: b.new, cancelled: false });
+      const nu = b.new || {};
+      if (typeof nu.pub !== "string" || (await keyId(nu.pub)) !== nu.key || approvers[nu.key])
+        throw new ProtoError(`approvers #${seq}: a bad new recovery key`);
+      rotations.push({ seq, nu: nu.key });
+      signer.revokedAt = seq;                        // at once: the page cannot tell when the delay ends
+      approvers[nu.key] = { pub: nu.pub, kind: "recovery", added: seq, revokedAt: null };
     } else if (leaf.op === "recovery.cancel") {
-      const p = pending.find((x) => x.seq === b.seq);
-      if (!p || signer.kind !== "hardware") throw new ProtoError(`approvers #${seq}: a bad cancel`);
-      p.cancelled = true;
+      const rot = rotations.find((x) => x.seq === b.seq);
+      if (!rot || signer.kind !== "hardware") throw new ProtoError(`approvers #${seq}: a bad cancel`);
+      if (approvers[rot.nu].revokedAt === null) approvers[rot.nu].revokedAt = seq;
     } else if (leaf.op === "component.add") {
       if (typeof b.name !== "string" || typeof b.pub !== "string") throw new ProtoError(`approvers #${seq}: a bad add`);
       components[b.name] = b.pub;
     } else {
       throw new ProtoError(`approvers #${seq}: ${leaf.op} does not belong here`);
     }
-    head = hex(await sha256(raw));
-    positions[head] = seq;
-  }
-  const now = Date.now();
-  for (const p of pending) {
-    if (p.cancelled || p.at > now) continue;
-    if (approvers[p.old] && approvers[p.old].revokedAt === null) approvers[p.old].revokedAt = p.seq;
-    approvers[p.nu.key] = { pub: p.nu.pub, kind: "recovery", added: p.seq, revokedAt: null };
   }
   return { fingerprint, approvers, components, positions, head, seq };
 }
