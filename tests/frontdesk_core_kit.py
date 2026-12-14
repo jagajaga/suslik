@@ -297,7 +297,7 @@ class Kit:
         body_text = body_text if body_text is not None else card["body"]["text"]
         preview_text = preview_text if preview_text is not None else card["body"]["preview"]
         bsha = P.dhash({"text": body_text})
-        page = {"t": "decision.page", "salt": P.salt(), "ask_sha256": card["question"]["ask_sha256"],
+        page = {"t": "decision.page", "salt": P.salt(), "ask": ask_id, "ask_sha256": card["question"]["ask_sha256"],
                 "body_sha256": bsha, "to": to, "heads_approvers": self.owner.state().heads["approvers"]}
         sender = {"t": "decision.sender", "salt": P.salt(), "ask": ask_id,
                   "ask_sha256": card["question"]["ask_sha256"], "do": "send", "kind": kind, "card_sha256": sha,

@@ -1184,8 +1184,9 @@ POST /api/v1/asks/decisions      signed: op "asks.decide" (PROTOCOL.md §3 and �
    "applied": {...}, "words": Words}
 ```
 
-One envelope holds one or more decisions, two leaves each (`decision.page`, `decision.sender`), with `to:
-{channel: "link", asker, person}`. Only a single card's decision may carry change leaves: a Remember (`policy.widen`,
+One envelope holds one or more decisions, two leaves each (`decision.page`, `decision.sender`), with `to: {channel:
+"link", asker, person}`. Both leaves name the card's ask id as `ask` (PROTOCOL.md §3); a page leaf naming another ask,
+or none, is refused as `bad_leaf`. Only a single card's decision may carry change leaves: a Remember (`policy.widen`,
 whose leaf hash is the sender leaf's `widen`), "Send at this precision once" (`policy.widen` with `once: true`), or
 "No AI reads this" (`parse.substitute`). `kind: "owner"` bodies are signed one at a time, after their check (below).
 `kind: "refusal"` is the polite no (the card item's `refusal`, re-rendered by the sender). `parts` on the sender leaf

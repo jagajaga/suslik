@@ -590,7 +590,7 @@ def batch(scene, specs, env=None):
     env = env or w.envelope("asks.decide")
     leaves = []
     for ask, sha, kind, body, preview, fields in specs:
-        page = {"t": "decision.page", "salt": w.b64("bp"), "ask_sha256": sha, "body_sha256": CN.body_sha256(body),
+        page = {"t": "decision.page", "salt": w.b64("bp"), "ask": ask, "ask_sha256": sha, "body_sha256": CN.body_sha256(body),
                 "to": to, "heads_approvers": env["heads"]["approvers"]}
         leaves += [page, {"t": "decision.sender", "salt": w.b64("bs"), "ask": ask, "ask_sha256": sha, "do": "send",
                           "kind": kind, "card_sha256": "cc" * 32, "to": to, "body_sha256": CN.body_sha256(body),
@@ -709,7 +709,7 @@ def test_a_change_leaf_from_a_batch_never_takes_effect(scene):
     to = {"channel": "link", "asker": ASKER, "person": PERSON}
 
     def card(st, n):
-        page = {"t": "decision.page", "salt": w.b64("pg"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+        page = {"t": "decision.page", "salt": w.b64("pg"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
                 "to": to, "heads_approvers": st.heads["approvers"]}
         return [page, {"t": "decision.sender", "salt": w.b64("sd"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32,
                        "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": "ab" * 32,
@@ -774,7 +774,7 @@ def test_a_substitute_parse_counts_only_beside_its_own_card(scene):
                                                                                 "lang": "en"}})
     base = scene.item(asks=asks)
     body = check(scene, base).body
-    fill = [{"t": "decision.page", "salt": scene.w.b64(f"f{i}"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+    fill = [{"t": "decision.page", "salt": scene.w.b64(f"f{i}"), "ask": f"ak_f{i}", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
              "to": {"channel": "link", "asker": ASKER, "person": PERSON},
              "heads_approvers": scene.w.state().heads["approvers"]} for i in range(3)]
     for extra, op, want in (([sub], P.DECIDE_ONE, "ok"), (fill + [sub], P.DECIDE_ONE, "ok"),
@@ -870,6 +870,21 @@ def test_the_decision_envelope_and_its_two_leaves_are_checked(scene):
     assert check(scene, {**item, "decision": moved}).code == "bad_signature"
 
 
+def test_the_page_leaf_names_the_ask_the_answer_is_for(scene):
+    """PROTOCOL §3: the page leaf carries the ask id. A page leaf naming another ask, or none, is refused even when
+    the sender leaf and the item agree; the true one goes."""
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+
+    def dec(**page_fields):
+        return scene.w.decision("ak_1", scene.ask_sha, to, "template", body, preview, page_fields=page_fields)
+    assert check(scene, {**item, "decision": dec(ask="ak_2")}).code == "page_leaf_mismatch"
+    assert check(scene, {**item, "decision": dec(ask=None)}).code == "page_leaf_mismatch"
+    assert check(scene, {**item, "decision": dec(extra="x")}).code == "bad_leaf"
+    assert check(scene, {**item, "decision": dec()}).ok
+
+
 def test_a_decision_for_another_ask_or_a_change_leaf_of_another_ask_is_refused(scene):
     item = scene.item()
     body, preview = rendered(scene, item)
@@ -900,12 +915,12 @@ def test_a_change_record_in_a_batch_keeps_every_decision_of_it_from_sending(scen
     st = w.state()
     env = w.envelope("asks.decide", heads=dict(st.heads))
     to = {"channel": "link", "asker": ASKER, "person": PERSON}
-    page0 = {"t": "decision.page", "salt": w.b64("p0"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32, "to": to,
+    page0 = {"t": "decision.page", "salt": w.b64("p0"), "ask": "ak_x", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32, "to": to,
              "heads_approvers": st.heads["approvers"]}
     snd0 = {"t": "decision.sender", "salt": w.b64("s0"), "ask": "ak_x", "ask_sha256": "ab" * 32, "do": "send",
             "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": "ab" * 32,
             "preview_sha256": "ab" * 32, "page_leaf": P.leaf_hash(page0).hex()}
-    page = {"t": "decision.page", "salt": w.b64("p1"), "ask_sha256": scene.ask_sha,
+    page = {"t": "decision.page", "salt": w.b64("p1"), "ask": "ak_1", "ask_sha256": scene.ask_sha,
             "body_sha256": CN.body_sha256(body), "to": to, "heads_approvers": st.heads["approvers"]}
     snd = {"t": "decision.sender", "salt": w.b64("s1"), "ask": "ak_1", "ask_sha256": scene.ask_sha, "do": "send",
            "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": CN.body_sha256(body),
@@ -1144,7 +1159,7 @@ def sign_in_batch(w, chain, op, obj, body):
     to = {"channel": "link", "asker": ASKER, "person": PERSON}
     leaves = []
     for n in range(2):
-        page = {"t": "decision.page", "salt": w.b64("pg"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+        page = {"t": "decision.page", "salt": w.b64("pg"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
                 "to": to, "heads_approvers": st.heads["approvers"]}
         leaves += [page, {"t": "decision.sender", "salt": w.b64("sd"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32,
                           "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to,

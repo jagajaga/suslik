@@ -190,6 +190,10 @@ def sender_vectors() -> dict:
         cases.append(("a decision moved to another asker",
                       item(w.decision("ak_1", ask_sha, {**to, "asker": "as_eve"}, "template", body, preview)), {},
                       NOW))
+        cases.append(("a page leaf naming another ask", item(w.decision("ak_1", ask_sha, to, "template", body, preview,
+                                                                        page_fields={"ask": "ak_2"})), {}, NOW))
+        cases.append(("an answer signed for another ask", item(w.decision("ak_2", ask_sha, to, "template", body,
+                                                                          preview)), {}, NOW))
         cases.append(("another channel", item(w.decision("ak_1", ask_sha, {**to, "channel": "group"}, "template",
                                                          body, preview)), {}, NOW))
         forged = copy.deepcopy(good)
@@ -232,7 +236,7 @@ def sender_vectors() -> dict:
         env = w.envelope(P.DECIDE_BATCH)
         leaves = []
         for ask in ("ak_1", "ak_2"):
-            page = {"t": "decision.page", "salt": w.b64("bp"), "ask_sha256": ask_sha, "body_sha256": CN.body_sha256(body),
+            page = {"t": "decision.page", "salt": w.b64("bp"), "ask": ask, "ask_sha256": ask_sha, "body_sha256": CN.body_sha256(body),
                     "to": to, "heads_approvers": env["heads"]["approvers"]}
             leaves += [page, {"t": "decision.sender", "salt": w.b64("bs"), "ask": ask, "ask_sha256": ask_sha,
                               "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to,
