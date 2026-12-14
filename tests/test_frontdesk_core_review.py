@@ -257,6 +257,28 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     assert found == []
 
 
+def test_a_decision_is_good_for_24_hours_up_to_its_slot(kit):
+    """The senders refuse a decision older than 24 hours at its slot (decision_expired), so desk-core never queues one
+    that would be: a second either side of the edge, and the same edge at the time it is posted."""
+    import sender as SND
+    from core_desk import DAY_MS
+    from test_frontdesk_core import sender_state
+    a = ready_ask(kit)
+    kit.desk.rng = type("Mid", (), {"randrange": staticmethod(lambda n: n // 2)})()      # a known slot
+    slot = D.next_slot(kit.desk, kit.desk.db.one("SELECT received_at FROM asks WHERE id=?", a)["received_at"])
+    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=slot - DAY_MS - 1000)
+    assert out["results"][0]["state"] == "refused" and out["results"][0]["code"] == "expired", out
+    assert answers(kit, a) == []
+    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=NOW - DAY_MS - 1000)
+    assert s == 422 and out["code"] == "expired", out
+    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=slot - DAY_MS + 1000)
+    assert out["results"][0]["state"] == "queued" and out["results"][0]["slot_at"] == slot, out
+    (it,) = answers(kit, a)
+    kit.clock.t = slot
+    res = SND.check_outbound(it, sender_state(kit, a), SND.Ledger(), slot)
+    assert res.ok, res.code
+
+
 def _poll(kit, after):
     s, ob = kit.call("GET", "/v1/outbound", query={"after": str(after), "wait": "0"}, router=kit.gate)
     assert s == 200, ob

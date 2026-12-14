@@ -61,6 +61,7 @@ class Kit:
         self.dir = str(tmp / "circles")
         self.clock = Clock()
         self.owner = Owner(self.dir, components=COMPONENTS, now_ms=NOW - 86400_000)
+        self.owner.clock = self.clock     # the genesis a day back; every envelope signed at the test's own time
         _write_key(self.dir, "desk-core", self.owner.comp_keys["desk-core"])
         self.parse = parse or {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-22"},
                                          "slot": None, "topic": None}], "about": "owner", "lang": "en"}

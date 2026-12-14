@@ -20,6 +20,7 @@ class Owner:
         self.comp_keys = {c: P.new_key() for c in components}
         self.ctr = {}
         self.now_ms = now_ms or int(time.time() * 1000)
+        self.clock = None                 # a test's clock, when it has one: envelopes are signed at its time
         self.secret = os.urandom(16)
         g = {"v": 1,
              "approvers": [{"key": P.key_id(P.pub_of(self.phone)), "pub": P.pub_of(self.phone), "kind": "hardware"},
@@ -44,7 +45,7 @@ class Owner:
         key = key or self.phone
         kid = P.key_id(P.pub_of(key))
         self.ctr[kid] = self.ctr.get(kid, 0) + 1
-        return {"salt": P.salt(), "id": os.urandom(10).hex(), "op": op, "ts": ts or self.now_ms,
+        return {"salt": P.salt(), "id": os.urandom(10).hex(), "op": op, "ts": ts or (self.clock() if self.clock else self.now_ms),
                 "nonce": P.salt(), "key": kid, "ctr": self.ctr[kid] if ctr is None else ctr,
                 "heads": heads or dict(self.state().heads)}
 

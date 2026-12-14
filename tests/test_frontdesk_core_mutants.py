@@ -113,6 +113,8 @@ MUTANTS = [
      '    prev["sealed"].append(P.seal(desk.state().audit_pub, "digest", P.dcbor(part)))',
      '    prev["sealed"].append(P.b64u(P.dcbor(part)))', REVIEW, "phase_3_day"),
     ("a sent ask's question stays", "core_sched.py", "    drop_sent(desk, now)\n", "", REVIEW, "phase_3_day"),
+    ("a decision past 24 hours at its slot is queued", "core_decide.py",
+     '    if not group and slot > env["ts"] + DECISION_VALID_MS:', "    if False:", REVIEW, "24_hours"),
     ("an owner body waits in check-in/ for the app", "core_sched.py", "        D._collect_verdict(desk, c[\"ask\"], c)",
      "        pass", REVIEW, "never_sit"),
     ("the replay key is the signature's bytes", "assertion.py",

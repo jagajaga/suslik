@@ -211,6 +211,8 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
         # §7.2: decisions in a digest go with its automatic answers, at its release moment (never under 10 minutes
         # after the ask)
         slot = max(held_to, r["received_at"] + MIN_SLOT_DELAY_MS)
+    if not group and slot > env["ts"] + DECISION_VALID_MS:
+        return res("refused", "expired")         # the senders would refuse it at its slot as decision_expired
     item = _answer_item(desk, env, s, page, signed, eff, o, slot, checked, pending)
     rows_obj = item.pop("_rows_obj")                     # desk-core's own, for the released log; never on the wire
     if group:
