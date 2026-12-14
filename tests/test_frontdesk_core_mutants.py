@@ -5,9 +5,11 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from cpus import usable_cpus
 
 ROOT = Path(__file__).resolve().parent.parent
 FD = ROOT / "frontdesk"
@@ -838,19 +840,78 @@ def run_copy(tmp_path, tests, k=None):
                           timeout=900)
 
 
-@pytest.mark.parametrize("tests", [CORE, PEERS, GEN, REVIEW, ENTRY, RULES])
-def test_the_unbroken_copy_passes(tmp_path, tests):
-    copy_tree(tmp_path)
-    r = run_copy(tmp_path, tests)
-    assert r.returncode == 0, r.stdout[-3000:]
+UNBROKEN = (CORE, PEERS, GEN, REVIEW, ENTRY, RULES)
+# mutants per test, run side by side, each in its own copy and its own pytest process, and their chunks dealt to
+# PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its shards: one
+# after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py likewise)
+CHUNK = 8
+CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
+PARTS = 3
 
 
-@pytest.mark.parametrize("what, file, text, repl, tests, k", MUTANTS, ids=[m[0] for m in MUTANTS])
-def test_mutant_is_caught(tmp_path, what, file, text, repl, tests, k):
-    copy_tree(tmp_path)
-    path = tmp_path / "frontdesk" / file
+def part(i: int) -> list:
+    """The chunks of the i-th file, every PARTS-th: each file gets mutants from every part of the table."""
+    return [pytest.param(c, id=f"{c}: {CHUNKS[c][0][0]}") for c in range(i, len(CHUNKS), PARTS)]
+
+
+def _workers(n: int) -> int:
+    return max(1, min(8, usable_cpus(), n))         # the CPUs this job has, never the host's count
+
+
+def _mutate_and_run(dest: Path, mutant) -> tuple[str, int, str]:
+    """('count', n, '') when the text is not in its file exactly once; else ('ran', caught, output tail)."""
+    what, file, text, repl, tests, k = mutant
+    dest.mkdir()
+    copy_tree(dest)
+    path = dest / "frontdesk" / file
     src = path.read_text(encoding="utf-8")
-    assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
+    if src.count(text) != 1:
+        return "count", src.count(text), ""
     path.write_text(src.replace(text, repl), encoding="utf-8")
-    r = run_copy(tmp_path, tests, k)
-    assert r.returncode == 1 and " failed" in r.stdout, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"
+    r = run_copy(dest, tests, k)
+    shutil.rmtree(dest, ignore_errors=True)
+    return "ran", int(r.returncode == 1 and " failed" in r.stdout), r.stdout[-2000:]
+
+
+def test_mutant_names_are_unique():
+    assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
+
+
+def test_every_unbroken_copy_passes(tmp_path):
+    def one(i):
+        dest = tmp_path / f"u{i}"
+        dest.mkdir()
+        copy_tree(dest)
+        return run_copy(dest, UNBROKEN[i])
+    with ThreadPoolExecutor(max_workers=_workers(len(UNBROKEN))) as ex:
+        got = list(ex.map(one, range(len(UNBROKEN))))
+    failed = [f"{t}\n{r.stdout[-3000:]}" for t, r in zip(UNBROKEN, got) if r.returncode != 0]
+    assert not failed, "\n\n".join(failed)
+
+
+def test_every_chunk_is_in_exactly_one_part():
+    import glob
+    dealt = sorted(p.values[0] for i in range(PARTS) for p in part(i))
+    assert dealt == list(range(len(CHUNKS)))
+    here = os.path.dirname(os.path.abspath(__file__))
+    files = sorted(os.path.basename(f) for f in glob.glob(os.path.join(here, "test_frontdesk_core_mutants*.py")))
+    assert files == ["test_frontdesk_core_mutants.py"] + [f"test_frontdesk_core_mutants_{i + 1}.py"
+                                                          for i in range(1, PARTS)]
+    for i, f in enumerate(files[1:], 1):
+        with open(os.path.join(here, f), encoding="utf-8") as fh:
+            assert f"C.part({i})" in fh.read(), f
+
+
+def catch(tmp_path, chunk):
+    mutants = CHUNKS[chunk]
+    with ThreadPoolExecutor(max_workers=_workers(len(mutants))) as ex:
+        got = list(ex.map(lambda im: _mutate_and_run(tmp_path / f"m{im[0]}", im[1]), enumerate(mutants)))
+    miscounted = [f"{m[0]} ({m[1]}: {n} times)" for m, (kind, n, _) in zip(mutants, got) if kind != "ran"]
+    survived = [f"{m[0]}\n{out}" for m, (kind, caught, out) in zip(mutants, got) if kind == "ran" and not caught]
+    assert not miscounted, "the mutant's text is not in its file exactly once: " + "; ".join(miscounted)
+    assert not survived, "no test caught: " + "\n\n".join(survived)
+
+
+@pytest.mark.parametrize("chunk", part(0))
+def test_mutants_are_caught(tmp_path, chunk):
+    catch(tmp_path, chunk)
