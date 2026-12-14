@@ -30,8 +30,10 @@ cannot break the server or the apps someone relies on every day.
 Experimental is kept close to `main`, so that a feature which graduates needs little rework and the trial runs
 on today's code:
 
-1. Once a day (and by hand), CI merges `main` into `experimental` in a scratch branch, with a merge commit:
-   never a rebase, never a force push, so the history the features are built on stays put.
+1. About once a day (and by hand), CI merges `main` into `experimental` in a scratch branch, with a merge commit:
+   never a rebase, never a force push, so the history the features are built on stays put. The daily schedule
+   cannot be relied on (GitHub fires it hours late, or not at all), so a green push to `main` starts the merge
+   too, once the oldest commit of `main` that `experimental` lacks is 20 hours old.
 2. If the merge conflicts, nothing moves: an issue names the conflicting files, and someone resolves them in a
    pull request onto `experimental`.
 3. If it merges cleanly, the full test run checks the merged commit, exactly as it checks a pull request.
@@ -46,7 +48,7 @@ on today's code:
 | push to `main` | `test.yml` in full | upstream: the release-draft build as a pre-release `vX.Y.Z` (never latest) |
 | `promote.yml` by hand | nothing is built | stable: an upstream build becomes the full release, latest |
 | push to `experimental` | `test.yml` in full, then `experimental.yml` | experimental: every image of the stack for linux/amd64, scanned and pushed by digest, and a pre-release `exp-N` with `images.lock`, `images.inputs` and `SHA256SUMS` (no setup page, no tarball: nobody installs an experimental build from scratch) |
-| daily | `experimental.yml` | `main` merged into `experimental`, as above |
+| daily, or a green push to `main` once `experimental` lags it by 20 hours | `experimental.yml` | `main` merged into `experimental`, as above |
 
 The experimental images are built for amd64 only and from the build cache, unlike a release's (both
 architectures, from scratch): they run on one known machine and are replaced by the next push. Like an upstream
