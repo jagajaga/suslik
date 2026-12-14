@@ -83,7 +83,9 @@ def run_copy(tmp_path, tests, mutate=None):
     shutil.copy(ROOT / "pytest.ini", tmp_path / "pytest.ini")
     if mutate:
         mutate(tmp_path)
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    # the copy runs only its own file: never the outer run's selection or shard (PYTEST_ADDOPTS, PYTEST_SHARD)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", str(tmp_path / "tests" / tests)],
                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
 
@@ -103,4 +105,5 @@ def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
         assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
         p.write_text(src.replace(text, repl), encoding="utf-8")
     r = run_copy(tmp_path, tests, mutate)
-    assert r.returncode != 0, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"
+    # 1: a test failed. Not 5 (nothing collected) or an error of the harness, which would catch nothing
+    assert r.returncode == 1, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"
