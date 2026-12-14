@@ -104,6 +104,33 @@ def test_a_refused_count_reaches_desk_core_as_the_hash_alone_once_a_day(w):
     assert _reports(w) == [{"type": "cred_count", "cred_sha256": sess["cred"]}]
 
 
+
+class _NoDevices:
+    """desk-core's store as its count check reads it: no device by that hash, so the check only judges the shape."""
+    def one(self, *a):
+        return None
+
+
+def test_what_desk_core_is_told_is_the_shape_its_check_takes(w):
+    """The report as it goes over the wire to desk-core is exactly {type: "cred_count", cred_sha256: <64 lowercase
+    hex>}, anything else being desk-core's 400 bad_cred_count (PROTOCOL.md §12). Where desk-core's own check is in the
+    tree (#140), the very body desk-gate sent goes through it as well."""
+    import re
+    auth, sess, _ = w.register()
+    _login(w, auth, 5)
+    with pytest.raises(G.Refuse):
+        _login(w, auth, 5)
+    w.gate.push_inbound()
+    sent = w.core.got[-1]
+    assert set(sent) == {"type", "cred_sha256"} and sent["type"] == "cred_count"
+    assert isinstance(sent["cred_sha256"], str) and re.fullmatch(r"[0-9a-f]{64}", sent["cred_sha256"])
+    try:
+        import core_desk
+    except ImportError:
+        return                                         # desk-core is not on this branch until #140 is in its base
+    assert core_desk.Desk._cred_count(type("D", (), {"db": _NoDevices()})(), sent) == {"ok": True}
+
+
 def test_a_store_from_before_gains_the_count_at_zero(tmp_path):
     path = str(tmp_path / "gate.db")
     db = sqlite3.connect(path)
