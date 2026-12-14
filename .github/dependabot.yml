@@ -6,7 +6,7 @@
 #   docker           FROM lines (tag and digest) of every Dockerfile
 #   docker-compose   image: lines (tag and digest) of stack/compose.yml
 #   pip              requirements*.in and their hashed lock files
-#   gomod            the two Go tools of the Telegram backup
+#   gomod            the two Go tools of the Telegram backup, and the edge's Caddy (stack/public-edge)
 # By hand: the gateway base (an ARG default, also written in stack/compose.yml), rclone and
 # tdl (version + checksum), the LiveSync bridge commit. `scripts/pins.py check` fails CI when
 # such an edit leaves two places disagreeing.
@@ -43,6 +43,7 @@ updates:
       - /stack/gateway
       - /stack/scheduler
       - /frontdesk
+      - /stack/public-edge
       - /stack/sync/bridge
       - /suslik
     schedule: { interval: weekly, day: monday }
@@ -119,6 +120,17 @@ updates:
       - /telegram-backup/tools/tdl
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "chore(telegram-backup)" }
+    groups:
+      go:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # The edge's Caddy and its rate limiter (stack/public-edge/go.mod): Caddy moves with the caddy image tags (docker
+  # above), one pull request each; the modules under it come grouped.
+  - package-ecosystem: gomod
+    directory: /stack/public-edge
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "chore(public-edge)" }
     groups:
       go:
         patterns: ["*"]

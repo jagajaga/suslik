@@ -67,3 +67,17 @@ healthcheck, `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `
 `draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`, `check-out/`,
 `calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys), `day-signer/`,
 `desk-export/`.
+
+## The edges' rate limit (public-edge, desk-edge)
+
+- Image: `stack/public-edge` (Caddy 2.11.9 and `github.com/mholt/caddy-ratelimit`, both pinned in its go.mod and
+  go.sum; builder and runtime by digest), used by public-edge and by an experimental instance's desk-edge.
+- The limit: one `rate_limit` zone on `/v1/*` in the shared `asker_page` snippet, keyed on `{client_ip}`; 429 answers
+  `{"error":"rate"}`, which the page words as `asker.rate`. `tests/test_public_edge_live.py` proves it on the built
+  image (CI's image job).
+- `trusted_proxies static <STACK_NET>.113/32` with `trusted_proxies_strict`: on desk-edge always, on public-edge only
+  with `SUSLIK_TLS=external`, never when public-edge faces the internet itself. `<STACK_NET>.113` is the `public`
+  network's gateway, the address a request from the host's loopback arrives from through Docker's port forward:
+  measured on Docker 29.10 with the userland proxy on (the default). With `userland-proxy: false`: not measured.
+- Any process on the host that can reach desk-edge's loopback port (`EXPERIMENTAL_ASKER_PORT`) can set
+  X-Forwarded-For and so pick the address it is counted as. That is accepted: the host is trusted (§3).

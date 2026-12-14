@@ -7,17 +7,35 @@
 	admin off
 	auto_https off
 	persist_config off
+	# Every request comes through Docker's port forward from the machine's own Caddy, so from the `public` network's
+	# gateway (EDGE_UPSTREAM: compose sets it, scripts/stack-init.py edge_upstream() names the same address, measured):
+	# believe X-Forwarded-For from that one hop only, read right to left, so the rate limit counts each asker, not the
+	# front door. Any process on the host that reaches the loopback port can set that header; the host is trusted.
+	servers {
+		trusted_proxies static {$EDGE_UPSTREAM}
+		trusted_proxies_strict
+		client_ip_headers X-Forwarded-For
+	}
 }
 
 (asker_page) {
 	handle /v1/* {
-		reverse_proxy desk-gate:8790 {
-			header_down Content-Type application/json
-			header_down X-Content-Type-Options nosniff
-			header_down Content-Security-Policy "sandbox; default-src 'none'"
-			header_down Cache-Control no-store
-			header_down -Service-Worker-Allowed
-			header_down -Server
+		route {
+			rate_limit {
+				zone asker {
+					key {client_ip}
+					events 600
+					window 10m
+				}
+			}
+			reverse_proxy desk-gate:8790 {
+				header_down Content-Type application/json
+				header_down X-Content-Type-Options nosniff
+				header_down Content-Security-Policy "sandbox; default-src 'none'"
+				header_down Cache-Control no-store
+				header_down -Service-Worker-Allowed
+				header_down -Server
+			}
 		}
 	}
 	@page path / /index.html /style.css /lib.js /words.js /app.js /sw.js
@@ -37,6 +55,13 @@
 	}
 	handle {
 		respond 404
+	}
+	handle_errors 429 {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header Cache-Control no-store
+		respond `{"error":"rate"}` 429
 	}
 	handle_errors {
 		header Content-Type application/json

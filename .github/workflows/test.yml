@@ -557,6 +557,14 @@ jobs:
           BASE: ${{ matrix.image.base }}
           SCAN_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
         run: scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"
+      # The asker site's one rate limit (docs/CIRCLES.md §9.1) on the image just built, with the real configurations:
+      # each asker counted apart behind the trusted hop, a forged X-Forwarded-For ignored (stdlib only, no pytest)
+      - name: The edge's rate limit, live
+        if: matrix.image.name == 'public-edge'
+        timeout-minutes: 10
+        env:
+          EDGE_IMAGE: scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 tests/test_public_edge_live.py
       - name: Remove this run's scan image
         if: always()
         timeout-minutes: 2

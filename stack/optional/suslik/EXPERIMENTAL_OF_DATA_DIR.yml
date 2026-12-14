@@ -96,7 +96,11 @@ services:
   # and proxies it to this port on the loopback; this serves the static page and forces the headers on /v1/*
   # (stack/public/asker-edge.Caddyfile). EXPERIMENTAL_ASKER_PORT: the loopback port, set on the machine.
   desk-edge:
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    build:
+      context: ./stack/public-edge
+      labels:
+        me.jagajaga.suslik.keep: "true"            # stack/compose.yml's x-image-labels: an image prune keeps it
+    image: ${IMAGE_PREFIX:-mybot}/public-edge:${IMAGE_TAG:-latest}
     profiles: ["experimental-circles"]
     restart: unless-stopped
     security_opt:
@@ -106,6 +110,9 @@ services:
     environment:
       XDG_CONFIG_HOME: /tmp/config
       XDG_DATA_HOME: /tmp/data
+      # the one hop it believes X-Forwarded-For from: the `public` network's gateway, where Docker's port forward from
+      # the machine's own Caddy arrives (measured; scripts/stack-init.py edge_upstream() is the same address)
+      EDGE_UPSTREAM: ${STACK_NET:-10.213.7}.113/32
     volumes:
       - ./stack/public/asker-edge.Caddyfile:/etc/caddy/Caddyfile:ro
       - ./stack/public/asker:/srv/asker:ro

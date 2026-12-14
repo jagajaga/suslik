@@ -194,6 +194,10 @@ def docs_tests(changed: list[str], root: str = None) -> list[str]:
 # A change to any of these rebuilds and rescans every image.
 IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scripts/ci-image-scan.sh",
                "scripts/pins.py"}
+# Files outside an image's context that its image job also tests, on the image it has just built: the edge's
+# configurations and the live rate-limit test (test.yml, job image, tests/test_public_edge_live.py).
+IMAGE_ALSO = {"public-edge": ("stack/public/Caddyfile.tmpl", "stack/public/asker-edge.Caddyfile",
+                              "tests/test_public_edge_live.py")}
 
 
 def area(path: str) -> str:
@@ -249,7 +253,8 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     prior = {i["name"]: i for i in (base_images or [])}
     every_image = any(p in IMAGE_FILES for p in changed)
     images = [i for i in head_images
-              if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)]
+              if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)
+              or any(p in IMAGE_ALSO.get(i["name"], ()) for p in changed)]
     light = bool(areas) and areas <= LIGHT_AREAS and not ci
     pytests = docs_tests([p for p in changed if area(p) == "docs"]) if light and "docs" in areas else []
     if len(pytests) > DOCS_TESTS_MAX:       # most of the suite: its shards are quicker than one job

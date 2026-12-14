@@ -504,7 +504,11 @@ services:
   # TLS terminator that already holds the name.
   public-edge:
     <<: *hardening
-    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    # stock Caddy plus the asker site's rate limiter (stack/public-edge: pinned modules, the same Caddy release and base)
+    build:
+      context: ./stack/public-edge
+      labels: *image-labels
+    image: ${IMAGE_PREFIX:-mybot}/public-edge:${IMAGE_TAG:-latest}
     profiles: ["public"]
     restart: unless-stopped
     volumes:

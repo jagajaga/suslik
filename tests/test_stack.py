@@ -358,7 +358,12 @@ def test_only_the_two_proxies_publish_ports():
     pub = SERVICES["public-edge"]
     assert pub["ports"] == ["${PUBLIC_HTTP_BIND:-80}:80", "${PUBLIC_HTTPS_BIND:-443}:443"]
     assert pub["profiles"] == ["public"] and set(pub["networks"]) == {"public", "desk-public"}
-    assert pub["image"] == SERVICES["edge"]["image"] and pub["cap_drop"] == ["ALL"] and pub["cap_add"] == ["NET_BIND_SERVICE"]
+    assert pub["cap_drop"] == ["ALL"] and pub["cap_add"] == ["NET_BIND_SERVICE"]
+    # the same Caddy as the other proxy, built with the rate limiter: its runtime is that proxy's image, by digest
+    assert pub["image"] == "${IMAGE_PREFIX:-mybot}/public-edge:${IMAGE_TAG:-latest}"
+    assert pub["build"] == {"context": "./stack/public-edge", "labels": {KEEP_LABEL: "true"}}
+    df = open(os.path.join(ROOT, "stack", "public-edge", "Dockerfile"), encoding="utf-8").read()
+    assert f"\nFROM {SERVICES['edge']['image']}\n" in df
     assert pub["restart"] == "unless-stopped"
     assert STACK["networks"]["public"].get("internal") is not True
 
@@ -1947,7 +1952,7 @@ def test_the_asker_site_comes_with_circles_and_a_name_and_forces_its_headers():
         assert want in snip, want
     assert "script-src 'self'" in snip and "unsafe" not in snip
     # the access log: 7 days on the tmpfs, no query string, no cookie
-    assert "roll_keep_for 168h" in on and "/var/log/asker/access.log" in on and "request>uri regexp [?#].*$ \"\"" in on
+    assert "/var/log/asker/access.log" in on and "request>uri regexp [?#].*$ \"\"" in on
     assert "request>headers>Cookie delete" in on
     assert "tmpfs" in SERVICES["public-edge"] and SERVICES["public-edge"]["tmpfs"][0].startswith("/var/log/asker:")
     assert "./stack/public/asker:/srv/asker:ro" in SERVICES["public-edge"]["volumes"]
@@ -1989,6 +1994,100 @@ def test_the_edge_takes_exactly_the_asker_hosts_desk_gate_serves(host):
         built = False
     assert built is serves, host
     assert serves is (host in ("ask.example.org", "a-1.b2.example.org", "x.y", "ask.example.o-g")), host
+
+
+def _block(text, opener):
+    """The lines of the Caddyfile block that `opener` (a line's stripped text) opens, its own braces balanced."""
+    lines = text.splitlines()
+    start = [i for i, l in enumerate(lines) if l.strip() == opener]
+    assert len(start) == 1, opener
+    depth, out = 0, []
+    for line in lines[start[0]:]:
+        depth += line.count("{") - line.count("}")
+        out.append(line.strip())
+        if depth == 0:
+            return out[1:-1]
+
+
+ACCESS_LOG_DAYS = 7          # docs/CIRCLES.md §13 and §14.2: the asker site's access log, at most 7 days
+
+
+def _hours(v):
+    assert re.fullmatch(r"\d+h", v), v
+    return int(v[:-1])
+
+
+def test_the_asker_access_log_is_kept_by_time_and_fits_its_tmpfs():
+    """Review low on #131: kept by time, never past the design's days, and never larger than its tmpfs. The writer
+    rolls at midnight (roll_at, roll_interval: a fixed hour, with no write needed) and deletes rolled files older than
+    roll_keep_for when it rolls and when it starts. A rolled file holds up to one interval of entries and waits up to
+    one more for the next roll, so the oldest entry it can keep is roll_keep_for + 2 intervals old."""
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    opts = dict(l.split(None, 1) for l in _block(on, "output file /var/log/asker/access.log {"))
+    assert opts["roll_at"] == "00:00" and _hours(opts["roll_interval"]) == 24
+    assert _hours(opts["roll_keep_for"]) + 2 * _hours(opts["roll_interval"]) <= ACCESS_LOG_DAYS * 24
+    assert "roll_disabled" not in opts and "roll_uncompressed" not in opts
+    # every file it may keep at once: the rolled ones, the live one and one being compressed, at their largest
+    size_mib = int(re.fullmatch(r"(\d+)MiB", opts["roll_size"]).group(1))
+    tmpfs = [t for t in SERVICES["public-edge"]["tmpfs"] if t.startswith("/var/log/asker:")]
+    assert len(tmpfs) == 1
+    tmpfs_mb = int(re.search(r"size=(\d+)m\b", tmpfs[0]).group(1))
+    assert (int(opts["roll_keep"]) + 2) * size_mib * 2 ** 20 <= tmpfs_mb * 10 ** 6
+
+
+def _limit(text):
+    """The asker site's one rate limit: (key, events, window in seconds)."""
+    zones = [i for i, l in enumerate(text.splitlines()) if l.strip().startswith("zone ")]
+    assert len(zones) == 1 and text.count("rate_limit {") == 1
+    opts = dict(l.split(None, 1) for l in _block(text, text.splitlines()[zones[0]].strip()))
+    window = re.fullmatch(r"(\d+)([smh])", opts["window"])
+    return opts["key"], int(opts["events"]), int(window.group(1)) * {"s": 1, "m": 60, "h": 3600}[window.group(2)]
+
+
+def test_the_asker_api_has_one_fixed_limit_at_the_edge_above_every_budget():
+    """The circles design §9.1: one fixed limit at the edge, the same for every asker, set above every budget so it
+    reveals no policy. Per client address (never the hop in front), on the API, answered with the gate's own `rate`
+    error, which the page words from the shared words (asker.rate)."""
+    import gate
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    snip = _snippet(on)
+    key, events, window_s = _limit(snip)
+    assert key == "{client_ip}"
+    # above desk-gate's own per-session limit, rate and count, with room for a household behind one address
+    assert events >= 5 * gate.RATE_MAX and events / window_s >= 5 * gate.RATE_MAX / gate.RATE_WINDOW_S
+    # inside the API's route, before desk-gate is reached; never on the page's static files
+    api = _block(snip, "handle /v1/* {")
+    assert api[0] == "route {" and api[1] == "rate_limit {" and any(l.startswith("reverse_proxy ") for l in api)
+    assert "rate_limit {" not in "\n".join(_block(snip, "handle @page {"))
+    limited = _block(snip, "handle_errors 429 {")
+    assert "respond `{\"error\":\"rate\"}` 429" in limited and gate.ERRORS["rate"] == 429
+    assert "header Content-Security-Policy \"sandbox; default-src 'none'\"" in limited
+    words = json.load(open(os.path.join(ROOT, "frontdesk", "core_words.json"), encoding="utf-8"))
+    assert "asker.rate" in json.dumps(words)
+    # the other errors still read as the front desk being down
+    assert "respond `{\"error\":\"down\"}` 503" in _block(snip, "handle_errors {")
+
+
+def test_the_experimental_edge_believes_the_forwarded_address_from_the_one_measured_hop_only():
+    """desk-edge sits behind the machine's own Caddy, reached through Docker's port forward on the loopback, which
+    arrives from the `public` network's gateway (measured on Docker 29 with the userland proxy). It trusts that one
+    address, the one public-edge trusts behind a terminator (edge_upstream), and reads X-Forwarded-For right to left."""
+    edge = open(os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile"), encoding="utf-8").read()
+    servers = _block(edge, "servers {")
+    assert servers == ["trusted_proxies static {$EDGE_UPSTREAM}", "trusted_proxies_strict",
+                       "client_ip_headers X-Forwarded-For"]
+    piece = OPTIONAL["suslik"][EXPERIMENTAL]["services"]["desk-edge"]
+    for net in ("10.213.7", "10.77.3", "172.31.250"):
+        assert _interpolate(piece["environment"]["EDGE_UPSTREAM"], {"STACK_NET": net}) == init.edge_upstream(net)
+    assert _interpolate(piece["environment"]["EDGE_UPSTREAM"], {}) == init.edge_upstream("")
+    # that address is the gateway Docker gives `public`: its subnet's first host, so the subnet stays pinned
+    import ipaddress
+    sub = ipaddress.ip_network(_interpolate(STACK["networks"]["public"]["ipam"]["config"][0]["subnet"], {}))
+    assert sub.prefixlen == 29 and "gateway" not in STACK["networks"]["public"]["ipam"]["config"][0]
+    assert ipaddress.ip_network(init.edge_upstream("")) == ipaddress.ip_network(f"{next(sub.hosts())}/32")
+    assert set(piece["networks"]) == {"desk-public", "public"} and STACK["networks"]["desk-public"]["internal"]
+    # public-edge straight from the internet believes no forwarded header (its own test covers the terminator mode)
+    assert "trusted_proxies" not in _asker(modules=frozenset({"suslik", "circles"}))
 
 
 def test_an_experimental_edge_serves_the_same_asker_routes():

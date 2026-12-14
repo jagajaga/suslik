@@ -223,6 +223,20 @@ def test_an_image_context_change_builds_that_image_and_runs_the_install():
     assert [i["name"] for i in p["images"]] == ["graph-tools"] and p["install"]
 
 
+def test_the_edge_s_configurations_and_its_live_test_rebuild_and_test_the_edge_image():
+    """test.yml's image job runs tests/test_public_edge_live.py on the public-edge image it has just built: a change
+    to the configurations it tests, or to the test, builds that image even though neither is in its context."""
+    images = IMAGES + [{"name": "public-edge", "context": "stack/public-edge", "args": {}}]
+    for f in cc.IMAGE_ALSO["public-edge"]:
+        p = cc.plan([f], images, images)
+        assert [i["name"] for i in p["images"]] == ["public-edge"] and p["install"], f
+    assert os.path.exists(os.path.join(ROOT, "tests", "test_public_edge_live.py"))
+    job = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "test.yml"), encoding="utf-8"))["jobs"]["image"]
+    live = [s for s in job["steps"] if "test_public_edge_live.py" in s.get("run", "")]
+    assert len(live) == 1 and live[0]["if"] == "matrix.image.name == 'public-edge'"
+    assert live[0]["env"]["EDGE_IMAGE"] == "scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}"
+
+
 def test_a_changed_build_arg_in_compose_rebuilds_that_image_only():
     base = [dict(i) for i in IMAGES]
     base[1] = dict(base[1], args={"OPENCLAW_BASE": "x:0@sha256:b"})

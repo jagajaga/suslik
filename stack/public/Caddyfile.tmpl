@@ -18,15 +18,27 @@
 
 #if module:circles
 # The asker site's routes, the same on public-edge and on an experimental instance's edge (stack/public/asker-edge.Caddyfile)
+# The API has one fixed limit at the edge (the circles design, §9.1): the same for every asker and every route, per
+# client address, far above every budget (desk-gate's own is 120 requests per session in 10 minutes), so reaching it
+# says nothing of any policy. Past it: 429 and the gate's own `rate` error, which the page shows in the shared words.
 (asker_page) {
 	handle /v1/* {
-		reverse_proxy {{DESK_GATE}} {
-			header_down Content-Type application/json
-			header_down X-Content-Type-Options nosniff
-			header_down Content-Security-Policy "sandbox; default-src 'none'"
-			header_down Cache-Control no-store
-			header_down -Service-Worker-Allowed
-			header_down -Server
+		route {
+			rate_limit {
+				zone asker {
+					key {client_ip}
+					events 600
+					window 10m
+				}
+			}
+			reverse_proxy {{DESK_GATE}} {
+				header_down Content-Type application/json
+				header_down X-Content-Type-Options nosniff
+				header_down Content-Security-Policy "sandbox; default-src 'none'"
+				header_down Cache-Control no-store
+				header_down -Service-Worker-Allowed
+				header_down -Server
+			}
 		}
 	}
 	@page path / /index.html /style.css /lib.js /words.js /app.js /sw.js
@@ -46,6 +58,13 @@
 	}
 	handle {
 		respond 404
+	}
+	handle_errors 429 {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header Cache-Control no-store
+		respond `{"error":"rate"}` 429
 	}
 	handle_errors {
 		header Content-Type application/json
@@ -88,15 +107,22 @@
 
 # circles: the asker host (the circles design, §9.1, §13). The static, hash-pinned page from the checkout, and /v1/* to
 # desk-gate with the headers forced, so desk-gate can never serve a script on the page's origin. Its access log stays
-# 7 days on a tmpfs, never with a query string (fragments never reach a server); no cookie or referrer is logged.
+# on a tmpfs (64 MB, compose), never with a query string (fragments never reach a server); no cookie or referrer is
+# logged. Kept by time, at most 7 days (§14.2): a new file every day at midnight, and on each roll, and at start, the
+# rolled files older than 120 h are deleted. A rolled file holds up to a day of entries and waits up to a day for the
+# next roll, so no entry is older than 120 + 24 + 24 = 168 h. A busy day rolls by size too: 7 rolled files and the
+# live one, 6 MiB each, plus one being compressed, stay within the tmpfs (an older file then goes early, never late).
 {{ASKER_SITE}} {
 	request_body {
 		max_size 64KB
 	}
 	log {
 		output file /var/log/asker/access.log {
-			roll_size 10MiB
-			roll_keep_for 168h
+			roll_at 00:00
+			roll_interval 24h
+			roll_keep_for 120h
+			roll_keep 7
+			roll_size 6MiB
 		}
 		format filter {
 			request>uri regexp [?#].*$ ""
