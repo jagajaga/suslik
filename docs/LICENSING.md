@@ -106,7 +106,7 @@ matters for the licence decision:
 | `certifi`, `jinxed`, `tqdm` | MPL-2.0 | linked, unmodified | fine | fine; those files stay MPL |
 | Memgraph Community (the graph) | BUSL-1.1 (source-available; Apache-2.0 four years after each release) | service, over Bolt; pulled from its publisher, unmodified | fine for your own internal use | **open question**: its grant allows production use only for internal purposes, not distributing it or offering it to third parties as a service. A hosted offering needs Memgraph's own licence (memgraph.com/legal) |
 | `tdl` | AGPL-3.0 | separate program | fine | fine as a separate program; not covered by it |
-| `pass-cli`, `bw` (module `logins`) | GPL-3.0 | separate programs the owner installs; not shipped | fine | fine as separate programs; not covered by it |
+| `pass-cli` (module `logins`) | GPL-3.0 | separate programs the owner installs; not shipped | fine | fine as separate programs; not covered by it |
 | `wa-crypt-tools` (through `wabdd`) | GPL-3.0-or-later | linked in the WhatsApp importer's container | fine | **not coverable**: the importer runs with it as one program. A commercial user distributing the `whatsapp` module does so under the GPL, or leaves it off |
 | livesync-bridge | none | cloned and patched at build time | blocker 1 | blocker 1 |
 | Debian packages in the images | their own (GPL among them) | separate programs | fine | fine |
