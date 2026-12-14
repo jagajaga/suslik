@@ -942,6 +942,8 @@ reads come from the cache).
   `empty.calendars` and `empty.trips` (what Settings shows for an empty list). In Settings the server fills each
   calendar's, trip's and the asker address's line from these words: `mine`, `shared`, `notMine` or `isThisYourCalendar`,
   `line.trip.confirmed`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.
+  `device.passkey` ("Passkey · added {date}") titles a device row, {date} being its registration. The asker page's
+  own words (every key starting with "asker.", in every language here) are the source of its pinned words.js.
   `{…}` placeholders are filled by the app from fields beside them. Words are in sentence case; an app that
   title-cases its buttons (macOS) does so itself, for English only.
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an

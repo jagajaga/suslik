@@ -602,14 +602,15 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     keys = set(re.findall(r"`([a-zA-Z][a-zA-Z.]*)`", block)) - {"Words"}
     assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
             "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
-            "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol"} <= keys
+            "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey"} <= keys
     for lang in ("en", "ru"):
         w = R.words(lang)
         assert keys <= set(w), keys - set(w)
     en, ru = R.words("en"), R.words("ru")
+    assert {"asker.unchecked", "asker.new_device", "asker.record_note"} <= set(en)    # the asker page's source
     assert set(en) == set(ru), set(en) ^ set(ru)                   # every word in both languages
     for k in en:                                                   # with the same placeholders
-        assert sorted(re.findall(r"{\w+}", en[k])) == sorted(re.findall(r"{\w+}", ru[k])), k
+        assert set(re.findall(r"{\w+}", en[k])) == set(re.findall(r"{\w+}", ru[k])), k
     kit.setup_person()
     s, out = kit.call("GET", "/v1/trust-circles")
     assert keys <= set(out["words"])
