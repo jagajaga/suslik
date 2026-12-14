@@ -109,10 +109,12 @@ jobs:
       # build refreshes; a release made by hand is built from scratch
       cached: ${{ inputs.upstream }}
 
-  # The Telegram backup's Go tools, beside the images. An upstream build reuses the tools an earlier build made from
-  # the same sources (the Actions cache, keyed by the git tree of telegram-backup/tools, which holds release-build.sh,
-  # and the golang image the Dockerfile pins): they are built reproducibly, so a rebuild gives the same bytes. A
-  # release by hand builds them again.
+  # The Telegram backup's Go tools, beside the images. An upstream build reuses the tools an earlier build or the
+  # nightly proof (test.yml, go-proof) made from the same sources (the Actions cache, keyed by the git tree of
+  # telegram-backup/tools, which holds release-build.sh, and the golang image the Dockerfile pins): they are built
+  # twice with the same bytes, so a rebuild gives those bytes again. A release by hand builds them again. The cache's
+  # path is in the workspace, the same on every runner: the cache's version is a hash of the path as written, and
+  # runner.temp differs from runner to runner, so a cache kept under it was found only on the runner that kept it.
   tools:
     name: the Telegram backup's Go tools
     runs-on: [self-hosted, suslik-linux]
@@ -133,7 +135,7 @@ jobs:
         if: inputs.upstream
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/telegram-tools-cache
+          path: .ci-cache/telegram-tools
           key: ${{ steps.key.outputs.key }}
       # Twice and offline, the same bytes both times (as CI's go tools job checks), in the golang image the
       # telegram-backup Dockerfile pins. Every release carries them: a full one whose images are not
@@ -142,26 +144,26 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          rm -rf "$RUNNER_TEMP/telegram-tools" "$RUNNER_TEMP/telegram-tools-cache"
+          rm -rf "$RUNNER_TEMP/telegram-tools" .ci-cache/telegram-tools
           telegram-backup/tools/release-build.sh "$RUNNER_TEMP/telegram-tools" | tee -a "$GITHUB_STEP_SUMMARY"
-          mkdir -p "$RUNNER_TEMP/telegram-tools-cache"
-          cp -p "$RUNNER_TEMP"/telegram-tools/* "$RUNNER_TEMP/telegram-tools-cache/"
-          (cd "$RUNNER_TEMP/telegram-tools-cache" && sha256sum -- *-linux-* > SHA256SUMS)
+          mkdir -p .ci-cache/telegram-tools
+          cp -p "$RUNNER_TEMP"/telegram-tools/* .ci-cache/telegram-tools/
+          (cd .ci-cache/telegram-tools && sha256sum -- *-linux-* > SHA256SUMS)
       - name: Keep the tools for the next build from the same sources
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/telegram-tools-cache
+          path: .ci-cache/telegram-tools
           key: ${{ steps.key.outputs.key }}
       - name: The reused tools are the bytes that were built
         if: steps.cache.outputs.cache-hit == 'true'
         run: |
           set -euo pipefail
-          (cd "$RUNNER_TEMP/telegram-tools-cache" && sha256sum -c SHA256SUMS)
+          (cd .ci-cache/telegram-tools && sha256sum -c SHA256SUMS)
           rm -rf "$RUNNER_TEMP/telegram-tools" && mkdir -p "$RUNNER_TEMP/telegram-tools"
-          cp -p "$RUNNER_TEMP"/telegram-tools-cache/*-linux-* "$RUNNER_TEMP/telegram-tools/"
+          cp -p .ci-cache/telegram-tools/*-linux-* "$RUNNER_TEMP/telegram-tools/"
           echo "Telegram tools reused from an earlier build of the same sources:" >> "$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/telegram-tools-cache/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+          cat .ci-cache/telegram-tools/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
       - name: Hand the tools to the assets job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

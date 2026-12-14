@@ -393,11 +393,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # `make go` takes 12 minutes (four tools, two architectures, built twice from a cold cache) and ran for every change
-      # to CI's own files (scripts/dev, test.yml): over 20 minutes on a busy box for a pull request with no Go change. It
-      # is skipped when main already passed it for exactly these inputs: the tools' tree (their sources, go.sum and
-      # release-build.sh), `make go` itself (cmd_go and GO_IMAGE in scripts/dev, the Makefile line) and the golang image
-      # the Dockerfile pins. The nightly run always runs it.
+      # `make go`: modules verify, vet, tests and one amd64 build, a few minutes. The full proof (both architectures,
+      # built twice from a cold cache: 8 minutes quiet, past this job's 20 on a busy box) is the nightly go-proof job's
+      # and the release's (release-draft.yml), never a pull request's. `make go` is skipped when main already passed it
+      # for exactly these inputs: the tools' tree (their sources, go.sum and release-build.sh), `make go` itself (cmd_go
+      # and GO_IMAGE in scripts/dev, the Makefile line) and the golang image the Dockerfile pins. The nightly run always
+      # runs it.
       - name: What the Go check reads
         id: key
         run: |
@@ -415,7 +416,7 @@ jobs:
         if: github.event_name != 'schedule'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/go-checked
+          path: .ci-marks/go-checked
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
       - name: make go
@@ -431,13 +432,13 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.checked.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/go-checked"
-          echo "$GITHUB_SHA" > "$RUNNER_TEMP/go-checked/commit"
+          mkdir -p .ci-marks/go-checked
+          echo "$GITHUB_SHA" > .ci-marks/go-checked/commit
       - name: Keep the mark
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.checked.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/go-checked
+          path: .ci-marks/go-checked
           key: ${{ steps.key.outputs.key }}
       # `make go` names its containers by this job (scripts/dev, cmd_go): a job killed at its time limit kills only the
       # docker client, and the build ran on, on every core, after the job had ended (14 Dec)
@@ -445,10 +446,50 @@ jobs:
         if: always()
         timeout-minutes: 4
         run: scripts/ci-containers.sh remove-own "go-check-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-      - name: Remove the Go build's container however the job ended
+
+  # The Go tools' full proof, nightly: both architectures, built twice offline from a cold cache, the same bytes
+  # (release-build.sh, which builds a release's tools). Its tools are kept under the key and path the release's tools
+  # job reads (release-draft.yml), so a release reuses tonight's proof while the tools' sources are unchanged.
+  go-proof:
+    name: go tools, the full proof (both architectures, built twice offline)
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name == 'schedule'
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What the tools are built from
+        id: key
+        run: |
+          set -euo pipefail
+          go="$(grep -E '^FROM --platform=.BUILDPLATFORM golang:' telegram-backup/Dockerfile | sha256sum | cut -c1-16)"
+          echo "key=telegram-tools-$(git rev-parse HEAD:telegram-backup/tools)-$go" >> "$GITHUB_OUTPUT"
+      - name: Built twice, the same bytes (release-build.sh)
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/telegram-tools" .ci-cache/telegram-tools
+          telegram-backup/tools/release-build.sh "$RUNNER_TEMP/telegram-tools" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p .ci-cache/telegram-tools
+          cp -p "$RUNNER_TEMP"/telegram-tools/* .ci-cache/telegram-tools/
+          (cd .ci-cache/telegram-tools && sha256sum -- *-linux-* > SHA256SUMS)
+      - name: Kept already for these sources
+        id: kept
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache/telegram-tools
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Keep the tools for the release
+        if: github.event_name != 'pull_request' && steps.kept.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache/telegram-tools
+          key: ${{ steps.key.outputs.key }}
+      - name: Remove the build's container however the job ended
         if: always()
         timeout-minutes: 4
-        run: scripts/ci-containers.sh remove-own "go-build-go-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        run: scripts/ci-containers.sh remove-own "go-build-go-proof-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   pins-moved:
     name: pinned tags still resolve to their digests
@@ -600,7 +641,7 @@ jobs:
   verdict:
     name: CI verdict
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always()
-    needs: [changes, lint, guard, harness, history, unit, compose, go, site, suslik, setup, install, image]
+    needs: [changes, lint, guard, harness, history, unit, compose, go, go-proof, site, suslik, setup, install, image]
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 5
     steps:

@@ -245,8 +245,8 @@ def test_every_named_container_of_a_workflow_is_removed_by_name_however_the_job_
 # its job, and every job that starts one removes it by that name in an always() step.
 SCRIPT_CONTAINERS = {
     # the script, the start of its name, what in a job's step runs it
-    "scripts/dev": ("go-check", re.compile(r"\bmake go\b")),
-    "telegram-backup/tools/release-build.sh": ("go-build", re.compile(r"\bmake go\b|release-build\.sh")),
+    "scripts/dev": ("go-check", re.compile(r"\bmake go(?![\w-])")),
+    "telegram-backup/tools/release-build.sh": ("go-build", re.compile(r"\bmake go-proof\b|release-build\.sh")),
 }
 
 
@@ -276,7 +276,7 @@ def test_a_go_build_is_removed_by_name_however_its_job_ends():
         assert callers, script
     assert {(n, j) for n in NAMES for j, sp in _load(n)["jobs"].items()
             if any(SCRIPT_CONTAINERS["telegram-backup/tools/release-build.sh"][1].search(st.get("run", ""))
-                   for st in sp.get("steps", []))} == {("test.yml", "go"), ("release-draft.yml", "tools")}
+                   for st in sp.get("steps", []))} == {("test.yml", "go-proof"), ("release-draft.yml", "tools")}
 
 
 def test_only_the_helper_and_the_install_test_remove_a_volume_and_only_by_its_exact_name():
