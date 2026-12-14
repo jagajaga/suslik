@@ -382,6 +382,18 @@ def test_shrink_catches_a_new_module_a_new_job_and_a_new_profile(history):
         assert any(f.endswith(f": {word}") for f in found), (word, found)
 
 
+def test_shrink_lets_through_only_the_allowed_names(history):
+    """SHRINK_ONLY_ALLOWED holds exact names: each passes, and a name beside it still fails."""
+    module, profile = next(iter(G.SHRINK_ONLY_ALLOWED[G.MODULES_TABLE])), next(iter(G.SHRINK_ONLY_ALLOWED["profiles"]))
+    history.replace("scripts/installer.py", "MODULES: dict[str, dict] = {",
+                    f'MODULES: dict[str, dict] = {{\n    "{module}": {{"what": "x", "secrets": [], "requires": []}},'
+                    f'\n    "{module}x": {{"what": "x", "secrets": [], "requires": []}},')
+    history.replace("stack/compose.yml", 'profiles: ["auth"]', f'profiles: ["auth", "{profile}", "{profile}x"]')
+    found = G.shrink_only(history.root)
+    assert not any(f.endswith(f": {module}") or f.endswith(f": {profile}") for f in found), found
+    assert any(f.endswith(f": {module}x") for f in found) and any(f.endswith(f": {profile}x") for f in found), found
+
+
 def test_shrink_catches_a_grown_legacy_part(history):
     history.replace("scripts/backup.py", "LEGACY_PARTS = {", 'LEGACY_PARTS = {\n    "invented": {"legacy": {}},')
     assert any("LEGACY_PARTS" in f and "invented" in f for f in G.shrink_only(history.root))
