@@ -79,7 +79,8 @@ async function expectations(Lib) {
     tamper(a);
     await check(what, a, good, want);
   }
-  await check("a chain served shorter than seen", answer, good, "chain cut", { minSeq: chain.seq + 1 });
+  await check("a chain without the head this browser saw", answer, good, "chain cut", { seenHead: "f".repeat(64) });
+  await check("a chain that holds the head this browser saw", answer, good, "", { seenHead: chain.head });
   await check("a key revoked on the direct path", answer, good, "switch revoked",
               { revoked: new Set([answer.switches[0].key]) });
   // the same signed answer, shown to a page that pinned something else
@@ -136,7 +137,8 @@ const MUTANTS = [
   ["switches unsigned", "const why = await verifyOwnerSigned(pf, chain, revoked);", 'const why = "";'],
   ["switches of two circles", 'if (circles.size !== 1) return "switch";', ""],
   ["an intent no switch covers", 'if (!intents.every((i) => on.has(i))) return "switch";', ""],
-  ["a cut chain", '  if (chain.seq < minSeq) return "chain cut";\n  const b = ans.bind', "  const b = ans.bind"],
+  ["a cut chain", '  if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";\n  const b = ans.bind',
+   "  const b = ans.bind"],
   ["no component keys", "if (typeof pub === \"string\") components[name] = pub;", ";"],
 ];
 

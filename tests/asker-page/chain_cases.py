@@ -6,6 +6,7 @@
                                                forms: {name: page form}}}"""
 import json
 import os
+import shutil
 import sys
 import tempfile
 
@@ -41,6 +42,27 @@ def form(o: Owner, key, name: str) -> dict:
     signed = o.sign("owner.name", [leaf], key=key)
     it = signed["leaves"][0]
     return G.page_form(signed["env"], it["leaf"], it["index"], it["path"], signed["sig"])
+
+
+ASK = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
+
+
+def answer(o: Owner, key, text="Yes, come by at nine.", asker="as_dana", heads=None) -> dict:
+    """An owner's answer to ASK as GET /v1/asks serves it: the decision.page page form and the text, signed by `key`
+    at the heads as they are now (or `heads`)."""
+    env = o.envelope("asks.decide", key=key, heads=heads)
+    page = {"t": "decision.page", "salt": P.salt(), "ask_sha256": P.ask_sha256(ASK),
+            "body_sha256": P.dhash({"text": text}), "to": {"channel": "link", "asker": asker, "person": "pe_dana"},
+            "heads_approvers": env["heads"]["approvers"]}
+    s = P.sign_envelope(key, env, [page])
+    it = s["leaves"][0]
+    return {**G.page_form(s["env"], it["leaf"], it["index"], it["path"], s["sig"]), "body": {"text": text}}
+
+
+def add_approver(o: Owner, key=None, by=None):
+    kid = P.key_id(P.pub_of(key))
+    return o.commit("approvers", "approver.add", f"approver:{kid}", {"key": kid, "pub": P.pub_of(key), "kind": "hardware"},
+                    key=by)
 
 
 def new_recovery(o: Owner, key):
@@ -80,6 +102,25 @@ def main() -> None:
         CH.append(o.dir, o.sign(P.DECIDE_BATCH, [leaf]))
         assert P.key_id(P.pub_of(stray)) not in o.state().approvers
         out["batch"] = {**served(o), "forms": {"stray": form(o, stray, "Mallory"), "phone": form(o, o.phone, "Alex")}}
+
+        # a fork as long as the real chain without its revocation: the owner adds a second device and later revokes
+        # it; a gate holding that device's stolen key serves the chain up to the add, then a record of its own signed
+        # by that key, so the count of records is the same (the review's H3)
+        o = Owner(os.path.join(tmp, "fork"))
+        stolen = P.new_key()
+        add_approver(o, stolen)
+        before_revoke = dict(o.state().heads)
+        shutil.copytree(o.dir, os.path.join(tmp, "fork-thief"))
+        o.commit("approvers", "approver.revoke", f"approver:{P.key_id(P.pub_of(stolen))}",
+                 {"key": P.key_id(P.pub_of(stolen))})
+        real = {**served(o), "answers": {"phone": answer(o, o.phone),
+                                         "stolen_before": answer(o, stolen, "Free all week.", heads=before_revoke)}}
+        o.dir = os.path.join(tmp, "fork-thief")
+        add_approver(o, P.new_key(), by=stolen)
+        thief = served(o)
+        assert thief["fingerprint"] == real["fingerprint"] and len(thief["records"]) == len(real["records"])
+        out["fork"] = {**real, "ask_sha256": P.ask_sha256(ASK),
+                       "fork": {**thief, "answers": {"stolen": answer(o, stolen, "Free all week.")}}}
     print(json.dumps(out))
 
 

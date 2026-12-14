@@ -373,12 +373,28 @@ export async function directRevocations(narrowed, chain) {
   return out;
 }
 
+/** The highest approvers head this browser has seen, against a chain served now (the circles design §7.1 step 10:
+ *  "at least up to the highest head it has seen before"). A count would not do: a gate holding a revoked key can serve
+ *  a fork as long as the real chain, with the revocation left out. So the chain must hold that very head; its own head
+ *  is then at or past it, the larger of the two, and the one to keep. Returns the head to keep, or null when the chain
+ *  does not hold the seen one (cut off, or forked), and nothing on it may verify. No head seen yet: the chain's own. */
+export function keptHead(chain, seenHead) {
+  if (!chain) return null;
+  if (seenHead == null) return chain.head;
+  return holdsHead(chain, seenHead) ? chain.head : null;
+}
+
+function holdsHead(chain, head) {
+  return typeof head === "string" && Object.hasOwn(chain.positions, head);
+}
+
 /** An answer {C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body: {text}} for this page's ask.
- *  Returns "" when it verifies, or a short reason. `minSeq` is the highest approvers position this browser has seen:
- *  a chain served shorter than that (revocations cut off) fails. */
-export async function verifyAnswer(ans, { chain, askSha256, asker, minSeq = 0, revoked = new Set() }) {
+ *  Returns "" when it verifies, or a short reason.
+ *  `seenHead` is the highest approvers head this browser has seen: a chain that does not hold it (revocations cut off,
+ *  or a fork without them) fails. */
+export async function verifyAnswer(ans, { chain, askSha256, asker, seenHead = null, revoked = new Set() }) {
   if (!ans || !DECIDE_OPS.has(ans.op) || ans.leaf?.t !== "decision.page") return "shape";
-  if (chain.seq < minSeq) return "chain cut";
+  if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";
   const l = ans.leaf;
   if (l.ask_sha256 !== askSha256) return "another ask";
   if (l.to?.channel !== "link" || l.to?.asker !== asker) return "another asker";
@@ -420,11 +436,11 @@ const BIND_FIELDS = ["ask", "ask_sha256", "at", "body_sha256", "k", "to", "v"];
  *  the range go out automatically (`auto: true`); rows the day signer signed, all for the bound person; and the owner's
  *  own `auto_switch.set` records, on, for one circle, covering every intent the parse found. Every key comes from the
  *  approver chain replayed from the pinned genesis. Anything missing or unknown fails. Returns "" or a short reason. */
-export async function verifyAuto(ans, { chain, askId, askSha256, ask, asker, credSha256 = null, minSeq = 0,
+export async function verifyAuto(ans, { chain, askId, askSha256, ask, asker, credSha256 = null, seenHead = null,
                                         revoked = new Set() }) {
   if (!ans || ans.auto !== true || typeof ans.body?.text !== "string" || !ans.body.text) return "shape";
   if (!askId || !askSha256 || !ask || !asker) return "not mine";
-  if (chain.seq < minSeq) return "chain cut";
+  if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";
   const b = ans.bind, c = ans.cosig;
   if (!b || typeof b !== "object" || Object.keys(b).sort().join() !== "by,obj,sig" ||
       !c || typeof c !== "object" || Object.keys(c).sort().join() !== "by,sig") return "bind";

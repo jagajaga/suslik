@@ -117,10 +117,12 @@ async function loadChain() {
     chain = store.fingerprint ? c : null;
     if (chain) {
       revoked = await L.directRevocations(doc.narrowed, chain);
-      const seen = store.minSeq?.[chain.fingerprint] || 0;
-      if (chain.seq < seen) chain = null;              // revocations cut off: nothing verifies
+      // the highest approvers head this browser has seen, per genesis: a chain without it (revocations cut off, or a
+      // fork that leaves them out) verifies nothing
+      const keep = L.keptHead(chain, store.heads?.[chain.fingerprint] ?? null);
+      if (keep === null) chain = null;
       else {
-        store.minSeq = { ...(store.minSeq || {}), [chain.fingerprint]: chain.seq };
+        store.heads = { ...(store.heads || {}), [chain.fingerprint]: keep };
         save(store);
       }
     }
@@ -313,7 +315,7 @@ async function renderAsk(item) {
     const auto = item.answer?.auto === true;
     const credSha256 = store.credPub ? L.hex(await L.sha256(L.unb64u(store.credPub))) : null;
     const opts = { chain, askId: mine?.id, askSha256: mine?.h, ask: mine?.ask, asker: store.asker, credSha256,
-                   minSeq: store.minSeq?.[chain?.fingerprint] || 0, revoked };
+                   seenHead: store.heads?.[chain?.fingerprint] ?? null, revoked };
     if (chain && store.asker && pinState !== "none" && mine)
       why = auto ? await L.verifyAuto(item.answer, opts) : await L.verifyAnswer(item.answer, opts);
     if (why === "") {
