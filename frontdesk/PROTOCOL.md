@@ -144,7 +144,11 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   - `wording.set`, `budgets.set`, `owner.name`;
   - `statement.mark`, `quote.mark`, `trip.confirm` (hashes, contours, receivers);
   - `auto_switch.set`, `stop.all`, `lift.stop`, `heads.min`;
-  - `keyring.grant`, `keyring.revoke` (`{principal: "component:<name>" | "profile:<id>", contour, unwrap: bool}`).
+  - `keyring.grant`, `keyring.revoke` (`{principal: "component:<name>" | "profile:<id>", contour, unwrap: bool}`),
+    with `obj = "keyring:<principal>:<contour>"`, so `base_version` counts per grant;
+  - `heads.accept`: `{heads: {chain: hex}, seqs: {chain: n}}`. The owner's app signs it after a restore, once it has
+    checked the heads against those it last saw (docs/CIRCLES.md §8.2, "After a restore"). A reader whose mark is
+    missing accepts the chains when the newest `heads.accept` names their current heads, and then writes its mark.
 - `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 
@@ -163,7 +167,19 @@ Kinds include `card` (desk-core), `slice`, `manifest`, `flags` and `head` (desk-
   `info` is `"suslik-seal-<purpose>-v1"` and `aad` is empty. The sealed value is base64url(enc ‖ ciphertext).
 - **Private keys** are 32-byte seeds. SHAKE256(seed, 96) gives `[0:64]` as ML-KEM-768's d‖z and `[64:96]` as the
   X25519 key. A public key is mlkem_pk (1184 bytes) ‖ x25519_pk (32 bytes).
-- **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`.
+- **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`. The keyring escrows its 32-byte
+  master key as `seal(effective_recovery_pub, "keyring", master)` (§4).
+- **The recovery code and its keys.** The recovery code is 128 random bits, typed as 26 base32 characters (§4). The
+  app keeps the recovery blob on the server: `anchor/recovery-blob.cbor`, written with the genesis and replaced by
+  each `recovery.rotate`, as `{v, salt, nonce, ct}`.
+  - **Derivation.** `out = Argon2id(password = the 16 code bytes, salt = blob.salt (16 bytes), t = 3,
+    m = 262144 KiB, p = 1, length = 64)`.
+  - **The two keys.** `out[0:32]` is the recovery X-Wing seed; its public key is `recovery_pub`. `out[32:64]` is the
+    blob key.
+  - **The ciphertext.** `ct` = AES-256-GCM(blob key, nonce (12 bytes), dCBOR({recovery_approver: hex P-256 scalar,
+    audit_seeds: [hex], pins: {fingerprint}}), aad = "suslik-recovery-blob-v1").
+  - **Restoring.** Anything that must restore from the code (the app, or the host with `--new-recovery-code`) reads
+    the blob's salt, derives `out`, and so holds the recovery seed.
 - Vectors: `vectors/seal.json`, a seed and a sealed text that every implementation must open.
 
 ## 7. Askers
@@ -317,5 +333,9 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
   assertion or the owner's `preview` envelope. It returns `{obj, sig, by}` (the parse).
+- **The keyring → desk-export** (phase 5) runs on a Unix socket, `DATA_DIR/circles/keyring-sock/desk-export/kr.sock`,
+  with a token file beside it: `POST /v1/unwrap {items: [{ref, envelope}]}` returns `{items: [{ref, data} | {ref,
+  error}]}`. A ref is `edge:<uuid>` or `episode:<uuid>`. desk-export exports no item the keyring refuses, and never
+  holds a contour key.
 - **desk-core → desk-llm** on `desk-llm`: `POST /v1/parse` with the same body. desk-llm forwards it to the proxy in a
   fresh worker per request.
