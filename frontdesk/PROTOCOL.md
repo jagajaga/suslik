@@ -483,8 +483,10 @@ chain from `GET /v1/approvers`.
      combining marks on a letter, none twice, counting the marks a composed letter carries in its NFD (`marks`);
   7. refuse URLs (`url`), looked for in the text with each character folded by NFKC (and U+3002, U+FF61, U+FE12 as
      "."), so look-alike dots, colons and slashes count; the code names the character as written: a scheme and `//`,
-     `www.`, a dot between a letter or digit and two letters, a dotted IPv4 address, and `mailto:`, `tel:` not
-     followed by a space, `javascript:`, `vbscript:`, `file:/` and `data:<type>/`;
+     `www.`, a dot between a letter or digit and two letters, a dotted IPv4 address, `mailto:`, `javascript:` and
+     `vbscript:` anywhere, and any URI scheme in `frontdesk/unicode/uri-schemes.json` (IANA's registry, pinned by
+     `frontdesk/make_uri_schemes.py`, plus `javascript`, `vbscript` and `tg`) at a word's start whose colon a
+     non-space follows (`tel:+1…`, `sms:…`, `geo:…`, `file:/…`, `data:text/…`), so "Tel: 555 0100" is prose;
   8. refuse an empty text (`empty`) and one over 2,000 code points (`too_long`).
 - **Templates** live in `frontdesk/lang/<lang>.json`: `scripts`, `months`, `weekdays`, and the templates `t`, whose
   `{placeholders}` the code fills. The owner's wording is in `wording.set` records in `release`; an override naming a

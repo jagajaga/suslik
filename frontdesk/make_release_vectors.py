@@ -39,6 +39,7 @@ CANONICAL_PASSES = [
     ("\U0001FAE0 melting", ["en"], "an emoji of Unicode 14.0"),
     ("Sí, mañana", ["en"], "Latin with diacritics is always allowed"),
     ("The hotel: fine.", ["en"], "a scheme name inside a word is no scheme"),
+    ("Ratio 2:1 at 10:30. Note:soon", ["en"], "a word and a colon is no scheme unless it is a registered one"),
 ]
 
 # (input, langs, code, the offending character as U+XXXX)
@@ -72,7 +73,17 @@ CANONICAL_REFUSALS = [
     ("write to mailto:dana", ["en"], "url", "U+006D"),
     ("call tel:+15550100", ["en"], "url", "U+0074"),
     ("call Tel:5550100", ["en"], "url", "U+0054"),
+    ("text sms:+15550100", ["en"], "url", "U+0073"),
+    ("ring callto:dana", ["en"], "url", "U+0063"),
+    ("face facetime:dana", ["en"], "url", "U+0066"),
+    ("at geo:0,0", ["en"], "url", "U+0067"),
+    ("ring skype:dana", ["en"], "url", "U+0073"),
+    ("chat tg:resolve", ["en"], "url", "U+0074"),
+    ("pay bitcoin:abc", ["en"], "url", "U+0062"),
+    ("chat ｔｇ：resolve", ["en"], "url", "U+FF54"),
     ("run javascript:alert", ["en"], "url", "U+006A"),
+    ("write to mailto: dana", ["en"], "url", "U+006D"),
+    ("run javascript: alert", ["en"], "url", "U+006A"),
     ("open file:/etc/hosts", ["en"], "url", "U+0066"),
     ("see data:text/plain,hi", ["en"], "url", "U+0064"),
     ("x\u0301\u0300\u0301", ["en"], "marks", "U+0301"),

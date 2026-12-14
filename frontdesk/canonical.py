@@ -20,12 +20,13 @@ owner-written body, a statement or a quote cannot carry anything the owner did n
    composed letter already carries (its NFD);
 7. refuses URLs, looked for in the text folded by NFKC (and the ideographic full stops as "."), so fullwidth and
    other look-alike dots, colons and slashes count: a scheme and "//", "www.", a dot between a letter or digit and two
-   letters (a host name), a dotted IPv4 address, and the schemes that need no "//" (`mailto:`, `tel:` with no
-   space after it, `javascript:`, `vbscript:`, `file:/`, `data:` with a media type);
+   letters (a host name), a dotted IPv4 address, `mailto:`, `javascript:` and `vbscript:` anywhere, and any
+   registered URI scheme (IANA's registry, frontdesk/unicode/uri-schemes.json) whose colon a non-space follows:
+   `tel:+1…`, `sms:…`, `geo:…`, `file:/…`, `data:text/…`;
 8. refuses an empty text and one longer than MAX_CHARS code points.
 
 A refusal raises Refused(code, char) and names the offending character ("U+200B ZERO WIDTH SPACE"). Every check is
-from Unicode's data or the text's own structure; no word or character list is typed here.
+from Unicode's data, IANA's scheme registry or the text's own structure; no word or character list is typed here.
 """
 from __future__ import annotations
 
@@ -173,9 +174,23 @@ _URL = (
     re.compile(r"(?<![^\W_])www\.", re.IGNORECASE),                 # www.
     re.compile(r"(?<=[^\W_])\.(?=[^\W\d_]{2})"),                    # a host name: x.ab
     re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])"),       # a dotted IPv4 address
-    re.compile(r"(?<![^\W_])(?:mailto|javascript|vbscript):|(?<![^\W_])tel:(?!\s)|(?<![^\W_])file:/"
-               r"|(?<![^\W_])data:[a-z]+/", re.IGNORECASE),           # schemes without "//"
+    re.compile(r"(?<![^\W_])(?:mailto|javascript|vbscript):", re.IGNORECASE),   # these even before a space
 )
+_SCHEME_AT = re.compile(r"(?<![^\W_])(?=([A-Za-z][A-Za-z0-9+.\-]*):(?!\s))")   # every `name:` not before a space
+
+
+@functools.lru_cache(maxsize=1)
+def _schemes() -> frozenset:
+    """IANA's registered URI schemes and the few unregistered ones apps open (frontdesk/make_uri_schemes.py)."""
+    with open(os.path.join(HERE, "unicode", "uri-schemes.json"), encoding="utf-8") as f:
+        return frozenset(json.load(f)["schemes"])
+
+
+def _scheme_at(folded: str) -> int | None:
+    """Where a registered scheme followed by anything but a space starts (`sms:+1…`, `geo:0,0`, `tg:…`), or None.
+    "Tel: 555 0100" and "the hotel: fine" are prose."""
+    names = _schemes()
+    return next((m.start() for m in _SCHEME_AT.finditer(folded) if m.group(1).lower() in names), None)
 _DOTS = str.maketrans({"\u3002": ".", "\uFF61": ".", "\uFE12": "."})     # ideographic full stops NFKC keeps
 
 
@@ -228,6 +243,9 @@ def canonical(text: str, langs=()) -> str:
         m = rx.search(folded)
         if m:
             raise Refused("url", s[idx[m.start()]])
+    at = _scheme_at(folded)
+    if at is not None:
+        raise Refused("url", s[idx[at]])
     return s
 
 
