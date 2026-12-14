@@ -613,12 +613,15 @@ def check_post(desk: Desk, ask_id: str, signed: dict, text, lang) -> dict:
         raise HttpError(422, "not_canonical", "sign the canonical form the server answered",
                         body=body, body_sha256=sha)
     desk._replay_check(signed["env"], desk.clock() + NONCE_KEEP_MS)
+    was = desk.db.one("SELECT verdict FROM checks WHERE ask=?", ask_id)
     rec = {"signed": _strip(signed), "text": body, "lang": lang if isinstance(lang, str) else r["lang"],
            "owner_lang": v.owner_lang, "asker_lang": r["lang"], "ask": ask_id}
     CH.write_atomic(os.path.join(desk.dir, "check-in", f"{ask_id}.json"), json.dumps(rec, ensure_ascii=False).encode(),
                     mode=0o600)
     desk.db.x("INSERT OR REPLACE INTO checks(ask, body_sha256, signed, verdict, state, at) VALUES(?,?,?,?,?,?)",
               ask_id, sha, json.dumps(_strip(signed)), None, "checking", desk.clock())
+    if was and was["verdict"] and json.loads(was["verdict"])["obj"].get("class") == "held":
+        desk.redraft(person=r["person"])                  # a new text replaces the held one: no longer check_held
     return {"state": "checking", "body": body, "body_sha256": sha}
 
 
@@ -646,6 +649,8 @@ def _collect_verdict(desk: Desk, ask_id: str, c) -> None:
         v["obj"].get("body_sha256") == c["body_sha256"]
     state = ("done" if v["obj"].get("class") in ("proceed", "held") else "failed") if ok else "failed"
     desk.db.x("UPDATE checks SET verdict=?, state=? WHERE ask=?", json.dumps(v) if ok else None, state, ask_id)
+    if ok and v["obj"].get("class") == "held":            # the card reads check_held until he confirms it again
+        desk.redraft(person=desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)["person"])
     try:
         os.unlink(os.path.join(desk.dir, "check-in", f"{ask_id}.json"))
     except FileNotFoundError:

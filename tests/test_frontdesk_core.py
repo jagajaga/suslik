@@ -687,7 +687,9 @@ def test_the_server_fills_a_count_with_its_languages_form():
         "1 вопрос ждёт вас", "3 вопроса ждут вас", "11 вопросов ждут вас", "21 вопрос ждёт вас", "22 вопроса ждут вас",
         "25 вопросов ждут вас"]
     assert [PL.counted(en, "summary.line", n) for n in (1, 2)] == [
-        "1 answer went automatically today", "2 answers went automatically today"]
+        "1 answer went automatically", "2 answers went automatically"]
+    assert [PL.counted(ru, "summary.line", n) for n in (1, 3, 5)] == [
+        "Автоматически ушёл 1 ответ", "Автоматически ушло 3 ответа", "Автоматически ушло 5 ответов"]
     assert PL.counted(en, "auto.line", 3, total=5) == "Unedited sends in a row: 3 of 5 recommended"
     assert R.words("xx")["lang"] == "en"                           # the fallback says it is English
 

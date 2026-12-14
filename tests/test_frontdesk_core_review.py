@@ -253,7 +253,7 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
         on_disk = f.read()
     assert sent["body"].encode() not in on_disk and kit.person.encode() not in on_disk and second.encode() not in on_disk
     assert opened_summary(kit)["sent"] == [{"ask": second, "person": kit.person, "intent": "availability",
-                                            "body": sent["body"]}]
+                                            "body": sent["body"], "preview": sent["preview"]}]
     _poll(kit, _poll(kit, 0)["cursor"])                       # desk-gate has handled both
     for x in (proof, a, second):                              # and sent them
         s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": x}, router=kit.gate)
@@ -1257,6 +1257,24 @@ def test_the_card_and_digest_words_read_as_agreed():
         "summary.fell_back#many": "{n} вопросов вернулись к вам:",
         "summary.fell_back#other": "{n} вопроса вернулись к вам:",
         **{f"lines.review#{f}": "Проверить: {n}" for f in ("one", "few", "many", "other")}}
+    assert {k: v for k, v in core["en"].items() if k.startswith("summary.line#")} == {
+        "summary.line#one": "{n} answer went automatically", "summary.line#other": "{n} answers went automatically"}
+    assert {k: v for k, v in core["ru"].items() if k.startswith("summary.line#")} == {
+        "summary.line#one": "Автоматически ушёл {n} ответ", "summary.line#few": "Автоматически ушло {n} ответа",
+        "summary.line#many": "Автоматически ушло {n} ответов", "summary.line#other": "Автоматически ушло {n} ответа"}
+    assert [apps[lang][k] for lang in ("en", "ru") for k in ("widen.intent", "widen.contour", "widen.once")] == [
+        "Share more: {intent} as “{precision}” instead of “{was}”", "Share more: also things from “{contour}”",
+        "Only this once: {intent} as “{precision}”",
+        "Делиться подробнее: {intent} — «{precision}» вместо «{was}»", "Делиться подробнее: ещё и из «{contour}»",
+        "Только в этот раз: {intent} — «{precision}»"]
+    assert [apps[lang]["ready.first_ask"] for lang in ("en", "ru")] == [
+        "First question: check it before it goes", "Первый вопрос: проверьте перед отправкой"]
+    assert [core[lang][k] for lang in ("en", "ru") for k in ("line.device.copied", "asker.other_signed_in",
+                                                             "asker.sign_out")] == [
+        "Sign-in refused: this passkey may have been copied",
+        "This device is signed in to another invite. Sign out first to use this link.", "Sign out",
+        "Вход отклонён: возможно, этот ключ доступа скопирован",
+        "На этом устройстве уже открыто другое приглашение. Чтобы открыть эту ссылку, сначала выйдите.", "Выйти"]
 
 
 def test_no_automatic_answer_goes_to_a_suspended_asker(kit):
@@ -1379,9 +1397,8 @@ def test_a_person_whose_only_sends_carry_owner_words_gets_no_automatic_answer(ki
         apps = json.load(f)["langs"]
     for lang in ("en", "ru"):                                           # one line, the same wherever it is read
         line = core[lang]["reason.no_approval"]
-        assert "{person}" in line and apps[lang]["ready.no_approval"] == apps[lang]["reason.no_approval"] == line
-    assert core["en"]["reason.no_approval"] == ("Automatic answers to {person} start after you send them one "
-                                                "standard answer.")
+        assert "{person}" not in line and apps[lang]["ready.no_approval"] == apps[lang]["reason.no_approval"] == line
+    assert core["en"]["reason.no_approval"] == "Automatic answers start after you send one standard answer."
     third = another_day(kit, day="2027-01-21", text="And on the 21st?")  # one standard answer, and it is ready
     (s, out), _ = kit.decide(kit.decision_leaves(third))
     assert out["results"][0]["state"] == "queued", out
@@ -1428,3 +1445,132 @@ def test_no_proof_for_this_person_means_no_automatic_answer(kit):
     assert S.auto_release(kit.desk, NOW + 3600_000) == []
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
     assert not os.path.exists(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"))
+
+
+# -- the words commit: an own text the draft check held, a passkey that may have been copied, words without names
+
+def _own_text_checked(kit, a, cls, text="Sorry, I'm away then."):
+    import os
+
+    import chains as CH
+    import compkey
+    import proto as P
+    sha = P.dhash({"text": text})
+    s, out = kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": text})
+    assert s == 200 and out["state"] == "checking", out
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": cls, "detail": "", "at": NOW}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
+    s, out = kit.call("GET", f"/v1/asks/{a}/check")
+    assert out["state"] == "done" and out["verdict"]["obj"]["class"] == cls, out
+
+
+def test_an_own_text_the_draft_check_held_holds_its_card(kit):
+    """A card whose own text the draft check held reads check_held (counted as held, not ready) until the owner
+    confirms it again or writes another text; a text the check let through leaves the card as it was."""
+    a = ready_ask(kit)
+    (s, r), _ = kit.decide(kit.decision_leaves(a))                          # the first answer: a template proof
+    assert r["results"][0]["state"] == "queued", r
+    b = another_day(kit)
+    assert kit.card(b)[0]["ready_reason"] == "ready"
+    _own_text_checked(kit, b, "proceed")
+    assert kit.card(b)[0]["ready_reason"] == "ready"
+    _own_text_checked(kit, b, "held", "Not that week, sorry.")
+    card = kit.card(b)[0]
+    assert (card["ready_reason"], card["ready"]) == ("check_held", False)
+    s, out = kit.call("GET", "/v1/asks/digest")
+    assert out["ready"] == [] and out["counts"]["held"] == 1 and out["counts"]["ready"] == 0, out
+    import proto as P
+    s, out = kit.call("POST", f"/v1/asks/{b}/check", {**kit.text_signed("draft.check", P.dhash({"text": "Yes."})),
+                                                      "text": "Yes."})
+    assert s == 200 and kit.card(b)[0]["ready_reason"] == "ready"           # another text: checking, not held
+
+
+def _copied(kit, body):
+    return kit.call("POST", "/v1/inbound", body, router=kit.gate)
+
+
+def test_a_passkey_that_may_have_been_copied_is_flagged_until_revoked(kit):
+    """fd-gate's report, exactly {type: "cred_count", cred_sha256}: the device row carries copied_at and its line says
+    the passkey may have been copied. Another field or a malformed hash is refused; an unknown hash changes nothing;
+    a revoke of the device clears the flag."""
+    import assertion as AS
+    kit.setup_person()
+    sha = AS.cred_sha256(kit.cred_pub)
+
+    def device():
+        s, out = kit.call("GET", "/v1/askers")
+        assert s == 200, out
+        return next(d for p in out["people"] for d in p["devices"] if d["cred_sha256"] == sha), out["words"]
+    assert device()[0]["copied_at"] is None
+    for bad in ({"type": "cred_count", "cred_sha256": sha, "asker": kit.asker}, {"type": "cred_count"},
+                {"type": "cred_count", "cred_sha256": sha.upper()}, {"type": "cred_count", "cred_sha256": sha[:-2]},
+                {"type": "cred_count", "cred_sha256": 7}):
+        s, out = _copied(kit, bad)
+        assert (s, out["code"]) == (400, "bad_cred_count"), bad
+    assert device()[0]["copied_at"] is None
+    s, out = _copied(kit, {"type": "cred_count", "cred_sha256": "ab" * 32})       # unknown: answered, no change
+    assert (s, out) == (200, {"ok": True})
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM copied")["n"] == 0
+    at = kit.clock()
+    s, out = _copied(kit, {"type": "cred_count", "cred_sha256": sha})
+    assert (s, out) == (200, {"ok": True})
+    d, w = device()
+    assert d["copied_at"] == at and d["line"] == w["line.device.copied"] == \
+        "Sign-in refused: this passkey may have been copied"
+    s, out = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker, "cred_sha256": sha})]))
+    assert s == 200, out
+    d, w = device()
+    assert d["copied_at"] is None and d["state"] == "revoked"
+
+
+def test_a_reinvite_clears_the_copied_flag(kit):
+    import assertion as AS
+    kit.setup_person()
+    sha = AS.cred_sha256(kit.cred_pub)
+    assert _copied(kit, {"type": "cred_count", "cred_sha256": sha})[0] == 200
+    assert kit.desk.db.one("SELECT 1 FROM copied WHERE cred_sha=?", sha)
+    _reinvite(kit)
+    assert kit.desk.db.one("SELECT 1 FROM copied WHERE cred_sha=?", sha) is None
+
+
+# lines shown under a card title that already names the person: never the name again
+NAMELESS = ("ready.", "reason.", "widen.intent", "widen.contour", "widen.once")
+NAMED = {"widen.confirm"}          # the Remember sheet signs a widening for one person: it names them
+
+
+def test_lines_under_a_card_title_do_not_repeat_the_name():
+    import os
+    root = os.path.join(os.path.dirname(__file__), "..", "frontdesk")
+    with open(os.path.join(root, "vectors", "words.json"), encoding="utf-8") as f:
+        app = json.load(f)["langs"]
+    with open(os.path.join(root, "core_words.json"), encoding="utf-8") as f:
+        core = json.load(f)
+    seen = 0
+    for words in (app, core):
+        for lang, w in words.items():
+            for k, v in w.items():
+                if k.startswith(NAMELESS) and k not in NAMED:
+                    seen += 1
+                    assert "{person}" not in v, f"{lang} {k}: {v}"
+    assert seen > 60
+    assert all("{person}" in app[lang][k] for lang in app for k in NAMED)
+
+
+def test_an_automatic_answers_summary_row_carries_the_owners_preview(kit):
+    """Each answer that went automatically is listed with its owner-language preview: the card's body.preview, from
+    the very card the bind was signed from, both where auto_release hands it on and in the sealed summary."""
+    first, a = first_then_another(kit)
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "owner.name", "owner.name", {"name": "Alex", "lang": "ru"})]))
+    assert s == 200, out
+    kit.desk.redraft()
+    card = kit.card(a)[0]
+    assert card["body"]["preview"] != card["body"]["text"]           # an English asker, a Russian-speaking owner
+    auto_on(kit)
+    (sent,) = S.auto_release(kit.desk, NOW + 3600_000)
+    assert (sent["body"], sent["preview"]) == (card["body"]["text"], card["body"]["preview"])
+    kit.cosign()
+    (row,) = opened_summary(kit)["sent"]
+    assert (row["ask"], row["body"], row["preview"]) == (a, card["body"]["text"], card["body"]["preview"])

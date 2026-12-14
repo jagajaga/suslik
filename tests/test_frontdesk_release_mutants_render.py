@@ -8,6 +8,11 @@ TESTS = "test_frontdesk_render.py"
 
 # (what breaks, file, text, replacement, the test nodes that must fail)
 MUTANTS = [
+    ("the trip question has no Russian words", "lang/ru.json", '    "digest.trip": "Это поездка? {place}, {from} – {to}",\n',
+     "", ["test_every_digest_question_kind_has_its_words_in_both_languages"]),
+    ("a counted digest word misses a Russian form", "lang/ru.json",
+     '    "digest.trip_detail#few": "Событий в календаре: {count}",\n', "",
+     ["test_every_digest_question_kind_has_its_words_in_both_languages"]),
     ("travel shows at day precision", "render.py",
      '    if s == "travel" and rank("availability", precision) < rank("availability", "free_busy_travel_day"):',
      "    if False:", ["test_times_only_with_whereabouts_and_travel_only_where_allowed"]),

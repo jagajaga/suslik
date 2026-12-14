@@ -366,8 +366,10 @@ def owner_router(desk: Desk) -> Router:
                                  "line": w[f"line.invite.{st_inv}"]})
             for x in regs:
                 s = a.creds.get(x["cred_sha"], "registered")
+                cp = desk.db.one("SELECT at FROM copied WHERE cred_sha=?", x["cred_sha"])
                 p["devices"].append({"asker": a.id, "cred_sha256": x["cred_sha"], "cred_pub": x["cred_pub"],
-                                     "state": s, "registered_at": x["at"], "line": w[f"line.device.{s}"]})
+                                     "state": s, "registered_at": x["at"], "copied_at": cp["at"] if cp else None,
+                                     "line": w["line.device.copied" if cp else f"line.device.{s}"]})
         return 200, page(desk, "askers", {"host": desk.host or None, "can_invite": bool(desk.host),
                                           "invite_refused": None if desk.host else w["invite.refused.no_host"],
                                           "people": sorted(people.values(), key=lambda x: x["id"])})

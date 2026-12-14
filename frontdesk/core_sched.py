@@ -145,7 +145,10 @@ def auto_release(desk: Desk, release_at: int) -> list:
             fell.append({"ask": r["id"], "person": r["person"], "reason": "changed"})
             continue
         # the day signer checks the item itself and co-signs the same bind (§12); until then nothing goes out
-        CH.write_atomic(_cosign_in(desk, r["id"]), json.dumps({"item": item, "bind": bind}).encode(), mode=0o600)
+        # the owner-language preview of the very card the bind was signed from goes to his summary once co-signed
+        CH.write_atomic(_cosign_in(desk, r["id"]), json.dumps({"item": item, "bind": bind,
+                                                               "preview": card["body"]["preview"]}).encode(),
+                        mode=0o600)
         with desk.db.tx() as db:
             db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), r["id"])
             db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
@@ -156,7 +159,8 @@ def auto_release(desk: Desk, release_at: int) -> list:
                 db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                      "VALUES(?,?,?,?,?,?,?)", r["id"], r["person"], p["intent"], "[]", json.dumps(p["rows"] + p["quotes"]),
                      json.dumps(values), release_at)
-        sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"]})
+        sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"],
+                     "preview": card["body"]["preview"]})
     add_summary(desk, desk.today(desk.home_tz()).isoformat(), [], fell)
     collect_cosigns(desk, desk.clock())                 # a day signer that was quick
     return sent                                         # handed to the day signer; each goes once co-signed
@@ -221,7 +225,8 @@ def collect_cosigns(desk: Desk, now: int) -> None:
             body = ((desk.load_card(a) or [{}])[0].get("body") or {}).get("text")
             desk.audit.append("message.sent", d["person"], a, {"auto": body}, now_ms=now)
             add_summary(desk, desk.today(desk.home_tz()).isoformat(), [
-                {"ask": a, "person": d["person"], "intent": ",".join(json.loads(d["intents"])), "body": body}], [])
+                {"ask": a, "person": d["person"], "intent": ",".join(json.loads(d["intents"])), "body": body,
+                 "preview": mine.get("preview")}], [])
             with desk._wake:
                 desk._wake.notify_all()
         elif mine is None or now > d["slot_at"] + AUTO_COSIGN_WAIT_MS:

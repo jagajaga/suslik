@@ -1285,7 +1285,9 @@ Person = {"id": "pe_…", "circle": "tc_…" | null, "registry_id": null | "<id>
   // opened_at: when the first device registered from the link; a line's {date} is filled from it
   "devices": [{"asker": "as_…", "cred_sha256": "<hex>", "cred_pub": "<base64url SEC1>" | null,
                "state": "registered" | "pending" | "nonce_sent" | "confirmed" | "revoked" | "cannot_confirm",
-               "registered_at": 1795620000000, "line": "<one sentence>"}],
+               "registered_at": 1795620000000, "copied_at": 1795620000000 | null, "line": "<one sentence>"}],
+  // copied_at: when desk-gate refused a sign-in whose passkey may have been copied (its line says so), until the
+  // device is revoked or the asker invited again
   "budgets": Budgets | null, "held": false, "summary": {"released_days": 12, "released_trips": 1, "line"} }
 POST   /api/v1/askers/invites           signed: asker.invite (askers)            → {"asker", "host", "fingerprint", "expires_at"}
 POST   /api/v1/askers/:id/nonce         signed: asker.pending, then asker.nonce (askers; one envelope or two)
@@ -1443,8 +1445,10 @@ ordinary card on any blocking flag or other reason (the card's `ready_reason` sa
 AutoSummary = {"day": "YYYY-MM-DD", "sent": 2, "fell_back": 1,      // counts
                "sealed": ["<base64url>"]}
 // one part per release run, sealed to the audit key (PROTOCOL.md §6, purpose "digest"); the app opens each and
-// merges them: dCBOR({v: 1, k: "auto_summary", day, sent: [{ask: "ak_…", person: "pe_…", intent, body: "<as sent>"}],
+// merges them: dCBOR({v: 1, k: "auto_summary", day, sent: [{ask: "ak_…", person: "pe_…", intent, body: "<as sent>",
+//                     preview: "<the card's body.preview: the same answer in the owner's language>"}],
 //                     fell_back: [{ask, person, reason: "<code>"}]})
+// a part written before `preview` existed has none: show the body alone
 Learned = {"prefill": true, "ticked": true, "from": ["ak_…"], "suggest_widen": Widen | null,
            "line": "<'Filled in from your last 3 answers to Dana'>"}
 ```

@@ -24,6 +24,7 @@ CREATE INDEX IF NOT EXISTS asks_person ON asks(person, received_at);
 CREATE TABLE IF NOT EXISTS cards(id TEXT PRIMARY KEY, ask TEXT, obj BLOB, sig TEXT, sha TEXT, at INTEGER);
 CREATE TABLE IF NOT EXISTS replay(key TEXT PRIMARY KEY, until INTEGER);
 CREATE TABLE IF NOT EXISTS creds(cred_sha TEXT PRIMARY KEY, cred_id TEXT, asker TEXT, cred_pub TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS copied(cred_sha TEXT PRIMARY KEY, at INTEGER);
 CREATE TABLE IF NOT EXISTS released(ask_id TEXT, person_id TEXT, intent TEXT, contour_ids TEXT, row_ids TEXT,
   values_json TEXT, sent_at INTEGER);
 CREATE INDEX IF NOT EXISTS released_person ON released(person_id, sent_at);

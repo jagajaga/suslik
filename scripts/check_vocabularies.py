@@ -72,7 +72,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/proto.py", "ENV_KEYS"): "a wire format's field names: the signed envelope",
     ("frontdesk/proto.py", "PAGE_KEYS"): "a wire format's field names: the decision page leaf (PROTOCOL.md §3)",
     ("frontdesk/proto.py", "GENESIS_KEYS"): "a wire format's field names: the genesis bundle",
-    ("frontdesk/proto.py", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §12)",
+    ("frontdesk/proto.py", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §10)",
     ("frontdesk/plural.py", "FORMS"): "protocol ids: CLDR's plural category names per language (plural_vectors.json)",
     ("frontdesk/llmproxy.py", "SIG_KEYS"): "a wire format's field names: the proofs desk-llm-proxy takes for a text",
     ("frontdesk/llmproxy.py", "FRAME_KEYS"): "a wire format's field names: a peer's MLS frame (federation's frame.rs)",

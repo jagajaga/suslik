@@ -469,6 +469,56 @@
      "avail.free": "{owner} has room on {dates}."
     }
    }
+  },
+  {
+   "body": "Alex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "724c0cd83e8c90af5912731ce2cc9e7bd17004b979eb78a9e30f03a6bb857bce",
+   "lang": "en",
+   "name": "in English, preview in Russian: availability",
+   "owner_lang": "ru",
+   "parts": [
+    {
+     "intent": "availability",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "none"
+    }
+   ],
+   "preview": "Alex: \u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e \u2014 \u043f\u043d, 11 \u044f\u043d\u0432; \u0441\u0431, 16 \u044f\u043d\u0432 \u2013 \u0432\u0441, 17 \u044f\u043d\u0432.\nAlex: \u0437\u0430\u043d\u044f\u0442\u043e \u2014 \u0432\u0442, 12 \u044f\u043d\u0432 \u2013 \u043f\u0442, 15 \u044f\u043d\u0432.",
+   "preview_sha256": "688fe06313041054e06c5820b2e127734f1c4867834cdabb42cd467de1d13ad8",
+   "wording": {}
+  },
+  {
+   "body": "Alex is away in Freedonia, Thu 14 Jan\u2013Fri 15 Jan.\nAlex is mostly free on Mon 11 Jan, Sat 16 Jan\u2013Sun 17 Jan.\nAlex is busy on Tue 12 Jan\u2013Fri 15 Jan.",
+   "body_sha256": "7922549020914266634dd50865e4d3aa4f1ab54767fd698a7f4e1c98c025864a",
+   "lang": "en",
+   "name": "in English, preview in Russian: plans with trips",
+   "owner_lang": "ru",
+   "parts": [
+    {
+     "intent": "plans",
+     "meeting": null,
+     "n": 0,
+     "precision": "free_busy_day",
+     "quotes": [],
+     "range": {
+      "from": "2027-01-11",
+      "to": "2027-01-17"
+     },
+     "slot": null,
+     "where": "country"
+    }
+   ],
+   "preview": "Alex \u0432 \u043f\u043e\u0435\u0437\u0434\u043a\u0435: Freedonia, \u0447\u0442, 14 \u044f\u043d\u0432 \u2013 \u043f\u0442, 15 \u044f\u043d\u0432.\nAlex: \u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e \u2014 \u043f\u043d, 11 \u044f\u043d\u0432; \u0441\u0431, 16 \u044f\u043d\u0432 \u2013 \u0432\u0441, 17 \u044f\u043d\u0432.\nAlex: \u0437\u0430\u043d\u044f\u0442\u043e \u2014 \u0432\u0442, 12 \u044f\u043d\u0432 \u2013 \u043f\u0442, 15 \u044f\u043d\u0432.",
+   "preview_sha256": "f1f06391ef188446c41aa99e9edb87f5761e001d5ed5addd1e38c0db358cf1c6",
+   "wording": {}
   }
  ],
  "holding": {

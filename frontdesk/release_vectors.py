@@ -97,15 +97,21 @@ RENDER_CASES = [
                                         part(1, "whereabouts", "city", WEEK)], "ru", {}),
     ("the owner's wording", [part(0, "availability", "free_busy_day", WEEK)], "en",
      {"en": {"avail.free": "{owner} has room on {dates}.", "avail.busy": "{owner} is booked {nope}."}}),
+    # an English asker and a Russian-speaking owner: the body in English, his preview in Russian (§8.5)
+    ("in English, preview in Russian: availability", [part(0, "availability", "free_busy_day", WEEK)], "en", {},
+     "ru"),
+    ("in English, preview in Russian: plans with trips", [part(0, "plans", "free_busy_day", WEEK, where="country")],
+     "en", {}, "ru"),
 ]
 
 
 def render_vectors() -> dict:
     rows = render_rows()
     cases = []
-    for name, parts, lang, wording in RENDER_CASES:
-        body, preview = R.render(parts, rows, lang, wording, "Alex", "America/New_York", "en", PERSON)
-        cases.append({"name": name, "parts": parts, "lang": lang, "owner_lang": "en", "wording": wording,
+    for name, parts, lang, wording, *owner in RENDER_CASES:
+        owner_lang = owner[0] if owner else "en"
+        body, preview = R.render(parts, rows, lang, wording, "Alex", "America/New_York", owner_lang, PERSON)
+        cases.append({"name": name, "parts": parts, "lang": lang, "owner_lang": owner_lang, "wording": wording,
                       "body": body, "preview": preview, "body_sha256": CN.body_sha256(body),
                       "preview_sha256": CN.body_sha256(preview)})
     refusal = R.render_refusal("ru", {}, "Alex", "en")

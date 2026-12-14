@@ -1,5 +1,5 @@
 {
- "about": "Every card ready_reason (PROTOCOL.md §10) and the digest group it is counted in: the digest's counts and lines (GET /v1/asks/digest) and the apps' Asks row both group cards by this one table. ready: ready to send; held: held (a hold, over budget, a suspension); needs_answer: no template draft at all; review: a full template draft the owner checks before it goes.",
+ "about": "Every card ready_reason (PROTOCOL.md §10) and the digest group it is counted in: the digest's counts and lines (GET /v1/asks/digest) and the apps' Asks row both group cards by this one table. ready: ready to send; held: held (a hold, over budget, a suspension, an own text the draft check held); needs_answer: no template draft at all; review: a full template draft the owner checks before it goes.",
  "v": 1,
  "groups": [
   "ready",
@@ -9,6 +9,7 @@
  ],
  "reasons": {
   "blocking": "review",
+  "check_held": "held",
   "checking": "review",
   "first_ask": "review",
   "hold": "held",

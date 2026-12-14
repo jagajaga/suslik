@@ -324,7 +324,7 @@ release objects:
   (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's own reading
   of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
   `ask_tz` are the ask's own, byte for byte. The model's output never sets them. desk-core takes a parse only when all
-  four match the ask it holds (§12).
+  four match the ask it holds (§10).
   - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
   - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with
@@ -390,8 +390,10 @@ release objects:
   copy (desk-gate down at the slot) still puts the card back in front of the owner; one after even the question has
   gone closes the ask, and he is told. desk-core's own summary
   of automatic answers (who got what, and what fell back) is never kept in clear: each release run's part,
-  dCBOR(`{v, k: "auto_summary", day, sent: [{ask, person, intent, body}], fell_back: [{ask, person, reason}]}`), is
-  sealed (§6, purpose `digest`) to the newest effective audit key, and kept for two days beside its counts.
+  dCBOR(`{v, k: "auto_summary", day, sent: [{ask, person, intent, body, preview}], fell_back: [{ask, person,
+  reason}]}`), is sealed (§6, purpose `digest`) to the newest effective audit key, and kept for two days beside its
+  counts. `preview` is the owner-language render of the same answer, the card's `body.preview` from the card the
+  bind was signed from; a reader shows the body alone when a part has none (written before it existed).
 - **Card words.** Risk lines and `ready_reason` are codes. The words for them, and for intents and precisions, are
   the app's (§15.2), from `vectors/words.json`.
 - **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.*`.
@@ -606,6 +608,11 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     It answers `{ok, state: "reissued" | "held" | "changed" | "unknown"}`;
   - `POST /v1/inbound {type: "sent", ask}` once desk-gate has delivered an answer: desk-core drops its question, card
     and queued copy at once. It answers `{ok, state: "sent" | "unknown"}`;
+  - `POST /v1/inbound {type: "cred_count", cred_sha256}`, exactly those two fields, once a passkey's sign-in was
+    refused because its signature count did not go up (desk-gate sends at most one per passkey per day): the passkey
+    may have been copied. desk-core flags that device with the time it heard it (`copied_at` on `GET /askers`) until
+    the device is revoked or its asker invited again. It answers `{ok: true}`, also for a hash it does not know, which
+    changes nothing; another field or a malformed hash is `400 bad_cred_count`;
   - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`. desk-gate
     stores the cursor only once it has handled the items up to it, so `after` acknowledges them: desk-core then
     deletes their clear text, except an answer that a stale refusal could still re-queue (until its slot has passed

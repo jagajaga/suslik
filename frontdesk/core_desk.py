@@ -273,6 +273,12 @@ class Desk:
             return
         v = self.view()
         for r in recs:
+            if r.op in ("asker.revoke", "asker.invite"):     # a revoked device, or an asker invited anew: unflagged
+                cred = r.body.get("cred_sha256") if r.op == "asker.revoke" else None
+                creds = [cred] if cred else [x["cred_sha"] for x in self.db.q(
+                    "SELECT cred_sha FROM creds WHERE asker=?", r.body.get("asker"))]
+                for c in creds:
+                    self.db.x("DELETE FROM copied WHERE cred_sha=?", c)
             if r.op == "asker.confirm":
                 self.redraft(person=v.askers[r.body["asker"]].person if r.body.get("asker") in v.askers else None)
             elif r.op in ("policy.set", "circle.members", "circle.delete", "policy.widen", "contours.set",
@@ -316,7 +322,23 @@ class Desk:
         if body.get("type") == "sent":
             import core_decide as D
             return D.delivered(self, body)
+        if body.get("type") == "cred_count":
+            return self._cred_count(body)
         raise HttpError(400, "bad_type")
+
+    def _cred_count(self, b: dict) -> dict:
+        """desk-gate refused a sign-in whose passkey's signature count did not go up: the passkey may have been
+        copied. The device row is flagged with when desk-core heard it, until the device is revoked or its asker
+        invited again. An unknown hash changes nothing (and is answered the same)."""
+        sha = b.get("cred_sha256")
+        if set(b) != {"type", "cred_sha256"} or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise HttpError(400, "bad_cred_count", "{type: \"cred_count\", cred_sha256}")
+        if self.db.one("SELECT 1 FROM creds WHERE cred_sha=?", sha) and \
+                not self.db.one("SELECT 1 FROM copied WHERE cred_sha=?", sha):
+            at = self.clock()
+            self.db.x("INSERT INTO copied(cred_sha, at) VALUES(?, ?)", sha, at)
+            self.event("device", f"copied:{sha}:{at}", through_quiet=False)
+        return {"ok": True}
 
     def _register(self, b: dict) -> dict:
         asker, cred, pub = b.get("asker"), b.get("cred"), b.get("cred_pub")
@@ -810,7 +832,10 @@ class Desk:
         body = None
         if parts and all(p["status"] == "draft" for p in parts):
             body = self.render_body(parse, None, policy, quotes_by_n, first_day, rows_used, rel, r)
-        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held, proof)
+        chk = None if preview else self.db.one("SELECT verdict FROM checks WHERE ask=?", r["id"])
+        check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
+        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held, proof,
+                                    check_held)
         widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
@@ -990,10 +1015,13 @@ class Desk:
         return [q for _, _, q in scored[:3]]
 
     @staticmethod
-    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None, proof=True) -> str:
+    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None, proof=True,
+                      check_held=False) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
+        if check_held:
+            return "check_held"                  # the draft check held the owner's own text: he confirms it again
         if not parts:
             return "owner_only"
         for p in parts:
