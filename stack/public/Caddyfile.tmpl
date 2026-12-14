@@ -99,7 +99,7 @@
 			roll_keep_for 168h
 		}
 		format filter {
-			request>uri regexp \?.*$ ""
+			request>uri regexp [?#].*$ ""
 			request>headers>Cookie delete
 			request>headers>Referer delete
 			request>headers>Authorization delete
