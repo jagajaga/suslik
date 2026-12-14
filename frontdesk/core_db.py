@@ -27,8 +27,6 @@ CREATE TABLE IF NOT EXISTS creds(cred_sha TEXT PRIMARY KEY, cred_id TEXT, asker 
 CREATE TABLE IF NOT EXISTS released(ask_id TEXT, person_id TEXT, intent TEXT, contour_ids TEXT, row_ids TEXT,
   values_json TEXT, sent_at INTEGER);
 CREATE INDEX IF NOT EXISTS released_person ON released(person_id, sent_at);
-CREATE TABLE IF NOT EXISTS person_summary(person_id TEXT PRIMARY KEY, released_days TEXT, released_trips TEXT,
-  until INTEGER);
 CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, at INTEGER, prev_hash TEXT, hash TEXT, kind TEXT,
   person_id TEXT, ask_id TEXT, sealed TEXT);
 CREATE TABLE IF NOT EXISTS holds(person TEXT PRIMARY KEY, since INTEGER, reason TEXT);

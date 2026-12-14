@@ -654,6 +654,14 @@ class Desk:
                 out[d] = s
         return out
 
+    def ledger_trips(self, person: str, since: int) -> set:
+        """The distinct trips told, as (from, to, country), from the released ledger."""
+        out = set()
+        for x in self.db.q("SELECT values_json FROM released WHERE sent_at > ? AND person_id=?", since, person):
+            for t in json.loads(x["values_json"]).get("trips") or []:
+                out.add((t.get("from"), t.get("to"), t.get("country")))
+        return out
+
     # ---------------------------------------------------------------------------------------------- drafting
 
     def draft_and_sign(self, ask_id: str, held: str | None = None, preview: dict | None = None) -> dict | None:

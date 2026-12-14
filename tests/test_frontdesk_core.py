@@ -625,6 +625,19 @@ def test_an_invite_says_when_it_was_opened_and_that_someone_joined(kit):
     assert p["devices"][0]["state"] == "confirmed"
 
 
+def test_a_persons_summary_counts_the_days_and_trips_told(kit):
+    kit.setup_person()
+    for vals in ({"days": {"2027-01-20": "busy", "2027-01-21": "free"}, "trips": []},
+                 {"days": {"2027-01-21": "free"}, "trips": [{"from": "2027-02-01", "to": "2027-02-04", "country": "XM"}]},
+                 {"days": {}, "trips": [{"from": "2027-02-01", "to": "2027-02-04", "country": "XM"},
+                                        {"from": "2027-03-10", "to": "2027-03-12", "country": None}]}):
+        kit.desk.db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
+                      "VALUES('ak_X', ?, 'availability', '[]', '[]', ?, ?)", kit.person, json.dumps(vals), NOW)
+    s, out = kit.call("GET", "/v1/askers")
+    (p,) = out["people"]
+    assert p["summary"] == {"released_days": 2, "released_trips": 2, "line": "Told about 2 days and 2 trips"}
+
+
 def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit):
     """Phase 3: at a release moment desk-core hands desk-gate {type: "auto", ask, switches, rows, manifest, flag, parse,
     slot_at} for an open ask the owner's signed switch covers, and sender.check_auto accepts exactly that item."""

@@ -345,10 +345,11 @@ def owner_router(desk: Desk) -> Router:
             people[pid] = {"id": pid, "circle": v.circle_of(pid), "registry_id": v.people.get(pid, {}).get(
                 "registry_id"), "widenings": v.widenings.get(pid, []), "invites": [], "devices": [],
                 "budgets": v.budgets.get(pid), "held": bool(desk.db.one("SELECT 1 FROM holds WHERE person=?", pid))}
-            told = desk.ledger_days(pid, now - desk.audit_days * DAY_MS)
-            people[pid]["summary"] = {"released_days": len(told), "released_trips": 0,
+            since = now - desk.audit_days * DAY_MS                      # what the released ledger still holds
+            told, trips = desk.ledger_days(pid, since), desk.ledger_trips(pid, since)
+            people[pid]["summary"] = {"released_days": len(told), "released_trips": len(trips),
                                       "line": w["line.summary"].replace("{days}", str(len(told))).replace(
-                                          "{trips}", "0")}
+                                          "{trips}", str(len(trips)))}
         for a in v.askers.values():
             p = people.get(a.person)
             if p is None:
@@ -419,7 +420,7 @@ def owner_router(desk: Desk) -> Router:
             raise HttpError(400, "bad_leaf", "the leaf names another asker")
         out = desk.apply(b, checked)
         D.queue_signed_for_gate(desk, b)
-        # revoking closes their asks (§7.6); the ledger and person_summary stay
+        # revoking closes their asks (§7.6); the ledger stays
         for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state='open'", req["params"]["id"]):
             desk.db.x("UPDATE asks SET state='closed' WHERE id=?", x["id"])
             desk.drop_open(x["id"])

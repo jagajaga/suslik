@@ -450,6 +450,14 @@ def test_the_ledger_records_what_the_body_tells(kit):
     (row,) = kit.desk.db.q("SELECT row_ids, values_json FROM released WHERE ask_id=?", a)
     assert json.loads(row["values_json"])["days"] == {"2027-01-21": "busy"}
     assert json.loads(row["row_ids"]) == [f"d:{kit.person}:2027-01-21"]
+    assert _decided_audit(kit, a) == {"do": "template", "body": b["text"]}          # as adjusted, not the draft
+    assert b["text"] != card["body"]["text"]
+
+
+def _decided_audit(kit, ask_id):
+    import proto as P
+    (row,) = kit.desk.db.q("SELECT sealed FROM audit WHERE ask_id=? AND kind='owner.decided'", ask_id)
+    return P.dcbor_decode(P.open_sealed(kit.owner.audit_seed, "audit", row["sealed"]))
 
 
 def test_a_polite_no_tells_nothing(kit):
@@ -458,6 +466,7 @@ def test_a_polite_no_tells_nothing(kit):
     (s, out), _ = kit.decide(kit.decision_leaves(a, kind="refusal", body_text=rb["text"], preview_text=rb["preview"]))
     assert out["results"][0]["state"] == "queued", out
     assert kit.desk.db.q("SELECT 1 FROM released WHERE ask_id=?", a) == []
+    assert _decided_audit(kit, a) == {"do": "refusal", "body": rb["text"]}
 
 
 # ------------------------------------------------------------------------------------------------ asks.decide1

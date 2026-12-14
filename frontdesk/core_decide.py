@@ -164,11 +164,13 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
         if cls == "failed" or (cls == "held" and sl.get("second") is not True):
             return res("refused", "held_needs_second")
     o = desk.read_open(ask_id)
+    sent_text = sl["body"]["text"] if kind == "owner" else None      # what the asker reads, for the sealed audit
     if kind == "refusal":
         rb = desk.refusal_body(r)
         if rb is None or body_sha256(rb["text"]) != sl["body_sha256"] \
                 or body_sha256(rb["preview"]) != sl["preview_sha256"]:
             return res("refused", "bad_body")
+        sent_text = rb["text"]
     pending = [i["leaf"] for i in checked["changes"]]
     eff = card                     # what is sent: the card, or with this decision's own change leaves applied to it
     if kind == "template":
@@ -186,6 +188,7 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
             text, prev = R.with_sentence(text, sl["body"]["text"]), R.with_sentence(prev, sl["body"]["text"])
         if body_sha256(text) != sl["body_sha256"] or body_sha256(prev) != sl["preview_sha256"]:
             return res("refused", "bad_body")
+        sent_text = text                 # as adjusted and with any added sentence, not the card's draft
     # step 8: the rows, recipients and the person's state again, now
     v = desk.view()
     if o is not None and kind == "template" and not pending:      # (with change leaves, eff was drafted just now)
@@ -232,7 +235,7 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
             db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                  "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], intent, "[]", json.dumps(ids), json.dumps(values),
                  item["slot_at"])
-    texts = {"do": kind, "body": (sl.get("body") or {}).get("text") or (card.get("body") or {}).get("text")}
+    texts = {"do": kind, "body": sent_text}
     desk.audit.append("owner.decided", r["person"], ask_id, texts, now_ms=desk.clock())
     if group:
         desk.drop_open(ask_id)
