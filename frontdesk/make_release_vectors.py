@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Writes the release path's shared vectors: frontdesk/vectors/canonical.json (the body canonical form),
+render.json (template bodies, byte for byte) and sender-checks.json (what a sender accepts and refuses).
+
+    python3 frontdesk/make_release_vectors.py [--check]
+
+Every implementation (the apps, the asker page, federation's Rust port) checks itself against these files;
+tests/test_frontdesk_release_vectors.py keeps them equal to the Python reference. All names and values are invented.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import canonical as CN  # noqa: E402
+
+VEC = os.path.join(HERE, "vectors")
+
+# (input, langs) that must come out in canonical form, with why
+CANONICAL_PASSES = [
+    ("  Hello,\tworld!  ", ["en"], "whitespace runs collapse to one space; ends trimmed"),
+    ("Line one\r\n\r\nLine two\nthree", ["en"], "two line breaks make a blank line, one a line break"),
+    ("Café at 9", ["en"], "NFC composes"),
+    ("a b c", ["en"], "every White_Space character is a space"),
+    ("Family \U0001F468‍\U0001F469‍\U0001F467 time", ["en"], "a ZWJ emoji sequence passes whole"),
+    ("Flag \U0001F1F5\U0001F1F9 and ❤️", ["en"], "a flag and an emoji presentation sequence"),
+    ("Keycap 1️⃣ and \U0001F44D\U0001F3FD", ["en"], "a keycap and a skin-tone modifier sequence"),
+    ("\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F", ["en"],
+     "a tag sequence passes whole"),
+    ("Привет, Dana", ["ru", "en"], "the asker's script plus Latin"),
+    ("e.g. 3.5 km at 09:30, i.e. soon", ["en"], "abbreviations and decimals are not host names"),
+    ("Price €20, ½ off №5", ["en"], "currency, fractions and symbols are Common"),
+    ("\U0001FAE0 melting", ["en"], "an emoji of Unicode 14.0"),
+    ("Sí, mañana", ["en"], "Latin with diacritics is always allowed"),
+]
+
+# (input, langs, code, the offending character as U+XXXX)
+CANONICAL_REFUSALS = [
+    ("a​b", ["en"], "format", "U+200B"),
+    ("a‮b", ["en"], "bidi", "U+202E"),
+    ("a⁦b", ["en"], "bidi", "U+2066"),
+    ("a\U000E0041b", ["en"], "tag", "U+E0041"),
+    ("a️b", ["en"], "variation_selector", "U+FE0F"),
+    ("a\U000E0100b", ["en"], "variation_selector", "U+E0100"),
+    ("a", ["en"], "private_use", "U+E000"),
+    ("a\u0007b", ["en"], "control", "U+0007"),
+    ("aㅤb", ["en"], "default_ignorable", "U+3164"),
+    ("a͏b", ["en"], "default_ignorable", "U+034F"),
+    ("shaking \U0001FAE8", ["en"], "unassigned", "U+1FAE8"),
+    ("a͸b", ["en"], "unassigned", "U+0378"),
+    ("Привет", ["en"], "script", "U+041F"),
+    ("pаypal", ["en", "ru"], "mixed_script", "U+0430"),
+    ("\U0001D41A bold", ["en"], "script", "U+1D41A"),
+    ("1１", ["en"], "mixed_digits", "U+FF11"),
+    ("x̀́̂̃̄", ["en"], "marks", "U+0304"),
+    ("x́́", ["en"], "marks", "U+0301"),
+    ("lone \U0001F1F5 here", ["en"], "emoji_sequence", "U+1F1F5"),
+    ("see example.com", ["en"], "url", "U+002E"),
+    ("go https://x", ["en"], "url", "U+0068"),
+    ("www.x", ["en"], "url", "U+0077"),
+    ("at 10.0.0.1", ["en"], "url", "U+0031"),
+    (" \n\t ", ["en"], "empty", ""),
+    ("x" * (CN.MAX_CHARS + 1), ["en"], "too_long", ""),
+]
+
+
+def canonical_vectors() -> dict:
+    passes = []
+    for text, langs, why in CANONICAL_PASSES:
+        out = CN.canonical(text, langs)
+        passes.append({"in": text, "langs": langs, "out": out, "body_sha256": CN.body_sha256(out), "why": why})
+    refusals = []
+    for text, langs, code, char in CANONICAL_REFUSALS:
+        try:
+            CN.canonical(text, langs)
+        except CN.Refused as e:
+            got = e.as_dict()
+            if (got["code"], got["char"]) != (code, char):
+                raise SystemExit(f"canonical refusal of {text[:20]!r}: got {got}, want {code} {char}")
+            refusals.append({"in": text, "langs": langs, "code": code, "char": char})
+            continue
+        raise SystemExit(f"canonical passed {text[:20]!r}, which must be refused")
+    return {"about": "frontdesk/canonical.py: in -> out, or refused with a code naming the character. Unicode "
+                     f"{CN.UNICODE} (frontdesk/unicode/), form version {CN.VERSION}. body_sha256 = hex(sha256(UTF-8)). "
+                     "The scripts allowed are Latin plus each language pack's `scripts`.",
+            "unicode": CN.UNICODE, "version": CN.VERSION, "passes": passes, "refusals": refusals}
+
+
+def all_vectors() -> dict:
+    out = {"canonical.json": canonical_vectors()}
+    try:
+        import release_vectors
+    except ImportError:
+        return out
+    out.update(release_vectors.vectors())
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args()
+    bad = []
+    for name, v in all_vectors().items():
+        data = json.dumps(v, ensure_ascii=True, indent=1, sort_keys=True) + "\n"
+        path = os.path.join(VEC, name)
+        if a.check:
+            with open(path, encoding="utf-8") as f:
+                if f.read() != data:
+                    bad.append(name)
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(data)
+    if bad:
+        raise SystemExit(f"vectors differ: {bad}")
+
+
+if __name__ == "__main__":
+    main()
