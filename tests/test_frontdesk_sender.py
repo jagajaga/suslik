@@ -198,6 +198,22 @@ def test_a_re_invited_asker_gets_answers_again_but_never_on_a_device_of_before(s
         assert check(scene, scene.item()).code == code, cred
 
 
+def test_an_invite_whose_leaf_names_another_asker_than_its_body_changes_nothing(scene):
+    """PROTOCOL.md §4: an asker.invite's leaf obj is its body's asker. A record where they differ is malformed, and
+    every reader (this fold, desk-core's, the gate's) refuses it the same way: it lifts no revoke, under either id."""
+    w = scene.w
+    w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": None})
+    before = S.release_state(w.state()).askers
+    for obj, asker in ((ASKER, "as_ned"), ("as_ned", ASKER), (ASKER, None)):
+        body = {"asker": asker, "person": PERSON, "token_sha256": "a1" * 32, "expires_at": NOW + DAY,
+                "fingerprint": "bb" * 32}
+        if asker is None:
+            del body["asker"]
+        w.commit("askers", "asker.invite", obj, body)
+        assert S.release_state(w.state()).askers == before, (obj, asker)
+    assert check(scene, scene.item()).code == "asker_revoked"
+
+
 def test_the_askers_fold_is_the_shared_vector(tmp_path):
     """frontdesk/vectors/askers-fold.json: desk-core and desk-gate replay the same steps through their own folds."""
     import os
@@ -217,15 +233,41 @@ def test_a_suspended_asker_is_held_with_its_own_code_never_as_revoked(scene):
     """A suspension holds new answers and nothing else: desk-core keeps the decision on `asker_suspended` (a hold)
     where `asker_revoked` would void it. Once lifted, the decision goes again (reissued fresh); for answers and
     automatic ones alike."""
-    item = scene.item()
     sus = {"asker": ASKER}
     scene.w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {**sus, "on": True})
-    assert check(scene, item).code == "asker_suspended"
+    assert check(scene, scene.item()).code == "asker_suspended"
     ledger = auto_scene(scene)
-    auto = auto_item(scene)
-    assert check(scene, auto, ledger).code == "asker_suspended"
+    assert check(scene, auto_item(scene), ledger).code == "asker_suspended"
     scene.w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {**sus, "on": False})
     assert check(scene, scene.item()).ok and check(scene, auto_item(scene), ledger).ok   # reissued after the lift
+
+
+def test_the_suspension_is_the_last_check_so_every_voiding_code_wins_over_it(scene):
+    """PROTOCOL.md §10: a decision the sender holds as `asker_suspended` fails no other check. Suspended together
+    with a code that voids, the voiding code comes back, on both paths."""
+    scene.w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {"asker": ASKER, "on": True})
+    bad = scene.item(body="Not what the template renders.", preview="Not what the template renders.")
+    assert check(scene, bad).code == "rerender_mismatch"
+    led = S.Ledger(released=[{"person": PERSON, "days": 10_000, "at": NOW}])
+    assert check(scene, scene.item(), led).code == "over_budget"
+    scene.asks["ak_1"]["cred"] = "cd" * 32
+    scene.w.commit("askers", "asker.revoke", f"revoke:{ASKER}:cd", {"asker": ASKER, "cred_sha256": "cd" * 32})
+    assert check(scene, scene.item()).code == "device_revoked"
+    scene.asks["ak_1"]["cred"] = None
+
+
+def test_the_suspension_is_the_last_check_of_an_automatic_answer(scene):
+    ledger = auto_scene(scene)
+    scene.w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {"asker": ASKER, "on": True})
+    item = auto_item(scene)
+    assert check(scene, item, ledger).code == "asker_suspended"
+    for it, code in (({**item, "approved": None}, "first_ask"), ({**item, "cosig": None}, "auto_bind"),
+                     ({**item, "switches": []}, "auto_off")):
+        assert check(scene, it, ledger).code == code
+    ledger.asks["ak_1"] = NOW
+    assert check(scene, item, ledger).code == "replay"
+    scene.asks["ak_1"]["cred"] = "c9" * 32
+    assert check(scene, auto_item(scene), S.Ledger()).code == "unconfirmed"
 
 
 def test_a_key_revoked_since_it_signed_is_refused(scene):
@@ -1320,7 +1362,7 @@ def test_a_manifest_without_a_from_is_refused(scene):
 
 
 def test_phase3_an_automatic_answer_needs_the_bind_and_its_co_signature(scene):
-    """PROTOCOL.md §12: desk-core's bind and the day signer's co-signature, both kind `bind`, over one obj of exactly
+    """PROTOCOL.md §10: desk-core's bind and the day signer's co-signature, both kind `bind`, over one obj of exactly
     P.BIND_FIELDS naming this ask, its hash, this recipient and the sender's own rendering, signed between the ask's
     arrival and its release moment; and the parse names the ask as the gate received it."""
     ledger = auto_scene(scene)
@@ -1357,6 +1399,12 @@ def test_phase3_an_automatic_answer_needs_the_bind_and_its_co_signature(scene):
     assert code(with_obj(at=NOW + 1)) == "auto_bind"             # after its release moment
     for k, v in (("asker", "as_eve"), ("cred_sha256", "ee" * 32), ("ask_lang", "ru"), ("ask_tz", "UTC")):
         assert code(auto_item(scene, parse_kw={k: v})) == "auto_bind"
+
+
+def test_phase3_an_ask_the_owner_took_back_never_goes_automatically(scene):
+    ledger = auto_scene(scene)
+    scene.w.commit("release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
+    assert check(scene, auto_item(scene), ledger).code == "replay"
 
 
 def test_phase3_a_day_manifest_signature_never_verifies_as_a_bind_nor_the_reverse(scene):
@@ -1396,7 +1444,10 @@ def test_phase3_the_first_answer_needs_an_answer_the_owner_approved_to_this_pers
     assert code({**ap, "page": ap["sender"]}) == "first_ask"                  # these four fields and no other
     tablet = key("w:tablet")
     kid = P.key_id(P.pub_of(tablet))
+    before = dict(w.state().heads)
     w.commit("approvers", "approver.add", kid, {"key": kid, "pub": P.pub_of(tablet), "kind": "hardware"})
+    item = auto_item(scene)
+    assert code(w.approved(TO, signer=tablet, heads=before)) == "first_ask"     # not yet valid at its own head
     by_tablet = w.approved(TO, signer=tablet)
     item = auto_item(scene)
     assert code(by_tablet) == "ok"

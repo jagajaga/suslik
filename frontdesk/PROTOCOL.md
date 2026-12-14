@@ -164,8 +164,10 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   - Every reader folds it the same way, checked by `vectors/askers-fold.json`. A device goes `pending`,
     `nonce_sent`, `confirmed`, one record each and in that order; a record out of order changes nothing. A
     whole-asker `asker.revoke` (no `cred_sha256`) revokes every device the asker has, and a device registered while
-    the asker is revoked is revoked. An `asker.invite` of a revoked asker clears the revoke and keeps every device as
-    it was, and any suspension.
+    the asker is revoked is revoked. An `asker.invite` of a revoked asker, or a repeated `asker.peer`, clears the
+    revoke and keeps every device as it was, and any suspension.
+  - `asker.invite`: `obj` = the asker id, the same as its body's `asker`; a record where they differ is malformed,
+    and every reader refuses it with no change.
   - `asker.suspend`: body `{asker, on}`, `on` a boolean and required; a record without one changes nothing.
   - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.
@@ -478,8 +480,9 @@ leaves:
   `auto_blocked`, `auto_bind`.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
   which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
-  lifted. `asker_revoked` voids it, as every code but the freshness ones (§12) does. The sender checks the suspension
-  last, so a decision it holds fails no other check.
+  lifted. `asker_revoked` voids it, as every code does but the freshness ones (`older_than_head`, `stale`,
+  `below_heads_min`, `no_head`, `unknown_head`), on which desk-core fetches the rows again. The sender checks the
+  suspension last, for owner-signed and automatic answers alike, so a decision it holds fails no other check.
 - On success the sender records the receipt (§9) in its ledger, and only then delivers.
 
 **Automatic answers (phase 3)** are items no one signed per ask, checked by `sender.check_auto` with the same
@@ -513,7 +516,7 @@ The sender sends one only when all of these hold:
   hold;
 - the parse names the ask as the gate received it: its `asker`, `cred_sha256`, `ask_lang` and `ask_tz` equal the
   gate's record's asker, cred, `ask.lang` and `ask.tz`;
-- `bind` and `cosig` hold (§12): `bind` = `{obj, sig, by: "desk-core"}` and `cosig` = `{sig, by: "day-signer"}`, both
+- `bind` and `cosig` hold: `bind` = `{obj, sig, by: "desk-core"}` and `cosig` = `{sig, by: "day-signer"}`, both
   verifying with kind `bind` under the two components' keys from the approver chain, over one `obj` of exactly
   `v, k, ask, ask_sha256, to, body_sha256, at` with `v: 1` and `k: "auto"`; `obj.ask` is the item's ask,
   `obj.ask_sha256` its hash, `obj.to` = `{channel, asker, person}` of the gate's record, `obj.body_sha256` =
@@ -536,14 +539,15 @@ bind `obj`. Every checker (the senders and the day signer) requires, refusing wi
 
 It has no age limit: an answer the owner approved once counts for good.
 
-**The day signer's co-signature.** The day signer reads `check-in/auto/<ask>.json` = `{item, bind}` (§12) and signs
-`days/auto/<ask>.json` = `{obj, sig, by: "day-signer"}`, kind `bind`, only when every one of these holds
-(`sender.cosign_check`); on any refusal it writes nothing:
+**The day signer's co-signature.** The day signer reads `check-in/auto/<ask>.json` = `{item, bind}`, written by
+desk-core, and signs `days/auto/<ask>.json` = `{obj, sig, by: "day-signer"}`, kind `bind`, only when every one of
+these holds (`sender.cosign_check`); on any refusal it writes nothing:
 
+- no Stop all holds (`stopped`): the owner's brake holds on the last signer too, whatever desk-core and the gate do;
 - `bind` verifies under desk-core's key with kind `bind`, its `obj` has exactly the fields above with `v: 1` and
   `k: "auto"`, and `obj.ask` is the file's name and `item.ask`;
 - the parse verifies under desk-llm-proxy's key, for `obj.ask_sha256`, naming `obj.to.asker`; on the day signer's own
-  fold of the askers chain that asker is not revoked or suspended, `obj.to` is `{channel, asker, person}` of it, and
+  fold of the askers chain that asker is not revoked, `obj.to` is `{channel, asker, person}` of it, and
   the parse's `cred_sha256` is one of its confirmed devices. It never holds the ask or the asker's text: it renders
   with the parse's `ask_lang` and `ask_tz`;
 - `approved`, as above, for that person;
@@ -551,13 +555,18 @@ It has no age limit: an answer the owner approved once counts for good.
   manifest and flag signed by itself and fresh against its own current head, never desk-core's copies trusted;
 - dhash(`{text}`) of its own rendering is `obj.body_sha256`;
 - `obj.at ≤ slot_at`, `obj.at` no later than its own clock plus 5 minutes, and `slot_at` within a day of its own
-  clock. It cannot check `received_at`, which only the gate holds.
+  clock. It cannot check `received_at`, which only the gate holds;
+- last, the asker is not suspended (`asker_suspended`), so every code that voids comes first.
 
 Its ledger, `DATA_DIR/circles/day-signer/auto-ledger.json` (with `versions.json`, backed up with the rest of
 `day-signer/`), keeps what it co-signed: per ask the bind's hash, and per person the released days, so the budgets
 hold for automatic answers even against a gate that lies about its own ledger. A second read of the same ask with the
 same `obj` writes the same co-signature again and counts nothing twice; another `obj` for an ask already co-signed is
-`replay`. It removes `days/auto/<ask>.json` a day after `slot_at`.
+`replay`. Written again (its file gone, within a day of `slot_at`), the co-signature passes every check above again,
+against the ledger without that ask's own days: only the replay of its own ask is relaxed. It removes
+`days/auto/<ask>.json` a day after `slot_at`, and forgets the bind's hash 31 days after it (the ask stays in the
+replay set). Only the service (`daysign.py --serve`) co-signs, and every pass that reads or writes the ledger or
+`days/` holds `day-signer/.lock`.
 
 **The bind and its co-signature.** desk-core queues an automatic answer only once the day signer has co-signed what
 it is about to send:

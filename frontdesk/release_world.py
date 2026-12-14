@@ -157,7 +157,7 @@ class World:
             "translations": [], "model": "stand-in", "at": self.now})
 
     def bind(self, obj: dict) -> tuple[dict, dict]:
-        """desk-core's bind and the day signer's co-signature over one bound obj (PROTOCOL.md §12): (bind, cosig)."""
+        """desk-core's bind and the day signer's co-signature over one bound obj (PROTOCOL.md §10): (bind, cosig)."""
         return self.signed("desk-core", "bind", obj), {"sig": self.signed("day-signer", "bind", obj)["sig"],
                                                       "by": "day-signer"}
 

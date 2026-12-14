@@ -263,6 +263,8 @@ def release_state(st: CH.State) -> ReleaseState:
         if rec.in_batch:
             continue
         try:
+            if op == "asker.invite" and b["asker"] != rec.leaf["obj"]:
+                continue                        # malformed: the leaf names another asker than the body (§4)
             if op in ("asker.invite", "asker.peer"):
                 a = rs.askers.setdefault(rec.leaf["obj"], {"creds": {}, "revoked": False, "suspended": False})
                 # a re-invite starts the person again; the devices of before stay revoked (desk-core's fold, §7.1)
@@ -593,7 +595,17 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     _need(asked is not None, "unknown_ask")
     ask_hash = P.ask_sha256(asked["ask"])
     if item["type"] == "auto":
-        return check_auto(item, state, ledger, now, ask_hash)
+        out = check_auto(item, state, ledger, now, ask_hash)
+    else:
+        out = _check_answer(item, state, ledger, now, asked, ask_hash)
+    # last, after every check that voids: a suspension holds the decision until the lift (PROTOCOL.md §10)
+    _need(not rel.askers[asked["asker"]]["suspended"], "asker_suspended")
+    return out
+
+
+def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, asked: dict, ask_hash: str) -> Outcome:
+    """An owner-signed answer (`type: "answer"`): every check but the stop and the suspension, which _check makes."""
+    rel, ask_id = state.rel, item.get("ask")
     dec = item.get("decision")
     env, page, snd = check_decision(dec, rel, now, chains=state.chains)
     c_hex = P.commitment(env).hex()
@@ -686,7 +698,6 @@ def _recipient(to, asked: dict, state: SenderState) -> tuple[str, str]:
     _need(a is not None and not a["revoked"], "asker_revoked")
     _need(a["creds"].get(asked.get("cred")) != "revoked", "device_revoked")    # the device that sent this ask
     _need(a["person"] == to.get("person") and a["channel"] == state.channel, "wrong_recipient")
-    _need(not a["suspended"], "asker_suspended")     # last: a hold, not a void; the decision waits for the lift
     return a["person"], asked["asker"]
 
 
@@ -837,7 +848,6 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
     _need(a is not None and not a["revoked"] and a["channel"] == state.channel, "asker_revoked")
     person = a["person"]
     _need(a["creds"].get(asked.get("cred")) == "confirmed", "unconfirmed")
-    _need(not a["suspended"], "asker_suspended")
     _need(item["ask"] not in ledger.asks and item["ask"] not in rel.undone, "replay")
     parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
     _need(parse.get("k") == "parse" and parse.get("ask_sha256") == ask_hash, "wrong_parse")
@@ -918,7 +928,7 @@ def check_approved(ap, rel: ReleaseState, person: str) -> str:
 
 
 def bind_obj(o) -> dict:
-    """The bound obj of PROTOCOL.md §12, exactly: every field of P.BIND_FIELDS and no other, v 1, k "auto"."""
+    """The bound obj of PROTOCOL.md §10, exactly: every field of P.BIND_FIELDS and no other, v 1, k "auto"."""
     _need(isinstance(o, dict) and set(o) == P.BIND_FIELDS and o["v"] == P.VERSION and o["k"] == "auto"
           and isinstance(o["at"], int) and not isinstance(o["at"], bool) and isinstance(o["to"], dict), "auto_bind")
     return o
@@ -943,12 +953,15 @@ def check_bind(item: dict, rel: ReleaseState, ask_hash: str, to: dict, body: str
 
 
 def cosign_check(entry, rel: ReleaseState, head_days: dict, ledger: Ledger, name: str,
-                 now: int) -> tuple[dict, Outcome]:
+                 now: int, resign: bool = False) -> tuple[dict, Outcome]:
     """What the day signer checks before it co-signs `check-in/auto/<name>.json` = {item, bind} (PROTOCOL.md §10):
     desk-core's bind; the proxy-signed parse naming the bind's ask and asker, that asker live, on the bind's channel,
     the bind's person and with a confirmed credential; `approved`; every rule of an automatic answer, from its own
     fresh rows; its own rendering's hash; the times; its own ledger. It never sees the ask or the asker's text.
-    Returns the obj to sign with kind `bind` and the Outcome its ledger records; the caller signs and records."""
+    Returns the obj to sign with kind `bind` and the Outcome its ledger records; the caller signs and records.
+    `resign`: the same bind again, already in the ledger; every check holds as before but the replay of its own ask
+    (the caller passes a ledger without that ask's days)."""
+    _need(not rel.stopped(), "stopped")                  # Stop all is the owner's brake, also on the last signer
     _need(isinstance(entry, dict) and set(entry) == {"item", "bind"}, "auto_bind")
     item, b = entry["item"], entry["bind"]
     _need(isinstance(item, dict) and item.get("type") == "auto" and item.get("ask") == name, "auto_bind")
@@ -959,14 +972,13 @@ def cosign_check(entry, rel: ReleaseState, head_days: dict, ledger: Ledger, name
           and parse.get("asker") == obj["to"].get("asker"), "auto_bind")
     a = rel.askers.get(parse["asker"])
     _need(a is not None and not a["revoked"], "asker_revoked")
-    _need(not a["suspended"], "asker_suspended")
     _need(isinstance(obj["to"], dict) and obj["to"] == {"channel": a["channel"], "asker": parse["asker"],
                                                        "person": a["person"]}, "auto_bind")
     _need(a["creds"].get(parse.get("cred_sha256")) == "confirmed", "unconfirmed")
     _need(isinstance(parse.get("ask_lang"), str) and isinstance(parse.get("ask_tz"), str), "auto_bind")
     person = a["person"]
     check_approved(item.get("approved"), rel, person)
-    _need(name not in ledger.asks and name not in rel.undone, "replay")
+    _need((resign or name not in ledger.asks) and name not in rel.undone, "replay")
     _need(isinstance(item.get("rows"), list) and all(isinstance(r, dict) and r.get("by") == "day-signer"
                                                     for r in item["rows"]), "wrong_signer")     # its own rows only
     body, days, parts = auto_body(item, rel, person, parse, parse["ask_lang"], parse["ask_tz"], head_days, None,
@@ -975,6 +987,7 @@ def cosign_check(entry, rel: ReleaseState, head_days: dict, ledger: Ledger, name
     slot_at = item.get("slot_at")
     _need(isinstance(slot_at, int) and obj["at"] <= slot_at and obj["at"] <= now + AUTO_SKEW_MS
           and abs(slot_at - now) <= DAY_MS, "auto_bind")
+    _need(not a["suspended"], "asker_suspended")         # last, after every check that voids
     out = _ok({"ask": name, "person": person, "asker": parse["asker"], "nonce": "", "ctr_key": "", "c_hex": ""},
               body, days, now, auto=True)
     out.intents, out.bind = sorted({part["intent"] for part in parts}), obj
