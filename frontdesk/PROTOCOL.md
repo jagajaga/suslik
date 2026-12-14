@@ -144,6 +144,11 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   `root.pin` (ids and keys only).
   - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.
+  - How desk-gate folds them (`gate.fold`), failing closed: an `asker.revoke` without `cred_sha256` cuts off the
+    whole asker and every device the chain has named for it; a later `asker.invite` of that asker lets her ask again
+    with new devices only. A device named while she is revoked, and one desk-gate registered before the revoke's
+    signed time, stay cut off. `asker.confirm` confirms a device only after an `asker.nonce` for it and that asker.
+    `asker.suspend` holds the asker (§7.2) without revoking her, and an invite does not lift it.
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;

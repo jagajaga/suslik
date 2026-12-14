@@ -701,6 +701,68 @@ def test_a_re_invite_signed_before_the_revoke_lifts_nothing(w):
         w.register(token=w.invite(asker="as_dana", person="pe_dana"))
 
 
+def test_after_a_revoke_and_a_re_invite_only_new_devices_act(w):
+    """fold() lets a re-invite lift the chain's revoke of a whole asker, but only for devices that come after it: one
+    the chain named before the revoke, one it named while she was revoked (a stray pending), and one the gate had
+    registered before the revoke stay cut off; a device from the new invite works."""
+    w.owner.now_ms = int(w.clock.t * 1000) - 60_000          # the owner's clock a minute behind the gate's
+    _, named, c_named = w.register()
+    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": named["cred"]})
+    tok2 = w.invite(asker="as_dana", person="pe_dana")
+    _, local, c_local = w.register(token=tok2)                # registered at the gate, never named in the chain
+    tok3 = w.invite(asker="as_dana", person="pe_dana")
+    _, stray, c_stray = w.register(token=tok3)
+    w.clock.t += 600
+    w.owner.now_ms = int(w.clock.t * 1000)
+    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+    w.owner.now_ms += 1000
+    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": stray["cred"]})
+    w.clock.t += 600
+    w.owner.now_ms = int(w.clock.t * 1000)
+    tok = w.invite(asker="as_dana", person="pe_dana")
+    w.clock.t += 60
+    _, fresh, _ = w.register(token=tok)
+    assert fresh is not None
+    v = w.gate.view()
+    assert named["cred"] in v.revoked_creds and stray["cred"] in v.revoked_creds
+    assert w.gate.session(c_named) is None and w.gate.session(c_stray) is None and w.gate.session(c_local) is None
+
+
+def test_the_chain_keeps_its_cut_off_devices_whatever_the_clocks(w):
+    """With the owner's clock an hour behind the gate's, the signed times cannot order a device against the revoke;
+    the chain still can: a device it named before the revoke, or while she was revoked, never acts again."""
+    w.owner.now_ms = int(w.clock.t * 1000) - 3_600_000
+    _, named, c_named = w.register()
+    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": named["cred"]})
+    _, stray, c_stray = w.register(token=w.invite(asker="as_dana", person="pe_dana"))
+    w.owner.now_ms += 1000
+    w.owner.commit("askers", "asker.revoke", "asker:as_dana", {"asker": "as_dana"})
+    w.owner.now_ms += 1000
+    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": stray["cred"]})
+    w.owner.now_ms += 1000
+    w.owner.commit("askers", "asker.invite", "asker:as_dana",
+                   {"asker": "as_dana", "person": "pe_dana", "token_sha256": "0" * 64, "fingerprint": ""})
+    assert w.gate.session(c_named) is None and w.gate.session(c_stray) is None
+
+
+def test_a_confirm_counts_only_after_the_devices_nonce(w):
+    """The owner confirms a device by the code its nonce makes: an asker.confirm with no asker.nonce before it for
+    that device, or with another asker's, confirms nothing (fail closed)."""
+    _, sess, _ = w.register()
+    cred = sess["cred"]
+    w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    w.owner.commit("askers", "asker.confirm", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    assert cred not in w.gate.view().confirmed
+    w.owner.commit("askers", "asker.nonce", "asker:as_eli", {"asker": "as_eli", "cred_sha256": cred,
+                                                             "nonce": P.b64u(os.urandom(8)), "ts": 1})
+    w.owner.commit("askers", "asker.confirm", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    assert cred not in w.gate.view().confirmed
+    w.owner.commit("askers", "asker.nonce", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred,
+                                                              "nonce": P.b64u(os.urandom(8)), "ts": 1})
+    w.owner.commit("askers", "asker.confirm", "asker:as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    assert cred in w.gate.view().confirmed
+
+
 def test_a_store_from_before_keeps_its_narrowings_and_gains_their_time(tmp_path):
     import sqlite3
     path = tmp_path / "old" / "gate.sqlite"

@@ -243,6 +243,7 @@ class View:
     revoked_askers: set = field(default_factory=set)
     suspended_askers: set = field(default_factory=set)  # held, not revoked: signed in and asking, sent nothing (§7.2)
     invited_at: dict = field(default_factory=dict)      # asker -> the newest asker.invite's signed time (env.ts, ms)
+    revoked_at: dict = field(default_factory=dict)      # asker -> the newest whole-asker revoke's signed time (ms)
     revoked_creds: set = field(default_factory=set)    # credential key hashes
     known_creds: dict = field(default_factory=dict)    # cred key hash -> asker (pending or confirmed)
     confirmed: set = field(default_factory=set)        # cred key hashes the owner confirmed
@@ -255,6 +256,7 @@ class View:
 
 def fold(st: CH.State) -> View:
     v = View(state=st)
+    creds_of: dict = {}                                 # asker -> the creds the chain has named for it
     for rec in st.records["askers"]:
         b, op = rec.body, rec.op
         asker = b.get("asker")
@@ -274,8 +276,12 @@ def fold(st: CH.State) -> View:
             v.invited_at[asker] = max(v.invited_at.get(asker, 0), rec.env["ts"])
         elif op in ("asker.pending", "asker.confirm"):
             if isinstance(cred, str):
+                creds_of.setdefault(asker, set()).add(cred)
+                if asker in v.revoked_askers:
+                    v.revoked_creds.add(cred)           # named while the asker is revoked: a re-invite never lifts it
                 v.known_creds[cred] = asker
-                if op == "asker.confirm":
+                # confirmed only after the owner sent this device its nonce: a confirm with none confirms nothing
+                if op == "asker.confirm" and v.nonces.get(cred, (None,))[0] == asker:
                     v.confirmed.add(cred)
             v.pending_askers.add(asker)
         elif op == "asker.nonce":
@@ -285,7 +291,10 @@ def fold(st: CH.State) -> View:
             if isinstance(cred, str):
                 v.revoked_creds.add(cred)
             else:
+                # the whole asker: her devices so far stay cut off for good, a re-invite starts only new ones
                 v.revoked_askers.add(asker)
+                v.revoked_creds |= creds_of.get(asker, set())
+                v.revoked_at[asker] = max(v.revoked_at.get(asker, 0), rec.env["ts"])
                 for tok, inv in list(v.invites.items()):
                     if inv["asker"] == asker:
                         del v.invites[tok]
@@ -581,7 +590,7 @@ class Gate:
         if c is None or row is None or v.state is None:
             raise Refuse("link")
         asker, pub, cred = row
-        if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):
+        if self.cut_off(v, asker, cred):
             raise Refuse("link")
         try:
             W.verify_assertion(P.unb64u(pub), P.unb64u(body.get("authenticatorData", "")),
@@ -590,6 +599,19 @@ class Gate:
         except (W.WebAuthnError, P.ProtoError, TypeError) as e:
             raise Refuse("link") from e
         return self.new_session(asker, body["id"]), asker
+
+    def cut_off(self, v: View, asker: str, cred: str, registered: float | None = None) -> bool:
+        """Whether this device may no longer act for this asker: the asker or the device revoked in the chain, on the
+        direct path, or a device the gate registered before a revoke of the whole asker that a re-invite since lifted
+        (its signed time against the gate's registration time; the chain never named that device)."""
+        if asker in v.revoked_askers or cred in v.revoked_creds:
+            return True
+        if registered is None:
+            row = self.store.one("SELECT at FROM creds WHERE cred=? AND asker=?", (cred, asker))
+            registered = row[0] if row else self.clock()
+        if registered * 1000 <= v.revoked_at.get(asker, -1):
+            return True
+        return self.narrowed_out(asker, cred, registered)
 
     def new_session(self, asker: str, cred_id: str) -> str:
         tok = secrets.token_urlsafe(32)
@@ -606,8 +628,7 @@ class Gate:
             return None
         cred = self.store.one("SELECT cred FROM creds WHERE cred_id=?", (row[1],))
         v = self.view()
-        if cred is None or v.state is None or row[0] in v.revoked_askers or cred[0] in v.revoked_creds or \
-                self.narrowed_out(row[0], cred[0]):
+        if cred is None or v.state is None or self.cut_off(v, row[0], cred[0]):
             return None
         return {"id": h, "asker": row[0], "cred_id": row[1], "cred": cred[0], "hits": json.loads(row[3])}
 
@@ -1140,7 +1161,7 @@ class Gate:
         """What the direct narrowing path and the askers chain stop: everything, this device or asker, this ask."""
         if any(n["body"].get("on") is not False for n in self.narrowings("stop.all")):
             raise Refuse("stop.all")
-        if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):
+        if self.cut_off(v, asker, cred):
             raise Refuse("revoked")
         if asker in v.suspended_askers:
             raise Refuse("suspended")
