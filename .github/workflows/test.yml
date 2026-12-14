@@ -384,7 +384,7 @@ jobs:
         run: make compose
 
   go:
-    name: go tools (modules verify, offline reproducible build)
+    name: go tools (modules verify, vet, tests, one amd64 build)
     needs: changes
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.go == 'true'
     runs-on: [self-hosted, suslik-linux]
