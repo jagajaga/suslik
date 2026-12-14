@@ -275,6 +275,13 @@ features:
     ios: done
     gateway: "GET /api/v1/connect/proposals/:id, POST /api/v1/connect/proposals, DELETE /api/v1/connect/proposals/:id"
     ios_notes: "the shared approval sheet"
+  - id: addons.create_chat
+    title: "Add your add-on: a new chat where Suslik asks what to make, and the bot builds the add-on there"
+    android: done
+    mac: done
+    ios: done
+    gateway: "POST /api/v1/addons/chat"
+    notes: "gateway src/addon-chat.js: the chat \"New add-on\" opens with Suslik's greeting (the apps never hold its text); open the answer's chatId"
   - id: chat.stream
     title: "Live streamed replies; catch-up of replies missed while away; open-chat recheck"
     android: done

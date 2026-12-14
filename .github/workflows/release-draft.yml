@@ -20,9 +20,16 @@
 #                     a server pulls exactly those (scripts/images_lock.py); the packages stay private
 #                     until release day makes them public (scripts/release/flip.py).
 # A run that fails (or is cancelled by a newer upstream build) once the draft exists deletes that draft.
-# When the tree has the page, the run first re-checks every proof of the gate (setup/gate) and builds
-# gate.wasm and connect-src.txt exactly as setup.yml's gate job does, caching only the toolchains and
-# never .lake, so the released page always comes from a freshly proven gate.
+# When the tree has the page, the run re-checks every proof of the gate (setup/gate) and builds gate.wasm and
+# connect-src.txt exactly as setup.yml's gate job does, caching only the toolchains and never .lake, so the released
+# page comes from a gate proven from exactly its sources: in this run, or (an upstream build) in an earlier run of
+# the same setup/gate tree, whose two outputs it then reuses.
+#
+# The images, the Telegram tools and the gate are built side by side (jobs images, tools, gate); the assets job then
+# makes the tarball (which holds images.lock), setup.sh, the page (it names the release, its commit and setup.sh's
+# sha256, so it is built every time; in a second), checks SHA256SUMS and publishes. An upstream build reuses what did
+# not change since an earlier build: an image's digest (images.yml), the tools and the gate (the Actions cache,
+# keyed by their sources); a release by hand builds all of it again.
 # Publishing uploads nothing, so the bytes audited are the bytes published. A public release must
 # carry the page: without setup/build.mjs only a pre-release proceeds, with a notice.
 #
@@ -83,8 +90,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # A full release only: every image, built from scratch, scanned, pushed by digest (no tag moves,
-  # so an earlier release's images are never touched). A pre-release servers build, as before.
+  # A full release only: every image built from scratch, scanned, pushed by digest (no tag moves, so an
+  # earlier release's images are never touched); an upstream build builds only the changed ones from the cache and
+  # reuses the digests of the rest (images.yml). A pre-release servers build, as before.
   images:
     name: the images of a full release
     # a caller runs no step itself: images.yml's own self-hosted jobs carry the guard (scripts/check_workflows.py)
@@ -101,12 +109,189 @@ jobs:
       # build refreshes; a release made by hand is built from scratch
       cached: ${{ inputs.upstream }}
 
+  # The Telegram backup's Go tools, beside the images. An upstream build reuses the tools an earlier build made from
+  # the same sources (the Actions cache, keyed by the git tree of telegram-backup/tools, which holds release-build.sh,
+  # and the golang image the Dockerfile pins): they are built reproducibly, so a rebuild gives the same bytes. A
+  # release by hand builds them again.
+  tools:
+    name: the Telegram backup's Go tools
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What the tools are built from
+        id: key
+        run: |
+          set -euo pipefail
+          go="$(grep -E '^FROM --platform=.BUILDPLATFORM golang:' telegram-backup/Dockerfile | sha256sum | cut -c1-16)"
+          echo "key=telegram-tools-$(git rev-parse HEAD:telegram-backup/tools)-$go" >> "$GITHUB_OUTPUT"
+      - name: The tools an earlier build made from the same sources
+        id: cache
+        if: inputs.upstream
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/telegram-tools-cache
+          key: ${{ steps.key.outputs.key }}
+      # Twice and offline, the same bytes both times (as CI's go tools job checks), in the golang image the
+      # telegram-backup Dockerfile pins. Every release carries them: a full one whose images are not
+      # public yet, and a pre-release, whose servers build their images, install them instead of compiling.
+      - name: Build the Telegram backup's Go tools (both architectures, reproducibly)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/telegram-tools" "$RUNNER_TEMP/telegram-tools-cache"
+          telegram-backup/tools/release-build.sh "$RUNNER_TEMP/telegram-tools" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/telegram-tools-cache"
+          cp -p "$RUNNER_TEMP"/telegram-tools/* "$RUNNER_TEMP/telegram-tools-cache/"
+          (cd "$RUNNER_TEMP/telegram-tools-cache" && sha256sum -- *-linux-* > SHA256SUMS)
+      - name: Keep the tools for the next build from the same sources
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/telegram-tools-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: The reused tools are the bytes that were built
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/telegram-tools-cache" && sha256sum -c SHA256SUMS)
+          rm -rf "$RUNNER_TEMP/telegram-tools" && mkdir -p "$RUNNER_TEMP/telegram-tools"
+          cp -p "$RUNNER_TEMP"/telegram-tools-cache/*-linux-* "$RUNNER_TEMP/telegram-tools/"
+          echo "Telegram tools reused from an earlier build of the same sources:" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/telegram-tools-cache/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+      - name: Hand the tools to the assets job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-telegram-tools
+          path: ${{ runner.temp }}/telegram-tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The gate of the setup page (setup/gate), beside the images: as setup.yml's gate job builds it, only the
+  # toolchains cached, never .lake, so every proof is checked. An upstream build reuses gate.wasm and connect-src.txt
+  # that an earlier build proved and built from the same sources (the Actions cache, keyed by the git tree of
+  # setup/gate, which holds the Lean toolchain, the wasi-sdk pin and the build scripts, and the elan version); a
+  # release by hand proves it again. The page itself names the release, its commit and setup.sh's sha256, so it is
+  # built for every release (in a second, in the assets job).
+  gate:
+    name: the setup page's gate (proofs, gate.wasm)
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What the gate is built from
+        id: gate-key
+        if: hashFiles('setup/build.mjs') != ''
+        run: |
+          set -euo pipefail
+          echo "key=gate-$(git rev-parse HEAD:setup/gate)-$ELAN_VERSION" >> "$GITHUB_OUTPUT"
+      - name: The gate an earlier build proved from the same sources
+        id: gate-cache
+        if: hashFiles('setup/build.mjs') != '' && inputs.upstream
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gate
+          key: ${{ steps.gate-key.outputs.key }}
+      # Skipped when this commit has no page, or when the gate of these very sources was proven before.
+      - name: Cache the Lean toolchain
+        id: elan-cache
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
+      - name: Install elan (pinned, checked by sha256)
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true' && steps.elan-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o elan-init.sh "https://raw.githubusercontent.com/leanprover/elan/${ELAN_VERSION}/elan-init.sh"
+          echo "${ELAN_INIT_SHA256}  elan-init.sh" | sha256sum -c -
+          ELAN_HOME="$RUNNER_TEMP/elan" sh elan-init.sh -y --no-modify-path --default-toolchain none
+      - name: Put elan on the path
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        run: |
+          echo "ELAN_HOME=$RUNNER_TEMP/elan" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/elan/bin" >> "$GITHUB_PATH"
+      - name: Cache wasi-sdk (wasm/build.sh checks its sha256 either way)
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.SUSLIK_WASI_SDK_CACHE }}
+          key: wasi-sdk-${{ hashFiles('setup/gate/wasm/TOOLCHAIN') }}
+      - name: lake build (every theorem is checked here)
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        working-directory: setup/gate
+        run: lake build
+      - name: lake build GateTests
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        working-directory: setup/gate
+        run: lake build GateTests
+      - name: Theorems rest on no axiom but propext, Classical.choice, Quot.sound
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        working-directory: setup/gate
+        run: scripts/check-axioms.sh
+      - name: The run-time Lean stays in its subset
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        working-directory: setup/gate
+        run: scripts/check-subset.sh
+      - name: wasm/build.sh (gate.wasm and connect-src.txt)
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        working-directory: setup/gate
+        run: wasm/build.sh
+      - name: The page's connect-src is the one Lean writes
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        working-directory: setup/gate
+        run: |
+          set -euo pipefail
+          lake exe gate-csp | diff - .lake/build/connect-src.txt
+      - name: Keep gate.wasm and connect-src.txt (never .lake)
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/gate" && mkdir -p "$RUNNER_TEMP/gate"
+          cp setup/gate/.lake/build/gate.wasm setup/gate/.lake/build/connect-src.txt "$RUNNER_TEMP/gate/"
+      - name: Keep the gate for the next build from the same sources
+        if: hashFiles('setup/build.mjs') != '' && steps.gate-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gate
+          key: ${{ steps.gate-key.outputs.key }}
+      - name: Say where the gate comes from
+        if: hashFiles('setup/build.mjs') != ''
+        env:
+          REUSED: ${{ steps.gate-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          if [ "$REUSED" = true ]; then
+            echo "Gate: reused, proven by an earlier build of the same sources (\`setup/gate\` tree $(git rev-parse HEAD:setup/gate))." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Gate: proven and built in this run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          (cd "$RUNNER_TEMP/gate" && sha256sum gate.wasm connect-src.txt) >> "$GITHUB_STEP_SUMMARY"
+      - name: Hand the gate to the assets job
+        if: hashFiles('setup/build.mjs') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-gate
+          path: ${{ runner.temp }}/gate/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The release itself, once the images, the tools and the gate are there: images.lock, the tarball and setup.sh,
+  # the page, a draft, every byte checked against SHA256SUMS, then published.
   assets:
     name: build the assets, create the release
-    needs: images
+    needs: [images, tools, gate]
     runs-on: [self-hosted, suslik-linux]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && (needs.images.result == 'success' || (needs.images.result == 'skipped' && inputs.prerelease))
-    timeout-minutes: 60
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && (needs.images.result == 'success' || (needs.images.result == 'skipped' && inputs.prerelease)) && needs.tools.result == 'success' && needs.gate.result == 'success'
+    timeout-minutes: 30
     permissions:
       contents: write   # create the release and its tag, and attach the assets
     env:
@@ -153,7 +338,8 @@ jobs:
           set -euo pipefail
           gl="$(scripts/dev gitleaks)"
           dirname "$gl" >> "$GITHUB_PATH"
-      # A full release: the digests the images job pushed, one file per image.
+      # A full release: the digests the images job pushed, one file per image (the reused ones too),
+      # and images.inputs.
       - name: The images' digests
         if: env.PRERELEASE != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -161,6 +347,12 @@ jobs:
           pattern: digest-*
           path: ${{ runner.temp }}/digests
           merge-multiple: true
+      - name: The images' inputs
+        if: env.PRERELEASE != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: images-inputs
+          path: ${{ runner.temp }}/inputs
       - name: images.lock
         if: env.PRERELEASE != 'true'
         run: |
@@ -169,77 +361,33 @@ jobs:
           python3 scripts/images_lock.py make "$RUNNER_TEMP/digests" > "$RUNNER_TEMP/images.lock"
           grep -v '^#' "$RUNNER_TEMP/images.lock" | grep -c . | sed 's/^/images pinned: /' >> "$GITHUB_STEP_SUMMARY"
           echo "IMAGES_LOCK=$RUNNER_TEMP/images.lock" >> "$GITHUB_ENV"
-      # Twice and offline, the same bytes both times (as CI's go tools job checks), in the golang image the
-      # telegram-backup Dockerfile pins. Every release carries them: a full one whose images are not
-      # public yet, and a pre-release, whose servers build their images, install them instead of compiling.
-      - name: Build the Telegram backup's Go tools (both architectures, reproducibly)
-        run: |
-          set -euo pipefail
-          rm -rf "$RUNNER_TEMP/telegram-tools"
-          telegram-backup/tools/release-build.sh "$RUNNER_TEMP/telegram-tools" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "TELEGRAM_TOOLS=$RUNNER_TEMP/telegram-tools" >> "$GITHUB_ENV"
+          # what each image is built from, for the next upstream build to reuse an unchanged one (images.yml)
+          python3 scripts/image_reuse.py check "$RUNNER_TEMP/inputs/images.inputs" "$RUNNER_TEMP/images.lock"
+          echo "IMAGES_INPUTS=$RUNNER_TEMP/inputs/images.inputs" >> "$GITHUB_ENV"
+      - name: The Telegram tools
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-telegram-tools
+          path: ${{ runner.temp }}/telegram-tools
       - name: Build setup.sh, the tarball and SHA256SUMS
+        env:
+          TELEGRAM_TOOLS: ${{ runner.temp }}/telegram-tools
         run: |
           set -euo pipefail
           rm -rf dist
-          # a full release must pin its images; a pre-release never does
-          if [ "$PRERELEASE" != true ]; then [ -s "${IMAGES_LOCK:-}" ] || { echo "a full release needs images.lock" >&2; exit 1; }; fi
+          # a full release must pin its images (and says what each is built from); a pre-release never does
+          if [ "$PRERELEASE" != true ]; then
+            [ -s "${IMAGES_LOCK:-}" ] || { echo "a full release needs images.lock" >&2; exit 1; }
+            [ -s "${IMAGES_INPUTS:-}" ] || { echo "a full release needs images.inputs" >&2; exit 1; }
+          fi
           [ -d "${TELEGRAM_TOOLS:-}" ] || { echo "every release carries the Telegram tools" >&2; exit 1; }
           scripts/release-assets.sh "$VERSION" dist
-      # The gate, as setup.yml's gate job builds it: only the toolchains are cached, never .lake, so
-      # every run re-checks every proof. Skipped when this commit has no page (see the next step).
-      - name: Cache the Lean toolchain
-        id: elan-cache
+      - name: The gate
         if: hashFiles('setup/build.mjs') != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: ${{ runner.temp }}/elan
-          key: elan-${{ env.ELAN_VERSION }}-${{ hashFiles('setup/gate/lean-toolchain') }}
-      - name: Install elan (pinned, checked by sha256)
-        if: hashFiles('setup/build.mjs') != '' && steps.elan-cache.outputs.cache-hit != 'true'
-        working-directory: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 -o elan-init.sh "https://raw.githubusercontent.com/leanprover/elan/${ELAN_VERSION}/elan-init.sh"
-          echo "${ELAN_INIT_SHA256}  elan-init.sh" | sha256sum -c -
-          ELAN_HOME="$RUNNER_TEMP/elan" sh elan-init.sh -y --no-modify-path --default-toolchain none
-      - name: Put elan on the path
-        if: hashFiles('setup/build.mjs') != ''
-        run: |
-          echo "ELAN_HOME=$RUNNER_TEMP/elan" >> "$GITHUB_ENV"
-          echo "$RUNNER_TEMP/elan/bin" >> "$GITHUB_PATH"
-      - name: Cache wasi-sdk (wasm/build.sh checks its sha256 either way)
-        if: hashFiles('setup/build.mjs') != ''
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.SUSLIK_WASI_SDK_CACHE }}
-          key: wasi-sdk-${{ hashFiles('setup/gate/wasm/TOOLCHAIN') }}
-      - name: lake build (every theorem is checked here)
-        if: hashFiles('setup/build.mjs') != ''
-        working-directory: setup/gate
-        run: lake build
-      - name: lake build GateTests
-        if: hashFiles('setup/build.mjs') != ''
-        working-directory: setup/gate
-        run: lake build GateTests
-      - name: Theorems rest on no axiom but propext, Classical.choice, Quot.sound
-        if: hashFiles('setup/build.mjs') != ''
-        working-directory: setup/gate
-        run: scripts/check-axioms.sh
-      - name: The run-time Lean stays in its subset
-        if: hashFiles('setup/build.mjs') != ''
-        working-directory: setup/gate
-        run: scripts/check-subset.sh
-      - name: wasm/build.sh (gate.wasm and connect-src.txt)
-        if: hashFiles('setup/build.mjs') != ''
-        working-directory: setup/gate
-        run: wasm/build.sh
-      - name: The page's connect-src is the one Lean writes
-        if: hashFiles('setup/build.mjs') != ''
-        working-directory: setup/gate
-        run: |
-          set -euo pipefail
-          lake exe gate-csp | diff - .lake/build/connect-src.txt
+          name: release-gate
+          path: ${{ runner.temp }}/gate
       - name: Notes
         run: |
           set -euo pipefail
@@ -286,7 +434,7 @@ jobs:
           node setup/build.mjs --release "v$VERSION" --commit "$GITHUB_SHA" \
             --setup-sha256 "$(sha256sum dist/setup.sh | cut -d' ' -f1)" \
             --setup-url "$setup_url" \
-            --out dist/suslik-setup.html "${flags[@]}"
+            --gate-dir "$RUNNER_TEMP/gate" --out dist/suslik-setup.html "${flags[@]}"
           (cd dist && sha256sum suslik-setup.html >> SHA256SUMS)
       - name: Verify SHA256SUMS
         run: |
@@ -301,6 +449,7 @@ jobs:
           files=(dist/SHA256SUMS dist/*-linux-amd64 dist/*-linux-arm64)
           [ ! -f dist/suslik-setup.html ] || files+=(dist/suslik-setup.html)
           [ ! -f dist/images.lock ] || files+=(dist/images.lock)
+          [ ! -f dist/images.inputs ] || files+=(dist/images.inputs)
           gh release upload "v$VERSION" "${files[@]}"
       # The bytes on the release are the bytes built and checked here, and nothing else is attached.
       - name: The draft holds exactly what SHA256SUMS lists

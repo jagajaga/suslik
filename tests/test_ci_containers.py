@@ -609,7 +609,8 @@ def test_every_registry_login_lives_in_its_own_jobs_docker_config():
             assert own and own[0] < at[0], f"{name}:{job} logs in to a registry in the shared ~/.docker"
             # nothing that uses Docker runs before the job has its own config
             assert all("docker/" not in s.get("uses", "") for s in steps[:own[0]]), f"{name}:{job}"
-    assert set(logins) == {"images.yml:build", "images.yml:tags"}
+    # plan: an upstream build asks the registry whether a digest it would reuse is still there
+    assert set(logins) == {"images.yml:plan", "images.yml:build", "images.yml:tags"}
 
 
 def test_every_attestation_pushed_to_a_registry_reads_its_jobs_own_login():

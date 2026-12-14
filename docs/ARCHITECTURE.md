@@ -217,7 +217,8 @@ Both apps sign in to a Suslik gateway, have the same features or say why not (`s
 - `release.yml`, on a tag, only writes the release notes from the commit subjects; it never uploads
   or replaces an asset.
 - `images.yml` builds and scans every image for amd64 and arm64, and publishes only for a release
-  tag when the repository variable `PUBLISH_IMAGES` is `true`.
+  tag when the repository variable `PUBLISH_IMAGES` is `true`. An upstream build reuses the digest
+  of every image whose inputs did not change (`scripts/image_reuse.py`, `images.inputs`).
 - Before the repositories go public, five independent privacy audits in a row must come back clean
   on the same frozen state (`scripts/audit/ledger.py` counts them). The auditors read and judge;
   there is no list of words to search for.

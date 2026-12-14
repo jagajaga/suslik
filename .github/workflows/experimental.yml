@@ -8,8 +8,9 @@
 #            has not moved meanwhile; the build follows in the same run (a push made with this run's token starts
 #            no workflow).
 #   build    a green push to experimental (test.yml's run on it), or advance, or by hand: every image of the stack
-#            for linux/amd64, scanned and pushed by digest (images.yml with release exp-N), and the pre-release exp-N
-#            at that commit with images.lock, experimental.json and SHA256SUMS. Never "latest"; no updater of a
+#            for linux/amd64, scanned and pushed by digest (images.yml with release exp-N; an image unchanged since the
+#            previous exp-N keeps its digest), and the pre-release exp-N at that commit with images.lock, images.inputs,
+#            experimental.json and SHA256SUMS. Never "latest"; no updater of a
 #            stable or upstream server takes an exp- tag. Only the newest KEEP experimental releases are kept.
 #
 # A workflow_run runs this file as main has it, in main's context: every job checks out the experimental commit it
@@ -205,21 +206,38 @@ jobs:
           pattern: digest-*
           path: ${{ runner.temp }}/digests
           merge-multiple: true
-      - name: images.lock, experimental.json, SHA256SUMS
+      # what each image is built from: the next experimental build reuses an unchanged image's digest (images.yml)
+      # (a pattern: an experimental commit from before image reuse has none, and its release goes without)
+      - name: The images' inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: images-inputs
+          path: ${{ runner.temp }}/inputs
+      - name: images.lock, images.inputs, experimental.json, SHA256SUMS
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/exp" && rm -rf "$out" && mkdir -p "$out"
           # every image this commit builds, each by digest (else it fails)
           python3 scripts/images_lock.py make "$RUNNER_TEMP/digests" > "$out/images.lock"
+          files=(images.lock)
+          inputs="$(find "$RUNNER_TEMP/inputs" -name images.inputs -type f 2>/dev/null | head -n 1)"
+          if [ -n "$inputs" ]; then
+            python3 scripts/image_reuse.py check "$inputs" "$out/images.lock"
+            install -m 0644 "$inputs" "$out/images.inputs"
+            files+=(images.inputs)
+          fi
           python3 -c 'import json, os, sys; json.dump({"tag": os.environ["TAG"], "commit": os.environ["SHA"], "platform": "linux/amd64"}, sys.stdout)' > "$out/experimental.json"
-          (cd "$out" && sha256sum images.lock experimental.json > SHA256SUMS && sha256sum -c SHA256SUMS)
+          files+=(experimental.json)
+          (cd "$out" && sha256sum "${files[@]}" > SHA256SUMS && sha256sum -c SHA256SUMS)
+          printf '%s\n' "${files[@]}" SHA256SUMS > "$out/.assets"
           echo "OUT=$out" >> "$GITHUB_ENV"
       - name: Publish the pre-release (never latest)
         run: |
           set -euo pipefail
           notes="Experimental build of \`${SHA:0:12}\` (docs/CHANNELS.md): images for linux/amd64 by digest. Not for installs."
+          mapfile -t files < <(sed "s|^|$OUT/|" "$OUT/.assets")
           gh release create "$TAG" --target "$SHA" --prerelease --latest=false --title "Experimental ${TAG#exp-}" \
-            --notes "$notes" "$OUT/images.lock" "$OUT/experimental.json" "$OUT/SHA256SUMS"
+            --notes "$notes" "${files[@]}"
           tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
           [ "$tagged" = "$SHA" ] || { echo "tag $TAG is $tagged, not $SHA" >&2; exit 1; }
           echo "Published **$TAG** at \`${SHA:0:12}\`." >> "$GITHUB_STEP_SUMMARY"

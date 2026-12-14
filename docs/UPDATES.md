@@ -13,8 +13,9 @@ Every release is on one of two channels, and the GitHub release kind says which:
 
 - **upstream**: every push to main that CI passed is released at once (`test.yml`'s `upstream` job runs
   `release-draft.yml` with `upstream=true`): the server's images by digest, `images.lock`, `setup.sh` and the setup
-  page, as for any release, published as a **pre-release** that never becomes "latest". The apps do the same for
-  every build of their main branch.
+  page, as for any release, published as a **pre-release** that never becomes "latest". Only what changed is built:
+  an image, the Telegram tools or the setup page's gate whose inputs are those of an earlier build is reused
+  (docs/DEVELOPMENT.md). The apps do the same for every build of their main branch.
 - **stable**: changes only when the owner says. **Promote to stable** (`promote.yml` in each repository, `gh
   workflow run promote.yml`, optionally `-f tag=vX.Y.Z`; the newest upstream build by default) turns an upstream
   build that is already published into a full release and "latest". Nothing is built again: the bytes that ran

@@ -767,7 +767,7 @@ MODULES: dict[str, dict] = {
         "next": "Pair an app: ./install module login suslik prints the pairing links (docs/modules/suslik.md)",
     },
     "logins": {
-        "what": "sign-ins with your password manager's saved logins (Proton Pass, Bitwarden or Vaultwarden), "
+        "what": "sign-ins with your password manager's saved logins (Proton Pass), "
                 "filled by the host; Pay / Book only after your code each time",
         "secrets": [], "requires": ["selfadmin"],
         "next": "Set up the password manager you chose: scripts/logins providers {LOGINS_PROVIDER} lists the steps "
@@ -1654,13 +1654,11 @@ def logins_questions(asker: "Asker", settings: dict[str, str]) -> None:
     names = v.names()
     choice = asker.ask("LOGINS_PROVIDER", f"Password manager the logins come from ({', '.join(names)}; "
                        "compare them: scripts/logins providers)", default=settings.get("LOGINS_PROVIDER") or v.DEFAULT,
-                       check=lambda x: None if x in names else "one of: " + ", ".join(names))
+                       check=lambda x: None if x in names else v.REMOVED.get(x) or "one of: " + ", ".join(names))
     cls = v.provider_class(choice)
     values = {"LOGINS_PROVIDER": choice}
     for key, question, default in cls.questions:
-        value = asker.ask(key, question, default=settings.get(key) or default,
-                          check=(lambda x: None if x in ("collection", "folder") else "collection or folder")
-                          if key == "LOGINS_BW_RESTRICT" else None)
+        value = asker.ask(key, question, default=settings.get(key) or default)
         if value or key in settings:
             values[key] = value
     set_settings(values)

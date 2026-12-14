@@ -128,9 +128,6 @@ PROGRAMS = {
 OWNER_INSTALLED = {
     "pass-cli": ("GPL-3.0", "https://github.com/protonpass/pass-cli",
                  "Proton Pass CLI, run by the host for module logins (LOGINS_PROVIDER=protonpass)"),
-    "bw": ("GPL-3.0", "https://github.com/bitwarden/clients",
-           "Bitwarden CLI, run by the host for module logins (LOGINS_PROVIDER=bitwarden); install-cli takes the "
-           "open-source build (bw-oss), the other builds also contain code under the Bitwarden License v1.0"),
 }
 DEBIAN = {
     "7zip": "LGPL-2.1-or-later AND BSD-3-Clause (unRAR restriction)", "bash": "GPL-3.0-or-later",
@@ -279,7 +276,7 @@ def render(root: str = ROOT) -> str:
         "  `telegram-backup/tools/tdl`), and run as a separate program. `wa-crypt-tools`",
         "  is a dependency of `wabdd`, which the WhatsApp importer imports: in the importer's",
         "  container they run as one program, which the GPL allows under this project's AGPL.",
-        "- **Programs you install yourself** (`pass-cli`, `bw`, GPL-3.0, for module `logins`): not",
+        "- **Programs you install yourself** (`pass-cli`, GPL-3.0, for module `logins`): not",
         "  shipped, pinned or linked; the host runs them as separate programs. Listed below.",
         "- **Business Source License 1.1** (Memgraph Community, the graph database): source-available,",
         "  not open source. Its grant allows production use for your own internal purposes only, not",

@@ -45,11 +45,13 @@ on today's code:
 | pull request (onto `main` or `experimental`) | `test.yml`: lint, guards, tests, the changed images built and scanned | nothing |
 | push to `main` | `test.yml` in full | upstream: the release-draft build as a pre-release `vX.Y.Z` (never latest) |
 | `promote.yml` by hand | nothing is built | stable: an upstream build becomes the full release, latest |
-| push to `experimental` | `test.yml` in full, then `experimental.yml` | experimental: every image of the stack for linux/amd64, scanned and pushed by digest, and a pre-release `exp-N` with `images.lock` and `SHA256SUMS` (no setup page, no tarball: nobody installs an experimental build from scratch) |
+| push to `experimental` | `test.yml` in full, then `experimental.yml` | experimental: every image of the stack for linux/amd64, scanned and pushed by digest, and a pre-release `exp-N` with `images.lock`, `images.inputs` and `SHA256SUMS` (no setup page, no tarball: nobody installs an experimental build from scratch) |
 | daily | `experimental.yml` | `main` merged into `experimental`, as above |
 
 The experimental images are built for amd64 only and from the build cache, unlike a release's (both
-architectures, from scratch): they run on one known machine and are replaced by the next push.
+architectures, from scratch): they run on one known machine and are replaced by the next push. Like an upstream
+build, an experimental build builds only the images whose inputs changed since the previous `exp-N` and keeps the
+others' digests (`images.inputs`, docs/DEVELOPMENT.md).
 
 The apps follow the same pattern: each app repository has its own `experimental` branch, kept up to date with
 its main branch the same way, and CI publishes every green push to it as a pre-release `exp-…`.
