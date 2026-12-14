@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+import assertion as AS
 import chains as CH
 import compkey
 import core_decide as D
@@ -405,7 +406,7 @@ def test_bits_out_of_desk_core(kit):
             for k in ("manifest", "flag", "parse", "verdict"):
                 assert it[k] is None or set(it[k]) == {"obj", "sig", "by"}
     assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes",
-                               "slot_at", "card", "switch", "signed", "asker", "nonce"}
+                               "slot_at", "switches", "signed", "asker", "nonce"}
 
 
 def test_the_mount_for_federation(kit):
@@ -438,3 +439,56 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     kit.setup_person()
     s, out = kit.call("GET", "/v1/trust-circles")
     assert keys <= set(out["words"])
+
+
+def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit):
+    """Phase 3: at a release moment desk-core hands desk-gate {type: "auto", ask, switches, rows, manifest, flag, parse,
+    slot_at} for an open ask the owner's signed switch covers, and sender.check_auto accepts exactly that item."""
+    import core_sched as S
+    import sender as SND
+    first = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(first))
+    assert out["results"][0]["state"] == "queued", out
+    kit.days(kit.person, "2027-01-20", 3, manifest_from="2027-01-19")     # the asked days are not today
+    # no switch: the second ask stays a card
+    second, s, out = kit.ask(text="And on the 22nd?")
+    assert s == 200, out
+    kit.desk.process_pending()
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", kit.signed([
+        ("release", "auto_switch.set", f"auto:{kit.circle}:availability",
+         {"circle": kit.circle, "intent": "availability", "on": True})]))
+    assert s == 200, out
+    state = sender_state(kit, second)
+    state.asks[second]["cred"] = AS.cred_sha256(kit.cred_pub)
+    sent = S.auto_release(kit.desk, NOW + 3600_000)
+    assert [x["ask"] for x in sent] == [second]
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "auto"]
+    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at"} and set(it) <= D.OUTBOUND_KEYS
+    ledger = SND.Ledger(receipts={kit.person: 1})
+    res = SND.check_outbound(it, state, ledger, NOW)
+    assert res.ok, res.code
+    bad = json.loads(json.dumps(it))
+    bad["switches"] = []
+    assert SND.check_outbound(bad, state, ledger, NOW).code == "auto_off"
+    bad = json.loads(json.dumps(it))
+    bad["rows"][0]["obj"]["state"] = "free"
+    assert not SND.check_outbound(bad, state, ledger, NOW).ok
+    assert kit.desk.load_card(second) is None                 # decided: its open text is gone
+
+
+def test_desk_core_publishes_its_heads_for_the_readers_trigger(kit):
+    import dirty
+    kit.setup_person()
+    with open(os.path.join(kit.dir, "desk", "heads.json"), encoding="utf-8") as f:
+        pub = json.load(f)
+    assert pub["heads"] == kit.owner.state().heads
+    # the day signer has no marks yet: a run is due; with marks at these heads and a fresh head file, it is not
+    head = {"obj": {"at": NOW}}
+    CH.write_atomic(os.path.join(kit.dir, "days", "head.json"), json.dumps(head).encode())
+    heads_file = os.path.join(kit.dir, "desk", "heads.json")
+    assert dirty.due(kit.dir, "day-signer", heads_file, os.path.join("days", "head.json"), 3600_000, NOW)
+    for c, h in pub["heads"].items():
+        CH.write_atomic(os.path.join(kit.dir, "marks", "day-signer", f"{c}.json"), json.dumps({"head": h}).encode())
+    assert not dirty.due(kit.dir, "day-signer", heads_file, os.path.join("days", "head.json"), 3600_000, NOW)

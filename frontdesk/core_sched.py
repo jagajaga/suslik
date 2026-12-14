@@ -9,6 +9,7 @@ import json
 import core_decide as D
 import core_fold as F
 import proto as P
+import sender as SND
 from core_desk import DAY_MS, Desk
 
 RELEASE_DELAY_MS = 45 * 60_000
@@ -103,11 +104,16 @@ def auto_release(desk: Desk, release_at: int) -> list:
         if why:
             fell.append({"ask": r["id"], "person": r["person"], "reason": why})
             continue
-        switches = [rec.hash for rec in st.records["release"] if rec.op == "auto_switch.set"
-                    and rec.body.get("circle") == circle and rec.body.get("intent") in intents]
-        signed_card = {"obj": card, "sig": P.component_sign(desk.priv, "desk-core", "card", card), "by": "desk-core"}
-        item = {"type": "auto", "ask": r["id"], "card": signed_card, "switch": switches, "flag": card["flag"],
-                "parse": card["parse"], "rows": [], "manifest": None, "slot_at": release_at}
+        rel = SND.release_state(st)
+        switches = sorted({(rel.auto_on(circle, i) or {}).get("hash") for i in intents} - {None})
+        mat = D.material(desk, None, desk.read_open(r["id"]), card)
+        if mat is None or len(switches) != len(set(intents)):
+            fell.append({"ask": r["id"], "person": r["person"], "reason": "changed"})
+            continue
+        # sender.check_auto's item: the switches it relies on, the rows the body renders from, the manifest, the
+        # "no flag" row and the proxy's parse; the sender renders the body itself, so no card goes with it
+        item = {"type": "auto", "ask": r["id"], "switches": switches, "rows": list(mat["rows"].values()),
+                "manifest": mat["manifest"], "flag": card["flag"], "parse": card["parse"], "slot_at": release_at}
         with desk.db.tx() as db:
             db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
             db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), r["id"])

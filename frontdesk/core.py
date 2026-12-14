@@ -41,6 +41,7 @@ def worker(desk: Desk, stop: threading.Event) -> None:
                 desk.process_pending()
                 if time.time() - last_tick > 30:
                     S.tick(desk)
+                    desk.publish_heads()                     # also after records the peers module appended
                     last_tick = time.time()
         except Exception as e:                                       # never the message: it may hold data
             H._log(f"desk-core worker: {type(e).__name__}")

@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Every guard of desk-core, desk-llm-proxy, the peer hooks and the genesis can fail: each mutant breaks one rule in a
+copy of frontdesk/, and the tests that hold that rule must then fail. A control run shows the unbroken copy passes."""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+FD = ROOT / "frontdesk"
+CORE, PEERS, GEN, LLM = ("test_frontdesk_core.py", "test_frontdesk_core_peers.py", "test_frontdesk_genesis.py",
+                         "test_frontdesk_llm.py")
+KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py")
+# the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
+# and those that read the docs or the backup descriptions beside frontdesk/
+SELECT = {GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",
+          PEERS: "not backup_plan"}
+
+# (what breaks, file, text, replacement, the test file that must fail, -k filter or None)
+MUTANTS = [
+    # the peer hooks (phase 4)
+    ("any obj passes for peer.revocation", "core_ops.py", "    want = OPS[op][1](b)\n",
+     '    if op == "peer.revocation":\n        return True\n    want = OPS[op][1](b)\n', PEERS, "revocation"),
+    ("an approval-only op is appended", "core_desk.py",
+     'if any(it["leaf"]["op"] in OPS.NEVER_APPENDED for it in checked["changes"]):', "if False:", PEERS, "revocation"),
+    ("a revoked peer stays bound", "core_desk.py",
+     '            elif rec.op == "asker.revoke" and bound and rec.leaf.get("obj") == bound[0]:',
+     "            elif False:", PEERS, "unknown_or_revoked"),
+    ("the co-signature is not verified", "llmproxy.py",
+     'Ed25519PublicKey.from_public_bytes(raw).verify(cosig, cosig_input(f, sig["group"], [ours]))',
+     "Ed25519PublicKey.from_public_bytes(raw)", PEERS, "proxy"),
+    ("any root key passes for the pinned root", "llmproxy.py", "P.hx(raw) != root or ", "", PEERS, "proxy"),
+    ("a peer's answer goes to desk-gate", "core_decide.py", "cur = None if group else db.x(", "cur = db.x(", PEERS,
+     "not_desk_gate"),
+    ("an unverified peer gets drafts", "core_desk.py",
+     'held = held or (None if self.peer_verified(o.get("peer", "")) else "unverified")', "held = held", PEERS,
+     "until_verified"),
+    ("a template goes to a peer", "core_decide.py", '    if group and (kind != "owner" or batch):', "    if False:",
+     PEERS, "owners_words"),
+    ("a link recipient passes on a group ask", "core_decide.py", '{"channel": "group" if group else "link",',
+     '{"channel": sl["to"].get("channel"),', PEERS, "owners_words"),
+    # automatic answers (phase 3): the item sender.check_auto reads
+    ("an automatic answer names no switch", "core_sched.py", '"switches": switches,', '"switches": [],', CORE,
+     "automatic"),
+    ("an automatic answer carries no rows", "core_sched.py", '"rows": list(mat["rows"].values()),', '"rows": [],',
+     CORE, "automatic"),
+    # desk-core's own checks
+    ("a replayed assertion is taken", "core_desk.py", 'if db.one("SELECT 1 FROM replay WHERE key=?", rkey):',
+     "if False:", CORE, None),
+    ("a decision on a stale card passes", "core_decide.py", 'if lc is None or lc[2] != sl["card_sha256"]:',
+     "if lc is None:", CORE, None),
+    ("an owner body goes without its check", "core_decide.py", '            return res("refused", "no_check")',
+     "            pass", CORE, "owner_body"),
+    # the genesis
+    ("a bundle under another secret is taken", "genesis.py",
+     'if not isinstance(bundle.get("hmac"), str) or not hmac.compare_digest(P.genesis_mac(secret, bundle), '
+     'bundle["hmac"]):', "if False:", GEN, None),
+    ("a bundle with other component keys is taken", "genesis.py", '    if bundle["components"] != components:',
+     "    if False:", GEN, None),
+    ("a recovery blob of another hash is taken", "genesis.py", ' or P.hx(blob) != bundle["blob_sha256"]', "", GEN,
+     None),
+    ("the app path runs on a linux server", "genesis.py", "    if origin in APP_ORIGINS:\n        st = _state(",
+     "    if True:\n        st = _state(", GEN, None),
+    ("a second genesis replaces the first", "genesis.py", "os.O_WRONLY | os.O_CREAT | os.O_EXCL",
+     "os.O_WRONLY | os.O_CREAT | os.O_TRUNC", GEN, None),
+    ("the terminal writes without the owner's yes", "genesis.py",
+     'if ask("Is it the same on the app? Type yes to finish: ").strip().lower() != "yes":', "if False:", GEN, None),
+]
+
+
+def copy_tree(tmp_path):
+    shutil.copytree(FD, tmp_path / "frontdesk", ignore=shutil.ignore_patterns("__pycache__"))
+    os.makedirs(tmp_path / "tests", exist_ok=True)
+    os.makedirs(tmp_path / "scripts", exist_ok=True)
+    shutil.copy(ROOT / "scripts" / "qr_text.py", tmp_path / "scripts" / "qr_text.py")     # the genesis draws its QR
+    for k in KITS:
+        shutil.copy(ROOT / "tests" / k, tmp_path / "tests" / k)
+
+
+def run_copy(tmp_path, tests, k=None):
+    shutil.copy(ROOT / "tests" / tests, tmp_path / "tests" / tests)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    env.update(PYTHONPATH=str(tmp_path / "frontdesk"), PYTHONDONTWRITEBYTECODE="1")
+    sel = " and ".join(f"({x})" for x in (k, SELECT.get(tests)) if x)
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
+                           str(tmp_path), "-c", os.devnull, *(["-k", sel] if sel else []),
+                           str(tmp_path / "tests" / tests)], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          timeout=900)
+
+
+@pytest.mark.parametrize("tests", [CORE, PEERS, GEN])
+def test_the_unbroken_copy_passes(tmp_path, tests):
+    copy_tree(tmp_path)
+    r = run_copy(tmp_path, tests)
+    assert r.returncode == 0, r.stdout[-3000:]
+
+
+@pytest.mark.parametrize("what, file, text, repl, tests, k", MUTANTS, ids=[m[0] for m in MUTANTS])
+def test_mutant_is_caught(tmp_path, what, file, text, repl, tests, k):
+    copy_tree(tmp_path)
+    path = tmp_path / "frontdesk" / file
+    src = path.read_text(encoding="utf-8")
+    assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
+    path.write_text(src.replace(text, repl), encoding="utf-8")
+    r = run_copy(tmp_path, tests, k)
+    assert r.returncode == 1 and " failed" in r.stdout, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"

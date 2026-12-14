@@ -216,6 +216,11 @@ def test_the_proxy_checks_the_cosignature_against_the_pinned_root(kit):
         with pytest.raises(LP.Refused):
             LP.check_peer_proof(st, pr, a)
             pytest.fail(name)
+    # another Suslik's root signs, and names its own key: not the root this asker is bound to
+    stranger = Peer()
+    h = stranger.frame(ours)
+    with pytest.raises(LP.Refused):
+        LP.check_peer_proof(st, {**_proof(peer, h), "root_pub": stranger.pub}, ask)
     # co-signed for another recipient than our pinned root
     g = peer.frame("cd" * 32)
     with pytest.raises(LP.Refused):
@@ -251,3 +256,24 @@ def test_the_peers_paths_and_the_backup_plan(kit, tmp_path):
     assert part["stores"][0]["at"] == "data:circles" and part["backup"]["stores"] == ["circles"]
     excluded = {e["glob"] for e in part["backup"]["exclude"]}
     assert {"desk-open", "enrol", "enrol-in", "enrol-app"} == excluded       # peers.db (under desk/) is kept
+
+
+def test_peer_revocation_names_the_devices_agreement_key_and_is_never_appended(kit):
+    agree = P.pub_of(P.new_key())
+    assert len(agree) == 87
+    obj = "revocation:" + P.hx(P.unb64u(agree))[:32]
+    leaf = {"op": "peer.revocation", "chain": "changes", "obj": obj, "body": {"agree_pub": agree}}
+    assert OPS.obj_ok(leaf)
+    other = P.pub_of(P.new_key())
+    assert not OPS.obj_ok({**leaf, "obj": "revocation:" + P.hx(P.unb64u(other))[:32]})      # another key's obj
+    assert not OPS.obj_ok({**leaf, "body": {"agree_pub": agree, "extra": 1}})
+    assert not OPS.obj_ok({**leaf, "body": {"agree_pub": agree[:-1] + ("A" if agree[-1] != "A" else "B")}})
+    assert not OPS.obj_ok({**leaf, "body": {"agree_pub": "A" * 87}})                         # not a P-256 point
+    # verified as an approval, never appended
+    kit.setup_person()
+    signed = kit.signed([("changes", "peer.revocation", obj, {"agree_pub": agree})])
+    checked = kit.desk.verify_envelope(signed, frozenset({"peer.revocation"}))
+    with pytest.raises(Exception) as e:
+        PeerCtx(kit.desk).append(signed, checked)
+    assert e.value.status == 422
+    assert not any(r.op == "peer.revocation" for r in kit.owner.state().records["changes"])

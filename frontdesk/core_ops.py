@@ -5,6 +5,8 @@ desk-core refuses a leaf whose chain or obj does not match its body, so `base_ve
 op can never stand in for another."""
 from __future__ import annotations
 
+import proto as P
+
 
 def _f(fmt: str, *keys):
     def obj(b: dict):
@@ -23,6 +25,19 @@ def _hex(fmt: str, key: str, n: int):
             return None
         return fmt.format(v)
     return obj
+
+
+def _revocation(b: dict):
+    """obj "revocation:<first 32 hex of sha256(agree_pub)>": the approving device's own P-256 key-agreement key
+    (SEC1, base64url, 87 characters), which fed-signer wraps the revocation to."""
+    k = b.get("agree_pub")
+    if set(b) != {"agree_pub"} or not isinstance(k, str) or len(k) != 87:
+        return None
+    try:
+        P.load_pub(k)
+    except (P.ProtoError, ValueError, TypeError):
+        return None
+    return f"revocation:{P.hx(P.unb64u(k))[:32]}"
 
 
 def _const(s: str):
@@ -93,10 +108,11 @@ OPS = {
     "peer.rejoin": ("changes", _f("rejoin:{}", "group")),
     "peer.add": ("changes", _f("add:{}:{}", "group", "peer")),
     "peer.ask": ("changes", _hex("ask:{}", "body_sha256", 64)),     # verified as an approval, never appended
+    "peer.revocation": ("changes", _revocation),                     # likewise
 }
 
 # ops verified as an owner's approval and never appended (like a preview's text leaf)
-NEVER_APPENDED = frozenset({"peer.ask"})
+NEVER_APPENDED = frozenset({"peer.ask", "peer.revocation"})
 
 # what the generic route, POST /v1/circles/changes, takes
 CHANGES_ROUTE = frozenset({"asker.suspend", "contours.set", "policy.widen", "wording.set", "budgets.set", "owner.name",

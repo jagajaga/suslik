@@ -250,9 +250,21 @@ class Desk:
             kind = "binding.changed" if r.chain == "askers" else "change.applied"
             self.audit.append(kind, texts={"op": r.op, "chain": r.chain, "seq": r.seq}, now_ms=self.clock())
         self.on_applied(recs)
+        if recs:
+            self.publish_heads()
         st = self.state()
         return {"records": [{"chain": r.chain, "seq": r.seq, "hash": r.hash} for r in recs], "heads": dict(st.heads),
                 "marks": self.marks()}
+
+    def publish_heads(self) -> None:
+        """desk/heads.json, {heads, at}: the readers' 1-minute trigger (frontdesk/dirty.py). Untrusted by design: a
+        reader that runs on it verifies the logs itself, so a wrong file costs a run, never a wrong answer."""
+        try:
+            heads = dict(self.state().heads)
+        except HttpError:
+            return
+        CH.write_atomic(os.path.join(self.dir, "desk", "heads.json"),
+                        json.dumps({"heads": heads, "at": self.clock()}, sort_keys=True).encode())
 
     def on_applied(self, recs) -> None:
         """Changes that redraft: confirming a device, moving people, policies, holds lifted (§6.1, §9.1)."""

@@ -1387,6 +1387,7 @@ otherwise the route named above.
 | changes | `peer.rejoin` | `rejoin:<group>` | `{group}` (phase 4) | `/peers/*` |
 | changes | `peer.add` | `add:<group>:<peer>` | `{group, peer}` (phase 4) | `/peers/*` |
 | changes | `peer.ask` | `ask:<body_sha256>` | `{peer, type, body_sha256}` (phase 4: verified as the owner's approval, never appended) | `/peers/*` |
+| changes | `peer.revocation` | `revocation:<first 32 hex of sha256(agree_pub)>` | `{agree_pub}` (phase 4: the signing device's own P-256 key-agreement key, SEC1, base64url; verified as an approval, never appended) | `/peers/revocation` |
 
 `Budgets = {asks_day, asks_month, first_week_day, first_week_total, days_ask, days_month, quotes_week, repeat_days,
 gate_share, global_days_month: null | n}` (defaults 10, 40, 5, 10, 120, 180, 5, 7, 100 (%), null).

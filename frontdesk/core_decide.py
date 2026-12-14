@@ -20,7 +20,7 @@ from fdhttp import HttpError
 
 TO_KEYS = {"channel", "asker", "person"}
 OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes", "slot_at",
-                 "card", "switch", "signed", "asker", "nonce"}
+                 "switches", "signed", "asker", "nonce"}
 
 
 def body_sha256(text: str) -> str:
