@@ -59,10 +59,14 @@ async function fillAi(page, { limit, next = 'step-next', backups } = {}) {
   }
 }
 
-// Check token: the page checks a typed token by itself once typing stops, and the button goes with that check; a
-// click that finds it gone is no failure (the region showing is what the callers wait for).
+// Check token: the page checks a typed token by itself once typing stops (20 characters or more), and the button goes
+// with that check; a button already gone is no failure (the region showing is what the callers wait for). The click is
+// the button's own, at once: WebKit on a busy CI box took 3 to 7 s to perform a pointer click, and the 3 s limit that
+// was then ignored left a short token (DigitalOcean's here) never checked (CI, 13 Dec). Nothing is left waiting that
+// could click the button later, when a test comes back to this step.
 async function checkToken(page) {
-  await page.getByTestId('cloud-check').click({ timeout: 3_000 }).catch(() => {});
+  const check = page.getByTestId('cloud-check');
+  if (await check.count()) await check.evaluate((b) => b.click(), null, { timeout: 1_000 }).catch(() => {});
 }
 
 async function cloudReady(page, m, provider, token, ai = {}) {

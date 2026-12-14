@@ -883,3 +883,13 @@ def test_a_closed_pull_request_cancels_its_runs():
 def test_no_workflow_checks_out_sparsely():
     for wf in NAMES:
         assert "sparse-checkout" not in _text(wf), wf
+
+
+def test_a_pull_requests_full_browsers_run_never_stands_aside():
+    """A pull request's own full run that stood aside for other pull requests waited behind each of them and
+    ran out of time (#98): only main's or the nightly full run stands aside, and the step has a time limit."""
+    step = next(s for job, s in _steps(_load("setup.yml"))
+                if job == "browsers" and "outranked" in s.get("run", ""))
+    assert re.search(r'if \[ -z "\$CI_SLOT_PR" \] && \[ "\$RANK" -ge 6 \]', step["run"])
+    assert step["env"]["CI_SLOT_PR"] == "${{ github.event.pull_request.number }}"
+    assert 0 < int(step["timeout-minutes"]) <= 150
