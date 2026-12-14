@@ -3,7 +3,8 @@
 
 Every reader verifies for itself, from anchor/genesis.cbor, and never trusts desk-core, which only writes the files:
   anchor/genesis.cbor                 the genesis bundle (approver, audit, recovery and component public keys)
-  log/<chain>/<seq %010d>.cbor        one record per file: {v, chain, seq, prev, env, leaf, index, path, sig}
+  log/<chain>/<seq %010d>.cbor        one record per file: {v, chain, seq, prev, env, leaf, index, path, sig}; a
+                                      chain's head hashes its committed form (committed()), never the envelope
   log/content/<hash>.cbor             salted free text a record points to by hash: {salt, text}
   marks/<reader>/<chain>.json         each reader's high-water mark {seq, head}; never backed up
   pub/<component>/key.pub             each component's own published key (base64url SEC1)
@@ -213,6 +214,21 @@ def content_row(text: str) -> tuple[str, bytes]:
 RECORD_KEYS = {"v", "chain", "seq", "prev", "env", "leaf", "index", "path", "sig"}
 
 
+def committed(r: dict) -> dict:
+    """A record as everyone without its opening sees it, and what a head hashes (PROTOCOL.md §4): the envelope is
+    replaced by C, its salted commitment, beside the signer's key, the op and the approvers head the signature needs
+    in clear. When the owner signed, and how often (ts, ctr, nonce, id), stay inside C."""
+    env = r["env"]
+    return {"v": r["v"], "chain": r["chain"], "seq": r["seq"], "prev": r["prev"], "C": P.commitment(env).hex(),
+            "key": env["key"], "op": env["op"], "heads_approvers": env["heads"]["approvers"], "leaf": r["leaf"],
+            "index": r["index"], "path": r["path"], "sig": r["sig"]}
+
+
+def record_hash(r: dict) -> str:
+    """The head a record makes: sha256 of its committed form's dCBOR."""
+    return P.hx(P.dcbor(committed(r)))
+
+
 def _parse_record(raw: bytes, chain: str, seq: int) -> dict:
     try:
         r = P.dcbor_decode(raw)
@@ -288,7 +304,7 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
             if leaf["base_version"] != st.versions.get(vk, 0):
                 raise ChainError(f"{chain} #{i} is stale (base_version)")
             st.versions[vk] = leaf["base_version"] + 1
-            rec = Record(chain, i, P.hx(raw), r["prev"], env, leaf, r["index"], r["path"], r["sig"])
+            rec = Record(chain, i, record_hash(r), r["prev"], env, leaf, r["index"], r["path"], r["sig"])
             if chain == "approvers" and not rec.in_batch:
                 _apply_approver(st, rec, pub_of)
             st.records[chain].append(rec)
@@ -451,7 +467,7 @@ def append(circles_dir: str, signed: dict, st: State | None = None) -> list[Reco
         rec = {"v": P.VERSION, "chain": chain, "seq": seqs[chain], "prev": heads[chain], "env": signed["env"],
                "leaf": leaf, "index": item["index"], "path": item["path"], "sig": signed["sig"]}
         raw = P.dcbor(rec)
-        heads[chain] = P.hx(raw)
+        heads[chain] = record_hash(rec)
         staged.append((record_path(circles_dir, chain, seqs[chain]), raw))
     for path, raw in staged:
         if os.path.exists(path):

@@ -848,3 +848,83 @@ def test_a_reinvite_after_a_revoke_brings_back_no_old_device(kit):
     kit.cred, kit.cred_id = old_key, "Y3JlZA"
     _, s, out = kit.ask()
     assert s == 403, out                                             # and still not from the old one
+
+
+# -- what a reader without the opening sees of a chain: the committed form (PROTOCOL.md §4)
+
+def _times(x, path="") -> list:
+    """Every field of x that is, or is named as, a time: a key like ts/at/..._at, or an integer in epoch ms."""
+    out = []
+    if isinstance(x, dict):
+        for k, v in x.items():
+            if k in ("ts", "at", "ctr", "nonce", "id") or str(k).endswith("_at") or str(k).endswith("_ms"):
+                out.append(f"{path}.{k}")
+            out += _times(v, f"{path}.{k}")
+    elif isinstance(x, list):
+        for i, v in enumerate(x):
+            out += _times(v, f"{path}[{i}]")
+    elif isinstance(x, int) and not isinstance(x, bool) and 10 ** 11 <= abs(x) < 10 ** 14:
+        out.append(path)
+    return out
+
+
+def _approver_records(kit):
+    """An approvers chain with an added and a revoked device, as the owner's apps write it."""
+    import proto as P
+    mac = P.new_key()
+    kit.owner.commit("approvers", "approver.add", P.key_id(P.pub_of(mac)),
+                     {"key": P.key_id(P.pub_of(mac)), "pub": P.pub_of(mac), "kind": "hardware"})
+    kit.owner.commit("approvers", "approver.revoke", P.key_id(P.pub_of(mac)), {"key": P.key_id(P.pub_of(mac))})
+
+
+def test_a_chains_head_hashes_the_record_without_when_or_how_often(kit):
+    """Every chain's head is sha256 of the committed record: C stands for the envelope, so the time, the counter,
+    the nonce and the id never reach a reader that holds no opening (the asker page), and C opens to the envelope."""
+    import os
+
+    import chains as CH
+    import proto as P
+    kit.setup_person()
+    _approver_records(kit)
+    st = CH.verify(kit.dir)
+    seen = 0
+    for chain in P.CHAINS:
+        prev = st.fingerprint
+        for rec in st.records[chain]:
+            with open(CH.record_path(kit.dir, chain, rec.seq), "rb") as f:
+                r = P.dcbor_decode(f.read())
+            c = CH.committed(r)
+            assert set(c) == {"v", "chain", "seq", "prev", "C", "key", "op", "heads_approvers", "leaf", "index",
+                              "path", "sig"}
+            assert c["C"] == P.commitment(r["env"]).hex() and c["prev"] == prev
+            assert rec.hash == P.hx(P.dcbor(c)) != P.hx(P.dcbor(r))
+            prev = rec.hash
+            seen += 1
+            if chain == "approvers":                                  # what the page is served
+                assert _times(c) == [], _times(c)
+        assert st.heads[chain] == prev
+    assert seen >= 8 and len(st.records["approvers"]) == 2
+    assert os.path.exists(CH.record_path(kit.dir, "approvers", 2))
+
+
+def test_two_records_differing_only_in_when_they_were_signed_differ_in_c_alone(kit):
+    """The commitment, not the record, carries the time: a later signature of the same change changes C (salted)
+    and nothing else a reader without the opening sees."""
+    import chains as CH
+    import proto as P
+    kit.setup_person()
+    _approver_records(kit)
+    st = CH.verify(kit.dir)
+    rec = st.records["approvers"][0]
+    r = {"v": 1, "chain": "approvers", "seq": rec.seq, "prev": rec.prev, "env": rec.env, "leaf": rec.leaf,
+         "index": rec.index, "path": rec.path, "sig": rec.sig}
+    later = dict(r, env=dict(rec.env, ts=rec.env["ts"] + 3600_000, ctr=rec.env["ctr"] + 7))
+    a, b = CH.committed(r), CH.committed(later)
+    assert {k for k in a if a[k] != b[k]} == {"C"}
+    assert CH.record_hash(r) != CH.record_hash(later)
+    # two changes of one chain under one signature: the second follows the first's committed head
+    k1, k2 = P.new_key(), P.new_key()
+    leaves = [kit.owner.change("approvers", "approver.add", P.key_id(P.pub_of(k)),
+                               {"key": P.key_id(P.pub_of(k)), "pub": P.pub_of(k), "kind": "hardware"}) for k in (k1, k2)]
+    one, two = CH.append(kit.dir, kit.owner.sign("approver.add", leaves))
+    assert two.prev == one.hash == CH.verify(kit.dir).records["approvers"][-2].hash

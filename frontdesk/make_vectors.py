@@ -217,15 +217,18 @@ def chain_vectors() -> dict:
             signed = {"env": env, "leaves": [{"leaf": leaf, "index": 0, "path": paths[0]}], "sig": sig}
             r = CH.append(d, signed)[0]
             heads[chain] = r.hash
-            records.append({"name": name, "msg_hex": msg.hex(), "sig": sig,
-                            "cbor_hex": open(CH.record_path(d, chain, r.seq), "rb").read().hex(), "hash": r.hash})
+            raw = open(CH.record_path(d, chain, r.seq), "rb").read()
+            records.append({"name": name, "msg_hex": msg.hex(), "sig": sig, "cbor_hex": raw.hex(),
+                            "committed_hex": P.dcbor(CH.committed(P.dcbor_decode(raw))).hex(), "hash": r.hash})
 
         add("approvers", "approver.add", P.key_id(P.pub_of(mac)),
             {"key": P.key_id(P.pub_of(mac)), "pub": P.pub_of(mac), "kind": "hardware"}, phone, 1, "add mac")
         add("release", "policy.set", "tc_aaaaaaaa", {"intents": {"availability": "segments"}}, mac, 1, "policy by mac")
         st = CH.verify(d)
-        return {"about": "anchor/genesis.cbor and log/<chain>/<seq>.cbor; head = sha256 of the newest record's bytes, "
-                         "or of the genesis while a chain is empty; every reader replays from the genesis",
+        return {"about": "anchor/genesis.cbor and log/<chain>/<seq>.cbor; head = sha256 of the newest record's "
+                         "committed form (committed_hex: the record with env replaced by C, key, op and "
+                         "heads_approvers; no time or counter), or of the genesis while a chain is empty; every "
+                         "reader replays from the genesis",
                 "genesis_hex": graw.hex(), "fingerprint": st.fingerprint,
                 "short_fingerprint": P.short_fingerprint(st.fingerprint), "enrol_secret_hex": secret.hex(),
                 "records": records, "heads": st.heads,

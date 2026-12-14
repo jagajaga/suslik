@@ -56,7 +56,7 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
 - **label** is `suslik-decide-v1` for the decision ops `asks.decide` and `asks.decide1`, and `suslik-change-v1` for
   every other op. The op is inside C, so ops stay domain-separated.
 - **What C hides.** C is salted, so a party given only C, such as the asker page, learns neither when nor how often
-  the owner signed. `heads.approvers` is signed in clear, so the page can check which approver chain the signature
+  the owner signed. Chain records are committed the same way (§4). `heads.approvers` is signed in clear, so the page can check which approver chain the signature
   stands on.
 - **Leaves.** `leaf_hash = H(0x00 ‖ dCBOR(leaf))` and `inner = H(0x01 ‖ left ‖ right)`, as in RFC 6962.
 - **The tree.** It has a fixed depth of 8 (up to 256 leaves). Padding leaves are 32 fresh random bytes each, never a
@@ -109,10 +109,20 @@ blob_sha256, ts, hmac}`.
   digits in groups of 5. An invite link pins the full fingerprint.
 - **The enrolment secret and the recovery code** are each 128 bits, shown as 26 base32 characters (`typed_code`).
 
-**A record**: `{v: 1, chain, seq, prev, env, leaf, index, path, sig}`.
+**A record**: `{v: 1, chain, seq, prev, env, leaf, index, path, sig}`. The file keeps the whole envelope: it is the
+opening of the record's committed form.
 
-- `prev` is H of the previous record's file. For the first record of each chain it is H(genesis.cbor), which is also
-  that chain's head while it is empty.
+- **The committed form** (`chains.committed`) is the record with `env` replaced by what a signature check needs in
+  clear: `{v, chain, seq, prev, C, key, op, heads_approvers, leaf, index, path, sig}`, where `C` is the envelope's
+  commitment (§3, hex), `key` and `op` are `env.key` and `env.op`, and `heads_approvers` is `env.heads.approvers`. When
+  the owner signed and how often (`ts`, `ctr`, `nonce`, `id`) stay inside the salted `C`. It is all a reader without
+  the opening (the asker page, through desk-gate's `/v1/approvers`) is given, and it is enough to check every
+  signature and every `prev`.
+- **A record's hash**, and so a chain's head, is H(dCBOR(committed form)), never H of the file. `prev` is the
+  previous record's hash. For the first record of each chain it is the genesis fingerprint, which is also that
+  chain's head while it is empty.
+- Readers that hold the files (desk-core, desk-gate, the senders, the day signer, desk-export, the owner's apps)
+  read the time and counter from `env`: the counter check, the recovery delay and every time rule use the opening.
 - `prev` is not under the owner's signature. The chain enforces it, and the signer's `env.heads[chain]` must be
   `prev` or an older head of the same chain, so changes signed offline still append.
 

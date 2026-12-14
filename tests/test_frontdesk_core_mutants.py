@@ -202,6 +202,18 @@ MUTANTS = [
      'a.creds.setdefault(cred, "pending")', REVIEW, "reinvite"),
     ("a re-invite forgets the revoked devices", "core_fold.py", "            a.creds, a.nonces = old.creds, old.nonces",
      "            a.nonces = old.nonces", REVIEW, "reinvite"),
+    # a chain's head hashes the committed record: no time or counter in what a reader without the opening sees
+    ("a head over the whole record", "chains.py",
+     'rec = Record(chain, i, record_hash(r), r["prev"]', 'rec = Record(chain, i, P.hx(raw), r["prev"]', REVIEW,
+     "without_when or differ_in_c"),
+    ("an envelope's second record follows the raw head", "chains.py", "        heads[chain] = record_hash(rec)",
+     "        heads[chain] = P.hx(raw)", REVIEW, "differ_in_c"),
+    ("the committed record carries the time", "chains.py", '"key": env["key"], "op": env["op"]',
+     '"key": env["key"], "ts": env["ts"], "op": env["op"]', REVIEW, "without_when or differ_in_c"),
+    ("the committed record carries the counter", "chains.py", '"key": env["key"], "op": env["op"]',
+     '"key": env["key"], "ctr": env["ctr"], "op": env["op"]', REVIEW, "without_when or differ_in_c"),
+    ("C is not the envelope's commitment", "chains.py", '"C": P.commitment(env).hex()',
+     '"C": P.hx(P.dcbor(env["heads"]))', REVIEW, "without_when or differ_in_c"),
     # counted words: every CLDR form of their language and no other, no bare key, the map's own language; the rules
     ("a ru counted word without its few", "core_words.json", '  "summary.line#few": "Сегодня автоматически ушло {n} ответа",\n',
      "", CORE, "plural_form"),
