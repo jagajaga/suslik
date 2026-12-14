@@ -2022,7 +2022,7 @@ Writes that change what can leave are signed; the `op` is in brackets.
 | `POST /api/v1/asks/:id/release-hold` | lift a probe hold (signed) |
 | `GET /api/v1/asks/:id/check` | the sealed, signed draft-check verdict |
 | `POST /api/v1/circles/people/:id/preview` | "What would Dana get for…?": `{ text }`, signed by an approver under its own `preview` op, which desk-llm-proxy accepts and nothing else does; returns the draft; nothing is sent and nothing counts against Dana's budget |
-| `GET /api/v1/asks/outgoing`, `POST /api/v1/peers/:id/asks` | Asked by me (`peer.ask`) |
+| `GET /api/v1/asks/outgoing`, `POST /api/v1/peers/:fp/asks` | Asked by me (`peer.ask`) |
 | `GET /api/v1/logs?since=` | the four chains' records, and the readers' signed marks |
 | `GET /api/v1/contours`, `POST`, `PATCH /:id`, `DELETE /:id`, `POST /api/v1/contours/merge`, `POST /api/v1/contours/split` | contours (`contour.*`) |
 | `GET /api/v1/statements`, `POST`, `PATCH /:id`, `DELETE /:id` | statements (`statement.*`) |
@@ -2032,7 +2032,7 @@ Writes that change what can leave are signed; the `op` is in brackets.
 | `POST /api/v1/circles/people`, `POST /api/v1/askers/invites`, `GET /api/v1/askers`, `POST /api/v1/askers/:id/nonce`, `POST /api/v1/askers/:id/confirm`, `DELETE /api/v1/askers/:id[?device=]`, `POST /api/v1/askers/reinvite-all` | new people; invites with their states (`asker.invite`); the confirmation nonce and code (`asker.confirm`); revoke (`asker.revoke`); re-invite |
 | `GET /api/v1/circles/people/:id/asks` | this person's sealed history |
 | `GET /api/v1/approvers`, `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:id`, `GET /api/v1/approvers/recovery`, `POST /api/v1/approvers/recovery/rotate` | approver keys (`approver.add`, `approver.revoke`); the recovery blob; `recovery.rotate` |
-| `POST /api/v1/peers/invites`, `POST /api/v1/peers/accept`, `GET /api/v1/peers`, `GET /api/v1/peers/:id/safety`, `POST /api/v1/peers/:id/verify`, `DELETE /api/v1/peers/:id`, `POST /api/v1/peers/welcomes/:id/accept`, `POST /api/v1/peers/:id/endpoint/accept` | phase 4 (`peer.*`) |
+| `POST /api/v1/peers/invites`, `POST /api/v1/peers/accept`, `GET /api/v1/peers`, `GET /api/v1/peers/:fp/safety`, `POST /api/v1/peers/:fp/verify`, `DELETE /api/v1/peers/:fp`, `POST /api/v1/peers/welcomes/:id/accept`, `POST /api/v1/peers/:fp/endpoint/accept` | phase 4 (`peer.*`) |
 | `GET /api/v1/circles-settings`, `PATCH /api/v1/circles-settings` | display name, calendars, segments, trips, digest times, the asker host before the first invite (`asker_host.set`, signed), the urgent circle, quiet hours, delivery, wording (`circles.settings`). Trip lead days and budgets are per circle and per person, under the circle and person routes |
 
 **Features.** Front-desk person ids live under `/api/v1/circles/people/`, apart from the registry ids that
