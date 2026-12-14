@@ -69,6 +69,17 @@ def add_approver(o: Owner, key=None, by=None):
                     {"key": kid, "pub": P.pub_of(key), "kind": "hardware"}, key=by)
 
 
+def by_hand(o: Owner, key, leaf) -> str:
+    """The committed form of one approvers record signed by `key` and linked after the chain's head, written as a writer
+    that skips the readers' checks would: never appended, since chains.py would refuse it."""
+    st = o.state()
+    signed = o.sign(leaf["op"], [leaf], key=key)
+    it = signed["leaves"][0]
+    rec = {"v": P.VERSION, "chain": "approvers", "seq": st.seq("approvers") + 1, "prev": st.heads["approvers"],
+           "env": signed["env"], "leaf": leaf, "index": it["index"], "path": it["path"], "sig": signed["sig"]}
+    return P.b64u(P.dcbor(CH.committed(rec)))
+
+
 def new_recovery(o: Owner, key):
     return {"new": {"key": P.key_id(P.pub_of(key)), "pub": P.pub_of(key)},
             "recovery_pub": P.xwing_pub(os.urandom(32)), "audit_pub": P.xwing_pub(os.urandom(32))}
@@ -134,6 +145,37 @@ def main() -> None:
             "nonce_as_confirm": form(o, o.phone, "", chain="askers", op="asker.confirm", body=nonce),
             "nonce_text_leaf": form(o, o.phone, "", chain="askers", op="asker.nonce", body=nonce, t="text"),
             "nonce_stranger": form(o, P.new_key(), "", chain="askers", op="asker.nonce", body=nonce)}}
+
+        # a second device of the owner's: answers signed by it before it was added, by the phone to another asker,
+        # and approver revocations on the direct path (not in the chain), one signed by a valid key and one not; then
+        # a chain on which that device, revoked, signs a record of its own
+        o = Owner(os.path.join(tmp, "keys"))
+        before_add = dict(o.state().heads)
+        laptop = P.new_key()
+        add_approver(o, laptop)
+        lid = P.key_id(P.pub_of(laptop))
+        revoke = o.change("approvers", "approver.revoke", f"approver:{lid}", {"key": lid})
+
+        def narrowed(key, env_op=None):
+            signed = o.sign(env_op or "approver.revoke", [revoke], key=key)
+            it = signed["leaves"][0]
+            return G.page_form(signed["env"], it["leaf"], it["index"], it["path"], signed["sig"])
+
+        keys = {**served(o), "answers": {
+            "laptop": answer(o, laptop), "laptop_before_added": answer(o, laptop, heads=before_add),
+            "phone": answer(o, o.phone), "phone_to_bob": answer(o, o.phone, asker="as_bob")},
+            "narrowed": {"by_phone": narrowed(o.phone), "by_stranger": narrowed(P.new_key()),
+                         "in_batch": narrowed(o.phone, P.DECIDE_BATCH)}, "laptop": lid}
+        o.commit("approvers", "approver.revoke", f"approver:{lid}", {"key": lid})
+        extra = P.new_key()
+        add_leaf = o.change("approvers", "approver.add", f"approver:{P.key_id(P.pub_of(extra))}",
+                            {"key": P.key_id(P.pub_of(extra)), "pub": P.pub_of(extra), "kind": "hardware"})
+        after_revoke = served(o)
+        keys["revoked_signer"] = {"genesis": after_revoke["genesis"],
+                                  "records": [*after_revoke["records"], by_hand(o, laptop, add_leaf)]}
+        keys["valid_signer"] = {"genesis": after_revoke["genesis"],             # the same record by the phone: taken
+                                "records": [*after_revoke["records"], by_hand(o, o.phone, add_leaf)]}
+        out["keys"] = keys
 
         # a fork as long as the real chain without its revocation: the owner adds a second device and later revokes
         # it; a gate holding that device's stolen key serves the chain up to the add, then a record of its own signed

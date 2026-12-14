@@ -3,8 +3,9 @@
 // committed forms desk-gate serves, never the files with the owner's time and counter in them. The page has no clock
 // for a recovery rotation's 24-hour delay, so it counts the rotation's revocation of the old key at once, and a cancel
 // revokes the new key without bringing the old one back. A record signed in a batch of decisions is applied by no
-// reader. Then each of those guards is broken in turn in a copy of lib.js, and these same expectations must fail.
-// No browser: node, and chains built by tests/asker-page/chain_cases.py.
+// reader, and a record signed by a key revoked before it fails the chain. Then each of those guards is broken in turn
+// in a copy of lib.js, and these same expectations must fail. No browser: node, and chains built by
+// tests/asker-page/chain_cases.py.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -62,6 +63,18 @@ async function expectations(Lib) {
   await owner(CASES.cancel, "old_after", false);             // and the old one stays so
   await owner(CASES.batch, "phone", true);
   await owner(CASES.batch, "stray", false);                  // an approver.add in a batch adds nobody
+  // a record signed by a key the chain revoked before it: the whole chain fails; the same record by a valid key not
+  try {
+    await replay(CASES.keys.revoked_signer);
+    wrong.push("a record by a revoked key taken");
+  } catch (e) {
+    if (!/not signed by a valid approver/.test(e.message)) wrong.push(`a record by a revoked key: ${e.message}`);
+  }
+  try {
+    await replay(CASES.keys.valid_signer);
+  } catch (e) {
+    wrong.push(`the same record by a valid key: ${e.message}`);
+  }
   return wrong;
 }
 
@@ -78,6 +91,9 @@ const MUTANTS = [
    "const g = dcborDecode(genesisBytes);"],
   ["the fingerprint of something else", "const fingerprint = hex(await sha256(genesisBytes));",
    'const fingerprint = hex(await sha256(dcbor(Object.fromEntries(Object.entries(g).filter(([k]) => k !== "C")))));'],
+  ["a revoked signer accepted in the replay (J8)",
+   "    if (!signer || signer.added > ap || (signer.revokedAt !== null && signer.revokedAt <= ap))",
+   "    if (!signer || signer.added > ap)"],
   ["a head over the leaf alone", "    head = hex(await sha256(raw));", "    head = hex(await leafHash(leaf));"],
 ];
 

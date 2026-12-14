@@ -3,8 +3,10 @@
 // design §7.1 step 10): against the approver chain replayed from the pinned genesis, and only on a chain that holds the
 // highest approvers head this browser has seen. A gate holding a revoked approver's stolen key can serve a fork as long
 // as the real chain, with the revocation left out (the review's H3): that fork is refused, the real chain taken, and
-// the stolen key's answer never verifies. Then each guard is broken in turn in a copy of lib.js, and these same
-// expectations must fail. No browser: node, and chains built by tests/asker-page/chain_cases.py.
+// the stolen key's answer never verifies. A key counts only from where the chain added it, an answer only for the
+// pinned asker, and a revocation on the direct path as one in the chain. Then each guard is broken in turn in a copy
+// of lib.js, and these same expectations must fail. No browser: node, and chains built by
+// tests/asker-page/chain_cases.py.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -28,7 +30,8 @@ async function expectations(Lib) {
   const fork = await replay(F.fork);
   const cut = await replay(F, F.records.slice(0, -1));       // the revocation cut off the end
   const is = (what, got, want) => {
-    if (got !== want) wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+    if (JSON.stringify(got) !== JSON.stringify(want))
+      wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
   };
   const answer = async (what, ans, chain, want, extra = {}) => {
     let got;
@@ -76,6 +79,23 @@ async function expectations(Lib) {
   await answer("an ask this page never kept", F.answers.phone, real, "not mine", { askId: undefined });
   await answer("an ask this page never kept, a leaf with no id", F.answers.no_ask_id, real, "not mine",
                { askId: undefined });
+
+  // keys and askers (the review's J1, J4, J5): a key is good only from where the chain added it, an answer only for
+  // the asker the page pinned, and a revocation on the direct path counts as one in the chain
+  const K = CASES.keys;
+  const keys = await replay(K);
+  await answer("the second device's answer", K.answers.laptop, keys, "");
+  await answer("signed on a head before its key was added (J4)", K.answers.laptop_before_added, keys, "key");
+  await answer("the phone's answer", K.answers.phone, keys, "");
+  await answer("an answer to another asker (J1)", K.answers.phone_to_bob, keys, "another asker");
+  await answer("that answer on that asker's own page", K.answers.phone_to_bob, keys, "", { asker: "as_bob" });
+  const direct = (names) => Lib.directRevocations(names.map((n) => K.narrowed[n]), keys);
+  is("a revocation on the direct path", [...(await direct(["by_phone"]))], [K.laptop]);
+  is("a revocation by a key the chain never had", [...(await direct(["by_stranger"]))], []);
+  is("a revocation signed in a batch of decisions", [...(await direct(["in_batch"]))], []);
+  is("nothing on the direct path", [...(await Lib.directRevocations(undefined, keys))], []);
+  await answer("a key revoked on the direct path (J5)", K.answers.laptop, keys, "revoked",
+               { revoked: await direct(["by_stranger", "by_phone"]) });
   return wrong;
 }
 
@@ -93,6 +113,12 @@ const MUTANTS = [
   ["the leaf's ask hash unchecked", "  if (l.ask !== askId || l.ask_sha256 !== askSha256)", "  if (l.ask !== askId)"],
   ["an answer to an ask this page never kept",
    '  if (!askId || !askSha256 || !asker) return "not mine";\n  if (seenHead', "  if (seenHead"],
+  ["an answer to another asker (J1)", '  if (l.to?.channel !== "link" || l.to?.asker !== asker) return "another asker";',
+   '  if (l.to?.channel !== "link") return "another asker";'],
+  ["a key valid before it was added (J4)", '  if (!a || a.added > at) return "key";', '  if (!a) return "key";'],
+  ["direct-path revocations ignored (J5)", '    if (typeof b?.key === "string") out.add(b.key);', "    void b;"],
+  ["a direct-path revocation of any kind", '    const b = await ownerChange(pf, chain, "approvers", "approver.revoke");',
+   '    const b = (await verifyOwnerSigned(pf, chain)) === "" ? pf.leaf.body : null;'],
   ["the kept head taken whatever the chain", "  return holdsHead(chain, seenHead) ? chain.head : null;",
    "  return chain.head;"],
   ["the seen head kept over the served one", "  return holdsHead(chain, seenHead) ? chain.head : null;",

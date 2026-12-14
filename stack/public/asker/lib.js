@@ -362,13 +362,14 @@ export async function verifyOwnerSigned(pf, chain, revoked = new Set()) {
   return "";
 }
 
-/** Approver revocations posted on the direct path, which desk-gate serves beside the chain: each must itself be
- *  signed by a valid approver of the chain. Returns the set of revoked key ids. */
+/** Approver revocations posted on the direct path, which desk-gate serves beside the chain: each an approvers
+ *  `approver.revoke` change, not signed in a decision, and signed by a valid approver of the chain (ownerChange).
+ *  Returns the set of revoked key ids. */
 export async function directRevocations(narrowed, chain) {
   const out = new Set();
   for (const pf of narrowed || []) {
-    if (pf?.leaf?.op === "approver.revoke" && (await verifyOwnerSigned(pf, chain)) === "")
-      out.add(pf.leaf.body?.key);
+    const b = await ownerChange(pf, chain, "approvers", "approver.revoke");
+    if (typeof b?.key === "string") out.add(b.key);
   }
   return out;
 }
