@@ -28,6 +28,7 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS contour (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', rank INTEGER NOT NULL,
   never_out INTEGER NOT NULL DEFAULT 0, quotable_ok INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1,
+  separate_storage INTEGER NOT NULL DEFAULT 0,
   created_seq INTEGER NOT NULL, origin TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
   deleted_at INTEGER, merged_into TEXT);
 CREATE TABLE IF NOT EXISTS floor (source TEXT PRIMARY KEY, contours TEXT NOT NULL, at INTEGER NOT NULL);
@@ -61,7 +62,7 @@ export const WORDS = {
   newStatement: 'Write one', statement: 'In your own words', contoursFor: 'Its contours',
   confirmFloors: 'Confirm', noFloor: 'No floor', suggested: 'Suggested', reason: 'Why',
   propose: 'Suggest my contours', proposeAgain: 'Suggest again', acceptProposal: 'Use these contours',
-  proposal: 'Your proposed contours', never_out: 'Never leaves', quotable_ok: 'May be quoted',
+  proposal: 'Your proposed contours', never_out: 'Never leaves', quotable_ok: 'May be quoted', separate_storage: 'Locked away',
   neverOut: 'Never leaves', quotableOk: 'May be quoted', addStatement: 'Write one', contours: 'Contours',
   byFloor: 'Set by where it comes from', byModel: 'Sorted by Suslik', byOwner: 'Sorted by you',
   splitFirst: 'First part', splitSecond: 'Second part', mergeInto: 'Merge into',
@@ -75,7 +76,11 @@ export const WORDS = {
 const FLAG_HELP = {
   never_out: 'Nothing with this contour ever leaves, whatever you allow later.',
   quotable_ok: 'Facts with this contour may be marked to be quoted word for word, once you allow it.',
+  separate_storage: 'Kept encrypted under a key of its own. Only what you allow can open it: your assistant while it reads mail, for example, cannot.',
 };
+
+/** The owner's flags on a contour, in the order the apps show them. separate_storage is phase 5 (docs/CIRCLES.md §11). */
+export const FLAGS = ['never_out', 'quotable_ok', 'separate_storage'];
 
 const REFUSED = {
   unsorted: 'It is not sorted yet.',
@@ -138,6 +143,10 @@ export class Contours {
     this.db = new DatabaseSync(path.join(this.dir, 'core', 'circles.db'));
     this.db.exec('PRAGMA journal_mode=WAL');
     this.db.exec(SCHEMA);
+    // a store made before phase 5 has no separate_storage column yet
+    if (!this.db.prepare('PRAGMA table_info(contour)').all().some((c) => c.name === 'separate_storage')) {
+      this.db.exec('ALTER TABLE contour ADD COLUMN separate_storage INTEGER NOT NULL DEFAULT 0');
+    }
     if (!fs.existsSync(this.defsFile)) this.publish();
   }
 
@@ -188,7 +197,8 @@ export class Contours {
       v: 1, seq: h.seq, head: h.hash,
       contours: this.all().map((c) => ({
         id: c.id, name: c.name, description: c.description, version: c.version, rank: c.rank,
-        never_out: !!c.never_out, quotable_ok: !!c.quotable_ok, created_seq: c.created_seq, origin: c.origin,
+        never_out: !!c.never_out, quotable_ok: !!c.quotable_ok, separate_storage: !!c.separate_storage,
+        created_seq: c.created_seq, origin: c.origin,
         deleted: c.deleted_at != null, merged_into: c.merged_into || null,
       })),
       floors: Object.fromEntries(this.db.prepare('SELECT source, contours FROM floor ORDER BY source').all().map((f) => [f.source, JSON.parse(f.contours)])),
@@ -335,8 +345,8 @@ export class Contours {
       id: c.id, name: c.name, description: c.description, version: c.version,
       items, queue: n?.queue || 0, shares: { floor: share('floor'), model: share('model'), owner: share('owner') },
       line: `${plural(items, 'item', 'items')} · ${num(n?.queue || 0)} to check`,
-      flags: ['never_out', 'quotable_ok'].map((id) => ({ id, label: WORDS[id], on: !!c[id], help: FLAG_HELP[id] })),
-      badges: ['never_out', 'quotable_ok'].filter((id) => c[id]).map((id) => WORDS[id]),
+      flags: FLAGS.map((id) => ({ id, label: WORDS[id], on: !!c[id], help: FLAG_HELP[id] })),
+      badges: FLAGS.filter((id) => c[id]).map((id) => WORDS[id]),
     };
   }
 
@@ -369,6 +379,7 @@ export class Contours {
       description: c?.description == null || String(c.description).trim() === '' ? '' : clean(c.description, DESCRIPTION_MAX, 'A description'),
       never_out: c?.never_out === true ? 1 : 0,
       quotable_ok: c?.quotable_ok === true ? 1 : 0,
+      separate_storage: c?.separate_storage === true ? 1 : 0,
     };
   }
 
@@ -388,8 +399,8 @@ export class Contours {
     this.change('contour.add', { contours: add.map((c) => ({ ...c, description: sha(c.description) })) }, by, (seq, at) => {
       let rank = (live.at(-1)?.rank ?? -1) + 1;
       for (const c of add) {
-        this.db.prepare('INSERT INTO contour (id, name, description, rank, never_out, quotable_ok, version, created_seq, origin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)')
-          .run(newId('ct_'), c.name, c.description, rank++, c.never_out, c.quotable_ok, seq, origin, at, at);
+        this.db.prepare('INSERT INTO contour (id, name, description, rank, never_out, quotable_ok, separate_storage, version, created_seq, origin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)')
+          .run(newId('ct_'), c.name, c.description, rank++, c.never_out, c.quotable_ok, c.separate_storage, seq, origin, at, at);
       }
     });
     return this.page();
@@ -408,7 +419,7 @@ export class Contours {
       const d = String(body.description ?? '').trim() === '' ? '' : clean(body.description, DESCRIPTION_MAX, 'A description');
       if (d !== c.description) set.description = d;
     }
-    for (const f of ['never_out', 'quotable_ok']) {
+    for (const f of FLAGS) {
       if (body[f] !== undefined) {
         if (typeof body[f] !== 'boolean') throw new ContoursError(400, `${f} must be true or false`);
         set[f] = body[f] ? 1 : 0;
@@ -457,8 +468,9 @@ export class Contours {
     this.change('contour.merge', { from: a.id, into: b.id, base_versions: { [a.id]: a.version, [b.id]: b.version } }, by, (seq, at) => {
       this.db.prepare('UPDATE contour SET deleted_at = ?, merged_into = ?, updated_at = ? WHERE id = ?').run(at, b.id, at, a.id);
       // the strictest flags: never_out if either had it, quotable_ok only if both did
-      this.db.prepare('UPDATE contour SET never_out = ?, quotable_ok = ?, rank = ?, updated_at = ? WHERE id = ?')
-        .run(a.never_out || b.never_out ? 1 : 0, a.quotable_ok && b.quotable_ok ? 1 : 0, Math.min(a.rank, b.rank), at, b.id);
+      // and kept apart if either was (docs/CIRCLES.md §11: never weaker than either part)
+      this.db.prepare('UPDATE contour SET never_out = ?, quotable_ok = ?, separate_storage = ?, rank = ?, updated_at = ? WHERE id = ?')
+        .run(a.never_out || b.never_out ? 1 : 0, a.quotable_ok && b.quotable_ok ? 1 : 0, a.separate_storage || b.separate_storage ? 1 : 0, Math.min(a.rank, b.rank), at, b.id);
       this.voidMarks([a.id, b.id]);
     });
     return this.page();
@@ -469,14 +481,14 @@ export class Contours {
     this.checkVersion(a, body?.version);
     const into = Array.isArray(body?.into) ? body.into : [];
     if (into.length !== 2) throw new ContoursError(400, 'A split makes exactly two contours');
-    const parts = into.map((c) => ({ ...this.input({ ...c, never_out: !!a.never_out }), quotable_ok: 0 }));
+    const parts = into.map((c) => ({ ...this.input({ ...c, never_out: !!a.never_out, separate_storage: !!a.separate_storage }), quotable_ok: 0 }));
     this.uniqueNames([...this.live().filter((x) => x.id !== a.id).map((x) => x.name), ...parts.map((p) => p.name)]);
     this.change('contour.split', { id: a.id, base_version: a.version, into: parts.map((p) => ({ ...p, description: sha(p.description) })) }, by, (seq, at) => {
       this.db.prepare('UPDATE contour SET deleted_at = ?, updated_at = ? WHERE id = ?').run(at, at, a.id);
       const rank = a.rank;
       for (const p of parts) {
-        this.db.prepare('INSERT INTO contour (id, name, description, rank, never_out, quotable_ok, version, created_seq, origin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)')
-          .run(newId('ct_'), p.name, p.description, rank, p.never_out, 0, seq, 'split', at, at);
+        this.db.prepare('INSERT INTO contour (id, name, description, rank, never_out, quotable_ok, separate_storage, version, created_seq, origin, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)')
+          .run(newId('ct_'), p.name, p.description, rank, p.never_out, 0, p.separate_storage, seq, 'split', at, at);
       }
       this.voidMarks([a.id]);
     });
@@ -504,6 +516,7 @@ export class Contours {
       items = 0;
       narrows.push(`Everything labelled ${a.name} gets ${b.name}.`);
       if (a.never_out !== b.never_out) narrows.push(`${b.name} becomes a contour that never leaves.`);
+      if (a.separate_storage !== b.separate_storage) narrows.push(`${b.name} is locked away under a key of its own.`);
       if (b.quotable_ok && !a.quotable_ok) narrows.push(`Facts of ${b.name} may no longer be quoted.`);
       if (a.quotable_ok || b.quotable_ok) narrows.push('Facts marked to be quoted from either are unmarked.');
     } else if (op === 'add') {
