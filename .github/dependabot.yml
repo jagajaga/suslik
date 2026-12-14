@@ -34,6 +34,7 @@ updates:
       - /graphiti/memgraph
       - /graph-tools
       - /embedder
+      - /federation
       - /graph-ui
       - /media-proxy
       - /secrets-panel
