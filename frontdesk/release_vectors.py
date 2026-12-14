@@ -137,7 +137,7 @@ def sender_vectors() -> dict:
         w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
         w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
                                                      "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
-        w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
+        w.confirm_device(ASKER, "cd" * 32)
         w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
                  {"circle": CIRCLE, "intent": "availability", "on": True})
         trip = w.commit("release", "trip.confirm", "trip:tr_1", {"trip": "tr_1", "sha": "ab" * 32,
@@ -324,13 +324,16 @@ def askers_fold_vectors() -> dict:
     """One sequence of askers records through every fold (the senders', desk-core's, desk-gate's): invites, the
     device steps, revokes, suspensions, a re-invite, and malformed records that change nothing."""
     kim, lee, pal = "as_kim", "as_lee", "as_pal"
-    c1, c2, c3, c4, c5, c6, c7 = ("c1" * 32, "c2" * 32, "c3" * 32, "c4" * 32, "c5" * 32, "c6" * 32, "c7" * 32)
+    c1, c2, c3, c4, c5, c6, c7, c8, c9 = (f"c{i}" * 32 for i in range(1, 10))
 
     def dev(op, asker, cred):
         body = {"asker": asker, "cred_sha256": cred}
         if op == "asker.nonce":
             body.update(nonce="bm9uY2Vub25jZQ", ts=NOW - HOUR)
         return (op, None, body)
+
+    def batch(step):                                     # the same record, signed in a batch of decisions
+        return (*step, "batch")
 
     def peer(asker, person):
         return ("asker.peer", asker, {"person": person, "root": "ab" * 32})
@@ -394,13 +397,42 @@ def askers_fold_vectors() -> dict:
         ("", dev("asker.nonce", pal, c7)),
         ("", dev("asker.confirm", pal, c7)),
         ("the peer asker's suspension lifted", ("asker.suspend", None, {"asker": pal, "on": False})),
+        # signed in a batch of decisions (asks.decide): on the chain, and no reader applies it (§2)
+        ("a device registered in a batch of decisions changes nothing", batch(dev("asker.pending", kim, c8))),
+        ("the same device registered alone", dev("asker.pending", kim, c8)),
+        ("", dev("asker.nonce", kim, c8)),
+        ("its confirm signed in a batch changes nothing", batch(dev("asker.confirm", kim, c8))),
+        ("a suspension signed in a batch changes nothing", batch(("asker.suspend", None, {"asker": kim, "on": True}))),
+        ("a whole-asker revoke signed in a batch changes nothing",
+         batch(("asker.revoke", None, {"asker": kim, "cred_sha256": None}))),
+        ("its confirm signed alone counts", dev("asker.confirm", kim, c8)),
+        # one device under two askers (a key re-registered through another asker's link): revoked under both
+        ("a device registers under one asker", dev("asker.pending", lee, c9)),
+        ("the same device registering under another asker is revoked under both", dev("asker.pending", kim, c9)),
+        ("a confirmed device registering under another asker is revoked under both", dev("asker.pending", lee, c8)),
+        ("its nonce under either asker changes nothing", dev("asker.nonce", lee, c8)),
+        ("", dev("asker.nonce", kim, c8)),
+        ("its confirm under either asker changes nothing", dev("asker.confirm", lee, c8)),
+        ("", dev("asker.confirm", kim, c8)),
+        # a peer asker reads `on` as strictly as a link one
+        ("a suspend record on the peer asker whose `on` is not a boolean changes nothing",
+         ("asker.suspend", None, {"asker": pal, "on": 1})),
+        ("the peer asker suspended again", ("asker.suspend", None, {"asker": pal, "on": True})),
+        ("a suspend record on the suspended peer asker whose `on` is a false-looking non-boolean changes nothing",
+         ("asker.suspend", None, {"asker": pal, "on": 0})),
+        ("", ("asker.suspend", None, {"asker": pal, "on": ""})),
+        ("the peer asker's suspension lifted again", ("asker.suspend", None, {"asker": pal, "on": False})),
+        # a peer has no devices of its own: a revoke naming one revokes the whole peer, as federation reads it
+        ("a revoke naming a device of the peer asker revokes the whole peer",
+         ("asker.revoke", None, {"asker": pal, "cred_sha256": c7})),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         d = os.path.join(tmp, "circles")
         w = World(d, label="af")
         out = []
-        for what, (op, obj, body) in steps:              # obj given only where a step means it to be wrong
-            rec = w.commit("askers", op, obj or asker_obj(op, body), body)
+        for what, (op, obj, body, *how) in steps:        # obj given only where a step means it to be wrong
+            put = w.commit_in_batch if how else w.commit
+            rec = put("askers", op, obj or asker_obj(op, body), body)
             raw = open(CH.record_path(d, "askers", rec.seq), "rb").read()
             out.append({"what": what or f"then its {op}", "op": op, "record_hex": raw.hex(),
                         "askers": askers_view(F.fold(w.state()))})
@@ -413,8 +445,11 @@ def askers_fold_vectors() -> dict:
                          "every device as it was and the suspension. Each record's `obj` is the bare asker id "
                          "(core_ops.OPS); an `asker.invite` whose leaf `obj` is not its body's `asker` is "
                          "malformed and changes nothing. `asker.suspend` needs a boolean `on`: without one the record "
-                         "changes nothing "
-                         "(PROTOCOL.md §4).",
+                         "changes nothing, for a peer asker too. A record signed in a batch of decisions "
+                         "(`asks.decide`) is on the chain and changes nothing (§2). A device that `asker.pending`, "
+                         "`asker.nonce` or `asker.confirm` names under two askers is revoked under both, whichever "
+                         "came first, and stays so. A peer asker has no devices: an `asker.revoke` naming one revokes "
+                         "the whole peer (PROTOCOL.md §4).",
                 "genesis_hex": w.genesis_raw.hex(), "steps": out}
 
 

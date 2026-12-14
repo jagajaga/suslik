@@ -169,6 +169,11 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
   - An `asker.invite` or `asker.peer` for an asker already known brings it back (`revoked` cleared) with its devices
     as they were (revoked ones stay revoked) and its suspension, if any (`vectors/askers-fold.json`).
+  - A device (`cred_sha256`) that `asker.pending`, `asker.nonce` or `asker.confirm` names under two different askers
+    is revoked under both, whichever came first, and stays revoked. One asker's key registered again through
+    another's link never counts as confirmed for either.
+  - A peer asker has no devices: an `asker.revoke` naming one revokes the whole peer, as federation reads it.
+    desk-core's `DELETE /askers/:id?device=` refuses one for a peer asker (`peer_device`).
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);

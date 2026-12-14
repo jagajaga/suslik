@@ -1290,7 +1290,7 @@ Person = {"id": "pe_…", "circle": "tc_…" | null, "registry_id": null | "<id>
 POST   /api/v1/askers/invites           signed: asker.invite (askers)            → {"asker", "host", "fingerprint", "expires_at"}
 POST   /api/v1/askers/:id/nonce         signed: asker.pending, then asker.nonce (askers; one envelope or two)
 POST   /api/v1/askers/:id/confirm       signed: asker.confirm (askers)
-DELETE /api/v1/askers/:id[?device=<cred_sha256>]   signed: asker.revoke (askers)
+DELETE /api/v1/askers/:id[?device=<cred_sha256>]   signed: asker.revoke (askers; a peer asker's: the whole peer only)
 POST   /api/v1/askers/reinvite-all      signed: asker.invite (askers), one leaf per person
 GET    /api/v1/circles/people/:id/asks  → {"items": [{"ask", "at", "sealed": "<base64url>"}], "words"}  (sealed history; the app opens it)
 ```

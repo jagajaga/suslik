@@ -75,12 +75,19 @@ def test_an_unknown_or_revoked_root_is_refused(kit):
 
 
 def test_a_device_revoke_on_a_peer_asker_unbinds_the_peer(kit):
-    """Deliberate and fail-closed: a peer has no devices of its own, so a revoke naming one still unbinds the whole
-    peer asker, for desk-core's binding and for the proxy's proof check alike. A change here is a conscious one."""
+    """Deliberate and fail-closed: a peer has no devices of its own, so a revoke naming one revokes the whole peer
+    asker, for desk-core's fold (as askers-fold.json and federation read it), its binding and the proxy's proof check
+    alike. desk-core's own route refuses to sign one; one already on the chain still counts. A change here is a
+    conscious one."""
     peer = Peer()
     ours = bind(kit, peer)
     assert kit.desk.peer_binding(peer.fp) is not None
+    s, out = kit.call("DELETE", f"/v1/askers/{PEER_ASKER}", kit.signed([
+        ("askers", "asker.revoke", PEER_ASKER, {"asker": PEER_ASKER, "cred_sha256": "cd" * 32})]))
+    assert (s, out["code"]) == (400, "peer_device"), out
+    assert kit.desk.peer_binding(peer.fp) is not None and not kit.desk.view().askers[PEER_ASKER].revoked
     kit.owner.commit("askers", "asker.revoke", PEER_ASKER, {"asker": PEER_ASKER, "cred_sha256": "cd" * 32})
+    assert kit.desk.view().askers[PEER_ASKER].revoked
     assert kit.desk.peer_binding(peer.fp) is None
     f = peer.frame(ours)
     with pytest.raises(Exception) as e:

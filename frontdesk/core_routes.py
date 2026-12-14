@@ -419,6 +419,9 @@ def owner_router(desk: Desk) -> Router:
         checked = desk.verify_envelope(b, frozenset({"asker.revoke"}))
         if [i["leaf"]["body"].get("asker") for i in checked["changes"]] != [req["params"]["id"]]:
             raise HttpError(400, "bad_leaf", "the leaf names another asker")
+        a = desk.view().askers.get(req["params"]["id"])
+        if a is not None and a.channel == "peer" and checked["changes"][0]["leaf"]["body"].get("cred_sha256"):
+            raise HttpError(400, "peer_device", "a peer asker has no devices: revoke the whole peer")
         out = desk.apply(b, checked)
         D.queue_signed_for_gate(desk, b)
         # revoking closes their asks (§7.6), answered or not: desk-gate sends nothing more to them; the ledger stays

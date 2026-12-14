@@ -4,6 +4,7 @@ step 9, §16.1 "Release", §16.3 "Approval" and "draft-check"). Invented people,
 import copy
 import datetime as dt
 import json
+import os
 
 import pytest
 
@@ -40,7 +41,7 @@ class Scene:
         w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
         w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
                                                      "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
-        w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
+        w.confirm_device(ASKER, "cd" * 32)
         trip = w.commit("release", "trip.confirm", "trip:tr_1", {
             "trip": "tr_1", "sha": w.content('{"from": "2027-01-14", "to": "2027-01-16"}'),
             "contours": ["ct_open"], "deleted": False})
@@ -1152,30 +1153,37 @@ def test_an_owner_body_must_be_the_text_the_page_and_verdict_name(scene):
 
 # ------------------------------------------------------------------------------------------------ review #130, lows
 
+def test_the_senders_askers_fold_is_the_shared_vector(tmp_path):
+    """frontdesk/vectors/askers-fold.json through the senders' own fold (release_state): after every step each
+    asker's person, revoked, suspended and device states are the step's, the same as desk-core's and desk-gate's."""
+    vec = json.load(open(os.path.join(os.path.dirname(S.__file__), "vectors", "askers-fold.json"), encoding="utf-8"))
+    d = str(tmp_path)
+    CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
+    for step in vec["steps"]:
+        rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
+        CH.write_atomic(CH.record_path(d, "askers", rec["seq"]), bytes.fromhex(step["record_hex"]))
+        got = S.release_state(CH.verify(d)).askers
+        assert {a: {k: v[k] for k in ("person", "revoked", "suspended", "creds")} for a, v in got.items()} \
+            == step["askers"], step["what"]
+
+
 def sign_in_batch(w, chain, op, obj, body):
     """A change leaf signed inside a batch of two decisions (asks.decide), appended to its chain."""
-    st = w.state()
-    env = w.envelope(P.DECIDE_BATCH, heads=dict(st.heads))
-    to = {"channel": "link", "asker": ASKER, "person": PERSON}
-    leaves = []
-    for n in range(2):
-        page = {"t": "decision.page", "salt": w.b64("pg"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
-                "to": to, "heads_approvers": st.heads["approvers"]}
-        leaves += [page, {"t": "decision.sender", "salt": w.b64("sd"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32,
-                          "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to,
-                          "body_sha256": "ab" * 32, "preview_sha256": "ab" * 32,
-                          "page_leaf": P.leaf_hash(page).hex()}]
-    leaves.insert(2, w.change(chain, op, obj, body, st))
-    return CH.append(w.dir, w.sign_leaves(env, leaves), st)
+    return w.commit_in_batch(chain, op, obj, body)
 
 
 def test_no_chain_applies_a_change_signed_in_a_batch(scene):
     """PROTOCOL §2: a change leaf under asks.decide lands on its chain and no reader applies it: not an asker's
     device, not an approver key, not a heads.accept."""
     w = scene.w
-    sign_in_batch(w, "askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
+    dev = {"asker": ASKER, "cred_sha256": "ef" * 32}
+    sign_in_batch(w, "askers", "asker.pending", ASKER, dev)
     assert "ef" * 32 not in S.release_state(w.state()).askers[ASKER]["creds"]
-    w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
+    w.commit("askers", "asker.pending", ASKER, dev)
+    w.commit("askers", "asker.nonce", ASKER, {**dev, "nonce": "bm9uY2Vub25jZQ", "ts": NOW - HOUR})
+    sign_in_batch(w, "askers", "asker.confirm", ASKER, dev)
+    assert S.release_state(w.state()).askers[ASKER]["creds"]["ef" * 32] == "nonce_sent"
+    w.commit("askers", "asker.confirm", ASKER, dev)
     assert S.release_state(w.state()).askers[ASKER]["creds"]["ef" * 32] == "confirmed"   # signed alone, it counts
     tablet = key("test:tablet-batch")
     kid = P.key_id(P.pub_of(tablet))

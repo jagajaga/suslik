@@ -93,6 +93,30 @@ class World:
                                   [self.change(chain, op, obj, body, st)], signer)
         return CH.append(self.dir, signed, st)[0]
 
+    def confirm_device(self, asker: str, cred_sha256: str):
+        """A device's three askers records, in order: pending, the nonce sent, confirmed (vectors/askers-fold.json)."""
+        dev = {"asker": asker, "cred_sha256": cred_sha256}
+        self.commit("askers", "asker.pending", asker, dev)
+        self.commit("askers", "asker.nonce", asker, {**dev, "nonce": self.b64("nonce"), "ts": self.now - HOUR})
+        return self.commit("askers", "asker.confirm", asker, dev)
+
+    def commit_in_batch(self, chain: str, op: str, obj: str, body: dict):
+        """A change leaf signed inside a batch of two decisions (`asks.decide`) and appended to its chain, where no
+        reader applies it (PROTOCOL.md §2): its record."""
+        st = self.state()
+        env = self.envelope(P.DECIDE_BATCH, heads=dict(st.heads))
+        to = {"channel": "link", "asker": "as_batch", "person": "pe_batch"}
+        leaves = []
+        for n in range(2):
+            page = {"t": "decision.page", "salt": self.b64("pg"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32,
+                    "body_sha256": "ab" * 32, "to": to, "heads_approvers": st.heads["approvers"]}
+            leaves += [page, {"t": "decision.sender", "salt": self.b64("sd"), "ask": f"ak_x{n}",
+                              "ask_sha256": "ab" * 32, "do": "send", "kind": "template", "card_sha256": "cc" * 32,
+                              "to": to, "body_sha256": "ab" * 32, "preview_sha256": "ab" * 32,
+                              "page_leaf": P.leaf_hash(page).hex()}]
+        leaves.insert(2, self.change(chain, op, obj, body, st))
+        return CH.append(self.dir, self.sign_leaves(env, leaves), st)[0]
+
     def content(self, text: str) -> str:
         """A salted content row in log/content/ (desk-core's writer job): its hash."""
         raw = P.dcbor({"salt": self.b64("content"), "text": text})

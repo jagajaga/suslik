@@ -95,6 +95,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/release_vectors.py", "sender_vectors"): "test vectors: an invented policy's intent and precision ids",
     ("frontdesk/release_vectors.py", "sender_vectors.asks"): "test vectors: a parse's field names and intent ids",
     ("frontdesk/release_vectors.py", "sender_vectors.item.dec"): "a wire format's field names: the decision on the outbound item",
+    ("frontdesk/release_world.py", "World.commit_in_batch.to"): "a wire format's field names: an invented decision's recipient",
     ("frontdesk/release_world.py", "COMPONENTS"): "protocol ids: the components whose keys the invented owner enrols",
     ("frontdesk/daysign.py", "changes_state.out"): "the day signer's own field names for what it reads from the changes chain",
     ("frontdesk/daysign.py", "event_sha"): "a wire format's field names: what an event's seen hash covers (PROTOCOL.md §9)",
