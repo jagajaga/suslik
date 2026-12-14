@@ -1327,10 +1327,10 @@ What remains is reflex approval (W6). The risk lines, and every text in the batc
      passkey is registered, so a failed attempt in a chat app's in-app browser does not burn it.
    - **When the browser cannot.** The page shows server-written "Open in your browser" steps, and on Android hands over
      with an `intent://` link. Devices with no passkey support are not supported in v1, and the page says so.
-   - **Signing in.** desk-gate keeps the highest signature counter each passkey has shown. When both the stored and
-     the new counter are above zero and the new one is not higher, the passkey may have been copied: the sign-in fails
-     with the usual words, and the owner's app shows it on that device's row, with Revoke and Re-invite. A counter of
-     zero is always accepted, because synced passkeys never count.
+   - **Signing in.** desk-gate keeps the highest signature counter each passkey has shown. When either the stored or
+     the new counter is above zero and the new one is not higher, the passkey may have been copied (WebAuthn's own
+     rule): the sign-in fails with the usual words, and the owner's app shows it on that device's row, with Revoke and
+     Re-invite. A passkey that has only ever sent zero, as synced passkeys do, is always accepted.
    - **The notice (D7).** The asker may opt in to one content-free Web Push notice, "you have an answer". The page
      signs the subscription with the passkey, and desk-gate keeps it. desk-gate sends one notice per verified answer it
      delivers, and one when a confirmation code is ready, and nothing else, through desk-egress, which allows only the push hosts in a setting. desk-core never
