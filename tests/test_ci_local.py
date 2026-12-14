@@ -72,6 +72,8 @@ def fake_tree(root):
     write(root, "tests/test_unrelated.py", "# names alpha.py in a comment only\ndef test_u():\n    pass\n")
     write(root, "tests/test_heavy.py", "import alpha\n")
     write(root, "tests/conftest.py", "")
+    write(root, "frontdesk/gate.py", "OPEN = False\n")
+    write(root, "tests/test_frontdesk_mutants.py", "# breaks a copy of the front desk\nCOPIES = 'the whole front desk'\n")
     write(root, "web/src/b.js", "export const b = 1;\n")
     write(root, "web/src/a.js", "import { b } from './b.js';\nconst css = 'look.css';\n// old.css is named in a comment\n")
     write(root, "web/src/look.css", "body{}\n")
@@ -97,6 +99,7 @@ def selection_problems(mod, tmp):
         (["pkg/inner.py"], {"tests/test_pkg.py"}, {"tests/test_alpha.py"}),
         (["config/rules/words.json"], {"tests/test_helper_user.py"}, {"tests/test_alpha.py"}),
         (["docs/GUIDE.md"], {"tests/test_guide.py"}, {"tests/test_alpha.py"}),
+        (["frontdesk/gate.py"], {"tests/test_frontdesk_mutants.py"}, {"tests/test_alpha.py"}),   # a copy, not an import
         (["tests/test_unrelated.py"], {"tests/test_unrelated.py"}, {"tests/test_alpha.py"}),
     ]
     for changed, want, never in cases:
@@ -221,6 +224,8 @@ MUTANTS = {
         ("if tier[t] == 0 or (w <= budget and", "if (w <= budget and"),
     "node imports not followed past one file":
         ("            todo += deps.get(f, ())\n", "            todo += [] if f != t else deps.get(f, ())\n"),
+    "mutant files not taken for the sources they copy":
+        ('named |= set(getattr(ci, "mutant_tests", lambda changed, root: [])(others, root))', 'pass'),
     "names in JS comments count":
         ('texts[f] = JS_COMMENT.sub(" ", _read(os.path.join(root, f)))', 'texts[f] = _read(os.path.join(root, f))'),
 }
