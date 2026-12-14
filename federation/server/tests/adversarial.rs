@@ -481,6 +481,13 @@ async fn a_suspended_askers_answer_is_held_and_goes_once_lifted() {
     let open: i64 = a.side.db().conn.query_row("SELECT COUNT(*) FROM open_asks WHERE answered = 0", [], |r| r.get(0)).unwrap();
     let queued: i64 = a.side.db().conn.query_row("SELECT COUNT(*) FROM pending_frames", [], |r| r.get(0)).unwrap();
     assert_eq!((open, queued), (1, 0), "the ask stays open and nothing is queued");
+    // only the suspension is a hold: any other refusal while suspended stays a refusal, never a retryable 409
+    let (wrong, wv) = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_someone_else");
+    let other = json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": wrong, "verdict": wv});
+    match a.fed.send(&other) {
+        Err(federation::Error::Signer(m)) => assert!(!m.starts_with("asker_suspended"), "{m}"),
+        other => panic!("expected fed-signer's refusal, got {other:?}"),
+    }
     // a suspended asker's Suslik may still ask
     ask(&mut b, &a, "And Saturday?").await;
     assert_eq!(inbox(&a).iter().filter(|i| i["frame"]["type"] == "ask").count(), 2);
