@@ -763,6 +763,35 @@ def test_a_confirm_counts_only_after_the_devices_nonce(w):
     assert cred in w.gate.view().confirmed
 
 
+@pytest.mark.parametrize("on", ["missing", "yes", "no", None, 1, 0])
+def test_a_suspend_whose_on_is_not_a_boolean_changes_nothing(w, on):
+    """`on` must be true or false; any other asker.suspend changes nothing, held or not."""
+    body = {"asker": "as_dana"} if on == "missing" else {"asker": "as_dana", "on": on}
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", body)
+    assert "as_dana" not in w.gate.view().suspended_askers
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", body)
+    assert "as_dana" in w.gate.view().suspended_askers
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": False})
+    assert "as_dana" not in w.gate.view().suspended_askers
+
+
+def test_a_device_the_owner_has_not_confirmed_sees_only_its_own_asks(w):
+    """Every device of an asker may ask; only one the owner confirmed in the chain reads her other devices' asks and
+    answers. So a device the chain never named (one a re-invite could revive by the clocks alone) reads nothing more."""
+    auth, sess, _ = w.register()
+    first, _ = w.ask(auth, sess)
+    auth2, sess2, _ = w.register(token=w.invite(asker="as_dana", person="pe_dana"))
+    second, _ = w.ask(auth2, sess2, text="And on Saturday?")
+    assert [a["id"] for a in w.gate.asks(sess2)] == [second["ask"]]
+    assert [a["id"] for a in w.gate.asks(sess)] == [first["ask"]]
+    w.owner.commit("askers", "asker.nonce", "asker:as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"],
+                                                              "nonce": P.b64u(os.urandom(8)), "ts": 1})
+    w.owner.commit("askers", "asker.confirm", "asker:as_dana", {"asker": "as_dana", "cred_sha256": sess["cred"]})
+    assert [a["id"] for a in w.gate.asks(sess)] == [first["ask"], second["ask"]]
+    assert [a["id"] for a in w.gate.asks(sess2)] == [second["ask"]]
+
+
 def test_a_store_from_before_keeps_its_narrowings_and_gains_their_time(tmp_path):
     import sqlite3
     path = tmp_path / "old" / "gate.sqlite"

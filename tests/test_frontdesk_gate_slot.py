@@ -48,7 +48,7 @@ def _fetched(w):
 
 
 def _page(w, sess, ask_id):
-    return {a["id"]: a for a in w.gate.asks({"asker": sess["asker"]})}[ask_id]
+    return {a["id"]: a for a in w.gate.asks(sess)}[ask_id]
 
 
 def _at_slot(w, deliver_at):

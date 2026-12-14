@@ -175,7 +175,10 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
         time.sleep(0.05)                                   # each answer refused, sent again, refused; the slot's held
     assert fetched() == n, "the slot category's answers did not pass at the fetch"
     w.clock.t = t0 + G.SENT_FOR_S + 1                      # before their slots: to the page, like every other category
-    assert all(sorted({a["state"] for a in w.gate.asks({"asker": f"as_{c}"})}) == ["waiting"] for c in CATEGORIES)
+    def seen(c):                                           # as the category's device sees its asks
+        return {a["state"] for cred, in w.gate.store.q("SELECT DISTINCT cred FROM asks WHERE asker=?", (f"as_{c}",))
+                for a in w.gate.asks({"asker": f"as_{c}", "cred": cred})}
+    assert all(sorted(seen(c)) == ["waiting"] for c in CATEGORIES)
     while notices("stale") < 2 * n and time.monotonic() < deadline:
         w.clock.t = max(w.clock.t, (w.gate.store.one("SELECT MAX(deliver_at) FROM asks")[0] or 0) + 1)
         w.gate.tick()                                      # the slots: refused, taken back, the notice, sent again
@@ -202,8 +205,7 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
         w.clock.t = at
         out = {}
         for cat in CATEGORIES:
-            sess = {"asker": f"as_{cat}"}
-            out[cat] = sorted({a["state"] for a in w.gate.asks(sess)})
+            out[cat] = sorted(seen(cat))
         return out
     for at, want in ((t0, ["sent"]), (t0 + G.SENT_FOR_S + 1, ["waiting"]),
                      (t0 + 7 * 86400 + G.SLOT_S + 1, ["closed"])):

@@ -37,7 +37,7 @@ def _notices(w):
 
 
 def _page(w, sess):
-    return [{k: v for k, v in a.items()} for a in w.gate.asks({"asker": sess["asker"]})]
+    return [{k: v for k, v in a.items()} for a in w.gate.asks(sess)]
 
 
 def test_a_refused_answer_tells_desk_core_why_and_a_reissue_is_checked_afresh(tmp_path):

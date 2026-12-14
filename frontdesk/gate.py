@@ -301,7 +301,9 @@ def fold(st: CH.State) -> View:
         elif op == "asker.suspend":
             # a registry merge or split, a reset, a quiet thief: the asker is held, never shown it (§7.2). The page
             # keeps working and the asks read as any unanswered ask does; nothing goes out until it is lifted.
-            (v.suspended_askers.add if b.get("on") is not False else v.suspended_askers.discard)(asker)
+            # `on` must be a boolean: any other record changes nothing, either way
+            if isinstance(b.get("on"), bool):
+                (v.suspended_askers.add if b["on"] else v.suspended_askers.discard)(asker)
     newest_name = None
     wording = {}
     for rec in st.records["release"]:
@@ -692,9 +694,12 @@ class Gate:
         out = []
         # an answer shows once its slot's re-check let it go (release_due, on the gate's own clock): until then, and
         # for good if that check refused it, the ask reads exactly like any ask not yet answered
+        # a device the owner has not confirmed in the chain sees only the asks it sent itself
+        mine = "" if sess.get("cred") in self.view().confirmed else " AND cred=?"
         for (ask_id, h, received, close_at, deliver_at, delivered, answer, visible_until, held) in self.store.q(
                 "SELECT id, ask_sha256, received, close_at, deliver_at, delivered, answer, visible_until, "
-                "id IN (SELECT ask FROM pending) FROM asks WHERE asker=? ORDER BY received", (sess["asker"],)):
+                "id IN (SELECT ask FROM pending) FROM asks WHERE asker=?" + mine + " ORDER BY received",
+                (sess["asker"],) + ((sess.get("cred"),) if mine else ())):
             item = {"id": ask_id, "ask_sha256": h, "received_at": int(received * 1000),
                     "no_answer_after": int((received + self.cfg.ask_ttl_s) * 1000)}
             if delivered and deliver_at <= now and not held:
