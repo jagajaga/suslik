@@ -70,6 +70,8 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   - `decision.sender`: `{t, salt, ask, ask_sha256, do, kind, card_sha256, to, body_sha256, preview_sha256, page_leaf,
     body?, check?, widen?, second?}`. `page_leaf` is the hex hash of its page leaf. The sender gets this leaf, the
     page leaf, and both paths.
+  - `text`: `{t, salt, sha256}`, an owner signature over one text that is not a record (§13). It is never appended
+    to a chain, and a decision batch refuses it.
 - **Decision ops.** `asks.decide` is a batch: `decision.*` leaves only, any number of cards. `asks.decide1` is one
   card's decision: its page leaf at index 0, its sender leaf at 1, then the `change` leaves that card brings (a
   Remember's `policy.widen`, a `parse.substitute`). The padding hides how many leaves an envelope has, so only the op
@@ -526,6 +528,25 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   holds a contour key.
 - **desk-core → desk-llm** on `desk-llm`: `POST /v1/parse` with the same body. desk-llm forwards it to the proxy in a
   fresh worker per request.
+
+## 13. Owner texts, bodies and invite links (added with desk-core)
+
+- **`body_sha256`** (decision leaves, verdicts) is hex(H(UTF-8 of the body in canonical form, §11)).
+- **Text leaves.** An envelope whose only leaf is `{t: "text", salt, sha256}` signs one text without making a record:
+  - op `preview`: `sha256` is the `ask_sha256` (§7) of the canonical ask `{text, owner_only: false, lang, tz}` the
+    owner typed for "What would Dana get for…?". desk-llm-proxy accepts it in place of an asker assertion; nothing
+    else accepts op `preview`.
+  - op `draft.check`: `sha256` is the `body_sha256` of an owner-written body. draft-check accepts only texts signed
+    this way (`check-in/<ask>.json`: `{signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang}`).
+- **The invite link** is `https://<asker host>/#i=<asker id>&t=<token>&f=<fingerprint>`: the 128-bit invite token
+  (base64url), and the genesis fingerprint (hex). `asker.invite` binds only `token_sha256` = hex(H(token bytes)), so
+  no server ever holds the token.
+- **The enrolment QR** is the text `suslik-genesis:v1:<secret as typed_code>:<components hash>`, where the
+  components hash is hex(H(dCBOR({name: pub}))) over every component the login published. On the typed path the app
+  checks the components the server shows against `mac` = base64url(HMAC-SHA256(secret, `"suslik-components-v1"` ‖
+  dCBOR(components))).
+- **The ops' bodies** of every chain, and which owner route takes each, are listed in suslik/docs/API.md, "Circles:
+  asks, approval, circles, askers", section "Ops".
 
 ## 14. Adding a device, and the audit key's wrap
 
