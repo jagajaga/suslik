@@ -296,6 +296,7 @@ def merkle_root_from(leaf_h: bytes, index: int, path: list[str]) -> bytes:
 # ---------------------------------------------------------------------------------------------------- envelopes
 
 ENV_KEYS = {"salt", "id", "op", "ts", "nonce", "key", "ctr", "heads"}
+PAGE_KEYS = frozenset({"t", "salt", "ask", "ask_sha256", "body_sha256", "to", "heads_approvers"})   # §3
 
 
 def check_env(env: dict) -> None:
@@ -513,4 +514,4 @@ def confirmation_code(cred_pub_b64u: str, asker_id: str, nonce_b64u: str) -> str
 
 
 OPEN_DIR = "desk-open"  # desk-core's open asks' clear text, never backed up (CIRCLES.md §4, §7.6)
-BIND_FIELDS = frozenset({"v", "k", "ask", "ask_sha256", "to", "body_sha256", "at"})  # PROTOCOL.md §12: the bound obj
+BIND_FIELDS = frozenset({"v", "k", "ask", "ask_sha256", "to", "body_sha256", "at"})  # PROTOCOL.md §10: the bound obj

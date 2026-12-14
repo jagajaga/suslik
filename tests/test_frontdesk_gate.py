@@ -724,14 +724,11 @@ def test_the_chain_keeps_its_cut_off_devices_whatever_the_clocks(w):
 
 def test_a_confirm_counts_only_after_the_devices_nonce(w):
     """The owner confirms a device by the code its nonce makes: an asker.confirm with no asker.nonce before it for
-    that device, or with another asker's, confirms nothing (fail closed)."""
+    that device confirms nothing (fail closed). One under another asker names the device for two askers, which
+    revokes it under both (tests/test_frontdesk_gate_batch.py)."""
     _, sess, _ = w.register()
     cred = sess["cred"]
     w.owner.commit("askers", "asker.pending", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
-    w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
-    assert ("as_dana", cred) not in w.gate.view().confirmed
-    w.owner.commit("askers", "asker.nonce", "as_eli", {"asker": "as_eli", "cred_sha256": cred,
-                                                             "nonce": P.b64u(os.urandom(8)), "ts": 1})
     w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
     assert ("as_dana", cred) not in w.gate.view().confirmed
     w.owner.commit("askers", "asker.nonce", "as_dana", {"asker": "as_dana", "cred_sha256": cred,

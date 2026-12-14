@@ -18,7 +18,7 @@ import proto as P  # noqa: E402
 
 VECTOR = os.path.join(ROOT, "frontdesk", "vectors", "askers-fold.json")
 # the vector as fd-release made it (wip/askers-fold-on-core at 7748ce82), byte for byte: a re-vendor changes this pin
-VECTOR_SHA256 = "64f50e52e6da58b79cfad182891bed8bf30b70ee47201776107870613bac4430"
+VECTOR_SHA256 = "ce683cc7bfb6740d2e6d06de185e312bbccdd423dff1ffbed376b78d71e57897"
 with open(VECTOR, encoding="utf-8") as f:
     VEC = json.load(f)
 
@@ -44,7 +44,10 @@ def askers(v: G.View) -> dict:
            for a, p in v.persons.items()}
     for cred, asker in v.known_creds.items():
         out[asker]["creds"][cred] = device(v, asker, cred)
-    for cred in v.revoked_creds - v.known_creds.keys():
+    for cred, shared in v.shared.items():               # one key named for several askers: revoked under each
+        for asker in shared:
+            out[asker]["creds"][cred] = device(v, asker, cred)
+    for cred in v.revoked_creds - v.known_creds.keys() - v.shared.keys():
         raise AssertionError(f"a revoked credential the chain never registered: {cred}")
     return out
 

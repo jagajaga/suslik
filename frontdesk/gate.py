@@ -252,13 +252,18 @@ class View:
     words: list = field(default_factory=list)          # page forms of owner.name and wording.set
     lifted: set = field(default_factory=set)           # leaf hashes of narrowings an in-chain lift.stop names
     nonces: dict = field(default_factory=dict)         # cred key hash -> (asker, page form of asker.nonce)
+    shared: dict = field(default_factory=dict)         # cred key hash -> the askers that named it, when two or more
     sig: tuple = ()
 
 
 def fold(st: CH.State) -> View:
     v = View(state=st)
     creds_of: dict = {}                                 # asker -> the creds the chain has named for it
+    named: dict = {}                                    # cred -> the askers the chain has named it for
+    peers: set = set()                                  # askers whose newest invite or pin is an asker.peer
     for rec in st.records["askers"]:
+        if rec.in_batch:
+            continue                                    # signed in a batch of decisions: applied by no reader (§3)
         b, op = rec.body, rec.op
         # an asker.peer's obj is the asker (its body is {person, root}); every other op names her in its body, and
         # none is keyed by its obj
@@ -278,6 +283,7 @@ def fold(st: CH.State) -> View:
             if isinstance(b.get("person"), str):
                 v.persons[asker] = b["person"]
             v.revoked_askers.discard(asker)             # a re-invite after a revoke starts the person again
+            peers.discard(asker)
             v.invited_at[asker] = max(v.invited_at.get(asker, 0), rec.env["ts"])
         elif op == "asker.peer":
             # a peer asker (federation), said again as a re-pin does: back like a re-invite, her devices of before
@@ -285,13 +291,21 @@ def fold(st: CH.State) -> View:
             if isinstance(b.get("person"), str):
                 v.persons[asker] = b["person"]
             v.revoked_askers.discard(asker)
-        elif op in ("asker.pending", "asker.confirm"):
+            peers.add(asker)
+            continue
+        if op in ("asker.pending", "asker.nonce", "asker.confirm") and isinstance(cred, str) and cred:
+            named.setdefault(cred, set()).add(asker)
+            if len(named[cred]) > 1:
+                # one key named for two askers (registered again through another's link, §7.1): cut off for every
+                # asker that names it, in either order, for good
+                v.revoked_creds.add(cred)
+                continue
+        if op in ("asker.pending", "asker.confirm"):
             if isinstance(cred, str):
                 creds_of.setdefault(asker, set()).add(cred)
                 if asker in v.revoked_askers:
                     v.revoked_creds.add(cred)           # named while the asker is revoked: a re-invite never lifts it
-                if v.known_creds.setdefault(cred, asker) != asker:
-                    v.revoked_creds.add(cred)           # one key named for two askers: cut off for both, for good
+                v.known_creds[cred] = asker
                 # confirmed only after the owner sent this device its nonce: a confirm with none confirms nothing. A
                 # device is confirmed for its asker, never as a bare key (another asker could register the same key)
                 if op == "asker.confirm" and v.nonces.get(cred, (None,))[0] == asker:
@@ -301,7 +315,8 @@ def fold(st: CH.State) -> View:
             if isinstance(cred, str) and isinstance(b.get("nonce"), str):
                 v.nonces[cred] = (asker, page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
         elif op == "asker.revoke":
-            if isinstance(cred, str):
+            # a peer has no devices: a revoke that names one revokes the whole peer, as every reader reads it
+            if isinstance(cred, str) and asker not in peers:
                 v.revoked_creds.add(cred)
             else:
                 # the whole asker: her devices so far stay cut off for good, a re-invite starts only new ones
@@ -317,9 +332,12 @@ def fold(st: CH.State) -> View:
             # `on` must be a boolean: any other record changes nothing, either way
             if isinstance(b.get("on"), bool):
                 (v.suspended_askers.add if b["on"] else v.suspended_askers.discard)(asker)
+    v.shared = {c: a for c, a in named.items() if len(a) > 1}
     newest_name = None
     wording = {}
     for rec in st.records["release"]:
+        if rec.in_batch:
+            continue
         if rec.op == "owner.name":
             newest_name = rec
         elif rec.op == "wording.set":
@@ -898,6 +916,8 @@ class Gate:
             P.check_env(env)
         except P.ProtoError as e:
             raise Refuse("envelope") from e
+        if env["op"] in P.DECIDE_OPS:                    # a change signed in a batch of decisions is no change (§3)
+            raise Refuse("op")
         if not isinstance(leaves, list) or not leaves or len(leaves) > 16:
             raise Refuse("envelope")
         key = env["key"]
@@ -1278,7 +1298,7 @@ class Gate:
             raise Refuse("auto_off")
         newest = {}
         for rec in v.state.records["release"]:
-            if rec.op == "auto_switch.set":
+            if rec.op == "auto_switch.set" and not rec.in_batch:
                 newest[(rec.body.get("circle"), rec.body.get("intent"))] = rec
         off = {(n["body"].get("circle"), n["body"].get("intent")) for n in self.narrowings("auto_switch.set")
                if n["body"].get("on") is False}

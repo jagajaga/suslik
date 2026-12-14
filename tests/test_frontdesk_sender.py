@@ -4,6 +4,7 @@ step 9, §16.1 "Release", §16.3 "Approval" and "draft-check"). Invented people,
 import copy
 import datetime as dt
 import json
+import os
 
 import pytest
 
@@ -40,7 +41,7 @@ class Scene:
         w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
         w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
                                                      "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
-        w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
+        w.confirm_device(ASKER, "cd" * 32)
         trip = w.commit("release", "trip.confirm", "trip:tr_1", {
             "trip": "tr_1", "sha": w.content('{"from": "2027-01-14", "to": "2027-01-16"}'),
             "contours": ["ct_open"], "deleted": False})
@@ -590,7 +591,7 @@ def batch(scene, specs, env=None):
     env = env or w.envelope("asks.decide")
     leaves = []
     for ask, sha, kind, body, preview, fields in specs:
-        page = {"t": "decision.page", "salt": w.b64("bp"), "ask_sha256": sha, "body_sha256": CN.body_sha256(body),
+        page = {"t": "decision.page", "salt": w.b64("bp"), "ask": ask, "ask_sha256": sha, "body_sha256": CN.body_sha256(body),
                 "to": to, "heads_approvers": env["heads"]["approvers"]}
         leaves += [page, {"t": "decision.sender", "salt": w.b64("bs"), "ask": ask, "ask_sha256": sha, "do": "send",
                           "kind": kind, "card_sha256": "cc" * 32, "to": to, "body_sha256": CN.body_sha256(body),
@@ -694,7 +695,7 @@ def test_a_revoked_device_gets_no_answer(scene):
     item = scene.item()
     assert check(scene, item).ok
     old = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
-    scene.w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": "cd" * 32})
+    scene.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
     assert check(scene, item, state=scene.state(old)).code == "device_revoked"
     scene.asks["ak_1"]["cred"] = "ef" * 32                         # another device of the same asker still gets it
     assert check(scene, item, state=scene.state(old)).ok
@@ -709,7 +710,7 @@ def test_a_change_leaf_from_a_batch_never_takes_effect(scene):
     to = {"channel": "link", "asker": ASKER, "person": PERSON}
 
     def card(st, n):
-        page = {"t": "decision.page", "salt": w.b64("pg"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+        page = {"t": "decision.page", "salt": w.b64("pg"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
                 "to": to, "heads_approvers": st.heads["approvers"]}
         return [page, {"t": "decision.sender", "salt": w.b64("sd"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32,
                        "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": "ab" * 32,
@@ -774,7 +775,7 @@ def test_a_substitute_parse_counts_only_beside_its_own_card(scene):
                                                                                 "lang": "en"}})
     base = scene.item(asks=asks)
     body = check(scene, base).body
-    fill = [{"t": "decision.page", "salt": scene.w.b64(f"f{i}"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+    fill = [{"t": "decision.page", "salt": scene.w.b64(f"f{i}"), "ask": f"ak_f{i}", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
              "to": {"channel": "link", "asker": ASKER, "person": PERSON},
              "heads_approvers": scene.w.state().heads["approvers"]} for i in range(3)]
     for extra, op, want in (([sub], P.DECIDE_ONE, "ok"), (fill + [sub], P.DECIDE_ONE, "ok"),
@@ -870,6 +871,21 @@ def test_the_decision_envelope_and_its_two_leaves_are_checked(scene):
     assert check(scene, {**item, "decision": moved}).code == "bad_signature"
 
 
+def test_the_page_leaf_names_the_ask_the_answer_is_for(scene):
+    """PROTOCOL §3: the page leaf carries the ask id. A page leaf naming another ask, or none, is refused even when
+    the sender leaf and the item agree; the true one goes."""
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+
+    def dec(**page_fields):
+        return scene.w.decision("ak_1", scene.ask_sha, to, "template", body, preview, page_fields=page_fields)
+    assert check(scene, {**item, "decision": dec(ask="ak_2")}).code == "page_leaf_mismatch"
+    assert check(scene, {**item, "decision": dec(ask=None)}).code == "page_leaf_mismatch"
+    assert check(scene, {**item, "decision": dec(extra="x")}).code == "bad_leaf"
+    assert check(scene, {**item, "decision": dec()}).ok
+
+
 def test_a_decision_for_another_ask_or_a_change_leaf_of_another_ask_is_refused(scene):
     item = scene.item()
     body, preview = rendered(scene, item)
@@ -900,12 +916,12 @@ def test_a_change_record_in_a_batch_keeps_every_decision_of_it_from_sending(scen
     st = w.state()
     env = w.envelope("asks.decide", heads=dict(st.heads))
     to = {"channel": "link", "asker": ASKER, "person": PERSON}
-    page0 = {"t": "decision.page", "salt": w.b64("p0"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32, "to": to,
+    page0 = {"t": "decision.page", "salt": w.b64("p0"), "ask": "ak_x", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32, "to": to,
              "heads_approvers": st.heads["approvers"]}
     snd0 = {"t": "decision.sender", "salt": w.b64("s0"), "ask": "ak_x", "ask_sha256": "ab" * 32, "do": "send",
             "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": "ab" * 32,
             "preview_sha256": "ab" * 32, "page_leaf": P.leaf_hash(page0).hex()}
-    page = {"t": "decision.page", "salt": w.b64("p1"), "ask_sha256": scene.ask_sha,
+    page = {"t": "decision.page", "salt": w.b64("p1"), "ask": "ak_1", "ask_sha256": scene.ask_sha,
             "body_sha256": CN.body_sha256(body), "to": to, "heads_approvers": st.heads["approvers"]}
     snd = {"t": "decision.sender", "salt": w.b64("s1"), "ask": "ak_1", "ask_sha256": scene.ask_sha, "do": "send",
            "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": CN.body_sha256(body),
@@ -1021,7 +1037,7 @@ def test_phase3_every_guard_of_an_automatic_answer(scene):
     scene.w.commit("release", "owner.name", "owner.name", {"name": "Al  ex", "lang": "en"})
     assert check(scene, item, ledger, state=scene.state(old)).code.startswith(("canonical_", "not_canonical"))
     scene.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
-    scene.w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": None})
+    scene.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": None})
     assert check(scene, item, ledger, state=scene.state(old)).code == "asker_revoked"
 
 
@@ -1137,30 +1153,37 @@ def test_an_owner_body_must_be_the_text_the_page_and_verdict_name(scene):
 
 # ------------------------------------------------------------------------------------------------ review #130, lows
 
+def test_the_senders_askers_fold_is_the_shared_vector(tmp_path):
+    """frontdesk/vectors/askers-fold.json through the senders' own fold (release_state): after every step each
+    asker's person, revoked, suspended and device states are the step's, the same as desk-core's and desk-gate's."""
+    vec = json.load(open(os.path.join(os.path.dirname(S.__file__), "vectors", "askers-fold.json"), encoding="utf-8"))
+    d = str(tmp_path)
+    CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
+    for step in vec["steps"]:
+        rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
+        CH.write_atomic(CH.record_path(d, "askers", rec["seq"]), bytes.fromhex(step["record_hex"]))
+        got = S.release_state(CH.verify(d)).askers
+        assert {a: {k: v[k] for k in ("person", "revoked", "suspended", "creds")} for a, v in got.items()} \
+            == step["askers"], step["what"]
+
+
 def sign_in_batch(w, chain, op, obj, body):
     """A change leaf signed inside a batch of two decisions (asks.decide), appended to its chain."""
-    st = w.state()
-    env = w.envelope(P.DECIDE_BATCH, heads=dict(st.heads))
-    to = {"channel": "link", "asker": ASKER, "person": PERSON}
-    leaves = []
-    for n in range(2):
-        page = {"t": "decision.page", "salt": w.b64("pg"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
-                "to": to, "heads_approvers": st.heads["approvers"]}
-        leaves += [page, {"t": "decision.sender", "salt": w.b64("sd"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32,
-                          "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to,
-                          "body_sha256": "ab" * 32, "preview_sha256": "ab" * 32,
-                          "page_leaf": P.leaf_hash(page).hex()}]
-    leaves.insert(2, w.change(chain, op, obj, body, st))
-    return CH.append(w.dir, w.sign_leaves(env, leaves), st)
+    return w.commit_in_batch(chain, op, obj, body)
 
 
 def test_no_chain_applies_a_change_signed_in_a_batch(scene):
     """PROTOCOL §2: a change leaf under asks.decide lands on its chain and no reader applies it: not an asker's
     device, not an approver key, not a heads.accept."""
     w = scene.w
-    sign_in_batch(w, "askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
+    dev = {"asker": ASKER, "cred_sha256": "ef" * 32}
+    sign_in_batch(w, "askers", "asker.pending", ASKER, dev)
     assert "ef" * 32 not in S.release_state(w.state()).askers[ASKER]["creds"]
-    w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
+    w.commit("askers", "asker.pending", ASKER, dev)
+    w.commit("askers", "asker.nonce", ASKER, {**dev, "nonce": "bm9uY2Vub25jZQ", "ts": NOW - HOUR})
+    sign_in_batch(w, "askers", "asker.confirm", ASKER, dev)
+    assert S.release_state(w.state()).askers[ASKER]["creds"]["ef" * 32] == "nonce_sent"
+    w.commit("askers", "asker.confirm", ASKER, dev)
     assert S.release_state(w.state()).askers[ASKER]["creds"]["ef" * 32] == "confirmed"   # signed alone, it counts
     tablet = key("test:tablet-batch")
     kid = P.key_id(P.pub_of(tablet))

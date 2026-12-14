@@ -77,7 +77,7 @@ def test_a_key_the_chain_names_for_two_askers_is_cut_off_for_both(w):
 
 def test_a_device_is_confirmed_for_its_asker_only_wherever_it_is_read(w):
     """A key confirmed for Eli, held for Dana too (a store from before this check, or two gates): Dana's device reads
-    as not confirmed everywhere. It gets its own nonce, sees only the asks it sent, and the session says so."""
+    as not confirmed everywhere. It gets the nonce relayed for it, sees only the asks it sent, and the session says so."""
     d_auth, d_sess, _ = w.register()
     _confirm(w, "as_dana", d_sess["cred"])
     theirs = _answered(w, d_auth, d_sess)
@@ -87,8 +87,10 @@ def test_a_device_is_confirmed_for_its_asker_only_wherever_it_is_read(w):
     cid = P.b64u(os.urandom(32))
     w.gate.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at) VALUES(?,?,?,?,?)",
                    (cid, e_sess["cred"], "as_dana", P.b64u(e_auth.sec1), w.clock()))
-    w.owner.commit("askers", "asker.nonce", "as_dana", {"asker": "as_dana", "cred_sha256": e_sess["cred"],
-                                                        "nonce": P.b64u(os.urandom(8)), "ts": 2})
+    # the owner's app relays Dana a nonce for that device on the direct path (the chain naming it for Dana as well
+    # would revoke it under both: test_frontdesk_gate_batch.py)
+    w.gate.relay_nonce(w.narrow("asker.nonce", {"asker": "as_dana", "cred_sha256": e_sess["cred"],
+                                                "nonce": P.b64u(os.urandom(8)), "ts": 2}, chain="askers"))
     cookie = w.gate.new_session("as_dana", cid)
     sess = w.gate.session(cookie)
     assert sess["asker"] == "as_dana" and ("as_eli", e_sess["cred"]) in w.gate.view().confirmed
