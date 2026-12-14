@@ -13,17 +13,21 @@ healthcheck, `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `
 - `openclaw/skills/people-registry/people_names.py` copied in, with `PEOPLE_REGISTRY_CODE` pointing at it.
 - `graph-tools/lexicon.py` copied in beside `frontdesk/` (draft-check's `CorpusStats`).
 
-## day-signer (`python daysign.py`)
+## day-signer (`python daysign.py --serve --heartbeat /tmp/heartbeat`)
+
+A long-running service of the `circles` profile (`experimental-circles` on an experimental instance), not a job: the
+circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
 
 | | |
 |---|---|
 | networks | **none** (`network_mode: none`) |
 | env | `CIRCLES_DIR=/circles` |
-| read-only | `C/anchor`, `C/log`, `C/labels`, `C/calendar`, `C/check-in` (it reads only `check-in/flags/`) |
-| read-write | `C/days`, `C/days-head`, `C/digest/horizon`, `C/keys/day-signer`, `C/pub/day-signer`, `C/marks/day-signer`, `C/day-signer` (its private state: run counter, the event versions it showed) |
-| limits | 256 MB, 1 CPU, 64 processes |
-| when | after every `calendar-horizon` fetch (hourly) and when `desk-dirty` says so |
-| cost | about 5 s of one core per run for a year of days and a dozen people; no money; days/ is about 1 KB per person per day |
+| read-only | `C/anchor`, `C/log`, `C/labels`, `C/calendar`, `C/check-in` (`check-in/flags/`, and `check-in/auto/<ask>.json`: the automatic answers it co-signs), `C/pub` |
+| read-write | `C/days` (with `days/auto/<ask>.json`), `C/days-head`, `C/digest/horizon`, `C/keys/day-signer`, `C/pub/day-signer`, `C/marks/day-signer`, `C/day-signer` (its private state: the auto ledger, the event versions it showed, its export sequence; backed up) |
+| health | the loop touches `/tmp/heartbeat` (tmpfs, noexec); `daysign.py --check /tmp/heartbeat` passes while it is under 120 s old |
+| limits | 512 MB, 1 CPU, 64 processes |
+| who sees days/ | desk-core read-only; desk-gate never. desk-gate reads both signed export heads, `days-head/` and `release-head/`, read-only: sequence numbers, log heads and validity times, nothing about people |
+| cost | about 5 s of one core per full recompute for a year of days and a dozen people; no money; days/ is about 1 KB per person per day |
 
 ## desk-export (`python export.py run`)
 
@@ -54,19 +58,21 @@ healthcheck, `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `
 - `desk-dirty`: every minute, `scripts/circles-jobs.sh dirty` (stdlib `frontdesk/dirty.py` on the host; it reads
   desk-core's published heads file `C/desk/heads.json` as an untrusted trigger, never the logs).
 - `calendar-horizon`: hourly, `scripts/circles-jobs.sh horizon` (`scripts/calendar-export.py --horizon 366 --out
-  C/calendar`, then the day signer). The fetch writes only `C/calendar/`.
+  C/calendar`; the day signer, a service, sees the new fetch itself). The fetch writes only `C/calendar/`.
 - The registry snapshot runs as the last step of `link-people.sh` (`scripts/registry-snapshot.py`, writing
   `C/registry/names.json`).
-- On the experimental instance (no scheduler, no Google token): `scripts/experimental.py horizon` hourly by cron,
-  then the day signer.
+- On the experimental instance (no scheduler, no Google token): `scripts/experimental.py horizon` hourly by cron; the
+  day signer runs there as a service of `experimental-circles`.
 
 ## Directories to create (`scripts/stack-init.py`)
 
 `days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`, `registry/`,
 `calendar/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`, `desk-export`,
 `draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`, `check-out/`,
-`calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys), `day-signer/`,
-`desk-export/`.
+`calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up, both 700:
+`day-signer/`, whose auto ledger must survive a restore, and `desk-export/`, whose `export_seq.json` and
+`digest_seq.json` must never go back (a reset export sequence would have the senders refuse every new row as
+`older_than_head` until it climbed back).
 
 # Compose notes: desk-core, desk-llm and desk-llm-proxy (feat/circles-core)
 

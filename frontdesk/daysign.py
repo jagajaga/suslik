@@ -39,14 +39,18 @@ The rules, each fail-closed:
   fresh rows and the proxy-signed parse, and finds the owner's approval, the asker and the budgets in order. It
   never sees the ask or the asker's text, and it writes nothing for an answer it refuses.
 
-Run with no arguments it does one pass. `--serve` keeps it running: it looks at `check-in/auto/` every few seconds,
-signs everything afresh every 15 minutes and at once when `log/` or `calendar/` changes, and touches the
-`--heartbeat` file on every pass; `--check FILE` exits 0 while that file is younger than 120 seconds.
+`--serve` is how it runs (a service, docs/CIRCLES.md §7.5): it looks at `check-in/auto/` every few seconds, signs
+everything afresh every 15 minutes and at once when `log/` or `calendar/` changes, and touches the `--heartbeat`
+file on every pass; `--check FILE` exits 0 while that file is younger than 120 seconds. Only `--serve` co-signs;
+run with no arguments it signs the rows, flags and head once (for tests and by hand). Every pass that writes holds
+`day-signer/.lock`, so two of them never interleave.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -57,6 +61,7 @@ import sys
 import time
 from zoneinfo import ZoneInfo
 
+import canonical as CN
 import chains as CH
 import compkey
 import proto as P
@@ -572,12 +577,17 @@ def flag_requests(circles_dir: str) -> list[tuple[str, str, str]]:
 
 def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, labels_dir: str | None = None,
         state_dir: str | None = None) -> dict:
-    """One run: verify, compute, sign, write. Returns counts (no names, no dates)."""
+    """One run, under `day-signer/.lock`: verify, compute, sign, write. Returns counts (no names, no dates)."""
+    state_dir = state_dir or os.path.join(circles_dir, "day-signer")
+    with _locked(state_dir):
+        return _run(circles_dir, now, cal_dir, labels_dir, state_dir)
+
+
+def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str | None, state_dir: str) -> dict:
     import desk_digest as DG
     now = now or RD.now_ms()
     cal_dir = cal_dir or os.path.join(circles_dir, "calendar")
     labels_dir = labels_dir or os.path.join(circles_dir, "labels")
-    state_dir = state_dir or os.path.join(circles_dir, "day-signer")
     priv = compkey.load_or_make(circles_dir, NAME)
     st = RD.open_logs(circles_dir, NAME, now)
     if st.components.get(NAME) != P.pub_of(priv):
@@ -628,6 +638,19 @@ def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, la
     return {"people": len(out["people"]), "flags": flags, "questions": asked, "export_seq": seq}
 
 
+@contextlib.contextmanager
+def _locked(state_dir: str):
+    """`day-signer/.lock`, held for a whole run or co-signing pass: the ledger is read and written whole, and a second
+    process (a one-shot run beside the service) must wait rather than overwrite it."""
+    os.makedirs(state_dir, exist_ok=True)
+    fd = os.open(os.path.join(state_dir, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _files(d: str) -> set:
     return {os.path.join(d, n) for n in os.listdir(d)} if os.path.isdir(d) else set()
 
@@ -637,7 +660,7 @@ def _files(d: str) -> set:
 class AutoLedger:
     """`day-signer/auto-ledger.json` (PROTOCOL.md §10): what this signer co-signed, its own budgets and replay set,
     so a gate that lies about its ledger cannot stretch automatic answers. `binds`: ask -> {h: hex H(dCBOR(obj)),
-    slot_at}. Private to the day signer and backed up with the rest of day-signer/."""
+    slot_at, person, days, at}. Private to the day signer and backed up with the rest of day-signer/."""
 
     def __init__(self, state_dir: str):
         self.path = os.path.join(state_dir, "auto-ledger.json")
@@ -667,11 +690,34 @@ def auto_requests(circles_dir: str) -> list[tuple[str, str]]:
 
 
 def cosign(circles_dir: str, now: int | None = None, state_dir: str | None = None) -> dict:
-    """One pass over `check-in/auto/`: co-sign each bind that passes `sender.cosign_check`, against the chains and
-    this signer's own head as they are now, and drop co-signatures a day past their release moment. Returns counts
-    (no asks, no names): {signed, refused: {code: n}, expired}."""
-    now = now or RD.now_ms()
+    """One pass over `check-in/auto/`, under `day-signer/.lock`: co-sign each bind that passes `sender.cosign_check`,
+    against the chains and this signer's own head as they are now, and drop co-signatures a day past their release
+    moment. Returns counts (no asks, no names): {signed, refused: {code: n}, expired}."""
     state_dir = state_dir or os.path.join(circles_dir, "day-signer")
+    with _locked(state_dir):
+        return _cosign(circles_dir, now or RD.now_ms(), state_dir)
+
+
+def _refusal_code(e: Exception) -> str:
+    if isinstance(e, S.Refusal):
+        return e.code
+    if isinstance(e, CN.Refused):
+        return f"canonical_{e.code}"
+    if isinstance(e, R.RenderError):
+        return "render"
+    return "io" if isinstance(e, OSError) else "malformed"
+
+
+def _without(led: "AutoLedger", done: dict) -> S.Ledger:
+    """The ledger as it was before this bind was counted: a re-sign is checked against the budgets once, not twice."""
+    copy = S.Ledger.from_json(led.ledger.to_json())
+    spent = {"person": done.get("person"), "days": done.get("days"), "at": done.get("at")}
+    if spent in copy.released:
+        copy.released.remove(spent)
+    return copy
+
+
+def _cosign(circles_dir: str, now: int, state_dir: str) -> dict:
     priv = compkey.load_or_make(circles_dir, NAME)
     st = RD.open_logs(circles_dir, NAME, now)
     if st.components.get(NAME) != P.pub_of(priv):
@@ -688,35 +734,41 @@ def cosign(circles_dir: str, now: int | None = None, state_dir: str | None = Non
     for name, path in auto_requests(circles_dir) if head is not None else []:
         target = os.path.join(out_dir, f"{name}.json")
         try:
-            with open(path, encoding="utf-8") as f:
-                entry = json.load(f)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    entry = json.load(f)
+            except FileNotFoundError:
+                continue                             # desk-core took it back between the listing and the read
             b = entry.get("bind") if isinstance(entry, dict) else None
             done = led.binds.get(name)
             if done is not None:
-                # the same bind read again: the same co-signature, counted once; another bind for it is a replay
+                # the same bind read again: counted once, and co-signed again only if its file is gone, within its
+                # keep window and after every check again; another bind for the ask is a replay
                 S._need(isinstance(b, dict) and isinstance(b.get("obj"), dict) and
                         bind_hash(b["obj"]) == done["h"], "replay")
-                if not os.path.exists(target) and now <= done["slot_at"] + AUTO_KEEP_MS:
-                    RD.write_json(target, compkey.sign_obj(priv, NAME, "bind", b["obj"]))
+                if os.path.exists(target) or now > done["slot_at"] + AUTO_KEEP_MS:
+                    continue
+                obj, _ = S.cosign_check(entry, rel, head, _without(led, done), name, now, resign=True)
+                RD.write_json(target, compkey.sign_obj(priv, NAME, "bind", obj))
                 continue
             obj, outcome = S.cosign_check(entry, rel, head, led.ledger, name, now)
-        except S.Refusal as e:
-            refused[e.code] = refused.get(e.code, 0) + 1
-            continue
-        except (ValueError, KeyError, TypeError, AttributeError, P.ProtoError):
-            refused["malformed"] = refused.get("malformed", 0) + 1
-            continue
-        led.ledger.record(outcome, now)
-        led.binds[name] = {"h": bind_hash(obj), "slot_at": entry["item"]["slot_at"]}
-        led.save()                                   # the budget is spent before the co-signature exists
-        RD.write_json(target, compkey.sign_obj(priv, NAME, "bind", obj))
-        signed += 1
+            led.ledger.record(outcome, now)
+            led.binds[name] = {"h": bind_hash(obj), "slot_at": entry["item"]["slot_at"], "person": outcome.person,
+                               "days": outcome.released_days, "at": now}
+            led.save()                               # the budget is spent before the co-signature exists
+            RD.write_json(target, compkey.sign_obj(priv, NAME, "bind", obj))
+            signed += 1
+        except (S.Refusal, CN.Refused, R.RenderError, OSError, IndexError, CH.ChainError, ValueError, KeyError,
+                TypeError, AttributeError) as e:     # P.ProtoError is a ValueError
+            code = _refusal_code(e)
+            refused[code] = refused.get(code, 0) + 1
     expired = 0
     for path in sorted(_files(out_dir)):
         n = os.path.basename(path)[:-5] if path.endswith(".json") else None
         done = led.binds.get(n) if n else None
         if done is None or now > done["slot_at"] + AUTO_KEEP_MS:
-            os.unlink(path)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
             expired += 1
     for n in [n for n, v in led.binds.items() if now > v["slot_at"] + LEDGER_KEEP_MS]:
         del led.binds[n]
@@ -835,13 +887,12 @@ def main(argv=None) -> int:
         serve(a.circles, a.heartbeat, stop=lambda: bool(stopping))
         return 0
     try:
-        r = run(a.circles)
-        c = cosign(a.circles)
+        r = run(a.circles)                            # only --serve co-signs
     except RD.NotReady as e:
         print(f"day-signer: nothing signed: {e}")
         return 0
     print(f"day-signer: {r['people']} people, {r['flags']} flag statements, {r['questions']} questions, "
-          f"run {r['export_seq']}; co-signed {c['signed']}, refused {c['refused']}")
+          f"run {r['export_seq']}")
     return 0
 
 

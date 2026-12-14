@@ -690,7 +690,7 @@ def _out(cal, name="ak_1"):
 
 
 def test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take(cal):
-    """PROTOCOL.md §10, §12: the day signer renders the answer itself and signs desk-core's bind obj with kind
+    """PROTOCOL.md §10: the day signer renders the answer itself and signs desk-core's bind obj with kind
     `bind`; the senders take the item with both signatures. A full run never prunes the co-signature."""
     _auto(cal)
     entry = _entry(cal)
@@ -758,8 +758,9 @@ def _flip(entry, path, value):
 REFUSALS = ["extra_field", "another_ask_name", "card_kind", "bind_by_day_signer", "obj_extra_field", "obj_other_ask",
             "parse_other_ask", "parse_other_asker", "to_other_person", "to_other_channel", "unconfirmed_cred",
             "no_ask_lang", "no_approved", "row_by_another", "other_body", "at_after_slot", "at_in_the_future",
-            "slot_far_off", "stale_rows", "not_json",
-            "asker_suspended", "asker_revoked"]          # these two change the chains, so they come last
+            "slot_far_off", "slot_long_past", "stale_rows", "not_json",
+            # these change the chains, so they come last; once suspended, every voiding code still wins
+            "asker_suspended", "suspended_other_body", "undone", "asker_revoked", "stopped"]
 
 
 def _refusal(cal, good, case):
@@ -805,6 +806,8 @@ def _refusal(cal, good, case):
         e = _entry(cal, item_over={"slot_at": NOW + 2 * HOUR}, obj_over={"at": NOW + 6 * 60 * 1000})
     elif case == "slot_far_off":
         e = _entry(cal, item_over={"slot_at": NOW + 25 * HOUR})
+    elif case == "slot_long_past":
+        e = _entry(cal, item_over={"slot_at": NOW - 25 * HOUR}, obj_over={"at": NOW - 26 * HOUR})
     elif case == "stale_rows":
         e, code, now = good, "stale", NOW + 3 * HOUR
     elif case == "not_json":
@@ -812,9 +815,17 @@ def _refusal(cal, good, case):
     elif case == "asker_suspended":
         e, code = good, "asker_suspended"
         w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {"asker": ASKER, "on": True})
-    else:
+    elif case == "suspended_other_body":
+        e = _entry(cal, body="Alex is free all week.")
+    elif case == "undone":
+        e, code = good, "replay"
+        w.commit("release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
+    elif case == "asker_revoked":
         e, code = good, "asker_revoked"
         _revoked(cal)
+    else:
+        e, code = good, "stopped"
+        w.commit("release", "stop.all", "stop", {"on": True})
     return e, code, now
 
 
@@ -833,6 +844,123 @@ def test_the_day_signer_writes_nothing_for_an_answer_it_refuses(cal):
         got = DS.cosign(cal.dir, now, state_dir=cal.state_dir)
         assert got == {"signed": 0, "refused": {code: 1}, "expired": 0}, case
         assert _out(cal) is None and not os.path.exists(os.path.join(cal.state_dir, "auto-ledger.json")), case
+
+
+def test_a_day_signer_whose_key_the_owner_did_not_enrol_co_signs_nothing(cal):
+    """A new key (the old one lost, or a stranger's) is not the enrolled day signer: no pass runs at all."""
+    _auto(cal)
+    _put(cal, _entry(cal))
+    os.unlink(os.path.join(cal.dir, "keys", DS.NAME, "key"))
+    with pytest.raises(RD.NotReady):
+        DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
+    assert _out(cal) is None and not os.path.exists(os.path.join(cal.state_dir, "auto-ledger.json"))
+
+
+def _ledger(cal):
+    return json.load(open(os.path.join(cal.state_dir, "auto-ledger.json"), encoding="utf-8"))
+
+
+def test_an_ask_the_ledger_already_counted_is_a_replay_even_after_its_bind_was_pruned(cal):
+    _auto(cal)
+    led = DS.AutoLedger(cal.state_dir)
+    led.ledger.asks["ak_1"] = NOW - HOUR
+    led.save()
+    _put(cal, _entry(cal))
+    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)["refused"] == {"replay": 1} and _out(cal) is None
+
+
+def test_the_ledger_forgets_a_bind_a_month_after_its_release_moment_and_never_re_signs_past_its_window(cal):
+    _auto(cal)
+    _put(cal, _entry(cal))
+    DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
+    os.unlink(os.path.join(cal.dir, "days", "auto", "ak_1.json"))
+    past = NOW + HOUR + DS.AUTO_KEEP_MS + 1                              # the same bind, past its keep window
+    assert DS.cosign(cal.dir, past, state_dir=cal.state_dir)["refused"] == {} and _out(cal) is None
+    assert "ak_1" in _ledger(cal)["binds"]
+    os.unlink(os.path.join(cal.dir, "check-in", "auto", "ak_1.json"))
+    DS.cosign(cal.dir, NOW + HOUR + DS.LEDGER_KEEP_MS + 1, state_dir=cal.state_dir)
+    assert _ledger(cal)["binds"] == {}
+
+
+def test_the_budget_is_spent_before_the_co_signature_is_written(cal, monkeypatch):
+    """A crash between the two leaves the days counted and no co-signature; the next pass writes it, counted once."""
+    _auto(cal)
+    _put(cal, _entry(cal))
+    real = DS.RD.write_json
+
+    def fail(path, obj):
+        if path.endswith(os.path.join("auto", "ak_1.json")):
+            raise OSError("disk full")
+        real(path, obj)
+    monkeypatch.setattr(DS.RD, "write_json", fail)
+    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir) == {"signed": 0, "refused": {"io": 1}, "expired": 0}
+    assert "ak_1" in _ledger(cal)["binds"] and len(_ledger(cal)["ledger"]["released"]) == 1 and _out(cal) is None
+    monkeypatch.setattr(DS.RD, "write_json", real)
+    assert DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir)["refused"] == {}
+    assert _out(cal) is not None and len(_ledger(cal)["ledger"]["released"]) == 1
+
+
+def test_a_co_signature_written_again_passes_every_check_again(cal):
+    """The re-sign path (the co-signature's file gone, the same bind) relaxes only the replay of its own ask: a
+    suspension or a revoked approval key since blocks it."""
+    from release_world import key
+    _auto(cal)
+    w = cal.w
+    tablet = key("w:tablet")
+    kid = P.key_id(P.pub_of(tablet))
+    w.commit("approvers", "approver.add", kid, {"key": kid, "pub": P.pub_of(tablet), "kind": "hardware"})
+    _accept(cal)
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    entry = _entry(cal, item_over={"approved": w.approved(TO, signer=tablet)})
+    _put(cal, entry)
+    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)["signed"] == 1
+    target = os.path.join(cal.dir, "days", "auto", "ak_1.json")
+    os.unlink(target)
+    w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {"asker": ASKER, "on": True})
+    assert DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir)["refused"] == {"asker_suspended": 1}
+    assert _out(cal) is None
+    w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {"asker": ASKER, "on": False})
+    w.commit("approvers", "approver.revoke", kid, {"key": kid})
+    assert DS.cosign(cal.dir, NOW + 2000, state_dir=cal.state_dir)["refused"] == {"first_ask": 1}
+    assert _out(cal) is None and len(_ledger(cal)["ledger"]["released"]) == 1
+
+
+def test_a_check_in_file_taken_back_mid_pass_is_skipped_and_the_pass_goes_on(cal, monkeypatch):
+    _auto(cal)
+    _put(cal, _entry(cal))
+    real = DS.auto_requests
+    monkeypatch.setattr(DS, "auto_requests", lambda d: [("ak_0", os.path.join(d, "check-in", "auto", "ak_0.json"))]
+                        + real(d))
+    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir) == {"signed": 1, "refused": {}, "expired": 0}
+
+
+def test_one_writer_at_a_time_and_only_the_service_co_signs(cal, monkeypatch):
+    """M2: the ledger is read and written whole, so cosign and run hold day-signer/.lock; and only --serve
+    co-signs: a one-shot run beside the service never does."""
+    import fcntl
+    import threading
+    _auto(cal)
+    _put(cal, _entry(cal))
+    monkeypatch.setattr(DS, "_run", lambda *a, **k: "ran")  # a full run is slow; only its lock is under test here
+    fd = os.open(os.path.join(cal.state_dir, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    done = []
+    for fn in (lambda: DS.cosign(cal.dir, NOW, state_dir=cal.state_dir),
+               lambda: DS.run(cal.dir, NOW, state_dir=cal.state_dir)):
+        t = threading.Thread(target=lambda f=fn: done.append(f()))
+        t.start()
+        t.join(0.5)
+        assert t.is_alive() and not done                  # waits for the lock
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        t.join(30)
+        assert len(done) == 1
+        done.clear()
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    os.close(fd)
+    calls = []
+    monkeypatch.setattr(DS, "run", lambda *a, **k: {"people": 0, "flags": 0, "questions": 0, "export_seq": 0})
+    monkeypatch.setattr(DS, "cosign", lambda *a, **k: calls.append(1))
+    assert DS.main(["--circles", cal.dir]) == 0 and calls == []
 
 
 def test_the_service_beats_co_signs_and_recomputes_on_a_change(cal, tmp_path, monkeypatch):
