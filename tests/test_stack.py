@@ -1716,8 +1716,8 @@ def test_circles_one_writer_per_directory_and_the_assistant_sees_none_of_it():
 
 # -- circles: the front desk (the circles design, jagajaga/suslik#94, §4, §13, §16.2) -----------------------------------
 
-DESK_SERVICES = ("desk-gate", "desk-core", "desk-llm", "desk-llm-proxy", "desk-egress")
-DESK_JOBS = ("desk-export", "day-signer", "draft-check")
+DESK_SERVICES = ("desk-gate", "desk-core", "desk-llm", "desk-llm-proxy", "desk-egress", "day-signer")
+DESK_JOBS = ("desk-export", "draft-check")
 
 
 def _desk_nets(name):
@@ -1825,6 +1825,46 @@ def test_desk_egress_listens_on_its_two_stack_addresses_only():
     assert SERVICES["desk-gate"]["environment"]["DESK_EGRESS"] == f"{hosts[0]}:{port}"
     assert SERVICES["desk-llm-proxy"]["environment"]["DESK_EGRESS"] == f"{hosts[1]}:{port}"
     assert "ipv4_address" not in (nets.get("egress") or {})
+
+
+DAY_SIGNER_MOUNTS = {
+    "anchor": True, "log": True, "labels": True, "calendar": True, "check-in": True, "pub": True,
+    "pub/day-signer": False, "keys/day-signer": False, "marks/day-signer": False, "days": False, "days-head": False,
+    "digest/horizon": False, "day-signer": False}
+
+
+def test_the_day_signer_is_a_long_running_service_with_no_network():
+    """The circles design §7.5 "Two signers" (the §12 decision): the day signer runs as a service of the circles
+    profiles, not a job. No network, noexec /tmp, a process cap, a heartbeat healthcheck. It reads check-in/ (its
+    automatic answers to co-sign, check-in/auto/) and writes days/ (days/auto/) and its own state, day-signer/."""
+    sig = SERVICES["day-signer"]
+    assert sig["profiles"] == ["circles"] and sig["restart"] == "unless-stopped"
+    assert sig["network_mode"] == "none" and "networks" not in sig and "ports" not in sig
+    assert sig["tmpfs"] == ["/tmp:size=64m,mode=1777,noexec"] and 0 < sig["pids_limit"] <= 64
+    assert sig["command"] == ["/app/daysign.py", "--serve", "--heartbeat", "/tmp/heartbeat"]
+    hc = sig["healthcheck"]
+    assert hc["test"] == ["CMD", "python3", "/app/daysign.py", "--check", "/tmp/heartbeat"] and "disable" not in hc
+    got = {}
+    for m in _mounts("day-signer"):
+        src, dst, *mode = m.split(":")
+        rel = src.split("${DATA_DIR}/circles/", 1)[1]
+        assert dst == f"/circles/{rel}", m
+        got[rel] = mode == ["ro"]
+    assert got == DAY_SIGNER_MOUNTS
+    # on the experimental instance it comes with the profile, like the other services
+    assert OPTIONAL["suslik"][EXPERIMENTAL]["services"]["day-signer"]["profiles"] == ["experimental-circles"]
+    # nothing starts it through the docker proxy any more: no job runs it
+    jobs = open(os.path.join(ROOT, "scripts", "circles-jobs.sh"), encoding="utf-8").read()
+    assert "day-signer" not in jobs.replace("# ", "#").split("\nset -u", 1)[1]
+    # its state survives a restore (the automatic answers' ledger); stack-init makes it, 700
+    assert ("day-signer", 0o700, True) in init.CIRCLES_DIRS
+
+
+def test_desk_gate_sees_the_day_signer_s_head_only_and_desk_core_its_days_read_only():
+    assert [m for m in _mounts("desk-gate") if "/circles/days" in m] == [
+        "${DATA_DIR}/circles/days-head:/circles/days-head:ro"]
+    assert [m for m in _mounts("desk-core") if "/circles/days" in m] == [
+        "${DATA_DIR}/circles/days:/circles/days:ro", "${DATA_DIR}/circles/days-head:/circles/days-head:ro"]
 
 
 def test_desk_core_is_on_no_graph_egress_suslik_or_public_network_and_reads_the_release_store_read_only():
@@ -2183,7 +2223,7 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     assert {"queue", "keys", "marks", "check-in", "days", "release", "calendar"} <= set(excludes)
     # what the design keeps: the logs, the policy store, the anchor, the published keys
     kept = {d for d, b in dirs if b}
-    assert {"anchor", "log", "log/content", "desk", "pub", "labels"} <= kept and not kept & set(excludes)
+    assert {"anchor", "log", "log/content", "desk", "pub", "labels", "day-signer"} <= kept and not kept & set(excludes)
     # desk-core writes its open asks under that very name, and no other service mounts it
     assert f"${{DATA_DIR}}/circles/{P.OPEN_DIR}:/circles/{P.OPEN_DIR}" in _mounts("desk-core")
     assert [n for n in SERVICES if any(f"/circles/{P.OPEN_DIR}" in m for m in _mounts(n))] == ["desk-core"]
@@ -2270,7 +2310,14 @@ def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(t
     assert edge_ip == SERVICES["public-edge"]["networks"]["desk-public"]["ipv4_address"] == "${STACK_NET:-10.213.7}.234"
     assert piece["public-edge"]["profiles"] == ["experimental-off"]
     text = open(os.path.join(ROOT, "stack", "optional", "suslik", f"{EXPERIMENTAL}.yml"), encoding="utf-8").read()
-    assert "1.5 GB" in text and "Circles" in open(os.path.join(ROOT, "docs", "CHANNELS.md"), encoding="utf-8").read()
+    # the cost the overlay and docs/CHANNELS.md state is the sum of the caps of what the profile starts
+    on = [n for n in (*DESK_SERVICES, "desk-edge")]
+    mem = sum(int((piece.get(n) or {}).get("mem_limit", SERVICES.get(n, {}).get("mem_limit", "0m"))[:-1]) for n in on)
+    cpus = sum(float((piece.get(n) or {}).get("cpus", SERVICES.get(n, {}).get("cpus", 0))) for n in on)
+    gb = f"about {round(mem / 1024 * 2) / 2:g} GB"
+    channels = open(os.path.join(ROOT, "docs", "CHANNELS.md"), encoding="utf-8").read()
+    for where in (text, channels):
+        assert gb in " ".join(where.split()) and f"{cpus:g} cores" in " ".join(where.split()), (gb, cpus)
     # scripts/stack: the experimental-* profiles of COMPOSE_PROFILES, only on an experimental instance
     own = {k: str(tmp_path / k.lower()) for k in ("DATA_DIR", "STATE_DIR", "OPENCLAW_CONFIG_DIR", "SETUP_STATE_DIR")}
     exp = {"MODULES": "suslik", "EXPERIMENTAL_OF_DATA_DIR": str(tmp_path / "main"), "EXPERIMENTAL_OF_ASSISTANT_DIR":

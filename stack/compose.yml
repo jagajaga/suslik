@@ -1023,8 +1023,9 @@ services:
   # (frontdesk/Dockerfile), one entry point per component. Every directory below DATA_DIR/circles has one writer;
   # readers mount it read-only. None publishes a port; each internal API binds to its own address on its own network
   # and takes its own bearer (DATA_DIR/circles/keys/<client>-<server>/bearer, made by stack-init.py).
-  # Cost while on: memory caps 1.4 GB in all (gate 256m, core 512m, llm 192m, proxy 256m, egress 128m), CPU caps
-  # 2.5 cores, a few MB of disk; money: one model call per question that allows it (desk-llm-proxy's key).
+  # Cost while on: memory caps 1.9 GB in all (gate 256m, core 512m, llm 192m, proxy 256m, egress 128m, day signer
+  # 512m), CPU caps 3.5 cores, a few MB of disk; money: one model call per question that allows it (desk-llm-proxy's
+  # key).
 
   # The public process: passkeys, asks, the holding reply, the senders' check, delivery at slots, Web Push.
   desk-gate:
@@ -1280,7 +1281,7 @@ services:
       start_period: 15s
 
   # The jobs (profile `jobs`: run on demand, never part of `up`, no healthcheck). desk-export and draft-check hold the
-  # shared Bolt user (x-graph-env), as the feeders do; the day signer has no network at all.
+  # shared Bolt user (x-graph-env), as the feeders do.
   desk-export:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
@@ -1317,12 +1318,15 @@ services:
       - graph
     command: ["/app/export.py"]
 
+  # The day signer (the circles design §4, §7.4 "Two signers"): a long-running service with no network at all. It
+  # signs the day table, trips and flags into days/ whenever its inputs move, and in phase 3 co-signs each automatic
+  # answer it rendered itself: it reads check-in/auto/<ask>.json and writes days/auto/<ask>.json. Its own state (the
+  # auto ledger, the event versions it showed) is day-signer/, which the backup keeps.
   day-signer:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
-    profiles: ["jobs"]
-    healthcheck:
-      disable: true
+    profiles: ["circles"]
+    restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     read_only: true
     network_mode: none
@@ -1349,7 +1353,16 @@ services:
       - ${DATA_DIR}/circles/days:/circles/days
       - ${DATA_DIR}/circles/days-head:/circles/days-head
       - ${DATA_DIR}/circles/digest/horizon:/circles/digest/horizon
-    command: ["/app/daysign.py"]
+      - ${DATA_DIR}/circles/day-signer:/circles/day-signer
+    command: ["/app/daysign.py", "--serve", "--heartbeat", "/tmp/heartbeat"]
+    # the loop touches its heartbeat on the tmpfs; a full recompute may hold it for tens of seconds, so the check
+    # passes while the heartbeat is under 120 s old
+    healthcheck:
+      test: ["CMD", "python3", "/app/daysign.py", "--check", "/tmp/heartbeat"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
   draft-check:
     <<: *hardening

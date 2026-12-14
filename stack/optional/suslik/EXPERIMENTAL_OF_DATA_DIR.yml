@@ -14,11 +14,11 @@ x-off: &off
 
 # Circles (phases 2 and 3: the front desk), off unless the instance's own settings switch it on deliberately with
 # COMPOSE_PROFILES=experimental-circles (scripts/stack takes only `experimental-*` profiles from it, and only here).
-# What it costs when on (docs/CHANNELS.md "Circles"): memory caps of about 1.5 GB in all with no swap (desk-gate 256m,
-# desk-core 512m, desk-llm 192m, desk-llm-proxy 256m, desk-egress 128m, desk-edge 64m), CPU caps of 2.75 cores, a few
-# MB of disk in this instance's own DATA_DIR/circles, and model calls on DESK_LLM_API_KEY (one parse per question that
-# allows it; none without the key). Nothing lives in this instance's Memgraph. The run-on-demand jobs (desk-export,
-# the day signer, draft-check) keep their `jobs` profile: no `up` starts them here either.
+# What it costs when on (docs/CHANNELS.md "Circles"): memory caps of about 2 GB in all with no swap (desk-gate 256m,
+# desk-core 512m, desk-llm 192m, desk-llm-proxy 256m, desk-egress 128m, the day signer 512m, desk-edge 64m), CPU caps
+# of 3.75 cores, a few MB of disk in this instance's own DATA_DIR/circles, and model calls on DESK_LLM_API_KEY (one
+# parse per question that allows it; none without the key). Nothing lives in this instance's Memgraph. The
+# run-on-demand jobs (desk-export, draft-check) keep their `jobs` profile: no `up` starts them here either.
 x-circles: &circles
   profiles: !override ["experimental-circles"]
   oom_score_adj: 1000
@@ -91,6 +91,7 @@ services:
   desk-llm: *circles
   desk-llm-proxy: *circles
   desk-egress: *circles
+  day-signer: *circles
 
   # The asker host's edge, here only: public-edge is off, so the machine's own Caddy terminates TLS for the asker name
   # and proxies it to this port on the loopback; this serves the static page and forces the headers on /v1/*

@@ -723,6 +723,7 @@ CIRCLES_DIRS = (
     ("check-in", 0o700, False), ("check-out", 0o755, False),             # desk-core -> draft-check -> desk-core
     ("release", 0o755, False), ("release-head", 0o755, False),           # desk-export (rebuilt)
     ("days", 0o755, False), ("days-head", 0o755, False),                 # the day signer (rebuilt)
+    ("day-signer", 0o700, True),                         # the day signer's own state: its auto ledger, kept
     ("digest", 0o755, False), ("digest/export", 0o755, False), ("digest/horizon", 0o755, False),
     ("calendar", 0o700, False), ("registry", 0o755, False),              # calendar-horizon; the registry snapshot
     ("queue", 0o700, False),                             # desk-gate

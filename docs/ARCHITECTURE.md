@@ -95,7 +95,7 @@ for containers the scheduler starts).
 | `desk-llm-proxy` | `circles` | desk-llm |
 | `desk-egress` | `circles` | desk-public, desk-llm, egress |
 | `desk-export` | `jobs` | graph |
-| `day-signer` | `jobs` | — |
+| `day-signer` | `circles` | — |
 | `draft-check` | `jobs` | graph |
 | `ts-openclaw` | `tailnet` | browser |
 | `google-actions` | `google` | mcp, egress, contacts, addonmail |

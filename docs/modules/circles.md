@@ -23,10 +23,13 @@ site.
 
 What it adds: desk-gate (passkeys, asks, the last check before an answer leaves), desk-core (policy and cards),
 desk-llm (reads a question; no data, no key), desk-llm-proxy (adds the key), desk-egress (the only way out: Web Push
-hosts and the model's API host), on four internal networks of their own. The run-on-demand jobs desk-export, the day
-signer and draft-check run in the `jobs` profile. Their directories live under `DATA_DIR/circles/`, one writer each;
-backups leave out what is rebuilt, the open asks' clear text, the marks and the component keys
-(`connectors/platform/circles`).
+hosts and the model's API host), on four internal networks of their own, and the day signer. The day signer is a
+long-running service with no network at all: it signs the day table, trips and flags from your calendar into `days/`,
+and co-signs each automatic answer it rendered itself (it reads `check-in/` and writes `days/`, which desk-core reads;
+desk-gate sees only the signed head in `days-head/`). The run-on-demand jobs desk-export and draft-check run in the
+`jobs` profile. Their directories live under `DATA_DIR/circles/`, one writer each; backups leave out what is rebuilt,
+the open asks' clear text, the marks and the component keys (`connectors/platform/circles`), and keep the day
+signer's own state (`day-signer/`: the automatic answers' ledger).
 
 **State: experimental.** Checked by the tests: passkeys and the page in Chromium with a virtual authenticator, the
 gate's checks against stand-ins for desk-core and the senders, the holding reply's timing, and the compose wiring.
