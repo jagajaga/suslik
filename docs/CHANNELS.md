@@ -155,7 +155,9 @@ are about stay, by name, where open items still mention them, but lose the summa
 from their facts, and so do the sagas holding a sealed conversation and the communities with such a member; one that
 only sealed items mention is deleted too, and when the pass cannot tell what a sealed item touched (the copy no longer
 holds it) every entity, saga and community loses its summary and embedding. Embeddings are cleared before anything is
-deleted, so no vector index keeps them. Its text indexes are on this instance's disk and may keep a deleted text in
+deleted, so no vector index keeps them. The pass also drops, with their files, the text indexes nothing on a copy
+reads (the conversations', the entities' and the communities'; only Graphiti's own search uses them); recall's index
+of facts stays. Its remaining text indexes are on this instance's disk and may keep a deleted text in
 their files until they merge them, so `refresh-graph` deletes them before every load and after a failed one: they are
 rebuilt from the current main snapshot alone and never hold more than that snapshot, on the same machine, holds in
 clear. Nothing backs them up (this instance has no backup; the graph's backup elsewhere copies a snapshot, never these

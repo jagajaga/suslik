@@ -110,6 +110,18 @@ MUTANTS = [
      '    stack("stop", "graph-tools", "memgraph", check=False)\n    discard_text_indexes(data)\n',
      '    stack("stop", "graph-tools", "memgraph", check=False)\n',
      [f"{X}test_a_failed_load_leaves_no_text_index_behind[{step}]" for step in ("healthy", "nodes", "pass")]),
+    ("the pass keeps the text indexes a copy does not read", PASS,
+     "    drop_unused_text_indexes(driver)             # first: their files hold the sealed texts as loaded",
+     "    pass", [f"{U}test_the_pass_drops_the_text_indexes_a_copy_does_not_read",
+                  f"{R}test_after_a_load_only_the_text_index_recall_reads_is_left"]),
+    ("the pass drops recall's text index too", PASS,
+     'UNUSED_TEXT_INDEXES = ("episode_content", "node_name_and_summary", "community_name")',
+     'UNUSED_TEXT_INDEXES = ("episode_content", "node_name_and_summary", "community_name", "edge_name_and_fact")',
+     [f"{U}test_the_pass_drops_the_text_indexes_a_copy_does_not_read",
+      f"{R}test_recall_still_ranks_by_the_text_index_after_the_pass"]),
+    ("the drop is not checked", PASS,
+     '    if left:\n        raise NotClean(f"text indexes still there after the drop: {\', \'.join(left)}")\n', "",
+     [f"{U}test_a_text_index_that_will_not_drop_fails_the_pass"]),
     ("a fact's embedding stays in its vector index", PASS, "SET r.fact_embedding = null DELETE r", "DELETE r",
      [f"{R}test_the_vector_indexes_find_nothing_sealed_after_the_pass"]),
     ("a dropped entity's embedding stays in its vector index", PASS,
@@ -237,6 +249,8 @@ def baselines(group: str) -> list:
     return [pytest.param(ROUTE_TESTS + ENTITY_TESTS + [
                 f"{R}test_the_pass_refuses_a_memgraph_that_logs", f"{R}test_graph_tools_is_started_only_after_the_pass",
                 f"{R}test_the_text_index_has_no_sealed_word_after_the_pass", CACHE_DROP,
+                f"{R}test_after_a_load_only_the_text_index_recall_reads_is_left",
+                f"{R}test_recall_still_ranks_by_the_text_index_after_the_pass",
                 f"{R}test_a_caller_without_the_bearer_learns_nothing_not_even_whether_the_copy_is_ready"], id="routes"),
             pytest.param(["test_sealed_copy.py", "test_experimental.py"] + CACHE_UNITS, id="unit")]
 

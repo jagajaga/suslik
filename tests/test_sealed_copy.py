@@ -39,6 +39,9 @@ class Graph:
         self.config = dict(EPHEMERAL if config is None else config)
         self.stuck, self.down = set(stuck), down
         self.calls = []                # the entity queries run, by name
+        # a load rebuilds every text index the snapshot names; `sticky` ones fail to drop
+        self.text = {"episode_content", "node_name_and_summary", "community_name", "edge_name_and_fact"}
+        self.sticky = set()
 
     def session(self):
         return self
@@ -55,6 +58,13 @@ class Graph:
         return fn(self)
 
     def run(self, q, **kw):
+        if q == "SHOW INDEX INFO":
+            return Rows(Rec(**{"index type": f"label_text (name: {n})"}) for n in sorted(self.text))
+        if q.startswith("DROP TEXT INDEX "):
+            name = q.split()[-1]
+            if name not in self.sticky:
+                self.text.discard(name)
+            return Rows()
         if q == "SHOW CONFIG":
             return Rows(Rec(name=k, current_value=v) for k, v in self.config.items())
         for kind in ("edge", "episode"):
@@ -277,3 +287,19 @@ def test_a_tool_whose_call_a_pass_ran_through_is_refused(monkeypatch):
         return "x"
     monkeypatch.setattr(profiles, "copy_gate", lambda: passes[0] or (_ for _ in ()).throw(SC.NotClean("reloaded")))
     assert profiles.guard("recall", profiles.FILTER)(gone)("t") == profiles.COPY_REFUSAL
+
+
+def test_the_pass_drops_the_text_indexes_a_copy_does_not_read(sealed):
+    """episode_content, node_name_and_summary and community_name: only Graphiti's own search reads them, which a copy
+    does not run; their files hold the sealed texts as loaded. recall's edge_name_and_fact stays."""
+    g = _loaded()
+    SC.run_pass(sealed, g)
+    assert g.text == {"edge_name_and_fact"}
+
+
+def test_a_text_index_that_will_not_drop_fails_the_pass(sealed):
+    g = _loaded()
+    g.sticky = {"episode_content"}
+    with pytest.raises(SC.NotClean, match="episode_content"):
+        SC.run_pass(sealed, g)
+    assert g.marks == [] and not os.path.exists(os.path.join(sealed, SC.PASS_FILE))

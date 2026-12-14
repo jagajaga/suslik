@@ -15,7 +15,8 @@ before graph-tools starts, and after each seal pass):
 0. if nothing was sealed since the last pass, the copy still holds that pass's mark node (no reload since) and none
    of the sealed keys is in it, there is nothing to do: the pass ends there, and graph-tools keeps its caches;
 1. otherwise its previous mark (`sealed/copy-pass.json`) is removed first, so graph-tools refuses while it runs;
-2. Memgraph must be ephemeral (above), or nothing happens;
+2. Memgraph must be ephemeral (above), or nothing happens; then the text indexes nothing on a copy reads
+   (UNUSED_TEXT_INDEXES) are dropped, with their files, and checked gone;
 3. every key in the sealed store (`sealed/sealed.db`; all of them, whatever their state) is deleted from the copy, in
    one transaction with what it says about people and things (docs/CIRCLES.md §11): an entity a sealed item touched
    (an end of a sealed fact, or one a sealed conversation mentions) loses its summary and its name embedding, which
@@ -39,6 +40,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 
@@ -92,6 +94,36 @@ def loud_query(label: str, every: bool = False) -> str:
     """Counts the `label` nodes in $ids (`every`: of all) that still have a summary or a name embedding."""
     match = f"MATCH (n:{label})" if every else f"UNWIND $ids AS u MATCH (n:{label} {{uuid: u}})"
     return f"{match} WHERE n.summary <> '' OR n.name_embedding IS NOT NULL RETURN count(n) AS n"
+
+
+# The text indexes nothing reads on a copy: only Graphiti's own search uses them (graphiti_memgraph/search.py, through
+# graphiti-mcp and graphiti-proxy, which a copy does not run). graph-tools's recall ranks with edge_name_and_fact, kept.
+# A load rebuilds every index the snapshot names; the pass drops these at once: their files hold every text of the
+# copy as loaded, sealed ones included (an index keeps a deleted text in its files until it merges them).
+UNUSED_TEXT_INDEXES = ("episode_content", "node_name_and_summary", "community_name")
+_TEXT_INDEX = re.compile(r"_text \(name: ([^)]+)\)$")
+
+
+def text_indexes(session) -> set:
+    """The names of the text indexes this Memgraph has (SHOW INDEX INFO: 'label_text (name: episode_content)')."""
+    out = set()
+    for r in session.run("SHOW INDEX INFO"):
+        m = _TEXT_INDEX.search(str(r.data().get("index type", "")))
+        if m:
+            out.add(m.group(1))
+    return out
+
+
+def drop_unused_text_indexes(driver) -> list[str]:
+    """Drops UNUSED_TEXT_INDEXES where they are, and checks that none is left. Raises NotClean."""
+    with driver.session() as s:
+        here = sorted(text_indexes(s) & set(UNUSED_TEXT_INDEXES))
+        for name in here:
+            s.run(f"DROP TEXT INDEX {name}").consume()
+        left = sorted(text_indexes(s) & set(UNUSED_TEXT_INDEXES))
+    if left:
+        raise NotClean(f"text indexes still there after the drop: {', '.join(left)}")
+    return here
 
 
 class NotClean(Exception):
@@ -174,6 +206,7 @@ def run_pass(sealed_dir: str, driver, *, require_ephemeral: bool = True, clock=t
         problems = ephemeral_problems(driver)
         if problems:
             raise NotClean("this Memgraph could write a deletion to disk: " + "; ".join(problems))
+    drop_unused_text_indexes(driver)             # first: their files hold the sealed texts as loaded
     stats = {"edge": 0, "episode": 0, "blanked": 0, "dropped": 0, "unknown": 0}
     touched, dropped = set(), set()
     # what else they wrote summaries into: the sagas of sealed conversations, the communities of touched entities

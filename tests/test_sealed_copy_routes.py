@@ -101,6 +101,8 @@ INDEXES = ["CREATE INDEX ON :Entity(uuid)", "CREATE INDEX ON :Episodic(uuid)", "
            "CREATE EDGE INDEX ON :HAS_MEMBER(uuid)",
            "CREATE TEXT EDGE INDEX edge_name_and_fact ON :RELATES_TO(group_id, name, fact)",
            "CREATE TEXT INDEX episode_content ON :Episodic(group_id, content, source, source_description)",
+           "CREATE TEXT INDEX node_name_and_summary ON :Entity(group_id, name, summary)",
+           "CREATE TEXT INDEX community_name ON :Community(group_id, name)",
            f"CREATE VECTOR INDEX entity_name_embedding ON :Entity(name_embedding) WITH CONFIG {VECTOR}",
            f"CREATE VECTOR EDGE INDEX edge_fact_embedding ON :RELATES_TO(fact_embedding) WITH CONFIG {VECTOR}"]
 
@@ -193,6 +195,7 @@ class Copy:
                 self._locked(t)
         with self.driver.session() as s:
             s.execute_write(tx)
+            _indexes(s)                              # a load rebuilds every index the snapshot names
 
     @staticmethod
     def _locked(t):
@@ -234,9 +237,19 @@ class Copy:
         with self.driver.session() as s:
             facts = [r[0] for r in s.run('CALL text_search.search_edges("edge_name_and_fact", $q, {limit: 10}) '
                                          "YIELD edge RETURN edge.uuid", q=f"data.fact:{word}")]
+            if "episode_content" not in SC.text_indexes(s):
+                return facts
             eps = [r[0] for r in s.run('CALL text_search.search("episode_content", $q) YIELD node RETURN node.uuid',
                                        q=f"data.content:{word}")]
         return facts + eps
+
+
+def _indexes(s):
+    for q in INDEXES:
+        try:
+            s.run(q).consume()
+        except Exception:  # noqa: BLE001 - already there
+            pass
 
 
 def _clear(t):
@@ -299,11 +312,7 @@ def copy(tmp_path_factory):
         n = s.run("MATCH (n) RETURN count(n) AS c").single()["c"]
         if n > 1000:
             pytest.skip(f"refusing: {n} nodes — not a scratch database")
-        for q in INDEXES:
-            try:
-                s.run(q).consume()
-            except Exception:  # noqa: BLE001 - already there
-                pass
+        _indexes(s)
     cdir = tmp_path_factory.mktemp("circles")
     _defs(cdir)
     _labels(cdir)
@@ -347,9 +356,10 @@ def copy(tmp_path_factory):
     sys.modules.pop("server", None)
     with driver.session() as s:
         s.execute_write(_clear)
-        for name in ("entity_name_embedding", "edge_fact_embedding"):
+        for q in ["DROP VECTOR INDEX entity_name_embedding", "DROP VECTOR INDEX edge_fact_embedding"] + [
+                f"DROP TEXT INDEX {n}" for n in ("edge_name_and_fact", *SC.UNUSED_TEXT_INDEXES)]:
             try:
-                s.run(f"DROP VECTOR INDEX {name}").consume()
+                s.run(q).consume()
             except Exception:  # noqa: BLE001 - not there
                 pass
     driver.close()
@@ -425,7 +435,25 @@ def test_the_text_index_has_no_sealed_word_after_the_pass(copy):
     assert copy.text_search("zanthrix") == [F_LOCK, E_LOCK]        # the copy as loaded has them, in clear
     assert copy.serve() is None
     assert copy.text_search("zanthrix") == []
-    assert copy.text_search("quorblet") == [F_OPEN, E_OPEN]
+    assert copy.text_search("quorblet") == [F_OPEN]                 # the conversations' index is gone (below)
+
+
+def test_after_a_load_only_the_text_index_recall_reads_is_left(copy):
+    """The pass drops the text indexes nothing on a copy reads, with their files: they held every text as loaded."""
+    copy.load()
+    with copy.driver.session() as s:
+        assert SC.text_indexes(s) >= {"edge_name_and_fact", *SC.UNUSED_TEXT_INDEXES}
+    assert copy.serve() is None
+    with copy.driver.session() as s:
+        assert SC.text_indexes(s) == {"edge_name_and_fact"}
+
+
+def test_recall_still_ranks_by_the_text_index_after_the_pass(copy):
+    """graph-tools's recall puts the facts edge_name_and_fact finds first, by score, before its substring scan's."""
+    copy.load()
+    assert copy.serve() is None
+    rows = copy.server.ENG._fulltext_rows(["quorblet"], 10)
+    assert [r["uuid"] for r in rows] == [F_OPEN] and rows[0]["score"] > 0
 
 
 def _entities(copy, label="Entity") -> dict:
