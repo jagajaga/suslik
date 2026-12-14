@@ -934,10 +934,13 @@ class Gate:
                 self._recheck(kind, item, ctx, now, v)
             except Refuse as r:
                 log(f"refused at the slot: {r.why} ({notice_code(r)})")
-                self._take_back(ask_id, ctx)
-                self.notify_refused(item, r)
+                with self.store.tx():            # taken back and desk-core told, or neither
+                    self._take_back(ask_id, ctx)
+                    self.notify_refused(item, r)
                 continue
-            self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
+            with self.store.tx():                # released, and desk-core told it went (it then drops the question)
+                self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
+                self.enqueue("sent", {"type": "sent", "ask": ask_id})
             n += 1
         return n
 

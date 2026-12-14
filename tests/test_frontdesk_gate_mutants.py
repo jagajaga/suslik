@@ -185,9 +185,15 @@ MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
     ("chains that cannot be read refuse at the slot", "gate.py",
      "            if v.state is None or not v.marks_ok:\n                break",
      "            if False:\n                break"),
+    ("desk-core never told an answer went", "gate.py",
+     '                self.enqueue("sent", {"type": "sent", "ask": ask_id})\n', ""),
+    ("taken back at the slot without the notice in the same transaction", "gate.py",
+     "                with self.store.tx():            # taken back and desk-core told, or neither\n"
+     "                    self._take_back(ask_id, ctx)\n                    self.notify_refused(item, r)",
+     "                self._take_back(ask_id, ctx)\n                self.notify_refused(item, r)"),
     ("no notice for a slot's refusal", "gate.py",
-     "                self._take_back(ask_id, ctx)\n                self.notify_refused(item, r)",
-     "                self._take_back(ask_id, ctx)"),
+     "                    self._take_back(ask_id, ctx)\n                    self.notify_refused(item, r)",
+     "                    self._take_back(ask_id, ctx)"),
 ]]
 OUTBOUND = "test_frontdesk_gate_outbound.py"
 MUTANTS += [(what, file, text, repl, OUTBOUND) for what, file, text, repl in [

@@ -88,6 +88,46 @@ def test_an_answer_shows_only_after_its_slot_let_it_go(tmp_path):
     assert now == int(deliver_at * 1000) and [r["ask"] for r in ledger] == []   # the slot's clock, not itself
 
 
+def test_desk_core_hears_once_that_an_answer_went_and_never_for_one_taken_back(tmp_path):
+    """desk-core keeps a decided ask's question and card until the gate confirms delivery ({type: "sent", ask})."""
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    w.gate.push_inbound()
+    assert not [i for i in w.core.got if i.get("type") == "sent"]          # stored is not sent
+    _at_slot(w, deliver_at)
+    w.gate.tick()
+    w.gate.push_inbound()
+    assert [i for i in w.core.got if i.get("type") == "sent"] == [{"type": "sent", "ask": ask_id}]
+    w2 = World(tmp_path / "b")
+    sess2, ask2, _, at2 = _fetched(w2)
+    w2.gate.narrow(w2.narrow("stop.all", {"on": True}), forward=False)
+    _at_slot(w2, at2)
+    w2.gate.push_inbound()
+    assert not [i for i in w2.core.got if i.get("type") == "sent"]
+
+
+def test_a_crash_at_the_slot_takes_back_and_tells_or_does_neither(tmp_path, monkeypatch):
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    w.gate.narrow(w.narrow("stop.all", {"on": True}), forward=False)
+
+    class Crash(BaseException):
+        pass
+
+    def dies(item, r):
+        raise Crash()
+    monkeypatch.setattr(w.gate, "notify_refused", dies)
+    w.clock.t = deliver_at
+    try:
+        w.gate.tick()
+    except Crash:
+        pass
+    assert w.gate.store.one("SELECT 1 FROM pending WHERE ask=?", (ask_id,))     # rolled back: still to be checked
+    monkeypatch.undo()
+    w.gate.tick()
+    assert _taken_back(w, sess, ask_id) == [{"type": "refused", "ask": ask_id, "code": "gate_stop_all"}]
+
+
 def test_stop_all_after_the_fetch_holds_the_answer_back(tmp_path):
     w = World(tmp_path)
     sess, ask_id, ask, deliver_at = _fetched(w)
