@@ -8,10 +8,15 @@ asker page gets it and checks it (stack/public/asker/lib.js, under node when the
   2. with the owner's switch on, an automatic answer leaves at the digest's release moment, never at a slot, and the
      page verifies its envelope and labels it;
   3. the same automatic answer after the owner switches it off on the direct path is refused, and the page sees what
-     it sees for a "no": the same states at the same times.
+     it sees for a "no": the same states at the same times;
+  4. a day signer run that changes nothing, before the owner approves or before the gate fetches the approval (a
+     restart), loses nothing: desk-core reads the flag at decision time, and on the gate's refusal notice sends the
+     same signed decision again with fresh rows.
 
-Needs desk-core (frontdesk/core_*.py) and the senders' check (frontdesk/sender.py); skipped without either. The clock
-is the test's: desk-core and desk-gate read the same invented time. Invented names, ids and keys only."""
+The release store is written by the real day signer and desk-export (frontdesk/daysign.py, frontdesk/export.py), and
+each round runs desk-core's own clock. Needs desk-core, the senders' check and the two writers; skipped without any of
+them. The clock is the test's: desk-core and desk-gate read the same invented time. Invented names, ids and keys
+only."""
 from __future__ import annotations
 
 import datetime as dt
@@ -44,17 +49,6 @@ ORIGIN = f"https://{HOST}"
 CIRCLE, PERSON, ASKER = "tc_AAAAAAAA", "pe_AAAAAAAA", "as_AAAAAAAA"
 RANGE = {"from": "2027-01-20", "to": "2027-01-22"}
 CALENDAR = "cal-mine@example.test"
-
-# Two seams keep every answer in: desk-gate mounts only days-head/ of the day signer's output (never days/ and its
-# rows, compose.yml), but frontdesk/daysign.py writes its head only to days/head.json, so the senders' check refuses
-# with no_head; and desk-core keeps a card's flag as drafted (none, while the day signer has not yet answered the
-# request the draft made) until the next digest, so an approval before it carries no flag and is refused (flagged).
-# And a day signer run that changes nothing, between the draft and the approval (the card's flag) or between the
-# approval and desk-gate's fetch (the rows), leaves the item older than the newest head (older_than_head).
-# These must fail until all are fixed, and an unexpected pass fails the run.
-pytestmark = pytest.mark.xfail(strict=True, raises=AssertionError,
-                               reason="no day head in days-head/; a card's flag not redrafted when it arrives; an item "
-                                      "older than a newer head from a run that changed nothing")
 
 
 class NoGraph:
@@ -214,6 +208,7 @@ class Front:
         self.gate.poll_outbound(wait_s=0)                  # a long poll: an item reaches the gate as it is composed
         self.gate.tick()
         self.release_store()                               # the day signer's next run answers desk-core's flags
+        S.tick(self.desk)                                  # desk-core's clock (every 5 s): a card whose flag came redrafts
 
     # -- the asker's browser, on the gate's HTTP
     def http(self, method, path, body=None, cookie=None):
@@ -338,6 +333,11 @@ def test_a_day_signer_run_that_changes_nothing_never_loses_an_approved_answer(fr
         front.release_store()                              # desk-gate restarting: it fetches after the run
     front.gate.push_inbound()
     front.gate.poll_outbound(wait_s=0)
+    if window == "between the approval and the fetch":
+        assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0   # older: refused
+        front.gate_round()                                 # the notice to desk-core, and the answer sent again
+        sent = [json.loads(r["item"]) for r in front.desk.db.q("SELECT item FROM outbound")]
+        assert sum(i.get("type") == "answer" and i.get("ask") == ask_id for i in sent) == 2, sent
     assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 1, \
         "an approved answer was lost to a day signer run that changed nothing"
 
