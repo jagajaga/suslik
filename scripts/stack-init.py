@@ -158,7 +158,7 @@ def public_caddyfile(values: dict[str, str], modules: set[str] = frozenset()) ->
                                           "EDGE_UPSTREAM": edge_upstream(values.get("STACK_NET", "")),
                                           "FEDERATION": fed, "FEDERATION_SITE": fed_site,
                                           # federation's public listener: its pinned address on desk-public
-                                          "FED_UPSTREAM": f"{net}.236:8460"}, set())
+                                          "FED_UPSTREAM": f"{net}.237:8460"}, set())
 
 
 def edge_upstream(stack_net: str) -> str:

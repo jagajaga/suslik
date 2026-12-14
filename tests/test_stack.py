@@ -1818,7 +1818,7 @@ def test_federation_gets_its_own_name_or_a_path_and_only_json_without_script():
     site = render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="fed.alex.example")
     assert "fed.alex.example {" in site.splitlines() and "{{" not in site
     own = site[site.index("fed.alex.example {"):]
-    assert "reverse_proxy 10.213.7.236:8460" in own and "respond 404" in own and "suslik-gateway" not in own
+    assert "reverse_proxy 10.213.7.237:8460" in own and "respond 404" in own and "suslik-gateway" not in own
     main = site[:site.index("fed.alex.example {")]
     assert "handle /federation/v1/*" not in main
     path = render({"suslik", "federation"})
@@ -1830,7 +1830,7 @@ def test_federation_gets_its_own_name_or_a_path_and_only_json_without_script():
                      "Content-Security-Policy \"sandbox; default-src 'none'\"", "-Service-Worker-Allowed", "max_size 64KB"):
             assert want in block, want
     assert "federation" not in render({"suslik", "federation"}, PUBLIC_EDGE_MODE="setup")
-    assert "10.77.3.236:8460" in render({"suslik", "federation"}, STACK_NET="10.77.3")
+    assert "10.77.3.237:8460" in render({"suslik", "federation"}, STACK_NET="10.77.3")
     with pytest.raises(ValueError):
         render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="fed.example/../x")
     # the setup page's own render passes no modules

@@ -1030,7 +1030,7 @@ services:
     read_only: true
     environment:
       FEDERATION_ENDPOINT: https://${FEDERATION_PUBLIC_NAME:-federation-name-not-set.invalid}/federation/v1
-      FED_PUBLIC_LISTEN: ${STACK_NET:-10.213.7}.236:8460
+      FED_PUBLIC_LISTEN: ${STACK_NET:-10.213.7}.237:8460
       FED_LOCAL_LISTEN: ${STACK_NET:-10.213.7}.228:8461
       FED_LOCAL_BEARER_FILE: /keys/federation-local/bearer
       FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
@@ -1067,7 +1067,7 @@ services:
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.228
       desk-public:
-        ipv4_address: ${STACK_NET:-10.213.7}.236
+        ipv4_address: ${STACK_NET:-10.213.7}.237
 
   # desk-egress (docs/CIRCLES.md §4): the front desk's and federation's only way out. stack/cxegress/proxy.py in its
   # static mode: one bearer per client, each with its own allowlist; every resolved address must be public, and the
