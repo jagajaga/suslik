@@ -222,20 +222,24 @@ jobs:
         run: scripts/dev setup-e2e unit
       # The asker page (tests/asker-page): its checks against the protocol's vectors, and the page in Chromium with a
       # virtual authenticator against a real desk-gate on a stand, which needs the front desk's locked requirements.
+      # pip's cache of this job alone: the CI server's runners share one HOME.
+      - name: A pip cache of this job
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: A virtualenv for the asker page's stand
         run: |
-          python -m venv "$RUNNER_TEMP/asker-venv"
-          "$RUNNER_TEMP/asker-venv/bin/python" -m pip install -q --require-hashes -r frontdesk/requirements.txt
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q --require-hashes -r frontdesk/requirements.txt
       - name: node --test tests/asker-page
         timeout-minutes: 5
         env:
           E2E_REQUIRE_BROWSER: "1"
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
           ASKER_SHOTS: ${{ runner.temp }}/asker-shots
-        run: ASKER_PYTHON="$RUNNER_TEMP/asker-venv/bin/python" node --test tests/asker-page/*.test.mjs
+        run: ASKER_PYTHON="$RUNNER_TEMP/venv/bin/python" node --test tests/asker-page/*.test.mjs
       - name: Save the Playwright browser cache (main only; pull requests read main's)
         if: github.event_name != 'pull_request' && steps.cache-restore-the-playwright-browser.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
