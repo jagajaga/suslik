@@ -145,7 +145,7 @@ export const SERVICE_GROUPS = [
     services: [
       { id: 'linkedin', title: 'LinkedIn', blurb: "The assistant reads your LinkedIn and acts there when you ask, signed in as you. LinkedIn's terms do not allow automated access, so your account takes that risk.",
         how: 'guide', keys: [], guide: `${SERVICES_DOCS}examples/owner-modules/linkedin/README.md` },
-      { id: 'logins', title: 'Password manager', blurb: 'The assistant signs in to sites with your saved logins (Proton Pass or Bitwarden), and pays or books only after you approve with a code.',
+      { id: 'logins', title: 'Password manager', blurb: 'The assistant signs in to sites with your saved logins (Proton Pass), and pays or books only after you approve with a code.',
         how: 'guide', keys: [], guide: `${SERVICES_DOCS}modules/logins.md` },
     ],
   },

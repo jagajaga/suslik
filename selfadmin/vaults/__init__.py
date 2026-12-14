@@ -17,8 +17,12 @@ DEFAULT = "protonpass"
 # name -> "module:Class" (imported only when used)
 REGISTRY = {
     "protonpass": "protonpass:ProtonPass",
-    "bitwarden": "bitwarden:Bitwarden",
     "fake": "fake:FakeVault",
+}
+
+# name -> why it is gone: an instance.env that still names one fails with this, not "unknown"
+REMOVED = {
+    "bitwarden": "Bitwarden was removed from Suslik's core; use an add-on for it, or LOGINS_PROVIDER=protonpass",
 }
 
 
@@ -27,6 +31,8 @@ def names(include_test: bool = False) -> list:
 
 
 def provider_class(name: str) -> type:
+    if name in REMOVED:
+        raise NotAvailable(f"{REMOVED[name]} (LOGINS_PROVIDER={name})")
     if name not in REGISTRY:
         raise NotAvailable(f"unknown password manager {name!r} (LOGINS_PROVIDER); known: {', '.join(REGISTRY)}")
     module, cls = REGISTRY[name].split(":")

@@ -1404,6 +1404,22 @@ service; every minute this server takes them (`POST /v1/connectors/addon-message
 each in the Inbox as "From your add-on <title>" (`kind: "addon"`, target Settings ▸ Connections). Links whose host is
 not one of the add-on's own are replaced by "[link removed]" before they get here. They never go into a chat.
 
+### Add your add-on (a chat that makes one)
+
+"Add your add-on" on the Add-ons screen opens a new chat in which the owner describes what he wants and the bot makes
+it (src/addon-chat.js).
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/v1/addons/chat` | none | `Chat` (as `POST /api/v1/chats` answers) with `chatId` (the same number as `id`). Owner only (403 for anyone else). Each call makes a new chat; send `Idempotency-Key` so a retried tap gets the same one |
+
+The chat is named "New add-on" (his own name replaces it) and starts with one Suslik message, already read:
+"Hey! Describe what you want, and I'll make it an add-on: maybe a new connection, maybe a new function." It is in
+`GET /api/v1/chats` at once and a `chat` event goes to his devices. Open it by `chatId` and let him write; the apps never
+hold the greeting text themselves. With his first message the bot is told, unseen, that the chat came from "Add your
+add-on" and that his message is an add-on request: it uses the `addons` skill (a function that runs on its own) or the
+`connectors` skill (a new connection), and the result is the usual proposal he approves in the app (above).
+
 ### Extensions (every service in one shape)
 
 Every service is an extension: one description (`connectors/catalog/<id>/connector.json`, his own in

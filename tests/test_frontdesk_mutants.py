@@ -72,7 +72,9 @@ def run_copy(tmp_path, tests):
     shutil.copy(tmp_path / "frontdesk_kit.py", tmp_path / "tests" / "frontdesk_kit.py")
     for f in ("proto.py", "chains.py"):
         shutil.copy(tmp_path / f, tmp_path / "frontdesk" / f)
-    env = {**os.environ, "PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"}
+    # the copy runs only its own file: never the outer run's selection or shard (PYTEST_ADDOPTS, PYTEST_SHARD)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+    env.update({"PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"})
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
                            str(tmp_path), "-c", os.devnull, str(tmp_path / "tests" / tests)], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=300)

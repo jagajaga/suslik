@@ -47,6 +47,7 @@ import argparse
 import asyncio
 import base64
 import concurrent.futures
+import hmac
 import http
 import importlib.util
 import ipaddress
@@ -295,6 +296,7 @@ class Refused(Exception):
 class Grant:
     def __init__(self, domains: list[str], expires: float):
         self.domains, self.expires = domains, expires
+        self.max_tunnels = MAX_TUNNELS
         self.log: list[dict] = []
         self.active = 0
         self.tunnels: dict[asyncio.StreamWriter, tuple[str, asyncio.StreamWriter]] = {}
@@ -492,6 +494,13 @@ class Proxy:
             self._grants[token] = Grant(domains, expires)
         return {"ok": True}
 
+    def _auth(self, values: list[str]) -> str | None:
+        """The key of the grant a request's Proxy-Authorization names: here, a run's token."""
+        return token_of(values)
+
+    def _allowed(self, host: str, grant: Grant) -> bool:
+        return host_allowed(host, grant.domains)
+
     def _live(self, token: str | None) -> Grant | None:
         grant = self._grants.get(token) if token else None
         return grant if grant and grant.expires > self._clock() else None
@@ -545,7 +554,7 @@ class Proxy:
                 raise Refused(400, "bad request")
             if name.strip().lower() == "proxy-authorization":
                 auth.append(value)
-        token = token_of(auth)
+        token = self._auth(auth)
         grant = self._live(token)
         raw_host, _, port = target.rpartition(":")
         host = host_name(raw_host) if method == "CONNECT" else None
@@ -563,11 +572,11 @@ class Proxy:
             refuse(403, "port not allowed")
         if host is None:
             refuse(403, "not a host name")
-        if not host_allowed(host, grant.domains):
+        if not self._allowed(host, grant):
             refuse(403, "not approved")
         if self._closing:
             refuse(503, "shutting down")
-        if grant.active >= MAX_TUNNELS:
+        if grant.active >= grant.max_tunnels:
             refuse(403, "too many connections")
         grant.active += 1
         try:
@@ -590,7 +599,7 @@ class Proxy:
             up_r, up_w = await asyncio.wait_for(self._connect(addrs[0], PORT), CONNECT_TIMEOUT)
         except (OSError, TimeoutError):
             refuse(502, "connect failed")
-        if self._live(token) is not grant or not host_allowed(host, grant.domains):
+        if self._live(token) is not grant or not self._allowed(host, grant):
             cut(up_w)                                         # revoked, expired or narrowed while we dialled
             raise Refused(407, "token not accepted")
         grant.tunnels[writer] = (host, up_w)
@@ -625,7 +634,7 @@ class Proxy:
         finally:
             # still listed while it flushes, so a revoke, expiry or shutdown can cut it meanwhile
             try:
-                if self._live(token) is grant and host_allowed(host, grant.domains):
+                if self._live(token) is grant and self._allowed(host, grant):
                     await finish(writer, up_w)
             finally:
                 cut(writer)
@@ -675,6 +684,104 @@ class Proxy:
         await asyncio.gather(one(client_r, up_w), one(up_r, client_w))
 
 
+# ── desk-egress: the static mode ─────────────────────────────────────────────────────────────────
+CLIENT_RE = re.compile(r"[a-z][a-z0-9-]{0,40}")
+ANY_PUBLIC_HOST = "*"
+
+
+class StaticProxy(Proxy):
+    """desk-egress (the circles design, §4 and §13): the same CONNECT proxy with fixed clients instead of per-run grants.
+    Each client has its own bearer (a file stack-init.py makes) and its own host list, set at start and never changed
+    from outside: desk-llm-proxy the model provider's API host, desk-gate the Web Push hosts the owner's setting names,
+    federation (phase 4) `*`, any public host. A client authenticates with
+    `Proxy-Authorization: Basic base64("<client>:" + bearer)`. Every address check of the run mode holds: after DNS,
+    pinned, and never a private, loopback, link-local, CGNAT, unique-local, IPv4-mapped, stack or refused address.
+    There is no control socket."""
+
+    def __init__(self, clients: dict[str, tuple[str, list[str]]], stack_net: str, max_tunnels=None, **kw):
+        super().__init__("", stack_net, **kw)
+        self._bearers: dict[str, str] = {}
+        for name, (bearer, hosts) in clients.items():
+            if not CLIENT_RE.fullmatch(name) or name == "run" or not TOKEN_RE.fullmatch(bearer or ""):
+                raise ValueError(f"client {name!r}: a name of lowercase letters (not `run`, the run mode's) and a "
+                                 "bearer of 32 or more url-safe characters")
+            if bearer in self._bearers.values():
+                raise ValueError(f"client {name!r}: two clients share a bearer")
+            domains = [ANY_PUBLIC_HOST] if hosts == [ANY_PUBLIC_HOST] else [grant_domain(h, self.psl) for h in hosts]
+            self._bearers[name] = bearer
+            self._grants[name] = Grant(domains, float("inf"))
+        for name, n in (max_tunnels or {}).items():
+            if name not in self._grants or isinstance(n, bool) or not isinstance(n, int) or not 0 < n <= MAX_CLIENTS:
+                raise ValueError(f"--max-tunnels {name}: a client of this proxy and a number from 1 to {MAX_CLIENTS}")
+            self._grants[name].max_tunnels = n
+
+    def command(self, line: bytes):
+        """No control socket here, and nothing may grant, widen, cut or read a static client: every request is
+        answered as for a token this proxy does not know."""
+        return {"error": "unknown token"}
+
+    def _auth(self, values: list[str]) -> str | None:
+        if len(values) != 1:
+            return None
+        scheme, _, cred = values[0].strip().partition(" ")
+        if scheme.lower() != "basic":
+            return None
+        try:
+            user, sep, bearer = base64.b64decode(cred.strip(), validate=True).decode("ascii").partition(":")
+        except ValueError:
+            return None
+        want = self._bearers.get(user)
+        if not sep or want is None or not hmac.compare_digest(bearer.encode(), want.encode()):
+            return None
+        return user
+
+    def _allowed(self, host: str, grant: Grant) -> bool:
+        return grant.domains == [ANY_PUBLIC_HOST] or host_allowed(host, grant.domains)
+
+    async def start(self, host: str, port: int):
+        listener = await asyncio.start_server(self._client, host, port, limit=MAX_HEAD)
+        self._servers = [None, listener]
+        self.port = listener.sockets[0].getsockname()[1]
+
+    async def close(self, grace: float | None = None):
+        self._closing = True
+        for server in self._servers[1:]:
+            server.close()
+        deadline = time.monotonic() + (SHUTDOWN_GRACE if grace is None else grace)
+        while self._tunnels and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        for client_w, up_w in list(self._tunnels.items()):
+            cut(client_w)
+            cut(up_w)
+        for w in list(self._clients):
+            cut(w)
+        tasks = [t for t in self._tasks if t is not asyncio.current_task()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=1)
+        self._servers = []
+        self._dns.shutdown(wait=False, cancel_futures=True)
+
+
+def static_clients(bearers: list[list[str]], allows: list[list[str]]) -> dict[str, tuple[str, list[str]]]:
+    """--bearer NAME FILE and --allow NAME HOST... into {name: (bearer, hosts)}. A client with no host reaches
+    nothing and is left out; `*` must stand alone."""
+    out: dict[str, tuple[str, list[str]]] = {}
+    hosts: dict[str, list[str]] = {}
+    for name, *rest in allows:
+        hosts.setdefault(name, []).extend(h for item in rest for h in item.split() if h)
+    for name, path in bearers:
+        with open(path, encoding="ascii") as f:
+            bearer = f.read().strip()
+        hs = hosts.get(name, [])
+        if ANY_PUBLIC_HOST in hs and hs != [ANY_PUBLIC_HOST]:
+            raise ValueError(f"client {name}: `*` stands alone")
+        if hs:
+            out[name] = (bearer, hs)
+    return out
+
+
 # ── the command line ─────────────────────────────────────────────────────────────────────────────
 def parse_args(argv):
     ap = argparse.ArgumentParser(prog="cx-egress", description="The connector sandbox's egress proxy.")
@@ -684,9 +791,19 @@ def parse_args(argv):
     ap.add_argument("--refuse", action="append", default=[], metavar="CIDR",
                     help="an extra network never to connect to (repeatable): the host's own public addresses")
     ap.add_argument("--heartbeat", help="file touched every 30 s while the proxy runs")
+    ap.add_argument("--static", action="store_true",
+                    help="desk-egress: fixed clients (--bearer, --allow) instead of a control socket")
+    ap.add_argument("--bearer", nargs=2, action="append", default=[], metavar=("CLIENT", "FILE"),
+                    help="static mode: a client's bearer file (repeatable)")
+    ap.add_argument("--allow", nargs="+", action="append", default=[], metavar="CLIENT HOST",
+                    help="static mode: the hosts a client may reach (repeatable; `*` is any public host)")
+    ap.add_argument("--max-tunnels", nargs=2, action="append", default=[], metavar=("CLIENT", "N"),
+                    help=f"static mode: a client's cap on open tunnels (default {MAX_TUNNELS})")
     ap.add_argument("--check", metavar="HEARTBEAT", help="exit 0 if this heartbeat file is fresh, else 1")
     args = ap.parse_args(argv)
-    if args.check is None and not (args.control and args.stack_net):
+    if args.check is None and args.static and not args.stack_net:
+        ap.error("--stack-net is required")
+    if args.check is None and not args.static and not (args.control and args.stack_net):
         ap.error("--control and --stack-net are required")
     for cidr in args.refuse:
         try:
@@ -705,9 +822,20 @@ def check(path: str) -> int:
 
 async def serve(args) -> None:
     host, _, port = args.listen.rpartition(":")
-    proxy = Proxy(args.control, args.stack_net, refuse=args.refuse)
+    if args.static:
+        caps = {}
+        for name, n in args.max_tunnels:
+            if not n.isdigit():
+                raise SystemExit(f"--max-tunnels {name}: N is a number")
+            caps[name] = int(n)
+        proxy = StaticProxy(static_clients(args.bearer, args.allow), args.stack_net, refuse=args.refuse,
+                            max_tunnels=caps)
+        where = f"clients {', '.join(sorted(proxy._bearers)) or 'none'}"
+    else:
+        proxy = Proxy(args.control, args.stack_net, refuse=args.refuse)
+        where = f"control {args.control}"
     await proxy.start(host, int(port))
-    print(f"cx-egress: listening on {host}:{proxy.port}, control {args.control}, {len(proxy.refuse)} extra "
+    print(f"cx-egress: listening on {host}:{proxy.port}, {where}, {len(proxy.refuse)} extra "
           f"refused network(s), public suffix list {'loaded' if proxy.psl else 'MISSING: wildcards refused'}",
           file=sys.stderr, flush=True)
     stop = asyncio.Event()

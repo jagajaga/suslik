@@ -56,6 +56,12 @@ def test_route_extraction_reads_the_gateway_and_the_meetings_service():
     ("    android: done\n    mac: done\n    ios: missing\n    ios_by_design: \"never\"\n", False),  # so is by_design
     ("    android: missing\n    mac: missing\n    ios: missing\n    android_deferred: \"%s\"\n    mac_deferred: \"%s\"\n"
      "    ios_deferred: \"%s\"\n" % (A, M, M), False),  # on no app
+    ("    android: missing\n    mac: missing\n    ios: missing\n    android_deferred: \"%s\"\n    mac_deferred: \"%s\"\n"
+     "    ios_deferred: \"%s\"\n    gateway: \"POST /x\"\n" % (A, M, M), True),  # the apps are building it on the server's route
+    ("    android: missing\n    mac: missing\n    ios: missing\n    android_deferred: \"%s\"\n    mac_deferred: \"%s\"\n"
+     "    gateway: \"POST /x\"\n" % (A, M), False),  # building, but one app has no issue
+    ("    android: missing\n    mac: missing\n    ios: platform_specific\n    platform_specific: \"x\"\n"
+     "    android_deferred: \"%s\"\n    mac_deferred: \"%s\"\n    gateway: \"POST /x\"\n" % (A, M), False),  # on no app, ever
     ("    android: done\n    mac: done\n", False),  # no ios
     ("    android: done\n    mac: done\n    ios: done\n    gateway: \"GET /x, /y\"\n", False),  # no method
 ])

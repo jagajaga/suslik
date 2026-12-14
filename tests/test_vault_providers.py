@@ -2,7 +2,7 @@
 """Conformance suite for password managers (docs/LOGIN_PROVIDERS.md).
 
 Every provider in `selfadmin/vaults/REGISTRY` runs the same tests against a fake of its own
-command-line tool (`tests/fixtures/fake-pass-cli`, `tests/fixtures/fake-bw`) holding the same
+command-line tool (`tests/fixtures/fake-pass-cli`) holding the same
 TEST world: two logins in the allowed vault (one with a one-time code), and one login for the
 same site in ANOTHER vault/collection/folder that the account can also see.
 
@@ -115,70 +115,6 @@ class ProtonHarness(Harness):
         return [os.path.join(self.dir, n) for n in ("fake-vault.json", "pat")]
 
 
-class BitwardenHarness(Harness):
-    name = "bitwarden"
-    restrict = "collection"
-    SESSION = "c2Vzc2lvbi1rZXktZm9yLXRlc3RzLW9ubHk+/=="
-    extra_secrets = (SESSION, "Master-Passw0rd-test", "apikey-secret-test-value")
-    COL, OTHER_COL, FOLDER, OTHER_FOLDER = ("c0000000-0000-4000-8000-000000000001", "c0000000-0000-4000-8000-000000000002",
-                                            "f0000000-0000-4000-8000-000000000001", "f0000000-0000-4000-8000-000000000002")
-
-    def __init__(self, mp):
-        super().__init__(mp)
-        mp.setenv("LOGINS_PROVIDER", "bitwarden")
-        mp.setenv("LOGINS_BW_CLI", os.path.join(FIX, "fake-bw"))
-        mp.setenv("LOGINS_BW_RESTRICT", self.restrict)
-        mp.delenv("LOGINS_BW_SERVER", raising=False)
-        self.home = os.path.join(self.dir, "bitwarden")
-        os.makedirs(os.path.join(self.home, "appdata"), mode=0o700, exist_ok=True)
-
-    def ids(self):
-        return {"rec": "a0000000-0000-4000-8000-000000000001", "shop": "a0000000-0000-4000-8000-000000000002",
-                "outside": "a0000000-0000-4000-8000-000000000003"}
-
-    @staticmethod
-    def _item(iid, spec, collection, folder, org="o1", **more):
-        login = {"username": spec["username"], "password": spec["password"], "totp": spec.get("totp_secret"),
-                 "uris": [{"match": None, "uri": u} for u in spec["urls"]]}
-        return {"object": "item", "id": iid, "type": 1, "name": spec["title"], "organizationId": org,
-                "folderId": folder, "collectionIds": [collection] if collection else [], "reprompt": 0,
-                "deletedDate": None, "login": login, **more}
-
-    def items(self):
-        i = self.ids()
-        return [self._item(i["rec"], REC, self.COL, self.FOLDER), self._item(i["shop"], SHOP, self.COL, self.FOLDER),
-                self._item(i["outside"], OUTSIDE, self.OTHER_COL, self.OTHER_FOLDER)]
-
-    def write(self, signed_in=True, noisy=False, items=None, **more):
-        data = {"email": "server.account@example.org", "master": self.extra_secrets[1],
-                "apikey": {"id": "user.test-client", "secret": self.extra_secrets[2]}, "paid": True,
-                "noisy": noisy, "organizations": [{"id": "o1", "name": "Family"}],
-                "collections": [{"id": self.COL, "organizationId": "o1", "name": "Bot"},
-                                {"id": self.OTHER_COL, "organizationId": "o1", "name": "Other"}],
-                "folders": [{"id": self.FOLDER, "name": "Bot"}, {"id": self.OTHER_FOLDER, "name": "Other"}],
-                "items": items if items is not None else self.items(), **more}
-        with open(os.path.join(self.home, "fake-bw.json"), "w") as f:
-            json.dump(data, f)
-        with open(os.path.join(self.home, "appdata", "fake-state.json"), "w") as f:
-            json.dump({"auth": signed_in, "server": None, "session": self.SESSION if signed_in else ""}, f)
-        if signed_in:
-            base.write_private(os.path.join(self.home, "session"), self.SESSION + "\n")
-        else:
-            base.remove(os.path.join(self.home, "session"))
-
-    def calls_path(self):
-        return os.path.join(self.home, "fake-calls.log")
-
-    def fixtures(self):
-        return [os.path.join(self.home, "fake-bw.json"), os.path.join(self.home, "appdata", "fake-state.json"),
-                os.path.join(self.home, "session")]
-
-
-class BitwardenFolderHarness(BitwardenHarness):
-    variant = "folder"
-    restrict = "folder"
-
-
 class FakeHarness(Harness):
     name = "fake"
 
@@ -199,7 +135,7 @@ class FakeHarness(Harness):
         return [os.path.join(self.dir, "fake-provider.json")]
 
 
-HARNESSES = [ProtonHarness, BitwardenHarness, BitwardenFolderHarness, FakeHarness]
+HARNESSES = [ProtonHarness, FakeHarness]
 
 
 @pytest.fixture(params=HARNESSES, ids=lambda h: h.name + (f"-{h.variant}" if h.variant else ""))
@@ -243,6 +179,13 @@ def test_an_unknown_provider_is_a_typed_error(monkeypatch):
     monkeypatch.setenv("LOGINS_PROVIDER", "keepass-not-yet")
     with pytest.raises(vaults.NotAvailable):
         vaults.get()
+
+
+def test_a_removed_provider_says_so_and_points_at_an_add_on(monkeypatch):
+    monkeypatch.setenv("LOGINS_PROVIDER", "bitwarden")       # an instance.env written before it was removed
+    with pytest.raises(vaults.NotAvailable, match="Bitwarden was removed.*add-on"):
+        vaults.get()
+    assert "bitwarden" not in vaults.REGISTRY and "bitwarden" not in vaults.names(True)
 
 
 def test_the_assistant_cannot_choose_the_password_manager():
@@ -380,9 +323,8 @@ def test_the_tool_runs_in_an_environment_built_from_nothing(h, monkeypatch):
     for e in seen:
         assert "UNRELATED_HOST_SECRET" not in e and set(e) >= {"PATH", "HOME"}
         assert set(e) <= {"PATH", "HOME", "NO_COLOR", "LANG", "PROTON_PASS_SESSION_DIR", "PROTON_PASS_KEY_PROVIDER",
-                          "PROTON_PASS_DISABLE_TELEMETRY", "PASS_LOG_LEVEL", "PROTON_PASS_PERSONAL_ACCESS_TOKEN",
-                          "BITWARDENCLI_APPDATA_DIR", "BW_NOINTERACTION", "BW_SESSION"}
-    for key in ("BW_SESSION", "PROTON_PASS_PERSONAL_ACCESS_TOKEN"):
+                          "PROTON_PASS_DISABLE_TELEMETRY", "PASS_LOG_LEVEL", "PROTON_PASS_PERSONAL_ACCESS_TOKEN"}
+    for key in ("PROTON_PASS_PERSONAL_ACCESS_TOKEN",):
         assert key not in os.environ
 
 
@@ -446,106 +388,6 @@ def test_the_service_says_why_when_the_host_is_not_signed_in(served):
     _, r = send(served.env, "login", {"origin": "https://www.rec.us"})
     assert r["state"] == "failed" and not served.env.fb.ops("login")
     assert not leaks(json.dumps(r), served)
-
-
-# ----------------------------------------------------------------------------- Bitwarden specifics
-
-@pytest.fixture
-def bw(env, monkeypatch):
-    harness = BitwardenHarness(monkeypatch)
-    harness.write()
-    harness.env = env
-    return harness
-
-
-def test_bitwarden_leaves_out_deleted_reprompt_and_non_login_items(bw):
-    i = bw.ids()
-    extra = [BitwardenHarness._item("d0000000-0000-4000-8000-000000000001", REC, bw.COL, bw.FOLDER, deletedDate="2026-01-01"),
-             BitwardenHarness._item("d0000000-0000-4000-8000-000000000002", REC, bw.COL, bw.FOLDER, reprompt=1),
-             BitwardenHarness._item("d0000000-0000-4000-8000-000000000003", REC, bw.COL, bw.FOLDER, type=2)]
-    bw.write(items=bw.items() + extra)
-    p = P()
-    assert {s["item_id"] for s in p.list_sites("Bot")} == {i["rec"], i["shop"]}
-    for it in extra:
-        with pytest.raises(vaults.ItemNotFound):
-            p.get_credentials("Bot", it["id"])
-
-
-def test_bitwarden_finds_the_collection_by_id_and_refuses_an_ambiguous_name(bw, monkeypatch):
-    monkeypatch.setenv("LOGINS_VAULT", bw.COL)
-    assert len(P().list_sites(bw.COL)) == 2
-    data = json.load(open(os.path.join(bw.home, "fake-bw.json")))
-    data["collections"].append({"id": "c0000000-0000-4000-8000-000000000009", "organizationId": "o2", "name": "Bot"})
-    json.dump(data, open(os.path.join(bw.home, "fake-bw.json"), "w"))
-    with pytest.raises(vaults.VaultNotFound):
-        P().list_sites("Bot")
-    monkeypatch.setenv("LOGINS_BW_ORGANIZATION", "Family")
-    assert len(P().list_sites("Bot")) == 2
-
-
-def test_bitwarden_computes_a_plain_code_without_a_paid_plan(bw):
-    bw.write(paid=False)
-    assert P().get_credentials("Bot", bw.ids()["rec"]).totp in codes_now(REC["totp_secret"])
-
-
-def test_bitwarden_folder_mode_says_it_is_weaker(bw, monkeypatch):
-    monkeypatch.setenv("LOGINS_BW_RESTRICT", "folder")
-    assert "whole vault" in P().status().detail
-    monkeypatch.setenv("LOGINS_BW_RESTRICT", "everything")
-    with pytest.raises(vaults.ProviderError):
-        P().list_sites("Bot")
-
-
-def test_bitwarden_refuses_a_session_on_another_server(bw, monkeypatch):
-    monkeypatch.setenv("LOGINS_BW_SERVER", "https://vault.example.org")
-    with pytest.raises(vaults.ProviderError):
-        P().list_sites("Bot")
-
-
-def _answers(monkeypatch, *values):
-    it = iter(values)
-    monkeypatch.setattr("builtins.input", lambda prompt="": next(it))
-    import selfadmin.vaults.bitwarden as bwmod
-    monkeypatch.setattr(bwmod.getpass, "getpass", lambda prompt="": next(it))
-
-
-@pytest.mark.parametrize("how", ["password", "apikey"])
-def test_bitwarden_sign_in_keeps_the_session_in_a_private_file_and_prints_nothing(bw, monkeypatch, capfd, how):
-    bw.write(signed_in=False, two_factor_secret="KRSXG5CTMVRXEZLU")
-    if how == "password":
-        code = approval.totp("KRSXG5CTMVRXEZLU", int(time.time() // 30))
-        _answers(monkeypatch, "server.account@example.org", bw.extra_secrets[1], code)
-        args = []
-    else:
-        _answers(monkeypatch, "user.test-client", bw.extra_secrets[2], bw.extra_secrets[1])
-        args = ["--apikey"]
-    assert P().login(args) == 0
-    path = os.path.join(bw.home, "session")
-    key = open(path).read().strip()
-    assert os.stat(path).st_mode & 0o777 == 0o600 and os.stat(bw.home).st_mode & 0o777 == 0o700
-    out, err = capfd.readouterr()
-    assert key not in out + err and not leaks(out + err, bw)
-    assert key not in bw.calls() and not leaks(bw.calls(), bw)
-    assert not [n for n in os.listdir(bw.home) if n.startswith(".pw-")]       # the password file is gone
-    assert P().status().signed_in and len(P().list_sites("Bot")) == 2
-    P().logout()
-    assert not os.path.exists(path) and not P().status().signed_in
-
-
-def test_bitwarden_sign_in_with_a_wrong_password_stores_nothing(bw, monkeypatch, capfd):
-    bw.write(signed_in=False)
-    _answers(monkeypatch, "server.account@example.org", "wrong-password", "")
-    assert P().login([]) == 1
-    assert not os.path.exists(os.path.join(bw.home, "session"))
-    assert not [n for n in os.listdir(bw.home) if n.startswith(".pw-")]
-
-
-def test_plain_totp_secrets_and_uris():
-    from selfadmin.vaults.bitwarden import totp_from_secret
-    assert totp_from_secret("JBSWY3DPEHPK3PXP") in codes_now("JBSWY3DPEHPK3PXP")
-    assert totp_from_secret("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&issuer=y") in codes_now("JBSWY3DPEHPK3PXP")
-    assert totp_from_secret("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=8") == ""
-    assert totp_from_secret("steam://ABCDEF") == "" and totp_from_secret("") == ""
 
 
 def test_error_messages_are_one_printable_line():
