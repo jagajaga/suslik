@@ -762,6 +762,8 @@ class Desk:
         first_day = manifest["obj"]["from"] if manifest else self.today(r["tz"]).isoformat()
         prior = self.ledger_days(person, now - self.audit_days * DAY_MS)
         first = self.db.one("SELECT 1 FROM released WHERE person_id=?", person) is None
+        # §8.4: ready once the owner has sent this person one standard answer, the proof an automatic one carries
+        proof = group or first or self.has_approval(person)
         risk, parts, rows_used, quotes_by_n = [], [], {}, {}
         circle = v.circle_of(person)
         for n, a in enumerate((parse or {}).get("asks") or []):
@@ -806,7 +808,7 @@ class Desk:
         body = None
         if parts and all(p["status"] == "draft" for p in parts):
             body = self.render_body(parse, None, policy, quotes_by_n, first_day, rows_used, rel, r)
-        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held)
+        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held, proof)
         widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
@@ -986,7 +988,7 @@ class Desk:
         return [q for _, _, q in scored[:3]]
 
     @staticmethod
-    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None) -> str:
+    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None, proof=True) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
@@ -1007,6 +1009,8 @@ class Desk:
             return "blocking"
         if first:
             return "first_ask"
+        if not proof:
+            return "no_approval"                 # answered before, but never with a standard (template) answer
         if any(p["reason"] == "today" for p in parts):
             return "today"
         pol = v.circles.get(circle, {}).get("policy") or {}
@@ -1026,6 +1030,10 @@ class Desk:
             return {"person": person, "intent": p["intent"], "contour": None, "precision": nxt, "was": was,
                     "once_ok": True}
         return None
+
+    def has_approval(self, person: str) -> bool:
+        import core_decide as D                  # core_decide imports this module
+        return D.load_approval(self, person) is not None
 
     def redraft(self, person: str | None = None) -> int:
         q = "SELECT id FROM asks WHERE state='open'" + (" AND person=?" if person else "")

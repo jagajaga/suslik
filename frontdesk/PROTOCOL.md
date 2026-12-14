@@ -482,8 +482,10 @@ without its page leaf. desk-core picks the newest owner-signed `asks.decide` or 
 leaf has `do: "send"`, a kind other than `refusal`, and `to.person` equal to this answer's person, and that carries
 no owner words in clear: a template send without an added sentence (an owner body never outlives its ask, §7.6). It
 keeps that one beside the open asks (`desk-open/approved/<person>.json`, never backed up). With none, there is no
-automatic answer: the ask stays a card, counted under `fell_back` as `no_approval`. `approved` is
-not part of the bind.
+automatic answer: the ask stays a card, counted under `fell_back` as `no_approval`, and the card is not ready, its
+`ready_reason` `no_approval` (CIRCLES.md §8.4; the line `reason.no_approval` says automatic answers to the person
+start after one standard answer). Once a decision keeps a proof, the person's cards that read `no_approval`, and no
+others, are drafted again. `approved` is not part of the bind.
 
 The sender sends one only when all of these hold:
 

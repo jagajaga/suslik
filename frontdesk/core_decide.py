@@ -90,6 +90,9 @@ def decide(desk: Desk, signed: dict) -> dict:
     for s in senders:
         res = _one(desk, env, s, pages, checked, batch, signed)
         results.append(res)
+    for person in sorted({r["person"] for r in (desk.db.one("SELECT person FROM asks WHERE id=?", x["ask"])
+                                                 for x in results if x["state"] == "queued") if r}):
+        redraft_unproved(desk, person)
     applied = desk.apply(signed, checked) if checked["changes"] and results[0]["state"] == "queued" else \
         {"records": [], "heads": dict(desk.state().heads), "marks": desk.marks()}
     return {"results": results, "applied": applied}
@@ -482,6 +485,17 @@ def keep_approval(desk: Desk, person: str, dec: dict) -> None:
     if old is not None and old["env"]["ts"] > approved["env"]["ts"]:
         return
     CH.write_atomic(_approval_path(desk, person), json.dumps(approved, ensure_ascii=False).encode(), mode=0o600)
+
+
+def redraft_unproved(desk: Desk, person: str) -> None:
+    """Once the person has a proof, their cards that read no_approval (§8.4) are drafted again. Run after a whole
+    decision, so no card signed in the same envelope changes under it; no other card is touched."""
+    if load_approval(desk, person) is None:
+        return
+    for x in desk.db.q("SELECT id FROM asks WHERE state='open' AND person=?", person):
+        lc = desk.load_card(x["id"])
+        if lc is not None and lc[0].get("ready_reason") == "no_approval":
+            desk.draft_and_sign(x["id"])
 
 
 def load_approval(desk: Desk, person: str) -> dict | None:

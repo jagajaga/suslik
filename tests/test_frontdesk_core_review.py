@@ -1195,6 +1195,89 @@ def test_an_automatic_answer_carries_the_newest_send_the_owner_signed_to_that_pe
                        "cosig"}
 
 
+def _send_owner_words(kit, a, canon):
+    """The owner answers ask `a` in his own words, checked by draft-check first."""
+    import os
+    import compkey
+    import chains as CH
+    import proto as P
+    sha = P.dhash({"text": canon})
+    kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": NOW}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
+    S.tick(kit.desk)
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon,
+                                                 extra={"body": {"text": canon}, "check": P.dhash(verdict)}))
+    assert out["results"][0]["state"] == "queued", out
+
+
+def test_a_person_whose_only_sends_carry_owner_words_gets_no_automatic_answer(kit):
+    """The proof never keeps the owner's own words (§7.6): a person whose every send carried an added sentence has no
+    proof, so the next answer falls back with no_approval; one planted on disk is refused all the same. The proofs
+    sit under desk-open/, which the backup excludes."""
+    import os
+
+    import compkey
+    import chains as CH
+    import core_decide as DD
+    import proto as P
+    a = ready_ask(kit)
+    _send_owner_words(kit, a, "Sorry, I am away with Jordan Placeholder then.")
+    (it,) = answers(kit, a)
+    path = DD._approval_path(kit.desk, kit.person)
+    assert not os.path.exists(path) and DD.load_approval(kit.desk, kit.person) is None
+    assert os.path.commonpath([path, kit.desk.open_dir]) == kit.desk.open_dir    # under desk-open/: never backed up
+    dec = it["decision"]
+    for kind in ("template", "owner"):                                 # a template with an added sentence too
+        sender = dict(dec["sender"], leaf=dict(dec["sender"]["leaf"], kind=kind))
+        CH.write_atomic(path, json.dumps({"C": dec["C"], "env": dec["env"], "sender": sender,
+                                          "sig": dec["sig"]}).encode())
+        assert DD.load_approval(kit.desk, kit.person) is None, kind    # planted: still not a proof (the last stays)
+    second = another_day(kit)
+    card = kit.card(second)[0]
+    assert card["ready"] is False and card["ready_reason"] == "no_approval"     # §8.4: and the card says why
+    auto_on(kit)
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", second)["state"] == "open"
+    assert opened_summary(kit)["fell_back"] == [{"ask": second, "person": kit.person, "reason": "no_approval"}]
+    root = os.path.join(os.path.dirname(__file__), "..", "frontdesk")
+    with open(os.path.join(root, "core_words.json"), encoding="utf-8") as f:
+        core = json.load(f)
+    with open(os.path.join(root, "vectors", "words.json"), encoding="utf-8") as f:
+        apps = json.load(f)["langs"]
+    for lang in ("en", "ru"):                                           # one line, the same wherever it is read
+        line = core[lang]["reason.no_approval"]
+        assert "{person}" in line and apps[lang]["ready.no_approval"] == apps[lang]["reason.no_approval"] == line
+    assert core["en"]["reason.no_approval"] == ("Automatic answers to {person} start after you send them one "
+                                                "standard answer.")
+    third = another_day(kit, day="2027-01-21", text="And on the 21st?")  # one standard answer, and it is ready
+    (s, out), _ = kit.decide(kit.decision_leaves(third))
+    assert out["results"][0]["state"] == "queued", out
+    assert DD.load_approval(kit.desk, kit.person) is not None
+    assert kit.card(second)[0]["ready_reason"] != "no_approval"
+
+
+def test_a_first_standard_answer_redrafts_only_the_cards_waiting_on_it(kit):
+    """Sending a no_approval card's template is the proof; the person's other open cards that were not waiting on it
+    keep the card the owner may be about to sign."""
+    import core_decide as DD
+    a = ready_ask(kit)
+    _send_owner_words(kit, a, "Sorry, I am away then.")
+    kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": "2027-01-21", "to": "2027-01-21"})])
+    mine, s, out = kit.ask(text="Answer this one yourself, please.", owner_only=True)
+    assert s == 200, out
+    kit.desk.process_pending()
+    second = another_day(kit)
+    assert kit.card(second)[0]["ready_reason"] == "no_approval"
+    before = kit.card(mine)[0]
+    assert before["ready_reason"] == "owner_only"
+    (s, out), _ = kit.decide(kit.decision_leaves(second))
+    assert out["results"][0]["state"] == "queued", out
+    assert DD.load_approval(kit.desk, kit.person) is not None
+    assert kit.card(mine)[0]["id"] == before["id"]
+
+
 def test_no_proof_for_this_person_means_no_automatic_answer(kit):
     """Another person's decision is never the proof, and with none for this person the answer is a card."""
     import os
