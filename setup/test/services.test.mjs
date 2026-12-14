@@ -3,7 +3,7 @@
 // "skip all"; Continue waits until each one is decided; what is connected goes to the server as keys, what is left for
 // the app as CONNECT_IN_APP, which the server knows (suslik/src/setup-notices.js); every row is THE service row.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { CHECKED_KEYS, CONNECT_IN_APP_KEY, IN_APP, SERVICES, SERVICE_GROUPS, connectInAppValue, googleRedirectUri, googleSigninLink,
@@ -20,18 +20,49 @@ const all = (decision) => Object.fromEntries(SERVICES.map((s) => [s.id, decision
 test('every service Suslik connects to is listed once, grouped, and every key the page asks for belongs to one', () => {
   const ids = SERVICES.map((s) => s.id);
   assert.deepEqual(ids, ['gmail', 'calendar', 'contacts', 'drive', 'maps', 'telegram', 'whatsapp', 'bot', 'slack', 'oura', 'garmin',
-    'elevenlabs', 'flights', 'deepseek', 'tailnet']);
+    'elevenlabs', 'flights', 'deepseek', 'fireflies', 'obsidian', 'linkedin', 'logins', 'tailnet']);
   assert.equal(new Set(ids).size, ids.length);
   assert.deepEqual([...new Set(SERVICES.flatMap((s) => s.keys))].sort(), [...KEY_NAMES].sort(), 'keys.js KEY_NAMES, each in a service');
   for (const g of SERVICE_GROUPS) assert.ok(g.title && g.blurb && g.services.length, g.id);
-  for (const s of SERVICES) assert.ok(s.title && s.blurb && ['key', 'app', 'google'].includes(s.how), s.id);
-  // left out on purpose (services.js says why): no meeting notes, Fireflies, Obsidian or LinkedIn on a page-made server
-  assert.doesNotMatch(JSON.stringify(SERVICE_GROUPS), /meeting|fireflies|obsidian|linkedin/i);
+  for (const s of SERVICES) assert.ok(s.title && s.blurb && ['key', 'app', 'google', 'guide'].includes(s.how), s.id);
+  // a module the apps cannot add yet links to its guide, a document of this repository, as the Inbox item does
+  for (const s of SERVICES.filter((x) => x.how === 'guide')) {
+    const path = s.guide.replace('https://github.com/jagajaga/suslik/blob/main/', '');
+    assert.ok(existsSync(join(repo, path)), `${s.id}: ${path}`);
+    assert.equal(CONNECT_IN_APP[s.id].target, s.guide, s.id);
+    assert.equal(safeLink(s.guide), s.guide, s.id);
+  }
+});
+
+// What else Suslik connects to, from where it is defined: every connector of the catalog and every one the apps show,
+// every module of the installer that connects an account of the owner's, and every owner-module example. A new one
+// fails here until it is a service (or, for a module that connects no account, named in NOT_A_SERVICE).
+const MODULE_SERVICE = { sync: 'obsidian', telegram: 'telegram', whatsapp: 'whatsapp', gmail: 'gmail', calendar: 'calendar',
+  meetings: 'fireflies', garmin: 'garmin', tailnet: 'tailnet', logins: 'logins' };
+const NOT_A_SERVICE = ['auth', 'media', 'people', 'proactive', 'backup', 'selfadmin', 'suslik'];
+test('every connector, account module and owner-module example Suslik has is a service on the step', () => {
+  const ids = new Set(SERVICES.map((s) => s.id));
+  const dirs = (d) => readdirSync(join(repo, d), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  for (const id of [...dirs('connectors/catalog'), ...dirs('connectors/shown'), ...dirs('docs/examples/owner-modules')]) {
+    assert.ok(ids.has(id), `${id} is not on the services step`);
+  }
+  const installer = readFileSync(join(repo, 'scripts/installer.py'), 'utf8');
+  const body = installer.slice(installer.indexOf('\nMODULES: dict[str, dict] = {'));
+  const modules = [...body.slice(0, body.indexOf('\n}\n')).matchAll(/^ {4}"([a-z]+)": \{/gm)].map((m) => m[1]);
+  assert.ok(modules.length > 10, 'read the installer\'s modules');
+  for (const m of modules) {
+    if (NOT_A_SERVICE.includes(m)) continue;
+    assert.ok(Object.hasOwn(MODULE_SERVICE, m) && ids.has(MODULE_SERVICE[m]), `module ${m} is not on the services step`);
+  }
 });
 
 test('the services left for the app are the ones the server makes an Inbox item for, and each opens its own page', () => {
   assert.deepEqual([...IN_APP].sort(), Object.keys(CONNECT_IN_APP).sort());
-  for (const id of IN_APP) assert.match(CONNECT_IN_APP[id].target, /^suslik:\/\/settings\/[a-z0-9-]+$/, id);
+  for (const id of IN_APP) {
+    // a module run by commands on the server has no page in the apps: its item says the commands
+    if (serviceSpec(id).how === 'guide') assert.equal(CONNECT_IN_APP[id].guide, true, id);
+    else assert.match(CONNECT_IN_APP[id].target, /^suslik:\/\/settings\/[a-z0-9-]+$/, id);
+  }
   assert.deepEqual(KEYS_MADE, [CONNECT_IN_APP_KEY]);
 });
 
@@ -86,7 +117,7 @@ test('Connect on a key service waits for its key; a key of the wrong shape is re
 
 test('a checked key is connected only once the provider took it; refused and unchecked say so', () => {
   const base = { decisions: { elevenlabs: 'connect' }, values: { ELEVENLABS_API_KEY: 'sk_abc' } };
-  assert.deepEqual(CHECKED_KEYS, ['ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY']);
+  assert.deepEqual(CHECKED_KEYS, ['ELEVENLABS_API_KEY', 'DEEPSEEK_API_KEY', 'FIREFLIES_API_KEY']);
   let s = servicesModel(base).services.find((x) => x.id === 'elevenlabs');
   assert.equal(s.state, 'todo');
   assert.equal(s.checking, true, 'not asked yet counts as checking');

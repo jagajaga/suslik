@@ -75,16 +75,26 @@ export function isIos (userAgent) {
   return /\b(iPhone|iPad|iPod)\b/.test(String(userAgent || ''));
 }
 
-export function pairPage ({ origin, code, userAgent = '' }) {
+/** The experimental instance's apps (docs/CHANNELS.md): their own Android package and link scheme ("Suslik Exp"). */
+export const EXPERIMENTAL_SUFFIX = '.exp';
+export const EXPERIMENTAL_SCHEME = 'suslik-exp';
+
+export function pairPage ({ origin, code, userAgent = '', experimental = false, basePath = '' }) {
   const c = normalizeCode(code);
   if (!CODE_RE.test(c)) {
     return shell('Suslik pairing', `<h1>This link is incomplete</h1>
 <p>The pairing code is missing or mistyped. Scan the code on your setup page again, or ask for a new one.</p>`);
   }
   const server = encodeURIComponent(origin);
-  const intent = `intent://pair?server=${server}&code=${c}#Intent;scheme=suslik;package=${ANDROID_PACKAGE};S.browser_fallback_url=${encodeURIComponent(APK_URL)};end`;
-  const appLink = `suslik://pair?server=${server}&code=${c}`;
-  const iphoneApp = TESTFLIGHT_URL ? `<a class="button quiet" href="${esc(TESTFLIGHT_URL)}">Get the iPhone app</a>` : `<p class="note">${esc(IPHONE_INVITE_TEXT)}</p>`;
+  // An experimental instance pairs the separate "Suslik Exp" apps: their package and scheme, and the Android app this
+  // server serves itself (its exp- build); the Mac app comes from its exp- releases, the iPhone one is not out yet.
+  const pkg = experimental ? ANDROID_PACKAGE + EXPERIMENTAL_SUFFIX : ANDROID_PACKAGE;
+  const apk = experimental ? `${origin}${basePath}/app/suslik.apk` : APK_URL;
+  const mac = experimental ? 'https://github.com/jagajaga/suslik-mac/releases?q=exp-' : MAC_URL;
+  const intent = `intent://pair?server=${server}&code=${c}#Intent;scheme=suslik;package=${pkg};S.browser_fallback_url=${encodeURIComponent(apk)};end`;
+  const appLink = `${experimental ? EXPERIMENTAL_SCHEME : 'suslik'}://pair?server=${server}&code=${c}`;
+  const iphoneApp = experimental ? '<p class="note">Suslik Exp for iPhone is not out yet.</p>'
+    : TESTFLIGHT_URL ? `<a class="button quiet" href="${esc(TESTFLIGHT_URL)}">Get the iPhone app</a>` : `<p class="note">${esc(IPHONE_INVITE_TEXT)}</p>`;
   // No time on it: the setup page's code lasts until the first device pairs (a day at most), an app's own 15 minutes.
   const note = '<p class="note">Just installed the app? Come back here and tap Open in Suslik again.</p>';
   if (isIos(userAgent)) {
@@ -103,8 +113,8 @@ ${note}`);
 <a class="button quiet" href="${esc(appLink)}">Open on iPhone or Mac</a>
 <section class="more">
 <h2>No app yet</h2>
-<a class="button quiet" href="${esc(APK_URL)}">Get the Android app</a>
-<a class="button quiet" href="${esc(MAC_URL)}">Get the Mac app</a>
+<a class="button quiet" href="${esc(apk)}">Get the Android app</a>
+<a class="button quiet" href="${esc(mac)}">Get the Mac app</a>
 ${iphoneApp}
 </section>
 ${note}`);
@@ -118,11 +128,12 @@ export function messagePage ({ title, heading, text, button = null }) {
 }
 
 /** Digital Asset Links for the app's link handling, signed with the release certificate (or `certSha256`; '' = none). */
-export function assetLinks (certSha256 = ANDROID_CERT_SHA256) {
+export function assetLinks (certSha256 = ANDROID_CERT_SHA256, { experimental = false } = {}) {
   const cert = String(certSha256 || '').trim();
   if (!cert) return [];
   return [{
     relation: ['delegate_permission/common.handle_all_urls'],
-    target: { namespace: 'android_app', package_name: ANDROID_PACKAGE, sha256_cert_fingerprints: [cert] },
+    target: { namespace: 'android_app', package_name: experimental ? ANDROID_PACKAGE + EXPERIMENTAL_SUFFIX : ANDROID_PACKAGE,
+      sha256_cert_fingerprints: [cert] },
   }];
 }

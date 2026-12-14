@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# An experimental instance beside a main one on the same machine (docs/CHANNELS.md "The experimental instance beside
+# a normal one"). scripts/stack adds this file only with the module on and EXPERIMENTAL_OF_DATA_DIR set: the main
+# instance's DATA_DIR, which this instance reads and never writes. Its own settings (config/instance.env of its own
+# checkout) name everything it writes: its own COMPOSE_PROJECT_NAME, STACK_NET, DATA_DIR, STATE_DIR,
+# OPENCLAW_CONFIG_DIR and SETUP_STATE_DIR, never the main instance's. Also needed:
+#   EXPERIMENTAL_OF_ASSISTANT_DIR  the main instance's OPENCLAW_CONFIG_DIR (its people registry, read-only)
+#   EXPERIMENTAL_GATEWAY_PORT      the loopback port the machine's front door reaches the gateway on
+#
+# Only memgraph, graph-tools and suslik-gateway run. Every other service that would start is given a profile
+# nothing switches on, so a plain `scripts/stack up -d` starts no assistant, scheduler, job, feeder or proxy here.
+x-off: &off
+  profiles: !override ["experimental-off"]
+
+services:
+  # The main instance's graph, loaded from its newest snapshot: the snapshot directory is mounted read-only, and
+  # this Memgraph writes no durability file at all (no write-ahead log, no periodic snapshot, none on exit), so its
+  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes are
+  # rebuilt in its own data directory.
+  memgraph:
+    command:
+      - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-4608}
+      - --telemetry-enabled=false
+      - --log-level=WARNING
+      - --also-log-to-stderr=true
+      - --storage-properties-on-edges=true
+      - --data-recovery-on-startup=true
+      - --storage-wal-enabled=false
+      - --storage-snapshot-interval-sec=0
+      - --storage-snapshot-on-exit=false
+      - --storage-parallel-schema-recovery=true
+      - --storage-recovery-thread-count=2
+      - --query-execution-timeout-sec=600
+    volumes:
+      - ${EXPERIMENTAL_OF_DATA_DIR:?}/memgraph/data/snapshots:/var/lib/memgraph/snapshots:ro
+    # no swap: the machine's belongs to the main instance; the kernel picks this one first if memory runs out
+    mem_limit: ${MEMGRAPH_MEM_LIMIT:-5g}
+    memswap_limit: ${MEMGRAPH_MEM_LIMIT:-5g}
+    oom_score_adj: 1000
+    cpus: 2
+
+  graph-tools:
+    volumes:
+      - ${EXPERIMENTAL_OF_DATA_DIR:?}/home/.local/state/suslik/roster:/roster:ro
+      - ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry:/people-db:ro
+      - ${EXPERIMENTAL_OF_DATA_DIR:?}/home/.local/state/suslik/connectors/_registry:/connectors:ro
+      # the vault's raw-text index, in this instance's own DATA_DIR instead of a Docker volume
+      - ${DATA_DIR:?}/graph-tools/rawindex:/rawindex
+    mem_limit: 1g
+    memswap_limit: 1g
+    oom_score_adj: 1000
+    cpus: 1
+
+  suslik-gateway:
+    environment:
+      # the experimental apps' builds only (suslik/src/app-releases.js)
+      SUSLIK_APP_CHANNEL: experimental
+      SUSLIK_TELEGRAM_MIRROR: "0"
+    ports:
+      - "127.0.0.1:${EXPERIMENTAL_GATEWAY_PORT:?}:8000"
+    memswap_limit: 512m
+    oom_score_adj: 1000
+    cpus: 1
+
+  openclaw-gateway: *off
+  graphiti-mcp: *off
+  graphiti-proxy: *off
+  graph-tools-proxy: *off
+  scheduler: *off
+  docker-proxy: *off
+  embedder: *off
+  suslik-connect: *off
+  cx-egress: *off
+  connectors-proxy: *off
+  public-edge: *off
+  setup-status: *off

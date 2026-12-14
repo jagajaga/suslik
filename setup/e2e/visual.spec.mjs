@@ -102,10 +102,14 @@ async function signInEarly(page) {
 const BACKUP_KEY = 'K7M2 QX9P A1B2 C3D4 E5F6 G7H8 J9K2 L3M4';
 const GOOGLE_LINK = SERVER_URL + '/api/v1/connect/google/from-setup?t=' + 'A'.repeat(43);
 
-// Check token: the page checks a typed token by itself once typing stops, and the button goes with that check; a
-// click that finds it gone is no failure (the region showing is what the callers wait for).
+// Check token: the page checks a typed token by itself once typing stops (20 characters or more), and the button goes
+// with that check; a button already gone is no failure (the region showing is what the callers wait for). The click is
+// the button's own, at once: WebKit on a busy CI box took 3 to 7 s to perform a pointer click, and the 3 s limit that
+// was then ignored left a short token (DigitalOcean's here) never checked (CI, 13 Dec). Nothing is left waiting that
+// could click the button later, when a test comes back to this step.
 async function checkToken(page) {
-  await page.getByTestId('cloud-check').click({ timeout: 3_000 }).catch(() => {});
+  const check = page.getByTestId('cloud-check');
+  if (await check.count()) await check.evaluate((b) => b.click(), null, { timeout: 1_000 }).catch(() => {});
 }
 
 async function cloudCard(page) {
@@ -120,6 +124,16 @@ async function cloudCard(page) {
 
 const BACKUP_ON = { state: 'on', where: 'a Hetzner Storage Box', first: 'ok', message: null,
   media: 'Photos and files from your chats are kept in the same Storage Box, encrypted.' };
+
+// Connect or Skip on a service row, pressed in the page, and the row saying so. A pointer click waits for the page to
+// hold still: WebKit on a busy CI box took 5 to 7 s to get there, the install card above had grown meanwhile, the
+// press landed beside the button and nothing was decided (CI, 13 Dec). These states picture the rows, not the pointer
+// (flow.spec.mjs and services.spec.mjs click them for real).
+async function decideService(page, testid) {
+  const b = page.getByTestId(testid);
+  await b.evaluate((el) => el.click());
+  await expect(b).toHaveAttribute('aria-pressed', 'true');
+}
 
 async function created(page, statuses) {
   await ready(page, await mockAll(page, { ip: IP, statuses }));
@@ -284,20 +298,35 @@ const STATES = {
   },
   'services-open': async (page) => {
     await created(page, [status(['done', 'done', 'done', 'running'])]);
-    await page.getByTestId('service-gmail-connect').click();
+    await decideService(page, 'service-gmail-connect');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
-    await page.getByTestId('service-whatsapp-connect').click();
+    await decideService(page, 'service-whatsapp-connect');
     await page.getByTestId('more-key-whatsapp-decryption-key').fill('1234 5678');
-    await page.getByTestId('service-elevenlabs-connect').click();
+    await decideService(page, 'service-elevenlabs-connect');
     await page.getByTestId('more-key-elevenlabs-api-key').fill('sk_' + 'e1e7'.repeat(10));
-    await page.getByTestId('service-oura-skip').click();
-    await page.getByTestId('service-garmin-skip').click();
+    await decideService(page, 'service-oura-skip');
+    await decideService(page, 'service-garmin-skip');
     await expect(page.getByTestId('service-elevenlabs-state')).toHaveText(/connected/i, { timeout: 15_000 });
     await expect(page.getByText('That is not a 64-character key (0-9, a-f).')).toBeVisible();
   },
   'services-late': async (page) => {
     await created(page, [status(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'done', 'running'], { action: { kind: 'keys', late: true } })]);
     await expect(page.getByText('Suslik is installed. Finish Connect your services below', { exact: false })).toBeVisible({ timeout: 30_000 });
+  },
+  // a module the apps cannot add yet (its guide), and Fireflies with its key, connected
+  'services-guide': async (page) => {
+    await created(page, [status(['done', 'done', 'done', 'running'])]);
+    await decideService(page, 'service-obsidian-connect');
+    await decideService(page, 'service-fireflies-connect');
+    await page.getByTestId('more-key-fireflies-api-key').fill('ff-' + 'a1b2'.repeat(8));
+    await expect(page.getByTestId('service-obsidian').getByRole('link', { name: 'Open its guide' })).toBeVisible();
+    await expect(page.getByTestId('service-fireflies-state')).toHaveText(/finish in the app/i, { timeout: 15_000 });
+    await page.getByTestId('service-obsidian').scrollIntoViewIfNeeded();
+  },
+  // the server stopped waiting for the services step: what did not reach it, and how to finish each
+  'done-services': async (page) => {
+    await created(page, [status(['running']), doneStatus(SERVER_URL, {}, { late_keys: 'missed' })]);
+    await expect(page.getByTestId('done-services-left')).toBeVisible({ timeout: 60_000 });
   },
   'done-off': async (page) => {
     await ready(page, await mockAll(page, { ip: IP, statuses: [status(['running']), doneStatus(SERVER_URL, {}, {
@@ -335,10 +364,14 @@ const STATES = {
     await expect(page.getByTestId('done-saved')).toBeVisible({ timeout: 60_000 });
   },
   'done-google': async (page) => {
-    await created(page, [status(['done', 'done', 'done', 'running']), doneStatus(SERVER_URL, {}, { connect_links: { google: GOOGLE_LINK } })]);
-    await page.getByTestId('service-gmail-connect').click();
+    // the server finishes once Gmail is chosen and its client typed: a slow browser still at it when a fixed next poll
+    // said done found the services step gone (CI, 13 Dec)
+    let typed = false;
+    await created(page, () => (typed ? doneStatus(SERVER_URL, {}, { connect_links: { google: GOOGLE_LINK } }) : status(['done', 'done', 'done', 'running'])));
+    await decideService(page, 'service-gmail-connect');
     await page.getByTestId('more-key-google-oauth-client-id').fill('123-example.apps.googleusercontent.com');
     await page.getByTestId('more-key-google-oauth-client-secret').fill('GOCSPX-' + 'x'.repeat(28));
+    typed = true;
     await expect(page.getByTestId('done-google-link')).toBeVisible({ timeout: 60_000 });
   },
   'done-backup': async (page) => {

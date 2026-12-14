@@ -26,6 +26,9 @@ const LINK_PREFIXES = [
   'https://app.travelpayouts.com/profile/api-token',
   'https://my.telegram.org/apps',
   'https://platform.deepseek.com/api_keys',
+  'https://app.fireflies.ai/integrations/custom/fireflies',
+  // the guides of the modules the apps cannot add yet (services.js `guide`)
+  'https://github.com/jagajaga/suslik/blob/main/docs/',
 ];
 
 const LINKS_BAD_RE = new RegExp('[\\s\\\\\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]');

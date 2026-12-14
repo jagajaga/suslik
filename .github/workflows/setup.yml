@@ -337,7 +337,7 @@ jobs:
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-slot.sh take setup-browsers 1 5400 4200 "$RANK" >> "$GITHUB_ENV"
-      # A full run (every screen, rank 6) never keeps a pull request waiting: while it holds the slot it looks every
+      # A full run of main or the nightly (every screen, rank 6) never keeps a pull request waiting: while it holds the slot it looks every
       # 10 s for a waiter of a lower rank (scripts/ci-slot.sh outranked), and when one waits it stops its suite, gives
       # the slot back, waits its turn again and starts over. Six times at most, then it finishes regardless.
       # (On 12 Dec main's full run held the slot for 40 minutes while a pull request of the landing page waited.)
@@ -363,7 +363,9 @@ jobs:
             yielded=0
             while kill -0 "$suite" 2>/dev/null; do
               sleep 10
-              if [ "$RANK" -ge 6 ] && [ "$yields" -lt 6 ] && kill -0 "$suite" 2>/dev/null \
+              # only a run no pull request waits for stands aside: a pull request's own full run (a change to the look)
+              # that stood aside for other pull requests waited behind each of them and ran out of time (#98, 13 Dec)
+              if [ -z "$CI_SLOT_PR" ] && [ "$RANK" -ge 6 ] && [ "$yields" -lt 6 ] && kill -0 "$suite" 2>/dev/null \
                 && scripts/ci-slot.sh outranked setup-browsers "$RANK"; then
                 yields=$((yields + 1)); yielded=1
                 echo "::notice title=Browsers slot::a shorter run waits for the slot: this full run stands aside ($yields of 6) and starts again after it"

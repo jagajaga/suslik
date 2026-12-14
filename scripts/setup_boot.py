@@ -512,6 +512,8 @@ class Boot:
         self.owner: dict | None = None
         self.late_keys_done = False                   # the late round of keys is asked once per run
         self.connect_in_app = ""                      # CONNECT_IN_APP, passed on in the result
+        self.late_keys_missed = False                 # the late round timed out: result["late_keys"] = "missed"
+        self.locked = False                           # the images came from the release's images.lock
         self.settings_path = None                     # config/instance.env under root; a test points it elsewhere
         # Where backups go: decided once at the install (backup_plan), the first backup at the end (backups)
         self.s3, self.resolve = s3, resolve           # the S3 calls and the name lookup (tests fake them)
@@ -913,6 +915,7 @@ class Boot:
                 self._note_backup(**{k: v for k, v in (self.backup or {}).items() if k != "media"}, media=words)
             self._prefetched()
             if images_lock.applies(lock, settings):
+                self.locked = True
                 self._fetch_locked(lock)
             else:
                 building = settings.get("IMAGE_SOURCE", "build") == "build"
@@ -1109,6 +1112,7 @@ class Boot:
             self.wait_for("the late keys", got, LATE_KEYS_WAIT)
         except BootError:
             self._log("the late keys did not arrive; finishing without them")
+            self.late_keys_missed = True                # the done screen lists what did not arrive
         finally:
             self.setup.set_action(None)
         self.late_keys_done = True
@@ -1122,6 +1126,7 @@ class Boot:
         self._log("late keys: " + (", ".join(sorted(changed)) or "none new"))
         # the services to finish in the app, chosen while the install ran: the setting the Inbox items come from
         connect = self.set_connect_in_app(self.connect_in_app)
+        self.meetings_image()
         if not changed and not connect:
             return
         install = os.path.join(self.root, "install")
@@ -1134,6 +1139,17 @@ class Boot:
         self.command([self.stack, "up", "-d"], "restarting the services with the new keys")
         self.wait_service("suslik-gateway", True)
         self.pair_gateway()
+
+    def meetings_image(self) -> None:
+        """Fireflies chosen on the page: the meetings module's image, which a release does not pin, built here so the apps
+        can switch meeting notes on (their switch pulls nothing and builds nothing: scripts/connector.py). A server that
+        built every image has it already (_build_app_images). Not fatal: switching it on says so when it is missing."""
+        if not self.locked or "fireflies" not in status_mod.connect_ids(self.connect_in_app):
+            return
+        rc, _ = self.command([self.stack, "--profile", "meetings", "build", "meeting-sync"],
+                             "building meeting-sync (meeting notes, for Fireflies)", check=False)
+        if rc != 0:
+            self._log("meeting-sync was not built: switching meeting notes on from the apps will say so")
 
     def set_connect_in_app(self, value: str) -> bool:
         """SETUP_CONNECT_IN_APP in config/instance.env set to the services in `value` (their ids, comma-separated);
@@ -1188,6 +1204,8 @@ class Boot:
             result["key_unchecked"] = self.key_unchecked
         if self.connect_in_app:
             result["connect_in_app"] = self.connect_in_app
+        if self.late_keys_missed:
+            result["late_keys"] = "missed"
         key = self.backup_key_text(settings)
         if key:
             result["backup_key"] = key

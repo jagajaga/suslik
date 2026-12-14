@@ -35,6 +35,9 @@ connector. It decides:
 A server run from a git checkout and updated with `scripts/ship-release origin/main` is upstream by nature; set its
 channel to upstream too, so its apps follow.
 
+A third channel, **experimental**, is not a setting of a normal server but a separate instance and separate apps
+beside it: [CHANNELS.md](CHANNELS.md).
+
 ## Suslik: a release onto the server
 
 The server runs the hardened layout (`STACK_LAYOUT=hardened`, `stack/compose.yml`) from a checkout

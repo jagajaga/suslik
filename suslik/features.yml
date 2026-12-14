@@ -1143,14 +1143,13 @@ features:
   - id: connect.extensions
     title: "Settings ▸ Connections: every service as one extension, one row and one sheet per kind of sign-in (keys, token, form, owner client, device link, web sign-in), its reads line and setup link, state, runs and memory"
     android: partial
-    mac: partial
-    ios: partial
+    mac: done
+    ios: done
     gateway: "POST /api/v1/connect/more/:id, PUT /api/v1/connect/more/:id, DELETE /api/v1/connect/more/:id, POST /api/v1/connect/more/:id/oauth, POST /api/v1/connect/more/:id/token, GET /api/v1/connect/ext/:id, PUT /api/v1/connect/ext/:id, POST /api/v1/connect/ext/:id/signin, GET /api/v1/connect/ext/:id/signin, DELETE /api/v1/connect/ext/:id/signin, POST /api/v1/connect/ext/:id/signin/input, POST /api/v1/connect/ext/:id/signin/setup/:check, DELETE /api/v1/connect/ext/:id/accounts/:label, POST /api/v1/connect/ext/:id/run/:run"
     notes: "GET /api/v1/connect extensions[] and /connect/ext/:id (docs/API.md Extensions); connectors/catalog.json for the first paint; the visual check on both apps is not done yet"
-    ios_notes: "the shared SuslikUI rows and sheets (suslik-mac#36); not yet tried on a phone against a server"
+    mac_notes: "Settings ▸ Connections, the shared SuslikUI ExtensionRow and ExtensionSheet with Android's rules: read-only rows confirmed per visit, sign in again, another account, the old connector's last run"
+    ios_notes: "the same shared SuslikUI rows and sheets as the Mac, opened from Settings ▸ Connections"
     android_deferred: "jagajaga/suslik-android#25 Android: Settings: connect another device, add-on sign-in"
-    mac_deferred: "jagajaga/suslik-mac#40 Mac: passkeys and add-on sign-in"
-    ios_deferred: "jagajaga/suslik-mac#34 iPhone: Settings"
   - id: connect.custom_mcp
     title: "Add a custom MCP server"
     android: done

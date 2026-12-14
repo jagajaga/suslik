@@ -48,9 +48,19 @@ on:
   workflow_call:
     inputs:
       release:
-        description: "The full release (vX.Y.Z) or release candidate (vX.Y.Z-rcN) whose images to build, scan and push by digest"
+        description: "The full release (vX.Y.Z), release candidate (vX.Y.Z-rcN) or experimental build (exp-N) whose images to build, scan and push by digest"
         required: true
         type: string
+      cached:
+        description: "Build from the cache even though it publishes (an upstream build); a release by hand is built from scratch"
+        required: false
+        type: boolean
+        default: false
+      ref:
+        description: "The commit to build (empty: the caller's); experimental.yml runs in main's context"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -74,9 +84,12 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       publish: ${{ steps.plan.outputs.publish }}
       namespace: ${{ steps.plan.outputs.namespace }}
+      experimental: ${{ steps.plan.outputs.experimental }}
+      platforms: ${{ steps.plan.outputs.platforms }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
       - id: plan
         env:
@@ -90,6 +103,12 @@ jobs:
           # v1.2.3-rc1 / v1.2.3-rc.1 (its images go out by digest, private like every package until
           # release day; the tags job never names an rc's images, its ref has a `-`)
           if [[ "${RELEASE:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.?[0-9]+)?$ ]]; then publish=true; else publish=false; fi
+          # an experimental build (experimental.yml, docs/CHANNELS.md): published by digest too, for linux/amd64 only
+          # (it runs on one known machine) and from the build cache, in cache scopes of its own
+          if [[ "${RELEASE:-}" =~ ^exp-[0-9]+$ ]]; then experimental=true publish=true; else experimental=false; fi
+          if [ "$experimental" = true ]; then platforms=linux/amd64; else platforms=linux/amd64,linux/arm64; fi
+          echo "experimental=$experimental" >> "$GITHUB_OUTPUT"
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
           [ -z "${RELEASE:-}" ] || [ "$publish" = true ] || { echo "not a full release: '$RELEASE'" >&2; exit 1; }
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           {
@@ -116,10 +135,22 @@ jobs:
       NAME: ${{ matrix.image.name }}
       IMAGE: ghcr.io/${{ needs.plan.outputs.namespace }}/${{ matrix.image.name }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
+      EXPERIMENTAL: ${{ needs.plan.outputs.experimental }}
+      PLATFORMS: ${{ needs.plan.outputs.platforms }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
+      # The runners share one user, so one ~/.docker/config.json: docker/login-action logs out of ghcr.io when its
+      # job ends, and that took the credentials of every other job still building (all of v1.0.271's images failed
+      # to attest: "No credentials found for registry ghcr.io"). Each job keeps its login in its own directory,
+      # laid out as a home (<home>/.docker): actions/attest reads only $HOME/.docker/config.json, never DOCKER_CONFIG.
+      - name: A Docker config of this job's own
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/home/.docker"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/home/.docker" >> "$GITHUB_ENV"
       # The largest image (openclaw) is loaded twice, once in the daemon and once exported by Trivy.
       - name: Disk space
         run: df -h / | tail -n 1
@@ -163,9 +194,11 @@ jobs:
           # A release is built from scratch: a cached `apt-get install` layer would ship the
           # Debian packages of the day it was first built. So is the nightly build, which then
           # writes the fresh layers to the cache that pull requests build from.
-          no-cache: ${{ github.ref_type == 'tag' || github.event_name == 'schedule' || env.PUBLISH == 'true' }}
-          cache-from: type=gha,scope=${{ matrix.image.name }}-amd64
-          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-amd64
+          no-cache: ${{ github.ref_type == 'tag' || github.event_name == 'schedule' || (env.PUBLISH == 'true' && !inputs.cached) }}
+          cache-from: |
+            type=gha,scope=${{ matrix.image.name }}-amd64
+            type=gha,scope=${{ matrix.image.name }}-exp
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-${{ env.EXPERIMENTAL == 'true' && 'exp' || 'amd64' }}
 
       # 2. Scan: one JSON report (every severity, also the base image's), an SBOM, the gate.
       - name: Scan with Trivy
@@ -242,7 +275,7 @@ jobs:
           context: ${{ matrix.image.context }}
           file: ${{ matrix.image.context }}/${{ matrix.image.dockerfile }}
           build-args: ${{ matrix.image.build_args }}
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ env.PLATFORMS }}
           # by digest only: no tag is created or moved, the release's images.lock names the digest
           outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -254,7 +287,8 @@ jobs:
           cache-from: |
             type=gha,scope=${{ matrix.image.name }}-amd64
             type=gha,scope=${{ matrix.image.name }}-multi
-          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-multi
+            type=gha,scope=${{ matrix.image.name }}-exp
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-${{ env.EXPERIMENTAL == 'true' && 'exp' || 'multi' }}
       - name: Wait before pushing again
         if: env.PUBLISH == 'true' && steps.build.outcome == 'failure'
         run: sleep 30
@@ -271,7 +305,7 @@ jobs:
           context: ${{ matrix.image.context }}
           file: ${{ matrix.image.context }}/${{ matrix.image.dockerfile }}
           build-args: ${{ matrix.image.build_args }}
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ env.PLATFORMS }}
           # by digest only: no tag is created or moved, the release's images.lock names the digest
           outputs: ${{ env.PUBLISH == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -283,7 +317,8 @@ jobs:
           cache-from: |
             type=gha,scope=${{ matrix.image.name }}-amd64
             type=gha,scope=${{ matrix.image.name }}-multi
-          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-multi
+            type=gha,scope=${{ matrix.image.name }}-exp
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-${{ env.EXPERIMENTAL == 'true' && 'exp' || 'multi' }}
 
       # What the registry now holds, every platform: labelled with the OpenClaw inside, or the release stops here.
       - name: The pushed image's OpenClaw version label
@@ -302,6 +337,8 @@ jobs:
       #    BuildKit's own SBOM and provenance (step 3) are in the registry either way.
       - name: Attest build provenance
         if: env.PUBLISH == 'true' && !github.event.repository.private
+        env:
+          HOME: ${{ runner.temp }}/home   # this job's login (DOCKER_CONFIG above): attest ignores DOCKER_CONFIG
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
@@ -309,6 +346,8 @@ jobs:
           push-to-registry: true
       - name: Attest the SBOM
         if: env.PUBLISH == 'true' && !github.event.repository.private
+        env:
+          HOME: ${{ runner.temp }}/home   # this job's login (DOCKER_CONFIG above): attest ignores DOCKER_CONFIG
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ env.IMAGE }}
@@ -360,6 +399,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The runners share one user, so one ~/.docker/config.json: docker/login-action logs out of ghcr.io when its
+      # job ends, and that took the credentials of every other job still building (all of v1.0.271's images failed
+      # to attest: "No credentials found for registry ghcr.io"). Each job keeps its login in its own directory,
+      # laid out as a home (<home>/.docker): actions/attest reads only $HOME/.docker/config.json, never DOCKER_CONFIG.
+      - name: A Docker config of this job's own
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/home/.docker"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/home/.docker" >> "$GITHUB_ENV"
       - name: The release's images.lock, checked against SHA256SUMS
         run: |
           set -euo pipefail

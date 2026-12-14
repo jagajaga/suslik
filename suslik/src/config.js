@@ -141,6 +141,9 @@ export function loadConfig (env = process.env) {
       /** Only for releases that are not public: a read-only token. Never generated. */
       token: keyFile(env.SUSLIK_RELEASES_TOKEN, env.SUSLIK_RELEASES_TOKEN_FILE || path.join(dataDir, '..', 'keys', 'releases-token')),
       everyMs: Math.max(60, Number(env.SUSLIK_APP_RELEASES_EVERY_S) || 600) * 1000,
+      /** experimental: an experimental instance (docs/CHANNELS.md), whose apps are the separate "Suslik Exp" builds: only
+       *  `exp-` releases and their own asset names. Anything else: the update channel decides (stable or upstream). */
+      channel: env.SUSLIK_APP_CHANNEL === 'experimental' ? 'experimental' : null,
       api: env.SUSLIK_GITHUB_API || 'https://api.github.com',
     },
     /** 32-byte key (hex or base64) that encrypts the TOTP secret at rest. */

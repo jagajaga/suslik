@@ -25,7 +25,7 @@ name: test
 
 on:
   push:
-    branches: [main]
+    branches: [main, experimental]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -526,9 +526,11 @@ jobs:
           tags: scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}
           labels: suslik.ci=${{ github.run_id }}
           provenance: false
-          # read the cache images.yml writes on main; a pull request writes none (it would only
-          # push main's layers out of the repository's cache)
-          cache-from: type=gha,scope=${{ matrix.image.name }}-amd64
+          # read the cache images.yml writes on main (and for experimental builds); a pull request writes none (it
+          # would only push main's layers out of the repository's cache)
+          cache-from: |
+            type=gha,scope=${{ matrix.image.name }}-amd64
+            type=gha,scope=${{ matrix.image.name }}-exp
       - name: Scan with Trivy
         env:
           BASE: ${{ matrix.image.base }}
@@ -571,10 +573,14 @@ jobs:
   upstream:
     name: upstream build
     needs: verdict
-    if: github.repository_owner == 'jagajaga' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verdict.result == 'success'
+    # always(): GitHub skips a job whose needs chain holds a skipped job (every run skips some), so without it this
+    # never ran; the verdict's own result is what decides. A newer green push cancels an older build still running:
+    # the newest main is the one that matters, and builds never pile up on the CI box. Its images come from the
+    # build cache (images.yml `cached`), so an unchanged image costs next to nothing.
+    if: always() && github.repository_owner == 'jagajaga' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verdict.result == 'success'
     concurrency:
       group: upstream-release
-      cancel-in-progress: false
+      cancel-in-progress: true
     uses: ./.github/workflows/release-draft.yml
     permissions:
       contents: write        # create the release and its tag (release-draft.yml's assets job)
