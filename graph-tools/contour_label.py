@@ -9,15 +9,24 @@ started by the scheduler (config/jobs.toml `contour-label`, ./contour-label.sh).
 3. when he asked for one, proposes a starter set of contours from a random sample of his items (a few hundred at most,
    across every source), with generic descriptions in his language and proposed flags with their reasons;
 4. once he has contours, suggests a floor per source from each source's description (never from its content);
-5. labels what needs it, newest first, one item per model call, under a per-run and a per-day budget: every fact and
-   every conversation or note it came from whose text changed, that has no label, or whose labels were made against
-   an older description, a deleted contour, or before a contour was added. Items of a source whose floor he has not
-   confirmed are never sent;
+5. labels what needs it, newest first, one item per model call, under a per-run and a per-day budget: every fact,
+   every conversation or note it came from, and every raw-text unit of the vault, whose text changed, that has no
+   label, or whose labels were made against an older description, a deleted contour, or before a contour was added.
+   Items of a source whose floor he has not confirmed are never sent;
 6. publishes a snapshot, `labels/labels.db`, with `labels/status.json` (counts, progress, cost) and the proposal and
    floor suggestions, each renamed into place.
 
 The job never edits or deletes a fact. Labels are keyed by what the item says (its text's sha256), so a feeder pass or
 a restore that leaves a text alone leaves its label alone.
+
+**Raw-text units** (docs/CIRCLES.md §5.3) are read from the vault (VAULT_DIR, mounted read-only) and cut exactly as
+graph-tools/rawindex.py cuts them (its own code: the same notes, the same pieces, the same text): kind `unit`, key
+`path#unit` (the unit's number in its note), the sha256 of its text. A note whose size and time are unchanged is
+not read again unless one of its units needs a label. A unit's source is its folder's: the source whose export
+writes that folder (graphs_api's catalog), every one of them when it feeds several (Telegram's one-to-one chats,
+groups and the assistant's chat), the assistant's for its own chat's folders, and the notes otherwise; with several,
+every one's floor applies and all must be confirmed (contours.Defs.floor). No vault mounted: no unit is labelled,
+and the units' labels stay.
 
 What the model sees: the owner's contour names and descriptions, then one item, marked as data. What it returns is
 schema-checked: contour ids out of the owner's set, each with a confidence, "names someone else" and "states an exact
@@ -52,9 +61,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import contours as C
+import rawindex as R
 
 HERE = Path(__file__).resolve().parent
 CIRCLES_DIR = Path(os.environ.get("CIRCLES_DIR", "/circles"))
+VAULT_DIR = os.environ.get("VAULT_DIR", "/vault")
 STATE_DIR = Path(os.environ.get("CONTOUR_LABEL_STATE", "/state"))
 
 CHUNK_CHARS = 12000           # a longer conversation is labelled in parts; the parts' labels are joined
@@ -367,6 +378,8 @@ class Graph:
 WORK_EXTRA = """
 CREATE TABLE IF NOT EXISTS spend (day TEXT PRIMARY KEY, usd REAL NOT NULL, calls INTEGER NOT NULL,
                                   tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS note (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
+                                 units INTEGER NOT NULL);
 """
 
 
@@ -466,15 +479,20 @@ def today() -> str:
 # ── sources ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 class Sources:
-    """The graph's sources (graphs_api.sources(): the buckets Data health counts in), a namespace's source, and each
-    source's own description for the floor suggestions."""
+    """The graph's sources (graphs_api.sources(): the buckets Data health counts in), a namespace's source, a vault
+    note's, and each source's own description for the floor suggestions."""
 
-    def __init__(self, table=None, catalog=None, assistant=None):
+    def __init__(self, table=None, catalog=None, assistant=None, assistant_dirs=None):
         if table is None:
             import engine
             import graphs_api as G
             table, catalog, assistant = G.sources(), G.catalog(), engine.ASSISTANT_NAMESPACES
+            if assistant_dirs is None:
+                sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or "/opt/mybot/config")
+                import instance_settings as settings  # noqa: E402
+                assistant_dirs = settings.rules("own_chat").get("vault_dirs") or []
         self.table, self.catalog, self.assistant = table, catalog or [], assistant or set()
+        self.assistant_dirs = tuple(d.strip("/ ") for d in assistant_dirs or () if isinstance(d, str) and d.strip("/ "))
         self._cache = {}
 
     def of(self, g: str) -> str:
@@ -487,7 +505,19 @@ class Sources:
             self._cache[g] = sid
         return self._cache[g]
 
+    def of_path(self, rel: str) -> str:
+        """A vault note's source (see the module's docstring): one id, or several joined by "+"."""
+        if any(rel == d or rel.startswith(d + "/") for d in self.assistant_dirs):
+            return "assistant"
+        for c in self.catalog:
+            folder = (c.get("vault") or "").strip("/")
+            if folder and rel.startswith(folder + "/"):
+                return "+".join(sorted(set(c.get("graph") or ()))) or c.get("id") or "other"
+        return "notes"
+
     def label(self, sid: str) -> str:
+        if "+" in sid:
+            return " + ".join(self.label(s) for s in sid.split("+"))
         return next((lbl for s, lbl, _, _ in self.table if s == sid), sid)
 
     def how(self, sid: str) -> str:
@@ -518,8 +548,9 @@ class Item:
 class Job:
     def __init__(self, graph: Graph, model: Model | None, sources: Sources, circles: Path = CIRCLES_DIR,
                  state: Path = STATE_DIR, propose_model: Model | None = None, owner: str = "", lang: str = "en",
-                 run_usd: float = RUN_USD, day_usd: float = DAY_USD, workers: int = WORKERS):
+                 run_usd: float = RUN_USD, day_usd: float = DAY_USD, workers: int = WORKERS, vault=VAULT_DIR):
         self.graph, self.model, self.sources = graph, model, sources
+        self.vault = Path(vault) if vault else None
         self.propose_model = propose_model or model
         self.circles, self.labels_dir = circles, circles / "labels"
         self.work = Work(state / "work.db")
@@ -544,8 +575,23 @@ class Job:
             u.calls, u.usd, u.tokens_in, u.tokens_out = 0, 0.0, 0, 0
 
     def counts(self) -> list:
+        """What the quiet check compares: the graph's conversations and facts, and the vault's notes (how many, their
+        sizes, the newest change)."""
         return [next(iter(self.graph.stream(q))) for q in (
-            "MATCH (e:Episodic) RETURN count(e) AS n", "MATCH ()-[r:RELATES_TO]->() RETURN count(r) AS n")]
+            "MATCH (e:Episodic) RETURN count(e) AS n", "MATCH ()-[r:RELATES_TO]->() RETURN count(r) AS n")] + [
+            self.vault_counts()]
+
+    def vault_counts(self) -> dict:
+        if self.vault is None or not self.vault.is_dir():
+            return {"notes": None}
+        n = size = newest = 0
+        for rel in R.vault_files(self.vault):
+            try:
+                st = os.stat(self.vault / rel)
+            except OSError:
+                continue
+            n, size, newest = n + 1, size + st.st_size, max(newest, st.st_mtime_ns)
+        return {"notes": n, "size": size, "newest": newest}
 
     def run(self, force: bool = False) -> dict | None:
         """One pass. Quiet (None) when nothing changed since a pass that left nothing to do: the same definitions,
@@ -596,11 +642,59 @@ class Job:
                     self.work.touch(kind, key, graph_mo, eps, at)
                 if C.needs_label(row, defs, sha) or (row is not None and row.source != src):
                     need.append(Item(at, kind, key, g, src, text, sha, graph_mo, eps))
+        self.scan_units(defs, rows, census, need, seen)
         self.work.db.commit()
         if need or census:
             self.work.drop_missing(seen)
         need.sort(key=lambda i: (-i.at, i.key))
         return census, need
+
+    def scan_units(self, defs: C.Defs, rows: dict, census: dict, need: list, seen: set) -> None:
+        """The vault's raw-text units, cut as the raw-text index cuts them (rawindex.note_units). A note whose size
+        and time are those of the last pass, and whose units all have labels that need nothing, is not read."""
+        if self.vault is None or not self.vault.is_dir():
+            seen.update(k for k in rows if k[0] == "unit")      # not mounted: what is labelled stays
+            return
+        known = {p: (m, n, u) for p, m, n, u in self.work.db.execute("SELECT path, mtime, size, units FROM note")}
+        notes = set()
+        for rel in R.vault_files(self.vault):
+            try:
+                st = os.stat(self.vault / rel)
+            except OSError:
+                continue
+            notes.add(rel)
+            sig = (int(st.st_mtime), st.st_size)
+            src = self.sources.of_path(rel)
+            cs = census.setdefault(src, {"episodes": 0, "edges": 0, "chars": 0})
+            k = known.get(rel)
+            if k is not None and k[:2] == sig:
+                keys = [("unit", f"{rel}#{i}") for i in range(k[2])]
+                olds = [rows.get(x) for x in keys]
+                if all(o is not None for o in olds):
+                    rs = [C.row_from(o) for o in olds]
+                    if not any(C.needs_label(r, defs, r.sha256) or r.source != src for r in rs):
+                        seen.update(keys)
+                        cs["units"] = cs.get("units", 0) + len(keys)
+                        cs["chars"] += st.st_size
+                        continue
+            try:
+                units = R.note_units(rel, R.read_note(self.vault / rel))
+            except OSError:
+                continue
+            for u in units:
+                key = f"{rel}#{u.n}"
+                seen.add(("unit", key))
+                cs["units"] = cs.get("units", 0) + 1
+                cs["chars"] += len(u.body)
+                sha = C.sha256(u.body)
+                old = rows.get(("unit", key))
+                row = C.row_from(old) if old is not None else None
+                if C.needs_label(row, defs, sha) or (row is not None and row.source != src):
+                    at = epoch_of(f"{u.day}T00:00:00+00:00") if u.day else None
+                    need.append(Item(at or int(st.st_mtime), "unit", key, "", src, u.body, sha))
+            self.work.db.execute("INSERT OR REPLACE INTO note (path, mtime, size, units) VALUES (?,?,?,?)",
+                                 (rel, *sig, len(units)))
+        self.work.db.executemany("DELETE FROM note WHERE path = ?", [(p,) for p in set(known) - notes])
 
     def label(self, defs: C.Defs, items: list) -> dict:
         """Label items newest first, one per call, until the run's or the day's budget is spent. Items of a source
@@ -696,14 +790,14 @@ class Job:
     def suggest_floors(self, defs: C.Defs, census: dict) -> None:
         """A floor per source, from the source's own description only (never its content), for him to confirm."""
         text, ids = contour_lines(defs.live())
-        srcs = sorted(census)
+        srcs = floor_sources(census)
         lines = "\n".join(f"- {s}: {self.sources.label(s)}. {self.sources.how(s)}".rstrip() for s in srcs)
         out = {"for": floors_key(defs, census), "made": now_s(), "sources": {}, "error": None}
         try:
             got, _ = self.model.call(FLOORS_PROMPT.format(owner=self.owner, contours=text, lang=self.lang),
                                      f"<sources>\n{lines}\n</sources>", floors_schema(ids), max_tokens=2000)
             for f in got.get("floors") or []:
-                if f.get("source") in census:
+                if f.get("source") in srcs:
                     out["sources"][f["source"]] = {"contours": [ids[c] for c in f.get("contours") or [] if c in ids],
                                                    "reason": str(f.get("reason") or "").strip()[:200]}
         except Exception as e:  # noqa: BLE001  the floors page then shows no suggestion
@@ -713,12 +807,12 @@ class Job:
         self.work.set_meta("floors_for", out["for"])
 
     def status(self, defs: C.Defs, census: dict, items: list, done: dict) -> dict:
-        total = sum(c["episodes"] + c["edges"] for c in census.values())
+        total = sum(items_of(c) for c in census.values())
         left = [i for i in items]
         per = self.model or Model("anthropic", "claude-haiku-5-5")
         return {
             "v": 1, "updated": now_s(), "defs_seq": defs.seq, "error": self.error,
-            "sources": {s: {**c, "label": self.sources.label(s)} for s, c in sorted(census.items())},
+            "sources": {s: {**c, "label": self.sources.label(s)} for s, c in sorted(by_source(census).items())},
             "total": total,
             "estimate": {"items": len(left), "usd": round(sum(estimate_one(i, per) for i in left), 2),
                          "seconds": int(len(left) / max(1, self.workers) * 1.5)},
@@ -729,8 +823,28 @@ class Job:
         }
 
 
+def items_of(c: dict) -> int:
+    return c["episodes"] + c["edges"] + c.get("units", 0)
+
+
+def by_source(census: dict) -> dict:
+    """The census per source the owner sets a floor for: a note of several sources counts in each of theirs."""
+    out: dict = {}
+    for s, c in census.items():
+        for p in s.split("+"):
+            o = out.setdefault(p, {"episodes": 0, "edges": 0, "chars": 0})
+            for k, v in c.items():
+                o[k] = o.get(k, 0) + v
+    return out
+
+
+def floor_sources(census: dict) -> list:
+    """The sources a floor is suggested for: every one the census names, those of a note with several each alone."""
+    return sorted({p for s in census for p in s.split("+")})
+
+
 def floors_key(defs: C.Defs, census: dict) -> str:
-    return C.sha256(json.dumps([[c.id, c.name, c.description] for c in defs.live()] + [sorted(census)]))[:16]
+    return C.sha256(json.dumps([[c.id, c.name, c.description] for c in defs.live()] + [floor_sources(census)]))[:16]
 
 
 def chunks(text: str):
@@ -752,7 +866,7 @@ def estimate_one(item: Item | None, model: Model | None) -> float:
 
 def estimate_census(census: dict, model: Model) -> float:
     p_in, p_out = model.price
-    n = sum(c["episodes"] + c["edges"] for c in census.values())
+    n = sum(items_of(c) for c in census.values())
     chars = sum(c["chars"] for c in census.values())
     return (n * (PREFIX_TOKENS * p_in * 0.1 + OUT_TOKENS * p_out) + chars * TOKENS_PER_CHAR * p_in) / 1e6
 

@@ -129,8 +129,10 @@ snapshot directory open, and logs one line either way.
 
 Contours (circles phase 1) keep nothing in this Memgraph: the owner's definitions, his own labels and statements
 live in this instance's `DATA_DIR/circles`, and the labels made by contour-label (`graph-tools/contour_label.py`) in
-`DATA_DIR/circles/labels`, keyed by each fact's and conversation's own id and the hash of its text. A snapshot
-reload keeps those ids and texts, so the labels survive the nightly refresh. There is no scheduler here, so
+`DATA_DIR/circles/labels`, keyed by each fact's and conversation's own id and the hash of its text. It labels the
+raw-text units of the vault too (`VAULT_HOST_DIR`, mounted read-only), cut as the raw-text index cuts them (a log's
+day, or a piece of a note), keyed `path#unit`. A snapshot reload keeps those ids and texts, so the labels survive the
+nightly refresh. There is no scheduler here, so
 `scripts/experimental.py label` runs one pass of contour-label: only where circles is on (`SUSLIK_CIRCLES_DIR`),
 never during a live call on the main instance, only with a loaded graph, and only while the disk floors and the
 memory left to the main instance hold. Each pass is capped (`CONTOUR_LABEL_RUN_USD`, `CONTOUR_LABEL_DAY_USD`) and is
@@ -163,7 +165,13 @@ rebuilt from the current main snapshot alone and never hold more than that snaps
 clear. Nothing backs them up (this instance has no backup; the graph's backup elsewhere copies a snapshot, never these
 files). A `seal` with nothing new to seal, on a copy still holding the last pass's mark, leaves it as it is.
 graph-tools drops what it cached from the graph before each new pass, and the gateway caches no memory view of a copy
-at all (`GRAPH_READ_ONLY_COPY` on it too). The
+at all (`GRAPH_READ_ONLY_COPY` on it too). The raw-text units of those contours are sealed too, read from the vault
+mount, but never deleted: the vault is the main instance's. graph-tools withholds them instead. Its raw-text index never
+stores a sealed unit and returns nothing while it holds one or cannot read the sealed store, so a unit sealed while it
+serves is gone before any search returns it. Every other reader of the vault (`vault_search`, and `ask`'s chats, mail,
+diary, calendar and meetings) sees each note with the lines of its sealed units blank, and nothing of a note it cannot
+check. A unit is found again by its text when its note grows or a day is put before it, and by its number when its text
+was changed in place, until the labeller labels the new text open. The
 sealed store survives the nightly refresh, since it is keyed by the graph's own ids and the hashes of the texts; a
 pass after the refresh finds every item already sealed. The master key is escrowed to the owner's recovery key once
 the genesis exists (phase 2); this instance has no backup at all. Where an instance is backed up, the keyring's

@@ -94,7 +94,13 @@ class Defs:
 
     def floor(self, source: str):
         """(confirmed, ids) for a source's floor. A floor naming a deleted or split contour is unconfirmed again: a
-        delete must never weaken an item, so the owner confirms that source anew."""
+        delete must never weaken an item, so the owner confirms that source anew. An item of several sources ("a+b":
+        a raw-text unit of a folder several sources feed) carries every one's floor, and is confirmed when all are."""
+        if "+" in source:
+            parts = [self.floor(s) for s in source.split("+")]
+            if not all(ok for ok, _ in parts):
+                return False, frozenset()
+            return True, frozenset().union(*(ids for _, ids in parts))
         if source not in self.floors:
             return False, frozenset()
         out = set()
@@ -134,8 +140,8 @@ def defs_from(raw: dict) -> Defs:
 @dataclass
 class Row:
     """One item's label row (labels.db)."""
-    kind: str                      # edge | episode
-    key: str                       # uuid
+    kind: str                      # edge | episode | unit
+    key: str                       # uuid; "path#unit" for a raw-text unit
     sha256: str                    # of the text it was labelled from
     contours: list                 # [[id, conf], ...] as the model returned them (>= LOW)
     contour_v: dict                # id -> the version it was labelled against, for every live contour then
