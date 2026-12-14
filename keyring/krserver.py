@@ -66,7 +66,7 @@ class Service:
         if not isinstance(items, list) or len(items) > MAX_BATCH:
             raise KeyringError(400, f"items must be a list of at most {MAX_BATCH}")
         out = []
-        if path == "/v1/open":
+        if path in ("/v1/open", "/v1/unwrap"):     # /v1/unwrap: the name the front desk calls it by
             principal = self.principal_for(caller, body)
             for it in items:
                 ref = str((it or {}).get("ref") or "")
@@ -172,14 +172,14 @@ def serve_caller(service: Service, sockets_dir: str, caller: str) -> _Server:
     return srv
 
 
-def ensure_escrow(kr: Keyring) -> None:
+def ensure_escrow(kr: Keyring, state=None) -> None:
     """The master key escrowed to the newest recovery public key (§8.2): written when there is none yet, or when the
     recovery key changed (a rotation). Without a recovery key (no genesis yet) nothing is written, and the backup holds
     sealed keys that only this machine's master key opens."""
     import hashlib
 
     import krcli
-    pub = krcli.recovery_public()
+    pub = krcli.recovery_public(kr, state)
     if pub is None or not kr.has_master():
         return
     try:
@@ -187,10 +187,43 @@ def ensure_escrow(kr: Keyring) -> None:
             cur = json.load(f)
     except (OSError, ValueError):
         cur = {}
-    if cur.get("rp") == hashlib.sha256(pub).hexdigest()[:32] and cur.get("fp"):
+    if cur.get("rp") == hashlib.sha256(pub.encode()).hexdigest()[:32] and cur.get("fp"):
         return
     krcli.write_escrow(kr, pub)
     log("keyring: escrowed the master key to the recovery key")
+
+
+def publish_key(cdir: str) -> None:
+    """The keyring's component key (§8.2): P-256, made once in keys/keyring/ (600), its public half published in
+    pub/keyring/key.pub for the owner's app to enrol with component.add. Neither directory may be missing silently."""
+    import proto as P
+    from cryptography.hazmat.primitives import serialization
+    kd, pd = os.path.join(cdir, "keys", "keyring"), os.path.join(cdir, "pub", "keyring")
+    if not (os.path.isdir(kd) and os.path.isdir(pd)):
+        log("keyring: no keys/keyring or pub/keyring directory: not enrolled as a component")
+        return
+    kp = os.path.join(kd, "key.pem")
+    if os.path.exists(kp):
+        with open(kp, "rb") as f:
+            priv = serialization.load_pem_private_key(f.read(), None)
+    else:
+        priv = P.new_key()
+        fd = os.open(kp + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption()))
+        os.replace(kp + ".tmp", kp)
+    pub = P.pub_of(priv)
+    pp = os.path.join(pd, "key.pub")
+    try:
+        with open(pp, encoding="utf-8") as f:
+            if f.read().strip() == pub:
+                return
+    except OSError:
+        pass
+    with open(pp + ".tmp", "w", encoding="utf-8") as f:
+        f.write(pub)
+    os.replace(pp + ".tmp", pp)
 
 
 def callers_from(env: str) -> list:
@@ -204,7 +237,7 @@ def callers_from(env: str) -> list:
 
 def main() -> int:
     kdir = os.environ.get("KEYRING_DIR", "/keyring")
-    kr = Keyring(kdir, defs_path=os.environ.get("CIRCLES_DEFS", "/defs/defs.json"))
+    kr = Keyring(kdir, defs_path=os.environ.get("CIRCLES_DEFS", "/circles/defs/defs.json"))
     if not kr.has_master():
         # The first start makes the master key, unless sealed keys exist (a restored keyring.db waits for its escrow).
         try:
@@ -212,11 +245,11 @@ def main() -> int:
             log("keyring: made a new master key")
         except KeyringError as e:
             log(f"keyring: {e.message}")
-    anchor, logs = os.environ.get("CIRCLES_ANCHOR", "/anchor"), os.environ.get("CIRCLES_LOG", "/log")
-    krchain.sync(kr, anchor, logs, log)
-    ensure_escrow(kr)
+    cdir = os.environ.get("CIRCLES_DIR", "/circles")
+    publish_key(cdir)
+    ensure_escrow(kr, krchain.sync(kr, cdir, log))
     service = Service(kr, relays=callers_from(os.environ.get("KEYRING_RELAYS", "graph-tools")),
-                      profile_pub=os.environ.get("KEYRING_PROFILE_PUB", "/defs/profile.pub"))
+                      profile_pub=os.environ.get("KEYRING_PROFILE_PUB", "/circles/defs/profile.pub"))
     sockets = os.environ.get("KEYRING_SOCKETS", "/sockets")
     for caller in callers_from(os.environ.get("KEYRING_CALLERS", "")):
         serve_caller(service, sockets, caller)
@@ -225,8 +258,7 @@ def main() -> int:
     while True:
         time.sleep(every)
         try:
-            krchain.sync(kr, anchor, logs, log)
-            ensure_escrow(kr)
+            ensure_escrow(kr, krchain.sync(kr, cdir, log))
         except Exception as e:  # noqa: BLE001
             log(f"keyring: chain sync failed: {type(e).__name__}")
 

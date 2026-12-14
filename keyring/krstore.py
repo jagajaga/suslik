@@ -8,7 +8,8 @@ from the host. No model, no network.
 
 - The **master key** (32 random bytes) is the file `master.key`, mode 600, in the keyring's own directory, which only
   the keyring mounts. It is never backed up in clear: a backup holds an *escrow*, the master key sealed with HPKE to
-  the owner's recovery public key (X-Wing: ML-KEM-768 with X25519, §8.2), and restoring needs the recovery secret.
+  the newest effective recovery public key of the approvers chain (X-Wing, frontdesk/PROTOCOL.md §6), and restoring
+  needs the recovery key.
 - A **key-encryption key** (KEK) per `separate_storage` contour and *generation*: 32 random bytes, stored only sealed
   under the master key (AES-256-GCM, bound to the contour and generation). Rotating a contour makes a new generation,
   which new envelopes use; old generations open old envelopes until every envelope has been re-wrapped, and are then
@@ -45,7 +46,7 @@ V = 1
 KEK_LABEL = b"suslik-keyring-kek-v1"
 WRAP_LABEL = b"suslik-keyring-wrap-v1"
 SEAL_LABEL = b"suslik-sealed-v1"
-ESCROW_INFO = b"suslik-keyring-escrow-v1"
+ESCROW_PURPOSE = "keyring"        # HPKE info "suslik-seal-keyring-v1" (frontdesk/PROTOCOL.md §6)
 MAX_LAYERS = 16
 MAX_ITEM = 4 * 1024 * 1024
 
@@ -419,22 +420,24 @@ class Keyring:
         return env
 
     # ── escrow (backup of the master key) ────────────────────────────────────────────────────────────────────────
-    def escrow(self, recovery_public: bytes) -> bytes:
-        """The master key sealed to the recovery public key (X-Wing HPKE), with the key's fingerprint beside it."""
-        ct = _suite().encrypt(self.master(), _xwing_public(recovery_public), info=ESCROW_INFO)
-        return canonical({"v": V, "kem": "MLKEM768-X25519", "fp": fingerprint(self.master()),
-                          "rp": hashlib.sha256(recovery_public).hexdigest()[:32], "ct": b64e(ct)})
+    def escrow(self, recovery_pub: str) -> bytes:
+        """The master key sealed to the recovery public key (frontdesk/PROTOCOL.md §6: HPKE, X-Wing, purpose
+        "keyring"), with the master key's and the recovery key's fingerprints beside it."""
+        import proto as P
+        return canonical({"v": V, "fp": fingerprint(self.master()), "rp": hashlib.sha256(recovery_pub.encode()).hexdigest()[:32],
+                          "sealed": P.seal(recovery_pub, ESCROW_PURPOSE, self.master())})
 
-    def restore(self, escrow: bytes, recovery_private) -> None:
-        """Takes the master key back from an escrow: only into a keyring that has none, and only if every sealed KEK in
-        the restored keyring.db opens with it."""
+    def restore(self, escrow: bytes, recovery_seed: bytes) -> None:
+        """Takes the master key back from an escrow, with the recovery key's 32-byte seed: only into a keyring that has
+        none, and only if every sealed KEK in the restored keyring.db opens with it."""
+        import proto as P
         with self._lock:
             if self.has_master():
                 raise KeyringError(409, "this keyring already has a master key")
             try:
                 d = json.loads(escrow)
-                key = _suite().decrypt(b64d(d["ct"]), recovery_private, info=ESCROW_INFO)
-            except (ValueError, KeyError, TypeError, InvalidTag) as e:
+                key = P.open_sealed(recovery_seed, ESCROW_PURPOSE, d["sealed"])
+            except Exception as e:  # noqa: BLE001 - a wrong seed, a damaged escrow: one refusal
                 raise KeyringError(422, "the escrow does not open with this recovery key") from e
             if len(key) != 32 or fingerprint(key) != d.get("fp"):
                 raise KeyringError(422, "the escrow does not open with this recovery key")
@@ -481,36 +484,3 @@ def _check_principal(p: str) -> None:
 
 def fingerprint(key: bytes) -> str:
     return hashlib.sha256(b"suslik-keyring-master-fp-v1|" + key).hexdigest()[:32]
-
-
-# ── X-Wing (ML-KEM-768 + X25519) HPKE, from cryptography's own implementation ─────────────────────────────────────
-def _suite():
-    from cryptography.hazmat.primitives import hpke
-    return hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
-
-
-MLKEM768_PUB = 1184
-
-
-def _xwing_public(raw: bytes):
-    """A recovery public key as published: the ML-KEM-768 public key (1184 bytes) then the X25519 one (32 bytes)."""
-    from cryptography.hazmat.primitives import hpke
-    from cryptography.hazmat.primitives.asymmetric import mlkem, x25519
-    if len(raw) != MLKEM768_PUB + 32:
-        raise KeyringError(400, "a recovery public key is 1216 bytes")
-    return hpke.MLKEM768X25519PublicKey(mlkem.MLKEM768PublicKey.from_public_bytes(raw[:MLKEM768_PUB]),
-                                        x25519.X25519PublicKey.from_public_bytes(raw[MLKEM768_PUB:]))
-
-
-def xwing_from_seed(seed: bytes):
-    """(private, public bytes) of a recovery key pair from a 96-byte seed: 64 bytes for ML-KEM-768, 32 for X25519.
-    The genesis (phase 2) derives the seed from the recovery code; here it is used by tests and by krcli.py's dev init."""
-    from cryptography.hazmat.primitives import hpke, serialization
-    from cryptography.hazmat.primitives.asymmetric import mlkem, x25519
-    if len(seed) != 96:
-        raise ValueError("a recovery seed is 96 bytes")
-    m = mlkem.MLKEM768PrivateKey.from_seed_bytes(seed[:64])
-    x = x25519.X25519PrivateKey.from_private_bytes(seed[64:])
-    pub = m.public_key().public_bytes_raw() + x.public_key().public_bytes(serialization.Encoding.Raw,
-                                                                          serialization.PublicFormat.Raw)
-    return hpke.MLKEM768X25519PrivateKey(m, x), pub

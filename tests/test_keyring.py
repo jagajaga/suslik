@@ -12,7 +12,9 @@ import krchain
 import krcli
 import krprofile
 import krserver
-from krstore import Envelope, Keyring, KeyringError, xwing_from_seed
+import proto as P
+from frontdesk_kit import Owner
+from krstore import Envelope, Keyring, KeyringError
 
 H, M, W = "ct_health0", "ct_money00", "ct_work0000"     # invented contour ids
 CANARY = b"CANARY-health-7f3a: the owner's invented test result"
@@ -128,10 +130,9 @@ def test_backup_without_the_master_key_and_restore_with_the_recovery_key(kr, tmp
     kr.set_grant("component:contour-seal", H, False)
     kr.set_grant("component:desk-export", H, True)
     env = kr.seal("component:contour-seal", "edge:b1", [H], CANARY)
-    seed = os.urandom(96)
-    _, pub = xwing_from_seed(seed)
-    escrow = kr.escrow(pub)
-    assert kr.master() not in escrow
+    seed = os.urandom(32)
+    escrow = kr.escrow(P.xwing_pub(seed))
+    assert kr.master() not in escrow and base64.b64encode(kr.master()) not in escrow
     # the backup: keyring.db and the escrow, never master.key
     restored = tmp_path / "restored"
     restored.mkdir()
@@ -141,15 +142,13 @@ def test_backup_without_the_master_key_and_restore_with_the_recovery_key(kr, tmp
         k2.init_master()                                   # sealed keys and no master: never a fresh one over them
     with pytest.raises(KeyringError):
         k2.open("component:desk-export", "edge:b1", env)
-    wrong, _ = xwing_from_seed(os.urandom(96))
     with pytest.raises(KeyringError):
-        k2.restore(escrow, wrong)
-    priv, _ = xwing_from_seed(seed)
-    k2.restore(escrow, priv)
+        k2.restore(escrow, os.urandom(32))                 # a wrong recovery key
+    k2.restore(escrow, seed)
     assert k2.open("component:desk-export", "edge:b1", env) == CANARY
     assert oct(os.stat(restored / "master.key").st_mode & 0o777) == "0o600"
     with pytest.raises(KeyringError):
-        k2.restore(escrow, priv)                           # never over a master key
+        k2.restore(escrow, seed)                           # never over a master key
 
 
 def test_an_escrow_from_another_keyring_is_refused(kr, tmp_path):
@@ -157,49 +156,93 @@ def test_an_escrow_from_another_keyring_is_refused(kr, tmp_path):
     kr.seal("component:contour-seal", "edge:x", [H], b"x")
     other = Keyring(str(tmp_path / "other"))
     other.init_master()
-    seed = os.urandom(96)
-    priv, pub = xwing_from_seed(seed)
+    seed = os.urandom(32)
     k2dir = tmp_path / "k2"
     k2dir.mkdir()
     shutil.copy(os.path.join(kr.dir, "keyring.db"), k2dir / "keyring.db")
     k2 = Keyring(str(k2dir))
     with pytest.raises(KeyringError):
-        k2.restore(other.escrow(pub), priv)
+        k2.restore(other.escrow(P.xwing_pub(seed)), seed)
 
 
-def test_host_grants_stop_counting_at_the_genesis(kr, tmp_path):
+def _grant(owner, principal, contour, unwrap=True, op="keyring.grant"):
+    body = {"principal": principal, "contour": contour} | ({"unwrap": unwrap} if op == "keyring.grant" else {})
+    return owner.commit("release", op, f"keyring:{principal}:{contour}", body)
+
+
+def test_grants_come_from_the_signed_release_chain_once_there_is_a_genesis(kr, tmp_path):
     kr.set_grant("component:contour-seal", H, False)
     kr.set_grant("component:desk-export", H, True)
     env = kr.seal("component:contour-seal", "edge:g", [H], CANARY)
-    anchor = tmp_path / "anchor"
-    anchor.mkdir()
-    (anchor / "genesis.cbor").write_bytes(b"\xa0")
+    cdir = str(tmp_path / "circles")
+    owner = Owner(cdir)
     logs = []
-
-    def no_verifier(*a):
-        raise krchain.ChainUnavailable("no verifier")
-    krchain.sync(kr, str(anchor), str(tmp_path / "log"), logs.append, verifier=no_verifier)
-    assert kr.genesis and logs
+    st = krchain.sync(kr, cdir, logs.append)
+    assert kr.genesis and st is not None
     with pytest.raises(KeyringError):
-        kr.open("component:desk-export", "edge:g", env)   # fail closed: nothing counts
-    changes = [("keyring.grant", {"principal": "component:desk-export", "contour": H, "unwrap": True}),
-               ("keyring.grant", {"principal": "profile:inbound", "contour": H, "unwrap": True}),
-               ("keyring.revoke", {"principal": "profile:inbound", "contour": H}),
-               ("keyring.grant", {"principal": "component:desk-export", "contour": M, "unwrap": "yes"})]
-    krchain.sync(kr, str(anchor), str(tmp_path / "log"), logs.append, verifier=lambda a, l, c: changes)
+        kr.open("component:desk-export", "edge:g", env)   # the host's grants no longer count
+    _grant(owner, "component:desk-export", H)
+    _grant(owner, "profile:inbound", H)
+    _grant(owner, "profile:inbound", H, op="keyring.revoke")
+    _grant(owner, "component:desk-export", M, unwrap="yes")               # not a boolean: never an unwrap
+    krchain.sync(kr, cdir, logs.append)
     assert kr.open("component:desk-export", "edge:g", env) == CANARY
     assert kr.grants() == {"component:desk-export": {H: True, M: False}}
+    # the newest effective recovery key is the genesis's own
+    assert krchain.recovery_pub(st) == owner.genesis["recovery_pub"]
 
 
-def test_the_cli_refuses_host_grants_after_a_genesis(tmp_path, monkeypatch, capsys):
-    anchor = tmp_path / "anchor"
-    anchor.mkdir()
-    (anchor / "genesis.cbor").write_bytes(b"\xa0")
+def test_a_chain_that_does_not_verify_leaves_no_grant(kr, tmp_path):
+    kr.set_grant("component:contour-seal", H, False)
+    env = kr.seal("component:contour-seal", "edge:f", [H], CANARY)
+    cdir = str(tmp_path / "circles")
+    owner = Owner(cdir)
+    _grant(owner, "component:desk-export", H)
+    rogue = P.new_key()                                     # desk-core signing a grant of its own
+    with pytest.raises(Exception):  # noqa: B017 - chains.ChainError from append
+        owner.commit("release", "keyring.grant", "keyring:x", {"principal": "profile:x", "contour": H, "unwrap": True}, key=rogue)
+    krchain.sync(kr, cdir, print)
+    assert kr.open("component:desk-export", "edge:f", env) == CANARY
+    # a record file changed under the keyring: nothing counts any more
+    path = os.path.join(cdir, "log", "release", "0000000001.cbor")
+    raw = bytearray(open(path, "rb").read())
+    raw[-3] ^= 1
+    open(path, "wb").write(bytes(raw))
+    logs = []
+    krchain.sync(kr, cdir, logs.append)
+    assert logs and kr.grants() == {}
+    with pytest.raises(KeyringError):
+        kr.open("component:desk-export", "edge:f", env)
+
+
+def test_after_a_restore_nothing_counts_until_the_heads_are_accepted(kr, tmp_path, monkeypatch):
+    kr.set_grant("component:contour-seal", H, False)
+    env = kr.seal("component:contour-seal", "edge:m", [H], CANARY)
+    cdir = str(tmp_path / "circles")
+    owner = Owner(cdir)
+    _grant(owner, "component:desk-export", H)
+    krchain.sync(kr, cdir, print)
+    assert kr.open("component:desk-export", "edge:m", env) == CANARY
+    shutil.rmtree(os.path.join(cdir, "marks"))             # marks are never backed up
+    logs = []
+    krchain.sync(kr, cdir, logs.append)
+    krchain.sync(kr, cdir, logs.append)                    # and it stays so: the marks are not written meanwhile
+    assert kr.grants() == {} and len(logs) == 2
+    monkeypatch.setenv("KEYRING_DIR", kr.dir)
+    monkeypatch.setenv("CIRCLES_DIR", cdir)
+    assert krcli.main(["accept-heads"]) == 0
+    krchain.sync(kr, cdir, print)
+    assert kr.open("component:desk-export", "edge:m", env) == CANARY
+
+
+def test_the_cli_refuses_host_grants_after_a_genesis(tmp_path, monkeypatch):
+    cdir = tmp_path / "circles"
     monkeypatch.setenv("KEYRING_DIR", str(tmp_path / "kr"))
-    monkeypatch.setenv("CIRCLES_ANCHOR", str(anchor))
-    assert krcli.main(["grant", "profile:inbound", H, "--unwrap"]) == 2
-    monkeypatch.setenv("CIRCLES_ANCHOR", str(tmp_path / "none"))
+    monkeypatch.setenv("CIRCLES_DIR", str(cdir))
     assert krcli.main(["grant", "profile:inbound", H, "--unwrap"]) == 0
+    Owner(str(cdir))
+    assert krcli.main(["grant", "profile:inbound", H, "--unwrap"]) == 2
+    assert krcli.main(["dev-recovery", "--out", str(tmp_path / "seed")]) == 2
 
 
 # ── the service: one socket per caller, profile tokens only through a relay ──────────────────────────────────────
