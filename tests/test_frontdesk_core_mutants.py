@@ -135,6 +135,18 @@ MUTANTS = [
     ("a reader's mark may name its seq loosely", "chains.py", 'not is_int(m.get("seq"))',
      'm.get("seq") is None', RULES, "mark_whose"),
     # the shared vector every chain reader ports the rules against (frontdesk/vectors/approvers-fold.json)
+    # a record signed a little before the newest approvers time takes effect at the newest (State.approvers_at)
+    ("the shared approvers fold: a revoker's last revocation reads its own ts", "chains.py",
+     "        signer.last_revoke_ms = at", '        signer.last_revoke_ms = rec.env["ts"]', RULES, "approvers_fold"),
+    ("the shared approvers fold: a waited revocation's due time reads its own ts", "chains.py",
+     "        out, refused = _judge(st, key, op, body, at, at), None",
+     "        out, refused = _judge(st, key, op, body, at, ts), None", RULES, "approvers_fold"),
+    ("the shared approvers fold: a rotation's day reads its own ts", "chains.py",
+     '"effective_ms": at + RECOVERY_DELAY_MS', '"effective_ms": rec.env["ts"] + RECOVERY_DELAY_MS', RULES,
+     "approvers_fold"),
+    ("the shared approvers fold: a replay judges a signer's removal at its own ts", "chains.py",
+     '            if st.removed_by(env["key"], at):', '            if st.removed_by(env["key"], env["ts"]):', RULES,
+     "approvers_fold"),
     # the writer judges every time rule at its clock too: each rule judged at the signed time alone is caught
     ("the writer never judges at its clock", "chains.py",
      "    if now_ms is not None:            # the writer: every time rule again at its own clock, and the same outcome",

@@ -934,6 +934,30 @@ def approvers_fold_vectors() -> dict:
                "recovery6", now=r1 + DAY + 1, expect="clock")
         rotate("the same, signed and sent 1 ms after: taken", r1 + DAY + 1, "recovery5", "recovery6",
                expect="accepted")
+        # a record signed a little before the newest approvers time takes effect at the newest: its last_revoke_ms,
+        # a waited revocation's due time, a rotation's day, and its signer's removal on replay
+        n0 = r1 + DAY + 1 + HOUR
+        add("the phone enrols anchor1", n0, "phone", "anchor1", expect="accepted")
+        revoke("young3 revokes pchild, signed 3 seconds before the newest approvers record: its last revocation counts "
+               "from the newest time", n0 - 3000, "young3", "pchild", now=n0, expect="accepted")
+        revoke("the recovery key revokes late2, signed 3 seconds back: it waits 72 hours from the newest time",
+               n0 - 3000, "recovery5", "late2", now=n0, expect="accepted")
+        due6 = r1 + 2 * DAY + 1
+        before6 = dict(w.state().heads)
+        add("the phone enrols anchor2 as the rotation to recovery6 falls due: it settles at this record", due6,
+            "phone", "anchor2", expect="accepted")
+        step("the old recovery key adds a component, signed 1 ms before its rotation fell due and against the head "
+             "before: refused (not_approver), and by the replay, which judges its removal at the newest time",
+             due6 - 1, "approvers", "component.add", "recovery5", {"name": "desk-gate", "pub": published["desk-gate"]},
+             obj="component:desk-gate", now=due6, heads=before6, expect="not_approver")
+        n2 = due6 + HOUR
+        add("the phone enrols anchor3", n2, "phone", "anchor3", expect="accepted")
+        rot7 = rotate("recovery6 rotates, signed 3 seconds before the newest approvers record: its day counts from "
+                      "the newest time", n2 - 3000, "recovery6", "recovery7", now=n2, expect="accepted")
+        cancel("a device cancels it 2 seconds before a day after the newest time: taken, still pending",
+               n2 + DAY - 2000, "phone", rot7, expect="accepted")
+        revoke("the recovery key revokes young3 72 hours less 1 ms after the newest time of its revocation: at once",
+               n0 + W - 1, "recovery6", "young3", expect="accepted")
         return {"about": "The approvers chain's rules every chain reader applies (docs/CIRCLES.md §8.2; PROTOCOL.md "
                          "§4; frontdesk/chains.py approver_rule). Each step is one signed change, `by` the named "
                          "key, signed at `ts` (its env.ts) and offered to a writer whose clock is `now_ms`. "

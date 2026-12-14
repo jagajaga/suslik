@@ -376,7 +376,7 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "ce4ec09720a4622dcc359b073f60586b78ee84870db33ad59eb6d10ee93f9734"
+APPROVERS_FOLD_SHA256 = "737ed35a31b52ec35662a95124fb0024b80147eed3ed3af38e7d3fc2f81958ef"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):

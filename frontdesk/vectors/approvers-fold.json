@@ -3,6 +3,9 @@
  "genesis_hex": "a96176016274731b000001a2697b068064686d6163782b5379786569386e4c4f746949496e4a6f324437666f38643957644a4f70377a634f436d444f644d716637776473616c74766a4e36317577554f4d505466446c72464c697a4f6f7769617070726f7665727382a3636b657978206465343537313434616334383235653262323666326530623163343031636362637075627857424b4b6471615a4363767145496d47322d4a784b68684e4f786670454a564a2d486e6f6439747338755449374f6a4c53796c6358493936374f35437a693632664d523073454b704346456d6d494c484843663230365459646b696e64686861726477617265a3636b6579782061653838346138303262303330393639363965616638656665666630336633656370756278574248655779693531563549545a4f62464c7062635042627365384f744e3534426e63745f6656465971386c6c31493752434d4e696f73727755677153725f7435306f4761486e48596b303330442d415f5a50432d673341646b696e64687265636f766572796961756469745f7075627906564a65785a457a74775956423965695746396170354e727173726c584b6a37564a446e53774f71653150386169346f4e735376685346554b436e4f743175427467526770344a3978465344566c526948495332435932376b69695a597a363943704c6b4259356b58476e53634e495869466b4263394f644b58395f4145785f50486468794e71534d376537737a436c46543058686848675237666f49645a654a384364774939414f333654434470556c68626f696c4a54564471694f747a744942394b7937616b4d324d786d4230495a684573534e6d30625071474d45626842694c676b4749696d3570776f5868666c7033784b76336b5737776c4a3378494a564b686d2d4f577139746f68796653575877754a347a78574d6747797252596c5a2d5f484a492d46535a574761486c5a394f4256716c567936434456456a6d536346536b57764d73354d5a6857524871337973475334664267367762412d795653364f4659734f6c5771485755717847656e4c65653432564b67796d52374f49622d37657443354e4c726f7176664556337133637951474845727561424e436c674f336151564846686a376d6a7a4e59765254686e794f53514e4571324d5569307668596e52416e456e5a6d74716b61706d6d7974677878734c734850625375576a59684d6b715152306b5a5859636b316b7562484a2d61514c7667363176474334307554564c444f68324a6270324b6366416768504b687753617442706a5345355755375748776e6b74776f546e67334152793256384f797565433055424243725773754e596f393041516e474a4b4356396450546c565f46776864616e436f5865755975415a6670726464335a4447546177456a4c476a79306851526d716b3758525175766c796c61423746465769537655374655753434686741456e596443317342474977526757656e704f4638786c45323368646349774f6c76684b513477477437754a5f70564e534e70687959324f3853496376616f6d7478446d73654b4575506a6d72574e63716e2d59734a676a4145734f795973465033646132554d6470325470775f30576e566a5243424b6d516450777855497062376c5a5461545344417845417639553573784953496e6951572d69343544415a343464654d3165337969516f54424a6e39554765544d6f535a6646686f4e523232536c777a586b2d684478464441433543496642674f5170446e664571324d41446b4339736c476d78755444424e75776e476c57577951396270464d4557697534554845574b717a57467453483947454e5f464b784e474437624b6c4f516b6956414447425845385032644167316b695f45646b646f6c675632794d586479396749416256586f47504c45426161597a5646424a594c4779394361614650466254366138534b454c705f787068505a734e516f713170466f555447764c36747877374f6656625a62635268585847424a5f4556507172744264337754705f51424c6d4a6b625653762d4f79516c70557674565768724e51656e797978505573356c74786b70734b313135535a4c62785952314a316d4d5978355977526d6a52725a445a6c626c4b565a4b7930547779582d5456542d494846633041527944796d67707042485065567148683474536332786c754d4162422d6458577143615844776763393035596e624f692d525771506a37787a624775757452735449736d3938526d2d6a70733236676b6345454f364841414d3442544273706b7831494f66446a7334567843722d775a6956454c4a3243664378784256323478686d7963516431787a576f70596e38776b566f484258665275786c715473524c4933464a4c6f33636c51304b79745659755f424e72646b414e3751707557626354746676462d646b37313763766a314a6b4267533841447339495978696a65774c6e776146486579476666634c627469376d6c56754c464d45543072466432454d33766f3937334932433061744155424d644d6769575a4a426576634a41474b7a4455417330444a555831577031754a2d74477070474c674f53464d666b4d4b44464f776d78426b75695a64327648707654386869634754434f5a7762743571436e53474d7357664654366f394678757647306a39372d45713348674f3834775453427730685f7769534a3971395731466b526875537a7635565f596d49685248557859747478735555445f444b4d5a2d6d3573572d7245494b33634261516a636f6d706f6e656e7473a6696465736b2d636f7265785742445a716859366a4b4f63344d5862632d556b4e4f6e43374c7577726d304267576762496944476b756844433570616f6f61746e48726838434576777376544c61577a3832573863695a696e566b5139763033415a3934696465736b2d67617465785742432d436352384c615a54393375517758427959594a77695466584576576d396c465872635335755f6466546576675f64573241564c77384647324f2d6977793639556553766f736376614d4e4f54797a562d416e74596a6461792d7369676e65727857425038425a3750535f714b786a43654a32316135494b2d396e776d464a43333241685356674d394b6a47396f3070655034486565655f715f737841526a74566b42783754334978674b464e7457615077654858567439306b6465736b2d6578706f72747857424a33614a6b7a466b4c69714559695750726a674c56704134624a524e326d466c6a3536504469487864324a36626844756d3344495a556854576b66316e6f5f6a5f6845367874725f395f4f41354856305467415049776b64726166742d636865636b785742484e683266797731734c4e5869574e6d564b4b59424a723861695031556a774d5a646e657879354c69524e47444147726e463375704d6e79776f5842334f33713971644242796a52636f72734e437536466d686335346e6465736b2d6c6c6d2d70726f78797857424b79466232527631426250617a433173724953487532426e77426a354252317372786a4f4b6538377468784b41666830517439556c3163486a7772356c31677255423369354a4e4f4d7973375f39597864386f45316f6b626c6f625f7368613235367840653565356535653565356535653565356535653565356535653565356535653565356535653565356535653565356535653565356535653565356535653565356c7265636f766572795f707562790656564561524f49734563634c443337754f774568476879526270664c42745173366e5657587a79554b426b4e4c335f5444336c4b79776a6173696f4443547a7a4e596657423638474144484c4850574b796377576b70744e46712d64636a6a5a76356d744273634b4d74456f58783961575176457931397562774a5730704c43682d3966436b674254787943394272644a706f4a6967594d305f6461494c746963516d43483676644253356939306a5842577a5a69455779736d57437430504a7364465563696c4a70534b4748593979417264785a786e484d2d6f7466703745686d356b6776616d6f3676777a7878645f4c35796a703847787434425f486b655668797465545f6f7737384f4f676575387073755439784743506d655469795a4470595179527a7556624764723149434f4b54564f566c4d486379794c32625757494c5a4e78384f6573554f4249686f6d6b59434a63386246384e47664a6d525654555663585345537563534f5944574556674565706b4d74382d684f4b67685f6e6551306237416539536f7a444d6865384a46723670504964464c4777336464704f4d494a574b615f71647a72786366456856414b506b51314573444b566f43712d754c6e54736d5a5368787656754c4979715a4458426d30517737366a646874454969566e6b2d583343737a4c70614757456b453852354732614b5837524d44765a36756479744743467468696435336943764e70524b725249664d44644d46514f35636b51306e4452314b714241386752354e774f5376546c5f685f786b4d7a5450414330677a6f4b316f3867436e66617163596c39337868524361437a634d636950596c4458414d613779646939364236786b427a676a715463486d76374f59386b58574b415542794f587033336f7442504a4b6d4c4b677256686175425663656877564e6c7a504b4968664b4754707962637954696b4641724b773866596c50713746366a354a323448566b326951537338712d436446474142713863424f654c754b435f516177745252634e7a4132586256717a6f49434f55464c5f65535569487738413678774866696c4f78756c5f4a78334a73754f66347757594d5959676454506a374f4a57705538794c6b5449344f4e536670463564703833637368564e714b58697530552d69346c374932765056556678426f4b3557427738492d2d3177353532516a30487333504d764366564d62763565584554504a35695341634a565a6c48714e57454350704a464f55324d44417078687135735156634e6a515177536a4d4d466339574c396f6f683946534f712d4a736c384a36344d7861445a73332d4967644252734c564277536a494365305f4d7a577a4b6f706d633757536f796e3569684b5f6b4b63414a614153652d464b4956594c787667617362554e473555696f6a4575414441366b4764666749665f41727258433849524d707730683237474b726d526d4b4e696344664371344858597466446c3558775451717a61687942657861586b3239774e4974535754554d427165526c633577517a364e566b424849754b626f5a3549694d57626b44314b78705969694355436b64716f594a624a7059347675346a54784b6a5946587279564e6e78716b33355a413448526c735967335f484e434f71444573474a6630524f715372707a556d54476e79646a30424e4272514b394245465277306f362d4261416e325973627156574d73702d414275536f6475724e4e7977667a624a525675553450676c72554775386f4955796559684c3577474b325a375234655f756b45784e6d6e4a53756d424a6b5a63585f45496c6d674863505442614a7a4f535859346f5075477a61784b61354d325f44504c414374377a5245723470634d57446c6c6957712d715863374131644a535874576a2d755a41674638384f6373646c5370444e564277335755336963506b4b526f69666948536b596b4d764e48356d64656b6b4164706a475050446c495879415f616777636c7a6c64336b6f5f42634e5151335a4d504843665f56527669735351365f435f796b704176434277435a516f6f666b7a4f726b57557565583479472d635252516a79724f64776754695f573147596d324b33316373775f45504459387276657a395770626f564d37717845754b416f6434696362416272434d4a6b435f6c5651363237456345434b6c545666577a73637571565a3833684262797868645367326f4c35696167",
  "names": {
   "air": "d13224d3267de9d8f990b3dff25b9608",
+  "anchor1": "5797cafeff2535f6f696d9616c027994",
+  "anchor2": "22c2d2c3d059107f0c64aebdf8878bf2",
+  "anchor3": "7b6c8eb9ce980207aca8d0f3dca89957",
   "backdated": "c1928f1d91616b57912b3b7c3d2734f6",
   "chick": "0c701b79bcd3451cb69f5f112cfce4f6",
   "chick2": "39daf055015ccff48ae9db3586a143bf",
@@ -34,6 +37,7 @@
   "recovery4": "a23816a5b6dd68a5bba96a7d58f861d6",
   "recovery5": "f9d1a1f92c9b7d6698db78ee41a65ecb",
   "recovery6": "9265a537999a1136b37ef4ba902c2945",
+  "recovery7": "bde2cd5371af0376174a4f3f71bc796a",
   "shape": "f1ba44c1dda9c0d8a37490ad6d06fbcd",
   "spare": "15ef5810c377ea82f41e281b7ac418b5",
   "tab": "762d33c57c37e97561c2499cdae48d9d",
@@ -39025,6 +39029,5523 @@
    "ts": 1802901600002,
    "verdict": "accepted",
    "what": "the same, signed and sent 1 ms after: taken"
+  },
+  {
+   "by": "phone",
+   "chain": "approvers",
+   "now_ms": 1802905200002,
+   "on_replay": true,
+   "op": "approver.add",
+   "record_hex": "a961760163656e76a8626964743936623736353132356264346231383938313834626f706c617070726f7665722e6164646274731b000001a3c586258263637472187e636b6579782064653435373134346163343832356532623236663265306231633430316363626473616c747655324d767649725073744c4f775f6239765654535477656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784036326633346163303830393463646663643866346134633535333132373231623266613234306438303733663263653237363032333661616637656331636232656e6f6e6365766b446a35384e35785159345a73327466557233716d51637365711841637369677856375f32784d6c7768577137433567356d397376545267704c5277753230625675614f702d313249676259757a594646494d44753035317a6f424e375273416c6b644b5846684e374b7638516e453164766a624d383977646c656166a76174666368616e6765626f706c617070726f7665722e616464636f626a7829617070726f7665723a353739376361666566663235333566366636393664393631366330323739393464626f6479a3636b657978203537393763616665666632353335663666363936643936313663303237393934637075627857424f6536334b3664572d672d77674f446f4675643741346e734a6f713847632d68414f4e6d4c737356633145686d6b645f5378466b3962763234724c34644e6838364d5f6b42555830466d594448765939596d78646c6b646b696e646868617264776172656473616c74767057594a655f5533567356387a616a6d674c7070735165636861696e69617070726f766572736c626173655f76657273696f6e00647061746888784034313536643434383439333136356263383934623838643131343631343835653932373461323361346238666333346131313364343034346536343564393038784030396266663762333138363331646131336337656439616665663939353830626430643064623639346334626662323164616266623365393832333930666561784037336665306635633135626433646237393938313036333634303035626139333937303838396165303362303037303135303232383962623662393537373865784061663336633731343131396134316133613065396265393335373761626638333162373261376561363166643866383836373439363035666362626434306161784061303735663062303763353935653961616434623232356162363531633832636466623434336438313134383162616233626330643464636530373130343465784062613932353539306165373664373062363836356263363432376230366533633939653165666639343465353431393734323635613833343663653637303930784065313239633861386161353432356432613830396364323439633335353334323766316363333330623162333430323565343761303637383766643130336131784062613933373164303630383330393061656532363338363939383534613966383739653665613836343630333231316339636365373533373435306364333361647072657678403632663334616330383039346364666364386634613463353533313237323162326661323430643830373366326365323736303233366161663765633163623265636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": false,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": false,
+      "target": "kept"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": false
+     }
+    ],
+    "recovery_pub": "dTZIDsrHoluO30nIewQ_NiLL2GgU5tk_PVKasAzEf0WAvkdZQiN3w9AfUyV7PVGqQuxogNbLcnCNBpaZIQucO7wU-1XF2wuRUwm22YeFOui7FMvDuxnF2yPLa6ehbwW0_YYpqXmjo-NkVuQMMxy0BCd-bndtXawRi9myTVAl_Zw26Ryi7VW3mQIOo4uNNHO7wAxJ5kd5CqQQsbgn8pKQlPcgqmmEjyGwszVHEodhyutpv9Y5yWQlmdQZazV1TGgiFdhkKBFoBNZ837s5ITAem3JYn6Sx14RbrNQxDYgr2rC1qVKjSsVWaHIaM5oTHRxmbZV8AneILKVFhxQWVPZtf9WH9ki-NsBPNmgWkXPE77FmunJmPlEg8kxRtElp9rzFDmkufimx3eV3ajlGUZGYHJe37Bq_mAc1u_Ao-qMFRIfG4ys6VrOFJDwlS9FTB2w8nwhS3vzPwLVQB9CYmxcXk-nGmfSK0uBuBLwoHLB73oat4CFRl-qRSjV6WKJ1-CoMUTCdSPWUbwyiSaVk4WK6zvwAQuBGRCWFqnJOOGjCwoQyfiwoD1CY4heiK3NiMmZ1bsZ80KQkJhl_Iukr_mqgvrKFe9FU0IiZc7hzY7WaEdRfNZGqAPs0KmBUjiKX0XuXqdtwgmxVwoB_1SqVJSARbbkIrMQ3vFNTNYWHlgUTzBcpgJQMAbgu_Dl3askg9Fq2XgeRkcA7mpuPRjVqnTkaJPl2KngBblhoNuAuxrJdw6O6nSheGSZL8sNB3KhFMkScEoAJuDIJTbWLYnHAcTSLWzg4jxmpECtcx-Nt1IkD2xtH_6eoWkYQz3mpsdbPzYpmFKsazzdEQ2d-jBNMIJiiQHwKXBXGmKdgoWxQRxJxl6AsEvKrP1oMufsldlxByNQ-m-kZ64DI5xXCwWx2dwEn9lHEumNOKpmOIzFLgiuVE8QQ11ytQQOUIyJZPqUegulsBXUIUCuPIwKSaYCa-3RO9uJAWzROgqxRsid5zBeBTIieanXL_iscoIpfnFUWQ-CO7PRQEZRttdCjiuawqYVy4xLNtoQhynCyyUtM1_uhOBGCH4FqIZIp0ldceJtC0kFrgxsLlFAkcFfGDqqZJsVr3nZ3I-e6ZzV8pWoLEgMhJcfCO1KA-vAjwCsok6NOvHE-aNyBlOcZFwxndgasJNIha9Vi0Vxhf0GYCsor01mG_pjBI-I-lwY1lOR1LhhYIVLI7FO4dZRmgFEaqSEJ-kqoF-UN2OaS7nWoJnpy4bp4DURU4cm5rGBpPnGhmBRTptuv_6oQkcBs9uemoDpJnzzA_AituwTF13hMADhNjzHFCsCB7fmXlKJLUtoEeIaKGwIs5nVqwcJHC9oVQ7Smn7cEmzwvEIDBB_QRg1Jfv_FxDcaG5GjBgFEGHLx9Z4vB0NWsHWgMPbA_Q1o56fFpmat-eQmBkPGoDpqZwVApS6EmdUW8rONz9RCvDgOM7JwizJChf6W7OyM_kpIqzlVim4awYowmVShtgmYpKYpW1eRUtZBX-7UBBnyNm9AcwJQOvUceRoonVNZzmx6sbBSY4SC-jREn2-EPzAgJoX91gBZpTKMjdEVw3W4ZQXd_PoPZU3GydUHwdH_nKoblrvyvzPw2FQ"
+   },
+   "ts": 1802905200002,
+   "verdict": "accepted",
+   "what": "the phone enrols anchor1"
+  },
+  {
+   "by": "young3",
+   "chain": "approvers",
+   "now_ms": 1802905200002,
+   "on_replay": true,
+   "op": "approver.revoke",
+   "record_hex": "a961760163656e76a8626964743565613633343539663437373061626261363362626f706f617070726f7665722e7265766f6b656274731b000001a3c58619ca63637472187f636b6579782061326133633636626639333863393330336561636137313565313666313534366473616c74766e5659534647594a3459527472733346555f6a6a4c67656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784032356539303031323064356537646636376637646162663532623638353262666135646139323734316163306435373432323861626130626466383537373437656e6f6e6365766642556e4666704a44384941435763693430372d696763736571184263736967785673775a61386775583853766f6e6a3231794b31725f4f6f46316875786353667773635a3735794c4a6b48346b4670652d5a4e6449324169374549614e54557a6b4f774e5436477a714442535334384c48553849623251646c656166a76174666368616e6765626f706f617070726f7665722e7265766f6b65636f626a7829617070726f7665723a316466616665663261323933313466626230343764656364623332616234663364626f6479a1636b6579782031646661666566326132393331346662623034376465636462333261623466336473616c74764d4f4a515948346d714b794e5f6237557a2d725a664165636861696e69617070726f766572736c626173655f76657273696f6e01647061746888784063393039346539373138333131623832326531653232363036383735646539316562363832363639316536343339623834383066646365303935653939363732784038643233356332613562393837323964366562363730333165633463656631626134336135366636373836326235346432313362636233363263333639383834784031363263373264346561396432353435353434346435353935313835623232663535623433326633343635323565313662303161646635633937643531656537784036356635633731646361343738633064623536306334333564666635383566646365353337373465366231383562613330613039643965323135396461633865784031333338626463396633626163393564333638656166363534663433313232626461653863373537396165623761643335383733313639623632613237383130784063376432323865633031366161653763326331373735313765646335653038386564396537383761333265633533646264353031393234336463373566613331784032336562306261373239613737376635333936346137613831363434333062326236343137363730636165653062396266626665616162343033616530613136784065346534613564643930323936393963353966646632303663626666356530616131303263393835626330393864343835623837663436303135336237633763647072657678403235653930303132306435653764663637663764616266353262363835326266613564613932373431616330643537343232386162613062646638353737343765636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 66,
+      "state": "revoked"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": false,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": false,
+      "target": "kept"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": false
+     }
+    ],
+    "recovery_pub": "dTZIDsrHoluO30nIewQ_NiLL2GgU5tk_PVKasAzEf0WAvkdZQiN3w9AfUyV7PVGqQuxogNbLcnCNBpaZIQucO7wU-1XF2wuRUwm22YeFOui7FMvDuxnF2yPLa6ehbwW0_YYpqXmjo-NkVuQMMxy0BCd-bndtXawRi9myTVAl_Zw26Ryi7VW3mQIOo4uNNHO7wAxJ5kd5CqQQsbgn8pKQlPcgqmmEjyGwszVHEodhyutpv9Y5yWQlmdQZazV1TGgiFdhkKBFoBNZ837s5ITAem3JYn6Sx14RbrNQxDYgr2rC1qVKjSsVWaHIaM5oTHRxmbZV8AneILKVFhxQWVPZtf9WH9ki-NsBPNmgWkXPE77FmunJmPlEg8kxRtElp9rzFDmkufimx3eV3ajlGUZGYHJe37Bq_mAc1u_Ao-qMFRIfG4ys6VrOFJDwlS9FTB2w8nwhS3vzPwLVQB9CYmxcXk-nGmfSK0uBuBLwoHLB73oat4CFRl-qRSjV6WKJ1-CoMUTCdSPWUbwyiSaVk4WK6zvwAQuBGRCWFqnJOOGjCwoQyfiwoD1CY4heiK3NiMmZ1bsZ80KQkJhl_Iukr_mqgvrKFe9FU0IiZc7hzY7WaEdRfNZGqAPs0KmBUjiKX0XuXqdtwgmxVwoB_1SqVJSARbbkIrMQ3vFNTNYWHlgUTzBcpgJQMAbgu_Dl3askg9Fq2XgeRkcA7mpuPRjVqnTkaJPl2KngBblhoNuAuxrJdw6O6nSheGSZL8sNB3KhFMkScEoAJuDIJTbWLYnHAcTSLWzg4jxmpECtcx-Nt1IkD2xtH_6eoWkYQz3mpsdbPzYpmFKsazzdEQ2d-jBNMIJiiQHwKXBXGmKdgoWxQRxJxl6AsEvKrP1oMufsldlxByNQ-m-kZ64DI5xXCwWx2dwEn9lHEumNOKpmOIzFLgiuVE8QQ11ytQQOUIyJZPqUegulsBXUIUCuPIwKSaYCa-3RO9uJAWzROgqxRsid5zBeBTIieanXL_iscoIpfnFUWQ-CO7PRQEZRttdCjiuawqYVy4xLNtoQhynCyyUtM1_uhOBGCH4FqIZIp0ldceJtC0kFrgxsLlFAkcFfGDqqZJsVr3nZ3I-e6ZzV8pWoLEgMhJcfCO1KA-vAjwCsok6NOvHE-aNyBlOcZFwxndgasJNIha9Vi0Vxhf0GYCsor01mG_pjBI-I-lwY1lOR1LhhYIVLI7FO4dZRmgFEaqSEJ-kqoF-UN2OaS7nWoJnpy4bp4DURU4cm5rGBpPnGhmBRTptuv_6oQkcBs9uemoDpJnzzA_AituwTF13hMADhNjzHFCsCB7fmXlKJLUtoEeIaKGwIs5nVqwcJHC9oVQ7Smn7cEmzwvEIDBB_QRg1Jfv_FxDcaG5GjBgFEGHLx9Z4vB0NWsHWgMPbA_Q1o56fFpmat-eQmBkPGoDpqZwVApS6EmdUW8rONz9RCvDgOM7JwizJChf6W7OyM_kpIqzlVim4awYowmVShtgmYpKYpW1eRUtZBX-7UBBnyNm9AcwJQOvUceRoonVNZzmx6sbBSY4SC-jREn2-EPzAgJoX91gBZpTKMjdEVw3W4ZQXd_PoPZU3GydUHwdH_nKoblrvyvzPw2FQ"
+   },
+   "ts": 1802905197002,
+   "verdict": "accepted",
+   "what": "young3 revokes pchild, signed 3 seconds before the newest approvers record: its last revocation counts from the newest time"
+  },
+  {
+   "by": "recovery5",
+   "chain": "approvers",
+   "now_ms": 1802905200002,
+   "on_replay": true,
+   "op": "approver.revoke",
+   "record_hex": "a961760163656e76a8626964743365323762346630356466643366383765303034626f706f617070726f7665722e7265766f6b656274731b000001a3c58619ca636374721880636b6579782066396431613166393263396237643636393864623738656534316136356563626473616c74767753715a4c366a6b4b522d642d4534467a7569685277656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784030613661313464393530633064353966313237613636396462386166336336356337393934303733363738373264643432346535363131656361363666313737656e6f6e636576544d3042355757394d4558424e5f4a6271305549357763736571184363736967785633374561436479643441354f4a6f646d7966554665716e496c4636464c494f6d382d6e486d4c6e644a5862496d6143327235785457536f5a4a66773832797879355644414636457654694a774e5472594179384e7941646c656166a76174666368616e6765626f706f617070726f7665722e7265766f6b65636f626a7829617070726f7665723a313266346631636165626366626233643334613239356166613239356331663464626f6479a1636b6579782031326634663163616562636662623364333461323935616661323935633166346473616c74765f372d4573504d456a39464c4159494f5854666c5f7765636861696e69617070726f766572736c626173655f76657273696f6e02647061746888784062383563386537633539313132663130376137633766646436343838363465336536623665633835353438666638653363383236366239623137316261356137784066376438313136663564653662323138616232366161336265326464373266326132313630343765663839396263386664373031356633373131373862373561784063346232376265363531653132646532643063323733326436316665356630346630643265656133643362653137313132633261323163636139393933646161784065653365663339636236666366336563366565393535646331326130343432333966336662386131623465306436653933383763376264343031643439326333784030366531306165333030613164636231306663326133653531643061393961323963313162326231303439386132623265356238333137643461373464626436784039386164343336623937376561383533356462373363326437353639653832663232316331616430356636346461383666653338323062643861663039376130784032363265346333376335353261363331366561303939386435333361636666653138353632613236613237636533313264343336333537376634326434646562784062353631373933616330393733616663376631666563623065393930343336663139343831396530643735396364323530646130613738366564613736613665647072657678403061366131346439353063306435396631323761363639646238616633633635633739393430373336373837326464343234653536313165636136366631373765636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 66,
+      "state": "revoked"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": false,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery5",
+      "cancelled": null,
+      "effective_ms": 1803164400002,
+      "seq": 67,
+      "settled": false,
+      "target": "late2"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": false
+     }
+    ],
+    "recovery_pub": "dTZIDsrHoluO30nIewQ_NiLL2GgU5tk_PVKasAzEf0WAvkdZQiN3w9AfUyV7PVGqQuxogNbLcnCNBpaZIQucO7wU-1XF2wuRUwm22YeFOui7FMvDuxnF2yPLa6ehbwW0_YYpqXmjo-NkVuQMMxy0BCd-bndtXawRi9myTVAl_Zw26Ryi7VW3mQIOo4uNNHO7wAxJ5kd5CqQQsbgn8pKQlPcgqmmEjyGwszVHEodhyutpv9Y5yWQlmdQZazV1TGgiFdhkKBFoBNZ837s5ITAem3JYn6Sx14RbrNQxDYgr2rC1qVKjSsVWaHIaM5oTHRxmbZV8AneILKVFhxQWVPZtf9WH9ki-NsBPNmgWkXPE77FmunJmPlEg8kxRtElp9rzFDmkufimx3eV3ajlGUZGYHJe37Bq_mAc1u_Ao-qMFRIfG4ys6VrOFJDwlS9FTB2w8nwhS3vzPwLVQB9CYmxcXk-nGmfSK0uBuBLwoHLB73oat4CFRl-qRSjV6WKJ1-CoMUTCdSPWUbwyiSaVk4WK6zvwAQuBGRCWFqnJOOGjCwoQyfiwoD1CY4heiK3NiMmZ1bsZ80KQkJhl_Iukr_mqgvrKFe9FU0IiZc7hzY7WaEdRfNZGqAPs0KmBUjiKX0XuXqdtwgmxVwoB_1SqVJSARbbkIrMQ3vFNTNYWHlgUTzBcpgJQMAbgu_Dl3askg9Fq2XgeRkcA7mpuPRjVqnTkaJPl2KngBblhoNuAuxrJdw6O6nSheGSZL8sNB3KhFMkScEoAJuDIJTbWLYnHAcTSLWzg4jxmpECtcx-Nt1IkD2xtH_6eoWkYQz3mpsdbPzYpmFKsazzdEQ2d-jBNMIJiiQHwKXBXGmKdgoWxQRxJxl6AsEvKrP1oMufsldlxByNQ-m-kZ64DI5xXCwWx2dwEn9lHEumNOKpmOIzFLgiuVE8QQ11ytQQOUIyJZPqUegulsBXUIUCuPIwKSaYCa-3RO9uJAWzROgqxRsid5zBeBTIieanXL_iscoIpfnFUWQ-CO7PRQEZRttdCjiuawqYVy4xLNtoQhynCyyUtM1_uhOBGCH4FqIZIp0ldceJtC0kFrgxsLlFAkcFfGDqqZJsVr3nZ3I-e6ZzV8pWoLEgMhJcfCO1KA-vAjwCsok6NOvHE-aNyBlOcZFwxndgasJNIha9Vi0Vxhf0GYCsor01mG_pjBI-I-lwY1lOR1LhhYIVLI7FO4dZRmgFEaqSEJ-kqoF-UN2OaS7nWoJnpy4bp4DURU4cm5rGBpPnGhmBRTptuv_6oQkcBs9uemoDpJnzzA_AituwTF13hMADhNjzHFCsCB7fmXlKJLUtoEeIaKGwIs5nVqwcJHC9oVQ7Smn7cEmzwvEIDBB_QRg1Jfv_FxDcaG5GjBgFEGHLx9Z4vB0NWsHWgMPbA_Q1o56fFpmat-eQmBkPGoDpqZwVApS6EmdUW8rONz9RCvDgOM7JwizJChf6W7OyM_kpIqzlVim4awYowmVShtgmYpKYpW1eRUtZBX-7UBBnyNm9AcwJQOvUceRoonVNZzmx6sbBSY4SC-jREn2-EPzAgJoX91gBZpTKMjdEVw3W4ZQXd_PoPZU3GydUHwdH_nKoblrvyvzPw2FQ"
+   },
+   "ts": 1802905197002,
+   "verdict": "accepted",
+   "what": "the recovery key revokes late2, signed 3 seconds back: it waits 72 hours from the newest time"
+  },
+  {
+   "by": "phone",
+   "chain": "approvers",
+   "now_ms": 1802988000002,
+   "on_replay": true,
+   "op": "approver.add",
+   "record_hex": "a961760163656e76a8626964743233636639626137343734383334376565653830626f706c617070726f7665722e6164646274731b000001a3ca759302636374721881636b6579782064653435373134346163343832356532623236663265306231633430316363626473616c747642653664646a6e464d6f424579457859447471754b51656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784032376133626433323361613830663330333936666265353735363937633162626630373363343439303462353462366632396634363134303938316164656633656e6f6e636576794d4b425336536f384364424c477476527952574977637365711844637369677856465877557663714666784d394238626f74626755576c31756c3350335979567364553534346b5a324e7454706f5567584a4f4c3067526e51773035375a36535a6f314c50536661725558576e76483258636a51466867646c656166a76174666368616e6765626f706c617070726f7665722e616464636f626a7829617070726f7665723a323263326432633364303539313037663063363461656264663838373862663264626f6479a3636b657978203232633264326333643035393130376630633634616562646638383738626632637075627857424873665043423232494d62386246785334797579344f3171333439456b3579644b716e5368554d5f676330372d4465732d5862366b65384c696635594e753470573261626a6e545179482d742d516434626e68487151646b696e646868617264776172656473616c7476316d4f444f5750416c574759436f6f2d42626f41774165636861696e69617070726f766572736c626173655f76657273696f6e00647061746888784065393764343135323261323862316134366130643563363030663563613139323230343735656339366634393137363866623338333566383434353135323237784061643535346539613030383938613166616633326535326562303439343364356531393864353963656233353835336234643130303462666262316130663135784038356131323334636534616539613931343264393638646230623365343833636539386237623736313937313265313639313633326464376139316137666265784032343264396536623938393431373465353838383662643834343961313331626630653735373035623965633737353833653936376161626330636134616164784065623462616462326565343039373238376438396633313536646530306236333733383864626231343664336163653665633161613337666266636432653938784036633162333766306561306364653733313331316664643632623336346361343338383238643365393764323731373166323162626365623665363333653565784037626665646639393737393331326638343035343739623863316264366437396264376538613162626234666331663834303565613132376636303863633736784063373431333030326137646439613762343530386166613164656364313762303032316563666233663566636135333632303533643764363930313437346336647072657678403237613362643332336161383066333033393666626535373536393763316262663037336334343930346235346236663239663436313430393831616465663365636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor2": {
+      "added": 68,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 66,
+      "state": "revoked"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "recovery6": {
+      "added": 64,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": true,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": true,
+      "target": "kept"
+     },
+     {
+      "by": "recovery5",
+      "cancelled": null,
+      "effective_ms": 1803164400002,
+      "seq": 67,
+      "settled": false,
+      "target": "late2"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": true
+     }
+    ],
+    "recovery_pub": "29e22momI0VJiYtETAFbCrIMMpS0TSecuAQC-esW_NTM7hu3LIykDkiKeEV38GbKEmzFcaKCfcbKSRSTH7oGrWU19wtortmMjJw2MEIkIWphbVuGB7cTZimz9VBC-Ai1enUd5BJZKyRTVcA1pRUzLJuABRuBxJgsqrfIYpjJMvhVtsyrMdtmFpOkSypLijYBupsdIjJI5DvBwrwI8Ahg0igXjEcnZRxF8Allh1R63fK3cyV6JiSQvWlW3IEWs-CXt6e70GcQcQyvDeRbUmS6XEqvPjWCbrZ5oZoQsGsd30OLKOmHmgZMWmald8Bvh4I7WeAvEyJUjdwGY_uMCMlsevHOpOXFIFazHtM2dGEA3wYTDeCdS0p4I-k5rGdbReS0aHawoKOWheaZMbADvtgJwqh5AvpZ_PM3-_Od2alyzCIgpaVgy4ARfWa88_wRZuWBcFsQ1mt7V7ObkThK5rIFkwcF1iRy4IaQyjWrmJsIT7kFxSm4YPAMJpizhNOmY0MjBFN8OLpmQJOH10xoC3omIxEeI7bItlxyGnLK2QuTsTsrGKZ4g3QMXGhjnud-TDkgz7SnCCtqJDAGhRZGr0B1P6U7xgg66EF3Suk91AttRiV-AIomnXUvKENhdNOpNQKbcmpm-Ho3beW0XHWr1JifNlYSuPGHuaRsdSMU4DQHCqCKdGxX5TypjTesYWuAmeSA7COFhOFr3tk3YEps4yR7zAnBCRQukeQpe9QYokAZQulpJvfHhcbM23dtT4wylspoJblURbpYTMeCZNQx3SK5gNVeryKj6Yq8CCV0GNmIWGk-dSeINrYlhfDCSTdmxjk631uSWwmfy0sYZoNOvrjOFnRCVfE7PYCpv-lkTfjAkCg_6mIYqfsB9Sg7L9eN7DEUS8RVfqHNbSMl-XG3TrzPgxeGEMtALhMBm2VobQVNjRUvEdUmMrKT6dEH07oD-rhSy1R8E4y369EmRYwCr2JFV7hFxxhkupzIv6o82tN2kUhU_mUS-cNY-6docMUEzIHO8jKv9bw0RzUlpbdStgJ0XVSKBYK522KLmBlFC2YlyluNXrt-1YpPS0iRR7THZno5sCSl5-SrsDw_5ySLh2ucUvO3xHZva9hfZ_SFDywewiA3eNWTo3GKt2fB65YQ9CRjaXqnVuKzLoa4pfF8EVOVN_mmexkSNkhtIjOJr-i0kjgk8hHNY3SChFoPS8N_mshclFByMJV1PhKxOXEc-GTLiNyoWWofl8h1y3ECYUwPIYChQbqU3SKwb_a9hwRIVbEpr2MofsZ97PPGZLxhA1Eb38HKUjC517kZ_SuJ16I_uMZRa-UwGnlaR3NXQgcbzXKi5fUaRqESGbk0GdpCmMzKmGg4aqsBidPOXxqudQcjOLRiZMOShGstvZaYw1xEaMco7eeXu2cjdIGUUlkbd4yy1iJTXft4SOaXjQIfHpJKUBBThmUyKKbOo2gzo5SY_BMBvWtW4bCjC-MJHqgToihVmlWvCayzZcqdbjaRBrCXIPpwDkOmTykQfyM8lxZmThd1O89_KtLGzk8srnOfqaS4UzE5BO9dZB7pJHbeEZMYKoiwKWm8TFIEW0Yt-ZQNajUDwbCGFeZHvNXUpEzBfBxQLQ"
+   },
+   "ts": 1802988000002,
+   "verdict": "accepted",
+   "what": "the phone enrols anchor2 as the rotation to recovery6 falls due: it settles at this record"
+  },
+  {
+   "by": "recovery5",
+   "chain": "approvers",
+   "now_ms": 1802988000002,
+   "on_replay": false,
+   "op": "component.add",
+   "record_hex": "a961760163656e76a8626964746662656333396333323263376161633135373036626f706d636f6d706f6e656e742e6164646274731b000001a3ca759301636374721882636b6579782066396431613166393263396237643636393864623738656534316136356563626473616c74765a4d6c372d352d4f796235674d2d6a314f6277334b67656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784032376133626433323361613830663330333936666265353735363937633162626630373363343439303462353462366632396634363134303938316164656633656e6f6e6365765544414458687452576979305662715952526d5162676373657118456373696778565f71467561494f364a57724f465f47417a6d6642535f535079506c32385339725770335645413372417333576248754332793959315251376c7872634a77455045644b636d433150654274534e6154546e634c6a6541646c656166a76174666368616e6765626f706d636f6d706f6e656e742e616464636f626a73636f6d706f6e656e743a6465736b2d6761746564626f6479a2637075627857424e4d31505366422d7a61367379474e517048544a6a4c35794f594351385274486475386d507a4134506e356d6b35397276436f6139716c36455f6d4c76565559784a333348335037415068746a685677457379485249646e616d65696465736b2d676174656473616c747670664243646a7239685f59336b712d5f4a4e3255737765636861696e69617070726f766572736c626173655f76657273696f6e01647061746888784032383639313464366136616635346633656638303464363732626561363730396633316262333761343030343365303364653237366133346539333538663161784062623536353966303965363336346139343065663134626261373136656364613139373665346163363930306163373936663538313837653231646333633934784032663833656164623334366236663066643833643765633530363139373137373465623534613234316663363233666437396336363064326336656433633264784031363830643662663139343862646363616264313630623363376332613231373937643964313161383537393564343563613866343636623762636638383265784065383839616363653535623362323366363637326133323332313231323136373863303436306334336137373834643834366561636531303661303633613764784063646634303331396361613136316636616263343063373432383335623439333665303265366530376563653137336662653739306537323034643962393266784061656431623334623334323162303237306363346461363637333962646465376131326432336439316262366431366438636631333963323965666632373930784038376331313564313164376533376561376638666235313638333032623433356362323763643033636239346565643562383439656334396663363865326165647072657678406337653138626263326161353765346539316232663033646232323336323438653137653963386662316666356331656431346261633235383165313933383965636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor2": {
+      "added": 68,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 66,
+      "state": "revoked"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "recovery6": {
+      "added": 64,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": true,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": true,
+      "target": "kept"
+     },
+     {
+      "by": "recovery5",
+      "cancelled": null,
+      "effective_ms": 1803164400002,
+      "seq": 67,
+      "settled": false,
+      "target": "late2"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": true
+     }
+    ],
+    "recovery_pub": "29e22momI0VJiYtETAFbCrIMMpS0TSecuAQC-esW_NTM7hu3LIykDkiKeEV38GbKEmzFcaKCfcbKSRSTH7oGrWU19wtortmMjJw2MEIkIWphbVuGB7cTZimz9VBC-Ai1enUd5BJZKyRTVcA1pRUzLJuABRuBxJgsqrfIYpjJMvhVtsyrMdtmFpOkSypLijYBupsdIjJI5DvBwrwI8Ahg0igXjEcnZRxF8Allh1R63fK3cyV6JiSQvWlW3IEWs-CXt6e70GcQcQyvDeRbUmS6XEqvPjWCbrZ5oZoQsGsd30OLKOmHmgZMWmald8Bvh4I7WeAvEyJUjdwGY_uMCMlsevHOpOXFIFazHtM2dGEA3wYTDeCdS0p4I-k5rGdbReS0aHawoKOWheaZMbADvtgJwqh5AvpZ_PM3-_Od2alyzCIgpaVgy4ARfWa88_wRZuWBcFsQ1mt7V7ObkThK5rIFkwcF1iRy4IaQyjWrmJsIT7kFxSm4YPAMJpizhNOmY0MjBFN8OLpmQJOH10xoC3omIxEeI7bItlxyGnLK2QuTsTsrGKZ4g3QMXGhjnud-TDkgz7SnCCtqJDAGhRZGr0B1P6U7xgg66EF3Suk91AttRiV-AIomnXUvKENhdNOpNQKbcmpm-Ho3beW0XHWr1JifNlYSuPGHuaRsdSMU4DQHCqCKdGxX5TypjTesYWuAmeSA7COFhOFr3tk3YEps4yR7zAnBCRQukeQpe9QYokAZQulpJvfHhcbM23dtT4wylspoJblURbpYTMeCZNQx3SK5gNVeryKj6Yq8CCV0GNmIWGk-dSeINrYlhfDCSTdmxjk631uSWwmfy0sYZoNOvrjOFnRCVfE7PYCpv-lkTfjAkCg_6mIYqfsB9Sg7L9eN7DEUS8RVfqHNbSMl-XG3TrzPgxeGEMtALhMBm2VobQVNjRUvEdUmMrKT6dEH07oD-rhSy1R8E4y369EmRYwCr2JFV7hFxxhkupzIv6o82tN2kUhU_mUS-cNY-6docMUEzIHO8jKv9bw0RzUlpbdStgJ0XVSKBYK522KLmBlFC2YlyluNXrt-1YpPS0iRR7THZno5sCSl5-SrsDw_5ySLh2ucUvO3xHZva9hfZ_SFDywewiA3eNWTo3GKt2fB65YQ9CRjaXqnVuKzLoa4pfF8EVOVN_mmexkSNkhtIjOJr-i0kjgk8hHNY3SChFoPS8N_mshclFByMJV1PhKxOXEc-GTLiNyoWWofl8h1y3ECYUwPIYChQbqU3SKwb_a9hwRIVbEpr2MofsZ97PPGZLxhA1Eb38HKUjC517kZ_SuJ16I_uMZRa-UwGnlaR3NXQgcbzXKi5fUaRqESGbk0GdpCmMzKmGg4aqsBidPOXxqudQcjOLRiZMOShGstvZaYw1xEaMco7eeXu2cjdIGUUlkbd4yy1iJTXft4SOaXjQIfHpJKUBBThmUyKKbOo2gzo5SY_BMBvWtW4bCjC-MJHqgToihVmlWvCayzZcqdbjaRBrCXIPpwDkOmTykQfyM8lxZmThd1O89_KtLGzk8srnOfqaS4UzE5BO9dZB7pJHbeEZMYKoiwKWm8TFIEW0Yt-ZQNajUDwbCGFeZHvNXUpEzBfBxQLQ"
+   },
+   "ts": 1802988000001,
+   "verdict": "not_approver",
+   "what": "the old recovery key adds a component, signed 1 ms before its rotation fell due and against the head before: refused (not_approver), and by the replay, which judges its removal at the newest time"
+  },
+  {
+   "by": "phone",
+   "chain": "approvers",
+   "now_ms": 1802991600002,
+   "on_replay": true,
+   "op": "approver.add",
+   "record_hex": "a961760163656e76a8626964743237366161346637366434663064386235373739626f706c617070726f7665722e6164646274731b000001a3caac8182636374721883636b6579782064653435373134346163343832356532623236663265306231633430316363626473616c74764b747a7243486c7561305f677251364a6f7655364877656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784063376531386262633261613537653465393162326630336462323233363234386531376539633866623166663563316564313462616332353831653139333839656e6f6e63657674386939544f624b744564342d3831536f4d4b70706763736571184563736967785668622d3841576a646c784e4d4f7454544b6d5362416e3048324c5a46556d627365526c566b4a7a5f6175483931634c706842344e6b446574715579666a3473486361456d5a3339696d79364e79334278454d6e715951646c656166a76174666368616e6765626f706c617070726f7665722e616464636f626a7829617070726f7665723a376236633865623963653938303230376163613864306633646361383939353764626f6479a3636b657978203762366338656239636539383032303761636138643066336463613839393537637075627857424e692d70555a4b57725751336d54707a63335657734f7a70414b68325165734962474a7a4d33714c675a54532d72334a3768414567482d6a3071674178746e676d784f38796b6462666d494a62564f6262684f504877646b696e646868617264776172656473616c7476704b764138544a6e38356d437647394b4953626e397765636861696e69617070726f766572736c626173655f76657273696f6e00647061746888784035613638306430623539333862366334313962613433373936373861393133306434323431663037623063383964353330656634313439363235396164343736784062383364376336393235646466343235303333663335353334383339616430326530613330313331343066663237323234353330643266353165613838626363784063346536306162323765356261643137316235356634303538303262616436653735373336633634663465313936616163363230613738613937663661663163784063633438626263666335393563386538303332656539643762393233643035393037333838353838333666306635343238303831333164303037643135313535784038633033623532643836656631316433306636393765363036336664623138373534333536366332656666386466323534316664623761313063636336653533784066666666343465653838663931663136366537376561326638313935643630396535386465333337393637373935616663656134316536653066666431376136784033313762346264393063613530643234366231313961633730323335336539343266643566353163643464623962326437633135373335663830376461393064784030666332646634663261383565653639663166626663313364333133353365393864626363396262386365663865633230333263363135656263386638323637647072657678406337653138626263326161353765346539316232663033646232323336323438653137653963386662316666356331656431346261633235383165313933383965636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor2": {
+      "added": 68,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor3": {
+      "added": 69,
+      "added_ms": 1802991600002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 66,
+      "state": "revoked"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "recovery6": {
+      "added": 64,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": true,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": true,
+      "target": "kept"
+     },
+     {
+      "by": "recovery5",
+      "cancelled": null,
+      "effective_ms": 1803164400002,
+      "seq": 67,
+      "settled": false,
+      "target": "late2"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": true
+     }
+    ],
+    "recovery_pub": "29e22momI0VJiYtETAFbCrIMMpS0TSecuAQC-esW_NTM7hu3LIykDkiKeEV38GbKEmzFcaKCfcbKSRSTH7oGrWU19wtortmMjJw2MEIkIWphbVuGB7cTZimz9VBC-Ai1enUd5BJZKyRTVcA1pRUzLJuABRuBxJgsqrfIYpjJMvhVtsyrMdtmFpOkSypLijYBupsdIjJI5DvBwrwI8Ahg0igXjEcnZRxF8Allh1R63fK3cyV6JiSQvWlW3IEWs-CXt6e70GcQcQyvDeRbUmS6XEqvPjWCbrZ5oZoQsGsd30OLKOmHmgZMWmald8Bvh4I7WeAvEyJUjdwGY_uMCMlsevHOpOXFIFazHtM2dGEA3wYTDeCdS0p4I-k5rGdbReS0aHawoKOWheaZMbADvtgJwqh5AvpZ_PM3-_Od2alyzCIgpaVgy4ARfWa88_wRZuWBcFsQ1mt7V7ObkThK5rIFkwcF1iRy4IaQyjWrmJsIT7kFxSm4YPAMJpizhNOmY0MjBFN8OLpmQJOH10xoC3omIxEeI7bItlxyGnLK2QuTsTsrGKZ4g3QMXGhjnud-TDkgz7SnCCtqJDAGhRZGr0B1P6U7xgg66EF3Suk91AttRiV-AIomnXUvKENhdNOpNQKbcmpm-Ho3beW0XHWr1JifNlYSuPGHuaRsdSMU4DQHCqCKdGxX5TypjTesYWuAmeSA7COFhOFr3tk3YEps4yR7zAnBCRQukeQpe9QYokAZQulpJvfHhcbM23dtT4wylspoJblURbpYTMeCZNQx3SK5gNVeryKj6Yq8CCV0GNmIWGk-dSeINrYlhfDCSTdmxjk631uSWwmfy0sYZoNOvrjOFnRCVfE7PYCpv-lkTfjAkCg_6mIYqfsB9Sg7L9eN7DEUS8RVfqHNbSMl-XG3TrzPgxeGEMtALhMBm2VobQVNjRUvEdUmMrKT6dEH07oD-rhSy1R8E4y369EmRYwCr2JFV7hFxxhkupzIv6o82tN2kUhU_mUS-cNY-6docMUEzIHO8jKv9bw0RzUlpbdStgJ0XVSKBYK522KLmBlFC2YlyluNXrt-1YpPS0iRR7THZno5sCSl5-SrsDw_5ySLh2ucUvO3xHZva9hfZ_SFDywewiA3eNWTo3GKt2fB65YQ9CRjaXqnVuKzLoa4pfF8EVOVN_mmexkSNkhtIjOJr-i0kjgk8hHNY3SChFoPS8N_mshclFByMJV1PhKxOXEc-GTLiNyoWWofl8h1y3ECYUwPIYChQbqU3SKwb_a9hwRIVbEpr2MofsZ97PPGZLxhA1Eb38HKUjC517kZ_SuJ16I_uMZRa-UwGnlaR3NXQgcbzXKi5fUaRqESGbk0GdpCmMzKmGg4aqsBidPOXxqudQcjOLRiZMOShGstvZaYw1xEaMco7eeXu2cjdIGUUlkbd4yy1iJTXft4SOaXjQIfHpJKUBBThmUyKKbOo2gzo5SY_BMBvWtW4bCjC-MJHqgToihVmlWvCayzZcqdbjaRBrCXIPpwDkOmTykQfyM8lxZmThd1O89_KtLGzk8srnOfqaS4UzE5BO9dZB7pJHbeEZMYKoiwKWm8TFIEW0Yt-ZQNajUDwbCGFeZHvNXUpEzBfBxQLQ"
+   },
+   "ts": 1802991600002,
+   "verdict": "accepted",
+   "what": "the phone enrols anchor3"
+  },
+  {
+   "by": "recovery6",
+   "chain": "approvers",
+   "now_ms": 1802991600002,
+   "on_replay": true,
+   "op": "recovery.rotate",
+   "record_hex": "a961760163656e76a8626964743735326234633066383365386563376334656463626f706f7265636f766572792e726f746174656274731b000001a3caac75ca636374721884636b6579782039323635613533373939396131313336623337656634626139303263323934356473616c74767663324b64656663753576304e52654a3471687a4577656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784063313561643635393363366438363731323433663337313963303930356262323434643636393132336534303539386665623438633632363332626430616565656e6f6e63657663446646334d757468754f6c504d4c4468763930724163736571184663736967785633414a597135696b6b5071476f7863447a62416a526f6432547346642d4b636b34354976627542687a444a744e6e45597679337371674e6868537a48634736765f79717041554b7146463248444776515a7466536841646c656166a76174666368616e6765626f706f7265636f766572792e726f74617465636f626a687265636f7665727964626f6479a3636e6577a2636b657978206264653263643533373161663033373631373461346633663731626337393661637075627857424838706e78426b33466b4d5a75733970384c4d76535a386f7831645961595444364c53695936317277346433435a684555773473376a724f39364b735250696d6447306250447556527251576d796863497a51306e496961756469745f70756279065666497856356852426835423178705a6f48444e4a494550437664476d484c474c4b696358396c475474746553376d4e66754e42654a70735f597253726445676f5263664c4744764e4f50704a4d7171703545596d52576c4d7557455037724e6d634155483148786f7536736150774445686679464c6a6130314b63654e5778517831797776426d55557757574e71764b485847513573497554416d5143384f6d4e5471386277735275694a3356364b3553794b466f7071355859735142316b2d42756153727471315273575533567556574b593530784f3655344b7335505366394f74726e4a5950546c4f65756b4b6b737279646f44556a39654b6e2d4c684a5a5a4a6b4a57575754314d425f5365685f61747a6535634462384333414a6f544c534a666a356972525143685a6452616c6d596937725a4933556147797775737a666c482d726f6a56306478576e4e4c4a43765042526d75427155325263424e76306f31574e7352566e733556545a4b38625a5f4665496f6f46456776526d53456f6b5762664d3531455448657a5549536f4a4878435358645071742d6d6567643854474d715a30707270344a786c4c316f6d44724e7044464165344c4d4162642d73423571664643746c536130576a75394b2d545350426b346457532d745156426f626938646d6e516b567a497144753343782d436359434e6c4e43555650646c6b45442d6c59685f4150726f706e6650497953694a2d53396d496d56445033627379506f6f734c6f4b626938596f6c45732d55776241687753566776673957726b663965786e7a32637638336b764d4f42755048647662534f72654564696e314964494f55494e59536b694767516f65417239345567496a5972655265444d5f676c33524b306a4e4b704e4a4e4f6432526c6c7143684131777531716d3557696d357068796e7048423633456b614249786f52475238335f6c39517071464732706b6c3459306e447854426e786e5547584241487336594765445435653568686c5548434b4b6c474b57713562506c787578723759524a74654e416a71504d435557776f4352564656793342685449516b33495f57307632474757506d367665597a4c3063716155523674564f4b3635465a4e7479514e554a3872384a447272783557624578597573513332745a51665335626b694f596c6b536f39556a43644d4335707079647a61357447524a6f674536676b427953516854425a4263307a504c337a78387949616561324d795a6d686b376a556b724c6f6f34575571305170484f4d54444d56436a45507341582d5a77324a4b4e75325535515f6d51645a6a495350414a4875683144744e70395a703441367961504c6135345474495a51554b387a4e68455646547737444966536753496a526d334d4a6669344f795146474f426d7542716351305f4d416542746541547845512d4d704d334b4150616569557375466977454d655a4a71736239636774776471556f5733554947594d386754726451695743434f41375656424742646d46643253314a69426e764f5a767a4d6c4a6f6252777066644d4e744442436f495f70646e466871465f646e38506b394e714d796443724d6a7056513249597432336c5372344b5f664779636c336151485a4148754e794a343953584e34737a71765372682d6f5834764338386a614566686650356e7832716e69444d74746174544369596f794e5266703856506e4e774958463663574f7074426d6b354e5f7a4256564a53436770706375737a705749324947705947733644434f525f416450334a62444741416d586f752d506f52566c6d6235646f6a4f6c756830425a4979637878676347516f616754697968452d705a2d35637742454f5646307253642d556b413758515a766f716e4e566b6659726d416d3775454831593674446d5f654a4b4f6542714e6d444f574d65466d5773614e6d49644f5a32574874614555393757365033556d70626b396e304143745270686b6a5a345830707654705257316861567666693330474f78346a71526b385a307257455a72634345396b55645274617752637a4f4b3268386d6777365033703457584e544e3463557a45624d4d414343454e5a682d576d744b566472376269656553764669454872774478307166533567727377715f317a7579496b387954367352747a4b375172505757796a45536d756330335770455453457835494f45535a4546314556554d54794e4747676c7265636f766572795f7075627906566e69637336614d776e66746d614f4c4776345645487965446158533138694c4d6e634e3654427036506b4d62495345776c444e48342d465248434c4a5f6773365a724a68665a74577a7365446e617947624d4245635f4f68496173494e30576a7132427a654f41654c7242765538715661615142496b4f675f506554435f567731634a6c6e3141315a4e4f6e375045534f37592d772d66476c57657159574a6f4348677a397a75444e744f59734d676c573663795a4f68565337696c35496473613542726e774f3564306e497651703041594a7a354b4d343239705968454146586e5970764673474d366b346733615842534175746e4e325a344d376b786d414f6177507348534d46736245564c537874496c6f507375673441774a5052676f49674b7748316e466d694d723133536341346730357241474945496e304d6334785f514b746b705a5f7343564b696d37385041473167435a52335959364973414b745535647a4a4c303264456e3778595a4e64554a766a436b6a4a51675442366a46533250664f4556317a485f48437a347a6f555f78784b4c356956343478484b61654e4c45715761666641336b596356784e476b5675665a6b4a75306f65633463544b654a6b6d737269774164764f784d433838635971325f6d336f4b456d4269455f764b5376366f4178595f716846787770466d7146556b6f4c5a6a61426372655367314957574b7352476f6b63527970343756534845585961636943503436512d39787167767167493537564d37324646464f564b70565447547a42544835435a38574e6f3547596c79735336564449306f594656686e6f644e4c624553534b525a6645655544764b507546703261647738355a6a36515a362d6b553045644b6d48477345677969446662414878624931445352665271717539784f2d685a4d39415a696744454d6a4f39554245734a742d43523143316f55704c473753506858595f463036725764736543787047737a767a6f556d7869746573536c716a6d66696d4152623277653236525a32764674425f4e34787379364d52484c685a52595442735333484b384773576e567646554b4467653375494545707143485f46426f69496b3252693943624e703949714151755263665754424b5a75544e414f327456737873614b36634e584a4a324b43493167413859576c4276576c5273496a51314d704d596839345841557232714f35307359694a755f4a396c5564785a36457459695275557a6f6e47526a7a62504c4f4666342d593143444a684d4e634c6477656d6d4257614e5142336848634c43534f6e5532475658374750386e6f415434556a4f5261385f724f2d336a52414c5661725831656343716370563565324551664f454c657163556f4d4b786d7336445742356363667833776c43695a55663657784965796c4933472d6d6a68695a686852673855565152754675314e30672d4774554f556b7042444c574b7864386a57426d347134594b5a594b544255543677447258775154396b3145624b325f72795f764d4c485a6a6b5748656751344d55354835664b6f7346325165423032724b35524f724e7968777073326f4d4947636f414e434f394a7869394e6b6f4b71747342644944515f696353336c33593578726a5f437a7939737038346c4b7572576a6757734c516857654547615f7378653652647863763442725f79576e572d6c6b705f6d4b2d56574755335258316d79316a545652486d55727658615134344933454f684d4f416938316b6a4332654334414878512d736241457257384e424a2d555451527042745a77354f454c484d6879304b3471546c4c6876414671674a6b48517949495375362d3474625a33795f33644b775072764c664663645f6e444359756a4348334e7878704d6979634c434933484e71337553556b4249586656756f3478595f6b525261424a594a544b77444c43324e716379496f695076594651386442304a346e505f534d5a705f7566466256314f647949704265506e767539464a777138394678796a77377a4b7347594164572d6a776c2d6779336c6f4236786c646b454f574a3735533143416144674e456f517376465856734c52746b6f49676e4e30336d4f317a616a7751756c66686f745667746963454e564c615758386638347a323374506d39793052326e6b343652637276656a734875425455565479306874764c67797a334a73723270446a714e6b4d32736743577866676473616c74764961776b75445655744a764d6b4c6c4d4d6f6b50645165636861696e69617070726f766572736c626173655f76657273696f6e0e647061746888784033623834363661663764323339656136303833313133613031626166353336353763313538323533333665663464363864323036656231616563633130613431784034626663343031343566646465613661303535303135303535613366623238303835383536613264383337396230373835643332356364653462306539613733784033373862303961333736633564323465346231626332653931653036343666366637613231653531363765333263313461623864326264333037363336326661784063613336633661333039313730383531396338613231383563643538666536303934383333656133616166336465306461626437343865363066653664643863784038313234333562666232396465376231346235366164303132306433373263346335393964323133383862313866393038346432646530376436663664663164784033366633653163313132626130313639393035643434616361663731616336303136613438383330356430623266363337306237393637643533613237656263784033626561326133653432653433623734383935623531366139363835623662366164316163643236383662313939326237336566626139393164653433623162784061393961373739363931373965356263626564613661616433353663343438373161623564333830663135313530663539663363633130373237663632386666647072657678406331356164363539336336643836373132343366333731396330393035626232343464363639313233653430353938666562343863363236333262643061656565636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor2": {
+      "added": 68,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor3": {
+      "added": 69,
+      "added_ms": 1802991600002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 66,
+      "state": "revoked"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "recovery6": {
+      "added": 64,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": true,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": true,
+      "target": "kept"
+     },
+     {
+      "by": "recovery5",
+      "cancelled": null,
+      "effective_ms": 1803164400002,
+      "seq": 67,
+      "settled": false,
+      "target": "late2"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1803078000002,
+      "new": "recovery7",
+      "old": "recovery6",
+      "seq": 70,
+      "settled": false
+     }
+    ],
+    "recovery_pub": "29e22momI0VJiYtETAFbCrIMMpS0TSecuAQC-esW_NTM7hu3LIykDkiKeEV38GbKEmzFcaKCfcbKSRSTH7oGrWU19wtortmMjJw2MEIkIWphbVuGB7cTZimz9VBC-Ai1enUd5BJZKyRTVcA1pRUzLJuABRuBxJgsqrfIYpjJMvhVtsyrMdtmFpOkSypLijYBupsdIjJI5DvBwrwI8Ahg0igXjEcnZRxF8Allh1R63fK3cyV6JiSQvWlW3IEWs-CXt6e70GcQcQyvDeRbUmS6XEqvPjWCbrZ5oZoQsGsd30OLKOmHmgZMWmald8Bvh4I7WeAvEyJUjdwGY_uMCMlsevHOpOXFIFazHtM2dGEA3wYTDeCdS0p4I-k5rGdbReS0aHawoKOWheaZMbADvtgJwqh5AvpZ_PM3-_Od2alyzCIgpaVgy4ARfWa88_wRZuWBcFsQ1mt7V7ObkThK5rIFkwcF1iRy4IaQyjWrmJsIT7kFxSm4YPAMJpizhNOmY0MjBFN8OLpmQJOH10xoC3omIxEeI7bItlxyGnLK2QuTsTsrGKZ4g3QMXGhjnud-TDkgz7SnCCtqJDAGhRZGr0B1P6U7xgg66EF3Suk91AttRiV-AIomnXUvKENhdNOpNQKbcmpm-Ho3beW0XHWr1JifNlYSuPGHuaRsdSMU4DQHCqCKdGxX5TypjTesYWuAmeSA7COFhOFr3tk3YEps4yR7zAnBCRQukeQpe9QYokAZQulpJvfHhcbM23dtT4wylspoJblURbpYTMeCZNQx3SK5gNVeryKj6Yq8CCV0GNmIWGk-dSeINrYlhfDCSTdmxjk631uSWwmfy0sYZoNOvrjOFnRCVfE7PYCpv-lkTfjAkCg_6mIYqfsB9Sg7L9eN7DEUS8RVfqHNbSMl-XG3TrzPgxeGEMtALhMBm2VobQVNjRUvEdUmMrKT6dEH07oD-rhSy1R8E4y369EmRYwCr2JFV7hFxxhkupzIv6o82tN2kUhU_mUS-cNY-6docMUEzIHO8jKv9bw0RzUlpbdStgJ0XVSKBYK522KLmBlFC2YlyluNXrt-1YpPS0iRR7THZno5sCSl5-SrsDw_5ySLh2ucUvO3xHZva9hfZ_SFDywewiA3eNWTo3GKt2fB65YQ9CRjaXqnVuKzLoa4pfF8EVOVN_mmexkSNkhtIjOJr-i0kjgk8hHNY3SChFoPS8N_mshclFByMJV1PhKxOXEc-GTLiNyoWWofl8h1y3ECYUwPIYChQbqU3SKwb_a9hwRIVbEpr2MofsZ97PPGZLxhA1Eb38HKUjC517kZ_SuJ16I_uMZRa-UwGnlaR3NXQgcbzXKi5fUaRqESGbk0GdpCmMzKmGg4aqsBidPOXxqudQcjOLRiZMOShGstvZaYw1xEaMco7eeXu2cjdIGUUlkbd4yy1iJTXft4SOaXjQIfHpJKUBBThmUyKKbOo2gzo5SY_BMBvWtW4bCjC-MJHqgToihVmlWvCayzZcqdbjaRBrCXIPpwDkOmTykQfyM8lxZmThd1O89_KtLGzk8srnOfqaS4UzE5BO9dZB7pJHbeEZMYKoiwKWm8TFIEW0Yt-ZQNajUDwbCGFeZHvNXUpEzBfBxQLQ"
+   },
+   "ts": 1802991597002,
+   "verdict": "accepted",
+   "what": "recovery6 rotates, signed 3 seconds before the newest approvers record: its day counts from the newest time"
+  },
+  {
+   "by": "phone",
+   "chain": "approvers",
+   "now_ms": 1803077998002,
+   "on_replay": true,
+   "op": "recovery.cancel",
+   "record_hex": "a961760163656e76a8626964743933633339353931623063303430666462623962626f706f7265636f766572792e63616e63656c6274731b000001a3cfd2d5b2636374721885636b6579782064653435373134346163343832356532623236663265306231633430316363626473616c74766a437a48653868445536637a767737456e527a6a3341656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784061616430396630616536653565636238363831653566313732386361356666333034336137656464643531666237663166326165333139616464376330613138656e6f6e636576455133694671672d42506d4a2d666c5970734c6364416373657118476373696778563437567930483462327a58566b7268334e36334b44497745786855696e6a526a516e456f32306641394b545a4e6a79757642576f6444484a5f56534d394d4349663564743875566a616d466870696733386f32445767646c656166a76174666368616e6765626f706f7265636f766572792e63616e63656c636f626a687265636f7665727964626f6479a16373657118466473616c7476745f79774b696172686f75334c4d4952494f4a37324165636861696e69617070726f766572736c626173655f76657273696f6e0f647061746888784061626336306238613538313562653535333265386365323731656131633962353461376338346464323963666662643630393065313262626332646233396535784030393361393036373762646434633163353231363932616632623637626430303031363832333939623230393966366434616137373537346132623966623334784064383631303033363136653839653338346638306338303639386630316539373562343564326632626637393439636461633231663731346461303031316533784037366339383235353739616433636635666433343733393836663135323164643265663564323436386533393862643533323038393363663030653736646637784033626535343765653039613936313833323765373832333961626431626564303662353662393666396566353733333962393837616134633134303837646263784031316433383733366638623531386638326465356133666631633466363464643761623062346365323735373634613363613534633633613362393165326538784066656631333639343139616561343531623265383038643732376236353465336266346164653461363463613232366361656532353232616366646135383431784061396266646465653963626436353935343532376431616361303230313962303764313265363366393236306636663236623766653932333865383662336665647072657678406161643039663061653665356563623836383165356631373238636135666633303433613765646464353166623766316632616533313961646437633061313865636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor2": {
+      "added": 68,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor3": {
+      "added": 69,
+      "added_ms": 1802991600002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 66,
+      "state": "revoked"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "recovery6": {
+      "added": 64,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": true,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": true,
+      "target": "kept"
+     },
+     {
+      "by": "recovery5",
+      "cancelled": null,
+      "effective_ms": 1803164400002,
+      "seq": 67,
+      "settled": false,
+      "target": "late2"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": true
+     },
+     {
+      "cancelled": 71,
+      "effective_ms": 1803078000002,
+      "new": "recovery7",
+      "old": "recovery6",
+      "seq": 70,
+      "settled": false
+     }
+    ],
+    "recovery_pub": "29e22momI0VJiYtETAFbCrIMMpS0TSecuAQC-esW_NTM7hu3LIykDkiKeEV38GbKEmzFcaKCfcbKSRSTH7oGrWU19wtortmMjJw2MEIkIWphbVuGB7cTZimz9VBC-Ai1enUd5BJZKyRTVcA1pRUzLJuABRuBxJgsqrfIYpjJMvhVtsyrMdtmFpOkSypLijYBupsdIjJI5DvBwrwI8Ahg0igXjEcnZRxF8Allh1R63fK3cyV6JiSQvWlW3IEWs-CXt6e70GcQcQyvDeRbUmS6XEqvPjWCbrZ5oZoQsGsd30OLKOmHmgZMWmald8Bvh4I7WeAvEyJUjdwGY_uMCMlsevHOpOXFIFazHtM2dGEA3wYTDeCdS0p4I-k5rGdbReS0aHawoKOWheaZMbADvtgJwqh5AvpZ_PM3-_Od2alyzCIgpaVgy4ARfWa88_wRZuWBcFsQ1mt7V7ObkThK5rIFkwcF1iRy4IaQyjWrmJsIT7kFxSm4YPAMJpizhNOmY0MjBFN8OLpmQJOH10xoC3omIxEeI7bItlxyGnLK2QuTsTsrGKZ4g3QMXGhjnud-TDkgz7SnCCtqJDAGhRZGr0B1P6U7xgg66EF3Suk91AttRiV-AIomnXUvKENhdNOpNQKbcmpm-Ho3beW0XHWr1JifNlYSuPGHuaRsdSMU4DQHCqCKdGxX5TypjTesYWuAmeSA7COFhOFr3tk3YEps4yR7zAnBCRQukeQpe9QYokAZQulpJvfHhcbM23dtT4wylspoJblURbpYTMeCZNQx3SK5gNVeryKj6Yq8CCV0GNmIWGk-dSeINrYlhfDCSTdmxjk631uSWwmfy0sYZoNOvrjOFnRCVfE7PYCpv-lkTfjAkCg_6mIYqfsB9Sg7L9eN7DEUS8RVfqHNbSMl-XG3TrzPgxeGEMtALhMBm2VobQVNjRUvEdUmMrKT6dEH07oD-rhSy1R8E4y369EmRYwCr2JFV7hFxxhkupzIv6o82tN2kUhU_mUS-cNY-6docMUEzIHO8jKv9bw0RzUlpbdStgJ0XVSKBYK522KLmBlFC2YlyluNXrt-1YpPS0iRR7THZno5sCSl5-SrsDw_5ySLh2ucUvO3xHZva9hfZ_SFDywewiA3eNWTo3GKt2fB65YQ9CRjaXqnVuKzLoa4pfF8EVOVN_mmexkSNkhtIjOJr-i0kjgk8hHNY3SChFoPS8N_mshclFByMJV1PhKxOXEc-GTLiNyoWWofl8h1y3ECYUwPIYChQbqU3SKwb_a9hwRIVbEpr2MofsZ97PPGZLxhA1Eb38HKUjC517kZ_SuJ16I_uMZRa-UwGnlaR3NXQgcbzXKi5fUaRqESGbk0GdpCmMzKmGg4aqsBidPOXxqudQcjOLRiZMOShGstvZaYw1xEaMco7eeXu2cjdIGUUlkbd4yy1iJTXft4SOaXjQIfHpJKUBBThmUyKKbOo2gzo5SY_BMBvWtW4bCjC-MJHqgToihVmlWvCayzZcqdbjaRBrCXIPpwDkOmTykQfyM8lxZmThd1O89_KtLGzk8srnOfqaS4UzE5BO9dZB7pJHbeEZMYKoiwKWm8TFIEW0Yt-ZQNajUDwbCGFeZHvNXUpEzBfBxQLQ"
+   },
+   "ts": 1803077998002,
+   "verdict": "accepted",
+   "what": "a device cancels it 2 seconds before a day after the newest time: taken, still pending"
+  },
+  {
+   "by": "recovery6",
+   "chain": "approvers",
+   "now_ms": 1803164400001,
+   "on_replay": true,
+   "op": "approver.revoke",
+   "record_hex": "a961760163656e76a8626964743536613930663036306134623966363066613634626f706f617070726f7665722e7265766f6b656274731b000001a3d4f93981636374721886636b6579782039323635613533373939396131313336623337656634626139303263323934356473616c7476596366796356382d316c4e624d686463474737434277656865616473a46661736b657273784066363564363832383434326331356432633665616561333861656663396238363630343463646562323463323839623132303434346630386132373632633364676368616e6765737840303439336264383538353831356239383533336463373663316237633761336531376663386533303430663737653333376266636539353161393037353336326772656c6561736578403961323339313763373264313236386337623964323139353565393837306436366335323462653835386330326561613763636431646430633732653334306369617070726f76657273784036336366643861643134663833313731383433336130626361393162336335346637363339383361353565373438613831626133353934346231646532323934656e6f6e636576366263616561415264357578786d56796a6d6e467a516373657118486373696778567679426b6f54466a74577230596b5331683942544c4a4b4b4f4e6a65464f5761596b4f62684e51732d52764f317a6d6a326c5f4e77505642784a31374b375070565155304b653269385075434a454461496353324841646c656166a76174666368616e6765626f706f617070726f7665722e7265766f6b65636f626a7829617070726f7665723a613261336336366266393338633933303365616361373135653136663135343664626f6479a1636b6579782061326133633636626639333863393330336561636137313565313666313534366473616c7476554c2d36747666586d4469533377503841334467767765636861696e69617070726f766572736c626173655f76657273696f6e01647061746888784031643030383832356661633930336232303232613132313361623665633136373636643531316231343932313161303864353566613932303639366362663661784036353939363537613238653761646635643633666534383232613933383330326432346663376331386437393235616531353964626662356666386138386239784065376165306464383339663530626137623236343765343631623630383364633634376665323630623864366166616434306363663936623362346466633565784034616365353438656363393661303535313264343231346565666135663564633831666362353237303861386234616364663865383031386130393465323931784061383533363163643838346436633736623732383965643439326230316665336164613463393539643833316539656366343231396633316261343933613961784032633233373662616664616634386132643163343233343465623264333334373165353239613037653566366364666165373664633434353230366366616666784064323464633631643838353236326330363836646262633635323333393630393066326534333166353134623434353434613130646238343863633264363435784037636539663363376666663738306537636663336464303336326265336365363063303865326138373634313461656331643031353131663435663239333331647072657678403633636664386164313466383331373138343333613062636139316233633534663736333938336135356537343861383162613335393434623164653232393465636861696e69617070726f7665727365696e64657800",
+   "refusal_times": null,
+   "state": {
+    "approvers": {
+     "air": {
+      "added": 6,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801000800000,
+      "provisional_until": 0,
+      "revoked_at": 24,
+      "state": "revoked"
+     },
+     "anchor1": {
+      "added": 65,
+      "added_ms": 1802905200002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor2": {
+      "added": 68,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "anchor3": {
+      "added": 69,
+      "added_ms": 1802991600002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "chick": {
+      "added": 35,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 38,
+      "state": "revoked"
+     },
+     "chick2": {
+      "added": 36,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "chick3": {
+      "added": 37,
+      "added_ms": 1801623600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 41,
+      "state": "revoked"
+     },
+     "clockdev": {
+      "added": 32,
+      "added_ms": 1801615800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 56,
+      "state": "revoked"
+     },
+     "clockdev2": {
+      "added": 33,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "early": {
+      "added": 34,
+      "added_ms": 1801616402000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 51,
+      "state": "revoked"
+     },
+     "found": {
+      "added": 8,
+      "added_ms": 1799665200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1799924400000,
+      "provisional_until": 1799924400000,
+      "revoked_at": 39,
+      "state": "revoked"
+     },
+     "found2": {
+      "added": 9,
+      "added_ms": 1799668800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1799924400000,
+      "revoked_at": 10,
+      "state": "revoked"
+     },
+     "found3": {
+      "added": 26,
+      "added_ms": 1801515600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801774800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "found4": {
+      "added": 13,
+      "added_ms": 1799949600000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1800208800000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "fresh": {
+      "added": 30,
+      "added_ms": 1801612800000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801872000000,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "ipad": {
+      "added": 4,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 19,
+      "state": "revoked"
+     },
+     "kept": {
+      "added": 42,
+      "added_ms": 1802145600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802462400001,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "kept2": {
+      "added": 43,
+      "added_ms": 1802170800001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late": {
+      "added": 29,
+      "added_ms": 1801609199999,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 1801868399999,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "late2": {
+      "added": 41,
+      "added_ms": 1802142000001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "suspended"
+     },
+     "mac": {
+      "added": 3,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 14,
+      "state": "revoked"
+     },
+     "mini": {
+      "added": 5,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1800738000000,
+      "provisional_until": 0,
+      "revoked_at": 21,
+      "state": "revoked"
+     },
+     "pchild": {
+      "added": 55,
+      "added_ms": 1802714400002,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 66,
+      "state": "revoked"
+     },
+     "phone": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1801263600000,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "prov": {
+      "added": 48,
+      "added_ms": 1802455200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802714400002,
+      "provisional_until": 1802714400001,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "recovery": {
+      "added": 0,
+      "added_ms": 1797066000000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1801260000000,
+      "provisional_until": 0,
+      "revoked_at": 30,
+      "state": "revoked"
+     },
+     "recovery3": {
+      "added": 28,
+      "added_ms": 1801609200000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802721600001,
+      "provisional_until": 0,
+      "revoked_at": 64,
+      "state": "revoked"
+     },
+     "recovery5": {
+      "added": 63,
+      "added_ms": 1802901600001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     },
+     "recovery6": {
+      "added": 64,
+      "added_ms": 1802988000002,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "recovery",
+      "last_revoke_ms": 1803164400001,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "spare": {
+      "added": 14,
+      "added_ms": 1800205200001,
+      "key_valid": {
+       "decision": true,
+       "narrowing": true
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": null,
+      "state": "valid"
+     },
+     "tab": {
+      "added": 7,
+      "added_ms": 1799661600000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 11,
+      "state": "revoked"
+     },
+     "young": {
+      "added": 16,
+      "added_ms": 1800208800000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 22,
+      "state": "revoked"
+     },
+     "young2": {
+      "added": 19,
+      "added_ms": 1800734400000,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 20,
+      "state": "revoked"
+     },
+     "young3": {
+      "added": 49,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": 1802905200002,
+      "provisional_until": 0,
+      "revoked_at": 72,
+      "state": "revoked"
+     },
+     "young4": {
+      "added": 50,
+      "added_ms": 1802458800001,
+      "key_valid": {
+       "decision": false,
+       "narrowing": false
+      },
+      "kind": "hardware",
+      "last_revoke_ms": null,
+      "provisional_until": 0,
+      "revoked_at": 68,
+      "state": "revoked"
+     }
+    },
+    "pending_revocations": [
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800205200000,
+      "seq": 12,
+      "settled": true,
+      "target": "mac"
+     },
+     {
+      "by": "recovery",
+      "cancelled": 17,
+      "effective_ms": 1800468000000,
+      "seq": 15,
+      "settled": false,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1800730800000,
+      "seq": 18,
+      "settled": true,
+      "target": "ipad"
+     },
+     {
+      "by": "recovery",
+      "cancelled": null,
+      "effective_ms": 1801519200000,
+      "seq": 23,
+      "settled": true,
+      "target": "air"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1801872000000,
+      "seq": 31,
+      "settled": true,
+      "target": "found"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802142000001,
+      "seq": 40,
+      "settled": true,
+      "target": "chick3"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 46,
+      "effective_ms": 1802692800001,
+      "seq": 45,
+      "settled": false,
+      "target": "kept"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 54,
+      "effective_ms": 1802703600001,
+      "seq": 47,
+      "settled": false,
+      "target": "kept2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 59,
+      "effective_ms": 1802725200001,
+      "seq": 52,
+      "settled": false,
+      "target": "late2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": 57,
+      "effective_ms": 1802725200001,
+      "seq": 53,
+      "settled": false,
+      "target": "clockdev2"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802977200002,
+      "seq": 58,
+      "settled": true,
+      "target": "young4"
+     },
+     {
+      "by": "recovery3",
+      "cancelled": null,
+      "effective_ms": 1802980800001,
+      "seq": 60,
+      "settled": true,
+      "target": "kept"
+     },
+     {
+      "by": "recovery5",
+      "cancelled": null,
+      "effective_ms": 1803164400002,
+      "seq": 67,
+      "settled": false,
+      "target": "late2"
+     }
+    ],
+    "pending_rotations": [
+     {
+      "cancelled": 2,
+      "effective_ms": 1799744400000,
+      "new": "recovery0",
+      "old": "recovery",
+      "seq": 1,
+      "settled": false
+     },
+     {
+      "cancelled": 27,
+      "effective_ms": 1801598400000,
+      "new": "recovery2",
+      "old": "recovery",
+      "seq": 25,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1801609200000,
+      "new": "recovery3",
+      "old": "recovery",
+      "seq": 28,
+      "settled": true
+     },
+     {
+      "cancelled": 62,
+      "effective_ms": 1802815200001,
+      "new": "recovery4",
+      "old": "recovery3",
+      "seq": 61,
+      "settled": false
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802901600001,
+      "new": "recovery5",
+      "old": "recovery3",
+      "seq": 63,
+      "settled": true
+     },
+     {
+      "cancelled": null,
+      "effective_ms": 1802988000002,
+      "new": "recovery6",
+      "old": "recovery5",
+      "seq": 64,
+      "settled": true
+     },
+     {
+      "cancelled": 71,
+      "effective_ms": 1803078000002,
+      "new": "recovery7",
+      "old": "recovery6",
+      "seq": 70,
+      "settled": false
+     }
+    ],
+    "recovery_pub": "29e22momI0VJiYtETAFbCrIMMpS0TSecuAQC-esW_NTM7hu3LIykDkiKeEV38GbKEmzFcaKCfcbKSRSTH7oGrWU19wtortmMjJw2MEIkIWphbVuGB7cTZimz9VBC-Ai1enUd5BJZKyRTVcA1pRUzLJuABRuBxJgsqrfIYpjJMvhVtsyrMdtmFpOkSypLijYBupsdIjJI5DvBwrwI8Ahg0igXjEcnZRxF8Allh1R63fK3cyV6JiSQvWlW3IEWs-CXt6e70GcQcQyvDeRbUmS6XEqvPjWCbrZ5oZoQsGsd30OLKOmHmgZMWmald8Bvh4I7WeAvEyJUjdwGY_uMCMlsevHOpOXFIFazHtM2dGEA3wYTDeCdS0p4I-k5rGdbReS0aHawoKOWheaZMbADvtgJwqh5AvpZ_PM3-_Od2alyzCIgpaVgy4ARfWa88_wRZuWBcFsQ1mt7V7ObkThK5rIFkwcF1iRy4IaQyjWrmJsIT7kFxSm4YPAMJpizhNOmY0MjBFN8OLpmQJOH10xoC3omIxEeI7bItlxyGnLK2QuTsTsrGKZ4g3QMXGhjnud-TDkgz7SnCCtqJDAGhRZGr0B1P6U7xgg66EF3Suk91AttRiV-AIomnXUvKENhdNOpNQKbcmpm-Ho3beW0XHWr1JifNlYSuPGHuaRsdSMU4DQHCqCKdGxX5TypjTesYWuAmeSA7COFhOFr3tk3YEps4yR7zAnBCRQukeQpe9QYokAZQulpJvfHhcbM23dtT4wylspoJblURbpYTMeCZNQx3SK5gNVeryKj6Yq8CCV0GNmIWGk-dSeINrYlhfDCSTdmxjk631uSWwmfy0sYZoNOvrjOFnRCVfE7PYCpv-lkTfjAkCg_6mIYqfsB9Sg7L9eN7DEUS8RVfqHNbSMl-XG3TrzPgxeGEMtALhMBm2VobQVNjRUvEdUmMrKT6dEH07oD-rhSy1R8E4y369EmRYwCr2JFV7hFxxhkupzIv6o82tN2kUhU_mUS-cNY-6docMUEzIHO8jKv9bw0RzUlpbdStgJ0XVSKBYK522KLmBlFC2YlyluNXrt-1YpPS0iRR7THZno5sCSl5-SrsDw_5ySLh2ucUvO3xHZva9hfZ_SFDywewiA3eNWTo3GKt2fB65YQ9CRjaXqnVuKzLoa4pfF8EVOVN_mmexkSNkhtIjOJr-i0kjgk8hHNY3SChFoPS8N_mshclFByMJV1PhKxOXEc-GTLiNyoWWofl8h1y3ECYUwPIYChQbqU3SKwb_a9hwRIVbEpr2MofsZ97PPGZLxhA1Eb38HKUjC517kZ_SuJ16I_uMZRa-UwGnlaR3NXQgcbzXKi5fUaRqESGbk0GdpCmMzKmGg4aqsBidPOXxqudQcjOLRiZMOShGstvZaYw1xEaMco7eeXu2cjdIGUUlkbd4yy1iJTXft4SOaXjQIfHpJKUBBThmUyKKbOo2gzo5SY_BMBvWtW4bCjC-MJHqgToihVmlWvCayzZcqdbjaRBrCXIPpwDkOmTykQfyM8lxZmThd1O89_KtLGzk8srnOfqaS4UzE5BO9dZB7pJHbeEZMYKoiwKWm8TFIEW0Yt-ZQNajUDwbCGFeZHvNXUpEzBfBxQLQ"
+   },
+   "ts": 1803164400001,
+   "verdict": "accepted",
+   "what": "the recovery key revokes young3 72 hours less 1 ms after the newest time of its revocation: at once"
   }
  ]
 }
