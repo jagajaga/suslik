@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The asker page's hash pins (the circles design, §9.1: a static, hash-pinned page).
+"""The asker page's hash pins (the circles design, §9.1: a static, hash-pinned page), and its words.
+
+stack/public/asker/words.js is written from words.js.in and frontdesk/core_words.json, the one source of every
+word the apps and the page show: its `asker.<key>` entries, in every language that file has, become the page's
+WORDS (the key without `asker.`), so the page never keeps a copy of its own.
 
 stack/public/asker/index.html is written from index.html.in with each script's and the style's sha-256 as its
 `integrity`, so the browser refuses a changed file. SHA256SUMS beside it lists every file the edge serves, which the
@@ -11,6 +15,7 @@ tests and an operator can check against the served copy.
 """
 import base64
 import hashlib
+import json
 import os
 import re
 import sys
@@ -21,19 +26,47 @@ PINNED = ("style.css", "lib.js", "words.js", "app.js")
 SERVED = ("index.html", "style.css", "lib.js", "words.js", "app.js", "sw.js")
 
 
+CORE_WORDS = os.path.join(ROOT, "frontdesk", "core_words.json")
+PREFIX = "asker."
+
+
+def page_words() -> dict[str, dict[str, str]]:
+    """{lang: {key: text}}: every `asker.` entry of core_words.json, in every language it has, keys sorted."""
+    with open(CORE_WORDS, encoding="utf-8") as f:
+        core = json.load(f)
+    out = {lang: {k[len(PREFIX):]: v for k, v in sorted(words.items()) if k.startswith(PREFIX)}
+           for lang, words in core.items()}
+    if not out.get("en"):
+        raise SystemExit("asker_page: core_words.json has no English asker words")
+    return out
+
+
+def words_js() -> bytes:
+    with open(os.path.join(PAGE, "words.js.in"), encoding="utf-8") as f:
+        tmpl = f.read()
+    if tmpl.count("@WORDS@") != 1:
+        raise SystemExit("asker_page: words.js.in needs exactly one @WORDS@")
+    return tmpl.replace("@WORDS@", json.dumps(page_words(), ensure_ascii=False, indent=2)).encode()
+
+
+def sri_of(data: bytes) -> str:
+    return "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode()
+
+
 def sri(name: str) -> str:
     with open(os.path.join(PAGE, name), "rb") as f:
-        return "sha256-" + base64.b64encode(hashlib.sha256(f.read()).digest()).decode()
+        return sri_of(f.read())
 
 
 def render() -> dict[str, bytes]:
+    out = {"words.js": words_js()}
     with open(os.path.join(PAGE, "index.html.in"), encoding="utf-8") as f:
         html = f.read()
     for name in PINNED:
-        html = html.replace(f'integrity="@{name}@"', f'integrity="{sri(name)}"')
+        html = html.replace(f'integrity="@{name}@"', f'integrity="{sri_of(out[name]) if name in out else sri(name)}"')
     if re.search(r"@[a-z.]+@", html):
         raise SystemExit("asker_page: a pin in index.html.in names no pinned file")
-    out = {"index.html": html.encode()}
+    out["index.html"] = html.encode()
     sums = []
     for name in SERVED:
         data = out.get(name)

@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""The asker page's SRI pins (the circles design, §9.1): `scripts/asker_page.py --check` fails whenever any pinned
+"""The asker page's words and SRI pins (the circles design, §9.1): `scripts/asker_page.py --check` fails whenever any pinned
 file (the style and every script) differs from the hash index.html pins for it, or index.html or SHA256SUMS is out of
 date. A browser refuses a file whose pin is stale, and the page then never starts, so this check is the guard. Each
-case below changes one file in a copy of the page and expects the check to fail."""
+case below changes one file in a copy of the page and expects the check to fail.
+
+Its words come from one source, frontdesk/core_words.json: every language there is in words.js, every `asker.` key in
+every language, each text byte for byte."""
+import json
 import os
 import shutil
 import subprocess
@@ -18,7 +22,81 @@ def _copy(tmp_path):
     shutil.copytree(os.path.join(ROOT, "stack", "public", "asker"), tmp_path / "stack" / "public" / "asker")
     (tmp_path / "scripts").mkdir()
     shutil.copy(os.path.join(ROOT, "scripts", "asker_page.py"), tmp_path / "scripts" / "asker_page.py")
+    (tmp_path / "frontdesk").mkdir()
+    shutil.copy(os.path.join(ROOT, "frontdesk", "core_words.json"), tmp_path / "frontdesk" / "core_words.json")
     return tmp_path
+
+
+def _page_words(root) -> dict:
+    """WORDS as words.js ships it (the generated object is JSON)."""
+    js = (root / "stack" / "public" / "asker" / "words.js").read_text(encoding="utf-8")
+    start = js.index("export const WORDS = ") + len("export const WORDS = ")
+    return json.loads(js[start:js.index(";\n", start)])
+
+
+def _core(root) -> dict:
+    return json.loads((root / "frontdesk" / "core_words.json").read_text(encoding="utf-8"))
+
+
+def _matches(root) -> list[str]:
+    """Why words.js and core_words.json differ, or []."""
+    page, core, why = _page_words(root), _core(root), []
+    for lang, words in core.items():
+        mine = {k[len("asker."):]: v for k, v in words.items() if k.startswith("asker.")}
+        if lang not in page:
+            why.append(f"{lang} missing")
+            continue
+        why += [f"{lang}.{k}" for k in sorted(set(mine) | set(page[lang])) if page[lang].get(k) != mine.get(k)]
+    why += [f"{lang} not in core_words" for lang in page if lang not in core]
+    return why
+
+
+def test_the_pages_words_are_core_words_in_every_language(tmp_path):
+    root = _copy(tmp_path)
+    assert _matches(root) == []
+    core = _core(root)
+    assert set(_page_words(root)) == set(core) and len(core) >= 2              # English and Russian at least
+    keys = [{k for k in w if k.startswith("asker.")} for w in core.values()]
+    assert all(k == keys[0] for k in keys) and keys[0]                          # every key in every language
+
+
+@pytest.mark.parametrize("change", ["dropped language", "missing key", "edited value", "edited source"])
+def test_words_that_drift_from_core_words_are_caught(tmp_path, change):
+    """The mutants: a hand edit of words.js (a language dropped, a key removed, a text changed) or a source changed
+    without regenerating. The match and the --check both fail."""
+    root = _copy(tmp_path)
+    js_path = root / "stack" / "public" / "asker" / "words.js"
+    if change == "edited source":
+        p = root / "frontdesk" / "core_words.json"
+        core = json.loads(p.read_text(encoding="utf-8"))
+        core["en"]["asker.send"] = "Send it"
+        p.write_text(json.dumps(core, ensure_ascii=False), encoding="utf-8")
+    else:
+        words = _page_words(root)
+        if change == "dropped language":
+            words.pop("ru")
+        elif change == "missing key":
+            words["ru"].pop("send")
+        else:
+            words["ru"]["send"] = words["ru"]["send"] + "!"
+        js = js_path.read_text(encoding="utf-8")
+        start = js.index("export const WORDS = ") + len("export const WORDS = ")
+        js_path.write_text(js[:start] + json.dumps(words, ensure_ascii=False, indent=2) + js[js.index(";\n", start):],
+                           encoding="utf-8")
+    assert _matches(root) != []
+    assert _check(root).returncode == 1
+
+
+def test_the_generator_takes_every_language(tmp_path):
+    """The mutant on the generator: English only would leave Russian askers with the old words."""
+    root = _copy(tmp_path)
+    script = root / "scripts" / "asker_page.py"
+    src = script.read_text(encoding="utf-8")
+    assert src.count("for lang, words in core.items()}") == 1
+    script.write_text(src.replace("for lang, words in core.items()}",
+                                  'for lang, words in core.items() if lang == "en"}'), encoding="utf-8")
+    subprocess.run([sys.executable, str(script)], check=True)
+    assert _matches(root) == ["ru missing"]
 
 
 def _check(root):
@@ -34,7 +112,7 @@ def test_the_page_as_committed_matches_its_pins(tmp_path):
         assert f'src="/{name}" integrity="sha256-' in html or f'href="/{name}" integrity="sha256-' in html, name
 
 
-@pytest.mark.parametrize("name", PINNED + ("sw.js",))
+@pytest.mark.parametrize("name", PINNED + ("sw.js", "words.js.in"))
 def test_a_changed_file_fails_the_check(tmp_path, name):
     root = _copy(tmp_path)
     path = root / "stack" / "public" / "asker" / name
