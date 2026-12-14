@@ -1303,8 +1303,8 @@ What remains is reflex approval (W6). The risk lines, and every text in the batc
      fingerprint, so previews and access logs never see either.
    - The fragment also carries the owner's name for the invite screen, because the page cannot read his name before
      sign-in. The invite sheet shows it, filled in from his display name, and he can change it before sharing. It is
-     plain text of at most 64 characters, with control and direction-override characters removed. The invite screen
-     marks it as coming from the link. After sign-in, the page shows only the name desk-gate serves.
+     plain text of at most 64 characters and 512 bytes, with control and direction-override characters removed. The
+     invite screen marks it as coming from the link. After sign-in, the page shows only the name desk-gate serves.
    - The person's page shows the invite's state (not opened, used, awaiting confirmation, expired), with "Send again".
 2. **Send.** The app shows a link and a QR, for the owner to pass on by a channel he trusts.
 3. **Open.** The link opens the asker page on its own host name: the owner's own subdomain, set per instance (D18,
