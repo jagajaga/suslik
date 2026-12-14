@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS main.invites (
   token_hash TEXT PRIMARY KEY, gid BLOB NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS main.hub_commits (gid BLOB NOT NULL, epoch INTEGER NOT NULL, msg BLOB NOT NULL, PRIMARY KEY (gid, epoch));
 CREATE TABLE IF NOT EXISTS main.my_tokens (gid BLOB NOT NULL, token_hash TEXT NOT NULL, epoch INTEGER NOT NULL, PRIMARY KEY (gid, token_hash));
+-- a quarantined group this Suslik's owner asked to rejoin (peer.rejoin): only then does a Welcome for it count
+CREATE TABLE IF NOT EXISTS main.rejoins_asked (gid BLOB PRIMARY KEY, asked_at INTEGER NOT NULL);
 -- delivery is idempotent: each accepted MLS message's hash, and each frame id with its hash, kept for the sender's
 -- retry window plus ask_ttl, in the same transaction as the MLS state that processed them
 CREATE TABLE IF NOT EXISTS main.seen_wire (gid BLOB NOT NULL, h TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (gid, h));

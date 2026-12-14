@@ -315,6 +315,30 @@ async fn a_restored_backup_is_quarantined_and_rejoins_with_both_owners() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_welcome_its_owner_did_not_ask_for_is_refused_even_into_a_quarantined_group() {
+    let (net, mut a, mut b, gid) = two().await;
+    let backup = b.side.dir.join("backup-durable");
+    copy_dir(&b.side.dir.join("mls-durable"), &backup);
+    force_update(&a).await;
+    copy_dir(&backup, &b.side.dir.join("mls-durable"));
+    std::fs::remove_dir_all(b.side.dir.join("mls-secrets")).unwrap();
+    std::fs::remove_dir_all(b.side.dir.join("tip")).unwrap();
+    b.restart(&net);
+    assert_eq!(b.fed.start_check().unwrap(), 1, "the group is quarantined");
+    // the hub's owner approves a peer.add, and its root signs a Welcome statement Dana's owner never asked for
+    let ok = a.side.chains.approval("changes", "peer.add", "pr_b", json!({"group": b64(&gid), "peer": b.side.fp}));
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let (st, sig) = federation::mls::RootSigner::statement(a.fed.signer.as_ref(), "welcome", json!({"group": b64(&gid), "peer": b.side.fp, "ts": ts, "nonce": b64(&[9u8; 16])}), &ok).unwrap();
+    let w = json!({"group": b64(&gid), "welcome": b64(b"a welcome"), "token": b64(&[7u8; 32]), "statement": st, "sig": b64(&sig)});
+    match b.fed.on_welcome(&w) {
+        Err(federation::Error::Refused(m)) => assert!(m.contains("did not ask to rejoin"), "{m}"),
+        other => panic!("expected a refusal before any join, got {other:?}"),
+    }
+    let st = { let db = b.fed.db.lock().unwrap(); db.conn.query_row("SELECT state FROM groups WHERE gid = ?1", rusqlite::params![gid], |r| r.get::<_, String>(0)).unwrap() };
+    assert_eq!(st, "quarantined", "still quarantined: nothing joined");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_disk_image_at_the_same_epoch_updates_before_it_sends() {
     let (net, a, mut b, gid) = two().await;
     // a whole-disk image of Dana's server: everything, the tip included

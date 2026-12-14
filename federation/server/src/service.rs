@@ -1167,6 +1167,7 @@ impl Fed {
             let kp = mls::key_package(db, self.signer.as_ref(), &gid, Some(approval))?;
             let body = json!({"group": b64(&gid), "old_leaf": old_leaf, "ts": now_ms(), "nonce": b64(&rand::random::<[u8; 16]>())});
             let (statement, sig) = self.signer.statement("rejoin", body, &Value::Null)?;
+            db.conn.execute("INSERT OR REPLACE INTO rejoins_asked (gid, asked_at) VALUES (?1, ?2)", params![gid, now_ms()])?;
             db.log("rejoin.asked", Some(&gid), "")?;
             let req = json!({"group": b64(&gid), "statement": statement, "sig": b64(&sig), "key_package": b64(&kp)});
             Ok((gid, req, hub_ep))
@@ -1252,8 +1253,9 @@ impl Fed {
         Ok(json!({"delivered": r.status == 202}))
     }
 
-    /// A Welcome for a group this Suslik is quarantined in, from that group's hub: the rejoin completes. Any other
-    /// Welcome (a new group, 4b) only makes a card: nobody can pull this Suslik into a group.
+    /// A Welcome for a group this Suslik is quarantined in and its owner asked to rejoin (peer.rejoin), from that
+    /// group's hub: the rejoin completes. Any other Welcome, a new group's included, is refused with no card (accepting
+    /// one is phase 4b's `accept_welcome`): nobody can pull this Suslik into a group.
     pub fn on_welcome(&self, v: &Value) -> Result<(), Error> {
         let st = v.get("statement").cloned().ok_or_else(|| Error::Bad("statement".into()))?;
         let sig = v.get("sig").and_then(b64v).ok_or_else(|| Error::Bad("sig".into()))?;
@@ -1270,6 +1272,10 @@ impl Fed {
             if state != "quarantined" || role != "member" {
                 return Err(Error::Refused("not waiting for a rejoin".into()));
             }
+            let asked: Option<i64> = db.conn.query_row("SELECT asked_at FROM rejoins_asked WHERE gid = ?1", params![gid], |r| r.get(0)).optional()?;
+            if asked.is_none() {
+                return Err(Error::Refused("this Suslik's owner did not ask to rejoin that group".into()));
+            }
             let root: Vec<u8> = db.conn.query_row("SELECT root FROM peers WHERE fp = ?1 AND blocked = 0", params![hub_fp], |r| r.get(0))?;
             let label = labels::statement("welcome").unwrap();
             if st.get("root").and_then(b64v).as_deref() != Some(&root[..])
@@ -1284,6 +1290,7 @@ impl Fed {
             mls::join(db, &welcome, &gid, &hub_fp, person.as_deref())?;
             db.conn.execute("INSERT OR REPLACE INTO peer_tokens (gid, fp, token) VALUES (?1, ?2, ?3)", params![gid, hub_fp, token])?;
             db.conn.execute("UPDATE cards SET state = 'done' WHERE id = ?1", params![format!("quarantine-{}", b64(&gid))])?;
+            db.conn.execute("DELETE FROM rejoins_asked WHERE gid = ?1", params![gid])?;
             db.log("rejoined", Some(&gid), "")?;
             db.count("rejoins")?;
             self.issue_token(db, &gid)
