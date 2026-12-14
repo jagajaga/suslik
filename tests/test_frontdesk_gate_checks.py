@@ -125,6 +125,9 @@ DECISIONS = {
     "a page leaf under another approvers head": (dict(page_tamper={"heads_approvers": "ab" * 32}), "leaves"),
     "a page leaf of another type": (dict(page_tamper={"t": "text"}), "leaves"),
     "a sender leaf of another type": (dict(sender_tamper={"t": "text"}), "leaves"),
+    "a page leaf for another ask of the same text": (dict(page_tamper={"ask": "ak_AAAAAAAAAAAAAAAA"}), "leaves"),
+    "a page leaf naming no ask": (dict(page_drop=("ask",)), "leaves"),
+    "a page leaf with a field more": (dict(page_tamper={"note": "Ask Dana first."}), "leaves"),
     "a sender leaf to another person": (dict(sender_tamper={"to": {"channel": "link", "asker": "as_dana",
                                                                    "person": "pe_eli"}}), "recipient"),
 }

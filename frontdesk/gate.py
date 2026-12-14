@@ -1262,6 +1262,10 @@ class Gate:
                 raise Refuse("signature")
         if sl.get("page_leaf") != P.leaf_hash(pl).hex() or sl.get("ask") != item.get("ask"):
             raise Refuse("leaves")
+        # the page leaf is exactly PROTOCOL §3's and names this ask by its id: an answer the owner signed for one ask
+        # is never shown under a later ask of the same text (the #131 review's M3)
+        if set(pl) != P.PAGE_KEYS or pl.get("ask") != item.get("ask"):
+            raise Refuse("leaves")
         if pl.get("ask_sha256") != ask_h or sl.get("ask_sha256") != ask_h:
             raise Refuse("ask hash")
         to = pl.get("to") or {}
