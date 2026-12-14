@@ -910,13 +910,19 @@ audit(seq INTEGER PK, at, prev_hash, hash, kind, person_id, ask_id, sealed)
 ```
 
 - **Sealing.** `sealed` holds the texts (questions, drafts, sent bodies, quotes, peer answers), encrypted with HPKE to
-  the owner's **audit key**, using the X-Wing hybrid KEM (D3). The audit key and the recovery key are X-Wing key pairs, not plain X25519, so the
-  sealed history in backups is covered by the same post-quantum argument as MLS. Forward secrecy for message
-  content at rest is bounded by this long-lived key, not by MLS: whoever gets the audit key and a backup reads the
-  history it covers. That is a software X-Wing key pair, made by the first approver device's app.
+  the owner's **audit key**, using the X-Wing hybrid KEM (D3). The audit key and the recovery key are X-Wing key pairs,
+  not plain X25519, so the sealed history in backups is covered by the same post-quantum argument as MLS. Forward
+  secrecy for message content at rest is bounded by this long-lived key, not by MLS: whoever gets the audit key and a
+  backup reads the history it covers. That is a software X-Wing key pair, made by the first approver device's app.
   - **On devices.** On each device it is wrapped by a hardware key: a Secure Enclave key-agreement key on Apple, a
     Keystore key on Android.
-  - **New devices.** A new device receives it with its `approver.add`, wrapped to the device's key-agreement key.
+  - **New devices.** Every approver device enrols a key-agreement public key with its signing key: in `approver.add`,
+    and in the genesis bundle for the first device. A chain naming a device without one is refused. A new device
+    receives the audit key with its `approver.add`, wrapped to that key.
+  - **On revocation.** Each revocation carries a new audit public key, and the new private key wrapped to the
+    key-agreement key of every remaining active or provisional device and to the recovery key. A suspended device,
+    including the target of a waiting recovery revocation, gets no wrap. New rows are sealed to the newest key, so a
+    revoked device's copy opens nothing sealed after its revocation.
   - **Backup.** It is backed up wrapped to the recovery key.
   - **Public half.** It is in the `approvers` chain, so a substituted key is detected.
 
@@ -1089,10 +1095,10 @@ from the server.
 
 **Revoking an approver.** Any approver can revoke any other approver except the recovery approver, at once, and every
 device is told. A device added through recovery is **provisional for 72 hours**: it cannot revoke older approvers or
-cancel a rotation, and every other device is told it exists. When two rotations compete, the first in the chain wins. Each revocation also rotates the audit key. The recovery approver can be replaced only with the
-recovery code (by rotation), by the 72-hour replacement, or from the host. A thief with an unlocked phone, who revokes
-the owner's other devices, cannot touch the recovery approver. The recovery code undoes him: it revokes the thief and
-adds a new device.
+cancel a rotation, and every other device is told it exists. When two rotations compete, the first in the chain wins.
+Each revocation also rotates the audit key. The recovery approver can be replaced only with the recovery code (by
+rotation), by the 72-hour replacement, or from the host. A thief with an unlocked phone, who revokes the owner's other
+devices, cannot touch the recovery approver. The recovery code undoes him: it revokes the thief and adds a new device.
 
 **What the recovery key may revoke.** Revoking a hardware approver that was enrolled more than 72 hours ago with the
 recovery key takes effect only after 72 hours, and another such approver can cancel it. Three rules close the gaps:
