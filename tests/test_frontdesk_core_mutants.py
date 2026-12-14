@@ -130,6 +130,13 @@ MUTANTS = [
      '        want["members"] = sl["to"]["members"]', PEERS, "peers_module"),
     ("a decided ask's text goes at once", "core_decide.py", "    if group:\n        desk.drop_open(ask_id)\n",
      "    desk.drop_open(ask_id)\n", REVIEW, "undo"),
+    ("a batch carries a change leaf", "core_decide.py", "    if checked[\"changes\"] and not one:",
+     "    if False:", REVIEW, "decide1"),
+    ("a batch of one is one card", "core_decide.py", "    batch = not one", "    batch = len(senders) > 1", REVIEW,
+     "decide1"),
+    ("decide1 holds two cards", "core_decide.py",
+     '    if one and (len(senders) != 1 or senders[0]["index"] != 1 or checked["pages"][0]["index"] != 0):',
+     "    if False:", REVIEW, "decide1"),
     # desk-core's own checks
     ("a replayed assertion is taken", "core_desk.py", 'if db.one("SELECT 1 FROM replay WHERE key=?", rkey):',
      "if False:", CORE, None),

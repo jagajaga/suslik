@@ -69,8 +69,8 @@ def next_slot(desk: Desk, received_at: int) -> int:
 def decide(desk: Desk, signed: dict) -> dict:
     checked = desk.verify_envelope(signed, OPS.DECISION_CHANGES, decision=True)
     env = signed["env"]
-    if env["op"] != "asks.decide":
-        raise HttpError(400, "op_not_here", "a decision is op asks.decide")
+    if env["op"] not in P.DECIDE_OPS:
+        raise HttpError(400, "op_not_here", "a decision is op asks.decide (a batch) or asks.decide1 (one card)")
     now = desk.clock()
     if not now - DECISION_VALID_MS <= env["ts"] <= now + 5 * 60_000:
         raise HttpError(422, "expired", "a decision is valid for 24 hours")
@@ -78,11 +78,15 @@ def decide(desk: Desk, signed: dict) -> dict:
     senders = checked["senders"]
     if not senders or len(pages) != len(senders):
         raise HttpError(400, "bad_envelope", "each decision is a page leaf and a sender leaf")
-    if checked["changes"] and len(senders) > 1:
-        raise HttpError(422, "batch_change", "a change rides only with a single card's decision")
+    one = env["op"] == P.DECIDE_ONE
+    if one and (len(senders) != 1 or senders[0]["index"] != 1 or checked["pages"][0]["index"] != 0):
+        raise HttpError(400, "bad_envelope", "asks.decide1 is one card's decision: its page leaf at 0, sender at 1")
+    if checked["changes"] and not one:
+        # the padding hides a batch's size: a change leaf, an owner body, a flagged send ride only under decide1
+        raise HttpError(422, "batch_change", "a change rides only with one card's decision (asks.decide1)")
     desk._replay_check(env, now + NONCE_KEEP_MS)
     results, items = [], []
-    batch = len(senders) > 1
+    batch = not one
     for s in senders:
         res = _one(desk, env, s, pages, checked, batch, signed)
         results.append(res)
@@ -204,7 +208,9 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     slot = slot if not send_now else desk.clock()
     held_to = release_moment(desk, desk.view())
     if held_to is not None and not group:
-        slot = max(slot, held_to)                   # §7.2: decisions in a digest go with its automatic answers
+        # §7.2: decisions in a digest go with its automatic answers, at its release moment (never under 10 minutes
+        # after the ask)
+        slot = max(held_to, r["received_at"] + MIN_SLOT_DELAY_MS)
     item = _answer_item(desk, env, s, page, signed, eff, o, slot, checked, pending)
     rows_obj = item.pop("_rows_obj")                     # desk-core's own, for the released log; never on the wire
     if group:

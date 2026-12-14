@@ -289,5 +289,7 @@ class Kit:
         return [page, sender]
 
     def decide(self, leaves, key=None, **kw):
-        s = self.owner.sign("asks.decide", leaves, key=key, **kw)
+        op = kw.pop("op", None) or (P.DECIDE_ONE if sum(x["t"] == "decision.sender" for x in leaves) == 1
+                                    else P.DECIDE_BATCH)
+        s = self.owner.sign(op, leaves, key=key, **kw)
         return self.call("POST", "/v1/asks/decisions", s), s

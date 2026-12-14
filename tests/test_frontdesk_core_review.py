@@ -355,3 +355,26 @@ def test_a_polite_no_tells_nothing(kit):
     (s, out), _ = kit.decide(kit.decision_leaves(a, kind="refusal", body_text=rb["text"], preview_text=rb["preview"]))
     assert out["results"][0]["state"] == "queued", out
     assert kit.desk.db.q("SELECT 1 FROM released WHERE ask_id=?", a) == []
+
+
+# ------------------------------------------------------------------------------------------------ asks.decide1
+
+def test_change_leaves_and_owner_words_ride_only_under_decide1(kit):
+    """No reader can count a batch through the padding, so asks.decide (a batch, even of one card) takes plain
+    decisions only; one card's decision with a change leaf or the owner's own words is asks.decide1."""
+    import proto as P
+    a = ready_ask(kit)
+    w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability",
+                         {"person": kit.person, "intent": "availability", "contour": None,
+                          "precision": "free_busy_day", "from_ask": a, "once": False, "void": False})
+    (s, out), _ = kit.decide(kit.decision_leaves(a) + [w], op=P.DECIDE_BATCH)
+    assert s == 422 and out["code"] == "batch_change", out
+    canon = "Sorry, I am away then."
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon, extra={"body": {"text": canon}}),
+                             op=P.DECIDE_BATCH)
+    assert out["results"][0]["code"] == "owner_in_batch", out
+    b = another_day(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(a) + kit.decision_leaves(b), op=P.DECIDE_ONE)
+    assert s == 400 and out["code"] == "bad_envelope", out
+    (s, out), _ = kit.decide(kit.decision_leaves(a) + kit.decision_leaves(b))      # the batch op: both go
+    assert [x["state"] for x in out["results"]] == ["queued", "queued"], out

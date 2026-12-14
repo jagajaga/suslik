@@ -179,7 +179,7 @@ class Desk:
                     raise HttpError(400, "op_not_here", "a text leaf does not belong here")
                 P.unhex32(leaf["sha256"])
                 out["texts"].append(item)
-            elif t in ("decision.page", "decision.sender") and decision and env["op"] == "asks.decide":
+            elif t in ("decision.page", "decision.sender") and decision and env["op"] in P.DECIDE_OPS:
                 out["pages" if t == "decision.page" else "senders"].append(item)
             else:
                 raise HttpError(400, "bad_leaf", "a leaf of a kind this route does not take")
