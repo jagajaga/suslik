@@ -220,6 +220,7 @@ never modified afterwards. Readers open it immutable, check the path's inode, an
 | `days/`, `days-head/` | the day signer; in phase 3 `days/auto/` holds its signatures on automatic answers | no (rebuilt) |
 | `day-signer/` | the day signer's own state: the automatic-answer ledger (budgets and replay), the versions it has seen, and its export sequence, which must never go backwards | yes |
 | `desk-export/` | desk-export's own state: its export and digest sequence counters, which must never go backwards | yes |
+| `devices/` | desk-core: each approver device's key-agreement public key and the wrapped audit keys, beside the `approvers` chain that commits to them by hash. Served only to the owner's devices; desk-gate never mounts it | yes |
 | `llm-proxy/` | desk-llm-proxy: hashes of the texts it has parsed, kept for `ask_ttl` and pruned after, so a replayed assertion is refused. When it starts with no record, as after a restore, it refuses every assertion older than its own start | no |
 | `labels/` | contour-label: a snapshot published after each run | yes |
 | `calendar/` | the scheduler's raw calendar fetch (`calendar-horizon`), read only by the day signer, contour-label and draft-check | no |
@@ -925,6 +926,11 @@ audit(seq INTEGER PK, at, prev_hash, hash, kind, person_id, ask_id, sealed)
     key-agreement key of every remaining active or provisional device and to the recovery key. A suspended device,
     including the target of a waiting recovery revocation, gets no wrap. New rows are sealed to the newest key, so a
     revoked device's copy opens nothing sealed after its revocation.
+  - **Where the wraps live.** Chain records carry only hashes: `agree_sha256` for a device's key-agreement key,
+    `wraps_sha256` for the wraps an `approver.add`, `approver.revoke` or `recovery.rotate` carries. The keys and wraps
+    themselves sit in `devices/`, which only the owner's devices can read; each device checks them against the signed
+    hashes before using them, and desk-core refuses an append whose files don't match. The asker page verifies the chain
+    without ever seeing a wrap or a key-agreement key.
   - **Backup.** It is backed up wrapped to the recovery key.
   - **Public half.** It is in the `approvers` chain, so a substituted key is detected.
 
