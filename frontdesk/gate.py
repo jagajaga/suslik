@@ -247,7 +247,7 @@ class View:
     revoked_at: dict = field(default_factory=dict)      # asker -> the newest whole-asker revoke's signed time (ms)
     revoked_creds: set = field(default_factory=set)    # credential key hashes
     known_creds: dict = field(default_factory=dict)    # cred key hash -> asker (pending or confirmed)
-    confirmed: set = field(default_factory=set)        # cred key hashes the owner confirmed
+    confirmed: set = field(default_factory=set)        # (asker, cred key hash) pairs the owner confirmed
     pending_askers: set = field(default_factory=set)   # askers with a registered device (their invite is used)
     words: list = field(default_factory=list)          # page forms of owner.name and wording.set
     lifted: set = field(default_factory=set)           # leaf hashes of narrowings an in-chain lift.stop names
@@ -290,10 +290,12 @@ def fold(st: CH.State) -> View:
                 creds_of.setdefault(asker, set()).add(cred)
                 if asker in v.revoked_askers:
                     v.revoked_creds.add(cred)           # named while the asker is revoked: a re-invite never lifts it
-                v.known_creds[cred] = asker
-                # confirmed only after the owner sent this device its nonce: a confirm with none confirms nothing
+                if v.known_creds.setdefault(cred, asker) != asker:
+                    v.revoked_creds.add(cred)           # one key named for two askers: cut off for both, for good
+                # confirmed only after the owner sent this device its nonce: a confirm with none confirms nothing. A
+                # device is confirmed for its asker, never as a bare key (another asker could register the same key)
                 if op == "asker.confirm" and v.nonces.get(cred, (None,))[0] == asker:
-                    v.confirmed.add(cred)
+                    v.confirmed.add((asker, cred))
             v.pending_askers.add(asker)
         elif op == "asker.nonce":
             if isinstance(cred, str) and isinstance(b.get("nonce"), str):
@@ -603,6 +605,11 @@ class Gate:
         cid, cred = P.b64u(cred_id), W.cred_sha256(sec1)
         if self.narrowed_out(inv["asker"], cred):
             raise Refuse("link")                       # revoked on the direct path: the invite is not used up
+        # a key is one asker's: the same key under another asker's link (an intercepted one) is refused, whether the
+        # gate holds it or the chain names it, so no key confirmed for one asker ever reads as another's device
+        if v.known_creds.get(cred, inv["asker"]) != inv["asker"] or \
+                self.store.one("SELECT 1 FROM creds WHERE cred=? AND asker!=?", (cred, inv["asker"])):
+            raise Refuse("link")
         with self.store.lock:
             if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (inv["token_sha256"],)) or \
                     self.store.one("SELECT 1 FROM creds WHERE cred_id=?", (cid,)):
@@ -757,7 +764,7 @@ class Gate:
         # an answer shows once its slot's re-check let it go (release_due, on the gate's own clock): until then, and
         # for good if that check refused it, the ask reads exactly like any ask not yet answered
         # a device the owner has not confirmed in the chain sees only the asks it sent itself
-        mine = "" if sess.get("cred") in self.view().confirmed else " AND cred=?"
+        mine = "" if (sess["asker"], sess.get("cred")) in self.view().confirmed else " AND cred=?"
         for (ask_id, h, received, close_at, deliver_at, delivered, answer, visible_until, held) in self.store.q(
                 "SELECT id, ask_sha256, received, close_at, deliver_at, delivered, answer, visible_until, "
                 "id IN (SELECT ask FROM pending) FROM asks WHERE asker=?" + mine + " ORDER BY received",
@@ -981,7 +988,7 @@ class Gate:
         """The owner's signed nonce for this device: relayed (outbound, or posted by the app), or as the askers
         chain holds it, and null once the chain confirms the device (CIRCLES.md §14.2). The page checks the signature
         itself."""
-        if sess["cred"] in self.view().confirmed:
+        if (sess["asker"], sess["cred"]) in self.view().confirmed:
             return None
         row = self.store.one("SELECT page FROM nonces WHERE cred=? AND asker=?", (sess["cred"], sess["asker"]))
         if row:
@@ -1768,7 +1775,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _r_session(self, sess, body, t0) -> int:
         v = self.gate.view()
-        device = "confirmed" if sess["cred"] in v.confirmed else \
+        device = "confirmed" if (sess["asker"], sess["cred"]) in v.confirmed else \
             "pending" if v.known_creds.get(sess["cred"]) == sess["asker"] else "registered"
         self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device})
         return 200

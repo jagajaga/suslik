@@ -32,7 +32,7 @@ def test_the_vector_is_the_one_every_reader_shares():
 def device(v: G.View, asker: str, cred: str) -> str:
     if cred in v.revoked_creds:
         return "revoked"
-    if cred in v.confirmed:
+    if (asker, cred) in v.confirmed:
         return "confirmed"
     if v.nonces.get(cred, (None,))[0] == asker:
         return "nonce_sent"

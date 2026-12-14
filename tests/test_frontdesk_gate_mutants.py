@@ -37,9 +37,9 @@ MUTANTS = [
      '            if isinstance(b.get("on"), bool):\n                (v.suspended_askers.add if b["on"] else',
      '            if True:\n                (v.suspended_askers.add if b.get("on") is not False else'),
     ("an unconfirmed device reads every device's asks", "gate.py",
-     'mine = "" if sess.get("cred") in self.view().confirmed else " AND cred=?"', 'mine = ""'),
+     'mine = "" if (sess["asker"], sess.get("cred")) in self.view().confirmed else " AND cred=?"', 'mine = ""'),
     ("a confirmed device reads only its own", "gate.py",
-     'mine = "" if sess.get("cred") in self.view().confirmed else " AND cred=?"', 'mine = " AND cred=?"'),
+     'mine = "" if (sess["asker"], sess.get("cred")) in self.view().confirmed else " AND cred=?"', 'mine = " AND cred=?"'),
     ("a confirm with no nonce before it", "gate.py",
      'if op == "asker.confirm" and v.nonces.get(cred, (None,))[0] == asker:', 'if op == "asker.confirm":'),
     ("a confirm after another asker's nonce", "gate.py",
@@ -315,9 +315,9 @@ MUTANTS += [(what, file, text, repl, BIND) for what, file, text, repl in [
 ACCESS = "test_frontdesk_gate_access.py"
 MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
     ("matrix: an unconfirmed device reads its asker's every ask", "gate.py",
-     'mine = "" if sess.get("cred") in self.view().confirmed else " AND cred=?"', 'mine = ""'),
+     'mine = "" if (sess["asker"], sess.get("cred")) in self.view().confirmed else " AND cred=?"', 'mine = ""'),
     ("matrix: a pending device read as confirmed", "gate.py",
-     'mine = "" if sess.get("cred") in self.view().confirmed else " AND cred=?"',
+     'mine = "" if (sess["asker"], sess.get("cred")) in self.view().confirmed else " AND cred=?"',
      'mine = "" if sess.get("cred") in self.view().known_creds else " AND cred=?"'),
     ("matrix: a device cut off keeps its session", "gate.py",
      "        if cred is None or v.state is None or self.cut_off(v, row[0], cred[0]):",

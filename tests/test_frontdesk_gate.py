@@ -729,15 +729,15 @@ def test_a_confirm_counts_only_after_the_devices_nonce(w):
     cred = sess["cred"]
     w.owner.commit("askers", "asker.pending", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
     w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
-    assert cred not in w.gate.view().confirmed
+    assert ("as_dana", cred) not in w.gate.view().confirmed
     w.owner.commit("askers", "asker.nonce", "as_eli", {"asker": "as_eli", "cred_sha256": cred,
                                                              "nonce": P.b64u(os.urandom(8)), "ts": 1})
     w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
-    assert cred not in w.gate.view().confirmed
+    assert ("as_dana", cred) not in w.gate.view().confirmed
     w.owner.commit("askers", "asker.nonce", "as_dana", {"asker": "as_dana", "cred_sha256": cred,
                                                               "nonce": P.b64u(os.urandom(8)), "ts": 1})
     w.owner.commit("askers", "asker.confirm", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
-    assert cred in w.gate.view().confirmed
+    assert ("as_dana", cred) in w.gate.view().confirmed
 
 
 @pytest.mark.parametrize("on", ["missing", "yes", "no", None, 1, 0])
