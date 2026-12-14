@@ -369,7 +369,8 @@ mod tests {
         let owner = json!({"kind": "owner"});
         let tpl = json!({"kind": "template"});
         let second = |k: &str| json!({"kind": k, "second": true});
-        let cases: [(&str, u32, u32, Value, Option<&str>, Result<(), &str>); 13] = [
+        type Case<'a> = (&'a str, u32, u32, Value, Option<&'a str>, Result<(), &'a str>);
+        let cases: [Case; 13] = [
             ("asks.decide1", 0, 1, owner.clone(), Some("proceed"), Ok(())),       // an owner body with its verdict
             ("asks.decide", 0, 1, owner.clone(), Some("proceed"), Err("not_alone")), // an owner body in a batch's envelope
             ("asks.decide1", 0, 1, owner.clone(), Some("held"), Err("held")),     // held, without the second step
@@ -443,5 +444,161 @@ mod tests {
         w2["leaves"][0]["leaf"]["obj"] = json!("pr_2");
         assert_eq!(Approval::parse(&w2).unwrap().verify_with(&crate::crypto::testkeys::sec1(&k)),
                    Err(ApprovalError::BadSignature));
+    }
+
+    fn signed(op: &str, leaves: &[Value]) -> Value {
+        let k = crate::crypto::testkeys::approver(1);
+        let z = "00".repeat(32);
+        testsign::sign(&k, &testsign::env(&k, op, [&z, &z, &z, &z], 1234, 7), leaves)
+    }
+
+    fn leaf(t: &str) -> Value {
+        json!({"t": t, "salt": crate::crypto::b64(&rand::random::<[u8; 16]>())})
+    }
+
+    #[test]
+    fn every_envelope_rule_refuses_on_its_own() {
+        let w = signed("peer.invite", &[testsign::change("changes", "peer.invite", "pr_1", 0, json!({}))]);
+        Approval::parse(&w).unwrap();
+        let b = crate::crypto::b64;
+        let cases: Vec<(&str, Value)> = vec![
+            ("a ninth field", json!({"extra": 1})),
+            ("salt of 120 bits", json!({"salt": b(&[1; 15])})),
+            ("nonce of 120 bits", json!({"nonce": b(&[1; 15])})),
+            ("empty op", json!({"op": ""})),
+            ("empty id", json!({"id": ""})),
+            ("negative ts", json!({"ts": -1})),
+            ("negative ctr", json!({"ctr": -1})),
+            ("short key id", json!({"key": "a".repeat(31)})),
+            ("a fifth head", json!({"heads": {"extra": "00".repeat(32)}})),
+            ("a head that is not a hash", json!({"heads": {"askers": "00".repeat(31)}})),
+        ];
+        for (why, p) in cases {
+            let mut bad = w.clone();
+            patch(&mut bad["env"], &p);
+            assert!(matches!(Approval::parse(&bad), Err(ApprovalError::Malformed(_))), "{why}");
+            assert!(check_env(bad["env"].as_object().unwrap()).is_err(), "{why}");
+        }
+        let mut no_heads = w.clone();
+        no_heads["env"]["heads"] = json!("none");
+        assert!(Approval::parse(&no_heads).is_err());
+    }
+
+    #[test]
+    fn an_approval_has_exactly_env_leaves_and_sig() {
+        let w = signed("peer.invite", &[testsign::change("changes", "peer.invite", "pr_1", 0, json!({}))]);
+        let mut extra = w.clone();
+        extra["more"] = json!(1);
+        assert!(Approval::parse(&extra).is_err());
+        let mut empty = w.clone();
+        empty["leaves"] = json!([]);
+        assert!(Approval::parse(&empty).is_err());
+        let mut short_sig = w.clone();
+        short_sig["sig"] = json!(crate::crypto::b64(&[1; 63]));
+        assert!(Approval::parse(&short_sig).is_err());
+    }
+
+    #[test]
+    fn accessors_read_the_envelope() {
+        let w = signed("peer.invite", &[testsign::change("changes", "peer.invite", "pr_1", 0, json!({"x": 1}))]);
+        let a = Approval::parse(&w).unwrap();
+        assert_eq!(a.id(), w["env"]["id"].as_str().unwrap());
+        assert_eq!(a.nonce(), w["env"]["nonce"].as_str().unwrap());
+        assert_eq!(a.key(), w["env"]["key"].as_str().unwrap());
+        assert_eq!((a.ts_ms(), a.ctr()), (1234, 7));
+        assert_eq!(a.change("peer.invite").unwrap().body(), &json!({"x": 1}));
+        assert_eq!(a.leaves[0].field("obj"), Some(&json!("pr_1")));
+    }
+
+    #[test]
+    fn a_leaf_entry_is_bounded() {
+        let w = signed("peer.invite", &[testsign::change("changes", "peer.invite", "pr_1", 0, json!({}))]);
+        let e = &w["leaves"][0];
+        SignedLeaf::parse(e).unwrap();
+        let mut last = e.clone();
+        last["index"] = json!(255);
+        assert_eq!(SignedLeaf::parse(&last).unwrap().index, 255);
+        for (k, v) in [("index", json!(256)), ("index", json!(-1)), ("path", json!(["zz"])), ("leaf", json!("x"))] {
+            let mut bad = e.clone();
+            bad[k] = v.clone();
+            assert!(SignedLeaf::parse(&bad).is_err(), "{k}={v}");
+        }
+        let mut four = e.clone();
+        four["more"] = json!(1);
+        assert!(SignedLeaf::parse(&four).is_err());
+    }
+
+    #[test]
+    fn a_merkle_path_is_exactly_eight_hashes_below_256_leaves() {
+        let l = [3u8; 32];
+        let path = [[4u8; 32]; DEPTH];
+        merkle_root_from(l, 255, &path).unwrap();
+        assert!(merkle_root_from(l, 256, &path).is_err());
+        assert!(merkle_root_from(l, 0, &path[..7]).is_err());
+        assert!(merkle_root_from(l, 0, &[[4u8; 32]; 9]).is_err());
+        // bit i of the index puts the sibling at level i on the left
+        let mut want = l;
+        for (lv, s) in path.iter().enumerate() {
+            want = if (5 >> lv) & 1 == 1 { inner(s, &want) } else { inner(&want, s) };
+        }
+        assert_eq!(merkle_root_from(l, 5, &path).unwrap(), want);
+        assert_ne!(merkle_root_from(l, 5, &path).unwrap(), merkle_root_from(l, 4, &path).unwrap());
+    }
+
+    #[test]
+    fn change_takes_the_one_change_leaf_for_its_op() {
+        let mine = testsign::change("changes", "peer.invite", "pr_1", 0, json!({}));
+        let other = testsign::change("changes", "peer.accept", "pr_1", 0, json!({}));
+        let a = Approval::parse(&signed("peer.invite", &[other.clone(), mine.clone()])).unwrap();
+        assert_eq!(a.change("peer.invite").unwrap().leaf, mine);
+        // a typed leaf that is not a change does not count, even naming the op
+        let mut page = leaf("decision.page");
+        page["op"] = json!("peer.invite");
+        let a = Approval::parse(&signed("peer.invite", &[page, mine.clone()])).unwrap();
+        assert_eq!(a.change("peer.invite").unwrap().leaf, mine);
+        // two for the same op: refused
+        let a = Approval::parse(&signed("peer.invite", &[mine.clone(), mine])).unwrap();
+        assert_eq!(a.change("peer.invite").unwrap_err(), ApprovalError::WrongOp);
+    }
+
+    #[test]
+    fn leaf_of_type_finds_that_type_only() {
+        let (s, p) = (leaf("decision.sender"), leaf("decision.page"));
+        let a = Approval::parse(&signed("asks.decide", &[s.clone(), p.clone()])).unwrap();
+        assert_eq!(a.leaf_of_type("decision.page").unwrap().leaf, p);
+        assert_eq!(a.leaf_of_type("decision.sender").unwrap().leaf, s);
+        assert!(a.leaf_of_type("change").is_none());
+    }
+
+    fn decision(sender: Value, page: Value) -> Value {
+        let w = signed("asks.decide", &[sender, page]);
+        json!({"env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]})
+    }
+
+    #[test]
+    fn a_decision_is_its_sender_and_page_leaves_under_its_commitment() {
+        let d = decision(leaf("decision.sender"), leaf("decision.page"));
+        let a = Approval::parse_decision(&d).unwrap();
+        assert_eq!(a.leaves[0].t(), "decision.sender");
+        assert_eq!(a.leaves[1].t(), "decision.page");
+        // C, when present, must be the envelope's commitment
+        let mut with_c = d.clone();
+        with_c["C"] = json!(hex::encode(commitment(d["env"].as_object().unwrap()).unwrap()));
+        Approval::parse_decision(&with_c).unwrap();
+        with_c["C"] = json!("00".repeat(32));
+        assert!(Approval::parse_decision(&with_c).is_err());
+        // nothing else rides along
+        let mut extra = d.clone();
+        extra["note"] = json!("x");
+        assert!(Approval::parse_decision(&extra).is_err());
+        // each leaf in its own place
+        for (s, p) in [("decision.page", "decision.page"), ("decision.sender", "decision.sender"),
+                       ("decision.page", "decision.sender"), ("change", "decision.page")] {
+            let mut sl = leaf(s);
+            if s == "change" {
+                sl = testsign::change("changes", "asks.decide", "x", 0, json!({}));
+            }
+            assert!(Approval::parse_decision(&decision(sl, leaf(p))).is_err(), "{s} / {p}");
+        }
     }
 }

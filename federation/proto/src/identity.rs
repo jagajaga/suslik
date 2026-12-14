@@ -204,6 +204,42 @@ mod tests {
     }
 
     #[test]
+    fn a_leaf_lives_at_most_thirty_days_and_is_dropped_a_week_after() {
+        const DAY: u64 = 24 * 3600;
+        let r = root(1);
+        make(&r, b"g1", EP, [7; 32], 1000 + 30 * DAY).check(b"g1", &[7; 32], 1000).unwrap();
+        assert_eq!(make(&r, b"g1", EP, [7; 32], 1000 + 30 * DAY + 1).check(b"g1", &[7; 32], 1000), Err(AsError::TooLong));
+        make(&r, b"g1", EP, [7; 32], 1001).check(b"g1", &[7; 32], 1000).unwrap();
+        assert_eq!(LEAF_GRACE_SECS, 7 * DAY);
+    }
+
+    #[test]
+    fn decode_takes_exactly_the_eight_fields_of_version_one() {
+        let i = make(&root(1), b"g1", EP, [7; 32], 5000);
+        assert_eq!(i.fp(), root_fingerprint(&root(1).verifying_key().to_bytes()));
+        assert_eq!(i.fp(), i.id);
+        let v = dcbor::decode(&i.encode()).unwrap();
+        for (k, x) in [("v", json!(2)), ("extra", json!(1)), ("endpoint", json!("http://x/federation/v1")), ("id", json!(5)),
+                       ("root", json!(b64(&[1; 31]))), ("sig_key", json!(b64(&[1; 33]))), ("cert", json!(b64(&[1; 63]))),
+                       ("group", json!(5)), ("not_after", json!(-1))] {
+            let mut w = v.clone();
+            w[k] = x.clone();
+            assert!(Identity::decode(&dcbor::encode(&w).unwrap()).is_err(), "{k}={x}");
+        }
+        let mut seven = v.clone();
+        seven.as_object_mut().unwrap().remove("cert");
+        assert!(Identity::decode(&dcbor::encode(&seven).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_successor_keeps_its_id() {
+        let a = make(&root(1), b"g", EP, [7; 32], 5000);
+        let mut b = make(&root(1), b"g", EP, [9; 32], 6000);
+        b.id = root_fingerprint(&[3; 32]);
+        assert_eq!(b.check_successor(&a), Err(AsError::BadSuccessor));
+    }
+
+    #[test]
     fn endpoints() {
         assert!(valid_endpoint(EP));
         assert!(valid_endpoint("https://k3v9q2-a-1-2-3-4.sslip.io/federation/v1"));

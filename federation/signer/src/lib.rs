@@ -72,11 +72,12 @@ pub struct Signer {
     cfg: Config,
     root: SigningKey,
     ledger: Ledger,
+    clock: Clock,
 }
 
-fn now_s() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
-}
+/// Unix time in milliseconds: the system clock, unless a test sets its own (`Signer::with_clock`) to check each
+/// window at its exact edge.
+pub type Clock = Box<dyn Fn() -> i64 + Send>;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
@@ -117,7 +118,21 @@ impl Signer {
             Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other)?,
             Err(_) => Ledger::default(),
         };
-        Ok(Self { cfg, root, ledger })
+        Ok(Self { cfg, root, ledger, clock: Box::new(now_ms) })
+    }
+
+    /// The same signer, reading the time from `clock` (unix ms) instead of the system clock.
+    pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
+    }
+
+    fn now_ms(&self) -> i64 {
+        (self.clock)()
+    }
+
+    fn now_s(&self) -> u64 {
+        (self.clock)().div_euclid(1000) as u64
     }
 
     /// Seal the root key to the newest effective recovery key in the approvers chain and write it where the backup
@@ -183,7 +198,7 @@ impl Signer {
         if st.marks_missing() {
             return no("restored or first start: the owner's app must accept the current heads (heads.accept) first");
         }
-        let age = now_ms() - a.ts_ms();
+        let age = self.now_ms() - a.ts_ms();
         if !(-5 * 60_000..=APPROVAL_MAX_AGE_MS).contains(&age) {
             return no("approval expired or from the future");
         }
@@ -192,7 +207,7 @@ impl Signer {
             return no("this root is not pinned by the owner (root.pin)");
         }
         let n = format!("{}:{}", a.key(), a.nonce());
-        let cutoff = now_ms() - NONCE_KEEP_MS;
+        let cutoff = self.now_ms() - NONCE_KEEP_MS;
         self.ledger.used.retain(|_, ts| *ts > cutoff);
         if self.ledger.used.contains_key(&n) {
             return no("approval already used");
@@ -224,7 +239,7 @@ impl Signer {
             _ => return no("sig_key"),
         };
         let not_after = req.get("not_after").and_then(Value::as_u64).ok_or(Refusal("not_after".into()))?;
-        let now = now_s();
+        let now = self.now_s();
         if not_after <= now || not_after > now + LEAF_MAX_SECS {
             return no("not_after must be within 30 days");
         }
@@ -443,10 +458,11 @@ impl Signer {
             }
             // the rejoin statement that goes with the leaf an approved rejoin just certified (once, within 10 minutes)
             None if kind == "rejoin" => {
+                let now = self.now_s();
                 let g = bo.get("group").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let e = self.ledger.groups.get_mut(&g).ok_or(Refusal("no approved rejoin for this group".into()))?;
                 match e.rejoin_at.take() {
-                    Some(t) if now_s() <= t + 600 => Map::new(),
+                    Some(t) if now <= t + 600 => Map::new(),
                     _ => return no("no approved rejoin for this group"),
                 }
             }
@@ -459,7 +475,7 @@ impl Signer {
             }
         }
         let ts = bo.get("ts").and_then(Value::as_i64).ok_or(Refusal("ts".into()))?;
-        if (now_ms() - ts).abs() > 10 * 60_000 || !bo.get("nonce").is_some_and(Value::is_string) {
+        if (self.now_ms() - ts).abs() > 10 * 60_000 || !bo.get("nonce").is_some_and(Value::is_string) {
             return no("statement needs a fresh ts and a nonce");
         }
         let mut full = bo.clone();
@@ -479,7 +495,7 @@ impl Signer {
         if let Ok(b) = std::fs::read(&path) {
             return serde_json::from_slice(&b).map_err(std::io::Error::other);
         }
-        let signed = json!({"v": 1, "kind": "revoked", "root": b64(&self.root_pub()), "fp": self.fp(), "ts": now_ms()});
+        let signed = json!({"v": 1, "kind": "revoked", "root": b64(&self.root_pub()), "fp": self.fp(), "ts": self.now_ms()});
         let bytes = dcbor::encode(&signed).map_err(std::io::Error::other)?;
         let sig = self.root.sign(&labels::with_label(labels::REVOCATION, &bytes));
         let notice = json!({"kind": "revoked", "signed": signed, "sig": b64(&sig.to_bytes())});

@@ -127,6 +127,29 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_value_too_short_to_carry_a_ciphertext_does_not_open() {
+        let v = vector();
+        for n in [0, ENC_LEN - 1, ENC_LEN, ENC_LEN + 1] {
+            assert_eq!(open(&seed(&v), "root", &b64(&vec![7; n])), Err(SealError::Open), "{n} bytes");
+        }
+        let k = [5u8; 32];
+        for n in [0, P256_ENC_LEN - 1, P256_ENC_LEN, P256_ENC_LEN + 1] {
+            assert_eq!(open_p256(&k, REVOCATION_WRAP_INFO, &b64(&vec![4; n])), Err(SealError::Open), "{n} bytes");
+        }
+    }
+
+    #[test]
+    fn wrap_p256_wants_an_uncompressed_point() {
+        let w = wrap_vector();
+        let good = unb64(w["agree_pub"].as_str().unwrap()).unwrap();
+        let p = p256::PublicKey::from_sec1_bytes(&good).unwrap();
+        let compressed = p256::elliptic_curve::sec1::ToEncodedPoint::to_encoded_point(&p, true);
+        for bad in [vec![], vec![4], compressed.as_bytes().to_vec(), good[1..].to_vec(), [&[5u8][..], &good[1..]].concat()] {
+            assert_eq!(wrap_p256(&b64(&bad), REVOCATION_WRAP_INFO, b"x"), Err(SealError::Key), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn refuses_bad_keys_and_purposes() {
         assert_eq!(seal(&b64(&[1; 32]), "root", b"x"), Err(SealError::Key));
         assert_eq!(seal(vector()["pub"].as_str().unwrap(), "other", b"x"), Err(SealError::Purpose));
