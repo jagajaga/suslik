@@ -1352,10 +1352,10 @@ What remains is reflex approval (W6). The risk lines, and every text in the batc
 |---|---|
 | sent | "I'll check with <owner>" |
 | waiting | the question; "Waiting for <owner>"; "No answer by {date} means none" |
-| answered | the question, and the text the owner signed, checked by the page, with "answered {date}, visible until {date}". desk-gate keeps a delivered answer for 7 days after delivery, so any browser where the invite link was opened can see it; the page keeps its own history |
+| answered | the question, and the text the owner signed, checked by the page, with "answered {date}, visible until {date}". desk-gate keeps a delivered answer for 7 days after delivery, so any confirmed device of that asker can see it (an unconfirmed device sees only the asks it sent itself); the page keeps its own history |
 | closed | "No answer", the same for deny, expiry and holds |
 | registered, not yet confirmed | "Waiting for <owner> to confirm this device", then, once the signed nonce arrives, the code and "Send this code to <owner>". The opt-in notice also says "your code is ready" |
-| text too long, the edge's rate limit, passkey cancelled | a server-written line for each, the same for every asker. The rate limit is one fixed limit at the edge, set above every budget, so it reveals no policy |
+| text too long, the edge's rate limit, passkey cancelled | a server-written line for each, the same for every asker. The rate limits are fixed and the same for every asker, so they reveal no policy: one at the edge per client address, set above every budget, and one in desk-gate per session on the passkey option routes. Both show the same line |
 | browser storage lost | "Open your invite link again on this device". The old link restores the fingerprint. If the public key was lost before confirmation, the owner's card says "This device can't confirm", with Revoke and Re-invite in one tap |
 | link used up, expired, or revoked, and passkey sign-in fails | "This link no longer works; ask for a new one", the same words for all three, with no owner name |
 | the front desk down (the edge still up) | a static page from the edge: "This Suslik can't be reached; try later", with no owner name. When the whole server is down, the browser shows its own error |
@@ -2085,11 +2085,19 @@ outgoing asks (section 9.2), which a test pins.
 |---|---|
 | `POST /v1/webauthn/register`, `POST /v1/webauthn/login` | passkey ceremonies; challenges made by desk-gate |
 | `POST /v1/asks` | `{ text ≤ 1000, owner_only, lang, tz, assertion }`; returns the holding reply |
-| `GET /v1/asks` | states of the asker's asks, and the signed answers with their envelopes, until `ask_ttl` |
+| `GET /v1/asks` | states of the asker's asks, and the signed answers with their envelopes, until `ask_ttl`; to an unconfirmed device, only the asks it sent itself |
 | `GET /v1/approvers` | the keys valid at a given head and their revocations, without timestamps, for the page to verify answers |
-| `POST /v1/nonce`, `GET /v1/nonce` | the confirmation nonce, from the owner's app to the page |
+| `POST /v1/nonce`, `GET /v1/nonce` | the confirmation nonce, from the owner's app to the page; `null` once the device is confirmed |
 | `POST /v1/push` | subscribe to the notice; the subscription is signed with the passkey |
 | `POST /v1/narrow` | approver-signed narrowings, posted by the owner's app directly (section 8.2) |
+
+**Who may read what.** A request with no session, an unknown cookie, a revoked device, or a device from before a
+re-invite gets the same 404 as an unknown path, on every route that reads the cookie. Each device sees only its own
+session, nonce and asker. A suspension holds new answers and nothing else: the asker's devices stay confirmed,
+delivered answers stay visible, push keeps working, and the page looks as it does for any slow answer. Revoking a
+device deletes its push subscription, and a "code ready" notice goes only to the device whose code it is. "Send again"
+issues a new token and leaves existing devices working. A test enumerates desk-gate's routes and checks each against
+every caller state.
 
 **desk-core, internal.**
 
