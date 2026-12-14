@@ -59,6 +59,7 @@ export const WORDS = {
   review: 'Check labels', findToQuote: 'Find facts to quote', search: 'Search these facts',
   floors: 'Where things come from', statements: 'Things people may know about me', unsorted: 'Not sorted yet',
   newStatement: 'Write one', statement: 'In your own words', contoursFor: 'Its contours',
+  whoMayKnow: 'Who may be told',
   confirmFloors: 'Confirm', noFloor: 'No floor', suggested: 'Suggested', reason: 'Why',
   propose: 'Suggest my contours', proposeAgain: 'Suggest again', acceptProposal: 'Use these contours',
   proposal: 'Your proposed contours', never_out: 'Never leaves', quotable_ok: 'May be quoted',

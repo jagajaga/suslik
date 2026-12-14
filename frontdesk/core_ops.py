@@ -15,6 +15,16 @@ def _f(fmt: str, *keys):
     return obj
 
 
+def _hex(fmt: str, key: str, n: int):
+    """An obj from one lowercase-hex field of exactly `n` digits (invite codes, root fingerprints, body hashes)."""
+    def obj(b: dict):
+        v = b.get(key)
+        if not isinstance(v, str) or len(v) != n or any(c not in "0123456789abcdef" for c in v):
+            return None
+        return fmt.format(v)
+    return obj
+
+
 def _const(s: str):
     return lambda b: s
 
@@ -75,7 +85,18 @@ OPS = {
     "calendar.classify": ("changes", _f("calendar:{}", "calendar")),
     "calendar.seen": ("changes", _const("seen")),
     "slot.accept": ("changes", _f("slot:{}", "ask")),
+    # Suslik-to-Suslik (frontdesk/peers.py, phase 4): root fingerprints are hex(sha256(root pub)), 64 digits
+    "peer.invite": ("changes", _hex("invite:{}", "invite", 32)),
+    "peer.accept": ("changes", _hex("peer:{}", "fp", 64)),
+    "peer.remove": ("changes", _hex("peer:{}", "peer", 64)),
+    "peer.verify": ("changes", _hex("verify:{}", "peer", 64)),
+    "peer.rejoin": ("changes", _f("rejoin:{}", "group")),
+    "peer.add": ("changes", _f("add:{}:{}", "group", "peer")),
+    "peer.ask": ("changes", _hex("ask:{}", "body_sha256", 64)),     # verified as an approval, never appended
 }
+
+# ops verified as an owner's approval and never appended (like a preview's text leaf)
+NEVER_APPENDED = frozenset({"peer.ask"})
 
 # what the generic route, POST /v1/circles/changes, takes
 CHANGES_ROUTE = frozenset({"asker.suspend", "contours.set", "policy.widen", "wording.set", "budgets.set", "owner.name",

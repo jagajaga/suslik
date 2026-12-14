@@ -43,7 +43,57 @@ API_VERSION = "2023-06-01"
 PARSE_MAX_TOKENS, TRANSLATE_MAX_TOKENS = 1024, 2048
 LANGS = ("en", "ru")
 REQUEST_KEYS = {"text_obj", "signature"}
-SIG_KEYS = {"assertion": {"kind", "asker", "assertion", "cred_pub"}, "preview": {"kind", "signed"}}
+SIG_KEYS = {"assertion": {"kind", "asker", "assertion", "cred_pub"}, "preview": {"kind", "signed"},
+            "peer": {"kind", "asker", "frame", "group", "root_pub"}}
+FRAME_KEYS = {"v", "type", "id", "re", "to", "at", "body", "cosig"}
+COSIG_LABEL = b"suslik-cosig-v1\x00"
+
+
+def cosig_input(frame: dict, group: str, recipients: list[str]) -> bytes:
+    """What a peer's fed-signer co-signed (PROTOCOL.md §10, federation's Frame::cosig_input): the group, the message
+    id, re, at, the type, lang, the body hash and the recipients' root fingerprints, sorted."""
+    body = frame["body"]
+    m = {"group": group, "id": frame["id"], "re": frame.get("re"), "at": frame["at"], "type": frame["type"],
+         "lang": body.get("lang"), "body_sha256": P.dhash(body), "to": sorted(set(recipients))}
+    return COSIG_LABEL + P.dcbor(m)
+
+
+def check_peer_proof(st, sig: dict, ask: dict) -> str:
+    """A peer's ask: the frame carries exactly this text, the asker is bound to a root in `askers` (asker.peer, not
+    revoked), root_pub is that root, and the frame's co-signature verifies under it for our own pinned root.
+    Answers the ask hash, dhash(frame)."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    f = sig["frame"]
+    if not isinstance(f, dict) or not set(f) <= FRAME_KEYS or f.get("type") != "ask" or not isinstance(f.get("body"), dict) \
+            or not isinstance(f.get("id"), str) or not isinstance(f.get("at"), int) or not isinstance(sig["group"], str):
+        raise Refused("frame")
+    body = f["body"]
+    if body.get("text") != ask["text"] or bool(body.get("owner_only", False)) != ask["owner_only"] \
+            or ("lang" in body and body["lang"] != ask["lang"]) or ("tz" in body and body["tz"] != ask["tz"]):
+        raise Refused("frame")
+    root, ours, revoked = None, None, False
+    for rec in st.records["askers"]:
+        if rec.op == "asker.peer" and rec.leaf["obj"] == sig["asker"]:
+            root, revoked = rec.body.get("root"), False
+        elif rec.op == "asker.revoke" and rec.leaf["obj"] == sig["asker"]:
+            revoked = True
+        elif rec.op == "root.pin":
+            ours = rec.leaf["obj"]
+    if root is None or revoked or ours is None:
+        raise Refused("asker")
+    try:
+        raw = P.unb64u(sig["root_pub"])
+        cosig = P.unb64u(f["cosig"])
+    except (P.ProtoError, TypeError, ValueError, KeyError) as e:
+        raise Refused("cosig") from e
+    if len(raw) != 32 or P.hx(raw) != root or len(cosig) != 64:
+        raise Refused("cosig")
+    try:
+        Ed25519PublicKey.from_public_bytes(raw).verify(cosig, cosig_input(f, sig["group"], [ours]))
+    except (InvalidSignature, ValueError) as e:
+        raise Refused("cosig") from e
+    return P.dhash(f)
 
 
 class Refused(Exception):
@@ -149,7 +199,9 @@ class Proxy:
             raise Refused("signature")
         st = self.chains()
         now = self.clock()
-        if sig["kind"] == "assertion":
+        if sig["kind"] == "peer":
+            h = check_peer_proof(st, sig, ask)
+        elif sig["kind"] == "assertion":
             v = F.fold(st)
             a = v.askers.get(sig["asker"])
             if a is None or a.revoked or a.suspended:

@@ -52,7 +52,8 @@ class Kit:
     # -- the parser stand-in: what desk-llm-proxy returns
     def llm(self, ask, signature):
         self.llm_calls.append((ask, signature))
-        obj = {"v": 1, "k": "parse", "ask_sha256": P.ask_sha256(ask), "parse": self.parse, "translations": [],
+        h = P.dhash(signature["frame"]) if signature.get("kind") == "peer" else P.ask_sha256(ask)
+        obj = {"v": 1, "k": "parse", "ask_sha256": h, "parse": self.parse, "translations": [],
                "model": "stand-in", "at": self.clock()}
         return compkey.sign_obj(self.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", obj)
 

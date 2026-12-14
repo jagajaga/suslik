@@ -90,7 +90,7 @@ def auto_release(desk: Desk, release_at: int) -> list:
     v = desk.view()
     st = desk.state()
     sent, fell = [], []
-    for r in desk.db.q("SELECT * FROM asks WHERE state='open'"):
+    for r in desk.db.q("SELECT * FROM asks WHERE state='open' AND channel='link'"):     # never to a peer, in v1
         lc = desk.load_card(r["id"])
         if lc is None:
             continue

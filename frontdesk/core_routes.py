@@ -597,6 +597,23 @@ class PeerCtx:
     def audit(self, kind: str, person: str | None = None, ask: str | None = None, texts: dict | None = None) -> int:
         return self._desk.audit.append(kind, person, ask, texts, now_ms=self._desk.clock())
 
+    def inbound_peer(self, ask_id: str, peer_fp: str, group: str, frame: dict, received_at: int | None,
+                     root_pub: str | None = None) -> dict:
+        """An ask from a bound peer becomes a card (channel "group"); an unknown or revoked root is refused (403)."""
+        return self._desk.inbound_peer(ask_id, peer_fp, group, frame, received_at, root_pub)
+
+    @property
+    def peers_db_path(self) -> str:
+        """The module's own durable state: backed up (connectors/platform/circles)."""
+        return os.path.join(self._desk.dir, "desk", "peers.db")
+
+    @property
+    def peers_open_dir(self) -> str:
+        """The module's clear text: never backed up, like the open asks beside it."""
+        d = os.path.join(self._desk.open_dir, "peers")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        return d
+
 
 def mount_peers(router: Router, desk: Desk, module) -> int:
     """Mount `module.ROUTES`, a list of (method, path, handler(ctx, request_json) -> (status, json)), on the owner
@@ -614,4 +631,7 @@ def mount_peers(router: Router, desk: Desk, module) -> int:
         router.add(method, path, h)
         n += 1
     desk.peers = module
+    start = getattr(module, "start", None)
+    if start is not None:
+        start(ctx)
     return n

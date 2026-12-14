@@ -15,7 +15,7 @@ import core_ops as OPS
 import proto as P
 import render as R
 import sender as SND
-from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk
+from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk, channel_of
 from fdhttp import HttpError
 
 TO_KEYS = {"channel", "asker", "person"}
@@ -101,8 +101,9 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
         return res("refused", "expired")
     if sl["ask_sha256"] != r["ask_sha256"]:
         return res("refused", "bad_leaf")
+    group = channel_of(r) == "group"
     if not isinstance(sl["to"], dict) or set(sl["to"]) != TO_KEYS or sl["to"] != \
-            {"channel": "link", "asker": r["asker"], "person": r["person"]}:
+            {"channel": "group" if group else "link", "asker": r["asker"], "person": r["person"]}:
         return res("refused", "recipient")
     lc = desk.load_card(ask_id)
     if lc is None or lc[2] != sl["card_sha256"]:
@@ -114,6 +115,10 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     kind = sl["kind"]
     if sl["do"] != "send" or kind not in ("template", "owner", "refusal"):
         return res("refused", "bad_leaf")
+    if group and (kind != "owner" or batch):
+        return res("refused", "owner_only")              # a peer gets the owner's own words only, for now
+    if group and getattr(desk, "peers", None) is None:
+        raise HttpError(409, "no_peers", "Suslik-to-Suslik is not running on this server")
     if sl.get("flagged") is not None and (batch or sl.get("flagged") is not True or s["index"] != 1
                                           or page["index"] != 0):
         return res("refused", "bad_leaf")
@@ -168,8 +173,13 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     slot = next_slot(desk, r["received_at"])
     send_now = bool(desk.view().settings.get("delivery") == "now")
     item = _answer_item(desk, env, s, page, signed, card, o, slot if not send_now else desk.clock(), checked)
+    if group:
+        # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py)
+        from core_routes import PeerCtx
+        out = desk.peers.send_answer(PeerCtx(desk), {k: x for k, x in item.items() if k != "_rows_obj"})
+        item["slot_at"] = (out or {}).get("send_at") or item["slot_at"]
     with desk.db.tx() as db:
-        cur = db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
+        cur = None if group else db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
         unedited = int(kind == "template" and sl.get("parts") is None)
         db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
              "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", ask_id, env["id"], json.dumps({"cursor": cur}), "queued",
@@ -183,7 +193,8 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
                      "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], p["intent"], "[]", json.dumps(p["rows"] + p["quotes"]),
                      json.dumps(values), item["slot_at"])
     item.pop("_rows_obj", None)
-    desk.db.x("UPDATE outbound SET item=? WHERE cursor=?", json.dumps(item), cur)
+    if cur is not None:
+        desk.db.x("UPDATE outbound SET item=? WHERE cursor=?", json.dumps(item), cur)
     texts = {"do": kind, "body": (sl.get("body") or {}).get("text") or (card.get("body") or {}).get("text")}
     desk.audit.append("owner.decided", r["person"], ask_id, texts, now_ms=desk.clock())
     desk.drop_open(ask_id)
@@ -259,8 +270,9 @@ def dismiss(desk: Desk, asks) -> list:
         if r is None:
             continue
         desk.db.x("UPDATE asks SET state='dismissed', decided_at=? WHERE id=?", desk.clock(), a)
-        desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "close", "ask": a}),
-                  desk.clock())
+        if channel_of(r) == "link":                  # desk-gate's asks only; a peer's ask closes on its own clock
+            desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "close", "ask": a}),
+                      desk.clock())
         desk.audit.append("owner.decided", r["person"], a, {"do": "deny"}, now_ms=desk.clock())
         desk.drop_open(a)
         out.append(a)
@@ -273,6 +285,9 @@ def undo(desk: Desk, ask_id: str, signed: dict) -> dict:
     checked = desk.verify_envelope(signed, {"asks.undo"})
     if [i["leaf"]["body"].get("ask") for i in checked["changes"]] != [ask_id]:
         raise HttpError(400, "bad_leaf", "the undo names another ask")
+    r = desk.db.one("SELECT * FROM asks WHERE id=?", ask_id)
+    if r is not None and channel_of(r) == "group":
+        raise HttpError(422, "too_late", "an answer to a Suslik is handed to federation at once")
     d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state='queued'", ask_id)
     if d is None or d["slot_at"] <= desk.clock():
         raise HttpError(422, "too_late", "the answer has gone")

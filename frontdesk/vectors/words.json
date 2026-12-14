@@ -1,6 +1,6 @@
 {
  "v": 1,
- "about": "The app-local words of docs/CIRCLES.md §15.2: the only words the apps keep themselves. Codes come from the server (intent and precision ids, reason, ready and risk codes, component names); the apps show these words for them. Placeholders: {person}, {intent}, {precision}, {was}, {contour}, {component} (the component.<name> word), {from} and {to} (the first and last of a risk line's dates, formatted by the app), {n} (a count), {date}. A reason or ready code with no entry shows reason.other; a risk code with no entry shows no line. Never invent words for a code. Kotlin and Swift copy this file into their resources with a test that fails when the copy differs.",
+ "about": "The app-local words of docs/CIRCLES.md §15.2: the only words the apps keep themselves. Codes come from the server (intent and precision ids, reason, ready and risk codes, component names); the apps show these words for them. Placeholders: {person}, {intent}, {precision}, {was}, {contour}, {component} (the component.<name> word), {from} and {to} (the first and last of a risk line's dates, formatted by the app), {n} (a count), {date}. calendar.title is the title of the event \"Add to calendar\" makes for an accepted slot: only {person}, the asker's signed display name; the slot is the event's own time. A reason or ready code with no entry shows reason.other; a risk code with no entry shows no line. Never invent words for a code. Kotlin and Swift copy this file into their resources with a test that fails when the copy differs.",
  "langs": {
   "en": {
    "banner.no_genesis": "Set up circles first: enrol this device.",
@@ -10,6 +10,8 @@
    "banner.revoked": "This device was removed. It can't approve any more.",
    "banner.rotation_pending": "A new recovery code takes effect {date}. Cancel it if it wasn't you.",
    "banner.suspended": "This device is suspended: it can't send answers or change who can ask.",
+   "calendar.add": "Add to calendar",
+   "calendar.title": "Meeting with {person}",
    "card.failed": "This card failed verification. Don't trust what it says.",
    "card.no_ai": "{person} chose: no AI",
    "card.translation": "Machine translation",
@@ -77,6 +79,7 @@
    "reason.told_changed": "{person} was told something else about these days",
    "reason.unconfirmed": "This device is not confirmed yet",
    "reason.unseen": "Your calendar changed since you last looked",
+   "reason.unverified": "Compare safety numbers with this Suslik first",
    "risk.blocking_run": "{n} busy days in a row from things that never leave, {from}–{to}",
    "risk.cross_reader": "Together, people you answered would know you are away {from}–{to}",
    "risk.first_ask": "{person}'s first answered question",
@@ -105,6 +108,8 @@
    "banner.revoked": "Это устройство удалено и больше не может подтверждать.",
    "banner.rotation_pending": "Новый код восстановления начнёт действовать {date}. Отмените, если это были не вы.",
    "banner.suspended": "Это устройство приостановлено: оно не может отправлять ответы и менять, кто может спрашивать.",
+   "calendar.add": "Добавить в календарь",
+   "calendar.title": "Встреча: {person}",
    "card.failed": "Эта карточка не прошла проверку. Не доверяйте тому, что в ней написано.",
    "card.no_ai": "{person} выбрал(а): без ИИ",
    "card.translation": "Машинный перевод",
@@ -172,6 +177,7 @@
    "reason.told_changed": "{person} уже слышал(а) про эти дни другое",
    "reason.unconfirmed": "Это устройство ещё не подтверждено",
    "reason.unseen": "Календарь изменился с тех пор, как вы смотрели",
+   "reason.unverified": "Сначала сверьте коды безопасности с этим Сусликом",
    "risk.blocking_run": "{n} занятых дней подряд из того, что не выходит наружу, {from}–{to}",
    "risk.cross_reader": "Вместе те, кому вы ответили, узнают, что вас не будет {from}–{to}",
    "risk.first_ask": "Первый ответ для {person}",

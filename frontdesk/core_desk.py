@@ -60,6 +60,11 @@ def _try_import(name: str):
         return None
 
 
+def channel_of(r) -> str:
+    """An ask row's channel: "link" (an asker page) or "group" (a peer Suslik, frontdesk/peers.py)."""
+    return (r["channel"] if "channel" in r.keys() else None) or "link"
+
+
 class Desk:
     def __init__(self, circles_dir: str, host: str = "", llm=None, clock=now_ms, ttl_ms: int = DEFAULT_TTL_MS,
                  audit_days: int = 365, rng=None):
@@ -221,6 +226,8 @@ class Desk:
 
     def apply(self, signed: dict, checked: dict) -> dict:
         """Append the change leaves (one writer: desk-core), write their content rows, audit, and answer `applied`."""
+        if any(it["leaf"]["op"] in OPS.NEVER_APPENDED for it in checked["changes"]):
+            raise HttpError(422, "refused", "an approval that is never appended")
         recs = []
         with self._lock:
             for path, raw in getattr(self, "_pending_content", []):
@@ -343,10 +350,68 @@ class Desk:
             self._wake.notify_all()
         return {"ok": True}
 
+    # ---------------------------------------------------------------------------------------------- peers' asks
+
+    def peer_binding(self, root_fp: str):
+        """(asker id, person) bound to a peer's root in the askers chain (asker.peer), unless revoked since."""
+        bound = None
+        for rec in self.state().records["askers"]:
+            if rec.op == "asker.peer" and rec.body.get("root") == root_fp:
+                bound = (rec.leaf["obj"], rec.body.get("person"))
+            elif rec.op == "asker.revoke" and bound and rec.leaf.get("obj") == bound[0]:
+                bound = None
+        return bound
+
+    def peer_verified(self, root_fp: str) -> bool:
+        """The owner compared safety numbers with that peer (peer.verify), and has not removed it since."""
+        ok = False
+        for rec in self.state().records["changes"]:
+            if rec.op == "peer.verify" and rec.body.get("peer") == root_fp:
+                ok = True
+            elif rec.op == "peer.remove" and rec.body.get("peer") == root_fp:
+                ok = False
+        return ok
+
+    def inbound_peer(self, ask_id: str, peer_fp: str, group: str, frame: dict, received_at: int | None,
+                     root_pub: str | None = None) -> dict:
+        """An ask frame from a bound peer (PROTOCOL.md §10: channel "group", ask_sha256 = dhash(frame)) becomes a card
+        like a link ask. The co-signature is checked again by desk-llm-proxy against the root pinned in `askers`;
+        `root_pub` (base64url Ed25519) is what federation saw the peer's credential name."""
+        if not isinstance(ask_id, str) or not re.fullmatch(r"[0-9a-f]{32}", ask_id):
+            raise HttpError(400, "bad_ask_id")
+        if not isinstance(peer_fp, str) or not re.fullmatch(r"[0-9a-f]{64}", peer_fp) or not isinstance(group, str):
+            raise HttpError(400, "bad_peer")
+        body = frame.get("body") if isinstance(frame, dict) else None
+        if not isinstance(body, dict) or frame.get("type") != "ask" or frame.get("id") != ask_id \
+                or not isinstance(body.get("text"), str) or not body["text"] or len(body["text"]) > 1000 \
+                or not isinstance(body.get("owner_only", False), bool):
+            raise HttpError(400, "bad_ask")
+        bound = self.peer_binding(peer_fp)
+        if bound is None:
+            raise HttpError(403, "unknown_peer")
+        asker, person = bound
+        if self.db.one("SELECT 1 FROM asks WHERE id=?", ask_id):
+            return {"ok": True, "dup": True}
+        v = self.view()
+        lang = body.get("lang") if body.get("lang") in LANGS else (v.owner_lang or "en")
+        tz = body.get("tz") if isinstance(body.get("tz"), str) else self.home_tz()
+        ask = {"text": body["text"], "owner_only": bool(body.get("owner_only", False)), "lang": lang, "tz": tz}
+        now = self.clock()
+        with self.db.tx() as db:
+            db.x("INSERT INTO asks(id, asker, person, cred_sha, ask_sha256, owner_only, lang, tz, received_at, "
+                 "expires_at, state, channel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ask_id, asker, person, "",
+                 P.dhash(frame), int(ask["owner_only"]), lang, tz, now, now + self.ttl_ms, "new", "group")
+        self._write_open(ask_id, {"ask": ask, "frame": frame, "group": group, "root_pub": root_pub, "peer": peer_fp,
+                                  "received_at": received_at, "parse": None})
+        self.audit.append("ask.received", person, ask_id, {"question": ask["text"]}, now_ms=now)
+        with self._wake:
+            self._wake.notify_all()
+        return {"ok": True}
+
     # ---------------------------------------------------------------------------------------------- open texts
 
     def _open_path(self, ask_id: str) -> str:
-        if not re.match(r"^ak_[A-Z2-7]{16}$", ask_id):
+        if not re.fullmatch(r"ak_[A-Z2-7]{16}|[0-9a-f]{32}", ask_id):        # a link ask, or a peer's frame id
             raise HttpError(400, "bad_ask_id")
         return os.path.join(self.open_dir, f"{ask_id}.json")
 
@@ -416,12 +481,16 @@ class Desk:
 
     def _parse(self, o: dict, r) -> dict | None:
         """desk-llm, then desk-llm-proxy, which checks the assertion again and signs. Failures mean no parse."""
-        sig = {"kind": "assertion", "asker": r["asker"], "assertion": o["assertion"], "cred_pub": o["cred_pub"]}
+        if r["channel"] == "group":
+            sig = {"kind": "peer", "asker": r["asker"], "frame": o["frame"], "group": o["group"],
+                   "root_pub": o.get("root_pub")}
+        else:
+            sig = {"kind": "assertion", "asker": r["asker"], "assertion": o["assertion"], "cred_pub": o["cred_pub"]}
         try:
             signed = self.llm(o["ask"], sig)
         except Exception:                                          # the provider down: the ask still reaches him
             return None
-        return signed if self._parse_ok(signed, P.ask_sha256(o["ask"]), len(o["ask"]["text"])) else None
+        return signed if self._parse_ok(signed, r["ask_sha256"], len(o["ask"]["text"])) else None
 
     def _parse_ok(self, signed, ask_hex: str, text_len: int) -> bool:
         pub = self.state().components.get("desk-llm-proxy")
@@ -563,7 +632,12 @@ class Desk:
         person, asker = r["person"], r["asker"]
         policy = rel.policy_for(person)
         store = ReleaseStore(self.dir, st.components, now)
-        dev = "confirmed" if v.device_state(asker, r["cred_sha"]) == "confirmed" else "pending"
+        group = channel_of(r) == "group"
+        if group:                  # a peer has no asker device; its owner's safety-number check stands in for one
+            dev = "confirmed"
+            held = held or (None if self.peer_verified(o.get("peer", "")) else "unverified")
+        else:
+            dev = "confirmed" if v.device_state(asker, r["cred_sha"]) == "confirmed" else "pending"
         signed_parse = o.get("parse")
         parse = (signed_parse or {}).get("obj", {}).get("parse") if signed_parse else None
         sub = v.substitutes.get(r["id"])
@@ -619,9 +693,11 @@ class Desk:
         widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
-                "channel": "link", "asker": asker, "person": person, "circle": circle,
-                "question": {"ask": o["ask"], "ask_sha256": P.ask_sha256(o["ask"]),
-                             "assertion": o.get("assertion") or None},
+                "channel": "group" if group else "link", "asker": asker, "person": person, "circle": circle,
+                "question": {"frame": o["frame"], "group": o["group"], "root_pub": o.get("root_pub")} if group else
+                {"ask": o["ask"], "ask_sha256": P.ask_sha256(o["ask"]), "assertion": o.get("assertion") or None},
+                # what a peer may be sent for now: the owner's own words (fed-signer co-signs kind "owner" only)
+                **({"bodies": ["owner"]} if group else {}),
                 "parse": signed_parse, "parts": parts, "body": body, "flag": flag, "device": dev, "first": first,
                 "widen": widen, "risk": risk, "ready": reason == "ready", "ready_reason": reason,
                 "state": "open", "received_at": r["received_at"], "expires_at": r["expires_at"],

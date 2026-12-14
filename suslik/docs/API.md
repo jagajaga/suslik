@@ -854,6 +854,8 @@ the people in memory). In phase 1 statements have no receivers and release nothi
 and leaves out a control whose key is missing. Every answer carries the same map: `save`, `cancel`, `confirm`, `done`,
 `edit`, `add`, `rename`, `merge`, `split`, `delete`, `describe`, `addContour`, `name`, `description`, `right`, `moveTo`,
 `also`, `quote`, `unquote`, `review`, `findToQuote`, `search`, `floors`, `statements`, `unsorted`, `newStatement`,
+`whoMayKnow` (the receivers control of `statement.mark` and `quote.mark`; the app folds the current receivers from the
+verified release chain, the newest mark per statement or fact),
 `addStatement`, `statement`, `contours`, `contoursFor`, `confirmFloors`, `noFloor`, `suggested`, `reason`, `propose`,
 `proposeAgain`, `acceptProposal`, `proposal`, `neverOut` and `quotableOk` (the flags' labels on the proposal, whose items
 carry no `label`; also as `never_out`, `quotable_ok`), `byFloor`, `byModel`, `byOwner` (the `shares`), `splitFirst`,
@@ -888,7 +890,8 @@ reads come from the cache).
   is missing. The only words the apps keep themselves are the app-local words of spec §15.2, in
   `frontdesk/vectors/words.json` (intent and precision ids, risk and reason codes, the approver-state banner, "this card
   failed verification", "your change has not reached {component}", the head-behind alarm, the trust-on-first-use
-  warning, "Update the app to decide this card"), whose ids appear in answers as codes. Dates inside cards are
+  warning, "Update the app to decide this card", and "Add to calendar" with the accepted slot's event title,
+  `calendar.add` and `calendar.title`), whose ids appear in answers as codes. Dates inside cards are
   `YYYY-MM-DD` (the ask's own days) or epoch fields (`at`, `*_at`: milliseconds in cards and records, seconds elsewhere,
   as named below); the app formats them in the device's zone.
 - **Names** (people, circles, contours) are never taken from an answer: the app reads them from the verified `changes`
@@ -1098,6 +1101,15 @@ asker assertion against the credential in the `askers` chain (or a peer's co-sig
 desk-llm-proxy's key; the flag against the day signer's. It renders intents, precision, risk lines and the ready reason
 from its own words for those codes, names from the `changes` records, and the question, body and preview literally.
 It works out "ready" itself from the signed inputs (§15.2), whatever `ready` says; `ready_reason` only explains.
+
+**A peer's ask** (phase 4, Suslik to Suslik: the peers module mounted in desk-core, jagajaga/suslik#127) is a card with `channel:
+"group"`: `ask` is the frame id (32 hex digits), `asker` the `as_…` id that `asker.peer` binds to that Suslik's root,
+`question` is `{frame, group, root_pub}` (no assertion; the app checks the frame's co-signature against the root that
+`asker.peer` pins, as desk-llm-proxy does), `ask_sha256` = dhash(frame), and the card carries `"bodies": ["owner"]`:
+the app offers only "Write my own" for now (the peer's fed-signer co-signs owner bodies only). Until the owner compares
+safety numbers (`peer.verify` in `changes`, undone by `peer.remove`) every part is `no_draft` with reason `unverified`.
+A decision names `to: {channel: "group", asker, person}`; desk-core hands it to the peers module, never to desk-gate,
+and answers `409 {code: "no_peers"}` when that module is not running. Undo is refused (`too_late`): federation has it.
 
 - **Parts** (`parts[]`): `{n, intent, range: {from, to} | null, slot: {start, minutes} | null, precision, status:
   "draft" | "no_draft", reason, rows: [ids], quotes: [ids]}`; `reason` is one of PROTOCOL.md §10's codes (app words:
@@ -1368,6 +1380,13 @@ otherwise the route named above.
 | changes | `calendar.classify` | `calendar:<calendar>` | `{calendar, class: "mine" \| "shared" \| "not_mine"}`, `calendar` = hex sha256 of the calendar's id (no address in the log) | C (the leaf inside the sealed digest answer, signed verbatim) |
 | changes | `calendar.seen` | `seen` | `{items: [[event id, updated, event_sha]]}`, a seen deletion `[event id, "", ""]` (the exact list shown) | C (the leaf inside the sealed digest answer, signed verbatim) |
 | changes | `slot.accept` | `slot:<ask>` | `{ask, sha}` (content: `{start, minutes, tz}` as JSON text, salted; `tz` the asker's zone) | decisions (meeting Accept) |
+| changes | `peer.invite` | `invite:<invite>` | `{invite: 32 hex, person?}` (phase 4) | `/peers/*` |
+| changes | `peer.accept` | `peer:<fp>` | `{group, fp, person}` (phase 4; `fp` = hex(sha256(root pub)), 64 digits) | `/peers/*` |
+| changes | `peer.remove` | `peer:<peer>` | `{peer, block: bool}` (phase 4) | `/peers/*` |
+| changes | `peer.verify` | `verify:<peer>` | `{peer, fp_self, fp_peer, version: 1}` (phase 4: safety numbers compared) | `/peers/*` |
+| changes | `peer.rejoin` | `rejoin:<group>` | `{group}` (phase 4) | `/peers/*` |
+| changes | `peer.add` | `add:<group>:<peer>` | `{group, peer}` (phase 4) | `/peers/*` |
+| changes | `peer.ask` | `ask:<body_sha256>` | `{peer, type, body_sha256}` (phase 4: verified as the owner's approval, never appended) | `/peers/*` |
 
 `Budgets = {asks_day, asks_month, first_week_day, first_week_total, days_ask, days_month, quotes_week, repeat_days,
 gate_share, global_days_month: null | n}` (defaults 10, 40, 5, 10, 120, 180, 5, 7, 100 (%), null).

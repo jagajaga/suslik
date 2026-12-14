@@ -59,6 +59,8 @@ MIN_TABLE_LETTERS = 16
 ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
     ("scripts/stack-init.py", "make_circles_dirs"): "file-system names: the circles directories and their modes",
+    ("suslik/src/circles-proxy.js", "EVENT_TITLES"): "interface text: the Inbox title of each desk-core event kind",
+    ("suslik/scripts/features.py", "DIRECT_RE"): "the HTTP methods and the two direct origins a feature's direct call may name",
     ("suslik/src/contours.js", "WORDS"): "interface text: the words of the Contours screens, by key",
     ("suslik/src/contours.js", "texts"): "interface text: a page's sentence per state (the state ids are the API's)",
     ("suslik/src/contours.js", "answer"): "the API's ids of the owner's answers to the review",
@@ -69,6 +71,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/proto.py", "COMPONENTS"): "protocol ids: the components whose keys sign (frontdesk/PROTOCOL.md)",
     ("frontdesk/proto.py", "ENV_KEYS"): "a wire format's field names: the signed envelope",
     ("frontdesk/proto.py", "GENESIS_KEYS"): "a wire format's field names: the genesis bundle",
+    ("frontdesk/llmproxy.py", "SIG_KEYS"): "a wire format's field names: the proofs desk-llm-proxy takes for a text",
+    ("frontdesk/llmproxy.py", "FRAME_KEYS"): "a wire format's field names: a peer's MLS frame (federation's frame.rs)",
     ("frontdesk/genesis.py", "BLOB_KEYS"): "a wire format's field names: the recovery blob (PROTOCOL.md §6)",
     ("frontdesk/chains.py", "RECORD_KEYS"): "a wire format's field names: a chain record",
     ("frontdesk/chains.py", "_parse_record"): "a wire format's field names: a change leaf",

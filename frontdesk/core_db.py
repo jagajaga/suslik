@@ -18,7 +18,8 @@ import proto as P
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS asks(id TEXT PRIMARY KEY, asker TEXT, person TEXT, cred_sha TEXT, ask_sha256 TEXT,
   owner_only INTEGER, lang TEXT, tz TEXT, received_at INTEGER, expires_at INTEGER, state TEXT, card_id TEXT,
-  card_sha TEXT, decided_at INTEGER, collapsed INTEGER DEFAULT 0, range_key TEXT, urgent INTEGER DEFAULT 0);
+  card_sha TEXT, decided_at INTEGER, collapsed INTEGER DEFAULT 0, range_key TEXT, urgent INTEGER DEFAULT 0,
+  channel TEXT DEFAULT 'link');
 CREATE INDEX IF NOT EXISTS asks_person ON asks(person, received_at);
 CREATE TABLE IF NOT EXISTS cards(id TEXT PRIMARY KEY, ask TEXT, obj BLOB, sig TEXT, sha TEXT, at INTEGER);
 CREATE TABLE IF NOT EXISTS replay(key TEXT PRIMARY KEY, until INTEGER);
