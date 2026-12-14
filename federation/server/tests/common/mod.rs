@@ -116,7 +116,18 @@ impl Transport for Net {
             let bytes = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
             self.log.lock().unwrap().push((req.endpoint.clone(), req.path.clone(), status, bytes.len()));
             let lose = &self.lose_replies;
-            if lose.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            // take one from the count, if any is left (a compare-exchange loop: fetch_update is deprecated)
+            let mut n = lose.load(std::sync::atomic::Ordering::SeqCst);
+            let lost = loop {
+                if n == 0 {
+                    break false;
+                }
+                match lose.compare_exchange(n, n - 1, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst) {
+                    Ok(_) => break true,
+                    Err(now) => n = now,
+                }
+            };
+            if lost {
                 return Err(Error::Net("reply lost".into()));
             }
             let body = if bytes.iter().all(|c| c.is_ascii_whitespace()) { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
@@ -202,10 +213,11 @@ pub fn answer_decision(n: &mut Node, ask_frame: &Value, answer_body: &Value, per
                         "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
                         "preview_sha256": body_sha, "page_leaf": hex::encode(suslik_fedproto::approval::leaf_hash(&page).unwrap()),
                         "body": answer_body, "check": hex::encode(h(&[&venc]))});
-    let w = n.side.chains.sign_leaves("asks.decide", &[sender, page]);
+    // one card's decision (asks.decide1): page leaf 0, sender leaf 1
+    let w = n.side.chains.sign_leaves("asks.decide1", &[page, sender]);
     // desk-core's outbound item also carries C, the envelope's commitment
     let c = hex::encode(suslik_fedproto::approval::commitment(w["env"].as_object().unwrap()).unwrap());
-    (json!({"C": c, "env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]}), verdict)
+    (json!({"C": c, "env": w["env"], "sender": w["leaves"][1], "page": w["leaves"][0], "sig": w["sig"]}), verdict)
 }
 
 pub fn inbox(n: &Node) -> Vec<Value> {
