@@ -80,6 +80,9 @@ MUTANTS = [
      '"suspended" if st.suspended(k) else ', "", RULES, "desk_core"),
     ("the asker page's invite heading is missing in Russian", "core_words.json",
      '  "asker.heading_invite": "Вас пригласили задавать здесь вопросы.",\n', "", REVIEW, "as_agreed"),
+    ("the clock refusal's behind word is missing in Russian", "vectors/words.json",
+     '   "clock.behind": "Часы этого устройства отстают на {minutes} мин. Включите автоматическое время и подпишите '
+     'ещё раз.",\n', "", REVIEW, "as_agreed"),
     ("GET /v1/approvers never shows a provisional device", "core_routes.py",
      '"provisional" if a.provisional_until > now else ', "", RULES, "desk_core"),
     # the peer hooks (phase 4)

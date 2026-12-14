@@ -1269,6 +1269,12 @@ def test_the_card_and_digest_words_read_as_agreed():
         "Только в этот раз: {intent} — «{precision}»"]
     assert [apps[lang]["ready.first_ask"] for lang in ("en", "ru")] == [
         "First question: check it before it goes", "Первый вопрос: проверьте перед отправкой"]
+    # the 422 `clock` refusal: {minutes} is rounded, at least 1; "мин." needs no plural forms
+    assert [apps[lang][k] for lang in ("en", "ru") for k in ("clock.ahead", "clock.behind")] == [
+        "This device's clock is {minutes} min ahead of the server's. Set the time automatically, then sign again.",
+        "This device's clock is {minutes} min behind the server's. Set the time automatically, then sign again.",
+        "Часы этого устройства спешат на {minutes} мин. Включите автоматическое время и подпишите ещё раз.",
+        "Часы этого устройства отстают на {minutes} мин. Включите автоматическое время и подпишите ещё раз."]
     assert [core[lang][k] for lang in ("en", "ru") for k in ("line.device.copied", "asker.other_signed_in",
                                                              "asker.sign_out", "asker.heading_invite",
                                                              "asker.heading_signin", "asker.reinvite")] == [
