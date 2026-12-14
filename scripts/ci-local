@@ -1,0 +1,827 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Tier 0 of CI: the quick local check of a branch, run before every push (docs/DEVELOPMENT.md, "Three tiers").
+
+    scripts/ci-local [--base REF] [--json] [--plan]      check this worktree against its base
+    scripts/ci-local --hook REMOTE URL < refs            what .git/hooks/pre-push runs (git's ref lines on stdin)
+    scripts/ci-local --install-hook                      put the check in this clone's pre-push hook, after the hook
+                                                         that is there now (kept as pre-push.before-ci-local)
+
+The changed files are those between the merge base with the base branch and the working tree (commits, staged and
+unstaged edits, new untracked files). The base is --base, else $CI_LOCAL_BASE, else $GITHUB_BASE_REF, else the base
+branch of this branch's open pull request (gh), else main; as origin/<base> when the remote has it.
+
+What runs is chosen from the changed files with CI's own planner (scripts/ci-changes.py: which suites a pull request
+needs) and then narrowed to the tests that can see the change, with local tools only and never Docker:
+
+    lint     ruff, the vocabulary check, pins, the docs check, the workflows check (CI's lint job); shellcheck and
+             actionlint when they are installed; gitleaks on the branch's commits (the pinned binary, scripts/dev)
+    pytest   the changed test files, the tests that name or import a changed file (or a helper that does), and the
+             tests that walk the whole tree, cheapest first, within a budget of wall-clock seconds (each file's time
+             here the last time it ran, else CI's tests/shard-weights.json);
+             in parallel workers. A change every test loads (conftest.py, pytest.ini, the locked requirements) runs
+             as many as fit, and CI the rest
+    node     the node suites the planner picks (tests/*.test.mjs, the gateway, the meetings service, the setup page,
+             the setup-e2e harness, the landing page), each narrowed to the test files whose imports reach a change
+
+Output: one verdict line, then one block per failure (test id, then its first error lines), then what was skipped
+and what only CI runs. The whole log and a JSON report go to <git dir>/ci-local/. Exit 0 pass, 1 fail, 2 error.
+
+Environment: CI_LOCAL_SKIP=<reason> skips the check (the hook logs it to <common git dir>/ci-local-skips.log);
+CI_LOCAL_BUDGET seconds for the Python tests (default 90), CI_LOCAL_JOBS parallel workers (default 6), CI_LOCAL_PYTHON a python with
+requirements-dev.txt installed (default: a virtualenv cached under ~/.cache/suslik/, built once from the hashed lock).
+Stdlib only.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import contextlib
+import datetime
+import glob
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ZERO = "0" * 40
+BUDGET = float(os.environ.get("CI_LOCAL_BUDGET") or 90)     # seconds of wall clock for the Python tests
+CI_SLOWER = 2.0     # a shared workspace runs a test file about this much slower than CI's measured weight
+UNKNOWN = 2.0       # seconds for a test file never timed
+JOBS = max(1, int(os.environ.get("CI_LOCAL_JOBS") or 6))
+STEP_TIMEOUT = 300
+# What every Python test loads: a change to one of these could fail any test.
+PY_EVERYTHING = {"tests/conftest.py", "pytest.ini", "requirements-dev.txt", "requirements-dev.in",
+                 "stack/scheduler/requirements.txt"}
+# The node suites: the test files, where they run, the npm package they need, and the planner's key that turns them on
+# ("code": whenever a Python unit job runs).
+NODE_SUITES = [
+    {"name": "node tests/*.test.mjs", "glob": "tests/*.test.mjs", "cwd": ".", "npm": None, "key": "code", "args": []},
+    {"name": "gateway", "glob": "suslik/test/*.test.js", "cwd": "suslik", "npm": "suslik", "key": "gateway",
+     "args": ["--test-concurrency=6", "--test-timeout=30000"]},
+    {"name": "setup page", "glob": "setup/test/*.test.mjs", "cwd": ".", "npm": None, "key": "setup", "args": []},
+    {"name": "setup-e2e harness", "glob": "tests/setup-e2e/unit/*.test.mjs", "cwd": ".", "npm": "tests/setup-e2e",
+     "key": "harness", "args": []},
+    {"name": "landing page", "glob": "site/test/*.test.mjs", "cwd": ".", "npm": None, "key": "site", "args": []},
+]
+MEETINGS = "suslik/meetings/server"
+# What CI's fast tier runs and this check cannot (Docker, browsers, the Lean toolchain, GitHub), by planner key.
+CI_ONLY = {"compose": "make compose (docker)", "go": "make go (docker)", "install": "the from-scratch install (docker)",
+           "images": "image builds and Trivy scans (docker)", "setup": "the setup page's gate build and browsers",
+           "site": "the landing page in Chromium", "gateway": "the gateway image build"}
+
+
+# ---------------------------------------------------------------- the planner and the affected set
+
+def planner(root: str = ROOT):
+    spec = importlib.util.spec_from_file_location("ci_changes_for_local", os.path.join(root, "scripts", "ci-changes.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def git(*args: str, root: str | None = None, check: bool = True) -> str:
+    r = subprocess.run(["git", "-C", root or ROOT, *args], capture_output=True, text=True)
+    if check and r.returncode:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout
+
+
+def pr_base() -> str:
+    """The base branch of this branch's open pull request, or "" (no gh, no pull request, no network)."""
+    if not shutil.which("gh"):
+        return ""
+    try:
+        r = subprocess.run(["gh", "pr", "view", "--json", "baseRefName", "-q", ".baseRefName"], cwd=ROOT,
+                           capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def resolve_base(explicit: str = "", root: str = ROOT, ask_github=pr_base) -> tuple[str, str]:
+    """(the ref the branch is compared with, where it came from)."""
+    for name, source in ((explicit, "--base"), (os.environ.get("CI_LOCAL_BASE", ""), "CI_LOCAL_BASE"),
+                         (os.environ.get("GITHUB_BASE_REF", ""), "GITHUB_BASE_REF")):
+        if name:
+            return _remote_ref(name, root), source
+    name = ask_github()
+    if name:
+        return _remote_ref(name, root), "the pull request's base"
+    return _remote_ref("main", root), "default"
+
+
+def _remote_ref(name: str, root: str) -> str:
+    if not name.startswith("origin/") and git("rev-parse", "--verify", "-q", f"refs/remotes/origin/{name}",
+                                               root=root, check=False).strip():
+        return f"origin/{name}"
+    return name
+
+
+def affected(base_ref: str, root: str = ROOT) -> tuple[str, list[str]]:
+    """(the merge base, the changed paths): commits since the merge base, staged and unstaged edits, untracked
+    files. A moved file counts at both paths, as in CI (--no-renames)."""
+    mb = git("merge-base", base_ref, "HEAD", root=root).strip()
+    files = set(git("diff", "--name-only", "--no-renames", mb, root=root).splitlines())
+    files |= set(git("ls-files", "--others", "--exclude-standard", root=root).splitlines())
+    return mb, sorted(p for p in files if p)
+
+
+# ---------------------------------------------------------------- choosing the Python tests
+
+def _read(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _package_of(path: str, root: str) -> str:
+    """The top Python package a module is in (a directory chain with __init__.py), as a dotted name, or ""."""
+    parts = path.split("/")[:-1]
+    top = ""
+    for i in range(len(parts), 0, -1):
+        if os.path.isfile(os.path.join(root, *parts[:i], "__init__.py")):
+            top = ".".join(parts[:i])
+        else:
+            break
+    return top
+
+
+CODE_EXT = (".py", ".js", ".mjs", ".cjs", ".sh")
+
+
+def name_patterns(path: str, root: str = ROOT, dirs: bool = True) -> list[re.Pattern]:
+    """How a test can name a file: its path, its file name, its quoted name, for Python its module and package, and
+    (`dirs`, for a data file only: code is imported or named, not listed) the folder it is in."""
+    base = os.path.basename(path)
+    stem, ext = os.path.splitext(base)
+    pats = [re.escape(path), r"(?<![\w.-])" + re.escape(base) + r"(?![\w-])" if ext else r"[\"']" + re.escape(base) + r"[\"']"]
+    if ext == ".py":
+        word = re.escape(stem)
+        pats += [r"\b(?:import|from)\s+(?:[\w.]+\.)?" + word + r"\b",          # import x / from a.x import / from x import
+                 r"\bfrom\s+[\w.]+\s+import\s+\(?[\w\s,]*\b" + word + r"\b",    # from a import b, x
+                 r"[\"']" + word + r"[\"']"]                                      # importlib by name
+        pkg = _package_of(path, root)
+        if pkg:
+            pats.append(r"\b(?:import|from)\s+" + re.escape(pkg) + r"\b")
+    parent = os.path.dirname(path)
+    if dirs and ext not in CODE_EXT and "/" in parent:       # a data file two levels down: tests that read its directory, by path or os.path.join's parts
+        a, b = parent.split("/")[-2:]
+        pats += [re.escape(parent), r"[\"']" + re.escape(a) + r"[\"'],\s*[\"']" + re.escape(b) + r"[\"']"]
+    return [re.compile(p) for p in pats]
+
+
+def select_pytests(changed: list[str], root: str = ROOT, ci=None, weights: dict | None = None,
+                   budget: float = BUDGET, jobs: int = JOBS) -> dict:
+    """The Python test files to run, in tiers, cheapest first within a tier, cut at the budget (seconds of wall
+    clock with `jobs` workers; a file's seconds are _weights').
+
+    Returns {"run": [...], "over_budget": [...], "everything": bool, "tiers": {file: tier}}; tiers: 0 a changed test,
+    1 a test that names a change (or names a helper or script that does), 2 a test that walks the whole tree,
+    3 any other test (only when the change is one every test loads)."""
+    ci = ci or planner(root)
+    tests = sorted(os.path.relpath(p, root).replace(os.sep, "/") for p in glob.glob(os.path.join(root, "tests", "test_*.py")))
+    code = {t: ci._code(os.path.join(root, t)) for t in tests}
+    everything = any(p in PY_EVERYTHING for p in changed)
+    docs = [p for p in changed if ci.area(p) == "docs"]
+    others = [p for p in changed if ci.area(p) != "docs" and p not in tests]
+    tier: dict[str, int] = {t: 0 for t in changed if t in code}
+    tree_wide = set(ci.docs_tests([], root))                    # the tests that walk the whole tree
+    named = set(ci.docs_tests(docs, root)) - tree_wide if docs else set()     # CI's own choice for docs
+    pats = [p for path in others for p in name_patterns(path, root)]
+    own = [p for path in others for p in name_patterns(path, root, dirs=False)]
+    # helpers of the tests and scripts that name a change: a test that names one of them sees the change too
+    helpers = [h for h in glob.glob(os.path.join(root, "tests", "*.py")) if os.path.relpath(h, root).replace(os.sep, "/") not in code]
+    helpers += glob.glob(os.path.join(root, "scripts", "*.py")) + glob.glob(os.path.join(root, "scripts", "*.sh"))
+    readers = []
+    for h in helpers:
+        rel = os.path.relpath(h, root).replace(os.sep, "/")
+        if rel not in changed and os.path.basename(h) != "conftest.py" and any(p.search(ci._code(h)) for p in own):
+            readers += name_patterns(rel, root)
+    for t, c in code.items():
+        if t in tier:
+            continue
+        if t in named or any(p.search(c) for p in pats) or any(p.search(c) for p in readers):
+            tier[t] = 1
+        elif t in tree_wide:
+            tier[t] = 2
+        elif everything:
+            tier[t] = 3
+    weights = weights if weights is not None else _weights(root)
+    order = sorted(tier, key=lambda t: (tier[t], weights.get(t, UNKNOWN), t))
+    run, over, spent = [], [], 0.0
+    for t in order:
+        w = weights.get(t, UNKNOWN)
+        # within the wall-clock budget: no one file longer than it, and no more than the workers get through in it
+        if tier[t] == 0 or (w <= budget and spent + w <= budget * jobs):
+            run.append(t)
+            spent += w
+        else:
+            over.append(t)
+    return {"run": run, "over_budget": over, "everything": everything, "tiers": tier, "seconds": round(spent, 1)}
+
+
+def _cache_dir() -> str:
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "suslik", "ci-local")
+
+
+def _weights(root: str) -> dict:
+    """Seconds per test file on this machine: what it took here last time (<cache>/durations.json), else CI's
+    measured weight (tests/shard-weights.json) times CI_SLOWER, else UNKNOWN."""
+    out = {}
+    for path, factor in ((os.path.join(root, "tests", "shard-weights.json"), CI_SLOWER),
+                         (os.path.join(_cache_dir(), "durations.json"), 1.0)):
+        try:
+            with open(path, encoding="utf-8") as f:
+                out.update({k: float(v) * factor for k, v in json.load(f).items()})
+        except (OSError, ValueError, AttributeError):
+            pass
+    return out
+
+
+def remember_durations(xmls: list[str]) -> None:
+    seen: dict[str, float] = {}
+    for x in xmls:
+        try:
+            for tc in ET.parse(x).iter("testcase"):
+                if tc.get("file") and float(tc.get("time") or 0) > 0:
+                    seen[tc.get("file")] = seen.get(tc.get("file"), 0.0) + float(tc.get("time"))
+        except (OSError, ET.ParseError, ValueError):
+            continue
+    if not seen:
+        return
+    path = os.path.join(_cache_dir(), "durations.json")
+    os.makedirs(_cache_dir(), exist_ok=True)
+    try:
+        with open(path, encoding="utf-8") as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+    known.update({k: round(v, 1) for k, v in seen.items()})
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(known, f, indent=0, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def deal(files: list[str], weights: dict, workers: int) -> list[list[str]]:
+    """Whole files to workers, longest first, each to the least loaded (as tests/conftest.py deals CI's shards)."""
+    bins: list[tuple[float, list[str]]] = [(0.0, []) for _ in range(min(workers, len(files)))]
+    for f in sorted(files, key=lambda x: -weights.get(x, UNKNOWN)):
+        i = min(range(len(bins)), key=lambda k: bins[k][0])
+        bins[i] = (bins[i][0] + weights.get(f, UNKNOWN), bins[i][1] + [f])
+    return [b for _, b in bins if b]
+
+
+# ---------------------------------------------------------------- choosing the node tests
+
+IMPORT_RE = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|new\s+URL\(\s*)["'](\.{1,2}/[^"']+)["']""")
+JS_EXT = (".js", ".mjs", ".cjs")
+JS_COMMENT = re.compile(r"/\*.*?\*/|(?:^|(?<=\s))//[^\n]*", re.S)
+
+
+def _resolve(src: str, spec: str, root: str) -> str | None:
+    p = os.path.normpath(os.path.join(os.path.dirname(src), spec)).replace(os.sep, "/")
+    for cand in (p, p + ".js", p + ".mjs", p + "/index.js"):
+        if os.path.isfile(os.path.join(root, cand)):
+            return cand
+    return None
+
+
+def js_dependents(changed: list[str], test_files: list[str], root: str = ROOT, tracked: list[str] | None = None) -> list[str]:
+    """The test files whose relative imports (import, import(), require, new URL) reach a changed file, or that
+    import a module naming a changed non-JS file (a stylesheet, a JSON, a page)."""
+    tracked = tracked if tracked is not None else git("ls-files", root=root).splitlines()
+    js = [p for p in tracked if p.endswith(JS_EXT) and "/node_modules/" not in p and "/vendor/" not in p]
+    js_set = set(js) | set(test_files)
+    deps: dict[str, set[str]] = {}
+    texts: dict[str, str] = {}
+    for f in js_set:
+        texts[f] = JS_COMMENT.sub(" ", _read(os.path.join(root, f)))
+        deps[f] = {r for r in (_resolve(f, m, root) for m in IMPORT_RE.findall(texts[f])) if r}
+    seeds = {p for p in changed if p in js_set}
+    for p in changed:
+        if not p.endswith(JS_EXT):
+            pat = re.compile(r"(?<![\w.-])" + re.escape(os.path.basename(p)) + r"(?![\w-])")
+            seeds |= {f for f, t in texts.items() if pat.search(t)}
+    out = []
+    for t in test_files:
+        seen, todo = set(), [t]
+        while todo:
+            f = todo.pop()
+            if f in seen:
+                continue
+            seen.add(f)
+            todo += deps.get(f, ())
+        if seen & seeds:
+            out.append(t)
+    return sorted(out)
+
+
+# ---------------------------------------------------------------- the plan
+
+def make_plan(changed: list[str], root: str = ROOT, ci=None, budget: float = BUDGET) -> dict:
+    ci = ci or planner(root)
+    images = ci._pins().build_matrix(root)
+    # the base's matrix taken as the head's: an image counts as changed when its build context did (CI also compares
+    # the pins, which it reads from a worktree of the base)
+    p = ci.plan(changed, head_images=images, base_images=images)
+    code = bool(p["shards"])
+    py = select_pytests(changed, root, ci, budget=budget) if code else {"run": [], "over_budget": [], "everything": False, "tiers": {}, "seconds": 0}
+    tracked = git("ls-files", root=root).splitlines()
+    node = []
+    for s in NODE_SUITES:
+        on = code if s["key"] == "code" else p.get(s["key"])
+        if not on:
+            continue
+        tests = sorted(os.path.relpath(f, root).replace(os.sep, "/") for f in glob.glob(os.path.join(root, s["glob"])))
+        pkg = s["npm"] or os.path.dirname(s["glob"].split("/*")[0])
+        whole = any(c in (f"{pkg}/package.json", f"{pkg}/package-lock.json") for c in changed)
+        files = tests if whole else js_dependents(changed, tests, root, tracked)
+        node.append({**s, "files": files})
+    meetings = []
+    if p["meetings"]:
+        mt = sorted(os.path.relpath(f, root).replace(os.sep, "/") for f in glob.glob(os.path.join(root, MEETINGS, "tests", "test_*.py")))
+        if any(c.startswith(f"{MEETINGS}/requirements") or c == f"{MEETINGS}/tests/conftest.py" for c in changed):
+            meetings = mt
+        else:
+            pats = [q for c in changed if c.startswith("suslik/meetings/") for q in name_patterns(os.path.relpath(c, MEETINGS).replace(os.sep, "/"), os.path.join(root, MEETINGS))]
+            meetings = [t for t in mt if t in changed or any(q.search(ci._code(os.path.join(root, t))) for q in pats)]
+    ci_only = [v + (f": {', '.join(i['name'] for i in p['images'])}" if k == "images" else "")
+               for k, v in CI_ONLY.items() if p[k]]
+    return {"changed": changed, "areas": sorted({ci.area(c) for c in changed}), "ci": p, "pytest": py, "node": node,
+            "meetings": meetings, "ci_only": ci_only}
+
+
+# ---------------------------------------------------------------- running
+
+class Result:
+    def __init__(self, name: str, status: str, detail: str = "", failures: list | None = None, log: str = "", secs: float = 0.0,
+                 flaky: list | None = None):
+        self.name, self.status, self.detail, self.failures, self.log, self.secs = name, status, detail, failures or [], log, secs
+        self.flaky = flaky or []
+
+    def as_dict(self) -> dict:
+        return {"name": self.name, "status": self.status, "detail": self.detail, "seconds": round(self.secs, 1), "flaky": self.flaky,
+                "failures": [{"id": i, "lines": ls} for i, ls in self.failures]}
+
+
+def run(cmd: list[str], cwd: str = ROOT, env: dict | None = None, timeout: int = STEP_TIMEOUT) -> tuple[int, str]:
+    try:
+        r = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout + r.stderr
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return 124, out + f"\n[ci-local: stopped after {timeout} s]"
+    except OSError as e:
+        return 127, str(e)
+
+
+def first_lines(text: str, n: int = 3) -> list[str]:
+    return [line.rstrip()[:240] for line in text.splitlines() if line.strip()][:n]
+
+
+def tool_step(name: str, cmd: list[str], cwd: str = ROOT) -> Result:
+    t = time.time()
+    rc, out = run(cmd, cwd)
+    if rc == 0:
+        return Result(name, "ok", log=out, secs=time.time() - t)
+    lines = [line for line in out.splitlines() if line.strip() and not re.match(r"(Found \d+ errors?|\[\*\] \d+ fixable)", line)]
+    return Result(name, "fail", failures=[(name, [x[:240] for x in lines[:12]] or [f"exit {rc}"])], log=out, secs=time.time() - t)
+
+
+def parse_pytest_junit(path: str) -> list[tuple[str, list[str]]]:
+    out = []
+    try:
+        tree = ET.parse(path)
+    except (OSError, ET.ParseError):
+        return out
+    for tc in tree.iter("testcase"):
+        for kind in ("failure", "error"):
+            el = tc.find(kind)
+            if el is None:
+                continue
+            f = tc.get("file") or tc.get("classname", "").replace(".", "/") + ".py"
+            name = tc.get("name") or ""
+            whole = not name or name.replace(".", "/") + ".py" == f or name == tc.get("classname")   # did not import
+            tid = f if whole else f"{f}::{name}"
+            text = el.text or ""
+            errs = [line[1:].strip() for line in text.splitlines() if line.startswith("E ") and line[1:].strip()][:3]
+            loc = [line.strip() for line in text.splitlines() if re.match(r"^\S+:\d+: ", line.strip())][-1:]
+            lines = (errs or first_lines(el.get("message") or text, 2)) + loc
+            out.append((tid if kind == "failure" else f"{tid} ({'could not be collected' if whole else kind})",
+                        [x[:240] for x in lines]))
+    return out
+
+
+def parse_node_junit(path: str, root: str) -> list[tuple[str, list[str]]]:
+    out = []
+    try:
+        tree = ET.parse(path)
+    except (OSError, ET.ParseError):
+        return out
+    for tc in tree.iter("testcase"):
+        el = tc.find("failure")
+        if el is None:
+            continue
+        text = el.text or ""
+        if "testCodeFailure" not in text and "hookFailed" not in text and "ERR_TEST_FAILURE" not in text and not el.get("message"):
+            continue
+        if el.get("type") == "subtestsFailed":     # a parent whose children are listed on their own
+            continue
+        f = os.path.relpath(tc.get("file") or "", root) if tc.get("file") else "?"
+        at = re.search(r"\(file://(/[^)]+?\.m?js:\d+:\d+)\)", text)
+        lines = first_lines(el.get("message") or text, 2)
+        if at:
+            lines.append("at " + os.path.relpath(at.group(1), root))
+        out.append((f"{f} > {tc.get('name')}", lines))
+    return out
+
+
+def gate_missing(lines: list[str], root: str) -> bool:
+    return not os.path.exists(os.path.join(root, "setup/gate/.lake/build/gate.wasm")) and any("gate.wasm" in x for x in lines)
+
+
+@contextlib.contextmanager
+def scratch():
+    d = tempfile.mkdtemp(prefix="ci-local-")
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_env() -> dict:
+    """The environment tests run in: as on CI's runners, no global or system git config (a workspace's
+    tag.gpgsign or hooksPath would fail or change the tests' own repositories), no PYTEST_SHARD."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "GIT_"))}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    return env
+
+
+def pytest_step(name: str, files: list[str], python: str, cwd: str, tmp: str) -> Result:
+    t = time.time()
+    xml = os.path.join(tmp, "junit.xml")
+    os.makedirs(os.path.join(tmp, "tmp"), exist_ok=True)
+    env = test_env()
+    env["TMPDIR"] = os.path.join(tmp, "tmp")
+    rc, out = run([python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short", "--continue-on-collection-errors",
+                   "-o", "junit_family=xunit1", f"--junitxml={xml}", *files], cwd=cwd, env=env)
+    out = "files: " + " ".join(files) + "\n" + out
+    if rc in (0, 5):
+        return Result(name, "ok", f"{len(files)} files", log=out, secs=time.time() - t)
+    fails = parse_pytest_junit(xml) or [(name, first_lines(out[-3000:], 8) or [f"exit {rc}"])]
+    return Result(name, "fail", f"{len(files)} files", fails, out, time.time() - t)
+
+
+def node_step(suite: dict, root: str, tmp: str) -> Result:
+    t = time.time()
+    name = suite["name"]
+    if suite["npm"] and not os.path.isdir(os.path.join(root, suite["npm"], "node_modules")):
+        rc, out = run(["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"], cwd=os.path.join(root, suite["npm"]))
+        if rc:
+            return Result(name, "fail", "npm ci", [(f"{name}: npm ci", first_lines(out[-2000:], 6))], out, time.time() - t)
+    xml = os.path.join(tmp, "node.xml")
+    cwd = os.path.join(root, suite["cwd"])
+    files = [os.path.relpath(os.path.join(root, f), cwd) for f in suite["files"]]
+    rc, out = run(["node", "--test", *suite["args"], "--test-reporter=junit", f"--test-reporter-destination={xml}",
+                   "--test-reporter=dot", "--test-reporter-destination=stdout", *files], cwd=cwd, env=test_env())
+    fails = parse_node_junit(xml, root)
+    real = [f for f in fails if not gate_missing(f[1], root)]
+    detail = f"{len(files)} files" + (f"; {len(fails) - len(real)} need the built gate (CI)" if len(real) < len(fails) else "")
+    if rc == 0 or (fails and not real):
+        return Result(name, "ok", detail, log=out, secs=time.time() - t)
+    return Result(name, "fail", detail, real or [(name, first_lines(out[-3000:], 8))], out, time.time() - t)
+
+
+def lock_dir(path: str):
+    import fcntl
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path + ".lock", "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def venv(name: str, reqs: list[str], hashes: bool, root: str = ROOT) -> str:
+    """A virtualenv with these requirement files, cached by their contents and the interpreter, built once."""
+    h = hashlib.sha256(sys.version.encode())
+    for r in reqs:
+        h.update(_read(os.path.join(root, r)).encode())
+    path = os.path.join(_cache_dir(), f"{name}-{h.hexdigest()[:16]}")
+    py = os.path.join(path, "bin", "python")
+    if os.path.exists(os.path.join(path, ".ready")):
+        return py
+    with lock_dir(path):
+        if os.path.exists(os.path.join(path, ".ready")):
+            return py
+        shutil.rmtree(path, ignore_errors=True)
+        subprocess.run([sys.executable, "-m", "venv", path], check=True, capture_output=True)
+        args = [py, "-m", "pip", "install", "-q", "--disable-pip-version-check"] + (["--require-hashes"] if hashes else [])
+        for r in reqs:
+            args += ["-r", os.path.join(root, r)]
+        r = subprocess.run(args, capture_output=True, text=True, timeout=900)
+        if r.returncode:
+            raise RuntimeError(f"pip install for {name}: {(r.stdout + r.stderr).strip()[-600:]}")
+        open(os.path.join(path, ".ready"), "w").close()
+    return py
+
+
+def dev_python(root: str = ROOT) -> str:
+    if os.environ.get("CI_LOCAL_PYTHON"):
+        return os.environ["CI_LOCAL_PYTHON"]
+    return venv("dev", ["requirements-dev.txt", "stack/scheduler/requirements.txt"], hashes=True, root=root)
+
+
+def gitleaks_step(mb: str, root: str) -> Result:
+    t = time.time()
+    rc, path = run([os.path.join(root, "scripts", "dev"), "gitleaks"], timeout=120)
+    path = path.strip().splitlines()[-1] if path.strip() else ""
+    if rc or not os.path.isfile(path):
+        return Result("gitleaks (new commits)", "skip", "the pinned gitleaks could not be fetched; CI scans the commits", secs=time.time() - t)
+    rc, out = run([path, "git", ".", "--no-banner", "--redact", "--config", ".gitleaks.toml", f"--log-opts={mb}..HEAD"], cwd=root)
+    if rc == 0:
+        return Result("gitleaks (new commits)", "ok", log=out, secs=time.time() - t)
+    hits = [x for x in out.splitlines() if re.match(r"\s*(Finding|RuleID|File|Line|Commit):", x)]
+    return Result("gitleaks (new commits)", "fail", failures=[("gitleaks", hits[:10] or first_lines(out, 6))], log=out, secs=time.time() - t)
+
+
+def steps(plan: dict, mb: str, root: str, python: str, tmp: str) -> list:
+    """(name, thunk) for every check the plan holds."""
+    changed = plan["changed"]
+    out = [("ruff", lambda: tool_step("ruff", [python, "-m", "ruff", "check", "--no-cache", "--output-format=concise", "."], root)),
+           ("vocabularies", lambda: tool_step("vocabularies", [python, "scripts/check_vocabularies.py"], root)),
+           ("pins", lambda: tool_step("pins", [python, "scripts/pins.py", "check"], root)),
+           ("docs check", lambda: tool_step("docs check", [python, "scripts/docs_check.py"], root)),
+           ("workflows check", lambda: tool_step("workflows check", [python, "scripts/check_workflows.py"], root)),
+           ("gitleaks", lambda: gitleaks_step(mb, root))]
+    shell = [c for c in changed if os.path.isfile(os.path.join(root, c)) and (c.endswith(".sh") or re.match(r"#!.*\b(ba)?sh\b", _read(os.path.join(root, c))[:80]))]
+    if shell:
+        out.append(("shellcheck", (lambda: tool_step("shellcheck", ["shellcheck", "-S", "warning", *shell], root)) if shutil.which("shellcheck")
+                    else (lambda: Result("shellcheck", "skip", f"not installed: CI's lint job checks {len(shell)} changed shell files"))))
+    if any(c.startswith(".github/workflows/") for c in changed):
+        out.append(("actionlint", (lambda: tool_step("actionlint", ["actionlint"], root)) if shutil.which("actionlint")
+                    else (lambda: Result("actionlint", "skip", "not installed: CI's lint job runs it"))))
+    if plan["ci"].get("gateway"):
+        out.append(("gateway features", lambda: tool_step("gateway features", [python, "scripts/features.py", "lint", "--server", "."], os.path.join(root, "suslik"))))
+    if plan["ci"].get("setup"):
+        out.append(("setup network lint", lambda: tool_step("setup network lint", ["node", "setup/check-network.mjs"], root)))
+    weights = _weights(root)
+    for i, files in enumerate(deal(plan["pytest"]["run"], weights, JOBS)):
+        d = os.path.join(tmp, f"py{i}")
+        out.append(("pytest", lambda files=files, d=d: pytest_step("pytest", files, python, root, d)))
+    for s in plan["node"]:
+        if s["files"]:
+            d = os.path.join(tmp, "node-" + re.sub(r"\W+", "-", s["name"]))
+            os.makedirs(d, exist_ok=True)
+            out.append((s["name"], lambda s=s, d=d: node_step(s, root, d)))
+    if plan["meetings"]:
+        def meetings():
+            try:
+                mpy = venv("meetings", [f"{MEETINGS}/requirements-dev.txt"], hashes=False, root=root)
+            except (RuntimeError, subprocess.SubprocessError) as e:
+                return Result("meetings", "skip", f"its virtualenv could not be built ({str(e)[:160]}); CI runs it")
+            files = [os.path.relpath(f, MEETINGS) for f in plan["meetings"]]
+            return pytest_step("meetings", files, mpy, os.path.join(root, MEETINGS), os.path.join(tmp, "meetings"))
+        out.append(("meetings", meetings))
+    return out
+
+
+# ---------------------------------------------------------------- the report
+
+def failed_files(r: Result) -> list[str]:
+    """The test files of a test step's failures (a pytest id is file::test, a node one file > test)."""
+    return sorted({re.split(r"::| > | \(", tid)[0] for tid, _ in r.failures})
+
+
+def retry_alone(r: Result, plan: dict, python: str, tmp: str) -> Result:
+    """A failed test step's failing files, run once more on their own once everything else has finished. A test that
+    passes alone failed on timing while the other checks loaded the machine: reported as flaky, not as a failure."""
+    suites = {s["name"]: s for s in plan["node"]}
+    if r.status != "fail" or (r.name != "pytest" and r.name not in suites):
+        return r
+    files = failed_files(r)
+    if not files or not all(os.path.isfile(os.path.join(ROOT, f)) for f in files):
+        return r
+    d = os.path.join(tmp, "retry-" + re.sub(r"\W+", "-", r.name))
+    os.makedirs(d, exist_ok=True)
+    again = pytest_step(r.name, files, python, ROOT, d) if r.name == "pytest" else node_step({**suites[r.name], "files": files}, ROOT, d)
+    if again.status == "ok":
+        return Result(r.name, "ok", r.detail, log=r.log + "\n[ci-local: passed alone]\n" + again.log, secs=r.secs + again.secs,
+                      flaky=files)
+    return Result(r.name, "fail", r.detail, r.failures, r.log + "\n[ci-local: failed alone too]\n" + again.log, r.secs + again.secs)
+
+
+def report(results: list[Result], plan: dict, base: str, mb: str, secs: float, dirty: bool, log: str) -> tuple[str, int]:
+    fails = [r for r in results if r.status == "fail"]
+    py = plan["pytest"]
+    n_py = len(py["run"])
+    head = (f"ci-local: {'FAIL' if fails else 'PASS'} in {secs:.0f}s; {len(fails)} of {len(results)} checks failed"
+            if fails else f"ci-local: PASS in {secs:.0f}s; {len(results)} checks")
+    head += f"; {len(plan['changed'])} changed files vs {base} ({mb[:10]}){', uncommitted edits included' if dirty else ''}"
+    lines = [head]
+    # one block per distinct error: the same lines from many tests (a module that does not import) are shown once
+    groups: dict[tuple, list[str]] = {}
+    for r in fails:
+        for tid, ls in r.failures:
+            groups.setdefault((r.name, tuple(ls)), []).append(tid)
+    for i, ((name, ls), ids) in enumerate(groups.items()):
+        if i == 15:
+            lines.append(f"FAIL ... {len(groups) - 15} more distinct failures in the log")
+            break
+        who = ", ".join(ids[:3]) + (f" and {len(ids) - 3} more" if len(ids) > 3 else "")
+        lines.append(f"FAIL {name}: {who}" if ids != [name] else f"FAIL {name}")
+        lines += ["  " + x for x in ls]
+    oks = [f"{r.name}" + (f" ({r.detail})" if r.detail else "") for r in results if r.status == "ok" and r.name != "pytest"]
+    py_ok = [r for r in results if r.name == "pytest" and r.status == "ok"]
+    if py_ok:
+        oks.append(f"pytest ({sum(int(r.detail.split()[0]) for r in py_ok)} files, {len(py_ok)} workers)")
+    if oks:
+        lines.append("ok   " + ", ".join(oks))
+    ran = [f"pytest {n_py} files"] if n_py else []
+    ran += [f"{s['name']} {len(s['files'])} files" for s in plan["node"] if s["files"]]
+    ran += [f"meetings {len(plan['meetings'])} files"] if plan["meetings"] else []
+    if ran:
+        lines.append("ran  " + ", ".join(ran))
+    for r in results:
+        if r.status == "skip":
+            lines.append(f"skip {r.name}: {r.detail}")
+    for r in results:
+        if r.flaky:
+            lines.append(f"flaky {r.name}: {', '.join(r.flaky)} failed while the other checks ran and passed alone; "
+                         "CI may hit it too")
+    if py["over_budget"]:
+        lines.append(f"skip pytest: {len(py['over_budget'])} more test files see the change; over the local budget "
+                     f"({BUDGET:.0f} s){', the change is one every test loads' if py['everything'] else ''}; CI runs them")
+    if not n_py and plan["ci"]["shards"]:
+        lines.append("ok   pytest: no Python test names the change; CI's shards still run them all")
+    if plan["ci_only"]:
+        lines.append("ci   " + "; ".join(plan["ci_only"]))
+    lines.append(f"log  {log}")
+    return "\n".join(lines), 1 if fails else 0
+
+
+def state_dir() -> str:
+    d = git("rev-parse", "--path-format=absolute", "--git-dir").strip()
+    path = os.path.join(d, "ci-local")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def check(base_arg: str = "", as_json: bool = False, plan_only: bool = False) -> int:
+    t0 = time.time()
+    base, source = resolve_base(base_arg)
+    mb, changed = affected(base)
+    plan = make_plan(changed)
+    if plan_only:
+        print(json.dumps({"base": base, "base_from": source, "merge_base": mb, **{k: v for k, v in plan.items()}}, indent=1, default=str))
+        return 0
+    if not changed:
+        print(f"ci-local: PASS in 0s; nothing changed vs {base} ({mb[:10]})")
+        return 0
+    dirty = bool(git("status", "--porcelain", "--untracked-files=normal").strip())
+    sd = state_dir()
+    with scratch() as tmp:
+        python = dev_python()
+        todo = steps(plan, mb, ROOT, python, tmp)
+        results: list[Result] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS + 2) as pool:
+            futures = {pool.submit(fn): name for name, fn in todo}
+            for fut in concurrent.futures.as_completed(futures):
+                try:
+                    results.append(fut.result())
+                except Exception as e:      # a check that cannot run is a failure, never a pass
+                    results.append(Result(futures[fut], "fail", failures=[(futures[fut], [f"{type(e).__name__}: {e}"[:240]])]))
+        remember_durations(glob.glob(os.path.join(tmp, "py*", "junit.xml")))
+        results = [retry_alone(r, plan, python, tmp) for r in results]
+    order = {name: i for i, (name, _) in enumerate(todo)}
+    results.sort(key=lambda r: order.get(r.name, 99))
+    secs = time.time() - t0
+    log = os.path.join(sd, "last.log")
+    text, rc = report(results, plan, base, mb, secs, dirty, log)
+    with open(log, "w", encoding="utf-8") as f:
+        f.write(text + "\n\n")
+        for r in results:
+            f.write(f"===== {r.name}: {r.status} ({r.secs:.1f}s) {r.detail}\n{r.log}\n")
+    doc = {"verdict": "fail" if rc else "pass", "seconds": round(secs, 1), "base": base, "base_from": source,
+           "merge_base": mb, "changed": changed, "checks": [r.as_dict() for r in results],
+           "pytest_over_budget": plan["pytest"]["over_budget"], "ci_only": plan["ci_only"]}
+    with open(os.path.join(sd, "last.json"), "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=1)
+    print(json.dumps(doc, indent=1) if as_json else text)
+    return rc
+
+
+# ---------------------------------------------------------------- the pre-push hook
+
+HOOK = """#!/bin/sh
+# Installed by scripts/ci-local --install-hook. The hook that was here before runs first, unchanged:
+# pre-push.before-ci-local. Then the pushed worktree's tier-0 check (docs/DEVELOPMENT.md, "Three tiers").
+in=$(cat)
+here=$(dirname "$0")
+if [ -x "$here/pre-push.before-ci-local" ]; then
+  printf '%s\\n' "$in" | "$here/pre-push.before-ci-local" "$@" || exit 1
+fi
+if [ -x scripts/ci-local ]; then
+  printf '%s\\n' "$in" | scripts/ci-local --hook "$@" || exit 1
+else
+  echo "pre-push: this checkout has no scripts/ci-local (a branch older than it): no tier-0 check" >&2
+fi
+exit 0
+"""
+HOOK_MARK = "scripts/ci-local --hook"
+
+
+def install_hook(common_dir: str | None = None) -> int:
+    hooks = os.path.join(common_dir or git("rev-parse", "--path-format=absolute", "--git-common-dir").strip(), "hooks")
+    custom = git("config", "--get", "core.hooksPath", check=False).strip()
+    if custom and common_dir is None:
+        print(f"ci-local: core.hooksPath is {custom}; add `scripts/ci-local --hook \"$@\"` (with git's refs on stdin) "
+              "to the pre-push hook there", file=sys.stderr)
+        return 2
+    os.makedirs(hooks, exist_ok=True)
+    hook, before = os.path.join(hooks, "pre-push"), os.path.join(hooks, "pre-push.before-ci-local")
+    if HOOK_MARK in _read(hook):
+        print(f"ci-local: {hook} already runs the check")
+        return 0
+    if os.path.exists(hook):
+        if os.path.exists(before):
+            print(f"ci-local: {before} exists and {hook} does not run the check; sort them out by hand", file=sys.stderr)
+            return 2
+        os.rename(hook, before)
+    with open(hook, "w", encoding="utf-8") as f:
+        f.write(HOOK)
+    os.chmod(hook, 0o755)
+    print(f"ci-local: {hook} runs the check" + (f", after the hook that was there ({before})" if os.path.exists(before) else ""))
+    return 0
+
+
+def log_skip(reason: str, refs: list[str]) -> str:
+    path = os.path.join(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip(), "ci-local-skips.log")
+    branch = git("rev-parse", "--abbrev-ref", "HEAD", check=False).strip()
+    head = git("rev-parse", "HEAD", check=False).strip()
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(f"{datetime.datetime.now().astimezone().isoformat(timespec='seconds')}\t{branch}\t{head[:12]}\t"
+                f"{' '.join(refs)}\t{ROOT}\t{reason}\n")
+    return path
+
+
+def hook(remote: str, url: str, lines: list[str]) -> int:
+    pushed = [line.split() for line in lines if len(line.split()) == 4]
+    # by the remote ref: the local one can be HEAD or any name (git push origin HEAD:main)
+    shas = [p[1] for p in pushed if p[1] != ZERO and p[2].startswith("refs/heads/")]
+    if not shas:
+        return 0            # deleting a branch, or pushing tags only
+    refs = [p[2] for p in pushed if p[1] != ZERO]
+    skip = os.environ.get("CI_LOCAL_SKIP", "").strip()
+    if skip:
+        path = log_skip(skip, refs)
+        print(f"ci-local: SKIPPED by CI_LOCAL_SKIP ({skip}); logged to {path}", file=sys.stderr)
+        return 0
+    head = git("rev-parse", "HEAD").strip()
+    if head not in shas:
+        print(f"ci-local: SKIPPED: the push ({', '.join(refs)}) is not this worktree's HEAD, and the check runs on the "
+              "working tree; CI checks the push", file=sys.stderr)
+        return 0
+    rc = check()
+    if rc:
+        print("\npre-push: refused by scripts/ci-local (tier 0). Fix what failed above and push again; "
+              "scripts/ci-local reruns the check alone.\nA failure this branch did not cause: push with "
+              "CI_LOCAL_SKIP='<why>' set; the reason is logged for the owner.", file=sys.stderr)
+    return rc
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--base", default="", help="the branch to compare with (default: the pull request's base, else main)")
+    ap.add_argument("--json", action="store_true", help="print the JSON report instead of the summary")
+    ap.add_argument("--plan", action="store_true", help="print what would run, run nothing")
+    ap.add_argument("--hook", nargs="*", metavar="ARG", help="run as the pre-push hook (REMOTE URL; refs on stdin)")
+    ap.add_argument("--install-hook", action="store_true", help="add the check to this clone's pre-push hook")
+    a = ap.parse_args(argv)
+    try:
+        if a.install_hook:
+            return install_hook()
+        if a.hook is not None:
+            args = a.hook + ["", ""]
+            return hook(args[0], args[1], sys.stdin.read().splitlines())
+        if os.environ.get("CI_LOCAL_SKIP", "").strip():
+            print(f"ci-local: SKIPPED by CI_LOCAL_SKIP ({os.environ['CI_LOCAL_SKIP'].strip()})")
+            return 0
+        return check(a.base, a.json, a.plan)
+    except Exception as e:      # never a silent pass: an error stops the push
+        print(f"ci-local: ERROR {type(e).__name__}: {str(e)[:400]}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
