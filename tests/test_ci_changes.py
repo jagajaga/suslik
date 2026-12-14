@@ -147,6 +147,42 @@ def test_a_moved_or_deleted_file_counts_at_its_old_path(tmp_path, monkeypatch):
         assert ran(gateway_plan(*changed(step))) == {"gateway"}, step
 
 
+def test_a_pull_request_behind_its_base_is_planned_from_the_base_as_it_is_now(tmp_path, monkeypatch):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(path, msg):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(msg)
+        git("add", ".")
+        git("commit", "-q", "-m", msg)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    old = commit("README.md", "old base")                   # the event's base.sha: where the branch was based
+    git("checkout", "-q", "-b", "change")
+    pr = commit("docs/GUIDE.md", "the change")
+    git("checkout", "-q", "main")
+    now = commit("stack/backup/Dockerfile", "main since")   # main moved on: an image's context changed
+    git("merge", "-q", "--no-ff", "-m", "Merge the change into main", pr)   # GitHub's refs/pull/N/merge
+    monkeypatch.setattr(cc, "ROOT", str(tmp_path))
+    assert cc.current_base(old, "HEAD") == now
+    assert cc.changed_files(cc.current_base(old, "HEAD"), "HEAD") == ["docs/GUIDE.md"]
+    assert cc.changed_files(old, "HEAD") == ["docs/GUIDE.md", "stack/backup/Dockerfile"]   # what the stale base saw
+    assert cc.current_base(old, pr) == old                  # not a merge: kept
+    assert cc.current_base(pr, "HEAD") == pr                # a base the merge's first parent does not contain: kept
+    # main() plans a pull request from it, and only a pull request
+    seen = []
+    monkeypatch.setattr(cc, "_pins", lambda: type("P", (), {"build_matrix": staticmethod(lambda root: [])}))
+    monkeypatch.setattr(cc, "_base_images", lambda pins, base: seen.append(base) or [])
+    for event, want in (("pull_request", now), ("workflow_dispatch", old)):
+        seen.clear()
+        assert cc.main(["--event", event, "--base", old]) == 0
+        assert seen == [want], event
+
+
 def test_a_moved_file_s_old_path_only_adds_jobs():
     paths = ["suslik/test/a.js", "suslik/src/a.js", "suslik/meetings/a.py", "docs/a.md", "graph-tools/a.py", "setup/a.ts",
              "stack/compose.yml", "telegram-backup/tools/a.go", "tests/setup-e2e/a.mjs", "Makefile", "scripts/pins.py", "a.py"]
