@@ -2623,7 +2623,10 @@ def test_the_asker_api_sends_only_the_edge_s_headers_and_answers_an_oversized_bo
     # the shape is desk-gate's own: what _send writes for a session
     src = open(os.path.join(ROOT, "frontdesk", "gate.py"), encoding="utf-8").read()
     assert '"Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; "' in src
-    assert 'f"Max-Age={SESSION_S}"' in src and "secrets.token_urlsafe(32)" in src
+    assert 'f"Max-Age={max_age}"' in src and "max_age: int = SESSION_S" in src and "secrets.token_urlsafe(32)" in src
+    # and what it writes to sign out (DELETE /v1/session): the cookie emptied and expired, passed as it is
+    signout = f"{gate.COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+    assert out(signout) == signout and 'cookie="", max_age=0' in src
     big = _block(snip, "handle_errors 413 {")
     assert "respond `{\"error\":\"too_long\"}` 413" in big and gate.ERRORS["too_long"] == 413
     assert big[:4] == _block(snip, "handle_errors 429 {")[:4]       # the API's own headers, no-store included

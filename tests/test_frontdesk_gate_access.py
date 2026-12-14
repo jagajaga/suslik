@@ -49,13 +49,15 @@ STATES = {
     "revoked_direct": "a device of A revoked on the narrowing path",
     "suspended": "a confirmed device of A, A suspended",
     "reinvited": "A's confirmed device from before a whole-asker revoke and a re-invite",
-    "old_genesis": "A's device confirmed under the genesis before a reset",
+    "old_genesis": "A's device confirmed under the genesis before a reset (C §8.2 'Re-invite everyone')",
     "other": "a confirmed device of asker B",
 }
-OUT = {"none", "unknown", "revoked", "revoked_direct", "reinvited"}   # the same 404 as an unknown path
-UNCONFIRMED = {"registered", "pending", "old_genesis"}                # only the asks it sent itself
+# the same 404 as an unknown path. C §14.2 "Who may read what": "a revoked device, or a device from before a re-invite";
+# a reset re-invites everyone, and each asker registers a fresh passkey (C §7.1 step 10)
+OUT = {"none", "unknown", "revoked", "revoked_direct", "reinvited", "old_genesis"}
+UNCONFIRMED = {"registered", "pending"}                              # only the asks it sent itself
 DEVICE = {"registered": "registered", "pending": "pending", "confirmed": "confirmed", "confirmed2": "confirmed",
-          "suspended": "confirmed", "old_genesis": "registered", "other": "confirmed"}
+          "suspended": "confirmed", "other": "confirmed"}
 
 
 class Caller:
@@ -234,7 +236,7 @@ def get_nonce(c):
     if c.state == "pending":                         # its own, and only its own
         body = doc["nonce"]["leaf"]["body"]
         assert (body["asker"], body["cred_sha256"]) == (c.asker, c.cred)
-    else:                                            # confirmed: null; never named, or named under an old genesis: none
+    else:                                            # confirmed: null; never named: none
         assert doc == {"nonce": None}, (c.state, doc)
 
 
@@ -291,6 +293,30 @@ def post_push(c):
     assert c.w.gate.store.one("SELECT asker FROM push WHERE cred=?", (c.cred,)) == (c.asker,)
 
 
+def delete_session(c):
+    """C §14.2: sign out on this device ends this session; the device stays registered, confirmed and subscribed. The
+    cell signs in a session of its own to end, so the caller's stays for the other cells."""
+    if c.state in OUT:
+        return same_as_stranger(c, "DELETE", "/v1/session")
+    before = c.srv.call("GET", "/v1/session", cookie=c.cookie)
+    _, _, cookie = login(c, c.auth)
+    st, h, doc = c.srv.call("DELETE", "/v1/session", cookie=cookie)
+    assert (st, doc) == (200, {"ok": True}), (c.state, st, doc)
+    assert h["Set-Cookie"] == f"{G.COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+    c.w.gate.view()
+    assert c.w.gate.session(cookie) is None
+    same_as_stranger(_with(c, cookie), "GET", "/v1/session")
+    same_as_stranger(_with(c, cookie), "DELETE", "/v1/session")                         # once only
+    assert c.srv.call("GET", "/v1/session", cookie=c.cookie) == before                # its other session, untouched
+    assert c.w.gate.store.one("SELECT asker FROM creds WHERE cred=?", (c.cred,)) == (c.asker,)
+
+
+def _with(c, cookie):
+    other = Caller(c.w, c.srv, c.state)
+    other.cookie = cookie
+    return other
+
+
 def cookie_ignored(path, body):
     """A route the cookie does not authorise: the same answer with this caller's cookie as with none."""
     def cell(c):
@@ -328,6 +354,7 @@ def post_login(c):
 
 ROWS = {
     ("GET", "/v1/session"): get_session,
+    ("DELETE", "/v1/session"): delete_session,
     ("GET", "/v1/approvers"): get_approvers,
     ("GET", "/v1/nonce"): get_nonce,
     ("GET", "/v1/asks"): get_asks,
@@ -481,19 +508,21 @@ def test_a_body_over_the_limit_is_not_read_and_the_connection_closes(tmp_path):
     assert _one_answer(raw) == b"400"
 
 
-@pytest.mark.parametrize("method", ["HEAD", "PUT", "DELETE", "PATCH", "OPTIONS", "BREW"])
+@pytest.mark.parametrize("method", ["HEAD", "PUT", "PATCH", "OPTIONS", "BREW"])
 def test_any_other_method_gets_the_same_404_as_an_unknown_path(tmp_path, method):
     """The review's L8: no 501 page; the same JSON 404 as a path desk-gate does not serve, headers only for HEAD."""
     w = World(tmp_path)
     srv = Server(w.gate)
     try:
         raw = _raw(srv, method.encode() + b" /v1/session HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        delete = _raw(srv, b"DELETE /v1/asks HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
         unknown = _raw(srv, b"GET /nothing HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
     finally:
         srv.close()
     head, _, body = raw.partition(b"\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 404") and b"application/json" in head and b"text/html" not in raw
     assert body == (b"" if method == "HEAD" else unknown.partition(b"\r\n\r\n")[2])
+    assert delete.partition(b"\r\n\r\n")[2] == unknown.partition(b"\r\n\r\n")[2]    # DELETE serves one path
 
 
 def test_a_post_another_page_sends_gets_the_same_404(tmp_path):
@@ -532,3 +561,27 @@ def test_the_edges_rate_limit_and_desk_gates_answer_alike(tmp_path, monkeypatch)
     assert st == 429 and json.loads(edge) == doc == {"error": "rate"}
     assert hashlib.sha256(json.dumps(doc, separators=(",", ":")).encode()).digest() == \
         hashlib.sha256(edge.encode()).digest()
+
+
+def test_sign_out_from_another_page_or_with_a_body_ends_nothing(tmp_path):
+    """C §14.2's DELETE /v1/session, as the review's L6 holds for a POST: another page's DELETE (its browser names it in
+    Origin) gets the same 404 as a path desk-gate does not serve, and a DELETE with a body is a bare 400; the session
+    stays live after both. The page's own, with no body, ends it."""
+    w = World(tmp_path)
+    srv = Server(w.gate)
+    _, _, cookie = w.register()
+
+    def delete(origin=None, body=b""):
+        extra = (b"Origin: " + origin.encode() + b"\r\n" if origin else b"") + \
+            (b"Content-Length: " + str(len(body)).encode() + b"\r\n" if body else b"")
+        return _raw(srv, b"DELETE /v1/session HTTP/1.1\r\nHost: x\r\nCookie: " + f"{G.COOKIE}={cookie}".encode()
+                    + b"\r\n" + extra + b"Connection: close\r\n\r\n" + body)
+    try:
+        assert delete("https://elsewhere.example.test").startswith(b"HTTP/1.1 404")
+        assert w.gate.session(cookie) is not None
+        assert delete(ORIGIN, b'{"all": true}').startswith(b"HTTP/1.1 400")
+        assert w.gate.session(cookie) is not None
+        assert delete(ORIGIN).startswith(b"HTTP/1.1 200")
+        assert w.gate.session(cookie) is None
+    finally:
+        srv.close()

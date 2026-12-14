@@ -92,8 +92,8 @@ def test_a_key_named_for_two_askers_is_refused_for_both(w, op):
     cred = sess_lee["cred"]
     w.invite(asker="as_kim", person="pe_kim")
     cid = P.b64u(os.urandom(32))
-    w.gate.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at) VALUES(?,?,?,?,?)",
-                   (cid, cred, "as_kim", P.b64u(auth.sec1), w.clock()))
+    w.gate.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at, genesis) VALUES(?,?,?,?,?,?)",
+                   (cid, cred, "as_kim", P.b64u(auth.sec1), w.clock(), w.gate.view().state.fingerprint))
     cookie_kim = w.gate.new_session("as_kim", cid)
     w.owner.commit("askers", "asker.pending", "as_lee", {"asker": "as_lee", "cred_sha256": cred})
     assert w.gate.session(cookie_lee) and w.gate.session(cookie_kim)

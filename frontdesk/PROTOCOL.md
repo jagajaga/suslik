@@ -522,21 +522,29 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   - `POST /v1/webauthn/register/options`, `POST /v1/webauthn/register`, `POST /v1/webauthn/login/options`,
     `POST /v1/webauthn/login`;
   - `POST /v1/asks/options` returns `{gate_nonce, ts}` for the next ask's challenge;
-  - `POST /v1/asks`, `GET /v1/asks`, `GET /v1/approvers?head=`, `GET /v1/nonce`, `POST /v1/push`, `POST /v1/narrow`.
+  - `POST /v1/asks`, `GET /v1/asks`, `GET /v1/approvers?head=`, `GET /v1/nonce`, `POST /v1/push`, `POST /v1/narrow`;
+  - `GET /v1/session`, and `DELETE /v1/session` to sign out on this device.
 - **desk-gate's details** (`frontdesk/gate.py`). Every route but `/v1/narrow`, `/v1/nonce` (POST) and the WebAuthn
   routes needs the session cookie `__Host-desk`; without one the answer is a bare 404. That includes
   `/v1/approvers`: the page loads the chain and the owner's words only once signed in, and shows the fixed fallback
-  ("the owner") before. A cookie that is unknown or expired, or whose device is cut off (revoked on either path, or
-  from before a whole-asker revoke and a re-invite), gets the same 404, whatever the body. The router is one table,
+  ("the owner") before. A cookie that is unknown or expired, or whose device is cut off (revoked on either path,
+  from before a whole-asker revoke and a re-invite, or registered under another genesis), gets the same 404, whatever
+  the body. desk-gate keeps the genesis each passkey registered under: after a reset ("Re-invite everyone", the circles
+  design §8.2) every device from before is cut off on every cookie route and loses its push subscription, and its asker
+  registers a fresh passkey through the new invite (§7.1 step 10). A store from before this rule kept no genesis per
+  passkey, and its passkeys read as from another one. A `POST` or `DELETE` whose `Origin` is not the asker page's gets
+  the same 404. The router is one table,
   `ROUTES`; `tests/test_frontdesk_gate_access.py` checks every route in it against every caller state (the circles
   design §14.2, "Who may read what").
   - A device the owner has not confirmed in the current chain sees only the asks it sent itself, on `GET /v1/asks`.
-    That includes one confirmed under an earlier genesis: a reset voids the nonces relayed under the old one, and the
-    device needs a new code. A suspended asker's devices stay confirmed.
+    A reset also voids the nonces relayed under the old genesis. A suspended asker's devices stay confirmed.
   - Both rate limits answer `429 {"error":"rate"}`: the edge's per client address, and desk-gate's per session on
     `POST /v1/asks/options` and `POST /v1/push/options`. The page shows one line for either.
   - `GET /v1/session` returns `{asker, cred, device}`, where `cred` is the credential's key hash and `device` is
     `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`.
+  - `DELETE /v1/session`, with no body (one is a bare 400), ends this session and nothing else: the device stays
+    registered, confirmed and subscribed, and its other sessions stay live. It returns `200 {"ok": true}` with the
+    cookie expired (`Max-Age=0`, the attributes it was set with); the ended cookie then gets the 404 of any other.
   - `GET /v1/approvers` returns `{genesis, records, words, narrowed, vapid}`: the committed genesis and every
     `approvers` record's committed form (§4) as base64url dCBOR, never the files, so no owner's time or counter
     leaves desk-gate on this path; the `wording.set` page forms, the `approver.revoke` page forms received on the

@@ -85,8 +85,8 @@ def test_a_device_is_confirmed_for_its_asker_only_wherever_it_is_read(w):
     _confirm(w, "as_eli", e_sess["cred"])
     # the same key as Dana's second device, written as a gate from before the check would have
     cid = P.b64u(os.urandom(32))
-    w.gate.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at) VALUES(?,?,?,?,?)",
-                   (cid, e_sess["cred"], "as_dana", P.b64u(e_auth.sec1), w.clock()))
+    w.gate.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at, genesis) VALUES(?,?,?,?,?,?)",
+                   (cid, e_sess["cred"], "as_dana", P.b64u(e_auth.sec1), w.clock(), w.gate.view().state.fingerprint))
     # the owner's app relays Dana a nonce for that device on the direct path (the chain naming it for Dana as well
     # would revoke it under both: test_frontdesk_gate_batch.py)
     w.gate.relay_nonce(w.narrow("asker.nonce", {"asker": "as_dana", "cred_sha256": e_sess["cred"],
@@ -102,3 +102,14 @@ def test_a_device_is_confirmed_for_its_asker_only_wherever_it_is_read(w):
     finally:
         srv.close()
     assert s["device"] == "registered"
+
+
+def test_a_passkey_from_a_store_that_kept_no_genesis_reads_as_from_before_a_reset(w):
+    """A store from before desk-gate kept each passkey's genesis gains the column empty: which genesis the passkey
+    registered under is unknown, so it is cut off as after a reset, and its asker registers a fresh one (PROTOCOL §12)."""
+    auth, sess, cookie = w.register()
+    assert w.gate.session(cookie) is not None
+    w.gate.store.q("UPDATE creds SET genesis=NULL WHERE cred_id=?", (sess["cred_id"],))
+    assert w.gate.session(cookie) is None
+    _, _, fresh = w.register(token=w.invite("as_dana", "pe_dana"))
+    assert w.gate.session(fresh)["asker"] == "as_dana"

@@ -371,7 +371,7 @@ def _dir_sig(circles_dir: str) -> tuple:
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS creds (cred_id TEXT PRIMARY KEY, cred TEXT NOT NULL, asker TEXT NOT NULL,
-  pub TEXT NOT NULL, at REAL NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0);
+  pub TEXT NOT NULL, at REAL NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0, genesis TEXT);
 CREATE TABLE IF NOT EXISTS count_reports (cred TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS invites_used (token_sha256 TEXT PRIMARY KEY, asker TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (id_sha256 TEXT PRIMARY KEY, asker TEXT NOT NULL, cred_id TEXT NOT NULL,
@@ -407,6 +407,10 @@ class Store:
         # a store from before the sign count: each credential's starts at 0, as a new one's does
         if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
+        # a store from before each credential kept its genesis: which one it registered under is unknown, so it reads
+        # as another one's, cut off as after a reset (its asker registers a fresh passkey, as there)
+        if "genesis" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
+            self.db.execute("ALTER TABLE creds ADD COLUMN genesis TEXT")
         self.lock = threading.RLock()
         self._depth = 0                         # transactions nest: only the outermost begins and commits
 
@@ -540,8 +544,8 @@ class Gate:
 
     def _after_fold(self, v: View) -> None:
         """What a newly read chain changes in the gate's own store. A new genesis (a reset) voids the nonces relayed
-        under the old one: a device confirmed there is unconfirmed here, and gets a new code. A device cut off loses its
-        push subscription (CIRCLES.md §14.2 "Who may read what")."""
+        under the old one, and every device registered there is cut off (cut_off): its sessions read as none. A device
+        cut off loses its push subscription (CIRCLES.md §14.2 "Who may read what")."""
         fp = v.state.fingerprint
         if self.store.kv("genesis") != fp:
             with self.store.tx():
@@ -632,8 +636,8 @@ class Gate:
             if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (inv["token_sha256"],)) or \
                     self.store.one("SELECT 1 FROM creds WHERE cred_id=?", (cid,)):
                 raise Refuse("link")
-            self.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at) VALUES(?,?,?,?,?)",
-                         (cid, cred, inv["asker"], P.b64u(sec1), self.clock()))
+            self.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at, genesis) VALUES(?,?,?,?,?,?)",
+                         (cid, cred, inv["asker"], P.b64u(sec1), self.clock(), v.state.fingerprint))
             # consumed only now that the passkey exists (§9.1 point 4)
             self.store.q("INSERT INTO invites_used(token_sha256, asker, at) VALUES(?,?,?)",
                          (inv["token_sha256"], inv["asker"], self.clock()))
@@ -694,12 +698,16 @@ class Gate:
 
     def cut_off(self, v: View, asker: str, cred: str, registered: float | None = None) -> bool:
         """Whether this device may no longer act for this asker: the asker or the device revoked in the chain, on the
-        direct path, or a device the gate registered before a revoke of the whole asker that a re-invite since lifted
-        (its signed time against the gate's registration time; the chain never named that device)."""
+        direct path, a device the gate registered before a revoke of the whole asker that a re-invite since lifted
+        (its signed time against the gate's registration time; the chain never named that device), or one registered
+        under another genesis: after a reset ("Re-invite everyone", CIRCLES.md §8.2) every asker registers a fresh
+        passkey (§7.1 step 10), and a device from before gets the same 404 as one from before a re-invite (§14.2)."""
         if asker in v.revoked_askers or cred in v.revoked_creds:
             return True
+        row = self.store.one("SELECT at, genesis FROM creds WHERE cred=? AND asker=?", (cred, asker))
+        if row is not None and row[1] != v.state.fingerprint:
+            return True
         if registered is None:
-            row = self.store.one("SELECT at FROM creds WHERE cred=? AND asker=?", (cred, asker))
             registered = row[0] if row else self.clock()
         if registered * 1000 <= v.revoked_at.get(asker, -1):
             return True
@@ -1665,7 +1673,7 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self) -> str:
         return urllib.parse.urlsplit(self.path).path
 
-    def _send(self, status: int, doc, cookie: str | None = None) -> None:
+    def _send(self, status: int, doc, cookie: str | None = None, max_age: int = SESSION_S) -> None:
         raw = json.dumps(doc, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -1675,7 +1683,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "sandbox; default-src 'none'")
         if cookie is not None:
             self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; "
-                                           f"Max-Age={SESSION_S}")
+                                           f"Max-Age={max_age}")
         self.end_headers()
         if self.command != "HEAD":                 # a body after HEAD's headers would be read as the next answer
             self.wfile.write(raw)
@@ -1739,6 +1747,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
 
     def _dispatch(self, method: str) -> None:
         t0 = time.monotonic()
@@ -1754,10 +1765,11 @@ class Handler(BaseHTTPRequestHandler):
         data = self._take_body()
         body = self._json(data) if method == "POST" else None
         entry = ROUTES.get((method, route))
-        # a POST from another page (its browser names it in Origin) is a request to no path here (the review's L6);
-        # the owner's app and desk-core's calls name none
+        # a POST or DELETE from another page (its browser names it in Origin) is a request to no path here (the
+        # review's L6); the owner's app and desk-core's calls name none
         origin = self.headers.get("Origin")
-        if not g.cfg.rp_id or entry is None or (method == "POST" and origin is not None and origin != g.cfg.origin):
+        if not g.cfg.rp_id or entry is None or \
+                (method in ("POST", "DELETE") and origin is not None and origin != g.cfg.origin):
             self._not_found()
             return 404
         access, name = entry
@@ -1770,8 +1782,8 @@ class Handler(BaseHTTPRequestHandler):
         if data is None:                                 # chunked, oversized or cut short: refused, connection closed
             self._send(400, {"error": "bad_request"})
             return 400
-        if method == "POST" and body is None:
-            self._send(400, {"error": "bad_request"})
+        if (method == "POST" and body is None) or (method == "DELETE" and data):
+            self._send(400, {"error": "bad_request"})   # a DELETE has no body
             return 400
         try:
             return getattr(self, "_r_" + name)(sess, body, t0)
@@ -1843,6 +1855,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device})
         return 200
 
+    def _r_sign_out(self, sess, body, t0) -> int:
+        """Sign out on this device (CIRCLES.md §14.2): this session ends, and nothing else does. The device stays
+        registered, confirmed and subscribed, and its other sessions stay live. The cookie is expired with the
+        attributes it was set with."""
+        self.gate.store.q("DELETE FROM sessions WHERE id_sha256=?", (sess["id"],))
+        self._send(200, {"ok": True}, cookie="", max_age=0)
+        return 200
+
     def _r_challenge(self, sess, body, t0) -> int:
         g = self.gate
         if not g.rate_ok(sess):
@@ -1886,6 +1906,7 @@ ROUTES = {
     ("GET", "/v1/asks"): ("session", "asks"),
     ("GET", "/v1/nonce"): ("session", "nonce"),
     ("GET", "/v1/session"): ("session", "session"),
+    ("DELETE", "/v1/session"): ("session", "sign_out"),
     ("POST", "/v1/asks/options"): ("session", "challenge"),
     ("POST", "/v1/push/options"): ("session", "challenge"),
     ("POST", "/v1/asks"): ("session", "ask"),
