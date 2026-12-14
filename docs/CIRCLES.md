@@ -1901,6 +1901,11 @@ disk. Separating contours at rest needs keys of its own.
   - When the pass cannot tell what a sealed item touched, because the copy no longer holds it, every entity loses its
     summary and name embedding.
   - Nothing is served until the pass has checked all of this. Regenerating summaries from open facts is a follow-up.
+  - The copy's text indexes are rebuilt on its disk from the main snapshot at every load, and may keep a deleted text
+    in their files. They are deleted before every load and after a failed one, and never backed up, so they never hold
+    more than the main snapshot on the same host already holds in clear. After every load, and before anything is
+    served, the pass drops the text indexes nothing on a copy reads (the conversations', the entities' and the
+    communities'), with their files; a drop that fails fails the pass.
 - **Grants.** A grant is `grant(service, contour, unwrap)`, and it changes only by a signed change. The keyring unwraps
   only for a granted caller, identified by its token file and its network.
   - desk-export gets grants only for contours someone may receive.
