@@ -364,6 +364,11 @@ def test_only_the_two_proxies_publish_ports():
     assert pub["build"] == {"context": "./stack/public-edge", "labels": {KEEP_LABEL: "true"}}
     df = open(os.path.join(ROOT, "stack", "public-edge", "Dockerfile"), encoding="utf-8").read()
     assert f"\nFROM {SERVICES['edge']['image']}\n" in df
+    # and the builder is that Caddy's own release: a Caddy bump touches stack/public-edge/, which builds and tests the
+    # edge image (tests/test_public_edge_live.py, `caddy validate` on the asker host's block included)
+    runtime = re.fullmatch(r"caddy:([0-9.]+)@sha256:[0-9a-f]{64}", SERVICES["edge"]["image"])
+    builder = rf"^FROM caddy:{re.escape(runtime[1]) if runtime else '-'}-builder@sha256:[0-9a-f]{{64}} AS build$"
+    assert runtime and re.search(builder, df, re.M)
     assert pub["restart"] == "unless-stopped"
     assert STACK["networks"]["public"].get("internal") is not True
 
