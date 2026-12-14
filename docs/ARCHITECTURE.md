@@ -76,7 +76,7 @@ for containers the scheduler starts).
 | `scheduler` | core | egress, control, addonmail |
 | `docker-proxy` | core | control |
 | `edge` | `auth` | gateway, edge |
-| `public-edge` | `public` | public |
+| `public-edge` | `public` | public, desk-public |
 | `setup-status` | `public` | public |
 | `authelia` | `authelia` | edge |
 | `secrets-panel` | `auth` | edge |
@@ -88,6 +88,9 @@ for containers the scheduler starts).
 | `suslik-gateway` | `suslik` | suslik, public, connect |
 | `suslik-connect` | `suslik` | connect, control, egress, addonmail |
 | `cx-egress` | `suslik` | cx-sandbox, egress |
+| `fed-signer` | `federation` | — |
+| `federation` | `federation` | desk, desk-public |
+| `desk-egress` | `circles` | desk-public, egress |
 | `connectors-proxy` | `suslik` | mcp |
 | `ts-openclaw` | `tailnet` | browser |
 | `google-actions` | `google` | mcp, egress, contacts, addonmail |
