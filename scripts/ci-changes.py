@@ -38,7 +38,9 @@ A manual run given a base (`--base`, the `base` input of test.yml) is planned li
 adds to a Dependabot branch, which its own push cannot trigger.
 
 For a pull request, the changed files are `git diff --name-only --no-renames BASE...HEAD` (the whole
-pull request, not the last push; a moved file counts at its old path and its new one). A file counts as:
+pull request, not the last push; a moved file counts at its old path and its new one). When HEAD is the merge
+GitHub checks out (refs/pull/N/merge) and BASE is in its first parent's history, BASE and HEAD are that merge's
+parents: the base branch as it is now and the pull request's head (pr_range: the event's base falls behind). A file counts as:
 
     site      site/ (the landing page)
     docs      *.md, or anything under docs/
@@ -276,6 +278,25 @@ def changed_files(base: str, head: str) -> list[str]:
     return [p for p in _git("diff", "--name-only", "--no-renames", f"{base}...{head}").splitlines() if p]
 
 
+def pr_range(base: str, head: str) -> tuple[str, str]:
+    """The base and head of what a pull request itself changes.
+
+    A pull request's run checks out the pull request merged into its base branch as that branch is now
+    (refs/pull/N/merge), but github.event.pull_request.base.sha is the base as it was when the pull request was
+    opened or retargeted, and falls behind as the base branch moves: BASE...merge then counted every commit the
+    base branch gained since as the pull request's own. On 14 Dec #94, two docs, ran every heavy job (the go
+    tools, the install test, all images) for 78 files main had gained. So when head is a merge whose first parent
+    has base in its history, the range is that parent (the base branch now) to the second (the pull request's
+    head); anything else is planned as given."""
+    parents = _git("rev-list", "--parents", "-n", "1", head).split()[1:]
+    if len(parents) == 2:
+        behind = subprocess.run(["git", "-C", ROOT, "merge-base", "--is-ancestor", base, parents[0]],
+                                capture_output=True).returncode == 0
+        if behind:
+            return parents[0], parents[1]
+    return base, head
+
+
 def _pins():
     spec = importlib.util.spec_from_file_location("pins_for_changes", os.path.join(ROOT, "scripts", "pins.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -307,8 +328,9 @@ def main(argv: list[str]) -> int:
     changed = base_images = None
     if a.base:
         try:
-            changed = changed_files(a.base, a.head)
-            base_images = _base_images(pins, a.base)
+            base, head = pr_range(a.base, a.head)
+            changed = changed_files(base, head)
+            base_images = _base_images(pins, base)
         except subprocess.CalledProcessError as e:
             print(f"ci-changes: cannot read the base {a.base} ({e.stderr.strip()}); running everything", file=sys.stderr)
             changed = None

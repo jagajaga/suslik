@@ -3,6 +3,7 @@
 (tests/conftest.py): nothing a change can break is skipped, and every test runs in one shard."""
 import glob
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -145,6 +146,67 @@ def test_a_moved_or_deleted_file_counts_at_its_old_path(tmp_path, monkeypatch):
     assert {"suslik-gateway", "install"} <= ran(gateway_plan(*out))
     for step in (("rm", "-q", "suslik/test/old.js"), ("mv", "suslik/test/old.js", "suslik/test/new.js")):
         assert ran(gateway_plan(*changed(step))) == {"gateway"}, step
+
+
+# A pull request's run checks out the pull request merged into main as main is now, while the base the event gives
+# is main as it was when the pull request was opened. On 14 Dec #94 (docs/CIRCLES.md and README.md) ran every heavy
+# job for the files main had gained since. A docs-only pull request whose base has moved on selects nothing heavy;
+# one that changes the go tools still runs them.
+def test_a_docs_only_pull_request_behind_main_selects_no_heavy_job(tmp_path, monkeypatch, capsys):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def write(path, text):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+
+    git("init", "-q", "-b", "main")
+    for f in ("README.md", "docs/CIRCLES.md", "telegram-backup/tools/getmedia/main.go", "telegram-backup/tools/getcontacts/main.go",
+              "suslik/src/notes.js", "stack/backup/Dockerfile"):
+        write(f, f"{f}\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "main when the pull request was opened")
+    opened = git("rev-parse", "HEAD")
+
+    def merged(*pr_files):
+        """GitHub's refs/pull/N/merge: the pull request's head merged into main as main is now."""
+        git("checkout", "-q", "-B", "pr", opened)
+        for f in pr_files:
+            write(f, f"{f} changed by the pull request\n")
+        git("commit", "-q", "-am", "the pull request")
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--no-ff", "--no-edit", "pr")
+        merge = git("rev-parse", "HEAD")
+        git("reset", "-q", "--hard", "HEAD^1")
+        git("checkout", "-q", "--detach", merge)
+        return merge
+
+    # main moves on after the pull request is opened: the go tools, the gateway, an image
+    for f in ("telegram-backup/tools/getmedia/main.go", "suslik/src/notes.js", "stack/backup/Dockerfile"):
+        write(f, f"{f} changed on main\n")
+    git("commit", "-q", "-am", "main moves on")
+    monkeypatch.setattr(cc, "ROOT", str(tmp_path))
+    # each tree's build matrix reads that tree: an image's matrix entry as the base had it is compared with the head's
+    def matrix(root):
+        with open(os.path.join(root, "stack", "backup", "Dockerfile"), encoding="utf-8") as f:
+            return [{"name": "backup", "context": "stack/backup", "args": {"FROM": f.read()}}]
+    monkeypatch.setattr(cc, "_pins", lambda: type("P", (), {"build_matrix": staticmethod(matrix)}))
+
+    def planned(*pr_files):
+        merge = merged(*pr_files)
+        assert cc.pr_range(opened, merge) == (git("rev-parse", f"{merge}^1"), git("rev-parse", f"{merge}^2"))
+        capsys.readouterr()
+        assert cc.main(["--event", "pull_request", "--base", opened]) == 0
+        out = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+        return {k for k in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install") if out[k] == "true"} \
+            | {i["name"] for i in json.loads(out["images"])}
+
+    assert planned("docs/CIRCLES.md", "README.md") == set()
+    assert "go" in planned("docs/CIRCLES.md", "telegram-backup/tools/getcontacts/main.go")
+    # a head that is no merge (a manual run given a base) is planned as given
+    assert cc.pr_range(opened, opened) == (opened, opened)
 
 
 def test_a_moved_file_s_old_path_only_adds_jobs():
