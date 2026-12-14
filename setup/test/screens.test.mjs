@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { nextScreenTop, screenName, tallViewportProblem } from '../e2e/lib/screens.mjs';
+import { nextScreenTop, screenName, tallViewportProblem, unpaintedControls } from '../e2e/lib/screens.mjs';
 
 test('a page is pictured screen by screen, from the top to the bottom', () => {
   const tops = (bottom, screen) => {
@@ -25,7 +25,9 @@ test('a page is pictured screen by screen, from the top to the bottom', () => {
 
 test('a one-screen page keeps its name, a longer one numbers its screens', () => {
   assert.equal(screenName('cloud-768', 1, 1), 'cloud-768');
-  assert.equal(screenName('cloud-768', 2, 3), 'cloud-768-s2');
+  assert.equal(screenName('cloud-768', 2, 3), 'cloud-768-s02');
+  const names = Array.from({ length: 12 }, (_, i) => screenName('x', i + 1, 12));
+  assert.deepEqual([...names].sort(), names);                                   // they sort in screen order
 });
 
 test('a viewport taller than the screen is refused while the live background is on the page', () => {
@@ -42,4 +44,21 @@ test('the visual suite pictures screens and never grows the viewport', () => {
   assert.match(shoot, /nextScreenTop\(/);
   assert.match(shoot, /tallViewportProblem\(/);
   assert.doesNotMatch(shoot, /setViewportSize|fullPage/);
+  // one moment of the page on every screen, each screen settled, and every labelled control in it painted
+  assert.match(shoot, /__holdMotionAgain\?\.\(true\)/);
+  assert.match(shoot, /settledPicture\(/);
+  assert.match(shoot, /unpaintedControls\(/);
+  const settle = spec.slice(spec.indexOf('async function settledPicture('), spec.indexOf('\n}\n', spec.indexOf('async function settledPicture(')));
+  assert.match(settle, /__holdMotionAgain\?\.\(true\)[\s\S]*screenshot\([\s\S]*\.equals\(/);
+});
+
+test('a labelled control the capture took before it painted is found', () => {
+  // a 40x20 picture: a light box with a dark label from x 4 to 16, and a blank box beside it
+  const width = 40, height = 20, rgba = new Uint8Array(width * height * 4).fill(250);
+  for (let y = 7; y < 13; y++) for (let x = 6; x < 14; x++) rgba.fill(40, (y * width + x) * 4, (y * width + x) * 4 + 3);
+  const img = { width, height, rgba };
+  const painted = { name: 'Skip', x: 0, y: 0, width: 20, height: 20 };
+  const blank = { name: 'Connect', x: 20, y: 0, width: 20, height: 20 };
+  assert.deepEqual(unpaintedControls(img, [painted]), []);
+  assert.deepEqual(unpaintedControls(img, [painted, blank]), ['Connect: no ink in its box (0 levels)']);
 });
