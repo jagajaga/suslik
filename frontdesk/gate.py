@@ -334,12 +334,13 @@ class Refuse(Exception):
         self.why, self.by, self.code = why, by, code
 
 
-NOTICE_CODE_RE = re.compile(r"[a-z0-9_.]{1,40}")
+NOTICE_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 
 def notice_code(r: Refuse) -> str:
-    """The refusal's code as desk-core gets it: the senders' own code, or the gate's reason as a slug."""
-    code = r.code if r.code is not None else re.sub(r"[^a-z0-9_.]+", "_", r.why.lower()).strip("_")[:40]
+    """The refusal's code as desk-core gets it (PROTOCOL.md §12): the senders' own code, or `gate_` and the gate's
+    reason as a slug, so a refusal of the gate's own is never read as one of the senders' freshness codes."""
+    code = r.code if r.by == "sender" else ("gate_" + re.sub(r"[^a-z0-9]+", "_", r.why.lower()).strip("_"))[:40]
     return code if isinstance(code, str) and NOTICE_CODE_RE.fullmatch(code) else "refused"
 
 
@@ -645,7 +646,7 @@ class Gate:
         was on the page, "asking the owner", exactly as for any ask not yet answered."""
         ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None
         if isinstance(ask, str) and 0 < len(ask) <= 64:
-            self.enqueue("refused", {"type": "refused", "ask": ask, "by": r.by, "code": notice_code(r)})
+            self.enqueue("refused", {"type": "refused", "ask": ask, "code": notice_code(r)})
 
     def handle_outbound(self, item: dict) -> None:
         kind = (item or {}).get("type")

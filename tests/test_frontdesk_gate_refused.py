@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """desk-gate's refusal notice (frontdesk/PROTOCOL.md §12): an `answer` or `auto` item that does not leave is reported
-to desk-core as `{type: "refused", ask, by, code}` over the inbound queue, so desk-core can send the same signed
+to desk-core as `{type: "refused", ask, code}` over the inbound queue, so desk-core can send the same signed
 decision again with fresh rows or put the card back to the owner. Nothing of it reaches the asker: the page sees the
 ask as any ask not yet answered, and a later item for it is checked afresh. An inbound item desk-core can never take
 (a 4xx) is dropped, so it holds up nothing behind it. Invented names and ids only."""
@@ -51,7 +51,7 @@ def test_a_refused_answer_tells_desk_core_why_and_a_reissue_is_checked_afresh(tm
     assert w.gate.store.q("SELECT * FROM ledger") == []
     assert _page(w, sess) == before                        # the asker sees nothing of the refusal
     w.gate.push_inbound()
-    assert _notices(w) == [{"type": "refused", "ask": ask_id, "by": "sender", "code": "older_than_head"}]
+    assert _notices(w) == [{"type": "refused", "ask": ask_id, "code": "older_than_head"}]
     # desk-core sends the same signed decision again (fresh rows): the gate checks it as any other and lets it leave
     w.sender.ok = True
     w.core.items.append(item)
@@ -63,14 +63,15 @@ def test_a_refused_answer_tells_desk_core_why_and_a_reissue_is_checked_afresh(tm
 
 
 @pytest.mark.parametrize("code, want", [("older_than_head", "older_than_head"), ("flagged", "flagged"),
-                                        ("Not A Code!", "refused"), (None, "refused"), ("x" * 41, "refused")])
+                                        ("Not A Code!", "refused"), (None, "refused"), ("x" * 41, "refused"),
+                                        ("heads.min", "refused"), ("_x", "refused"), ("9x", "refused")])
 def test_the_senders_code_reaches_desk_core_only_in_its_fixed_form(tmp_path, code, want):
     w = World(tmp_path, sender=Says(code))
     sess, ask_id, ask = _asked(w)
     w.core.items.append(w.answer(ask_id, ask))
     w.gate.poll_outbound(wait_s=0)
     w.gate.push_inbound()
-    assert _notices(w) == [{"type": "refused", "ask": ask_id, "by": "sender", "code": want}]
+    assert _notices(w) == [{"type": "refused", "ask": ask_id, "code": want}]
 
 
 def test_a_senders_check_that_fails_is_reported_as_an_error(tmp_path):
@@ -81,7 +82,7 @@ def test_a_senders_check_that_fails_is_reported_as_an_error(tmp_path):
     w.core.items.append(w.answer(ask_id, ask))
     w.gate.poll_outbound(wait_s=0)
     w.gate.push_inbound()
-    assert _notices(w) == [{"type": "refused", "ask": ask_id, "by": "sender", "code": "error"}]
+    assert _notices(w) == [{"type": "refused", "ask": ask_id, "code": "error"}]
 
 
 def test_the_gates_own_refusals_are_reported_by_the_gate_as_slugs(tmp_path):
@@ -92,9 +93,17 @@ def test_the_gates_own_refusals_are_reported_by_the_gate_as_slugs(tmp_path):
     w.gate.poll_outbound(wait_s=0)
     w.gate.push_inbound()
     got = _notices(w)
-    assert [(n["ask"], n["by"]) for n in got] == [(ask_id, "gate"), (ask_id, "gate")]
-    assert got[0]["code"] == "body_hash" and all(G.NOTICE_CODE_RE.fullmatch(n["code"]) for n in got)
-    assert got[1]["code"] not in ("refused", "body_hash")
+    assert [n["ask"] for n in got] == [ask_id, ask_id] and all(set(n) == {"type", "ask", "code"} for n in got)
+    assert got[0]["code"] == "gate_body_hash" and all(G.NOTICE_CODE_RE.fullmatch(n["code"]) for n in got)
+    assert got[1]["code"].startswith("gate_") and got[1]["code"] != "gate_body_hash"
+
+
+def test_a_gate_reason_never_reads_as_a_senders_code():
+    """desk-core sends the same decision again only on the senders' freshness codes (PROTOCOL.md §12)."""
+    assert G.notice_code(G.Refuse("heads.min")) == "gate_heads_min"
+    assert G.notice_code(G.Refuse("stale")) == "gate_stale"
+    assert G.notice_code(G.Refuse("x" * 60)) == "gate_" + "x" * 35
+    assert G.notice_code(G.Refuse("sender refused", by="sender", code="stale")) == "stale"
 
 
 def test_items_that_are_not_answers_send_no_notice(tmp_path):
