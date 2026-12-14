@@ -81,18 +81,18 @@ async function holdMotion(page) {
       held.push(cb);
       return 0;
     };
-    // Run what waits for a frame for `frames` frames and at least `ms`, then hold again; resolves once
-    // the last frame is on screen. A frame comes when the renderer is done with the one before, so a
-    // busy box draws the same number of frames, only later.
-    window.__stepMotion = (frames, ms) => new Promise((resolve) => {
+    // Run what waits for a frame for `frames` frames, then hold again; resolves once the last frame is on
+    // screen. A frame comes when the renderer is done with the one before, so a busy box draws the same
+    // number of frames, only later. Counted in frames, never in time: a state that installs Playwright's
+    // clock (silent, late) fakes performance.now, which a deadline then waited on for ever.
+    window.__stepMotion = (frames) => new Promise((resolve) => {
       const queued = held ?? [];
       held = null;
       playEndless();
       for (const cb of queued) raf(cb);
-      const until = performance.now() + ms;
       let left = frames;
-      const tick = (now) => {
-        if (--left > 0 || now < until) return raf(tick);
+      const tick = () => {
+        if (--left > 0) return raf(tick);
         held = [];
         holdEndless();
         finishFinite();
@@ -109,7 +109,7 @@ async function holdMotion(page) {
 // frame shows the motion at some moment of it. A test steps one frame once it has reached its state, so
 // what the page itself waits on runs; shoot() steps two at the picture's size, which a resize cleared.
 async function stepMotion(page, frames = 2) {
-  await page.evaluate((n) => window.__stepMotion?.(n, 0), frames);
+  await page.evaluate((n) => window.__stepMotion?.(n), frames);
 }
 
 // Step 1 with an Anthropic key, then step 2 with a name (steps.js). fillAi stops on step 2;
@@ -1025,6 +1025,18 @@ test('held motion: a finite fade-in is whole in the picture, an endless animatio
   await stepMotion(page, 1);
   expect(await page.evaluate(() => getComputedStyle(document.querySelector('h1')).opacity), 'the fade-in is whole').toBe('1');
   expect(await state('footer'), 'the endless animation is held again after the step').toBe('paused');
+});
+
+// A state that installs Playwright's clock and runs it on (silent, late): a step still ends. Its fake
+// performance.now ran minutes ahead of the real frames, and a step waiting on it never did.
+test('held motion: a step ends under an installed clock run minutes ahead', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize(viewport(1280));
+  await holdMotion(page);
+  await page.clock.install();
+  await ready(page);
+  await page.clock.fastForward('10:00');
+  await stepMotion(page, 1);
 });
 
 test('the claim about the keys is stated verbatim and links the proof', async ({ page }) => {
