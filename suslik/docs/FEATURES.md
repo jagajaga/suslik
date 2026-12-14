@@ -66,7 +66,8 @@ In each app (`check-features.sh` in the app repository, on its CI):
 ## Shipping a feature
 
 1. Here: add the feature to `features.yml` (a status for every platform; an issue for each app that does not have it
-   yet; its routes). Merge to `main`.
+   yet; its routes). Merge to `main`. A feature the server serves first, before any app has it, is `missing` on every
+   app with its issues and names its routes (`lint` refuses a feature on no app otherwise).
 2. In the app's pull request that implements it: `sync-features.sh` (`SUSLIK_SERVER_DIR=<jagajaga/suslik
    checkout>/suslik` for a local branch), then flip the row in the vendored copy (`done`, drop the `_deferred`), put
    `// feature: <id>` on the screen that shows it and on a test of it, list new routes in the app's gateway calls
