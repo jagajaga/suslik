@@ -870,6 +870,8 @@ def approvers_fold_vectors() -> dict:
         # side, it is taken. A replay judges at the change's time only (`on_replay`).
         s0 = t11 + 6 * HOUR
         add("the recovery key adds prov: provisional for 72 hours", s0, "recovery3", "prov", expect="accepted")
+        r_late = revoke("the recovery key revokes late 10 seconds later: it waits, due 10 seconds after prov's 72 hours "
+                        "end", s0 + 10_000, "recovery3", "late", expect="accepted")
         add("the phone enrols young3", s0 + HOUR, "phone", "young3", expect="accepted")
         add("the phone enrols young4", s0 + HOUR, "phone", "young4", expect="accepted")
         revoke("kept revokes early: kept revoked another just now", s0 + 2 * HOUR, "kept", "early", expect="accepted")
@@ -895,6 +897,10 @@ def approvers_fold_vectors() -> dict:
         cancel("prov cancels late2's revocation, signed 1 ms before its 72 hours end and sent 1 ms after: refused "
                "(`clock`); a replay refuses it (provisional)", until2 - 1, "prov", r_late2, now=until2 + 1,
                expect="clock")
+        # both times refuse, with different codes: a writer compares the codes, not only whether each refused
+        cancel("prov cancels late's revocation, signed 1 ms before its 72 hours end (`provisional`) and sent as the "
+               "revocation falls due (`bad_cancel`): refused (`clock`); a replay refuses it (provisional)", until2 - 1,
+               "prov", r_late, now=until2 + 10_000, expect="clock")
         add("prov enrols pchild, signed and sent 1 ms after its 72 hours: taken, pchild not provisional", until2 + 1,
             "prov", "pchild", expect="accepted")
         revoke("prov revokes the older clockdev, signed and sent 1 ms after: taken at once", until2 + 1, "prov",
