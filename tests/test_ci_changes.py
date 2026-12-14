@@ -247,7 +247,11 @@ def test_the_install_surface_runs_the_install():
 def test_ci_plumbing_runs_every_cheap_job():
     for f in (".github/workflows/test.yml", ".github/workflows/setup.yml", "scripts/ci-changes.py", "scripts/dev",
               "scripts/ci-tmpfs.sh"):
-        assert {"gateway", "meetings", "compose", "go", "setup"} <= ran(plan(f)), f
+        assert {"gateway", "meetings", "compose", "go"} <= ran(plan(f)), f
+    # but the page's browsers only for its own plumbing: the run's longest job, one CI change is no reason for it
+    assert "setup" in ran(plan(".github/workflows/setup.yml"))
+    for f in (".github/workflows/test.yml", "scripts/ci-changes.py", "scripts/dev", "scripts/ci-tmpfs.sh"):
+        assert "setup" not in ran(plan(f)), f
 
 
 def test_setup_change_runs_setup_only():
@@ -370,7 +374,16 @@ def test_a_push_to_main_never_pictures_every_screen_the_nightly_run_does():
         out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push",
                               "--push-base", "0" * 40], capture_output=True, text=True, check=True).stdout
         p = dict(line.split("=", 1) for line in out.splitlines())
-        assert p["visual"] == "done hero" and p["setup"] == "true" and p["shards"] != "[]"
+        assert p["visual"] == "done hero" and p["setup"] == "true" and p["shards"] != "[]"   # no readable base: all
+        # a push whose diff is readable runs the page only when the push touched it
+        parent = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD~1"], capture_output=True, text=True).stdout.strip()
+        if parent:
+            touched = subprocess.run(["git", "-C", ROOT, "diff", "--name-only", parent, "HEAD"], capture_output=True,
+                                     text=True).stdout.split()
+            out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push",
+                                  "--push-base", parent], capture_output=True, text=True, check=True).stdout
+            p = dict(line.split("=", 1) for line in out.splitlines())
+            assert p["setup"] == str(any(f.startswith(cc.SETUP_PREFIXES) for f in touched)).lower()
         out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "schedule"],
                              capture_output=True, text=True, check=True).stdout
         assert "visual=all" in out.splitlines()

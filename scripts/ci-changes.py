@@ -28,10 +28,11 @@ every pull request.
 
 Anything that is not a pull request (a push to main, the schedule, a manual run) or a pull
 request whose base cannot be read runs everything but the images, which images.yml builds and
-scans on main, nightly and on tags. One exception, so that main never holds the box's one browsers slot
-for half an hour while pull requests wait (scripts/ci-slot.sh): a push to main pictures the setup page's
-smoke screens and those its own diff (`--push-base`, the commit before the push) draws, never every screen.
-Its pull request already pictured those; the nightly run (test.yml's schedule) pictures every screen.
+scans on main, nightly and on tags. One exception, so that a push never holds a browsers slot while
+pull requests wait (scripts/ci-slot.sh): a push runs the setup page (setup.yml, its browsers suite) only when the
+push itself (`--push-base`, the commit before the push) changed what the page is built from or tested with, and
+then pictures the smoke screens and those its diff draws, never every screen. Its pull request already ran it; the
+nightly run (test.yml's schedule) runs it whole and pictures every screen.
 
 A manual run given a base (`--base`, the `base` input of test.yml) is planned like a pull request: dependabot-licences.yml starts one for the commit it
 adds to a Dependabot branch, which its own push cannot trigger.
@@ -50,7 +51,8 @@ A pull request that changes only docs and site/ runs no unit shards: site/ is re
 (tests/test_ci_changes.py keeps it so), and the docs only by the tests DOCS_TESTS finds, which run in one
 job. Every push to main and the nightly run run all of them.
 
-The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check),
+The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check), and
+for nothing else: a change to CI alone does not run the page's browsers (setup.yml is itself a setup file),
 under tests/setup-e2e/ (its page job drives
 the page with that harness), and for the server's files the page
 is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
@@ -247,7 +249,8 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "meetings": ci or "meetings" in areas,
         "compose": ci or any(p.startswith(COMPOSE_PREFIXES) for p in built),
         "go": ci or "go" in areas,
-        "setup": ci or any(p.startswith(SETUP_PREFIXES) for p in changed),
+        # the browsers suite is the run's longest job: only for what the page is built from or tested with
+        "setup": any(p.startswith(SETUP_PREFIXES) for p in changed),
         "harness": ci or any(p.startswith(HARNESS_PREFIXES) for p in changed),
         "site": ci or "site" in areas,
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
@@ -309,6 +312,9 @@ def main(argv: list[str]) -> int:
             except subprocess.CalledProcessError as e:
                 print(f"ci-changes: cannot read the push's base {a.push_base} ({e.stderr.strip()})", file=sys.stderr)
         p["visual"] = push_visual(pushed)
+        # a push whose own diff we can read runs the page only when that diff touches it (its pull request ran it)
+        if pushed is not None:
+            p["setup"] = any(x.startswith(SETUP_PREFIXES) for x in pushed)
     for key, value in p.items():
         print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests') else str(value).lower()}")
     if a.summary:
