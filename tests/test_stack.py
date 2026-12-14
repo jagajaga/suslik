@@ -1849,7 +1849,7 @@ DESK_MOUNT_SOURCES = {
 }
 
 
-def _sources(volumes) -> dict:
+def _desk_sources(volumes) -> dict:
     """{host source (C/ for ${DATA_DIR}/circles/): read-only} of short-syntax volumes; long syntax is refused."""
     out = {}
     for v in volumes or []:
@@ -1868,7 +1868,7 @@ def test_every_front_desk_service_mounts_exactly_its_allowed_host_sources():
     overlay = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
     for name, want in DESK_MOUNT_SOURCES.items():
         svc = SERVICES.get(name) or overlay[name]
-        assert _sources(svc.get("volumes")) == want, name
+        assert _desk_sources(svc.get("volumes")) == want, name
         assert not {"volumes_from", "devices"} & set(svc), name
         if name in SERVICES:
             assert "volumes" not in (overlay.get(name) or {}), name
