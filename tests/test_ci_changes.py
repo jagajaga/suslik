@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """What a pull request's CI runs (scripts/ci-changes.py) and the shards of the unit tests
 (tests/conftest.py): nothing a change can break is skipped, and every test runs in one shard."""
+import contextlib
 import glob
+import io
+import json
 import importlib.util
 import os
 import re
@@ -145,6 +148,42 @@ def test_a_moved_or_deleted_file_counts_at_its_old_path(tmp_path, monkeypatch):
     assert {"suslik-gateway", "install"} <= ran(gateway_plan(*out))
     for step in (("rm", "-q", "suslik/test/old.js"), ("mv", "suslik/test/old.js", "suslik/test/new.js")):
         assert ran(gateway_plan(*changed(step))) == {"gateway"}, step
+
+
+def test_a_pull_request_behind_its_base_is_planned_from_the_base_as_it_is_now(tmp_path, monkeypatch):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(path, msg):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(msg)
+        git("add", ".")
+        git("commit", "-q", "-m", msg)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    old = commit("README.md", "old base")                   # the event's base.sha: where the branch was based
+    git("checkout", "-q", "-b", "change")
+    pr = commit("docs/GUIDE.md", "the change")
+    git("checkout", "-q", "main")
+    now = commit("stack/backup/Dockerfile", "main since")   # main moved on: an image's context changed
+    git("merge", "-q", "--no-ff", "-m", "Merge the change into main", pr)   # GitHub's refs/pull/N/merge
+    monkeypatch.setattr(cc, "ROOT", str(tmp_path))
+    assert cc.current_base(old, "HEAD") == now
+    assert cc.changed_files(cc.current_base(old, "HEAD"), "HEAD") == ["docs/GUIDE.md"]
+    assert cc.changed_files(old, "HEAD") == ["docs/GUIDE.md", "stack/backup/Dockerfile"]   # what the stale base saw
+    assert cc.current_base(old, pr) == old                  # not a merge: kept
+    assert cc.current_base(pr, "HEAD") == pr                # a base the merge's first parent does not contain: kept
+    # main() plans a pull request from it, and only a pull request
+    seen = []
+    monkeypatch.setattr(cc, "_pins", lambda: type("P", (), {"build_matrix": staticmethod(lambda root: [])}))
+    monkeypatch.setattr(cc, "_base_images", lambda pins, base: seen.append(base) or [])
+    for event, want in (("pull_request", now), ("workflow_dispatch", old)):
+        seen.clear()
+        assert cc.main(["--event", event, "--base", old]) == 0
+        assert seen == [want], event
 
 
 def test_a_moved_file_s_old_path_only_adds_jobs():
@@ -462,3 +501,113 @@ def test_the_look_the_layout_the_suite_and_main_picture_every_screen():
         assert plan(f)["visual"] == "all", f
     assert plan("setup/src/mac.js", "setup/style.css")["visual"] == "all"
     assert cc.plan(None, IMAGES)["visual"] == "all"
+
+
+def test_a_push_is_checked_from_the_branch_s_last_passing_push_run(tmp_path):
+    """scripts/ci-push-base.sh: the head of the newest passing push run when HEAD descends from it, else BEFORE."""
+    repo, stub = tmp_path / "repo", tmp_path / "bin"
+    repo.mkdir(), stub.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    shas = []
+    for n in range(3):
+        (repo / "f").write_text(str(n))
+        git("add", "f")
+        git("commit", "-q", "-m", str(n))
+        shas.append(git("rev-parse", "HEAD"))
+    passed, cancelled, head = shas            # the run of `cancelled` was cancelled by the push of `head`
+    git("checkout", "-q", "--orphan", "other")
+    (repo / "f").write_text("other")
+    git("add", "f")
+    git("commit", "-q", "-m", "other")
+    unrelated = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+
+    def base(answer, before=cancelled):
+        (stub / "gh").write_text(f"#!/bin/sh\n{answer}\n")
+        (stub / "gh").chmod(0o755)
+        env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": "main"}
+        return subprocess.run([os.path.join(ROOT, "scripts", "ci-push-base.sh"), before], cwd=repo, env=env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    assert base(f"echo {passed}") == passed               # the cancelled run's commit is checked again
+    assert base(f"echo {head}") == head
+    assert base("exit 1") == cancelled                     # GitHub not answering: the push's own before
+    assert base("echo") == cancelled                       # no passing run yet
+    assert base(f"echo {unrelated}") == cancelled         # not an ancestor of HEAD (history rewritten)
+    assert base("echo 0123456789abcdef0123456789abcdef01234567") == cancelled   # unknown here
+    assert base("echo '; rm -rf /'") == cancelled
+
+
+# The fast tier (a push to a pull request): the unit tests of the changed paths, nothing long.
+def test_the_fast_tier_takes_the_tests_of_the_changed_paths_and_nothing_long(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "scripts").mkdir()
+    for name, body in {"test_reads_tool.py": 'load("scripts/tool.py")\n', "test_imports_mod.py": "from pkg.mod import x\n",
+                       "test_walks.py": 'subprocess.run(["git", "ls-files"])\n', "test_other.py": "pass\n",
+                       "test_changed.py": "pass\n"}.items():
+        (tmp_path / "tests" / name).write_text(body)
+    assert cc.fast_tests(["scripts/tool.py"], str(tmp_path)) == ["tests/test_reads_tool.py", "tests/test_walks.py"]
+    assert cc.fast_tests(["pkg/mod.py"], str(tmp_path)) == ["tests/test_imports_mod.py", "tests/test_walks.py"]
+    assert cc.fast_tests(["tests/test_changed.py"], str(tmp_path)) == ["tests/test_changed.py", "tests/test_walks.py"]
+    assert cc.fast_tests(["tests/conftest.py"], str(tmp_path)) is None              # what every test loads: all
+    assert cc.fast_tests(["requirements-dev.txt"], str(tmp_path)) is None
+    full = cc.plan(["scripts/tool.py", "setup/index.html", "telegram-backup/tools/x.go", "graph-tools/x.py"], IMAGES, [])
+    assert full["images"] and full["setup"] and full["go"] and full["shards"] == cc.SHARD_SPECS
+    fast = cc.for_fast(full, ["scripts/tool.py"], str(tmp_path))
+    assert fast["images"] == [] and fast["pythons"] == cc.PYTHONS[-1:]
+    switches = [k for k, v in full.items() if isinstance(v, bool)]
+    assert len(switches) >= 8 and not any(fast[k] for k in switches)
+    assert fast["shards"] == ["1/1"] and fast["pytests"] == "tests/test_reads_tool.py tests/test_walks.py"
+    assert cc.for_fast(full, ["tests/conftest.py"], str(tmp_path))["shards"] == cc.SHARD_SPECS   # all, as usual
+    many = [f"tests/test_m{i}.py" for i in range(30)]
+    for f in many:
+        (tmp_path / f).write_text("pass\n")
+    assert cc.for_fast(full, many, str(tmp_path))["shards"] == ["1/3", "2/3", "3/3"]
+    more = [f"tests/test_n{i}.py" for i in range(30)]
+    for f in more:
+        (tmp_path / f).write_text("pass\n")
+    assert cc.for_fast(full, many + more, str(tmp_path))["shards"] == cc.SHARD_SPECS   # past FAST_SHARDS jobs: all
+    site = cc.plan(["site/index.html"], IMAGES, IMAGES)
+    assert site["shards"] == [] and cc.for_fast(site, ["site/index.html"], str(tmp_path))["shards"] == []
+
+
+def test_the_fast_tier_takes_what_this_push_changed(tmp_path, monkeypatch):
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(path, body):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(body)
+        git("add", ".")
+        git("commit", "-q", "-m", path)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    base = commit("tests/test_a.py", "pass\n")
+    commit("tests/test_b.py", "pass\n")
+    before = commit("tests/test_c.py", "pass\n")          # the pull request's head before this push
+    head = commit("tests/test_b.py", "assert 1\n")        # this push changes test_b only
+    monkeypatch.setattr(cc, "ROOT", str(tmp_path))
+    monkeypatch.setattr(cc, "_pins", lambda: type("P", (), {"build_matrix": staticmethod(lambda root: [])}))
+    monkeypatch.setattr(cc, "_base_images", lambda pins, b: [])
+
+    def run(*extra):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert cc.main(["--event", "pull_request", "--base", base, *extra]) == 0
+        return dict(line.split("=", 1) for line in buf.getvalue().splitlines())
+
+    assert run("--tier", "fast", "--fast-since", before, "--pr-head", head)["pytests"] == "tests/test_b.py"
+    assert run("--tier", "fast")["pytests"] == "tests/test_b.py tests/test_c.py"     # no before: the whole pull request
+    assert run("--tier", "fast", "--fast-since", "0" * 40, "--pr-head", head)["pytests"] == "tests/test_b.py tests/test_c.py"
+    assert run("--tier", "fast", "--fast-since", "f" * 40, "--pr-head", head)["pytests"] == "tests/test_b.py tests/test_c.py"
+    full = run()
+    assert full["pytests"] == "" and json.loads(full["shards"]) == cc.SHARD_SPECS   # the full tier: everything

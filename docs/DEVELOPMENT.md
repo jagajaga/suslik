@@ -28,8 +28,12 @@ make e2e-full      # ... with the media, sync and Google modules and domain mode
 shellcheck and actionlint run from pinned images when they are not installed, so nothing but
 the Python packages above is installed on your machine.
 
-A pull request has one check to wait for: **CI verdict** (`test.yml`), which passes when every
-job that ran passed. `scripts/ci-changes.py` decides which jobs a pull request needs from the
+CI has two tiers. Every push to a pull request runs the fast tier, **fast verdict**: lint, the guards,
+gitleaks and the unit tests of the paths the push changed, on runners kept for it, in about five minutes.
+A merge waits for one check, **CI verdict** (`test.yml`), the full tier: it runs when the pull request is
+marked ready for review or given the label `full-ci` (a push takes the label off again, so the verdict is
+always the head's), and passes when every job that ran passed. Merge on a green **CI verdict** of the head
+(`gh pr merge --match-head-commit`). `scripts/ci-changes.py` decides which jobs a pull request needs from the
 files it changes and lists them in the run's summary; a change of docs runs the guards, lint and,
 in one job, only the unit tests that read the changed docs; a change of the landing page (`site/`)
 alone runs no unit test, only its own tests and a look at it in Chromium at three widths.
