@@ -1755,7 +1755,11 @@ AEAD nonces, so nonce reuse is not the main harm.
     it makes new groups, getting KeyPackages over the quarantine route, and each peer's owner accepts.
   - **The owner sees** "rejoined 4 groups after a restore". Pairing is needed again only if the root key was lost.
 - **Peers detect a mismatch.** A message for an epoch the receiver has left, or a generation it already processed, is
-  not processed. The receiver sends `epoch_mismatch` over HTTPS, and the sender rejoins.
+  not processed. A byte-identical copy of a message already accepted (the sender's retry after a lost reply, or anyone's
+  replay) gets the same 202 and is dropped, with no notice. Otherwise the receiver sends `epoch_mismatch` over HTTPS,
+  and the sender rejoins. A message id seen before with different content is equivocation: it is dropped and the
+  owner is told, and it never quarantines the sender. The seen-sets are written in the same transaction as the MLS
+  state and kept for the retry window plus the ask lifetime.
 - **Desync.** A member that cannot process a commit asks the hub for what it missed. If that fails, it rejoins.
 
 ### 10.11 What still leaks
