@@ -4,9 +4,11 @@ no secret is needed, every action is pinned, every command is one a contributor 
 (.github/workflows/, docs/DEVELOPMENT.md)."""
 import importlib.util
 import os
+import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -19,6 +21,18 @@ NAMES = sorted(n for n in os.listdir(WF) if n.endswith(".yml")) if os.path.isdir
 GUARD = ("github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || "
          "github.event.pull_request.head.repo.full_name == github.repository)")
 POOL = ["self-hosted", "suslik-linux"]
+# test.yml: a run started by a label other than full-ci does nothing, in a group of its own (it cancels no run)
+FULL_CI = "(github.event.action != 'labeled' || github.event.label.name == 'full-ci')"
+VERDICT_NAME = ("${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || "
+                "(needs.changes.outputs.tier == 'fast' && 'fast verdict') || 'CI verdict' }}")
+GROUP = ("test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event.action == 'labeled' && "
+         "github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}")
+# test.yml's short jobs, a minute or two each, on runners of their own (a plan or a verdict never waits behind the
+# pool's long jobs); nothing else runs there
+QUICK = ["self-hosted", "suslik-quick"]
+QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict")}
+# the unit tests: the fast tier's on the quick runners, the full tier's on the pool
+TIERED = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 
 
@@ -85,7 +99,9 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                        # contents: write only to turn an upstream pre-release into the stable (latest) release
                        "promote.yml": {"promote": {"contents"}},
                        # the upstream build of a green main: what release-draft.yml, which it calls, needs
-                       "test.yml": {"upstream": {"contents", "packages", "id-token", "attestations"}},
+                       "test.yml": {"upstream": {"contents", "packages", "id-token", "attestations"},
+                                    # a push to a pull request takes its label full-ci off (the full tier's trigger)
+                                    "changes": {"pull-requests"}},
                        # the experimental channel (docs/CHANNELS.md): the scratch merge branch, the tests on it and an
                        # issue when main conflicts; the fast forward of experimental; images.yml's build (its images by
                        # digest); the pre-release exp-N
@@ -485,7 +501,8 @@ def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
         for job_name, job in _load(name)["jobs"].items():
             if "uses" in job:
                 continue
-            assert job["runs-on"] == POOL, (name, job_name)
+            want = QUICK if (name, job_name) in QUICK_JOBS else TIERED if (name, job_name) == ("test.yml", "unit") else POOL
+            assert job["runs-on"] == want, (name, job_name)
             assert str(job.get("if", "")).startswith(GUARD), (name, job_name)
 
 
@@ -494,7 +511,7 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     assert set(wf["on"]) >= {"pull_request", "push"} and wf["on"]["push"]["branches"] == ["main", "experimental"]
     jobs = wf["jobs"]
     verdict = jobs["verdict"]
-    assert verdict["name"] == "CI verdict" and verdict["if"] == GUARD + " && always()"
+    assert verdict["name"] == VERDICT_NAME and verdict["if"] == GUARD + " && always() && " + FULL_CI
     assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream"}
     # the upstream build: only after a green verdict of a push to main, one at a time, never for a pull request
     up = jobs["upstream"]
@@ -560,7 +577,7 @@ def test_the_publish_guards_run_on_every_pull_request():
     jobs = _load("test.yml")["jobs"]
     for job in ("lint", "guard", "history"):
         # never skipped by the change plan (only the owner guard: never a fork's pull request)
-        assert jobs[job].get("if") == GUARD and "needs" not in jobs[job], job
+        assert jobs[job].get("if") == GUARD + " && " + FULL_CI and "needs" not in jobs[job], job
     assert "make guard" in jobs["guard"]["steps"][-1]["run"]
     assert "gitleaks" in jobs["history"]["steps"][1]["run"]
     verdict = jobs["verdict"]["steps"][0]["run"]
@@ -574,6 +591,27 @@ def test_the_guard_job_checks_the_shrink_only_tables_against_the_merge_base():
     assert checkout["with"]["fetch-depth"] == 0
     shrink = next(s for s in guard["steps"] if "tests/test_extension_standard.py -k shrink" in s.get("run", ""))
     assert shrink["env"]["SHRINK_BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
+
+
+# A newer push replaces the run of the one before on main and experimental too (14 Dec: two full runs of main stacked
+# while pull requests waited for runners); the nightly run is never cancelled. What a cancelled run would have checked,
+# the newer one checks: every check of "what is new" in a push starts from the branch's last passing push run.
+def test_a_newer_push_replaces_a_running_one_and_checks_everything_since_the_last_pass():
+    wf = _load("test.yml")
+    assert wf["concurrency"] == {"group": GROUP, "cancel-in-progress": "${{ github.event_name != 'schedule' }}"}
+    jobs = wf["jobs"]
+    users = {"changes": next(s for s in jobs["changes"]["steps"] if s.get("id") == "plan"),
+             "guard": next(s for s in jobs["guard"]["steps"] if "-k shrink" in s.get("run", "")),
+             "history": _step(wf, "gitleaks on the new commits")}
+    for job, step in users.items():
+        var = {"changes": "PUSH_BASE", "guard": "SHRINK_BASE", "history": "BASE"}[job]
+        first = step["run"].strip().splitlines()[0]
+        assert first.startswith('if [ "$GITHUB_EVENT_NAME" = push ]; then ') and \
+            f'{var}="$(scripts/ci-push-base.sh "${var}")"' in first, job
+        assert step["env"]["GH_TOKEN"] == "${{ github.token }}", job
+        assert jobs[job]["permissions"] == {"contents": "read", "actions": "read",
+                                            **({"pull-requests": "write"} if job == "changes" else {})}, job
+    assert {j for j, s in jobs.items() for st in s.get("steps", []) if "ci-push-base.sh" in st.get("run", "")} == set(users)
 
 
 def test_a_pull_request_scans_its_images_like_a_release_and_writes_no_cache():
@@ -1078,7 +1116,7 @@ def test_a_closed_pull_request_cancels_its_runs():
     # test.yml's group for a pull request is test-refs/pull/N/merge; github.ref names the base branch on a merged pull
     # request's `closed` event, so the group is spelled with the number (a group of github.ref cancelled main's runs)
     # (the nightly run has a group of its own, or main's pushes would queue behind it)
-    assert test["concurrency"]["group"] == "test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}"
+    assert test["concurrency"]["group"] == GROUP
     assert wf["concurrency"] == {"group": "test-refs/pull/${{ github.event.pull_request.number }}/merge", "cancel-in-progress": True}
     for job in wf["jobs"].values():
         assert job["if"].endswith("&& github.event_name != 'pull_request'")
@@ -1302,3 +1340,51 @@ def test_a_shared_package_pinned_twice_is_found(tmp_path, monkeypatch):
     (tmp_path / "b.txt").write_text("IDNA==3.22 \\\n    --hash=sha256:11\nruff==0.1\n")
     monkeypatch.setattr(sys.modules[__name__], "ROOT", str(tmp_path))
     assert _shared_pin_conflicts(["a.txt", "b.txt"]) == ["idna: a.txt 3.20, b.txt 3.22"]
+
+
+# Two tiers (owner, 14 Dec 2026): a push to a pull request runs the fast tier ("fast verdict": what changed, lint, the
+# guards, gitleaks, the unit tests of the changed paths, all on the quick runners); ready_for_review, the label full-ci,
+# main, experimental, the nightly and a manual run the full tier ("CI verdict"). A push takes full-ci off again.
+def test_a_push_to_a_pull_request_runs_the_fast_tier_and_a_merge_waits_for_the_full_one():
+    wf = _load("test.yml")
+    assert wf["on"]["pull_request"]["types"] == ["opened", "synchronize", "reopened", "ready_for_review", "labeled"]
+    jobs = wf["jobs"]
+    tier = next(s for s in jobs["changes"]["steps"] if s.get("id") == "tier")
+    assert jobs["changes"]["outputs"]["tier"] == "${{ steps.tier.outputs.tier }}"
+    plan = next(s for s in jobs["changes"]["steps"] if s.get("id") == "plan")
+    assert plan["env"]["TIER"] == "${{ steps.tier.outputs.tier }}" and '--tier "$TIER"' in plan["run"]
+    assert plan["env"]["FAST_SINCE"] == "${{ github.event.action == 'synchronize' && github.event.before || '' }}"
+    assert '--fast-since "$FAST_SINCE" --pr-head "$PR_HEAD"' in plan["run"]
+
+    def tier_of(event, action="", labels=()):
+        env = {**os.environ, "GITHUB_EVENT_NAME": event, "ACTION": action, "PR": "1",
+               "HAS_FULL": "true" if "full-ci" in labels else "false", "GITHUB_OUTPUT": os.devnull,
+               "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_REPOSITORY": "o/r", "PATH": f"{STUB}:{os.environ['PATH']}"}
+        out = subprocess.run(["bash", "-c", tier["run"]], env=env, capture_output=True, text=True, check=True).stdout
+        return out.strip().splitlines()[-1]
+
+    assert tier_of("pull_request", "opened") == "tier=fast"
+    assert tier_of("pull_request", "synchronize") == "tier=fast"
+    assert tier_of("pull_request", "synchronize", ["full-ci"]) == "tier=fast"      # a push takes the label off
+    assert tier_of("pull_request", "reopened") == "tier=fast"
+    assert tier_of("pull_request", "reopened", ["full-ci"]) == "tier=full"
+    assert tier_of("pull_request", "ready_for_review") == "tier=full"
+    assert tier_of("pull_request", "labeled", ["full-ci"]) == "tier=full"
+    for event in ("push", "schedule", "workflow_dispatch"):
+        assert tier_of(event) == "tier=full", event
+    removed = (STUB / "calls").read_text().splitlines() if (STUB / "calls").exists() else []
+    assert removed == ["api -X DELETE repos/o/r/issues/1/labels/full-ci"]           # only the push that had it
+    # one verdict job named for its tier: no job of a fast run, skipped or not, is named "CI verdict" (a skipped required
+    # check counts as passed); nor of a run started by another label
+    assert jobs["verdict"]["name"] == VERDICT_NAME
+    names = [str(j.get("name", n)) for n, j in jobs.items() if n != "verdict"]
+    assert not any("CI verdict" in n for n in names)
+    # every job that runs without the plan is skipped for a label other than full-ci
+    for name, job in jobs.items():
+        if "needs" not in job and name not in ("go-proof", "pins-moved"):
+            assert job["if"].endswith(FULL_CI), name
+
+
+STUB = pathlib.Path(tempfile.mkdtemp())
+(STUB / "gh").write_text(f'#!/bin/sh\necho "$*" >> {STUB}/calls\n')
+(STUB / "gh").chmod(0o755)
