@@ -455,6 +455,23 @@ def test_an_approver_revoked_on_the_direct_path_signs_nothing_that_leaves(w):
     assert doc["narrowed"] and doc["narrowed"][0]["leaf"]["body"]["key"] == P.key_id(P.pub_of(w.owner.phone))
 
 
+def test_a_lifted_approver_revoke_is_neither_kept_nor_served(w):
+    """The #131 review's L1: once an in-chain lift.stop names a direct-path approver.revoke, the gate takes the key's
+    answers again and no longer serves the revoke to the page, which would refuse them for good."""
+    auth, sess, ask_id, ask = _asked(w)
+    tablet = P.new_key()
+    w.owner.commit("approvers", "approver.add", "approver:tablet",
+                   {"key": P.key_id(P.pub_of(tablet)), "pub": P.pub_of(tablet), "kind": "hardware"})
+    w.accept_heads()
+    signed = w.narrow("approver.revoke", {"key": P.key_id(P.pub_of(w.owner.phone))}, chain="approvers", key=tablet)
+    w.gate.narrow(signed)
+    assert len(w.gate.approvers_doc()["narrowed"]) == 1
+    w.owner.commit("release", "lift.stop", "stop", {"stop": P.leaf_hash(signed["leaves"][0]["leaf"]).hex()})
+    w.accept_heads()
+    assert w.gate.approvers_doc()["narrowed"] == []
+    w.gate.accept_answer(w.answer(ask_id, ask))
+
+
 def test_undo_before_the_slot_keeps_the_answer_in(w):
     auth, sess, ask_id, ask = _asked(w)
     w.gate.accept_answer(w.answer(ask_id, ask))

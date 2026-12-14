@@ -1485,7 +1485,9 @@ class Gate:
         for rec in v.state.records["approvers"]:
             with open(CH.record_path(d, "approvers", rec.seq), "rb") as f:
                 records.append(P.b64u(P.dcbor(CH.committed(P.dcbor_decode(f.read())))))
-        narrowed = [json.loads(p) for (p,) in self.store.q("SELECT page FROM narrow WHERE op='approver.revoke'")]
+        # only what still holds: one an in-chain lift.stop names is no longer served (the #131 review's L1)
+        narrowed = [json.loads(p) for h, p in self.store.q("SELECT hash, page FROM narrow WHERE op='approver.revoke'")
+                    if h not in v.lifted]
         return {"genesis": P.b64u(genesis), "records": records, "words": v.words, "narrowed": narrowed,
                 "vapid": P.pub_of(self.vapid) if self.cfg.push_hosts and self.cfg.egress else None}
 
