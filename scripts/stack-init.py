@@ -162,7 +162,9 @@ def public_caddyfile(values: dict[str, str], modules: frozenset = frozenset()) -
     if "federation" in modules and mode == "full":
         if fed_name and not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", fed_name):
             raise ValueError(f"FEDERATION_PUBLIC_NAME is not a host name (got {fed_name!r})")
-        fed = "site" if fed_name else "path"
+        # the main name (or its fallback) as the federation name too: the path on the main site, never a second
+        # block for the same name
+        fed = "site" if fed_name and fed_name not in (name.lower(), fallback.lower()) else "path"
     fed_site = (f"http://{fed_name}" if values.get("SUSLIK_TLS") == "external" else fed_name) if fed == "site" else ""
     net = values.get("STACK_NET", "") or "10.213.7"
     with open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8") as f:
