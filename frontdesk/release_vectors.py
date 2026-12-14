@@ -145,6 +145,19 @@ def sender_vectors() -> dict:
         w.commit("release", "contours.set", "contours", {"contours": [contours[0], {**contours[1], "version": 2}]})
         w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": "ef" * 32})
         ask_sha = P.ask_sha256(ASK)
+        to = {"channel": "link", "asker": ASKER, "person": PERSON}
+        remember = {}                   # one card's polite no with a Remember (asks.decide1), right and wrong
+        for name, person, ask in (("for this card", PERSON, "ak_1"), ("for another person", "pe_eve", "ak_1"),
+                                  ("for another ask", PERSON, "ak_9")):
+            st = w.state()
+            widen = w.change("release", "policy.widen", f"widen:{person}:status:{len(remember)}", {
+                "person": person, "intent": "status", "contour": None, "precision": "quotable", "from_ask": ask,
+                "once": True, "void": False}, st)
+            no = R.render_refusal("en", {}, "Alex", "en")
+            dec = w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1], extra_leaves=[widen],
+                             widen=P.leaf_hash(widen).hex())
+            CH.append(d, dec["_signed"], st)
+            remember[name] = dec
         days = day_objs(n=7)
         rows = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in days.values()]
         rows.append(w.trip_row(PERSON, "tr_1", "2027-01-14", "2027-01-15", "Freedonia", None, trip.hash))
@@ -157,7 +170,6 @@ def sender_vectors() -> dict:
         parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(PERSON), {}, TODAY)
         body, preview = R.render(parts, {r["obj"]["id"]: r["obj"] for r in rows}, "en", {}, "Alex", ASK["tz"], "en",
                                  PERSON)
-        to = {"channel": "link", "asker": ASKER, "person": PERSON}
 
         def item(dec, **kw):
             dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
@@ -238,6 +250,8 @@ def sender_vectors() -> dict:
                       NOW))
         no_head = "no signed head of the day signer seen yet"
         cases.append((no_head, good, {}, NOW))
+        for name, dec in remember.items():
+            cases.append((f"asks.decide1: a Remember {name}", item(dec), {}, NOW))
         no = R.render_refusal("en", {}, "Alex", "en")
         cases.append(("the polite no", item(w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1])), {}, NOW))
         auto = {"type": "auto", "ask": "ak_1", "rows": rows, "manifest": manifest, "flag": flag, "parse": parse,

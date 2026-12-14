@@ -607,3 +607,18 @@ def test_a_trip_goes_only_to_its_receivers_and_a_withheld_trip_blocks_its_days(c
     assert not out["people"][PERSON]["trips"]
     assert {dt.date(2027, 1, 25), dt.date(2027, 1, 26), dt.date(2027, 1, 27)} <= out["people"][PERSON]["block"]
     assert cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+
+
+def test_a_calendar_class_signed_in_a_batch_never_counts(cal):
+    """PROTOCOL §2: a `changes` leaf under asks.decide is on the chain and the day signer does not apply it."""
+    w = cal.w
+    st = w.state()
+    env = w.envelope(P.DECIDE_BATCH, heads=dict(st.heads))
+    h = DS.calendar_hash(MINE)
+    leaves = [{"t": "decision.page", "salt": w.b64("pg"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+               "to": {"channel": "link", "asker": "as_x", "person": PERSON}, "heads_approvers": st.heads["approvers"]},
+              w.change("changes", "calendar.classify", f"calendar:{h}", {"calendar": h, "class": "mine"}, st)]
+    CH.append(w.dir, w.sign_leaves(env, leaves), st)
+    assert h not in DS.changes_state(w.state(), cal.dir)["classes"]
+    cal.classify(MINE, "mine")
+    assert DS.changes_state(w.state(), cal.dir)["classes"][h] == "mine"

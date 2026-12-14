@@ -55,6 +55,12 @@ class Record:
         return self.leaf["op"]
 
     @property
+    def in_batch(self) -> bool:
+        """Signed in a batch of decisions (`asks.decide`): it stays on the chain, and no reader applies it
+        (PROTOCOL.md §2). One card's change leaves come under `asks.decide1`."""
+        return self.env["op"] == P.DECIDE_BATCH
+
+    @property
     def body(self) -> dict:
         return self.leaf.get("body") or {}
 
@@ -283,7 +289,7 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
                 raise ChainError(f"{chain} #{i} is stale (base_version)")
             st.versions[vk] = leaf["base_version"] + 1
             rec = Record(chain, i, P.hx(raw), r["prev"], env, leaf, r["index"], r["path"], r["sig"])
-            if chain == "approvers":
+            if chain == "approvers" and not rec.in_batch:
                 _apply_approver(st, rec, pub_of)
             st.records[chain].append(rec)
             st.heads[chain] = rec.hash
@@ -415,6 +421,8 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
 def _accepted_since(st: State, at_ms: int) -> bool:
     """A heads.accept signed after the reader found its marks missing, naming heads every chain has."""
     for rec in reversed(st.records["release"]):
+        if rec.in_batch:
+            continue                                  # signed in a batch of decisions: no reader applies it
         if rec.op != "heads.accept" or rec.env["ts"] <= at_ms:
             continue
         heads = rec.body.get("heads") or {}
