@@ -1125,6 +1125,20 @@ So a stolen code alone cannot evict the owner's devices quickly, and a stolen ph
 are stolen, the owner and the thief can lock each other out, and the host command (`--reset-approvers`) is the
 tie-break.
 
+**Time in the approver log.** Every 72-hour and 24-hour rule above reads a record's `ts`, so the writer bounds it:
+
+- **Against the server's clock.** The writer refuses a record whose `ts` is more than 2 seconds ahead of its clock or
+  more than 10 minutes behind it, with `422 clock` and the server time. Without the lower bound, a leaked recovery code
+  could sign an `approver.add` dated 72 hours back on a quiet chain: that device would never be provisional, and a
+  revocation it signed would settle at once.
+- **Against the log.** The writer refuses a record more than 5 seconds older than the newest `ts` in `log/approvers/`,
+  with `422 ts_order`, the server time and that newest `ts`. Every time rule reads the later of the record's `ts` and
+  that newest one.
+- **Replay** checks only the order rule, with the same 5 seconds. It cannot know the server's clock at write time, so a
+  record written in time is still taken when a log is replayed later.
+- **Apps sign an approver change when they send it**, and never queue a signed one. After a `clock` refusal the app
+  signs again from the server time and retries once. If that fails too, it asks the owner to check the device's clock.
+
 **After a reset** (`--reset-approvers`), the new genesis re-signs a snapshot of the current policies, contours,
 statements and bindings, after the owner confirms in the host terminal.
 
