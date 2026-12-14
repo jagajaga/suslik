@@ -44,6 +44,12 @@ impl Side {
         .unwrap();
         let fp = s.fp();
         chains.append("askers", "root.pin", &fp, json!({}));
+        // first start: the readers find no marks, then the owner's app accepts the heads
+        for reader in ["federation", "fed-signer"] {
+            let _ = suslik_fedproto::chains::load(&dir.join("circles"), reader);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        chains.accept_heads();
         Self { name, dir, chains, signer: LocalSigner(Mutex::new(s)), fp, endpoint }
     }
 
@@ -158,24 +164,27 @@ pub fn ask_approval(n: &mut Node, peer: &str, body: &Value) -> Value {
     n.side.chains.approval("changes", "peer.ask", "pr_x", json!({"peer": peer, "type": "ask", "body_sha256": sha}))
 }
 
-/// The owner's decision for an owner-written answer (two leaves), with draft-check's verdict.
-pub fn answer_decision(n: &mut Node, ask_frame: &Value, answer_body: &Value, peer: &str) -> Value {
+/// The owner's decision for an owner-written answer, as desk-core's outbound item carries it, with draft-check's
+/// verdict: the `decision` and `verdict` fields of a `send`.
+pub fn answer_decision(n: &mut Node, ask_frame: &Value, answer_body: &Value, peer: &str) -> (Value, Value) {
     use suslik_fedproto::crypto::{b64, h, testkeys};
     use suslik_fedproto::dcbor;
     let body_sha = hex::encode(h(&[&dcbor::encode(answer_body).unwrap()]));
     let ask_sha = hex::encode(h(&[&dcbor::encode(ask_frame).unwrap()]));
-    let verdict = json!({"body_sha256": body_sha, "class": "proceed"});
+    let vobj = json!({"v": 1, "k": "verdict", "body_sha256": body_sha, "class": "proceed", "detail": "", "at": 1});
+    let venc = dcbor::encode(&vobj).unwrap();
     let mut vmsg = b"suslik-draft-check-verdict-v1".to_vec();
-    vmsg.extend_from_slice(&h(&[&dcbor::encode(&verdict).unwrap()]));
-    let vsig = testkeys::sign(&testkeys::approver(50), &vmsg);
+    vmsg.extend_from_slice(&h(&[&venc]));
+    let verdict = json!({"obj": vobj, "sig": b64(&testkeys::sign(&testkeys::approver(50), &vmsg)), "by": "draft-check"});
     let to = json!({"channel": "group", "asker": "as_x", "person": "pr_x", "members": [peer]});
     let page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask_sha256": ask_sha, "body_sha256": body_sha,
                       "to": to, "heads_approvers": n.side.chains.heads["approvers"]});
     let sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
                         "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
                         "preview_sha256": body_sha, "page_leaf": hex::encode(suslik_fedproto::approval::leaf_hash(&page).unwrap()),
-                        "body": answer_body, "check": {"verdict": verdict, "sig": b64(&vsig)}});
-    n.side.chains.sign_leaves("asks.decide", &[sender, page])
+                        "body": answer_body, "check": hex::encode(h(&[&venc]))});
+    let w = n.side.chains.sign_leaves("asks.decide", &[sender, page]);
+    (json!({"env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]}), verdict)
 }
 
 pub fn inbox(n: &Node) -> Vec<Value> {

@@ -445,9 +445,30 @@ fn derive_peers(st: &mut State) {
     }
 }
 
-/// Refuse any chain behind this reader's mark or rewritten below it, then move the mark up.
+/// Refuse any chain behind this reader's mark or rewritten below it, then move the mark up (frontdesk/chains.py
+/// check_marks). A missing mark (a restore, or a first start) means nothing is released until the owner's app signs
+/// a `heads.accept` in `release` after the moment this reader found its marks missing, naming heads every chain has;
+/// until then the chains stay "missing" and no mark is written.
 pub fn check_marks(circles_dir: &Path, reader: &str, st: &mut State, write: bool) -> Result<(), ChainError> {
     let d: PathBuf = circles_dir.join("marks").join(reader);
+    let restored = d.join("restored.json");
+    let any_missing = CHAINS.iter().any(|c| !d.join(format!("{c}.json")).exists());
+    let accepted = if any_missing {
+        let at = match std::fs::read(&restored) {
+            Ok(b) => serde_json::from_slice::<Value>(&b).ok().and_then(|v| v["at"].as_i64()).ok_or(ChainError::Bad("restored.json".into()))?,
+            Err(_) => {
+                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+                if write {
+                    std::fs::create_dir_all(&d)?;
+                    write_atomic(&restored, json!({"at": at}).to_string().as_bytes())?;
+                }
+                at
+            }
+        };
+        accepted_since(st, at)
+    } else {
+        true
+    };
     for chain in CHAINS {
         let p = d.join(format!("{chain}.json"));
         match std::fs::read(&p) {
@@ -458,25 +479,42 @@ pub fn check_marks(circles_dir: &Path, reader: &str, st: &mut State, write: bool
                 if st.seq(chain) < seq {
                     return bad(format!("{chain} is behind {reader}'s mark"));
                 }
-                let at = if seq == 0 { st.fingerprint.clone() } else { st.records[chain][seq as usize - 1].hash.clone() };
-                if at != head {
+                let here = if seq == 0 { st.fingerprint.clone() } else { st.records[chain][seq as usize - 1].hash.clone() };
+                if here != head {
                     return bad(format!("{chain} was rewritten below {reader}'s mark"));
                 }
                 st.marks.insert(chain.into(), "ok");
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                st.marks.insert(chain.into(), "missing");
+                st.marks.insert(chain.into(), if accepted { "ok" } else { "missing" });
             }
             Err(e) => return Err(e.into()),
         }
-        if write {
-            std::fs::create_dir_all(&d)?;
-            let tmp = d.join(format!(".tmp-{chain}"));
-            std::fs::write(&tmp, json!({"seq": st.seq(chain), "head": st.heads[chain]}).to_string())?;
-            std::fs::rename(&tmp, &p)?;
+    }
+    if write && !st.marks_missing() {
+        for chain in CHAINS {
+            write_atomic(&d.join(format!("{chain}.json")), json!({"seq": st.seq(chain), "head": st.heads[chain]}).to_string().as_bytes())?;
         }
+        let _ = std::fs::remove_file(&restored);
     }
     Ok(())
+}
+
+fn accepted_since(st: &State, at_ms: i64) -> bool {
+    for r in st.records["release"].iter().rev() {
+        if r.op() != "heads.accept" || r.env["ts"].as_i64().unwrap_or(0) <= at_ms {
+            continue;
+        }
+        let heads = &r.body()["heads"];
+        return CHAINS.iter().all(|c| heads[*c].as_str().is_some_and(|h| st.positions[*c].contains_key(h)));
+    }
+    false
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_file_name(format!(".tmp-{}", rand::random::<u64>()));
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)
 }
 
 /// verify + check_marks, as every reader does before acting.
@@ -534,6 +572,13 @@ pub mod testchains {
 
         fn heads(&self) -> [String; 4] {
             CHAINS.map(|c| self.heads[c].clone())
+        }
+
+        /// The owner's app accepts the current heads (first run, or after a restore): `heads.accept` in `release`.
+        pub fn accept_heads(&mut self) -> Value {
+            let heads: serde_json::Map<String, Value> = CHAINS.iter().map(|c| (c.to_string(), json!(self.heads[*c]))).collect();
+            let seqs: serde_json::Map<String, Value> = CHAINS.iter().map(|c| (c.to_string(), json!(self.seqs[*c]))).collect();
+            self.append("release", "heads.accept", "heads", json!({"heads": heads, "seqs": seqs}))
         }
 
         /// An envelope over arbitrary leaves (decisions), at the current heads.
@@ -650,10 +695,20 @@ mod tests {
         w.append("askers", "root.pin", "fp", json!({}));
         w.append("askers", "asker.peer", "as_1", json!({"person": "p", "root": "r"}));
         let st = load(&d, "fed-signer").unwrap();
-        assert!(st.marks_missing(), "first read: no marks yet");
+        assert!(st.marks_missing(), "first read: no marks yet, nothing accepted");
+        assert!(load(&d, "fed-signer").unwrap().marks_missing(), "still missing until the owner accepts the heads");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.accept_heads();
         assert!(!load(&d, "fed-signer").unwrap().marks_missing());
+        assert!(d.join("marks/fed-signer/askers.json").exists());
         std::fs::remove_file(d.join("log/askers/0000000002.cbor")).unwrap();
         assert!(load(&d, "fed-signer").is_err());
+        // a heads.accept from before the marks went missing does not count
+        let d2 = tmp();
+        let mut w2 = Writer::new(&d2);
+        w2.accept_heads();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(load(&d2, "r").unwrap().marks_missing());
     }
 
     #[test]

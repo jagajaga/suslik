@@ -51,8 +51,8 @@ async fn pair_ask_hold_answer() {
 
     // Alex's owner writes an answer; fed-signer co-signs it only for that ask
     let ans = json!({"text": "Yes, from the 10th."});
-    let d = answer_decision(&mut a, &got[0]["frame"], &ans, &b.side.fp.clone());
-    a.fed.send(&json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "approval": d})).unwrap();
+    let (d, verdict) = answer_decision(&mut a, &got[0]["frame"], &ans, &b.side.fp.clone());
+    a.fed.send(&json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": d, "verdict": verdict})).unwrap();
     a.fed.flush().await;
     let back = inbox(&b);
     assert_eq!(kinds(&back), vec!["ask.held", "answer"]);

@@ -196,6 +196,26 @@ impl Approval {
         Ok(Self { env, leaves, sig })
     }
 
+    /// A decision as desk-core's outbound item carries it (frontdesk/PROTOCOL.md §10):
+    /// `{C, env, page: {leaf, index, path}, sender: {leaf, index, path}, sig}`.
+    pub fn parse_decision(v: &Value) -> Result<Self, ApprovalError> {
+        let o = v.as_object().ok_or(Malformed("decision"))?;
+        if o.keys().any(|k| !["C", "env", "page", "sender", "sig"].contains(&k.as_str())) {
+            return Err(Malformed("a decision is {C, env, page, sender, sig}"));
+        }
+        let a = Self::parse(&serde_json::json!({"env": o.get("env"), "sig": o.get("sig"),
+                                                 "leaves": [o.get("sender"), o.get("page")]}))?;
+        if let Some(c) = o.get("C") {
+            if c.as_str() != Some(hex::encode(commitment(&a.env)?).as_str()) {
+                return Err(Malformed("C is not the envelope's commitment"));
+            }
+        }
+        if a.leaves[0].t() != "decision.sender" || a.leaves[1].t() != "decision.page" {
+            return Err(Malformed("a decision's leaves are its sender and page leaves"));
+        }
+        Ok(a)
+    }
+
     pub fn op(&self) -> &str {
         self.env["op"].as_str().unwrap()
     }

@@ -116,7 +116,7 @@ impl Fed {
     /// An approval federation acts on: verified against the chains this reader replays itself, fresh, unused.
     pub fn approved(&self, db: &Db, wire: &Value, op: &str) -> Result<Value, Error> {
         let a = Approval::parse(wire).map_err(|e| Error::Refused(e.to_string()))?;
-        let st = chains::load(&self.cfg.circles_dir, "federation").map_err(|e| Error::Refused(e.to_string()))?;
+        let st = self.chains()?;
         st.verify_approval(&a).map_err(|e| Error::Refused(e.to_string()))?;
         let age = now_ms() - a.ts_ms();
         if !(-300_000..=86_400_000).contains(&age) {
@@ -133,9 +133,14 @@ impl Fed {
         Ok(a.change(op).map_err(|e| Error::Refused(e.to_string()))?.body().clone())
     }
 
-    /// The chains, for reading bindings (no approval).
+    /// The chains, replayed by this reader. After a restore (or at a first start) its marks are missing, and it acts on
+    /// nothing until the owner's app has accepted the current heads.
     fn chains(&self) -> Result<chains::State, Error> {
-        chains::load(&self.cfg.circles_dir, "federation").map_err(|e| Error::Refused(e.to_string()))
+        let st = chains::load(&self.cfg.circles_dir, "federation").map_err(|e| Error::Refused(e.to_string()))?;
+        if st.marks_missing() {
+            return Err(Error::Refused("restored or first start: the owner's app must accept the current heads first".into()));
+        }
+        Ok(st)
     }
 
     // ------------------------------------------------------------------ tip and restores
@@ -436,14 +441,16 @@ impl Fed {
             return Err(Error::Refused("desk-core sends only owner-approved messages".into()));
         }
         let now = req.get("now").and_then(Value::as_bool).unwrap_or(false);
-        let approval = req.get("approval").cloned().ok_or_else(|| Error::Bad("approval".into()))?;
+        // an ask carries the owner's peer.ask approval; an answer the decision desk-core's outbound item carries
+        let approval = req.get("approval").or_else(|| req.get("decision")).cloned().ok_or_else(|| Error::Bad("approval".into()))?;
+        let verdict = req.get("verdict").cloned().unwrap_or(Value::Null);
         self.with_db(|db| {
             // federation checks the owner's approval too; fed-signer checks it again, and more, before co-signing
             let op = if f.kind == Kind::Answer { "asks.decide" } else { "peer.ask" };
             if op == "peer.ask" {
                 self.approved(db, &approval, op)?;
             } else {
-                let a = Approval::parse(&approval).map_err(|e| Error::Refused(e.to_string()))?;
+                let a = Approval::parse_decision(&approval).map_err(|e| Error::Refused(e.to_string()))?;
                 let st = self.chains()?;
                 st.verify_approval(&a).map_err(|e| Error::Refused(e.to_string()))?;
             }
@@ -467,7 +474,7 @@ impl Fed {
                 inbound = json!({"frame": dcbor::decode(&ask).map_err(|e| Error::Store(e.to_string()))?, "root": b64(&root)});
             }
             let cosig = self.signer.cosign(json!({"group": b64(&gid), "frame": f.to_value(), "recipients": [peer],
-                                                  "approval": approval, "inbound": inbound}))?;
+                                                  "approval": approval, "verdict": verdict, "inbound": inbound}))?;
             f.cosig = Some(cosig);
             let send_at = if now { now_s() } else { self.next_slot(now_s()) };
             self.queue_frame(db, &gid, &f, send_at)?;

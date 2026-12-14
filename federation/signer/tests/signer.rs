@@ -32,7 +32,15 @@ fn kit() -> Kit {
     let peer_fp = root_fingerprint(&peer_root.verifying_key().to_bytes());
     w.append("askers", "root.pin", &s.fp(), json!({}));
     w.append("askers", "asker.peer", "as_dana", json!({"person": "pr_dana", "root": peer_fp}));
+    first_run(&dir.join("circles"), &mut w, "fed-signer");
     Kit { dir, w, s, peer_root, peer_fp, draft_check }
+}
+
+/// A first start: the reader finds no marks, then the owner's app accepts the heads.
+fn first_run(circles: &std::path::Path, w: &mut Writer, reader: &str) {
+    let _ = suslik_fedproto::chains::load(circles, reader);
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    w.accept_heads();
 }
 
 fn refused(r: Result<Value, fed_signer::Refusal>) -> String {
@@ -138,6 +146,7 @@ fn nothing_is_signed_for_a_root_the_owner_did_not_pin() {
     let mut w = Writer::new(&dir.join("circles"));
     let mut s = Signer::open(Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into() }).unwrap();
     w.append("askers", "root.pin", &"x".repeat(52), json!({}));
+    first_run(&dir.join("circles"), &mut w, "fed-signer");
     let a = w.approval("changes", "peer.invite", "pr", json!({}));
     assert!(refused(s.handle(&leaf_req(&[1; 32], a))).contains("not pinned"));
 }
@@ -147,11 +156,13 @@ fn after_a_restore_only_approvals_at_the_current_heads_count() {
     let mut k = kit();
     let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
     k.s.handle(&leaf_req(&[1; 32], a)).unwrap();
-    // an approval signed now, then the chains move on, then the marks vanish (a restore)
-    let stale = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
-    k.w.append("changes", "person.name", "pr_x", json!({}));
+    // the marks vanish (a restore): nothing is signed until the owner's app accepts the heads again
     std::fs::remove_dir_all(k.dir.join("circles/marks")).unwrap();
-    assert!(refused(k.s.handle(&leaf_req(&[2; 32], stale))).contains("restored"));
+    let before = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    assert!(refused(k.s.handle(&leaf_req(&[2; 32], before))).contains("heads.accept"));
+    // an old heads.accept (from the first run) does not count; a new one does
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    k.w.accept_heads();
     let fresh = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
     k.s.handle(&leaf_req(&[3; 32], fresh)).unwrap();
 }
@@ -166,27 +177,31 @@ fn a_chain_rolled_back_behind_the_signers_mark_stops_it() {
     assert!(refused(k.s.handle(&leaf_req(&[2; 32], b))).contains("behind"));
 }
 
-/// The decision a phase-2 app makes for an owner-written answer to a peer's ask.
-fn answer_decision(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str) -> Value {
+/// The decision a phase-2 app makes for an owner-written answer to a peer's ask, and draft-check's verdict.
+fn answer_decision(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str) -> (Value, Value) {
     let body_sha = hex::encode(h(&[&dcbor::encode(&answer.body).unwrap()]));
     let ask_sha = hex::encode(h(&[&ask.encode()]));
-    let verdict = json!({"body_sha256": body_sha, "class": verdict_class});
+    let vobj = json!({"v": 1, "k": "verdict", "body_sha256": body_sha, "class": verdict_class, "detail": "", "at": 1});
+    let venc = dcbor::encode(&vobj).unwrap();
     let mut vmsg = b"suslik-draft-check-verdict-v1".to_vec();
-    vmsg.extend_from_slice(&h(&[&dcbor::encode(&verdict).unwrap()]));
-    let vsig = testkeys::sign(&k.draft_check, &vmsg);
+    vmsg.extend_from_slice(&h(&[&venc]));
+    let verdict = json!({"obj": vobj, "sig": b64(&testkeys::sign(&k.draft_check, &vmsg)), "by": "draft-check"});
     let to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": [k.peer_fp]});
     let page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask_sha256": ask_sha, "body_sha256": body_sha,
                       "to": to, "heads_approvers": k.w.heads["approvers"]});
     let sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
                         "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
                         "preview_sha256": body_sha, "page_leaf": hex::encode(leaf_hash(&page).unwrap()),
-                        "body": answer.body, "check": {"verdict": verdict, "sig": b64(&vsig)}});
-    k.w.sign_leaves("asks.decide", &[sender, page])
+                        "body": answer.body, "check": hex::encode(h(&[&venc]))});
+    let w = k.w.sign_leaves("asks.decide", &[sender, page]);
+    // as desk-core's outbound item carries it
+    let d = json!({"env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]});
+    (d, verdict)
 }
 
-fn answer_req(k: &Kit, group: &[u8], answer: &Frame, d: Value, ask: &Frame) -> Value {
-    json!({"op": "cosign", "group": b64(group), "frame": answer.to_value(), "recipients": [k.peer_fp], "approval": d,
-           "inbound": {"frame": ask.to_value(), "root": b64(&k.peer_root.verifying_key().to_bytes())}})
+fn answer_req(k: &Kit, group: &[u8], answer: &Frame, d: (Value, Value), ask: &Frame) -> Value {
+    json!({"op": "cosign", "group": b64(group), "frame": answer.to_value(), "recipients": [k.peer_fp], "approval": d.0,
+           "verdict": d.1, "inbound": {"frame": ask.to_value(), "root": b64(&k.peer_root.verifying_key().to_bytes())}})
 }
 
 #[test]
@@ -219,7 +234,11 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
 
     // a held verdict
     let d4 = answer_decision(&mut k, &ask, &answer, "held");
-    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d4, &ask))).contains("held"));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d4, &ask))).contains("second confirmation"));
+    // a verdict other than the one the decision names
+    let (d6, _) = answer_decision(&mut k, &ask, &answer, "proceed");
+    let (_, other_verdict) = answer_decision(&mut k, &ask, &Frame { body: json!({"text": "x"}), ..answer.clone() }, "proceed");
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d6, other_verdict), &ask))).contains("another verdict"));
 
     // a body desk-core changed after the owner signed
     let d5 = answer_decision(&mut k, &ask, &answer, "proceed");

@@ -128,21 +128,18 @@ impl Signer {
         chains::load(&self.cfg.circles_dir, "fed-signer").map_err(|e| Refusal(e.to_string()))
     }
 
-    /// Whether this signer has acted before: then missing marks mean a restore, not a first start.
-    fn has_history(&self) -> bool {
-        !self.ledger.groups.is_empty() || !self.ledger.used.is_empty()
-    }
 
     /// Verify an approval for `op`, fresh and unused; returns it with the chains it was checked against.
     fn approved(&mut self, wire: &Value, ops: &[&str]) -> Result<(Approval, chains::State), Refusal> {
-        let a = Approval::parse(wire).map_err(|e| Refusal(e.to_string()))?;
+        let a = if wire.get("page").is_some() { Approval::parse_decision(wire) } else { Approval::parse(wire) }
+            .map_err(|e| Refusal(e.to_string()))?;
         if !ops.contains(&a.op()) {
             return no(format!("approval is for {}, not {:?}", a.op(), ops));
         }
         let st = self.chains()?;
         st.verify_approval(&a).map_err(|e| Refusal(e.to_string()))?;
-        if st.marks_missing() && self.has_history() && !st.at_current_heads(&a) {
-            return no("restored: the owner must sign against the current heads first");
+        if st.marks_missing() {
+            return no("restored or first start: the owner's app must accept the current heads (heads.accept) first");
         }
         let age = now_ms() - a.ts_ms();
         if !(-5 * 60_000..=APPROVAL_MAX_AGE_MS).contains(&age) {
@@ -277,6 +274,7 @@ impl Signer {
                 if leaf.get("page_leaf").and_then(Value::as_str) != Some(page_hash.as_str())
                     || page.field("body_sha256") != leaf.get("body_sha256")
                     || page.field("ask_sha256") != leaf.get("ask_sha256")
+                    || page.field("to") != leaf.get("to")
                 {
                     return no("page and sender leaves disagree");
                 }
@@ -292,7 +290,7 @@ impl Signer {
                 if leaf.get("body_sha256").and_then(Value::as_str) != Some(body_hash.as_str()) {
                     return no("body is not the one the owner signed");
                 }
-                self.check_verdict(&st, leaf, &body_hash)?;
+                self.check_verdict(&st, leaf, req.get("verdict"), &body_hash)?;
                 // the inbound ask: its co-signature by the peer's root, bound to this answer by ask_sha256
                 let inbound = req.get("inbound").ok_or(Refusal("inbound ask".into()))?;
                 let peer_root: [u8; 32] = inbound
@@ -333,23 +331,34 @@ impl Signer {
         Ok(json!({"cosig": b64(&sig.to_bytes())}))
     }
 
-    /// draft-check's verdict: {body_sha256, class} signed by the draft-check component key from the genesis.
-    fn check_verdict(&self, st: &chains::State, leaf: &Value, body_hash: &str) -> Result<(), Refusal> {
-        let check = leaf.get("check").and_then(Value::as_object).ok_or(Refusal("no draft-check verdict".into()))?;
-        let obj = check.get("verdict").ok_or(Refusal("verdict".into()))?;
-        let sig = check.get("sig").and_then(Value::as_str).and_then(unb64).ok_or(Refusal("verdict sig".into()))?;
+    /// draft-check's verdict (frontdesk/PROTOCOL.md §9): `{obj: {v, k: "verdict", body_sha256, class, detail, at},
+    /// sig, by: "draft-check"}`, signed with the draft-check component key the chains enrol; the decision's sender leaf
+    /// names it by hash (`check`), and a held verdict needs the owner's second confirmation (`second: true`).
+    fn check_verdict(&self, st: &chains::State, leaf: &Value, verdict: Option<&Value>, body_hash: &str) -> Result<(), Refusal> {
+        let v = verdict.ok_or(Refusal("no draft-check verdict".into()))?;
+        let obj = v.get("obj").ok_or(Refusal("verdict".into()))?;
+        let sig = v.get("sig").and_then(Value::as_str).and_then(unb64).ok_or(Refusal("verdict sig".into()))?;
+        if v.get("by").and_then(Value::as_str) != Some("draft-check") || obj.get("k").and_then(Value::as_str) != Some("verdict") {
+            return no("not a draft-check verdict");
+        }
         let Some(pk) = st.components.get("draft-check").and_then(|p| unb64(p)) else { return no("draft-check is not enrolled") };
+        let enc = dcbor::encode(obj).map_err(|e| Refusal(e.to_string()))?;
         let mut msg = b"suslik-draft-check-verdict-v1".to_vec();
-        msg.extend_from_slice(&h(&[&dcbor::encode(obj).map_err(|e| Refusal(e.to_string()))?]));
+        msg.extend_from_slice(&h(&[&enc]));
         if !suslik_fedproto::crypto::p256_verify(&pk, &msg, &sig) {
             return no("verdict signature");
+        }
+        if leaf.get("check").and_then(Value::as_str) != Some(hex::encode(h(&[&enc])).as_str()) {
+            return no("the decision names another verdict");
         }
         if obj.get("body_sha256").and_then(Value::as_str) != Some(body_hash) {
             return no("verdict is for another body");
         }
         match obj.get("class").and_then(Value::as_str) {
             Some("proceed") => Ok(()),
-            _ => no("held verdicts need the owner's second signature (not supported yet)"),
+            Some("held") if leaf.get("second") == Some(&json!(true)) => Ok(()),
+            Some("held") => no("a held verdict needs the owner's second confirmation"),
+            _ => no("draft-check could not check this body"),
         }
     }
 
