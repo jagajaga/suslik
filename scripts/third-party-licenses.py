@@ -7,12 +7,14 @@ The dependency set is read from the files that pin it — never kept twice:
     Python packages   the hashed lock files (*requirements*.txt) and `pip install NAME`
                       lines in the Dockerfiles
     Go modules        telegram-backup/tools/*/go.mod (the build list of the two helpers)
+    Rust crates       federation/Cargo.lock (the federation service and fed-signer)
     images, programs  scripts/pins.py (images by tag and digest, downloads by checksum)
     Debian packages   `apt-get install` lines in the Dockerfiles
 
 What is NOT derived is the licence of each name: that is the table below, checked by hand
-against each upstream (PyPI metadata, the module's LICENSE file, the image's source). A new
-dependency therefore fails the check until somebody looks its licence up and adds a row.
+against each upstream (PyPI metadata, the module's LICENSE file, the image's source; for a crate,
+the `license` its manifest declares, as `cargo metadata` reports it). A new dependency therefore
+fails the check until somebody looks its licence up and adds a row.
 
     third-party-licenses.py            write THIRD_PARTY_LICENSES.md
     third-party-licenses.py --check    exit 1 when a dependency has no row, or the file is stale
@@ -32,6 +34,7 @@ import pins  # noqa: E402
 
 OUT = "THIRD_PARTY_LICENSES.md"
 GO_TOOLS = ("telegram-backup/tools/getmedia", "telegram-backup/tools/getcontacts")
+CARGO_LOCKS = {"federation/Cargo.lock": "federation"}
 DEV_LOCKS = ("requirements-dev.txt", "requirements-reuse.txt")
 
 # ── licences, looked up by hand (SPDX identifiers) ───────────────────────────────────────
@@ -90,6 +93,115 @@ GO = {
     "golang.org/x/tools": "BSD-3-Clause", "gopkg.in/check.v1": "BSD-2-Clause",
     "gopkg.in/yaml.v2": "Apache-2.0 AND MIT", "rsc.io/qr": "BSD-3-Clause",
 }
+# Rust crates (federation/Cargo.lock): each crate's declared `license` (`cargo metadata --format-version 1`), with the
+# old "/" read as OR. Regenerate a row from there when a crate moves; never guess one.
+CRATES = {
+    "aead": "MIT OR Apache-2.0", "aes": "MIT OR Apache-2.0", "aes-gcm": "Apache-2.0 OR MIT",
+    "aho-corasick": "Unlicense OR MIT", "async-trait": "MIT OR Apache-2.0", "atomic-waker": "Apache-2.0 OR MIT",
+    "autocfg": "Apache-2.0 OR MIT", "axum": "MIT", "axum-core": "MIT", "base16ct": "Apache-2.0 OR MIT",
+    "base64": "MIT OR Apache-2.0", "base64ct": "Apache-2.0 OR MIT", "bindgen": "BSD-3-Clause",
+    "bitflags": "MIT OR Apache-2.0", "block-buffer": "MIT OR Apache-2.0", "bumpalo": "MIT OR Apache-2.0",
+    "bytes": "MIT", "cc": "MIT OR Apache-2.0", "cexpr": "Apache-2.0 OR MIT", "cfg-if": "MIT OR Apache-2.0",
+    "cfg_aliases": "MIT", "chacha20": "MIT OR Apache-2.0", "chacha20poly1305": "Apache-2.0 OR MIT",
+    "cipher": "MIT OR Apache-2.0", "clang-sys": "Apache-2.0", "cmov": "Apache-2.0 OR MIT",
+    "const-oid": "Apache-2.0 OR MIT", "core-models": "Apache-2.0", "cpufeatures": "MIT OR Apache-2.0",
+    "crabgrind": "MIT", "crossbeam-deque": "MIT OR Apache-2.0", "crossbeam-epoch": "MIT OR Apache-2.0",
+    "crossbeam-utils": "MIT OR Apache-2.0", "crypto-bigint": "Apache-2.0 OR MIT",
+    "crypto-common": "MIT OR Apache-2.0", "ctr": "MIT OR Apache-2.0", "ctutils": "Apache-2.0 OR MIT",
+    "curve25519-dalek": "BSD-3-Clause", "curve25519-dalek-derive": "MIT OR Apache-2.0", "data-encoding": "MIT",
+    "der": "Apache-2.0 OR MIT", "deranged": "MIT OR Apache-2.0", "digest": "MIT OR Apache-2.0",
+    "displaydoc": "MIT OR Apache-2.0", "ecdsa": "Apache-2.0 OR MIT", "ed25519": "Apache-2.0 OR MIT",
+    "ed25519-dalek": "BSD-3-Clause", "either": "MIT OR Apache-2.0", "elliptic-curve": "Apache-2.0 OR MIT",
+    "equivalent": "Apache-2.0 OR MIT", "errno": "MIT OR Apache-2.0", "fallible-iterator": "MIT OR Apache-2.0",
+    "fallible-streaming-iterator": "MIT OR Apache-2.0", "ff": "MIT OR Apache-2.0",
+    "fiat-crypto": "MIT OR Apache-2.0 OR BSD-1-Clause", "find-msvc-tools": "MIT OR Apache-2.0", "foldhash": "Zlib",
+    "form_urlencoded": "MIT OR Apache-2.0", "futures-channel": "MIT OR Apache-2.0",
+    "futures-core": "MIT OR Apache-2.0", "futures-task": "MIT OR Apache-2.0", "futures-util": "MIT OR Apache-2.0",
+    "generic-array": "MIT", "getrandom": "MIT OR Apache-2.0", "ghash": "Apache-2.0 OR MIT",
+    "glob": "MIT OR Apache-2.0", "group": "MIT OR Apache-2.0", "hashbrown": "MIT OR Apache-2.0",
+    "hashlink": "MIT OR Apache-2.0", "hax-lib": "Apache-2.0", "hax-lib-macros": "Apache-2.0",
+    "hax-lib-macros-types": "Apache-2.0", "heck": "MIT OR Apache-2.0", "hex": "MIT OR Apache-2.0",
+    "hkdf": "MIT OR Apache-2.0", "hmac": "MIT OR Apache-2.0", "hpke-rs": "MPL-2.0", "hpke-rs-crypto": "MPL-2.0",
+    "hpke-rs-libcrux": "MPL-2.0", "hpke-rs-rust-crypto": "MPL-2.0", "http": "MIT OR Apache-2.0", "http-body": "MIT",
+    "http-body-util": "MIT", "httparse": "MIT OR Apache-2.0", "httpdate": "MIT OR Apache-2.0",
+    "hybrid-array": "MIT OR Apache-2.0", "hyper": "MIT", "hyper-rustls": "Apache-2.0 OR ISC OR MIT",
+    "hyper-util": "MIT", "icu_collections": "Unicode-3.0", "icu_locale_core": "Unicode-3.0",
+    "icu_normalizer": "Unicode-3.0", "icu_normalizer_data": "Unicode-3.0", "icu_properties": "Unicode-3.0",
+    "icu_properties_data": "Unicode-3.0", "icu_provider": "Unicode-3.0", "idna": "MIT OR Apache-2.0",
+    "idna_adapter": "Apache-2.0 OR MIT", "indexmap": "Apache-2.0 OR MIT", "inout": "MIT OR Apache-2.0",
+    "ipnet": "MIT OR Apache-2.0", "itertools": "MIT OR Apache-2.0", "itoa": "MIT OR Apache-2.0",
+    "js-sys": "MIT OR Apache-2.0", "k256": "Apache-2.0 OR MIT", "keccak": "Apache-2.0 OR MIT",
+    "kem": "Apache-2.0 OR MIT", "lazy_static": "MIT OR Apache-2.0", "libc": "MIT OR Apache-2.0",
+    "libcrux-aead": "Apache-2.0", "libcrux-aes": "Apache-2.0", "libcrux-chacha20poly1305": "Apache-2.0",
+    "libcrux-curve25519": "Apache-2.0", "libcrux-ecdh": "Apache-2.0", "libcrux-ed25519": "Apache-2.0",
+    "libcrux-hacl-rs": "Apache-2.0", "libcrux-hkdf": "Apache-2.0", "libcrux-hmac": "Apache-2.0",
+    "libcrux-hmac-drbg": "Apache-2.0", "libcrux-intrinsics": "Apache-2.0", "libcrux-kem": "Apache-2.0",
+    "libcrux-macros": "Apache-2.0", "libcrux-ml-kem": "Apache-2.0", "libcrux-p256": "Apache-2.0",
+    "libcrux-platform": "Apache-2.0", "libcrux-poly1305": "Apache-2.0", "libcrux-secrets": "Apache-2.0",
+    "libcrux-sha2": "Apache-2.0", "libcrux-sha3": "Apache-2.0", "libcrux-traits": "Apache-2.0", "libloading": "ISC",
+    "libsqlite3-sys": "MIT", "litemap": "Unicode-3.0", "log": "MIT OR Apache-2.0",
+    "lru-slab": "MIT OR Apache-2.0 OR Zlib", "matchers": "MIT", "matchit": "MIT AND BSD-3-Clause",
+    "memchr": "Unlicense OR MIT", "mime": "MIT OR Apache-2.0", "minimal-lexical": "MIT OR Apache-2.0", "mio": "MIT",
+    "ml-dsa": "Apache-2.0 OR MIT", "ml-kem": "Apache-2.0 OR MIT", "module-lattice": "Apache-2.0 OR MIT",
+    "nom": "MIT", "num-bigint": "MIT OR Apache-2.0", "num-conv": "MIT OR Apache-2.0",
+    "num-integer": "MIT OR Apache-2.0", "num-traits": "MIT OR Apache-2.0", "once_cell": "MIT OR Apache-2.0",
+    "opaque-debug": "MIT OR Apache-2.0", "openmls": "MIT", "openmls_basic_credential": "MIT",
+    "openmls_libcrux_crypto": "MIT", "openmls_memory_storage": "MIT", "openmls_rust_crypto": "MIT",
+    "openmls_serialization_helpers": "MIT", "openmls_sqlite_storage": "MIT", "openmls_test": "MIT",
+    "openmls_traits": "MIT", "p256": "Apache-2.0 OR MIT", "p384": "Apache-2.0 OR MIT", "pastey": "MIT OR Apache-2.0",
+    "pem-rfc7468": "Apache-2.0 OR MIT", "percent-encoding": "MIT OR Apache-2.0",
+    "pin-project-lite": "Apache-2.0 OR MIT", "pkcs8": "Apache-2.0 OR MIT", "pkg-config": "MIT OR Apache-2.0",
+    "poly1305": "Apache-2.0 OR MIT", "polyval": "Apache-2.0 OR MIT", "potential_utf": "Unicode-3.0",
+    "powerfmt": "MIT OR Apache-2.0", "ppv-lite86": "MIT OR Apache-2.0", "prettyplease": "MIT OR Apache-2.0",
+    "primeorder": "Apache-2.0 OR MIT", "proc-macro-error-attr2": "MIT OR Apache-2.0",
+    "proc-macro-error2": "MIT OR Apache-2.0", "proc-macro2": "MIT OR Apache-2.0", "quinn": "MIT OR Apache-2.0",
+    "quinn-proto": "MIT OR Apache-2.0", "quinn-udp": "MIT OR Apache-2.0", "quote": "MIT OR Apache-2.0",
+    "r-efi": "MIT OR Apache-2.0 OR LGPL-2.1-or-later", "rand": "MIT OR Apache-2.0",
+    "rand_chacha": "MIT OR Apache-2.0", "rand_core": "MIT OR Apache-2.0", "rand_pcg": "MIT OR Apache-2.0",
+    "rayon": "MIT OR Apache-2.0", "rayon-core": "MIT OR Apache-2.0", "refinery": "MIT",
+    "refinery-core": "MIT OR Apache-2.0", "refinery-macros": "MIT OR Apache-2.0", "regex": "MIT OR Apache-2.0",
+    "regex-automata": "MIT OR Apache-2.0", "regex-syntax": "MIT OR Apache-2.0", "reqwest": "MIT OR Apache-2.0",
+    "rfc6979": "Apache-2.0 OR MIT", "ring": "Apache-2.0 AND ISC", "rusqlite": "MIT",
+    "rustc-hash": "Apache-2.0 OR MIT", "rustc_version": "MIT OR Apache-2.0", "rustls": "Apache-2.0 OR ISC OR MIT",
+    "rustls-pki-types": "MIT OR Apache-2.0", "rustls-webpki": "ISC", "rustversion": "MIT OR Apache-2.0",
+    "ryu": "Apache-2.0 OR BSL-1.0", "same-file": "Unlicense OR MIT", "sec1": "Apache-2.0 OR MIT",
+    "semver": "MIT OR Apache-2.0", "serde": "MIT OR Apache-2.0", "serde_bytes": "MIT OR Apache-2.0",
+    "serde_core": "MIT OR Apache-2.0", "serde_derive": "MIT OR Apache-2.0", "serde_json": "MIT OR Apache-2.0",
+    "serde_path_to_error": "MIT OR Apache-2.0", "serde_spanned": "MIT OR Apache-2.0",
+    "serde_urlencoded": "MIT OR Apache-2.0", "sha2": "MIT OR Apache-2.0", "sha3": "MIT OR Apache-2.0",
+    "shake": "MIT OR Apache-2.0", "sharded-slab": "MIT", "shlex": "MIT OR Apache-2.0",
+    "signal-hook-registry": "MIT OR Apache-2.0", "signature": "Apache-2.0 OR MIT", "siphasher": "MIT OR Apache-2.0",
+    "slab": "MIT", "smallvec": "MIT OR Apache-2.0", "socket2": "MIT OR Apache-2.0", "spki": "Apache-2.0 OR MIT",
+    "sponge-cursor": "MIT OR Apache-2.0", "stable_deref_trait": "MIT OR Apache-2.0", "subtle": "BSD-3-Clause",
+    "syn": "MIT OR Apache-2.0", "sync_wrapper": "Apache-2.0", "synstructure": "MIT",
+    "thiserror": "MIT OR Apache-2.0", "thiserror-impl": "MIT OR Apache-2.0", "thread_local": "MIT OR Apache-2.0",
+    "time": "MIT OR Apache-2.0", "time-core": "MIT OR Apache-2.0", "time-macros": "MIT OR Apache-2.0",
+    "tinystr": "Unicode-3.0", "tinyvec": "Zlib OR Apache-2.0 OR MIT", "tls_codec": "Apache-2.0 OR MIT",
+    "tls_codec_derive": "Apache-2.0 OR MIT", "tokio": "MIT", "tokio-macros": "MIT",
+    "tokio-rustls": "MIT OR Apache-2.0", "toml": "MIT OR Apache-2.0", "toml_datetime": "MIT OR Apache-2.0",
+    "toml_parser": "MIT OR Apache-2.0", "toml_writer": "MIT OR Apache-2.0", "tower": "MIT", "tower-http": "MIT",
+    "tower-layer": "MIT", "tower-service": "MIT", "tracing": "MIT", "tracing-attributes": "MIT",
+    "tracing-core": "MIT", "tracing-subscriber": "MIT", "try-lock": "MIT", "typenum": "MIT OR Apache-2.0",
+    "unicode-ident": "(MIT OR Apache-2.0) AND Unicode-3.0", "universal-hash": "MIT OR Apache-2.0",
+    "untrusted": "ISC", "url": "MIT OR Apache-2.0", "utf8_iter": "Apache-2.0 OR MIT",
+    "utf_types": "Apache-2.0 OR MIT", "uuid": "Apache-2.0 OR MIT", "vcpkg": "MIT OR Apache-2.0",
+    "version_check": "MIT OR Apache-2.0", "walkdir": "Unlicense OR MIT", "want": "MIT",
+    "wasi": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "wasm-bindgen": "MIT OR Apache-2.0",
+    "wasm-bindgen-futures": "MIT OR Apache-2.0", "wasm-bindgen-macro": "MIT OR Apache-2.0",
+    "wasm-bindgen-macro-support": "MIT OR Apache-2.0", "wasm-bindgen-shared": "MIT OR Apache-2.0",
+    "web-sys": "MIT OR Apache-2.0", "web-time": "MIT OR Apache-2.0", "webpki-roots": "CDLA-Permissive-2.0",
+    "winapi-util": "Unlicense OR MIT", "windows-link": "MIT OR Apache-2.0", "windows-sys": "MIT OR Apache-2.0",
+    "windows-targets": "MIT OR Apache-2.0", "windows_aarch64_gnullvm": "MIT OR Apache-2.0",
+    "windows_aarch64_msvc": "MIT OR Apache-2.0", "windows_i686_gnu": "MIT OR Apache-2.0",
+    "windows_i686_gnullvm": "MIT OR Apache-2.0", "windows_i686_msvc": "MIT OR Apache-2.0",
+    "windows_x86_64_gnu": "MIT OR Apache-2.0", "windows_x86_64_gnullvm": "MIT OR Apache-2.0",
+    "windows_x86_64_msvc": "MIT OR Apache-2.0", "winnow": "MIT", "writeable": "Unicode-3.0",
+    "x-wing": "Apache-2.0 OR MIT", "x25519-dalek": "BSD-3-Clause", "yoke": "Unicode-3.0",
+    "yoke-derive": "Unicode-3.0", "zerocopy": "BSD-2-Clause OR Apache-2.0 OR MIT",
+    "zerocopy-derive": "BSD-2-Clause OR Apache-2.0 OR MIT", "zerofrom": "Unicode-3.0",
+    "zerofrom-derive": "Unicode-3.0", "zeroize": "Apache-2.0 OR MIT", "zeroize_derive": "Apache-2.0 OR MIT",
+    "zerotrie": "Unicode-3.0", "zerovec": "Unicode-3.0", "zerovec-derive": "Unicode-3.0", "zmij": "MIT",
+}
 # Images and downloaded programs: licence, source, how this tree uses it.
 PROGRAMS = {
     "ghcr.io/openclaw/openclaw": ("MIT", "https://github.com/openclaw/openclaw", "base of the gateway image"),
@@ -111,6 +223,10 @@ PROGRAMS = {
                                              "base of the Suslik meetings image (Docker's python image, via AWS ECR Public)"),
     "node": ("MIT", "https://github.com/nodejs/docker-node", "base of the Suslik gateway image (Alpine underneath)"),
     "golang": ("BSD-3-Clause", "https://github.com/golang/go", "build stage only; not in a final image"),
+    "rust": ("MIT OR Apache-2.0", "https://github.com/rust-lang/docker-rust",
+             "build stage of the federation image only; not in a final image"),
+    "gcr.io/distroless/cc-debian12": ("Apache-2.0", "https://github.com/GoogleContainerTools/distroless",
+                                      "base of the federation image (Debian's libc, libgcc and CA certificates underneath)"),
     "docker": ("Apache-2.0", "https://github.com/docker/cli", "CLI and Compose plugin copied into the scheduler image"),
     "denoland/deno": ("MIT", "https://github.com/denoland/deno", "base of the LiveSync bridge image"),
     "rclone": ("MIT", "https://github.com/rclone/rclone", "binary in the telegram-backup image"),
@@ -194,6 +310,21 @@ def go_modules(root: str) -> dict[str, set]:
     return out
 
 
+def rust_crates(root: str) -> dict[str, dict]:
+    """name -> {versions, where}: the registry crates of each Cargo.lock (the workspace's own crates have no source)."""
+    import tomllib
+    out: dict[str, dict] = {}
+    for rel, where in CARGO_LOCKS.items():
+        if not os.path.isfile(os.path.join(root, rel)):
+            continue
+        for p in tomllib.loads(_read(root, rel)).get("package", []):
+            if p.get("source"):
+                e = out.setdefault(p["name"], {"versions": set(), "where": set()})
+                e["versions"].add(p["version"])
+                e["where"].add(where)
+    return out
+
+
 def programs(root: str) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for p in pins.image_pins(root):
@@ -233,6 +364,7 @@ def unknown(root: str = ROOT) -> list[str]:
     """Dependencies that have no licence row yet."""
     miss = [f"python package {n}" for n in python_packages(root) if n not in PYPI]
     miss += [f"go module {n}" for n in go_modules(root) if n not in GO]
+    miss += [f"rust crate {n}" for n in rust_crates(root) if n not in CRATES]
     miss += [f"image or program {n}" for n in programs(root) if n not in PROGRAMS]
     miss += [f"debian package {n}" for n in debian_packages(root) if n not in DEBIAN]
     return sorted(miss)
@@ -248,10 +380,11 @@ def _v(versions) -> str:
 
 def render(root: str = ROOT) -> str:
     py, go, prog, deb = python_packages(root), go_modules(root), programs(root), debian_packages(root)
+    rs = rust_crates(root)
     lines = [
         "# Third-party software",
         "",
-        "<!-- Generated by scripts/third-party-licenses.py from the lock files, go.mod, scripts/pins.py",
+        "<!-- Generated by scripts/third-party-licenses.py from the lock files, go.mod, Cargo.lock, scripts/pins.py",
         "     and the Dockerfiles. Do not edit by hand: change the table in that script and run it. -->",
         "",
         "This repository contains this project's own code (AGPL-3.0-only, [LICENSE](LICENSE); a",
@@ -264,14 +397,15 @@ def render(root: str = ROOT) -> str:
         "",
         "## Required notices",
         "",
-        "- **MIT, BSD, ISC, PSF, MIT-0, Unlicense**: keep the copyright and licence notice. The",
-        "  packages, modules and binaries carry their own; an image built from this tree keeps them.",
+        "- **MIT, BSD, ISC, PSF, MIT-0, Unlicense, Zlib, Unicode-3.0, CDLA-Permissive-2.0**: keep the",
+        "  copyright and licence notice. The packages, modules, crates and binaries carry their own; an",
+        "  image built from this tree keeps them.",
         "- **Apache-2.0**: keep the `LICENSE` and any `NOTICE` file, and state changes. Two packages",
         "  are changed when the WhatsApp importer's image is built: `wabdd` (Apache-2.0, by",
         "  `whatsapp-importer/patch_wabdd.py`: the GCM tag of `.mcrypt1` files is verified instead of",
         "  decrypted as data) and `whatsapp-chat-exporter` (MIT, by `patch_vcard.py`: contact cards).",
-        "- **MPL-2.0** (`certifi`, `jinxed`, `tqdm`, `ca-certificates`): used unmodified; their",
-        "  source is where the version below is published.",
+        "- **MPL-2.0** (`certifi`, `jinxed`, `tqdm`, `ca-certificates`, the `hpke-rs` crates): used",
+        "  unmodified; their source is where the version below is published.",
         "- **GPL, AGPL** (`tdl`, `wa-crypt-tools`, Debian programs): whoever distributes them",
         "  — an image that contains them, for instance — must offer their source. This project",
         "  only downloads them from their publishers; the sources are at the URLs below. `tdl` is",
@@ -320,6 +454,13 @@ def render(root: str = ROOT) -> str:
               "| Module | Version | Licence |", "|---|---|---|"]
     for name in sorted(go):
         lines.append(f"| `{name}` | {_v(go[name])} | {GO.get(name, '?')} |")
+    lines += ["", "## Rust crates", "",
+              "The crates of `federation/Cargo.lock`, which the federation image (the federation service and",
+              "fed-signer) is built from, with the licence each crate's manifest declares. The lock lists every",
+              "platform's crates; only those for Linux are compiled.", "",
+              "| Crate | Version | Licence | Where |", "|---|---|---|---|"]
+    for name in sorted(rs):
+        lines.append(f"| `{name}` | {_v(rs[name]['versions'])} | {CRATES.get(name, '?')} | {', '.join(sorted(rs[name]['where']))} |")
     copyleft = sorted({f"`{n}`" for n, (lic, _, _) in PROGRAMS.items() if n in prog and COPYLEFT.search(lic)}
                       | {f"`{n}`" for n in py if COPYLEFT.search(PYPI.get(n, "")) and "GPL" in PYPI.get(n, "")})
     lines += ["", f"Copyleft, source-available or unlicensed, in summary: {', '.join(copyleft)}.", ""]

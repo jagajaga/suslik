@@ -48,3 +48,23 @@ def test_a_new_dependency_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(tp, "programs", lambda root: {"tdl": {}, "someimage": {}})
     assert tp.unknown(str(tmp_path)) == ["debian package brand-new-tool", "go module example.org/x/new",
                                          "image or program someimage", "python package new-thing"]
+
+
+def test_every_crate_of_the_federation_lock_is_listed(checkout):
+    crates = tp.rust_crates(ROOT)
+    assert crates["openmls"] == {"versions": {"0.9.2"}, "where": {"federation"}}
+    assert "federation" not in crates and "fed-signer" not in crates          # the workspace's own crates
+    assert "| `openmls` | 0.9.2 | MIT | federation |" in tp.render(ROOT).splitlines()
+
+
+def test_a_new_crate_fails(tmp_path, monkeypatch):
+    (tmp_path / "federation").mkdir()
+    reg = 'source = "registry+https://github.com/rust-lang/crates.io-index"'
+    (tmp_path / "federation" / "Cargo.lock").write_text(
+        f'version = 4\n\n[[package]]\nname = "federation"\nversion = "0.1.0"\n\n'
+        f'[[package]]\nname = "openmls"\nversion = "0.9.2"\n{reg}\n\n'
+        f'[[package]]\nname = "brand-new-crate"\nversion = "1.0.0"\n{reg}\n', encoding="utf-8")
+    assert sorted(tp.rust_crates(str(tmp_path))) == ["brand-new-crate", "openmls"]
+    for f in ("python_packages", "go_modules", "programs", "debian_packages"):
+        monkeypatch.setattr(tp, f, lambda root: {})
+    assert tp.unknown(str(tmp_path)) == ["rust crate brand-new-crate"]
