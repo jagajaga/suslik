@@ -555,7 +555,11 @@ def test_every_screen_is_pictured_nightly_and_a_full_run_stands_aside_for_shorte
     # one suite at a time, with 8 of the box's 20 CPUs (three, with the emulators, ran the box at a load of 87; two got
     # 4.2 cores each of their 8 at a load of 120, and webkit's clicks ran out of time, 14 Dec), and the harness takes
     # the same one slot
-    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 1 5400 4200 "$RANK"' in run["run"]
+    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 1 5400 9000 "$RANK"' in run["run"]
+    # a suite's slot is held as long as the suite may run, or a slow suite runs on without one (14 Dec: four at once)
+    for step in (_step(_load("setup.yml"), "Wait for the box's browsers slot (one suite at a time)"), run):
+        hold = int(re.search(r"take setup-browsers \d+ \d+ (\d+) ", step["run"]).group(1))
+        assert hold >= run["timeout-minutes"] * 60, (step["name"], hold)
     assert "--cpus 8 " in run["run"]
     takes = [s["run"] for _j, s in _steps(_load("setup.yml")) if "ci-slot.sh take setup-browsers" in s.get("run", "")]
     assert len(takes) == 3 and all("take setup-browsers 1 " in r for r in takes)   # the harness, the suite, a suite that stood aside
