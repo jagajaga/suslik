@@ -92,7 +92,7 @@ class _T:
         self.p = pack(lang)
         self.over = (wording or {}).get(lang) or {}
 
-    def __call__(self, key: str, **vals) -> str:
+    def __call__(self, key: str, /, **vals) -> str:     # a template may name {key} itself
         base = self.p["t"][key]
         tpl = self.over.get(key)
         if not isinstance(tpl, str) or any(m not in vals for m in _PH.findall(tpl)):
