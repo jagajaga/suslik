@@ -389,9 +389,22 @@ if os.environ.get("GRAPHS_BACKGROUND", "1") != "0":
 
 
 @mcp.custom_route("/graphs/{view}", methods=["GET"])
+def _plain_refused(request):
+    """With task profiles on, graph-tools's plain routes, like its MCP tools, answer only the gateway (its circles
+    bearer): the assistant reaches graph-tools on the same network and must not read memory around the profiles."""
+    if not _profiles.enforced():
+        return None
+    from starlette.responses import JSONResponse
+    if _circles_api.authorised(request.headers.get("authorization", ""), _circles_api.bearer()):
+        return None
+    return JSONResponse({"error": "not allowed"}, status_code=401)
+
+
 async def graphs(request):
     import anyio
     from starlette.responses import JSONResponse
+    if (refused := _plain_refused(request)) is not None:
+        return refused
     view = request.path_params.get("view", "")
     try:
         body = await anyio.to_thread.run_sync(_GRAPHS.handle, view, dict(request.query_params))
@@ -409,6 +422,8 @@ async def memory_ask(request):
     the same search the bot's ask tool runs, read-only and without model calls. ?q=<question>&term=<query>…"""
     import anyio
     from starlette.responses import JSONResponse
+    if (refused := _plain_refused(request)) is not None:
+        return refused
     q = (request.query_params.get("q") or "").strip()[:1000]
     terms = [t.strip()[:80] for t in request.query_params.getlist("term") if t.strip()][:8]
     if not q:
@@ -427,6 +442,8 @@ async def graphs_fact(request):
     """The owner's fix of one fact from the apps' review of dates (date, remove, fine): graphs_api.fact_action."""
     import anyio
     from starlette.responses import JSONResponse
+    if (refused := _plain_refused(request)) is not None:
+        return refused
     uuid, action = request.path_params.get("uuid", ""), request.path_params.get("action", "")
     try:
         body = await request.json()

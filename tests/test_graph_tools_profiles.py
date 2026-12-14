@@ -181,5 +181,18 @@ def test_every_graph_tools_tool_is_guarded():
         assert f'@_profiles.guard("{name}", _profiles.DENY' in src, name
 
 
+def test_every_plain_route_needs_the_gateways_bearer_when_profiles_are_on():
+    """§12b: "graph-tools refuses untokened calls on every route, MCP and plain HTTP alike"."""
+    import re
+    src = open(os.path.join(ROOT, "graph-tools", "server.py"), encoding="utf-8").read()
+    routes = re.findall(r'@mcp\.custom_route\("([^"]+)".*?\nasync def \w+\(request\):\n(.*?)(?=\n@|\Z)', src, re.S)
+    assert len(routes) >= 8
+    for path, body in routes:
+        if path.startswith("/circles/"):
+            assert "_circles(request" in body, path          # the bearer, always
+        else:
+            assert "_plain_refused(request)" in body, path
+
+
 def test_base64_public_key_file_shape(tmp_path):
     assert len(base64.b64decode(VECTOR["public_b64"])) == 32
