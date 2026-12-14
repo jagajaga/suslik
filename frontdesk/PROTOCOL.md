@@ -139,6 +139,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 
 - `askers`: `asker.invite`, `asker.pending`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
   `root.pin` (ids and keys only).
+  - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
+  - `root.pin`: `obj` = our own root fingerprint, body `{}`.
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;
@@ -295,6 +297,20 @@ release objects:
     range?}]`, which only narrows.
   - `widen` is the hash of a `policy.widen` change leaf in the same envelope (one card only).
 - `asks.undo`: `{ask}`, posted to desk-core and on the direct narrowing path.
+
+**Hashes the leaves bind:**
+
+- **Bodies.** `body_sha256` = `dhash({"text": T})` for every kind (template, owner and refusal), where `T` is the
+  outgoing body exactly as sent. A sender refuses a body whose `T` is not already in canonical form (§11). Likewise,
+  `preview_sha256` = `dhash({"text": P})` over the owner-language preview.
+- **`check`** = `dhash(verdict.obj)`. The verdict travels beside the decision as `{obj, sig, by: "draft-check"}`. A
+  verdict of class `held` also needs `second: true` in the sender leaf, and `failed` is never sent.
+- **`ask_sha256`.** For a link asker it is §7's canonical ask. For a peer it is `dhash(frame)` over the inbound MLS
+  ask frame, co-signature included: `{v, type: "ask", id, at, body: {text, owner_only, lang?, tz?}, cosig}`. The
+  frame names which peer asked which ask, which the link canonical ask does not.
+- **Recipients.** For a link asker, `to` = `{channel: "link", asker, person}`. For a peer, `to` = `{channel: "group",
+  asker, person, members: [peer root fingerprints, sorted]}`. The page and sender leaves carry the same `to`, and
+  every sender (desk-gate, fed-signer) refuses a decision whose two `to`s differ or whose `channel` is not its own.
 
 **The sender's checks** (desk-gate now, fed-signer in phase 4) are in frontdesk/sender.py (to come), with
 `vectors/sender-checks.json` (§7.1 step 9). The outbound item from desk-core:
