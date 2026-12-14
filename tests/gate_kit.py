@@ -94,7 +94,7 @@ class World:
         self.circles = os.path.join(self.tmp, "circles")
         self.owner = Owner(self.circles, components=components)
         self.token = os.urandom(16)
-        self.owner.commit("askers", "asker.invite", "asker:as_dana",
+        self.owner.commit("askers", "asker.invite", "as_dana",
                           {"asker": "as_dana", "person": "pe_dana", "token_sha256": hashlib.sha256(self.token).hexdigest(),
                            "expires_at": int(time.time() * 1000) + 7 * 86400 * 1000, "fingerprint": ""})
         self.clock = clock or Clock()
@@ -122,7 +122,7 @@ class World:
 
     def invite(self, asker="as_eli", person="pe_eli", **extra) -> bytes:
         tok = os.urandom(16)
-        self.owner.commit("askers", "asker.invite", f"asker:{asker}",
+        self.owner.commit("askers", "asker.invite", asker,
                           {"asker": asker, "person": person, "token_sha256": hashlib.sha256(tok).hexdigest(),
                            "fingerprint": "", **extra})
         return tok

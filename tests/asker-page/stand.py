@@ -12,9 +12,10 @@ checks), approvers (the doc GET /v1/approvers gives a signed-in page), advance {
 edge_rate {paths} (the edge's rate limit on those /v1/ paths: its 429, read from stack/public/asker-edge.Caddyfile),
 gate_rate {max} (desk-gate's own per-session limit, RATE_MAX, set to max; null restores it), and
 gate_forge {case} (a compromised desk-gate holding its own keys, serving a changed answer for the newest ask; see
-`_forge`; case "off" stops it).
+`_forge`; case "off" stops it), and cosig {case} (the real day signer's co-signed automatic answer for the newest
+ask, served as it is or tampered with; see `_cosig`; 501 on a branch without the co-signing service).
 
-ASKER_PAGE_DIR serves the page from another directory (the browser tests' mutants of app.js)."""
+ASKER_PAGE_DIR serves the page from another directory (the browser tests' mutants of app.js and lib.js)."""
 import argparse
 import json
 import os
@@ -219,6 +220,12 @@ class Stand(G.Handler):
         elif what == "gate_forge":
             type(self).forged = self._forge(body["case"])
             out = {"forged": type(self).forged.get("text", "")}
+        elif what == "cosig":
+            try:
+                text, type(self).forged = self._cosig(body["case"])
+            except RuntimeError as e:                    # no co-signing service on this branch: say so, loudly
+                return self._send(501, {"error": str(e)})
+            out = {"text": text}
         elif what == "approvers":                         # the doc a signed-in page gets (GET /v1/approvers)
             out = w.gate.approvers_doc()
         elif what == "advance":
@@ -322,6 +329,61 @@ class Stand(G.Handler):
                                                                "answer": {**pf, "body": {"text": text}}}}}
             return {**out, "session_asker": "as_bob"} if bob else out
         raise ValueError(case)
+
+    def _cosig(self, case: str) -> tuple[str, dict]:
+        """The real day signer's automatic answer to the newest ask of as_dana's (cosig_world.RealDay), passed by the
+        gate and delivered at its slot; then a compromised desk-gate serving it with the cosig forged with a key of
+        its own, dropped, or swapped with desk-core's signature, or with another ask's bind and cosig (and its text)
+        in its place. Returns (the text it would have the page show, what the gate serves instead)."""
+        if case == "off":
+            return "", {}
+        import cosig_world
+        w = self.world
+        if not hasattr(type(self), "switch"):
+            type(self).switch = w.switch()
+        if not hasattr(type(self), "day"):
+            type(self).day = cosig_world.RealDay(w, type(self).switch)
+        ask_id, ask, cred, received = w.gate.store.one(
+            "SELECT id, ask, cred, received FROM asks WHERE asker='as_dana' ORDER BY received DESC, rowid DESC")
+        ans, text = self._real_auto(ask_id, received)
+        if case == "genuine":
+            return text, {}
+        if case == "cosig_forged":           # the gate's own key, signing as the day signer
+            ans["cosig"] = {"sig": P.component_sign(P.new_key(), "day-signer", "bind", ans["bind"]["obj"]),
+                            "by": "day-signer"}
+        elif case == "cosig_dropped":
+            del ans["cosig"]
+        elif case == "cosig_reordered":      # desk-core's signature as the cosig, the day signer's as the bind
+            b, c = ans["bind"], ans["cosig"]
+            ans["bind"], ans["cosig"] = {"obj": b["obj"], "sig": c["sig"], "by": c["by"]}, \
+                {"sig": b["sig"], "by": b["by"]}
+        elif case == "bind_swapped":         # another ask of hers, answered and co-signed for real, in its place
+            o = {**json.loads(ask), "text": "Are you around later this month?"}
+            oid = "ak_" + os.urandom(6).hex()
+            w.gate.store.q("INSERT INTO asks(id, asker, cred, ask_sha256, ask, received, close_at) "
+                           "VALUES(?,?,?,?,?,?,?)", (oid, "as_dana", cred, P.ask_sha256(o), json.dumps(o), received,
+                                                     received + 7 * 86400))
+            other, text = self._real_auto(oid, received)
+            ans = {**ans, "bind": other["bind"], "cosig": other["cosig"], "body": other["body"]}
+            return text, {"asks": {oid: None, ask_id: {"answer": ans}}}
+        else:
+            raise ValueError(case)
+        return text, {"asks": {ask_id: {"answer": ans}}}
+
+    def _real_auto(self, ask_id, received):
+        """cosig_world's answer to `ask_id`, through desk-gate's accept_auto and out at its release moment."""
+        w = self.world
+        w.clock.t = max(w.clock.t, received + G.MIN_AFTER_ASK_S + 60)
+        at = w.moment()
+        item, body = type(self).day.answer(ask_id, at)
+        sender, w.gate.sender = w.gate.sender, AutoYes(body=body)
+        try:
+            w.gate.accept_auto(item)
+            w.clock.t = at / 1000 + 1
+            w.gate.tick()
+        finally:
+            w.gate.sender = sender
+        return json.loads(w.gate.store.one("SELECT answer FROM asks WHERE id=?", (ask_id,))[0]), body
 
     def _raw_auto(self, ask_id, h, text, **extra):
         """An automatic answer in the page's shape, as a gate that checked nothing would serve it."""

@@ -717,7 +717,7 @@ def test_the_chain_keeps_its_cut_off_devices_whatever_the_clocks(w):
     w.owner.now_ms += 1000
     w.owner.commit("askers", "asker.pending", "asker:as_dana", {"asker": "as_dana", "cred_sha256": stray["cred"]})
     w.owner.now_ms += 1000
-    w.owner.commit("askers", "asker.invite", "asker:as_dana",
+    w.owner.commit("askers", "asker.invite", "as_dana",
                    {"asker": "as_dana", "person": "pe_dana", "token_sha256": "0" * 64, "fingerprint": ""})
     assert w.gate.session(c_named) is None and w.gate.session(c_stray) is None
 

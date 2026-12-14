@@ -93,17 +93,17 @@ export async function shots(page, name) {
   await page.setViewportSize(first);
 }
 
-// A copy of the page in `dir` with one change to app.js (its text exactly once), re-pinned in index.html so the
-// browser runs it: serve it with startStand({ ASKER_PAGE_DIR: dir }). For the browser tests' mutants of app.js.
+// A copy of the page in `dir` with one change to `file` (app.js unless given; its text exactly once), re-pinned in
+// index.html so the browser runs it: serve it with startStand({ ASKER_PAGE_DIR: dir }). For the browser tests' mutants.
 const sri = (data) => `sha256-${createHash("sha256").update(data).digest("base64")}`;
-export function mutantPage(dir, what, text, repl) {
-  const app = readFileSync(join(PAGE, "app.js"), "utf8");
+export function mutantPage(dir, what, text, repl, file = "app.js") {
+  const src = readFileSync(join(PAGE, file), "utf8");
   const html = readFileSync(join(PAGE, "index.html"), "utf8");
-  assert.equal(html.split(sri(app)).length, 2, "index.html pins app.js");
-  assert.equal(app.split(text).length, 2, `the mutant's text is in app.js once: ${what}`);
+  assert.equal(html.split(sri(src)).length, 2, `index.html pins ${file}`);
+  assert.equal(src.split(text).length, 2, `the mutant's text is in ${file} once: ${what}`);
   cpSync(PAGE, dir, { recursive: true });
-  const mutated = app.replace(text, repl);
-  writeFileSync(join(dir, "app.js"), mutated);
-  writeFileSync(join(dir, "index.html"), html.replace(sri(app), sri(mutated)));
+  const mutated = src.replace(text, repl);
+  writeFileSync(join(dir, file), mutated);
+  writeFileSync(join(dir, "index.html"), html.replace(sri(src), sri(mutated)));
   return dir;
 }
