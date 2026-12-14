@@ -176,7 +176,13 @@ _URL = (
     re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])"),       # a dotted IPv4 address
     re.compile(r"(?<![^\W_])(?:mailto|javascript|vbscript):", re.IGNORECASE),   # these even before a space
 )
-_SCHEME_AT = re.compile(r"(?<![^\W_])(?=([A-Za-z][A-Za-z0-9+.\-]*):(?!\s))")   # every `name:` not before a space
+_SCHEME_AT = re.compile(r"(?<![^\W_])(?=([A-Za-z][A-Za-z0-9+.\-]*):(\S*))")   # every `name:` and what follows it
+_CLOSERS = ".,;:!?)]}>'\"\u00bb\u201d\u2019\u2026"     # sentence punctuation a scheme-specific part never ends with
+_LINK_MARK = re.compile(r"[/@+%=?#&~\\]")                     # a path, user, number, escape, query or fragment
+_ACTION = frozenset((                                         # schemes apps open from `name:x` alone, with no `//`
+    "bitcoin", "callto", "facetime", "facetime-audio", "fax", "geo", "im", "intent", "javascript", "magnet",
+    "mailto", "maps", "market", "mms", "modem", "sip", "sips", "skype", "sms", "smsto", "tel", "tg", "vbscript",
+    "viber", "webcal", "whatsapp", "xmpp"))
 
 
 @functools.lru_cache(maxsize=1)
@@ -186,11 +192,20 @@ def _schemes() -> frozenset:
         return frozenset(json.load(f)["schemes"])
 
 
+def _links(name: str, rest: str, names: frozenset) -> bool:
+    """`name:rest` (rest: the non-space run after the colon) is a link: some scheme-specific part is left once the
+    sentence punctuation it ends with is set aside, and the scheme is one apps open as it stands (`tel:`, `sms:`,
+    `geo:`, `tg:`), or it is registered and the part has a link's marks (`data:text/html`, `info:x/y`, `news:a@b`)."""
+    ssp = rest.rstrip(_CLOSERS)
+    return bool(ssp) and (name in _ACTION or (name in names and _LINK_MARK.search(ssp) is not None))
+
+
 def _scheme_at(folded: str) -> int | None:
-    """Where a registered scheme followed by anything but a space starts (`sms:+1…`, `geo:0,0`, `tg:…`), or None.
-    "Tel: 555 0100" and "the hotel: fine" are prose."""
+    """Where a scheme that forms a link starts (`sms:+1…`, `geo:0,0`, `tg:…`, `data:text/plain,…`), or None. A word
+    and a colon is prose: "Tel: 555 0100", "Info:soon", "Session:2 is fine", "meet at:10", "Info:)"."""
     names = _schemes()
-    return next((m.start() for m in _SCHEME_AT.finditer(folded) if m.group(1).lower() in names), None)
+    return next((m.start() for m in _SCHEME_AT.finditer(folded) if _links(m.group(1).lower(), m.group(2), names)),
+                None)
 _DOTS = str.maketrans({"\u3002": ".", "\uFF61": ".", "\uFE12": "."})     # ideographic full stops NFKC keeps
 
 

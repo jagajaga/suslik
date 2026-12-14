@@ -34,6 +34,27 @@ def test_refusals_name_the_character(case):
         assert case["char"] in str(e.value)                 # "U+200B ZERO WIDTH SPACE"
 
 
+PROSE = ("Info:soon", "Platform:3", "Info:", "Info:)", "Info:.", "Info:,", "Go:now", "Data:none", "News:none",
+         "Session:2 is fine", "meet at:10")
+LINKS = ("https://x.example", "mailto:a@b.example", "tel:+15550100", "javascript:alert(1)", "data:text/html,x",
+         "\uff48\uff54\uff54\uff50\uff53\uff1a\uff0f\uff0fx", "\uff54\uff45\uff4c\uff1a\uff0b\uff11\uff15\uff15\uff15",
+         "\uff4d\uff41\uff49\uff4c\uff54\uff4f\uff1a\uff41\uff20\uff42", "\uff44\uff41\uff54\uff41\uff1a\uff54\uff45\uff58\uff54\uff0f\uff48\uff54\uff4d\uff4c,x")
+
+
+@pytest.mark.parametrize("text", PROSE)
+def test_a_word_and_a_colon_is_prose(text):
+    """A registered scheme's name, a colon and an ordinary word, number, end of text or closing punctuation is not a
+    link: only a scheme apps open as it stands, or one whose part has a link's marks, is."""
+    assert CN.canonical(text, ("en",)) == text
+
+
+@pytest.mark.parametrize("text", LINKS)
+def test_a_real_link_is_refused(text):
+    with pytest.raises(CN.Refused) as e:
+        CN.canonical(text, ("en",))
+    assert e.value.code == "url"
+
+
 def test_the_vectors_are_what_the_code_makes():
     r = subprocess.run([sys.executable, os.path.join(ROOT, "frontdesk", "make_release_vectors.py"), "--check"],
                        capture_output=True, text=True)
