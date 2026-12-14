@@ -1378,6 +1378,7 @@ def test_phase3_the_first_answer_needs_an_answer_the_owner_approved_to_this_pers
     assert code(bad) == "first_ask"
     assert code({**ap, "sender": {**ap["sender"], "index": 0}}) == "first_ask"
     assert code({**ap, "C": "00" * 32}) == "first_ask"
+    assert code({**ap, "page": ap["sender"]}) == "first_ask"                  # these four fields and no other
     tablet = key("w:tablet")
     kid = P.key_id(P.pub_of(tablet))
     w.commit("approvers", "approver.add", kid, {"key": kid, "pub": P.pub_of(tablet), "kind": "hardware"})

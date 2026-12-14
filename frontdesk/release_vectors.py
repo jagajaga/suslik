@@ -163,9 +163,9 @@ def sender_vectors() -> dict:
         rows.append(w.trip_row(PERSON, "tr_1", "2027-01-14", "2027-01-15", "Freedonia", None, trip.hash))
         manifest = w.manifest(PERSON, TODAY, "2027-03-11", [f"t:{PERSON}:tr_1"])
         flag = w.flags(PERSON, TODAY, "2027-03-11")
-        asks_parts = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
-                       "topic": None}]
-        parse = w.parse(ask_sha, asks_parts)
+        asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+                 "topic": None}]
+        parse = w.parse(ask_sha, asks)
         rel = S.release_state(w.state())
         parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(PERSON), {}, TODAY)
         body, preview = R.render(parts, {r["obj"]["id"]: r["obj"] for r in rows}, "en", {}, "Alex", ASK["tz"], "en",
@@ -265,7 +265,7 @@ def sender_vectors() -> dict:
         state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link", asks=asks)
         named = {"asker": ASKER, "cred_sha256": "cd" * 32, "ask_lang": ASK["lang"], "ask_tz": ASK["tz"]}
         auto = {"type": "auto", "ask": "ak_1", "rows": rows, "manifest": manifest, "flag": flag,
-                "parse": w.parse(ask_sha, asks_parts, **named), "slot_at": NOW,
+                "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **named), "slot_at": NOW,
                 "switches": [r.hash for r in w.state().records["release"] if r.op == "auto_switch.set"],
                 "approved": w.approved(to)}
         auto_body = S.auto_body(auto, state.rel, PERSON, auto["parse"]["obj"], ASK["lang"], ASK["tz"],
@@ -286,7 +286,7 @@ def sender_vectors() -> dict:
         cases.append(("phase 3: a bind over another body", {**auto, **bind("Not this answer.")}, {}, NOW))
         cases.append(("phase 3: a bind made before the ask arrived", {**auto, **bind(at=NOW - 3 * HOUR)}, {}, NOW))
         cases.append(("phase 3: a parse naming another asker",
-                      {**auto, "parse": w.parse(ask_sha, asks_parts, **{**named, "asker": "as_other"})}, {}, NOW))
+                      {**auto, "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **{**named, "asker": "as_other"})}, {}, NOW))
         cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {}, NOW))
         cases.append(("phase 3: a range the day signer did not clear for automatic answers",
                       {**auto, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {},

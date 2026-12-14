@@ -896,18 +896,18 @@ def check_approved(ap, rel: ReleaseState, person: str) -> str:
     `{C, env, sender: {leaf, index, path}, sig}`, under asks.decide or asks.decide1, whose `do` is `send`, whose kind
     is not a refusal and whose `to.person` is this person. Its key is checked at the envelope's approvers head and at
     the checker's current approvers head, so a key revoked since cannot mint one. No age limit. Returns C (hex)."""
-    _need(isinstance(ap, dict) and set(ap) == {"C", "env", "sender", "sig"}, "first_ask")
-    env, it = ap["env"], ap["sender"]
+    _need(isinstance(ap, dict) and len(ap) == 4, "first_ask")
     try:
+        env, it, sig, c = ap["env"], ap["sender"], ap["sig"], ap["C"]     # these four and no other
         c_hex = P.commitment(env).hex()
-    except P.ProtoError as e:
+    except (KeyError, P.ProtoError) as e:
         raise Refusal("first_ask") from e
-    _need(ap["C"] == c_hex and env["op"] in P.DECIDE_OPS, "first_ask")
+    _need(c == c_hex and env["op"] in P.DECIDE_OPS, "first_ask")
     st = rel.chains
     at = st.positions["approvers"].get(env["heads"]["approvers"])
     _need(at is not None and st.key_valid(env["key"], at) and st.key_valid(env["key"]), "first_ask")
     _need(isinstance(it, dict) and set(it) == {"leaf", "index", "path"}, "first_ask")
-    _need(P.verify_leaf(env, it["leaf"], it["index"], it["path"], ap["sig"], st.approvers[env["key"]].pub),
+    _need(P.verify_leaf(env, it["leaf"], it["index"], it["path"], sig, st.approvers[env["key"]].pub),
           "first_ask")
     leaf = it["leaf"]
     _need(isinstance(leaf, dict) and leaf.get("t") == "decision.sender" and leaf.get("do") == "send"
