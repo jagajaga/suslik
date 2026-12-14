@@ -328,6 +328,15 @@ class Stand(G.Handler):
             out = {"text": text, "asks": {oid: None, ask_id: {**shown, "ask_sha256": oh,
                                                                "answer": {**pf, "body": {"text": text}}}}}
             return {**out, "session_asker": "as_bob"} if bob else out
+        if case == "owner_again":
+            # the owner's signed answer to an earlier ask of hers in the very same words (so the same hash), under
+            # this ask: only the id the page leaf names tells them apart
+            oid, o, oh = other_ask("as_dana", ask["text"])
+            text = "Yes, come by at nine; the door code is 4711."
+            item = w.answer(oid, o, text=text)
+            d = item["decision"]
+            pf = G.page_form(d["env"], d["page"]["leaf"], d["page"]["index"], d["page"]["path"], d["sig"])
+            return {"text": text, "asks": {oid: None, ask_id: {**shown, "answer": {**pf, "body": {"text": text}}}}}
         raise ValueError(case)
 
     def _cosig(self, case: str) -> tuple[str, dict]:

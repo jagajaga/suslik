@@ -151,8 +151,8 @@ class World:
         h = P.ask_sha256(ask)
         to = to or {"channel": "link", "asker": "as_dana", "person": "pe_dana"}
         env = self.owner.envelope("asks.decide", key=key, heads=heads or dict(st.heads))
-        page = {"t": "decision.page", "salt": P.salt(), "ask_sha256": h, "body_sha256": sha(text), "to": to,
-                "heads_approvers": env["heads"]["approvers"], **(page_tamper or {})}
+        page = {"t": "decision.page", "salt": P.salt(), "ask": ask_id, "ask_sha256": h, "body_sha256": sha(text),
+                "to": to, "heads_approvers": env["heads"]["approvers"], **(page_tamper or {})}
         sender = {"t": "decision.sender", "salt": P.salt(), "ask": ask_id, "ask_sha256": h, "do": "send",
                   "kind": kind, "card_sha256": "0" * 64, "to": to, "body_sha256": sha(text),
                   "preview_sha256": sha(text), "page_leaf": P.leaf_hash(page).hex(), **(sender_tamper or {})}

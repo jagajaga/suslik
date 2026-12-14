@@ -388,15 +388,18 @@ function holdsHead(chain, head) {
   return typeof head === "string" && Object.hasOwn(chain.positions, head);
 }
 
-/** An answer {C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body: {text}} for this page's ask.
- *  Returns "" when it verifies, or a short reason.
+/** An answer {C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body: {text}} for this page's ask: the
+ *  id and hash it kept when it asked (`askId`, `askSha256`), the asker its invite pinned. The page leaf names the ask
+ *  by id as well as by hash, so an answer to an earlier, identical question never stands for a later one. Returns ""
+ *  when it verifies, or a short reason.
  *  `seenHead` is the highest approvers head this browser has seen: a chain that does not hold it (revocations cut off,
  *  or a fork without them) fails. */
-export async function verifyAnswer(ans, { chain, askSha256, asker, seenHead = null, revoked = new Set() }) {
+export async function verifyAnswer(ans, { chain, askId, askSha256, asker, seenHead = null, revoked = new Set() }) {
   if (!ans || !DECIDE_OPS.has(ans.op) || ans.leaf?.t !== "decision.page") return "shape";
+  if (!askId || !askSha256 || !asker) return "not mine";
   if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";
   const l = ans.leaf;
-  if (l.ask_sha256 !== askSha256) return "another ask";
+  if (l.ask !== askId || l.ask_sha256 !== askSha256) return "another ask";
   if (l.to?.channel !== "link" || l.to?.asker !== asker) return "another asker";
   if (l.heads_approvers !== ans.heads_approvers) return "head";
   if (typeof ans.body?.text !== "string" || (await dhash({ text: ans.body.text })) !== l.body_sha256) return "body";

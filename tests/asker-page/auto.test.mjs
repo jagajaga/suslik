@@ -98,7 +98,8 @@ async function expectations(Lib) {
                                  ["bind_asker", "another asker"]])
     await check(`signed, but ${variant}`, vectors[variant].answer, vectors[variant], want);
   // an automatic answer is not an owner-signed one
-  if ((await Lib.verifyAnswer(answer, { chain, askSha256: good.ask_sha256, asker: "as_dana" })) === "")
+  const asOwners = { chain, askId: good.ask_id, askSha256: good.ask_sha256, asker: "as_dana" };
+  if ((await Lib.verifyAnswer(answer, asOwners)) === "")
     wrong.push("an automatic answer passed as an owner-signed one");
   return wrong;
 }

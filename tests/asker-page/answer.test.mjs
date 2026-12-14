@@ -17,7 +17,7 @@ import * as L from "../../stack/public/asker/lib.js";
 const LIB = new URL("../../stack/public/asker/lib.js", import.meta.url);
 const CASES = JSON.parse(execFileSync(process.env.ASKER_PYTHON || "python3",
                                       [new URL("./chain_cases.py", import.meta.url).pathname], { encoding: "utf8" }));
-const ASK_SHA256 = CASES.fork.ask_sha256;
+const ASK_SHA256 = CASES.fork.ask_sha256, ASK_ID = CASES.fork.ask_id;
 
 /** Everything the page must conclude about the cases, with lib.js as given: returns what did not hold. */
 async function expectations(Lib) {
@@ -33,7 +33,7 @@ async function expectations(Lib) {
   const answer = async (what, ans, chain, want, extra = {}) => {
     let got;
     try {
-      got = await Lib.verifyAnswer(ans, { chain, askSha256: ASK_SHA256, asker: "as_dana", ...extra });
+      got = await Lib.verifyAnswer(ans, { chain, askId: ASK_ID, askSha256: ASK_SHA256, asker: "as_dana", ...extra });
     } catch (e) {
       got = `threw ${e}`;
     }
@@ -66,6 +66,16 @@ async function expectations(Lib) {
   // the owner's own answer on the real chain
   await answer("the owner's answer", F.answers.phone, real, "", { seenHead: real.head });
   await answer("the owner's answer, an earlier head seen", F.answers.phone, real, "", { seenHead: real.fingerprint });
+
+  // the ask it answers, by id as well as by hash (the review's M3): an earlier ask in the same words has the same hash
+  await answer("the owner's answer to an earlier ask in the same words", F.answers.earlier_ask, real, "another ask");
+  await answer("an answer whose leaf names no ask", F.answers.no_ask_id, real, "another ask");
+  await answer("an answer under another of this page's ids", F.answers.phone, real, "another ask",
+               { askId: "ak_friday_1" });
+  await answer("an answer under another hash", F.answers.phone, real, "another ask", { askSha256: "0".repeat(64) });
+  await answer("an ask this page never kept", F.answers.phone, real, "not mine", { askId: undefined });
+  await answer("an ask this page never kept, a leaf with no id", F.answers.no_ask_id, real, "not mine",
+               { askId: undefined });
   return wrong;
 }
 
@@ -78,6 +88,11 @@ const MUTANTS = [
   ["a cut or forked chain not detected (J7)",
    '  if (seenHead !== null && !holdsHead(chain, seenHead)) return "chain cut";\n  const l = ans.leaf;',
    "  const l = ans.leaf;"],
+  ["the leaf's ask id unchecked (M3)", "  if (l.ask !== askId || l.ask_sha256 !== askSha256)",
+   "  if (l.ask_sha256 !== askSha256)"],
+  ["the leaf's ask hash unchecked", "  if (l.ask !== askId || l.ask_sha256 !== askSha256)", "  if (l.ask !== askId)"],
+  ["an answer to an ask this page never kept",
+   '  if (!askId || !askSha256 || !asker) return "not mine";\n  if (seenHead', "  if (seenHead"],
   ["the kept head taken whatever the chain", "  return holdsHead(chain, seenHead) ? chain.head : null;",
    "  return chain.head;"],
   ["the seen head kept over the served one", "  return holdsHead(chain, seenHead) ? chain.head : null;",

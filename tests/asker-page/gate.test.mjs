@@ -2,11 +2,13 @@
 // A compromised desk-gate against the asker page in Chromium (tests/asker-page/stand.py, control gate_forge). The gate
 // holds its own keys and serves what it likes, but cannot sign as the owner, desk-core or the day signer. For each
 // thing it can change about an answer (an automatic answer's text, its ask, its ask's hash, its asker, the id it is
-// served under; the owner's answer to another ask, and to another asker under a session that says it is hers) the
-// page shows the answer as one it could not check, never its text. At two widths, with a screenshot of each.
+// served under; the owner's answer to another ask, to an earlier ask in the same words, and to another asker under a
+// session that says it is hers) the page shows the answer as one it could not check, never its text. At two widths,
+// with a screenshot of each.
 //
-// Then the same run against mutants of app.js, each re-pinned in its own copy of the page (ASKER_PAGE_DIR): every
-// mutant must show some forged text, so each check the page makes for itself is one this test sees fail.
+// Then the same run against mutants of app.js (and one of lib.js), each re-pinned in its own copy of the page
+// (ASKER_PAGE_DIR): every mutant must show some forged text, so each check the page makes for itself is one this test
+// sees fail.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,9 +17,10 @@ import { after, before, test } from "node:test";
 import { SHOTS, WIDTHS, chromium, mutantPage, pageWithAuthenticator, shot, skip, startStand } from "./kit.mjs";
 
 const UNCHECKED = "An answer arrived that this page could not check, so it is not shown.";
-const CASES = ["auto_text", "auto_ask", "auto_ask_sha256", "auto_asker", "auto_id", "owner_ask", "owner_asker"];
+const CASES = ["auto_text", "auto_ask", "auto_ask_sha256", "auto_asker", "auto_id", "owner_ask", "owner_asker",
+               "owner_again"];
 
-// [what, text in app.js (exactly once), replacement]
+// [what, text in app.js (exactly once), replacement, the file when not app.js]
 const MUTANTS = [
   ["answers matched by the gate's ask hash too", "(x) => x.id === item.id)",
    "(x) => x.id === item.id || x.h === item.ask_sha256)"],
@@ -25,6 +28,8 @@ const MUTANTS = [
   ["the session's asker taken over the invite's", '  $("ask").hidden = false;\n  $("question").focus();',
    '  if (store.asker && session.asker !== store.asker) store.asker = session.asker;\n' +
    '  $("ask").hidden = false;\n  $("question").focus();'],
+  ["the owner's answer matched by its ask hash alone (lib.js)", "  if (l.ask !== askId || l.ask_sha256 !== askSha256)",
+   "  if (l.ask_sha256 !== askSha256)", "lib.js"],
 ];
 
 let browser;
@@ -93,8 +98,8 @@ test("a compromised gate gets no changed answer shown as the owner's", { skip },
 test("each check the page makes for itself is one a case sees fail", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "asker-page-mut-"));
   try {
-    for (const [i, [what, text, repl]] of MUTANTS.entries()) {
-      const shown = await run({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
+    for (const [i, [what, text, repl, file]] of MUTANTS.entries()) {
+      const shown = await run({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl, file) });
       assert.ok(Object.values(shown).some(Boolean), `no case caught the mutant: ${what}`);
       console.log(`mutant caught: ${what}: ${Object.keys(shown).filter((c) => shown[c]).join(", ")}`);
     }

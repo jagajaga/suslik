@@ -280,7 +280,7 @@ def page_verdict(front: Front, item: dict, tmp) -> str | None:
               "import {readFileSync} from 'node:fs';"
               f"const d = JSON.parse(readFileSync({json.dumps(str(data))}, 'utf8'));"
               "const chain = await L.replayApprovers(L.unb64u(d.approvers.genesis), d.approvers.records || []);"
-              "const a = d.item.answer, o = {chain, askSha256: d.item.ask_sha256, asker: d.asker};"
+              "const a = d.item.answer, o = {chain, askId: d.item.id, askSha256: d.item.ask_sha256, asker: d.asker};"
               "const why = a.auto === true ? await L.verifyAuto(a, o) : await L.verifyAnswer(a, o);"
               "process.stdout.write(JSON.stringify(why));")
     r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
