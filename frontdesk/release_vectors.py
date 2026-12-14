@@ -549,33 +549,46 @@ def approvers_fold_vectors() -> dict:
         w = World(d, label="apf")
         keys = {"phone": w.phone, "recovery": w.recovery}
         for n in ("mac", "ipad", "mini", "air", "tab", "found", "found2", "found3", "young", "young2", "spare",
-                  "recovery2", "recovery3", "late", "fresh", "clockdev"):
+                  "recovery0", "recovery2", "recovery3", "late", "fresh", "clockdev"):
             keys[n] = key(f"apf:{n}")
         kid = {n: P.key_id(P.pub_of(k)) for n, k in keys.items()}
         names = {v: n for n, v in kid.items()}
         out = []
 
-        def step(what, at, chain, op, by, body, obj=None, now=None, expect=None):
+        def step(what, at, chain, op, by, body, obj=None, now=None, expect=None, float_seq=None):
             now = at if now is None else now
             st = w.state()
+            if float_seq is not None:                 # the body's seq stands in for a float, which dCBOR refuses
+                body = {**body, "seq": "float-stand-in"}
             env = w.envelope(op, keys[by], ts=at, heads=dict(st.heads))
             signed = w.sign_leaves(env, [w.change(chain, op, obj or OPS.OPS[op][1](body), body, st)], keys[by])
             seq = st.seq(chain) + 1
             settled = w.state()
             CH.settle_rotations(settled, now)
-            verdict = writer_verdict(settled, signed, now)
+            verdict = writer_verdict(settled, signed, now) if float_seq is None else "malformed"
             if expect is not None and verdict != expect:
                 raise SystemExit(f"approvers-fold: {what}: {verdict}, meant {expect}")
-            try:
-                CH.append(d, signed, st)
-                on_replay = True
-            except CH.ChainError:
-                on_replay = False
             raw = P.dcbor({"v": P.VERSION, "chain": chain, "seq": seq, "prev": st.heads[chain], "env": env,
                            "leaf": signed["leaves"][0]["leaf"], "index": 0, "path": signed["leaves"][0]["path"],
                            "sig": signed["sig"]})
-            if on_replay and verdict != "accepted":           # a writer refused it: it never reaches the chain
-                os.unlink(CH.record_path(d, chain, seq))
+            if float_seq is not None:
+                stand_in = P.dcbor("float-stand-in")
+                assert raw.count(stand_in) == 1
+                raw = raw.replace(stand_in, float_seq)
+                CH.write_atomic(CH.record_path(d, chain, seq), raw)
+                try:
+                    CH.verify(d)
+                    on_replay = True
+                except CH.ChainError:
+                    on_replay = False
+            else:
+                try:
+                    CH.append(d, signed, st)
+                    on_replay = True
+                except CH.ChainError:
+                    on_replay = False
+            if verdict != "accepted" and os.path.exists(CH.record_path(d, chain, seq)):
+                os.unlink(CH.record_path(d, chain, seq))          # a writer refused it: it never reaches the chain
             if verdict == "accepted" and not on_replay:
                 raise SystemExit(f"approvers-fold: {what}: a writer takes it and the replay refuses it")
             after = w.state()
@@ -602,6 +615,11 @@ def approvers_fold_vectors() -> dict:
                          "audit_pub": P.xwing_pub(det(f"apf:{new}:audit"))}, **kw)
 
         t = NOW
+        # a record names a seq by a real integer: {seq: true} is not seq 1 (in Python True == 1), nor is "1"
+        rot0 = rotate("the recovery key rotates (seq 1)", t, "recovery", "recovery0", expect="accepted")
+        cancel("a cancel whose seq is true, not 1: refused", t, "phone", True, expect="bad_cancel")
+        cancel("a cancel whose seq is the string \"1\": refused", t, "phone", "1", expect="bad_cancel")
+        cancel("the phone cancels the rotation by its seq", t, "phone", rot0, expect="accepted")
         # devices enrolled by the phone at the start: past their 72 hours from t + 73 h on
         for n in ("mac", "ipad", "mini", "air", "tab"):
             add(f"the phone enrols the {n}", t + HOUR, "phone", n, expect="accepted")
@@ -710,11 +728,21 @@ def approvers_fold_vectors() -> dict:
         add("signed 10 minutes and 1 ms after it: refused", t6 + SKEW + 1, "phone", "clockdev", now=t6,
             expect="clock")
         add("signed exactly 10 minutes before it: taken", t6 - SKEW, "phone", "clockdev", now=t6, expect="accepted")
+        # shapes a typed reader and a dict lookup could read differently: all refused
+        t7 = t6 + HOUR
+        for what, k in (("an integer", 7), ("null", None), ("a list", [kid["phone"]])):
+            step(f"a revocation whose key is {what}: refused", t7, "approvers", "approver.revoke", "phone", {"key": k},
+                 obj="approver:x", expect="unknown_key")
+        cancel("a cancel whose seq names a record that is no pending change: refused", t7, "phone", 2,
+               expect="bad_cancel")
+        cancel("a cancel whose seq is the float 1.0: not dCBOR, so no record", t7, "phone", 0,
+               float_seq=bytes.fromhex("f93c00"), expect="malformed")
         return {"about": "The approvers chain's rules every chain reader applies (docs/CIRCLES.md §8.2; PROTOCOL.md "
                          "§4; frontdesk/chains.py approver_rule). Each step is one signed change, `by` the named "
                          "key, signed at `ts` (its env.ts) and offered to a writer whose clock is `now_ms`. "
                          "`verdict` is the writer's answer (frontdesk/release_vectors.py writer_verdict, the checks "
-                         "desk-core's verify_envelope makes): \"accepted\", or the refusal's code. Replay the "
+                         "desk-core's verify_envelope makes): \"accepted\", or the refusal's code (\"malformed\": the "
+                         "record is not dCBOR, here a float, so no writer can sign it and no reader decodes it). Replay the "
                          "genesis and the records of every accepted step before it (chains.verify), settle at "
                          "`now_ms` (chains.settle_rotations), then: a signer not valid at the head or at the "
                          "approvers head it signed against is `not_approver`; a suspended signer of anything but "
@@ -732,7 +760,8 @@ def approvers_fold_vectors() -> dict:
                          "than 72 hours enrolled; a recovery-key revocation waits unless its target revoked another "
                          "less than 72 hours before; a pending revocation or rotation is in effect once "
                          "effective_ms <= the clock, and then no cancel takes it; a writer refuses |ts - now_ms| > "
-                         "10 minutes.",
+                         "10 minutes. Every seq a record names is a real integer: not a bool (true is not 1), a "
+                         "string or a float; a key is a string.",
                 "genesis_hex": w.genesis_raw.hex(), "names": {n: kid[n] for n in sorted(kid)}, "steps": out}
 
 

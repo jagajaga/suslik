@@ -263,14 +263,14 @@ def _parse_record(raw: bytes, chain: str, seq: int) -> dict:
         r = P.dcbor_decode(raw)
     except P.ProtoError as e:
         raise ChainError(f"{chain} #{seq} is not well formed: {e}") from e
-    if not isinstance(r, dict) or set(r) != RECORD_KEYS or r["v"] != P.VERSION or r["chain"] != chain \
-            or r["seq"] != seq:
+    if not isinstance(r, dict) or set(r) != RECORD_KEYS or not is_int(r["v"]) or r["v"] != P.VERSION \
+            or r["chain"] != chain or not is_int(r["seq"]) or r["seq"] != seq or not is_int(r["index"]):
         raise ChainError(f"{chain} #{seq} has the wrong fields or position")
     leaf = r["leaf"]
     if not isinstance(leaf, dict) or leaf.get("t") != "change" or leaf.get("chain") != chain:
         raise ChainError(f"{chain} #{seq} is not a change for this chain")
     if set(leaf) != {"t", "salt", "chain", "op", "obj", "base_version", "body"} or not isinstance(leaf["op"], str) \
-            or not isinstance(leaf["obj"], str) or not isinstance(leaf["base_version"], int) \
+            or not isinstance(leaf["obj"], str) or not is_int(leaf["base_version"]) or leaf["base_version"] < 0 \
             or not isinstance(leaf["body"], dict):
         raise ChainError(f"{chain} #{seq}: a change leaf is {{t, salt, chain, op, obj, base_version, body}}")
     return r
@@ -342,11 +342,20 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
             st.versions[vk] = leaf["base_version"] + 1
             rec = Record(chain, i, record_hash(r), r["prev"], env, leaf, r["index"], r["path"], r["sig"])
             if chain == "approvers" and not rec.in_batch:
-                _apply_approver(st, rec, pub_of)
+                try:
+                    _apply_approver(st, rec, pub_of)
+                except P.ProtoError as e:               # a key that is not base64url or not a point: refused
+                    raise ChainError(f"approvers #{i}: {e}") from e
             st.records[chain].append(rec)
             st.heads[chain] = rec.hash
             st.positions[chain][rec.hash] = i
     return st
+
+
+def is_int(x) -> bool:
+    """A real integer: never a bool (in Python True == 1) nor a float. Every seq, position and version a record names
+    is one, as every typed reader decodes it (PROTOCOL.md §4)."""
+    return type(x) is int
 
 
 def _acknowledged(st: State, chain: str) -> int:
@@ -411,7 +420,8 @@ def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int
             out["provisional_until"] = s.provisional_until       # a provisional device's device stays provisional
         return out
     if op == "approver.revoke":
-        x = st.approvers.get(body.get("key"))
+        k = body.get("key")
+        x = st.approvers.get(k) if isinstance(k, str) else None      # an int, null or a list names no key
         if x is None or _removed(st, x.key, ts):
             no("unknown_key", "revokes an unknown key")
         if x.kind == "recovery":
@@ -435,8 +445,11 @@ def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int
     if op == "recovery.cancel":
         if s.provisional_until > ts:
             no("provisional", "a device added through recovery cancels nothing for 72 hours")
-        rot = next((r for r in st.pending_rotations if r["seq"] == body.get("seq")), None)
-        rev = next((r for r in st.pending_revocations if r["seq"] == body.get("seq")), None)
+        seq = body.get("seq")
+        if not is_int(seq):                       # {seq: true} is no seq 1, nor is "1"
+            no("bad_cancel", "a cancel names a pending change by its seq, an integer")
+        rot = next((r for r in st.pending_rotations if r["seq"] == seq), None)
+        rev = next((r for r in st.pending_revocations if r["seq"] == seq), None)
         live = rot or rev
         if live is None or live["cancelled"] is not None or live["effective_ms"] <= ts:
             no("bad_cancel", "nothing pending to cancel")
@@ -460,7 +473,8 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
         raise ChainError(f"approvers #{i}: {e}") from e
     if op == "approver.add":
         if set(b) - {"key", "pub", "kind", "audit_wrap"} or b.get("kind") != "hardware" \
-                or P.key_id(b.get("pub", "")) != b.get("key") or b["key"] in st.approvers:
+                or not isinstance(b.get("key"), str) or not isinstance(b.get("pub"), str) \
+                or P.key_id(b["pub"]) != b["key"] or b["key"] in st.approvers:
             raise ChainError(f"approvers #{i}: a bad approver.add")
         st.approvers[b["key"]] = Approver(b["key"], b["pub"], "hardware", (i,), added_ms=rec.env["ts"],
                                           provisional_until=rule["provisional_until"])
@@ -477,18 +491,19 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
                                            "effective_ms": rule["effective_ms"], "cancelled": None})
     elif op == "component.add":
         name, pub = b.get("name"), b.get("pub")
-        if name not in P.COMPONENTS:
+        if not isinstance(name, str) or name not in P.COMPONENTS or not isinstance(pub, str):
             raise ChainError(f"approvers #{i}: unknown component")
         P.load_pub(pub)
         if pub_of(name) != pub:
             raise ChainError(f"approvers #{i}: {name}'s key is not the one it published")
         st.components[name] = pub
     elif op == "recovery.rotate":
-        new = b.get("new") or {}
-        if P.key_id(new.get("pub", "")) != new.get("key") or new.get("key") in st.approvers:
+        new = b.get("new")
+        if not isinstance(new, dict) or not isinstance(new.get("key"), str) or not isinstance(new.get("pub"), str) \
+                or P.key_id(new["pub"]) != new["key"] or new["key"] in st.approvers:
             raise ChainError(f"approvers #{i}: a bad new recovery key")
         for k in ("recovery_pub", "audit_pub"):
-            if len(P.unb64u(b.get(k, ""))) != 1216:
+            if not isinstance(b.get(k), str) or len(P.unb64u(b[k])) != 1216:
                 raise ChainError(f"approvers #{i}: {k} is not an X-Wing key")
         st.pending_rotations.append({"seq": i, "effective_ms": rec.env["ts"] + RECOVERY_DELAY_MS,
                                      "recovery_pub": b["recovery_pub"], "audit_pub": b["audit_pub"],
@@ -567,7 +582,9 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
         except (OSError, ValueError) as e:
             raise ChainError(f"{reader}'s mark for {chain} is unreadable") from e
         if m is not None:
-            seq, head = int(m["seq"]), str(m["head"])
+            if not isinstance(m, dict) or not is_int(m.get("seq")) or m["seq"] < 0 or not isinstance(m.get("head"), str):
+                raise ChainError(f"{reader}'s mark for {chain} is unreadable")
+            seq, head = m["seq"], m["head"]
             if st.seq(chain) < seq:
                 raise ChainError(f"{chain} is behind {reader}'s mark")
             here = st.records[chain][seq - 1].hash if seq else st.fingerprint

@@ -288,7 +288,7 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "b62bc8ba73a32b2ae3a11e812b6ec931f46c9bc6ecdd13aa7e9a02acf03752a1"
+APPROVERS_FOLD_SHA256 = "ab173845eb162c0fc798b8c31f554a2a413b7f1d5c7d6a246f2e210f3cca62ce"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):
@@ -346,7 +346,18 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
 
     seen = set()
     for step in vec["steps"]:
-        rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
+        try:
+            rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
+        except P.ProtoError:                       # not dCBOR (a float): no writer signs it, no replay takes it
+            assert (step["verdict"], step["on_replay"]) == ("malformed", False), step["what"]
+            path = CH.record_path(d, step["chain"], CH.verify(d).seq(step["chain"]) + 1)
+            CH.write_atomic(path, bytes.fromhex(step["record_hex"]))
+            with pytest.raises(CH.ChainError):
+                CH.verify(d)
+            os.unlink(path)
+            assert view(settled(step["now_ms"]), step["now_ms"]) == step["state"], step["what"]
+            seen.add("malformed")
+            continue
         assert (rec["env"]["ts"], rec["chain"], rec["leaf"]["op"], names[rec["env"]["key"]]) == \
             (step["ts"], step["chain"], step["op"], step["by"]), step["what"]
         assert verdict(settled(step["now_ms"]), rec, step["now_ms"]) == step["verdict"], step["what"]
@@ -364,4 +375,38 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
         seen.add(step["verdict"])
     # every refusal approver_rule and the writer can give a signed change, and the taken ones
     assert seen >= {"accepted", "clock", "not_approver", "suspended", "unknown_key", "recovery_approver", "pending",
-                    "provisional", "rotation_pending", "bad_cancel", "not_seasoned", "not_recovery"}, seen
+                    "provisional", "rotation_pending", "bad_cancel", "not_seasoned", "not_recovery", "malformed"}, seen
+
+
+@pytest.mark.parametrize("field, bad", [("seq", True), ("v", True), ("index", False)])
+def test_a_record_whose_position_is_a_bool_is_refused(owner, field, bad):
+    """A record's seq, leaf index and version are real integers: `true` is not 1 nor `false` 0 (in Python True == 1),
+    and a replay refuses the record, as every typed reader does (chains.is_int)."""
+    import chains
+    mac = P.new_key()
+    add(owner, mac)
+    add_record = CH.record_path(owner.dir, "approvers", 1)
+    with open(add_record, "rb") as f:
+        rec = P.dcbor_decode(f.read())
+    assert rec[field] == bad and chains.is_int(rec[field])
+    CH.write_atomic(add_record, P.dcbor({**rec, field: bad}))
+    with pytest.raises(CH.ChainError, match="wrong fields or position"):
+        CH.verify(owner.dir)
+
+
+def test_a_mark_whose_seq_is_not_an_integer_is_unreadable(owner):
+    """A reader's high-water mark {seq, head} names its seq by a real integer, never true, 1.0 or "1"."""
+    import json
+    st = owner.state()
+    for c in P.CHAINS:
+        CH.write_atomic(os.path.join(owner.dir, "marks", "desk-gate", f"{c}.json"),
+                        json.dumps({"seq": st.seq(c), "head": st.heads[c]}).encode())
+    assert set(CH.check_marks(owner.dir, "desk-gate", st).values()) == {"ok"}
+    path = os.path.join(owner.dir, "marks", "desk-gate", "approvers.json")
+    with open(path, encoding="utf-8") as f:
+        mark = json.load(f)
+    for bad in (True, 1.0, "0", None):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**mark, "seq": bad}, f)
+        with pytest.raises(CH.ChainError, match="unreadable"):
+            CH.check_marks(owner.dir, "desk-gate", st)
