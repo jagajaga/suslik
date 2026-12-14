@@ -19,6 +19,9 @@ openmls_traits = { version = "=0.6.0", features = ["draft-ietf-mls-pq-ciphersuit
 openmls_libcrux_crypto = { version = "=0.4.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 openmls_sqlite_storage = { version = "=0.3.0", features = ["draft-ietf-mls-pq-ciphersuites"] }
 openmls_basic_credential = { version = "=0.6.0" }
+# the sealing of frontdesk/PROTOCOL.md §6 (HPKE base mode, X-Wing 0x647a): the versions openmls_libcrux_crypto uses
+hpke-rs = { version = "=0.7.0", features = ["libcrux"] }
+hpke-rs-crypto = { version = "=0.7.0" }
 tls_codec = { version = "0.4", features = ["derive", "serde", "mls"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

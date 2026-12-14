@@ -41,6 +41,8 @@ pub trait RootSigner: Send + Sync {
     fn leaf_cert(&self, group: &[u8], sig_key: &[u8; 32], not_after: u64, approval: Option<&Value>) -> Result<Identity, Error>;
     fn cosign(&self, req: Value) -> Result<Vec<u8>, Error>;
     fn statement(&self, kind: &str, body: Value, approval: &Value) -> Result<(Value, Vec<u8>), Error>;
+    /// An approver device's copy of the pre-signed revocation, wrapped to the key-agreement key it signed for.
+    fn revocation(&self, approval: &Value) -> Result<Value, Error>;
 }
 
 fn capabilities() -> Capabilities {

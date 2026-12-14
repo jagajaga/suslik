@@ -10,6 +10,7 @@ pub mod frame;
 pub mod identity;
 pub mod labels;
 pub mod safety;
+pub mod seal;
 pub mod strict_json;
 
 /// The one suite of this release (§10.8): X-Wing (ML-KEM-768 + X25519), ChaCha20-Poly1305, SHA-256, Ed25519,

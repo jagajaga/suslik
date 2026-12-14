@@ -40,6 +40,7 @@ impl Side {
             key_dir: dir.join("signer"),
             circles_dir: dir.join("circles"),
             endpoint: endpoint.clone(),
+            sealed_dir: None,
         })
         .unwrap();
         let fp = s.fp();
@@ -135,7 +136,7 @@ pub fn node(net: &Arc<Net>, side: Side) -> Node {
     let db = side.db();
     let cfg = config(&side);
     let signer: Arc<dyn federation::mls::RootSigner> = Arc::new(LocalSigner(Mutex::new(
-        fed_signer::Signer::open(fed_signer::Config { key_dir: side.dir.join("signer"), circles_dir: side.dir.join("circles"), endpoint: side.endpoint.clone() }).unwrap(),
+        fed_signer::Signer::open(fed_signer::Config { key_dir: side.dir.join("signer"), circles_dir: side.dir.join("circles"), endpoint: side.endpoint.clone(), sealed_dir: None }).unwrap(),
     )));
     let fed = federation::service::Fed::new(cfg, db, signer, net.clone()).unwrap();
     net.routers.write().unwrap().insert(side.endpoint.clone(), federation::api::public(fed.clone()));
@@ -146,7 +147,7 @@ impl Node {
     /// Restart this Suslik's federation on the files it has now (as after a reboot or a restore).
     pub fn restart(&mut self, net: &Arc<Net>) {
         let signer: Arc<dyn federation::mls::RootSigner> = Arc::new(LocalSigner(Mutex::new(
-            fed_signer::Signer::open(fed_signer::Config { key_dir: self.side.dir.join("signer"), circles_dir: self.side.dir.join("circles"), endpoint: self.side.endpoint.clone() }).unwrap(),
+            fed_signer::Signer::open(fed_signer::Config { key_dir: self.side.dir.join("signer"), circles_dir: self.side.dir.join("circles"), endpoint: self.side.endpoint.clone(), sealed_dir: None }).unwrap(),
         )));
         self.fed = federation::service::Fed::new(config(&self.side), self.side.db(), signer, net.clone()).unwrap();
         net.routers.write().unwrap().insert(self.side.endpoint.clone(), federation::api::public(self.fed.clone()));

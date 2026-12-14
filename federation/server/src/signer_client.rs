@@ -63,6 +63,11 @@ impl<T: Call> RootSigner for T {
         r["cosig"].as_str().and_then(unb64).ok_or_else(|| Error::Signer("cosig".into()))
     }
 
+    fn revocation(&self, approval: &Value) -> Result<Value, Error> {
+        let r = self.call(json!({"op": "revocation", "approval": approval}))?;
+        Ok(json!({"wrapped": r["wrapped"], "fp": r["fp"]}))
+    }
+
     fn statement(&self, kind: &str, body: Value, approval: &Value) -> Result<(Value, Vec<u8>), Error> {
         let r = self.call(json!({"op": "statement", "kind": kind, "body": body, "approval": approval}))?;
         Ok((r["statement"].clone(), r["sig"].as_str().and_then(unb64).ok_or_else(|| Error::Signer("sig".into()))?))

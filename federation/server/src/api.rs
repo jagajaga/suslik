@@ -296,6 +296,12 @@ async fn l_dismiss(State(l): State<Local>, h: HeaderMap, Path(id): Path<String>)
     guard!(l, h);
     l.fed.dismiss_card(&id).map(|_| ok(json!({}))).unwrap_or_else(err)
 }
+/// The owner's app fetches its copy of the pre-signed revocation (CIRCLES.md §10.7): fed-signer checks the
+/// `peer.revocation` approval itself and wraps the statement to the device's own key-agreement key.
+async fn l_revocation(State(l): State<Local>, h: HeaderMap, b: Bytes) -> Response {
+    guard!(l, h);
+    jbody(&b).and_then(|v| tokio::task::block_in_place(|| l.fed.signer.revocation(&v["approval"]))).map(ok).unwrap_or_else(err)
+}
 async fn l_status(State(l): State<Local>, h: HeaderMap) -> Response {
     guard!(l, h);
     l.fed.status().map(ok).unwrap_or_else(err)
@@ -318,6 +324,7 @@ pub fn local(fed: Arc<Fed>, bearer: Vec<u8>) -> Router {
         .route("/v1/rejoin", post(l_rejoin))
         .route("/v1/rejoin/accept", post(l_accept_rejoin))
         .route("/v1/status", get(l_status))
+        .route("/v1/revocation", post(l_revocation))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(Local { fed, bearer: Arc::new(bearer) })
 }

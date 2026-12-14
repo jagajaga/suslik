@@ -44,6 +44,9 @@ pub struct Config {
     /// DATA_DIR/circles, read-only
     pub circles_dir: PathBuf,
     pub endpoint: String,
+    /// DATA_DIR/circles/keys/fed-signer, group-writable: the root key sealed to the owner's recovery key, which the
+    /// backup takes (CIRCLES.md §10.7). None: no backup of the root (tests).
+    pub sealed_dir: Option<PathBuf>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -117,6 +120,39 @@ impl Signer {
         Ok(Self { cfg, root, ledger })
     }
 
+    /// Seal the root key to the newest effective recovery key in the approvers chain and write it where the backup
+    /// reads it (`root.sealed`), when that key changed. The plain key never leaves this volume. Returns whether it
+    /// wrote. Without marks (a restore not yet accepted) it does nothing: it never seals to chains it has not accepted.
+    pub fn backup_root(&self, now_ms: i64) -> std::io::Result<bool> {
+        let Some(dir) = &self.cfg.sealed_dir else { return Ok(false) };
+        let Ok(st) = chains::load_marked(&self.cfg.circles_dir, Some(&self.cfg.key_dir.join("marks")), "fed-signer") else {
+            return Ok(false);
+        };
+        if st.marks_missing() {
+            return Ok(false);
+        }
+        let recovery = st.effective_recovery_pub(now_ms).to_owned();
+        let tag = hex::encode(h(&[recovery.as_bytes()]));
+        let path = dir.join("root.sealed");
+        if let Ok(old) = std::fs::read(&path) {
+            if serde_json::from_slice::<Value>(&old).ok().and_then(|v| v["recovery_sha256"].as_str().map(|s| s == tag)) == Some(true) {
+                return Ok(false);
+            }
+        }
+        let sealed = suslik_fedproto::seal::seal(&recovery, "root", &self.root.to_bytes()).map_err(std::io::Error::other)?;
+        // the pre-signed revocation too, so the recovery code alone can still revoke this root (CIRCLES.md §8.4)
+        let notice = serde_json::to_vec(&self.revocation_notice()?).map_err(std::io::Error::other)?;
+        let revocation = suslik_fedproto::seal::seal(&recovery, "revocation", &notice).map_err(std::io::Error::other)?;
+        let out = json!({"v": 1, "fp": self.fp(), "root": b64(&self.root_pub()), "recovery_sha256": tag, "sealed": sealed,
+                         "revocation": revocation, "at": now_ms});
+        std::fs::create_dir_all(dir)?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&out).map_err(std::io::Error::other)?)?;
+        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o640))?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(true)
+    }
+
     pub fn root_pub(&self) -> [u8; 32] {
         self.root.verifying_key().to_bytes()
     }
@@ -172,6 +208,7 @@ impl Signer {
             "leaf_cert" => self.leaf_cert(req),
             "cosign" => self.cosign(req),
             "statement" => self.statement(req),
+            "revocation" => self.revocation(req),
             _ => no("unknown op"),
         }?;
         self.save()?;
@@ -413,6 +450,37 @@ impl Signer {
         let bytes = dcbor::encode(&full).map_err(|e| Refusal(e.to_string()))?;
         let sig = self.root.sign(&labels::with_label(label, &bytes));
         Ok(json!({"statement": full, "sig": b64(&sig.to_bytes())}))
+    }
+}
+
+impl Signer {
+    /// The pre-signed revocation (CIRCLES.md §10.7): "this root is revoked, no successor", signed once and kept, so
+    /// every device holds the same one. The notice body peers take at `/federation/v1/notice`, as is.
+    pub fn revocation_notice(&self) -> std::io::Result<Value> {
+        let path = self.cfg.key_dir.join("revocation.json");
+        if let Ok(b) = std::fs::read(&path) {
+            return serde_json::from_slice(&b).map_err(std::io::Error::other);
+        }
+        let signed = json!({"v": 1, "kind": "revoked", "root": b64(&self.root_pub()), "fp": self.fp(), "ts": now_ms()});
+        let bytes = dcbor::encode(&signed).map_err(std::io::Error::other)?;
+        let sig = self.root.sign(&labels::with_label(labels::REVOCATION, &bytes));
+        let notice = json!({"kind": "revoked", "signed": signed, "sig": b64(&sig.to_bytes())});
+        write_private(&path, &serde_json::to_vec(&notice).map_err(std::io::Error::other)?)?;
+        Ok(notice)
+    }
+
+    /// An approver device asks for its copy: `peer.revocation {agree_pub}`, signed by that device, names the
+    /// key-agreement key it is wrapped to, so no relay can swap in its own key and read or fire it.
+    fn revocation(&mut self, req: &Value) -> Result<Value, Refusal> {
+        let w = req.get("approval").ok_or(Refusal("approval".into()))?;
+        let (a, _) = self.approved(w, &["peer.revocation"])?;
+        let body = a.change("peer.revocation").map_err(|e| Refusal(e.to_string()))?.body().clone();
+        let agree = body.get("agree_pub").and_then(Value::as_str).ok_or(Refusal("agree_pub".into()))?;
+        let notice = self.revocation_notice().map_err(|e| Refusal(e.to_string()))?;
+        let pt = serde_json::to_vec(&notice).map_err(|e| Refusal(e.to_string()))?;
+        let wrapped = suslik_fedproto::seal::wrap_p256(agree, suslik_fedproto::seal::REVOCATION_WRAP_INFO, &pt)
+            .map_err(|e| Refusal(e.to_string()))?;
+        Ok(json!({"wrapped": wrapped, "fp": self.fp()}))
     }
 }
 

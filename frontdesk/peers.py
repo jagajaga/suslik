@@ -368,6 +368,18 @@ def accept_rejoin(ctx, body):
     return 200, out
 
 
+def revocation(ctx, body):
+    """This device's copy of the pre-signed revocation (CIRCLES.md §10.7): peer.revocation {agree_pub}, signed by the
+    device whose key-agreement key it names, is an approval only (never appended). fed-signer wraps the statement to
+    that key, so neither desk-core nor the gateway can read or fire it."""
+    signed = _signed(body)
+    checked = ctx.verify_envelope(signed, {"peer.revocation"})
+    agree = _one(checked, "peer.revocation")["body"].get("agree_pub")
+    if not isinstance(agree, str) or not re.fullmatch(r"[A-Za-z0-9_-]{87}", agree):
+        raise HttpError(400, "bad_request", "agree_pub is a P-256 key, SEC1 uncompressed, base64url")
+    return 200, _call("POST", "/v1/revocation", {"approval": signed})
+
+
 def _started(fn):
     """Every route makes sure the receive loop runs (desk-core calls start() at mount; this is the backstop)."""
     def h(ctx, body):
@@ -385,6 +397,7 @@ ROUTES = [(m, p, _started(f)) for m, p, f in (
     ("POST", "/v1/peers/cards/:id/dismiss", dismiss_card),
     ("POST", "/v1/peers/rejoin", rejoin),
     ("POST", "/v1/peers/rejoin/accept", accept_rejoin),
+    ("POST", "/v1/peers/revocation", revocation),
     ("GET", "/v1/peers/:fp/safety", safety),
     ("POST", "/v1/peers/:fp/verify", verify),
     ("POST", "/v1/peers/:fp/bind", bind),

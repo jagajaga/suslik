@@ -27,7 +27,7 @@ fn kit() -> Kit {
     let dir = std::env::temp_dir().join(format!("fed-signer-{}", rand::random::<u64>()));
     let draft_check = testkeys::approver(50);
     let mut w = Writer::new_with_components(&dir.join("circles"), json!({"draft-check": b64(&testkeys::sec1(&draft_check))}));
-    let s = Signer::open(Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into() }).unwrap();
+    let s = Signer::open(Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into(), sealed_dir: None }).unwrap();
     let peer_root = SigningKey::from_bytes(&[33; 32]);
     let peer_fp = root_fingerprint(&peer_root.verifying_key().to_bytes());
     w.append("askers", "root.pin", &s.fp(), json!({}));
@@ -145,7 +145,7 @@ fn co_signs_an_approved_ask_for_exactly_that_peer_and_body() {
 fn nothing_is_signed_for_a_root_the_owner_did_not_pin() {
     let dir = std::env::temp_dir().join(format!("fed-signer-nopin-{}", rand::random::<u64>()));
     let mut w = Writer::new(&dir.join("circles"));
-    let mut s = Signer::open(Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into() }).unwrap();
+    let mut s = Signer::open(Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into(), sealed_dir: None }).unwrap();
     w.append("askers", "root.pin", &"e".repeat(64), json!({}));
     first_run(&dir.join("circles"), &mut w, "fed-signer");
     let a = w.approval("changes", "peer.invite", "pr", json!({}));
@@ -265,4 +265,51 @@ fn statements_carry_what_the_owner_approved() {
                        "body": {"group": b64(&[2; 32]), "old_leaf": 1, "ts": ts, "nonce": "abd"}});
     assert!(refused(k.s.handle(&other)).contains("group"));
     assert!(refused(k.s.handle(&json!({"op": "statement", "kind": "root.rotate", "body": {}, "approval": {}}))).contains("not supported"));
+}
+
+#[test]
+fn the_root_is_sealed_to_the_recovery_key_once_the_chains_are_accepted() {
+    let dir = std::env::temp_dir().join(format!("fed-signer-{}", rand::random::<u64>()));
+    let mut w = Writer::new(&dir.join("circles"));
+    let cfg = || Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into(), sealed_dir: Some(dir.join("sealed")) };
+    let s = Signer::open(cfg()).unwrap();
+    // a first start: no marks yet, so nothing is sealed to chains nobody accepted
+    assert!(!s.backup_root(1).unwrap());
+    assert!(!dir.join("sealed/root.sealed").exists());
+    w.append("askers", "root.pin", &s.fp(), json!({}));
+    first_run(&dir.join("circles"), &mut w, "fed-signer");
+    assert!(s.backup_root(1).unwrap());
+    let out: Value = serde_json::from_slice(&std::fs::read(dir.join("sealed/root.sealed")).unwrap()).unwrap();
+    assert_eq!(out["fp"], json!(s.fp()));
+    let seed = suslik_fedproto::seal::open(&Writer::recovery_seed(), "root", out["sealed"].as_str().unwrap()).unwrap();
+    let key = SigningKey::from_bytes(&seed.try_into().unwrap());
+    assert_eq!(key.verifying_key().to_bytes(), s.root_pub(), "the recovery code restores this very root");
+    // and the recovery code alone can still revoke it
+    let rev = suslik_fedproto::seal::open(&Writer::recovery_seed(), "revocation", out["revocation"].as_str().unwrap()).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&rev).unwrap(), s.revocation_notice().unwrap());
+    // unchanged recovery key: not rewritten; a lost file is written again
+    assert!(!s.backup_root(2).unwrap());
+    std::fs::remove_file(dir.join("sealed/root.sealed")).unwrap();
+    assert!(s.backup_root(3).unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_device_gets_the_one_revocation_wrapped_to_the_key_it_signed_for() {
+    let mut k = kit();
+    let v: Value = serde_json::from_str(include_str!("../../vectors/revocation-wrap.json")).unwrap();
+    let scalar: [u8; 32] = hex::decode(v["scalar_hex"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let a = k.w.approval("changes", "peer.revocation", "revocation:device", json!({"agree_pub": v["agree_pub"]}));
+    let out = k.s.handle(&json!({"op": "revocation", "approval": a})).unwrap();
+    let pt = suslik_fedproto::seal::open_p256(&scalar, suslik_fedproto::seal::REVOCATION_WRAP_INFO, out["wrapped"].as_str().unwrap()).unwrap();
+    let notice: Value = serde_json::from_slice(&pt).unwrap();
+    assert_eq!(notice, k.s.revocation_notice().unwrap());
+    assert_eq!(notice["signed"]["kind"], json!("revoked"));
+    let sig: [u8; 64] = unb64(notice["sig"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let msg = suslik_fedproto::labels::with_label(suslik_fedproto::labels::REVOCATION, &dcbor::encode(&notice["signed"]).unwrap());
+    assert!(ed25519_verify(&k.s.root_pub(), &msg, &sig));
+    // the same approval cannot be used twice, and nothing comes without one
+    assert!(refused(k.s.handle(&json!({"op": "revocation", "approval": a}))).contains("already used"));
+    let other = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    assert!(refused(k.s.handle(&json!({"op": "revocation", "approval": other}))).contains("peer.revocation"));
 }

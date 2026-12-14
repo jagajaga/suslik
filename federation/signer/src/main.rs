@@ -5,6 +5,8 @@
 //!   FED_SIGNER_KEY_DIR   its own volume: the plain root key and its ledger (default /var/lib/fed-signer)
 //!   CIRCLES_DIR          DATA_DIR/circles, read-only but for marks/fed-signer (default /circles)
 //!   FEDERATION_ENDPOINT  this Suslik's https://…/federation/v1, the only endpoint it certifies
+//!   FED_SIGNER_SEALED_DIR  where the root key sealed to the owner's recovery key goes, for the backup
+//!                        (default /sealed; empty: none)
 
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
@@ -30,6 +32,7 @@ fn main() {
         key_dir: env("FED_SIGNER_KEY_DIR", "/var/lib/fed-signer").into(),
         circles_dir: env("CIRCLES_DIR", "/circles").into(),
         endpoint: std::env::var("FEDERATION_ENDPOINT").unwrap_or_default(),
+        sealed_dir: Some(env("FED_SIGNER_SEALED_DIR", "/sealed")).filter(|d| !d.is_empty()).map(Into::into),
     };
     let signer = match fed_signer::Signer::open(cfg) {
         Ok(s) => s,
@@ -48,6 +51,22 @@ fn main() {
     // federation runs as the same group: owner and group may connect, nobody else
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660));
     let signer = Arc::new(Mutex::new(signer));
+    // the sealed root follows the newest effective recovery key (a rotation takes effect after 24 h, a restore after
+    // the owner accepts the heads): checked now and every ten minutes
+    {
+        let s = signer.clone();
+        std::thread::spawn(move || loop {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            if let Ok(g) = s.lock() {
+                match g.backup_root(now) {
+                    Ok(true) => eprintln!("fed-signer: root sealed to the recovery key"),
+                    Ok(false) => {}
+                    Err(e) => eprintln!("fed-signer: sealing the root: {e}"),
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(600));
+        });
+    }
     for conn in listener.incoming().flatten() {
         let s = signer.clone();
         std::thread::spawn(move || fed_signer::serve_conn(&s, conn));

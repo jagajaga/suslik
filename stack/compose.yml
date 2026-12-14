@@ -996,10 +996,13 @@ services:
       FEDERATION_ENDPOINT: https://${FEDERATION_PUBLIC_NAME:-federation-name-not-set.invalid}/federation/v1
       FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
       FED_SIGNER_KEY_DIR: /var/lib/fed-signer
+      FED_SIGNER_SEALED_DIR: /sealed
       CIRCLES_DIR: /circles
     volumes:
       - fed_signer_key:/var/lib/fed-signer
       - fed_signer_sock:/run/fed-signer
+      # the root key sealed to the owner's recovery key: the one copy of it the backup takes
+      - ${DATA_DIR}/federation/root-sealed:/sealed
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log:/circles/log:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
@@ -1027,7 +1030,7 @@ services:
     read_only: true
     environment:
       FEDERATION_ENDPOINT: https://${FEDERATION_PUBLIC_NAME:-federation-name-not-set.invalid}/federation/v1
-      FED_PUBLIC_LISTEN: ${STACK_NET:-10.213.7}.236:8460
+      FED_PUBLIC_LISTEN: ${STACK_NET:-10.213.7}.237:8460
       FED_LOCAL_LISTEN: ${STACK_NET:-10.213.7}.228:8461
       FED_LOCAL_BEARER_FILE: /keys/federation-local/bearer
       FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
@@ -1056,14 +1059,15 @@ services:
       - ALL
     mem_limit: 512m
     pids_limit: 128
+    # desk-egress (module circles, which federation requires) is not a dependency: a profile set without it stays a
+    # valid project, and federation keeps its outbox until the proxy answers
     depends_on:
       - fed-signer
-      - desk-egress
     networks:
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.228
       desk-public:
-        ipv4_address: ${STACK_NET:-10.213.7}.236
+        ipv4_address: ${STACK_NET:-10.213.7}.237
 
   # desk-egress (docs/CIRCLES.md §4): the front desk's and federation's only way out. stack/cxegress/proxy.py in its
   # static mode: one bearer per client, each with its own allowlist; every resolved address must be public, and the
