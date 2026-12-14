@@ -21,6 +21,7 @@ Prints `key=value` lines for $GITHUB_OUTPUT:
     visual     the setup page's screens the browsers job pictures (setup.yml): "all", or the screens a
                pull request's changes can move, plus the smoke screens (VISUAL_SMOKE); see VISUAL_SCREENS
     install    true/false   the from-scratch install test, quick profile (install.yml)
+    federation true/false   the federation/ workspace: clippy and tests, RFC 9420 vectors, two Susliks end to end (federation.yml)
     images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
 
 The publish guards (`make guard`: gitleaks on the exported tree, pins, licences), gitleaks on the new commits and `make lint` are not decided here: they run on
@@ -49,6 +50,10 @@ pull request, not the last push; a moved file counts at its old path and its new
 A pull request that changes only docs and site/ runs no unit shards: site/ is read by no Python test
 (tests/test_ci_changes.py keeps it so), and the docs only by the tests DOCS_TESTS finds, which run in one
 job. Every push to main and the nightly run run all of them.
+
+The federation job runs for federation/, the wire vectors it is held to (frontdesk/vectors/), the frontdesk code and
+test owner its end-to-end driver signs with, its own scripts (tests/federation_kat.sh, tests/federation-e2e/) and its
+workflow.
 
 The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check),
 under tests/setup-e2e/ (its page job drives
@@ -98,6 +103,10 @@ INSTALL_PREFIXES = ("install", "scripts/install", "scripts/stack", "scripts/e2e-
 COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env", "connectors/engine/", "scripts/connectors_run.py",
                     "tests/test_cx_sandbox_live.py", "tests/fixtures/connectors/hostile/")
 GO_PREFIXES = ("telegram-backup/tools/",)
+# What federation.yml builds, holds to and drives (federation/Cargo.toml includes the vectors; the e2e signs with the
+# frontdesk code and its test owner).
+FEDERATION_PREFIXES = ("federation/", "frontdesk/vectors/", ".github/workflows/federation.yml", "tests/federation_kat.sh",
+                       "tests/federation-e2e/", "frontdesk/proto.py", "frontdesk/chains.py", "tests/frontdesk_kit.py")
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
 HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json")
 # The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:
@@ -227,7 +236,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     if changed is None:
         return {"pythons": PYTHONS, "shards": SHARD_SPECS, "pytests": "", "gateway": True, "meetings": True,
                 "compose": True, "go": True, "setup": True, "harness": True, "site": True, "install": True,
-                "images": [], "visual": "all"}
+                "federation": True, "images": [], "visual": "all"}
     areas = {area(p) for p in changed}
     ci = any(p in CI_FILES for p in changed)
     built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
@@ -251,6 +260,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "harness": ci or any(p.startswith(HARNESS_PREFIXES) for p in changed),
         "site": ci or "site" in areas,
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
+        "federation": any(p.startswith(FEDERATION_PREFIXES) for p in changed),
         "images": images,
         "visual": visual(changed),
     }
@@ -326,7 +336,7 @@ def main(argv: list[str]) -> int:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, the {len(p['pytests'].split())} test files that read the changed docs |\n")
             else:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, {len(p['shards'])} shards each |\n")
-            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install"):
+            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install", "federation"):
                 f.write(f"| {key} | {'yes' if p[key] else 'no'} |\n")
             f.write(f"| images | {', '.join(i['name'] for i in p['images']) or 'none'} |\n")
             if p["setup"]:

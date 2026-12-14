@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The two-Suslik test's public edge (tests/federation-e2e/run.py): one Caddy terminates TLS for both invented names
+# with its own internal CA, whose root each federation trusts through FED_EXTRA_CA_FILE. Every answer is logged
+# with its size: the driver checks each one is a multiple of 8 KiB (federation/server/src/api.rs PAD).
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+(edge) {
+	tls internal
+	log {
+		output stdout
+		format json
+	}
+}
+
+fed.alex.test {
+	import edge
+	reverse_proxy alex-fed:8460
+}
+
+fed.dana.test {
+	import edge
+	reverse_proxy dana-fed:8460
+}

@@ -7,7 +7,7 @@
 # pins, licences), gitleaks on the new commits.
 # The rest only when the pull request touches it (scripts/ci-changes.py decides, and says what
 # and why in the run's summary): the unit tests in shards (a change of docs and site/ alone runs only the tests
-# that read its docs, in one job), the suslik/ suites (suslik.yml), `make compose`, `make go`, the landing page
+# that read its docs, in one job), the suslik/ suites (suslik.yml), federation/ (federation.yml), `make compose`, `make go`, the landing page
 # (site), the setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and
 # scan of each changed image.
 # A push to main runs all of it but the images and the setup page's full set of screenshots: it pictures the
@@ -74,6 +74,7 @@ jobs:
       setup: ${{ steps.plan.outputs.setup }}
       harness: ${{ steps.plan.outputs.harness }}
       install: ${{ steps.plan.outputs.install }}
+      federation: ${{ steps.plan.outputs.federation }}
       images: ${{ steps.plan.outputs.images }}
       visual: ${{ steps.plan.outputs.visual }}
     steps:
@@ -417,6 +418,14 @@ jobs:
       gateway: ${{ needs.changes.outputs.gateway == 'true' }}
       meetings: ${{ needs.changes.outputs.meetings == 'true' }}
 
+  # federation/ (Suslik-to-Suslik over MLS): its Rust lints and tests, openmls against the RFC 9420 vectors, and two
+  # Susliks end to end, when the pull request touches it (federation.yml).
+  federation:
+    name: federation
+    needs: changes
+    if: needs.changes.outputs.federation == 'true'
+    uses: ./.github/workflows/federation.yml
+
   # The landing page (site/): its tests and its build, then the built page in Chromium at a phone's, a laptop's and
   # a wide screen's width (site/test/browser.mjs). Light, so it takes no browsers slot: one Chromium on two cores
   # for under a minute, in the runners' own slice.
@@ -545,7 +554,7 @@ jobs:
   verdict:
     name: CI verdict
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always()
-    needs: [changes, lint, guard, harness, history, unit, compose, go, site, suslik, setup, install, image]
+    needs: [changes, lint, guard, harness, history, unit, compose, go, site, suslik, federation, setup, install, image]
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 5
     steps:

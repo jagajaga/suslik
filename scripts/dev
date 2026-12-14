@@ -28,6 +28,12 @@
 #                               no network, no npm install)
 #   scripts/dev setup-e2e dry   the same harness, all four scenarios, against its fakes (no network)
 #   scripts/dev setup-e2e run ARGS  the real run (tests/setup-e2e/bin/run.mjs ARGS)
+#   scripts/dev federation [rust|kat|e2e]
+#                               the federation/ workspace (docs/CIRCLES.md §10): clippy (-D warnings) and its tests in
+#                               the pinned Rust image (federation/Dockerfile's builder); openmls's RFC 9420 vectors
+#                               (tests/federation_kat.sh); two Susliks end to end (tests/federation-e2e/run.py, needs
+#                               $PYTHON with `cryptography`); all three when no part is given. Capped at FEDERATION_CPUS
+#                               (default 4) and FEDERATION_MEMORY (8g); the cargo cache in FEDERATION_CARGO_DIR
 #   scripts/dev ci              lint + test + compose (what a pull request must pass)
 #
 # Tools that are not on PATH run from pinned images (TOOLS below); nothing is installed.
@@ -291,6 +297,35 @@ cmd_setup_page() {
   node setup/build.mjs
 }
 
+# federation/: clippy and the tests, in the image federation/Dockerfile builds with, as this machine's user (nothing
+# root-owned is left), the sources read-only.
+cmd_federation() {
+  local part="${1:-all}"
+  case "$part" in rust|kat|e2e|all) ;; *) echo "dev: federation [rust|kat|e2e]" >&2; exit 2 ;; esac
+  if [ "$part" = rust ] || [ "$part" = all ]; then
+    local image cache="${FEDERATION_CARGO_DIR:-$ROOT/federation/target/dev-cargo}"
+    image="$(sed -n 's/^FROM \(rust:[^ ]*@sha256:[0-9a-f]\{64\}\) AS build$/\1/p' federation/Dockerfile)"
+    [ -n "$image" ] || { echo "dev: no pinned rust builder in federation/Dockerfile" >&2; exit 1; }
+    mkdir -p "$cache/home" "$cache/target"
+    step "federation: clippy -D warnings and cargo test, in $image"
+    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm --name "federation-rust-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}" \
+      --cpus "${FEDERATION_CPUS:-4}" --memory "${FEDERATION_MEMORY:-8g}" --user "$(id -u):$(id -g)" -e HOME=/tmp \
+      -e CARGO_HOME=/cargo/home -e CARGO_TARGET_DIR=/cargo/target -e CARGO_BUILD_JOBS="${FEDERATION_CPUS:-4}" -e CARGO_TERM_COLOR=never \
+      -v "$ROOT/federation:/w/federation:ro" -v "$ROOT/frontdesk:/w/frontdesk:ro" -v "$cache:/cargo" -w /w/federation "$image" sh -ec '
+        rustup component add clippy
+        cargo clippy --all-targets --locked -- -D warnings
+        cargo test --locked'
+  fi
+  if [ "$part" = kat ] || [ "$part" = all ]; then
+    step "federation: openmls's RFC 9420 vectors (tests/federation_kat.sh)"
+    tests/federation_kat.sh
+  fi
+  if [ "$part" = e2e ] || [ "$part" = all ]; then
+    step "federation: two Susliks end to end (tests/federation-e2e/run.py)"
+    "$PYTHON" tests/federation-e2e/run.py
+  fi
+}
+
 cmd_e2e() {
   if [ "${1:-}" = full ]; then export E2E_FULL=1; fi
   scripts/e2e-install-test.sh
@@ -324,6 +359,7 @@ case "${1:-}" in
   compose) cmd_compose ;;
   go) cmd_go ;;
   suslik) shift; cmd_suslik "$@" ;;
+  federation) shift; cmd_federation "$@" ;;
   setup-page) cmd_setup_page ;;
   setup-e2e) shift; cmd_setup_e2e "$@" ;;
   e2e) shift; cmd_e2e "$@" ;;

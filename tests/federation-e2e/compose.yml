@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Two Suslik instances, alex and dana, talking end to end (docs/CIRCLES.md §16.5 "Two stacks"): each with its own
+# fed-signer, federation and circles directory. tests/federation-e2e/run.py writes the chains as each owner's app
+# would, starts this, drives both local interfaces and tears it all down. Never run by hand without it: every
+# name, path and label comes from its environment.
+#
+#   E2E_RUN      suffix of every container and network name (CI: <run id>-<attempt>)
+#   E2E_LABEL    the suslik.ci label (CI: the run id), so the box's janitor knows whose they are
+#   E2E_IMAGE    the federation image (federation/Dockerfile), E2E_UID / E2E_GID who runs it
+#   E2E_DIR      the scratch directory: each side's circles, signer, state and keys; Caddy's data
+#   CADDY_IMAGE, PYTHON_IMAGE   pinned like the stack's
+#
+# Networks: federation is on internal networks only, as in the stack. It reaches the other Suslik only through
+# `egress` (an HTTP CONNECT proxy, DESK_EGRESS_URL), which sends both names to Caddy; Caddy terminates TLS with
+# `tls internal` and reaches each federation's public listener on that side's own network. fed-signer has no
+# network at all. `desk` is the only container with published ports (the loopback, ports of the host's choosing):
+# the driver reaches each local interface and Caddy through it, as desk-core would.
+
+x-common: &common
+  user: "${E2E_UID:?}:${E2E_GID:?}"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+  labels:
+    suslik.ci: "${E2E_LABEL:?}"
+
+x-signer: &signer
+  <<: *common
+  image: "${E2E_IMAGE:?}"
+  entrypoint: ["/usr/local/bin/fed-signer"]
+  network_mode: none
+  read_only: true
+  healthcheck:
+    test: ["CMD", "/usr/local/bin/fed-signer", "--check"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+x-fed: &fed
+  <<: *common
+  image: "${E2E_IMAGE:?}"
+  read_only: true
+  healthcheck:
+    test: ["CMD", "/usr/local/bin/federation", "--check"]
+    interval: 2s
+    timeout: 4s
+    retries: 60
+  tmpfs: [/tmp]
+
+x-fed-env: &fed-env
+  FED_PUBLIC_LISTEN: 0.0.0.0:8460
+  FED_LOCAL_LISTEN: 0.0.0.0:8461
+  FED_LOCAL_BEARER_FILE: /keys/local
+  FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
+  CIRCLES_DIR: /circles
+  MLS_DURABLE_DIR: /state/durable
+  MLS_SECRETS_DIR: /state/secrets
+  FED_TIP_PATH: /state/tip/tip.json
+  DESK_EGRESS_URL: http://egress:3128
+  DESK_EGRESS_TOKEN_FILE: /keys/egress
+  FED_EXTRA_CA_FILE: /caddy/caddy/pki/authorities/local/root.crt
+  # short timings: deliver at once, hold at once
+  FED_SLOT_S: "0"
+  FED_SLOT_MIN_S: "0"
+  FED_HELD_MS: "0"
+  RUST_LOG: info
+
+services:
+  alex-signer:
+    <<: *signer
+    container_name: "fede2e-alex-signer-${E2E_RUN:?}"
+    environment:
+      FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
+      FED_SIGNER_KEY_DIR: /signer
+      CIRCLES_DIR: /circles
+      FEDERATION_ENDPOINT: https://fed.alex.test/federation/v1
+    volumes:
+      - "${E2E_DIR:?}/alex/circles:/circles:ro"
+      - "${E2E_DIR:?}/alex/signer:/signer"
+      - "${E2E_DIR:?}/alex/sock:/run/fed-signer"
+
+  dana-signer:
+    <<: *signer
+    container_name: "fede2e-dana-signer-${E2E_RUN:?}"
+    environment:
+      FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
+      FED_SIGNER_KEY_DIR: /signer
+      CIRCLES_DIR: /circles
+      FEDERATION_ENDPOINT: https://fed.dana.test/federation/v1
+    volumes:
+      - "${E2E_DIR:?}/dana/circles:/circles:ro"
+      - "${E2E_DIR:?}/dana/signer:/signer"
+      - "${E2E_DIR:?}/dana/sock:/run/fed-signer"
+
+  alex-fed:
+    <<: *fed
+    container_name: "fede2e-alex-fed-${E2E_RUN:?}"
+    environment:
+      <<: *fed-env
+      FEDERATION_ENDPOINT: https://fed.alex.test/federation/v1
+    depends_on:
+      alex-signer: { condition: service_healthy }
+      caddy: { condition: service_healthy }
+      egress: { condition: service_started }
+    volumes:
+      - "${E2E_DIR:?}/alex/circles:/circles"
+      - "${E2E_DIR:?}/alex/sock:/run/fed-signer"
+      - "${E2E_DIR:?}/alex/state:/state"
+      - "${E2E_DIR:?}/alex/keys:/keys:ro"
+      - "${E2E_DIR:?}/caddy:/caddy:ro"
+    networks: [alex-desk, alex-public]
+
+  dana-fed:
+    <<: *fed
+    container_name: "fede2e-dana-fed-${E2E_RUN:?}"
+    environment:
+      <<: *fed-env
+      FEDERATION_ENDPOINT: https://fed.dana.test/federation/v1
+    depends_on:
+      dana-signer: { condition: service_healthy }
+      caddy: { condition: service_healthy }
+      egress: { condition: service_started }
+    volumes:
+      - "${E2E_DIR:?}/dana/circles:/circles"
+      - "${E2E_DIR:?}/dana/sock:/run/fed-signer"
+      - "${E2E_DIR:?}/dana/state:/state"
+      - "${E2E_DIR:?}/dana/keys:/keys:ro"
+      - "${E2E_DIR:?}/caddy:/caddy:ro"
+    networks: [dana-desk, dana-public]
+
+  caddy:
+    # not *common: the image's binary carries the file capability to bind 443, which no-new-privileges refuses
+    user: "${E2E_UID:?}:${E2E_GID:?}"
+    restart: "no"
+    labels:
+      suslik.ci: "${E2E_LABEL:?}"
+    image: "${CADDY_IMAGE:?}"
+    container_name: "fede2e-caddy-${E2E_RUN:?}"
+    environment:
+      XDG_DATA_HOME: /data
+      XDG_CONFIG_HOME: /data/config
+    volumes:
+      - "./Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "${E2E_DIR:?}/caddy:/data"
+    healthcheck:
+      test: ["CMD", "test", "-s", "/data/caddy/pki/authorities/local/root.crt"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    networks: [edge, alex-public, dana-public]
+
+  egress:
+    <<: *common
+    image: "${PYTHON_IMAGE:?}"
+    container_name: "fede2e-egress-${E2E_RUN:?}"
+    read_only: true
+    command: ["python3", "-I", "-u", "/relay/relay.py", "connect", "0.0.0.0:3128",
+              "--token", "alex=/keys/alex-egress", "--token", "dana=/keys/dana-egress",
+              "--map", "fed.alex.test=caddy:443", "--map", "fed.dana.test=caddy:443"]
+    volumes:
+      - "./relay.py:/relay/relay.py:ro"
+      - "${E2E_DIR:?}/alex/keys/egress:/keys/alex-egress:ro"
+      - "${E2E_DIR:?}/dana/keys/egress:/keys/dana-egress:ro"
+    networks: [alex-desk, dana-desk, edge]
+
+  desk:
+    <<: *common
+    image: "${PYTHON_IMAGE:?}"
+    container_name: "fede2e-desk-${E2E_RUN:?}"
+    read_only: true
+    command: ["python3", "-I", "-u", "/relay/relay.py", "forward",
+              "18461=alex-fed:8461", "28461=dana-fed:8461", "10443=caddy:443"]
+    volumes:
+      - "./relay.py:/relay/relay.py:ro"
+    ports:
+      - "127.0.0.1::18461"
+      - "127.0.0.1::28461"
+      - "127.0.0.1::10443"
+    networks: [host, alex-desk, dana-desk, edge]
+
+networks:
+  alex-desk:
+    name: "fede2e-alex-desk-${E2E_RUN:?}"
+    internal: true
+    labels: { suslik.ci: "${E2E_LABEL:?}" }
+  dana-desk:
+    name: "fede2e-dana-desk-${E2E_RUN:?}"
+    internal: true
+    labels: { suslik.ci: "${E2E_LABEL:?}" }
+  alex-public:
+    name: "fede2e-alex-public-${E2E_RUN:?}"
+    internal: true
+    labels: { suslik.ci: "${E2E_LABEL:?}" }
+  dana-public:
+    name: "fede2e-dana-public-${E2E_RUN:?}"
+    internal: true
+    labels: { suslik.ci: "${E2E_LABEL:?}" }
+  edge:
+    name: "fede2e-edge-${E2E_RUN:?}"
+    internal: true
+    labels: { suslik.ci: "${E2E_LABEL:?}" }
+  host:
+    name: "fede2e-host-${E2E_RUN:?}"
+    labels: { suslik.ci: "${E2E_LABEL:?}" }
