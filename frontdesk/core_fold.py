@@ -161,6 +161,7 @@ def _askers(v: View, rec) -> None:
         a = Asker(aid, b.get("person"), b.get("token_sha256"), b.get("expires_at", 0), b.get("fingerprint"), rec.seq)
         if old is not None:
             a.creds, a.nonces = old.creds, old.nonces
+            a.suspended = old.suspended                    # a re-invite lifts no suspension: only suspend on:false
         v.askers[aid] = a
         return
     if op == "asker.peer":
@@ -188,8 +189,8 @@ def _askers(v: View, rec) -> None:
             a.revoked = True
             for c in a.creds:
                 a.creds[c] = "revoked"
-    elif op == "asker.suspend":
-        a.suspended = bool(b.get("on"))
+    elif op == "asker.suspend" and isinstance(b.get("on"), bool):   # without `on` it is malformed: no change
+        a.suspended = b["on"]
 
 
 def _changes(v: View, rec) -> None:

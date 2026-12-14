@@ -998,3 +998,67 @@ def test_one_shared_vector_gives_the_fingerprint_every_reader_shows_or_pins():
     assert v["fingerprint"] != P.hx(raw)
     assert v["records"][0]["committed_hex"] and P.dcbor_decode(bytes.fromhex(v["records"][0]["committed_hex"]))[
         "prev"] == v["fingerprint"]
+
+
+def _reinvite(kit):
+    import os
+
+    import proto as P
+    s, out = kit.call("POST", "/v1/askers/invites", kit.signed([
+        ("askers", "asker.invite", kit.asker, {"asker": kit.asker, "person": kit.person,
+                                                "token_sha256": P.hx(os.urandom(16)), "expires_at": NOW + 7 * 86400_000,
+                                                "fingerprint": kit.owner.state().fingerprint})]))
+    assert s == 200, out
+
+
+def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
+    """The askers fold every reader shares (fd-release's askers-fold vectors): asker.suspend without `on` is
+    malformed and changes nothing; a re-invite keeps a suspension; only `on: false` lifts it."""
+    kit.setup_person()
+
+    def suspended():
+        return kit.desk.view().askers[kit.asker].suspended
+    kit.owner.commit("askers", "asker.suspend", kit.asker, {"asker": kit.asker})
+    assert suspended() is False                                       # malformed: no `on`
+    kit.owner.commit("askers", "asker.suspend", kit.asker, {"asker": kit.asker, "on": True})
+    assert suspended() is True
+    kit.owner.commit("askers", "asker.suspend", kit.asker, {"asker": kit.asker})
+    assert suspended() is True                                        # still malformed, still no change
+    _reinvite(kit)
+    assert suspended() is True
+    kit.owner.commit("askers", "asker.suspend", kit.asker, {"asker": kit.asker, "on": False})
+    assert suspended() is False
+
+
+def test_after_a_reset_no_device_of_the_old_genesis_counts(kit):
+    """§9.1: after --reset-approvers the chains start again from a new genesis; a device confirmed under the old
+    one is not named by the new chain, so its asks are refused until it is invited and registered again, and then
+    it is only pending (unconfirmed) until the owner confirms it anew."""
+    import os
+
+    import assertion as AS
+    import core_routes as RT
+    import frontdesk_core_kit as K
+    from core_desk import Desk
+    from frontdesk_kit import Owner
+    kit.setup_person()
+    old_sha = AS.cred_sha256(kit.cred_pub)
+    assert kit.desk.view().device_state(kit.asker, old_sha) == "confirmed"
+    for sub in ("anchor", "log"):                                       # what genesis.login(reset=True) does
+        os.rename(os.path.join(kit.dir, sub), os.path.join(kit.dir, f"{sub}-before-reset"))
+    kit.owner = Owner(kit.dir, components=K.COMPONENTS, now_ms=NOW - 3600_000)
+    kit.owner.clock = kit.clock
+    for c in ("desk-core", "day-signer", "desk-export"):
+        K._write_key(kit.dir, c, kit.owner.comp_keys[c])
+    kit.desk = Desk(kit.dir, host=K.HOST, llm=kit.llm, clock=kit.clock)  # circles.db and its creds stay
+    kit.router, kit.gate = RT.owner_router(kit.desk), RT.gate_router(kit.desk)
+    assert kit.desk.view().askers == {}
+    _, s, out = kit.ask()
+    assert s == 403, out                                                # the old genesis's device counts for nothing
+    _reinvite(kit)
+    kit.owner.commit("askers", "asker.pending", kit.asker, {"asker": kit.asker, "cred_sha256": old_sha})
+    assert kit.desk.view().device_state(kit.asker, old_sha) == "pending"   # registered again: unconfirmed
+    a, s, out = kit.ask()
+    assert s == 200, out
+    kit.desk.process_pending()
+    assert "unconfirmed_device" in [x["code"] for x in kit.card(a)[0]["risk"]]

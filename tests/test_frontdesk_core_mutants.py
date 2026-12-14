@@ -200,6 +200,11 @@ MUTANTS = [
      "remember_is_the_widen"),
     ("a Remember for another ask", "core_decide.py", ' or wb.get("from_ask") != ask_id:', ":", REVIEW,
      "remember_is_the_widen"),
+    ("a re-invite lifts a suspension", "core_fold.py", "            a.suspended = old.suspended", "            pass",
+     REVIEW, "suspension_lasts"),
+    ("a suspend without on suspends or lifts", "core_fold.py",
+     'elif op == "asker.suspend" and isinstance(b.get("on"), bool):', 'elif op == "asker.suspend":', REVIEW,
+     "suspension_lasts"),
     # a re-invite brings back no device the revoke cut off
     ("a revoke of the asker leaves its devices", "core_fold.py",
      '            for c in a.creds:\n                a.creds[c] = "revoked"', "            pass", REVIEW, "reinvite"),
