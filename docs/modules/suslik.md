@@ -118,6 +118,7 @@ every other install runs with.
 | `SUSLIK_MEMORY_IMPORT_AI` | who pays for the memory import: `subscription` or `api-key` | told by the owner's cap |
 | `SUSLIK_TRACE_EVENTS` | `1`: streaming timings and sizes in the log | off |
 | `SUSLIK_BOT_PORT`, `OPENCLAW_AGENT_ID` | the bot's notifications listener, the OpenClaw agent | `8002`, `main` |
+| `EXPERIMENTAL_OF_DATA_DIR`, `EXPERIMENTAL_OF_ASSISTANT_DIR`, `EXPERIMENTAL_OF_PROJECT`, `EXPERIMENTAL_GATEWAY_PORT` | this install is an experimental instance beside a main one on the same machine: the main instance's `DATA_DIR`, assistant home and compose project (read-only, and its live-call check), and the loopback port of this gateway. Only memgraph, graph-tools and the gateway run, the graph is loaded from the main instance's snapshot, and the gateway serves the experimental apps (docs/CHANNELS.md, `scripts/experimental.py`) | a normal install |
 
 **The front door's network.** With `SUSLIK_AUTH_NETWORK` set, the front door joins none of the stack's networks:
 the stack's services join its network instead, with every start and recreate, so a reboot or a recreated proxy

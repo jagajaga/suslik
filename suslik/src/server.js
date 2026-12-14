@@ -349,7 +349,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   // Digital Asset Links: the app's release certificate (link handling; SUSLIK_ANDROID_CERT_SHA256 overrides it) and,
   // for passkeys, SUSLIK_APP_CERT_SHA256.
   app.get('/.well-known/assetlinks.json', async () => [
-    ...assetLinks(config.androidCertSha256),
+    ...assetLinks(config.androidCertSha256, { experimental: config.appReleases.channel === 'experimental' }),
     ...(config.appCertSha256.length ? [{
       relation: ['delegate_permission/common.get_login_creds'],
       target: { namespace: 'android_app', package_name: config.appPackage, sha256_cert_fingerprints: config.appCertSha256 },
@@ -365,7 +365,8 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
 
   // The QR code's landing page: static, never reads or spends the code (a link preview must not).
   app.get('/pair', async (req, reply) => {
-    const { html, styleHash } = pairPage({ origin: config.publicOrigin, code: req.query?.code, userAgent: req.headers['user-agent'] });
+    const { html, styleHash } = pairPage({ origin: config.publicOrigin, code: req.query?.code, userAgent: req.headers['user-agent'],
+      experimental: config.appReleases.channel === 'experimental', basePath: config.basePath });
     return reply
       .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
       .header('Referrer-Policy', 'no-referrer')

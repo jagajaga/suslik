@@ -21,6 +21,12 @@ ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 
 if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else COMPOSE=(docker-compose); fi
 
+# An experimental instance beside a main one (docs/CHANNELS.md): refuse settings under which it could write anything
+# of the main instance's, or a compose too old for its settings fragment (stack/optional/suslik).
+if [ -n "${EXPERIMENTAL_OF_DATA_DIR:-}" ] && [ "${1:-}" != image-name ]; then
+  python3 "$ROOT/scripts/experimental.py" check-settings "$("${COMPOSE[@]}" version --short 2>/dev/null || true)" || exit 1
+fi
+
 # Where the stack's own images come from. Build: the local names, whatever else is set.
 # Pull: the registry's names; the tag is IMAGE_TAG, else the release tag this checkout is
 # at (a git tag, or v<VERSION> in a release tarball), else `latest`.

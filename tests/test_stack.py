@@ -326,9 +326,19 @@ def test_update_touches_only_the_settings_derived_keys():
 yaml = pytest.importorskip("yaml")
 
 
+class _ComposeLoader(yaml.SafeLoader):
+    """Compose's merge tags (`!override`, `!reset`) read as their plain value."""
+
+
+for _tag in ("!override", "!reset"):
+    _ComposeLoader.add_constructor(_tag, lambda loader, node: (
+        loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
+        else loader.construct_mapping(node) if isinstance(node, yaml.MappingNode) else loader.construct_scalar(node)))
+
+
 def _compose(rel):
     with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        return yaml.load(f, Loader=_ComposeLoader)   # noqa: S506 (a SafeLoader)
 
 
 STACK = _compose("stack/compose.yml")
@@ -1165,6 +1175,8 @@ def test_each_optional_piece_is_its_settings_and_touches_only_its_modules_servic
     for profile, pieces in OPTIONAL.items():
         assert pieces, profile
         for key, piece in pieces.items():
+            if key == EXPERIMENTAL:
+                continue                                  # a whole side instance: its own test below
             text = open(os.path.join(ROOT, "stack", "optional", profile, f"{key}.yml"), encoding="utf-8").read()
             front_door = key == "SUSLIK_AUTH_NETWORK"
             assert set(piece) <= {"services", "networks"}, key
@@ -1185,6 +1197,45 @@ def test_each_optional_piece_is_its_settings_and_touches_only_its_modules_servic
                 "${SUSLIK_FCM_DIR:-/fcm}", "")), key                          # no other setting decides it
             for net in piece.get("networks", {}).values():
                 assert net["external"] is True, key                           # a network of the host's, never one made here
+
+
+# The experimental instance beside a main one (docs/CHANNELS.md): one piece that makes the stack a side instance.
+EXPERIMENTAL = "EXPERIMENTAL_OF_DATA_DIR"
+EXPERIMENTAL_RUNS = {"memgraph", "graph-tools", "suslik-gateway"}
+
+
+def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_data_only_read_only():
+    piece = OPTIONAL["suslik"][EXPERIMENTAL]
+    text = open(os.path.join(ROOT, "stack", "optional", "suslik", f"{EXPERIMENTAL}.yml"), encoding="utf-8").read()
+    svcs = piece["services"]
+    # every service that would start with the module on (no profile, or one scripts/stack switches on with it) is
+    # switched off by a profile nothing switches on, but the three; !override, so a profile it had does not stay
+    would_start = {n for n, s in SERVICES.items() if not set(s.get("profiles", [])) - {"suslik", "embedder", "public"}}
+    off = {n for n, s in svcs.items() if s.get("profiles") == ["experimental-off"]}
+    assert would_start - off == EXPERIMENTAL_RUNS and off <= set(SERVICES) and not off & EXPERIMENTAL_RUNS
+    assert text.count('profiles: !override ["experimental-off"]') == 1
+    for name in EXPERIMENTAL_RUNS:
+        svc = svcs[name]
+        for volume in svc.get("volumes", []):
+            # the main instance's directories are read-only; what is written is this instance's own DATA_DIR
+            if "EXPERIMENTAL_OF_" in volume:
+                assert volume.endswith(":ro"), volume
+            else:
+                assert volume.startswith("${DATA_DIR:?}/") and not volume.endswith(":ro"), volume
+        # caps without swap, and the kernel takes these first if the machine runs out of memory
+        assert svc["oom_score_adj"] == 1000 and "cpus" in svc, name
+        assert svc["memswap_limit"] == svc.get("mem_limit", SERVICES[name].get("mem_limit")), name
+        for port in svc.get("ports", []):
+            assert port.startswith("127.0.0.1:"), port
+        assert "networks" not in svc, name                          # never a network of the main instance's
+    # this Memgraph writes no durability file: the snapshot it loads is the main instance's, read-only
+    flags = svcs["memgraph"]["command"]
+    for flag in ("--storage-wal-enabled=false", "--storage-snapshot-interval-sec=0", "--storage-snapshot-on-exit=false",
+                 "--data-recovery-on-startup=true"):
+        assert flag in flags, flag
+    assert svcs["memgraph"]["volumes"] == ["${EXPERIMENTAL_OF_DATA_DIR:?}/memgraph/data/snapshots:/var/lib/memgraph/snapshots:ro"]
+    assert svcs["suslik-gateway"]["environment"]["SUSLIK_APP_CHANNEL"] == "experimental"
+    assert set(piece) == {"services", "x-off"} and f"`{EXPERIMENTAL}`" in SUSLIK_DOC and _example_value(EXPERIMENTAL) == ""
 
 
 def test_the_front_door_reaches_its_upstreams_on_its_own_network_under_the_names_it_proxies_to():

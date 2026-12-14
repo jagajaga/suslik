@@ -1,0 +1,234 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The experimental channel (docs/CHANNELS.md): the branch `experimental` is main plus the features under trial.
+#
+#   sync     daily (and by hand): merges main into experimental, with a merge commit, in the scratch branch
+#            experimental-sync, and starts test.yml on it as a pull request onto experimental would run. A merge
+#            that conflicts moves nothing: an issue names the files.
+#   advance  that test run passed: experimental moves to the merged commit (a fast forward, never forced), if it
+#            has not moved meanwhile; the build follows in the same run (a push made with this run's token starts
+#            no workflow).
+#   build    a green push to experimental (test.yml's run on it), or advance, or by hand: every image of the stack
+#            for linux/amd64, scanned and pushed by digest (images.yml with release exp-N), and the pre-release exp-N
+#            at that commit with images.lock, experimental.json and SHA256SUMS. Never "latest"; no updater of a
+#            stable or upstream server takes an exp- tag. Only the newest KEEP experimental releases are kept.
+#
+# A workflow_run runs this file as main has it, in main's context: every job checks out the experimental commit it
+# was given, never github.sha.
+name: experimental
+
+on:
+  workflow_run:
+    workflows: [test]
+    types: [completed]
+    branches: [experimental, experimental-sync]
+  schedule:
+    - cron: "40 5 * * *"   # after the nightly test run has had its slot
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "Build and publish the head of experimental now (unticked: merge main into it)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One at a time, in order: a sync, its advance and the builds never overtake each other.
+concurrency:
+  group: experimental
+  cancel-in-progress: false
+
+env:
+  KEEP: "15"
+
+jobs:
+  plan:
+    name: what to do
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    timeout-minutes: 5
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      sha: ${{ steps.plan.outputs.sha }}
+    steps:
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BUILD: ${{ inputs.build }}
+          RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_RESULT: ${{ github.event.workflow_run.conclusion }}
+          RUN_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          action=none sha=
+          case "$EVENT" in
+            schedule) action=sync ;;
+            workflow_dispatch)
+              if [ "$BUILD" = true ]; then
+                action=build sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/experimental" --jq .object.sha)"
+              else action=sync; fi ;;
+            workflow_run)
+              # only this repository's own runs, only green ones
+              if [ "$RUN_REPO" = "$GITHUB_REPOSITORY" ] && [ "$RUN_RESULT" = success ]; then
+                if [ "$RUN_BRANCH" = experimental ] && [ "$RUN_EVENT" = push ]; then action=build sha="$RUN_SHA"; fi
+                if [ "$RUN_BRANCH" = experimental-sync ] && [ "$RUN_EVENT" = workflow_dispatch ]; then action=advance sha="$RUN_SHA"; fi
+              fi ;;
+          esac
+          [ -z "$sha" ] || [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit: $sha" >&2; exit 1; }
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Experimental: **$action** ${sha:0:12}" >> "$GITHUB_STEP_SUMMARY"
+
+  sync:
+    name: merge main into experimental
+    needs: plan
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.plan.outputs.action == 'sync'
+    timeout-minutes: 15
+    permissions:
+      contents: write   # the scratch branch experimental-sync
+      actions: write    # starts test.yml on it
+      issues: write     # names a merge that conflicts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: experimental
+          persist-credentials: false
+          fetch-depth: 0          # main's history, for the merge
+      - name: Merge, push the scratch branch, start the tests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch -q origin main
+          base="$(git rev-parse HEAD)"
+          if git merge-base --is-ancestor origin/main HEAD; then
+            echo "experimental already has main" >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge -q --no-ff --no-edit -m "chore(experimental): merge main" origin/main; then
+            files="$(git diff --name-only --diff-filter=U | head -50 | while read -r f; do printf -- '- %s\n' "$f"; done)"
+            git merge --abort
+            title="experimental: main does not merge cleanly"
+            body="$(printf 'Merging main (%s) into experimental (%s) conflicts in:\n\n%s\n\nResolve it in a pull request onto experimental (docs/CHANNELS.md).' \
+              "$(git rev-parse --short origin/main)" "$(git rev-parse --short "$base")" "$files")"
+            n="$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')"
+            if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
+            echo "main conflicts with experimental: $files" >&2
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          # the scratch branch is this workflow's alone: replaced each time
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push -f "https://github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/experimental-sync"
+          body=$(python3 -c 'import json, sys; print(json.dumps({"ref": "experimental-sync", "inputs": {"base": sys.argv[1]}}))' "$base")
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/test.yml/dispatches" -d "$body"
+          echo "merged main into experimental as $(git rev-parse HEAD); test.yml runs on experimental-sync" >> "$GITHUB_STEP_SUMMARY"
+
+  advance:
+    name: move experimental to the tested merge
+    needs: plan
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.plan.outputs.action == 'advance'
+    timeout-minutes: 10
+    permissions:
+      contents: write   # the fast forward of experimental
+    outputs:
+      moved: ${{ steps.move.outputs.moved }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - id: move
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch -q origin experimental
+          # only the merge made from experimental as it still is: a fast forward, never forced
+          if [ "$(git rev-parse "$SHA^1")" != "$(git rev-parse origin/experimental)" ]; then
+            echo "experimental moved since the merge; the next sync starts over" >> "$GITHUB_STEP_SUMMARY"
+            echo "moved=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push "https://github.com/$GITHUB_REPOSITORY.git" "$SHA:refs/heads/experimental"
+          echo "moved=true" >> "$GITHUB_OUTPUT"
+          echo "experimental is now ${SHA:0:12} (main merged in, tested)" >> "$GITHUB_STEP_SUMMARY"
+
+  images:
+    name: the experimental images
+    needs: [plan, advance]
+    # a caller runs no step itself: images.yml's own self-hosted jobs carry the guard (scripts/check_workflows.py)
+    if: ${{ !cancelled() && github.repository_owner == 'jagajaga' && (needs.plan.outputs.action == 'build' || needs.advance.outputs.moved == 'true') }}
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+      packages: write        # push the images by digest (images.yml's build job)
+      id-token: write        # sign their attestations
+      attestations: write
+    with:
+      release: exp-${{ github.run_number }}
+      ref: ${{ needs.plan.outputs.sha }}
+      cached: true           # from the build cache, like an upstream build
+
+  release:
+    name: publish exp-${{ github.run_number }}
+    needs: [plan, images]
+    runs-on: [self-hosted, suslik-linux]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.images.result == 'success'
+    timeout-minutes: 15
+    permissions:
+      contents: write   # the pre-release exp-N and its tag; deleting the oldest experimental ones
+    env:
+      TAG: exp-${{ github.run_number }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: The images' digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+      - name: images.lock, experimental.json, SHA256SUMS
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/exp" && rm -rf "$out" && mkdir -p "$out"
+          # every image this commit builds, each by digest (else it fails)
+          python3 scripts/images_lock.py make "$RUNNER_TEMP/digests" > "$out/images.lock"
+          python3 -c 'import json, os, sys; json.dump({"tag": os.environ["TAG"], "commit": os.environ["SHA"], "platform": "linux/amd64"}, sys.stdout)' > "$out/experimental.json"
+          (cd "$out" && sha256sum images.lock experimental.json > SHA256SUMS && sha256sum -c SHA256SUMS)
+          echo "OUT=$out" >> "$GITHUB_ENV"
+      - name: Publish the pre-release (never latest)
+        run: |
+          set -euo pipefail
+          notes="Experimental build of \`${SHA:0:12}\` (docs/CHANNELS.md): images for linux/amd64 by digest. Not for installs."
+          gh release create "$TAG" --target "$SHA" --prerelease --latest=false --title "Experimental ${TAG#exp-}" \
+            --notes "$notes" "$OUT/images.lock" "$OUT/experimental.json" "$OUT/SHA256SUMS"
+          tagged="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)"
+          [ "$tagged" = "$SHA" ] || { echo "tag $TAG is $tagged, not $SHA" >&2; exit 1; }
+          echo "Published **$TAG** at \`${SHA:0:12}\`." >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep only the newest experimental releases
+        run: |
+          set -euo pipefail
+          gh release list --limit 1000 --json tagName,isPrerelease \
+            --jq '.[] | select(.isPrerelease) | .tagName | select(test("^exp-[0-9]+$"))' \
+            | sort -t- -k2 -n -r | tail -n "+$((KEEP + 1))" | while read -r old; do
+              gh release delete "$old" --yes --cleanup-tag
+              echo "removed $old" >> "$GITHUB_STEP_SUMMARY"
+            done

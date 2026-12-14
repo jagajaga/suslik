@@ -25,7 +25,7 @@ name: test
 
 on:
   push:
-    branches: [main]
+    branches: [main, experimental]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -526,9 +526,11 @@ jobs:
           tags: scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}
           labels: suslik.ci=${{ github.run_id }}
           provenance: false
-          # read the cache images.yml writes on main; a pull request writes none (it would only
-          # push main's layers out of the repository's cache)
-          cache-from: type=gha,scope=${{ matrix.image.name }}-amd64
+          # read the cache images.yml writes on main (and for experimental builds); a pull request writes none (it
+          # would only push main's layers out of the repository's cache)
+          cache-from: |
+            type=gha,scope=${{ matrix.image.name }}-amd64
+            type=gha,scope=${{ matrix.image.name }}-exp
       - name: Scan with Trivy
         env:
           BASE: ${{ matrix.image.base }}
