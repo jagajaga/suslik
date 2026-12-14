@@ -106,10 +106,18 @@ function takeFragment() {
     save(store);
     return;
   }
-  store.fingerprint = inv.fingerprint;
-  store.asker = inv.asker;
-  if (!store.usedTokens?.includes(inv.token)) {
+  // The asker id: a link pins it only where nothing is pinned yet (a first visit, or storage lost: the old link
+  // restores the pin). Once pinned, a link naming another asker under the same fingerprint re-pins it only if its
+  // token is fresh and its passkey then registers (register): a used or forged link changes nothing here.
+  const fresh = !store.usedTokens?.includes(inv.token);
+  if (!store.fingerprint || !store.asker) {
+    store.fingerprint = inv.fingerprint;
+    store.asker = inv.asker;
+  }
+  if (fresh) {
     store.invite = inv.token;
+    if (inv.asker !== store.asker) store.inviteAsker = inv.asker;
+    else delete store.inviteAsker;
     if (inv.name) store.inviteName = inv.name;           // the link's word only: shown as such, until a session
     else delete store.inviteName;
   }
@@ -185,6 +193,10 @@ async function register() {
   const pub = L.sec1FromSpki(c.response.getPublicKey());
   const r = await api("POST", "/v1/webauthn/register", { invite: token, nonce: opt.doc.nonce, ...credJSON(c) });
   if (r.status !== 200) return fail(why(r.status, "link_dead"));
+  if (store.inviteAsker) {
+    store.asker = store.inviteAsker;                     // a fresh link for another asker, now registered
+    delete store.inviteAsker;
+  }
   if (store.pendingInvite) {
     store.fingerprint = store.pendingInvite.fingerprint;
     store.asker = store.pendingInvite.asker;

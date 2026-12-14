@@ -231,6 +231,9 @@ class Stand(G.Handler):
         elif what == "advance":
             w.clock.t += float(body.get("seconds", 0))
             w.gate.tick()
+        elif what == "invite":                           # a fresh invite for another asker: its link's fragment
+            tok = w.invite(body["asker"], body["person"])
+            out = {"fragment": f"#i={body['asker']}&t={P.b64u(tok)}&f={w.owner.state().fingerprint}"}
         elif what == "owner_name":                       # the owner signs another display name
             w.owner.commit("release", "owner.name", "owner.name", {"name": body["name"], "lang": "en"})
         elif what == "words":
