@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // lib.js's plural(lang, n) against the plural vectors (CLDR cardinal rules, integers; en one/other, ru one/few/many),
 // what it does with a language it has no rule for, and mutants of its rules, each of which a vector must catch.
-// The vectors are a local copy until desk-core's shared frontdesk/plural_vectors.json is vendored here.
+// The vectors are frontdesk/plural_vectors.json, the ones desk-core's words are checked against too.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import * as L from "../../stack/public/asker/lib.js";
 
 const LIB = new URL("../../stack/public/asker/lib.js", import.meta.url);
-const VECTORS = JSON.parse(readFileSync(new URL("./plural_vectors.json", import.meta.url)));
+const VECTORS = JSON.parse(readFileSync(new URL("../../frontdesk/plural_vectors.json", import.meta.url)));
 
 function wrong(lib) {
   const out = [];
