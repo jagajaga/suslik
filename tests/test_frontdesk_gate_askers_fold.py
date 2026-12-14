@@ -16,8 +16,17 @@ import chains as CH  # noqa: E402
 import gate as G  # noqa: E402
 import proto as P  # noqa: E402
 
-with open(os.path.join(ROOT, "frontdesk", "vectors", "askers-fold.json"), encoding="utf-8") as f:
+VECTOR = os.path.join(ROOT, "frontdesk", "vectors", "askers-fold.json")
+# the vector as fd-release made it (wip/askers-fold-on-core at 7748ce82), byte for byte: a re-vendor changes this pin
+VECTOR_SHA256 = "9c01d810b8e9ce84dd2f29343c4149e5dde9d431d0dc834a0a671a7f3c1c82b5"
+with open(VECTOR, encoding="utf-8") as f:
     VEC = json.load(f)
+
+
+def test_the_vector_is_the_one_every_reader_shares():
+    import hashlib
+    with open(VECTOR, "rb") as f:
+        assert hashlib.sha256(f.read()).hexdigest() == VECTOR_SHA256
 
 
 def device(v: G.View, asker: str, cred: str) -> str:
@@ -72,11 +81,11 @@ def test_a_repeated_asker_peer_keeps_the_suspension(tmp_path):
     o = Owner(str(tmp_path))
     peer = {"person": "pe_kim", "root": "ab" * 32}
     o.commit("askers", "asker.peer", "as_kim", peer)
-    o.commit("askers", "asker.suspend", "suspend:as_kim", {"asker": "as_kim", "on": True})
+    o.commit("askers", "asker.suspend", "as_kim", {"asker": "as_kim", "on": True})
     for _ in range(2):
         o.commit("askers", "asker.peer", "as_kim", peer)
         assert "as_kim" in G.fold(CH.verify(str(tmp_path))).suspended_askers
-    o.commit("askers", "asker.suspend", "suspend:as_kim", {"asker": "as_kim", "on": False})
+    o.commit("askers", "asker.suspend", "as_kim", {"asker": "as_kim", "on": False})
     assert "as_kim" not in G.fold(CH.verify(str(tmp_path))).suspended_askers
 
 

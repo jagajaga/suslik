@@ -259,7 +259,9 @@ def fold(st: CH.State) -> View:
     creds_of: dict = {}                                 # asker -> the creds the chain has named for it
     for rec in st.records["askers"]:
         b, op = rec.body, rec.op
-        asker = b.get("asker")
+        # an asker.peer's obj is the asker (its body is {person, root}); every other op names her in its body, and
+        # none is keyed by its obj
+        asker = rec.leaf.get("obj") if op == "asker.peer" else b.get("asker")
         if not isinstance(asker, str):
             continue
         cred = b.get("cred_sha256")
@@ -276,6 +278,12 @@ def fold(st: CH.State) -> View:
                 v.persons[asker] = b["person"]
             v.revoked_askers.discard(asker)             # a re-invite after a revoke starts the person again
             v.invited_at[asker] = max(v.invited_at.get(asker, 0), rec.env["ts"])
+        elif op == "asker.peer":
+            # a peer asker (federation), said again as a re-pin does: back like a re-invite, her devices of before
+            # still revoked and her suspension kept. She never signs in here (no invite token)
+            if isinstance(b.get("person"), str):
+                v.persons[asker] = b["person"]
+            v.revoked_askers.discard(asker)
         elif op in ("asker.pending", "asker.confirm"):
             if isinstance(cred, str):
                 creds_of.setdefault(asker, set()).add(cred)

@@ -385,9 +385,15 @@ MUTANTS += [(what, file, text, repl, FOLD) for what, file, text, repl in [
      '            if True:\n                (v.suspended_askers.add if b.get("on") else'),
     ("an invite whose obj is another asker taken", "gate.py",
      "            if rec.leaf.get(\"obj\") != asker:\n                continue", "            if False:\n                continue"),
-    ("a repeated asker.peer lifts the suspension", "gate.py", '        asker = b.get("asker")\n',
-     '        asker = b.get("asker")\n'
-     '        if op == "asker.peer":\n            v.suspended_askers.discard(rec.leaf.get("obj"))\n'),
+    ("a repeated asker.peer lifts the suspension", "gate.py",
+     "            v.revoked_askers.discard(asker)\n        elif op in (\"asker.pending\", \"asker.confirm\"):",
+     "            v.revoked_askers.discard(asker)\n            v.suspended_askers.discard(asker)\n"
+     "        elif op in (\"asker.pending\", \"asker.confirm\"):"),
+    ("a repeated asker.peer leaves a whole-asker revoke", "gate.py",
+     "                v.persons[asker] = b[\"person\"]\n            v.revoked_askers.discard(asker)\n        elif op in",
+     "                v.persons[asker] = b[\"person\"]\n        elif op in"),
+    ("a peer asker unknown to the fold", "gate.py",
+     '        asker = rec.leaf.get("obj") if op == "asker.peer" else b.get("asker")', '        asker = b.get("asker")'),
     ("a re-invite lifts the suspension", "gate.py",
      "            v.revoked_askers.discard(asker)             # a re-invite",
      "            v.suspended_askers.discard(asker)\n            v.revoked_askers.discard(asker)             # a re-invite"),
