@@ -328,7 +328,7 @@ mod tests {
     fn front_desk_messages_are_all_one_size() {
         let held = Frame { kind: Kind::AskHeld, id: new_id(), re: Some(new_id()), to: None, at: 1, body: json!({}), cosig: None };
         let closed = Frame { kind: Kind::AskClosed, ..held.clone() };
-        let answer = Frame { kind: Kind::Answer, body: json!({"text": "ж".repeat(ANSWER_MAX_CHARS)}), cosig: Some(vec![2; 64]), ..held.clone() };
+        let answer = Frame { kind: Kind::Answer, body: json!({"text": "é".repeat(ANSWER_MAX_CHARS)}), cosig: Some(vec![2; 64]), ..held.clone() };
         // the largest answer: 1,800 four-byte characters still fits
         let big = Frame { body: json!({"text": "𝔸".repeat(ANSWER_MAX_CHARS)}), ..answer.clone() };
         for f in [ask("when are you free?"), held, closed, answer, big] {
