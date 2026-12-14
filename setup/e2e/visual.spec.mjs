@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The page's pixels at 360, 768, 1280 and 1920 px wide. Every state is screenshotted (normal and
-// contrast-stretched 8x around the floor colour) into test-results/visual/ for a person to look
-// at, and checked for what a person would otherwise have to catch: banding in the background,
+// The page's pixels at 360, 768, 1280 and 1920 px wide. Every state is screenshotted screen by screen, as a
+// person scrolling sees it (normal and contrast-stretched 8x around the floor colour; <state>-<width>-s<n>.png,
+// or <state>-<width>.png for a page of one screen) into test-results/visual/ for a person to look at, and checked for what a person would otherwise have to catch: banding in the background,
 // clipped glyphs, a card built by hand, and long strings that run off a phone screen.
 // The background runs with motion and WebGL (software GL in headless Chromium), as users see it.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { doneStatus, mockAll, mockKeyChecks, status } from './mock/providers.mjs';
 import { bareBlocks, decodePng, edgeSharpness, encodePng, meanFlatRun, medianFlatRun, stretch } from './lib/pixels.mjs';
+import { nextScreenTop, screenName, tallViewportProblem } from './lib/screens.mjs';
 
 const PAGE = 'suslik-setup.html';
 // SETUP_VISUAL_WIDTHS: other widths for a person's look (e.g. "375 768 1280 1920"); CI takes these.
@@ -62,10 +63,22 @@ async function holdMotion(page) {
       held.push(cb);
       return 0;
     };
+    // endless CSS animations (look.css's drift under the glass) are held with the frames, and played again on release
+    const paused = new Set();
     window.__releaseMotion = () => new Promise((resolve) => {
       const queued = held ?? [];
       held = null;
+      for (const a of paused) a.play();
+      paused.clear();
       for (const cb of queued) raf(cb);
+      raf(() => raf(() => resolve()));
+    });
+    // still again after the background moved (shoot(): every screen shows the same live frame, at no GPU cost)
+    window.__holdMotionAgain = () => new Promise((resolve) => {
+      held = held ?? [];
+      for (const a of document.getAnimations()) {
+        if (a.effect?.getComputedTiming().iterations === Infinity && a.playState === 'running') { a.pause(); paused.add(a); }
+      }
       raf(() => raf(() => resolve()));
     });
   });
@@ -73,6 +86,16 @@ async function holdMotion(page) {
 
 async function releaseMotion(page) {
   await page.evaluate(() => window.__releaseMotion?.());
+}
+
+// A few frames of motion, then still again: the state's pictures show a live frame of the background, and neither the
+// checks nor the pictures wait behind frames of software GL piled up while it ran free (at 1920 px the first two
+// pictures waited 33 s for them, 14 Dec 2026).
+async function stepMotion(page) {
+  await page.evaluate(async () => {
+    await window.__releaseMotion?.();
+    await window.__holdMotionAgain?.();
+  });
 }
 
 // Step 1 with an Anthropic key, then step 2 with a name (steps.js). fillAi stops on step 2;
@@ -474,25 +497,41 @@ const STATES = {
 async function shoot(page, name) {
   mkdirSync(OUT, { recursive: true });
   await page.mouse.move(0, 0); // no hover state in the pictures
-  // The whole page in one picture: a viewport as tall as the page, so the live background is laid
-  // out for all of it, as a person scrolling sees it (a full-page capture shows the still aurora
-  // under the page below the first screen; the test after the banding ones checks that).
-  const size = page.viewportSize();
-  for (let i = 0; i < 3; i++) {
-    const tall = await page.evaluate(() => document.documentElement.scrollHeight);
-    if (tall <= page.viewportSize().height) break;
-    await page.setViewportSize({ width: size.width, height: tall });
-    await page.waitForTimeout(500);
+  // As a person scrolling sees the page: one picture per screen, at the screen's height, the live background
+  // fixed and drawn for that screen (lib/screens.mjs; never a viewport grown to the page's height). The background
+  // has been moving since the test reached its state; it holds still for the pictures, so every screen shows the
+  // same live frame (as a quick scroll does) and no picture waits behind frames of software GL. The pictures are
+  // <name>-s1, -s2, ... from the top; a page of one screen keeps <name>.
+  const screen = viewport(page.viewportSize().width);
+  const live = await page.evaluate(() => document.querySelector('body > canvas') !== null);
+  const shots = [];
+  await page.evaluate(() => window.__holdMotionAgain?.());
+  for (let top = 0; top !== null;) {
+    const problem = tallViewportProblem(page.viewportSize().height, screen.height, live);
+    if (problem) throw new Error(`${name}: ${problem}`);
+    // each screen from its own top, at once (no smooth scroll); a field filled earlier had scrolled the page
+    const at = await page.evaluate((y) => {
+      window.scrollTo({ top: y, behavior: 'instant' });
+      const c = document.querySelector('body > canvas');
+      return { y: window.scrollY, bottom: document.documentElement.scrollHeight - window.innerHeight,
+               canvas: c ? JSON.stringify(c.getBoundingClientRect()) : null };
+    }, top);
+    expect(at.y, `${name}: scrolled to ${top}`).toBe(Math.min(top, Math.max(0, at.bottom)));
+    const started = Date.now();
+    shots.push({ ...at, png: await page.screenshot({ animations: 'allow' }), seconds: (Date.now() - started) / 1000 });
+    top = nextScreenTop(at.y, screen.height, at.bottom);
   }
-  // From the top: a field filled at the short viewport scrolled the page, and the page can still
-  // be a few pixels taller than the grown viewport (its padding is in vh), so that scroll stayed
-  // and cut the top of the picture (the mascot's head at y = 2 on the cloud form at 360).
-  await page.evaluate(() => window.scrollTo(0, 0));
-  const png = await page.screenshot({ animations: 'allow' });
-  await page.setViewportSize(size);
-  writeFileSync(join(OUT, `${name}.png`), png);
-  const img = decodePng(png);
-  writeFileSync(join(OUT, `${name}-x8.png`), encodePng({ ...img, rgba: stretch(img.rgba) }));
+  await page.evaluate(() => { window.scrollTo({ top: 0, behavior: 'instant' }); return window.__releaseMotion?.(); });
+  for (const [i, shot] of shots.entries()) {
+    const file = screenName(name, i + 1, shots.length);
+    writeFileSync(join(OUT, `${file}.png`), shot.png);
+    const img = decodePng(shot.png);
+    writeFileSync(join(OUT, `${file}-x8.png`), encodePng({ ...img, rgba: stretch(img.rgba) }));
+  }
+  // one line per state and width in the log: what each picture took (a slow one is the first sign of a regression)
+  console.log(`pictures ${name}: ${shots.length} screen(s) of ${screen.height} px, ${shots.map((x) => x.seconds.toFixed(1)).join(' ')} s`);
+  // the fixed background in the same place on every screen
+  expect(new Set(shots.map((x) => x.canvas)).size, `${name}: the background moved between screens`).toBe(1);
 }
 
 // Problems with text in the page as it is now: clipped by its own box, by an overflow: hidden
@@ -669,7 +708,7 @@ for (const [state, reach] of Object.entries(STATES)) {
       await page.setViewportSize(viewport(width));
       await holdMotion(page);
       await reach(page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       if (browserName === 'chromium') await shoot(page, `${state}-${width}`);
       // Soft: a clipped glyph and a hand-built card are reported together, neither hides the other.
@@ -719,7 +758,7 @@ for (const state of ['progress', 'refused', 'silent', 'signin', 'deleted']) {
       await page.setViewportSize({ width, height: 780 });
       await holdMotion(page);
       await STATES[state](page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       await expect(page.locator('.progress-steps li').first()).toBeVisible();
       if (browserName === 'chromium') await shoot(page, `${state}-steps-${width}`);
@@ -772,7 +811,7 @@ for (const width of [320, 360]) {
       await page.setViewportSize({ width, height: 780 });
       await holdMotion(page);
       await STATES[state](page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       // open every collapsed section, so the paths in it are laid out and measured too
       await page.evaluate(() => { for (const d of document.querySelectorAll('details')) d.open = true; });
