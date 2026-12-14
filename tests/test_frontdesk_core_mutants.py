@@ -14,6 +14,7 @@ FD = ROOT / "frontdesk"
 CORE, PEERS, GEN, LLM = ("test_frontdesk_core.py", "test_frontdesk_core_peers.py", "test_frontdesk_genesis.py",
                          "test_frontdesk_llm.py")
 REVIEW = "test_frontdesk_core_review.py"           # imports the core and peers tests' helpers: copied with the kits
+ENTRY = "test_frontdesk_entrypoints.py"           # desk-core, desk-llm and the proxy's entry points
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS)
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
 # and those that read the docs or the backup descriptions beside frontdesk/
@@ -243,6 +244,23 @@ MUTANTS = [
     ("no_approval's line missing from the shared words", "core_words.json",
      '  "reason.no_approval": "{person}: автоответы начнутся после того, как вы отправите один стандартный ответ.",\n',
      "", REVIEW, "only_sends_carry"),
+    # each entry point binds its own interface address only, answers --check, and reads only its SETTINGS
+    ("a wildcard listen address is taken", "fdhttp.py", '    if host.strip("[]") in WILDCARDS or not port.isdigit():',
+     "    if not port.isdigit():", ENTRY, "own"),
+    ("--check passes with nothing listening", "fdhttp.py",
+     '            return 0 if s.recv(16).startswith(b"HTTP/1.") else 1\n    except OSError:\n        return 1',
+     '            return 0 if s.recv(16).startswith(b"HTTP/1.") else 1\n    except OSError:\n        return 0', ENTRY,
+     "check"),
+    ("desk-core's --check is happy with one listener of two", "core.py",
+     "    return max(H.check_listener(host, port)", "    return min(H.check_listener(host, port)", ENTRY,
+     "every_listener"),
+    ("desk-llm's --check starts the server", "llm.py", '    if sys.argv[1:] == ["--check"]:\n        sys.exit(check())\n',
+     "", ENTRY, "check_answers"),
+    ("desk-core reads a setting around its table", "core.py", 'ttl_ms=int(s("ASK_TTL_DAYS")) * DAY_MS',
+     'ttl_ms=int(__import__("os").environ.get("ASK_TTL_DAYS", "7")) * DAY_MS', ENTRY, "settings_table"),
+    ("a setting in the proxy's table that nothing reads", "llmproxy.py",
+     '        "PROXY_STATE": {"required": False,', '        "PROXY_STATES": {"required": False, "default": None},\n'
+     '        "PROXY_STATE": {"required": False,', ENTRY, "settings_table"),
     # the digest groups cards by the shared table (frontdesk/vectors/digest_groups.json), one mutant per group
     ("a ready card counted to review", "vectors/digest_groups.json", '  "ready": "ready",', '  "ready": "review",',
      REVIEW, "groups_cards"),
@@ -498,7 +516,7 @@ def run_copy(tmp_path, tests, k=None):
                           timeout=900)
 
 
-@pytest.mark.parametrize("tests", [CORE, PEERS, GEN, REVIEW])
+@pytest.mark.parametrize("tests", [CORE, PEERS, GEN, REVIEW, ENTRY])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

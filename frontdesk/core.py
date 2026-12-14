@@ -1,19 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""desk-core's entry point (docs/CIRCLES.md §4): `python3 -m core` in the front-desk image.
+"""desk-core's entry point (docs/CIRCLES.md §4): `python3 -m core` in the front-desk image; `python3 -m core --check`
+is its health check (exit 0 when its listeners answer; it starts nothing).
 
-Environment:
-  CIRCLES_DIR          the circles directory (default /circles)
-  DESK_LISTEN          the gateway's listener, on `desk`        (host:port; bearer keys/suslik-gateway-desk-core/bearer)
-  DESK_GATE_LISTEN     desk-gate's listener, on `desk-core`     (host:port; bearer keys/desk-gate-desk-core/bearer)
-  DESK_LLM_URL         desk-llm on `desk-llm` (bearer keys/desk-core-desk-llm/bearer); unset: no parser
-  ASKER_HOST           the asker host (the passkeys' RP ID); unset: invites are refused
-  ASK_TTL_DAYS, AUDIT_DAYS
-  FRONTDESK_PEERS      a federation module to mount (phase 4), e.g. "peers"
+What it reads is SETTINGS, below, and nothing else: the stack's compose is checked against that table. A listener is
+this container's own interface address and port; unset, a wildcard address or no host stops it.
 """
 from __future__ import annotations
 
 import importlib
-import os
+import sys
 import threading
 import time
 
@@ -21,6 +16,29 @@ import core_routes as R
 import core_sched as S
 import fdhttp as H
 from core_desk import DAY_MS, Desk
+
+SETTINGS = {
+    "env": {
+        "CIRCLES_DIR": {"required": False, "default": "/circles", "about": "the circles directory"},
+        "DESK_LISTEN": {"required": True, "default": None, "about": "the gateway's listener, on `desk` (host:port)"},
+        "DESK_GATE_LISTEN": {"required": False, "default": None,
+                             "about": "desk-gate's listener, on `desk-core` (host:port); unset: none"},
+        "DESK_LLM_URL": {"required": False, "default": None, "about": "desk-llm, on `desk-llm`; unset: no parser"},
+        "ASKER_HOST": {"required": False, "default": "",
+                       "about": "the asker host (the passkeys' RP ID); unset: invites are refused"},
+        "ASK_TTL_DAYS": {"required": False, "default": "7", "about": "how long an ask lives"},
+        "AUDIT_DAYS": {"required": False, "default": "365", "about": "how long the audit keeps told days"},
+        "FRONTDESK_PEERS": {"required": False, "default": None, "about": "a federation module to mount (phase 4)"},
+    },
+    "files": {
+        "gateway_bearer": {"under": "CIRCLES_DIR", "path": "keys/suslik-gateway-desk-core/bearer", "when": "DESK_LISTEN",
+                           "about": "what the gateway presents on DESK_LISTEN"},
+        "gate_bearer": {"under": "CIRCLES_DIR", "path": "keys/desk-gate-desk-core/bearer", "when": "DESK_GATE_LISTEN",
+                        "about": "what desk-gate presents on DESK_GATE_LISTEN"},
+        "llm_bearer": {"under": "CIRCLES_DIR", "path": "keys/desk-core-desk-llm/bearer", "when": "DESK_LLM_URL",
+                       "about": "what desk-core presents to desk-llm"},
+    },
+}
 
 
 def llm_client(url: str, bearer: str):
@@ -49,29 +67,37 @@ def worker(desk: Desk, stop: threading.Event) -> None:
             desk._wake.wait(timeout=5)
 
 
+def listeners() -> list:
+    """(name, host, port, bearer file) of each listener SETTINGS turns on; a missing or wildcard address stops here."""
+    out = [("desk", *H.own_listen(SETTINGS, "DESK_LISTEN"), H.setting_file(SETTINGS, "gateway_bearer"))]
+    if H.setting(SETTINGS, "DESK_GATE_LISTEN"):
+        out.append(("desk-core", *H.own_listen(SETTINGS, "DESK_GATE_LISTEN"), H.setting_file(SETTINGS, "gate_bearer")))
+    return out
+
+
+def check() -> int:
+    """`--check`: every listener answers, or 1. Opens no database and starts no server."""
+    return max(H.check_listener(host, port) for _, host, port, _ in listeners())
+
+
 def main() -> None:
-    d = H.env("CIRCLES_DIR", "/circles")
-    keys = os.path.join(d, "keys")
-    llm = None
-    if os.environ.get("DESK_LLM_URL"):
-        llm = llm_client(os.environ["DESK_LLM_URL"], H.read_bearer(os.path.join(keys, "desk-core-desk-llm",
-                                                                                    "bearer")))
-    desk = Desk(d, host=os.environ.get("ASKER_HOST", ""), llm=llm,
-                ttl_ms=int(os.environ.get("ASK_TTL_DAYS", "7")) * DAY_MS,
-                audit_days=int(os.environ.get("AUDIT_DAYS", "365")))
+    lst = listeners()                                  # before anything else: a bad address never half-starts
+    s = lambda n: H.setting(SETTINGS, n)               # noqa: E731
+    llm = llm_client(s("DESK_LLM_URL"), H.read_bearer(H.setting_file(SETTINGS, "llm_bearer"))) \
+        if s("DESK_LLM_URL") else None
+    desk = Desk(s("CIRCLES_DIR"), host=s("ASKER_HOST"), llm=llm, ttl_ms=int(s("ASK_TTL_DAYS")) * DAY_MS,
+                audit_days=int(s("AUDIT_DAYS")))
     owner = R.owner_router(desk)
-    if os.environ.get("FRONTDESK_PEERS"):
-        R.mount_peers(owner, desk, importlib.import_module(os.environ["FRONTDESK_PEERS"]))
-    host, port = H.listen_addr(H.env("DESK_LISTEN", "0.0.0.0:8790"))
-    H.serve(owner, host, port, H.read_bearer(os.path.join(keys, "suslik-gateway-desk-core", "bearer")), "desk")
-    if os.environ.get("DESK_GATE_LISTEN"):
-        host, port = H.listen_addr(os.environ["DESK_GATE_LISTEN"])
-        H.serve(R.gate_router(desk), host, port, H.read_bearer(os.path.join(keys, "desk-gate-desk-core", "bearer")),
-                "desk-core")
+    if s("FRONTDESK_PEERS"):
+        R.mount_peers(owner, desk, importlib.import_module(s("FRONTDESK_PEERS")))
+    for name, host, port, bearer in lst:
+        H.serve(owner if name == "desk" else R.gate_router(desk), host, port, H.read_bearer(bearer), name)
     stop = threading.Event()
     H._log("desk-core: listening")
     worker(desk, stop)
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        sys.exit(check())
     main()

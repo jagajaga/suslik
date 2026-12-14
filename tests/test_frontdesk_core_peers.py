@@ -74,6 +74,23 @@ def test_an_unknown_or_revoked_root_is_refused(kit):
     assert e.value.status == 403 and e.value.code == "unknown_peer"     # the binding, before the co-signature
 
 
+def test_a_device_revoke_on_a_peer_asker_unbinds_the_peer(kit):
+    """Deliberate and fail-closed: a peer has no devices of its own, so a revoke naming one still unbinds the whole
+    peer asker, for desk-core's binding and for the proxy's proof check alike. A change here is a conscious one."""
+    peer = Peer()
+    ours = bind(kit, peer)
+    assert kit.desk.peer_binding(peer.fp) is not None
+    kit.owner.commit("askers", "asker.revoke", PEER_ASKER, {"asker": PEER_ASKER, "cred_sha256": "cd" * 32})
+    assert kit.desk.peer_binding(peer.fp) is None
+    f = peer.frame(ours)
+    with pytest.raises(Exception) as e:
+        PeerCtx(kit.desk).inbound_peer(f["id"], peer.fp, GROUP, f, NOW, peer.pub)
+    assert e.value.status == 403 and e.value.code == "unknown_peer"
+    ask = {"text": f["body"]["text"], "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
+    with pytest.raises(LP.Refused, match="asker"):
+        LP.check_peer_proof(kit.owner.state(), _proof(peer, f), ask)
+
+
 def test_a_peer_ask_becomes_a_group_card_with_no_draft_until_verified(kit):
     peer = Peer()
     ours = bind(kit, peer)
