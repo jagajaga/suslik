@@ -506,11 +506,14 @@ def askers_fold_vectors() -> dict:
 
 
 def writer_verdict(st: CH.State, signed: dict, now_ms: int) -> str:
-    """What a writer with the clock `now_ms` (desk-core's verify_envelope, desk-gate's narrowing path) answers one
-    signed change: "accepted", or the refusal's code. `st` is the replay of the chain so far, settled at `now_ms`
+    """What a writer with the clock `now_ms` (desk-core's verify_envelope) answers one signed change before it
+    appends it: "accepted", or the refusal's code. `st` is the replay of the chain so far, settled at `now_ms`
     (chains.settle_rotations). In order: a signer that is not a valid approver here or at the approvers head it
     signed against (`not_approver`); a suspended signer of anything but a narrowing (`suspended`); then, on the
-    approvers chain, chains.approver_rule with the clock."""
+    approvers chain, chains.approver_rule with the clock. What it accepts, the writer then appends through
+    chains.append, which replays the chain with the record on it: a record that replay refuses (a shape
+    _apply_approver refuses, such as an approver.add whose key is not a string) is answered `refused` (desk-core's
+    422 `refused`), and approvers-fold.json gives that final answer."""
     env, leaf = signed["env"], signed["leaves"][0]["leaf"]
     k = env["key"]
     ap = st.approvers_seq_of(env["heads"]["approvers"])
@@ -567,6 +570,7 @@ def approvers_fold_vectors() -> dict:
     sequence of signed changes every chain reader replays (desk-core, desk-gate, fed-signer, federation, the apps).
     Each rule has a step a writer takes and one it refuses."""
     W, SKEW, DAY = CH.APPROVER_WAIT_MS, CH.APPROVER_SKEW_MS, 24 * HOUR
+    AHEAD, BACK = CH.APPROVER_AHEAD_MS, CH.APPROVER_BACK_MS
     with tempfile.TemporaryDirectory() as tmp:
         d = os.path.join(tmp, "circles")
         w = World(d, label="apf")
@@ -585,8 +589,6 @@ def approvers_fold_vectors() -> dict:
             settled = w.state()
             CH.settle_rotations(settled, now)
             verdict = writer_verdict(settled, signed, now) if float_seq is None else "malformed"
-            if expect is not None and verdict != expect:
-                raise SystemExit(f"approvers-fold: {what}: {verdict}, meant {expect}")
             raw = P.dcbor({"v": P.VERSION, "chain": chain, "seq": seq, "prev": st.heads[chain], "env": env,
                            "leaf": signed["leaves"][0]["leaf"], "index": 0, "path": signed["leaves"][0]["path"],
                            "sig": signed["sig"]})
@@ -606,10 +608,12 @@ def approvers_fold_vectors() -> dict:
                     on_replay = True
                 except CH.ChainError:
                     on_replay = False
+            if verdict == "accepted" and not on_replay:
+                verdict = "refused"                   # the writer's append replays the chain with it, and refuses it
+            if expect is not None and verdict != expect:
+                raise SystemExit(f"approvers-fold: {what}: {verdict}, meant {expect}")
             if verdict != "accepted" and os.path.exists(CH.record_path(d, chain, seq)):
                 os.unlink(CH.record_path(d, chain, seq))          # a writer refused it: it never reaches the chain
-            if verdict == "accepted" and not on_replay:
-                raise SystemExit(f"approvers-fold: {what}: a writer takes it and the replay refuses it")
             after = w.state()
             CH.settle_rotations(after, now)
             names = {kid[n]: n for n in list(keys)}
@@ -754,13 +758,22 @@ def approvers_fold_vectors() -> dict:
             "fresh", expect="accepted")
         revoke("the new recovery key revokes a seasoned device: it waits", t5 + 4 * HOUR + DAY, "recovery3", "found",
                expect="accepted")
-        # a writer refuses a change signed more than 10 minutes from its clock (the replay has no clock)
+        # a writer refuses a change signed more than 2 seconds after its clock (the approvers chain takes no future
+        # ts) or more than 10 minutes before it (the replay has no clock)
         t6 = t5 + 5 * HOUR + DAY
         add("signed 10 minutes and 1 ms before the writer's clock: refused (a replay has no clock: it takes it)",
             t6 - SKEW - 1, "phone", "clockdev", now=t6, expect="clock")
-        add("signed 10 minutes and 1 ms after it: refused (a replay takes it)", t6 + SKEW + 1, "phone", "clockdev",
-            now=t6, expect="clock")
+        add("signed 2 seconds and 1 ms after it: refused, the chain takes no future ts (a replay takes it)",
+            t6 + AHEAD + 1, "phone", "clockdev", now=t6, expect="clock")
         add("signed exactly 10 minutes before it: taken", t6 - SKEW, "phone", "clockdev", now=t6, expect="accepted")
+        add("signed exactly 2 seconds after it: taken", t6 + AHEAD, "phone", "clockdev2", now=t6, expect="accepted")
+        # an approvers record may be signed up to 5 seconds before the newest one the chain has seen, not more
+        newest = t6 + AHEAD
+        add("signed exactly 5 seconds before the newest approvers record: taken", newest - BACK, "phone", "early",
+            now=t6, expect="accepted")
+        add("signed 5 seconds and 1 ms before the newest record, though 1 ms before the last one: refused, the bound "
+            "is the newest time, not the last record's", newest - BACK - 1, "phone", "early2", now=t6,
+            expect="ts_order")
         # shapes a typed reader and a dict lookup could read differently: all refused
         t7 = t6 + HOUR
         for what, k in (("an integer", 7), ("null", None), ("a list", [kid["phone"]])):
@@ -770,34 +783,68 @@ def approvers_fold_vectors() -> dict:
                expect="bad_cancel")
         cancel("a cancel whose seq is the float 1.0: not dCBOR, so no record", t7, "phone", 0,
                float_seq=bytes.fromhex("f93c00"), expect="malformed")
+        # shapes approver_rule passes and the replay refuses (_apply_approver): the writer's append refuses them
+        step("an approver.add whose key is not a string: refused when the writer appends it", t7, "approvers",
+             "approver.add", "phone", {"key": 7, "pub": P.pub_of(keys["shape"]), "kind": "hardware"},
+             obj="approver:x", expect="refused")
+        step("an approver.add whose pub is not a string: refused", t7, "approvers", "approver.add", "phone",
+             {"key": kid["shape"], "pub": 7, "kind": "hardware"}, expect="refused")
+        step("a rotation whose new key is not a map: refused", t7, "approvers", "recovery.rotate", "recovery3",
+             {"new": kid["shape"], "recovery_pub": P.xwing_pub(det("apf:shape:rseed")),
+              "audit_pub": P.xwing_pub(det("apf:shape:audit"))}, expect="refused")
+        step("a component.add whose name is not a string: refused", t7, "approvers", "component.add", "phone",
+             {"name": 7, "pub": P.pub_of(keys["shape"])}, obj="component:x", expect="refused")
+        # the recovery key revokes a device enrolled 72 hours ago or less at once; one enrolled longer ago waits
+        t8 = t7 + HOUR
+        for dev in ("chick", "chick2", "chick3"):
+            add(f"the phone enrols {dev}", t8, "phone", dev, expect="accepted")
+        revoke("the recovery key revokes a device enrolled an hour before: young, revoked at once", t8 + HOUR,
+               "recovery3", "chick", expect="accepted")
+        revoke("the recovery key revokes a device enrolled exactly 72 hours before: not yet seasoned, revoked at "
+               "once", t8 + W, "recovery3", "chick2", expect="accepted")
+        r_chick3 = revoke("the recovery key revokes a device enrolled 72 hours and 1 ms before: seasoned, it waits "
+                          "72 hours", t8 + W + 1, "recovery3", "chick3", expect="accepted")
+        # each approvers record takes effect at the newest time the chain has seen: one signed a little earlier
+        # never un-settles a wait nor cancels one that has fallen due
+        due = t8 + 2 * W + 1
+        add("the phone enrols a device as that wait falls due: the revocation settles at this record", due, "phone",
+            "late2", expect="accepted")
+        cancel("a seasoned device cancels it, signed 3 seconds before the record that settled it: refused, the wait "
+               "stays settled", due - 3000, "phone", r_chick3, now=due, expect="bad_cancel")
         return {"about": "The approvers chain's rules every chain reader applies (docs/CIRCLES.md §8.2; PROTOCOL.md "
                          "§4; frontdesk/chains.py approver_rule). Each step is one signed change, `by` the named "
                          "key, signed at `ts` (its env.ts) and offered to a writer whose clock is `now_ms`. "
                          "`verdict` is the writer's answer (frontdesk/release_vectors.py writer_verdict, the checks "
-                         "desk-core's verify_envelope makes): \"accepted\", or the refusal's code (\"malformed\": the "
-                         "record is not dCBOR, here a float, so no writer can sign it and no reader decodes it). Replay the "
-                         "genesis and the records of every accepted step before it (chains.verify), settle at "
-                         "`now_ms` (chains.settle_rotations), then: a signer not valid at the head or at the "
-                         "approvers head it signed against is `not_approver`; a suspended signer of anything but a "
-                         "narrowing (chains.narrows: stop.all, asker.revoke, or asker.suspend whose `on` is true, "
-                         "outside the approvers chain) is `suspended`; an approvers change then goes through "
-                         "approver_rule with the clock. A refused record never "
-                         "reaches the chain: the next step's record follows the last accepted one. `on_replay` is "
-                         "whether chains.verify, which has no clock, takes the record on that chain: it refuses an "
-                         "approvers record dated before the one it follows, and any record its signer signed at or "
-                         "after a waited revocation or rotation removing it fell due; it differs from the writer "
-                         "only where the writer's clock is the guard (`clock`). `state` is the settled state after the step "
-                         "at `now_ms`: each approver (named, not by key id; `names` maps them) with its state "
-                         "(revoked, suspended, provisional or valid, in that order), `added` (its approvers seq; 0 "
-                         "the genesis), `added_ms`, `revoked_at`, `provisional_until`, `last_revoke_ms` and "
-                         "key_valid at the head for a decision and for a narrowing; every pending revocation and "
-                         "rotation with `cancelled` (the cancel's seq, or null) and `settled`; and the effective "
-                         "recovery_pub. Boundaries: provisional while provisional_until > ts; seasoned once more "
-                         "than 72 hours enrolled; a recovery-key revocation waits unless its target revoked another "
-                         "less than 72 hours before; a pending revocation or rotation is in effect once "
-                         "effective_ms <= the clock, and then no cancel takes it; a writer refuses |ts - now_ms| > "
-                         "10 minutes. Every seq a record names is a real integer: not a bool (true is not 1), a "
-                         "string or a float; a key is a string.",
+                         "desk-core's verify_envelope makes, then its append): \"accepted\", or the refusal's code "
+                         "(\"malformed\": the record is not dCBOR, here a float, so no writer can sign it and no "
+                         "reader decodes it). Replay the genesis and the records of every accepted step before it "
+                         "(chains.verify), settle at `now_ms` (chains.settle_rotations), then: a signer not valid at "
+                         "the head or at the approvers head it signed against is `not_approver`; a suspended signer "
+                         "of anything but a narrowing (chains.narrows: stop.all, asker.revoke, or asker.suspend whose "
+                         "`on` is true, outside the approvers chain) is `suspended`; an approvers change then goes "
+                         "through approver_rule with the clock; what passes is appended, and if chains.verify then "
+                         "refuses the chain with it on (a shape such as an approver.add whose key is not a string) "
+                         "the answer is \"refused\". A refused record never reaches the chain: the next step's record "
+                         "follows the last accepted one. `on_replay` is whether chains.verify, which has no clock, "
+                         "takes the record on that chain: it refuses an approvers record signed more than 5 seconds "
+                         "before the newest approvers record, and any record its signer signed at or after a waited "
+                         "revocation or rotation removing it fell due; it differs from the writer only where the "
+                         "writer's clock is the guard (`clock`). Each approvers record takes effect at the newest "
+                         "env.ts the chain has seen, its own included (chains.State.approvers_at): its waits, its "
+                         "`added_ms`, and every time rule read that time, so a record signed a little earlier never "
+                         "un-settles or cancels what has fallen due. `state` is the settled state after the step at "
+                         "`now_ms`: each approver (named, not by key id; `names` maps them) with its state (revoked, "
+                         "suspended, provisional or valid, in that order), `added` (its approvers seq; 0 the "
+                         "genesis), `added_ms`, `revoked_at`, `provisional_until`, `last_revoke_ms` and key_valid at "
+                         "the head for a decision and for a narrowing; every pending revocation and rotation with "
+                         "`cancelled` (the cancel's seq, or null) and `settled`; and the effective recovery_pub. "
+                         "Boundaries: provisional while provisional_until > ts; seasoned once more than 72 hours "
+                         "enrolled (exactly 72 hours is not); a recovery-key revocation waits unless its target is "
+                         "not seasoned or revoked another less than 72 hours before; a pending revocation or "
+                         "rotation is in effect once effective_ms <= the clock, and then no cancel takes it; a "
+                         "writer refuses ts > now_ms + 2 seconds and ts < now_ms - 10 minutes (`clock`), and ts more "
+                         "than 5 seconds before the newest approvers record (`ts_order`). Every seq a record names is "
+                         "a real integer: not a bool (true is not 1), a string or a float; a key is a string.",
                 "genesis_hex": w.genesis_raw.hex(), "names": {n: kid[n] for n in sorted(keys)}, "steps": out}
 
 

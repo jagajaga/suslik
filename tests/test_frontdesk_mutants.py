@@ -38,7 +38,7 @@ MUTANTS = [
     ("a device revokes the recovery approver", "chains.py", "        if x.kind == \"recovery\":",
      "        if False:", "test_frontdesk_chains.py"),
     ("a rotation takes effect at once", "chains.py",
-     "\"effective_ms\": rec.env[\"ts\"] + RECOVERY_DELAY_MS", "\"effective_ms\": rec.env[\"ts\"]",
+     "\"effective_ms\": at + RECOVERY_DELAY_MS", "\"effective_ms\": at",
      "test_frontdesk_chains.py"),
     ("the Merkle path ignores the index", "proto.py", "        h = _inner(s, h) if index & 1 else _inner(h, s)",
      "        h = _inner(h, s)", "test_frontdesk_proto.py"),

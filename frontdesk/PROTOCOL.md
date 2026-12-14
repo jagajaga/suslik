@@ -156,9 +156,14 @@ opening of the record's committed form.
 | `recovery.cancel` | `{seq}` | cancels a pending rotation (a hardware approver, never the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target); `seq` is an integer, never a bool |
 
 **The 72-hour rules** (`chains.approver_rule(st, key, op, body, ts, now_ms=None)`; the circles design, §8.2). Every
-reader applies them on replay, judging each record at its own `env.ts`. desk-core calls the same function with its
-own clock before it takes an approvers change, and refuses one signed more than 10 minutes from it. The approvers
-chain's `env.ts` never goes back: a record signed before the one it follows is refused (`ts_order`).
+reader applies them on replay. desk-core calls the same function with its own clock before it takes an approvers
+change.
+- **Time on the approvers chain.** The chain takes no future `env.ts`: desk-core refuses an approvers change signed
+  more than 2 s after its clock, or more than 10 minutes before it (`clock`). A record signed more than 5 s before
+  the newest `env.ts` the chain has seen is refused by desk-core (`ts_order`) and by every replay. Each approvers
+  record takes effect at that newest `env.ts`, its own included (`State.approvers_at`): every time rule below, its
+  waits and its `added_ms` read that time, so a record signed a little earlier never un-settles a wait or cancels
+  one that has fallen due.
 - A device added by the recovery key, or by a provisional device, is provisional until 72 h after the recovery key
   added it. Until then it revokes no approver added before it, whatever revocation is pending, and cancels nothing.
 - The recovery key's `approver.revoke` of a hardware approver enrolled more than 72 h ago takes effect 72 h after its
@@ -179,9 +184,19 @@ chain's `env.ts` never goes back: a record signed before the one it follows is r
 - `vectors/approvers-fold.json` holds these rules as signed steps that every chain reader replays (desk-core,
   desk-gate, fed-signer, federation, the apps). Each step gives the writer's verdict at the step's clock
   (`now_ms`), whether the clock-less replay takes the record, and the whole settled state after it. The two differ
-  only where the writer's clock is the guard (`clock`): a replay has no clock. Every rule
-  has a step a writer takes and one it refuses, and each 72-hour boundary has a step 1 ms before it and one
-  exactly on it.
+  only where the writer's clock is the guard (`clock`): a replay has no clock. A change approver_rule passes but the
+  replay refuses (a shape such as an `approver.add` whose key is not a string) is answered `refused`: desk-core's
+  append replays the chain with it on. Every rule has a step a writer takes and one it refuses, and each 72-hour,
+  2-second and 5-second boundary has a step 1 ms past it and one exactly on it.
+- **Replay limits: they need an honest writer.** A replay has no clock, so two things only desk-core's checks stop.
+  A writer that bypassed desk-core could do both, and every reader would take the result.
+  - (a) A forward-dated approvers record settles pending 72-hour waits early on replay. For example, the recovery key
+    revokes a seasoned device at `t`, and a record dated `t + 72 h + 1 ms` follows at once: the device is revoked.
+    desk-core takes no approvers change signed more than 2 s after its clock, so such a record never comes through
+    it.
+  - (b) `State.removed_by` judges a record on the other chains at the removed signer's own `env.ts`. A removed device
+    can sign a narrowing after its due time, date it just before, and sign it against a head from before the
+    revocation settled; a replay takes it. desk-core settles by its clock on every request and refuses it.
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.

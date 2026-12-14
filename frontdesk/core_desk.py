@@ -136,6 +136,18 @@ class Desk:
 
     # ---------------------------------------------------------------------------------------------- envelopes
 
+    def _approver_refused(self, e: CH.ApproverRefused, st: CH.State) -> HttpError:
+        """The 422 for a refused approvers change. `clock` and `ts_order` carry desk-core's time (`server_time`), and
+        `ts_order` the newest approvers time (`last_ts`), so the app can say how far off the device's clock is; both
+        say so in the owner's language."""
+        if e.code not in ("clock", "ts_order"):
+            return HttpError(422, e.code, str(e))
+        from core_routes import _lang, words
+        extra = {"server_time": self.clock()}
+        if e.code == "ts_order":
+            extra["last_ts"] = st.approvers_ts
+        return HttpError(422, e.code, words(_lang(self))[f"approvers.refused.{e.code}"], **extra)
+
     def verify_envelope(self, signed, ops: frozenset | set, text_ops=frozenset(), decision: bool = False) -> dict:
         """Check a signed envelope from the app before anything is applied. Returns {"changes": [...], "texts": [...],
         "pages": [...], "senders": [...], "signer": key}. Every check fails closed with the route's error."""
@@ -187,9 +199,8 @@ class Desk:
                 if leaf["chain"] == "approvers":
                     try:
                         CH.approver_rule(st, env["key"], leaf["op"], leaf["body"], env["ts"], self.clock())
-                    except CH.ApproverRefused as e:      # `clock` carries desk-core's time, so the app can say how far off
-                        raise HttpError(422, e.code, str(e),
-                                        **({"server_time": self.clock()} if e.code == "clock" else {})) from e
+                    except CH.ApproverRefused as e:
+                        raise self._approver_refused(e, st) from e
                 out["changes"].append(item)
             elif t == "text":
                 if set(leaf) != {"t", "salt", "sha256"} or env["op"] not in text_ops:

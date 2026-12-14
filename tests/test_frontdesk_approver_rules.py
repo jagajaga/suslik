@@ -109,7 +109,7 @@ def test_a_recovery_key_revocation_of_a_seasoned_device_waits_72_hours_and_suspe
         cancel(owner, rec.seq, by=mac, ts=t + H)
     with pytest.raises(CH.ChainError):
         revoke(owner, owner.phone, by=mac, ts=t + H)
-    # what desk-gate's narrowing path asks before it takes a change
+    # what desk-core asks (approver_rule) before it takes an approvers change
     with pytest.raises(CH.ApproverRefused) as e:
         CH.approver_rule(owner.state(), k, "recovery.cancel", {"seq": rec.seq}, t + H, t + H)
     assert e.value.code == "suspended"
@@ -212,14 +212,18 @@ def test_a_replay_takes_a_rotation_in_effect_at_the_next_record(owner):
 
 
 def test_a_writer_refuses_an_approvers_change_signed_far_from_its_clock(owner):
+    """The approvers chain takes no future ts: a writer refuses a change signed more than 2 seconds after its clock,
+    and one signed more than 10 minutes before it (`clock`)."""
     st = owner.state()
     mac = P.new_key()
     body = {"key": kid(mac), "pub": P.pub_of(mac), "kind": "hardware"}
     now = owner.now_ms + 10 * 24 * H
-    with pytest.raises(CH.ApproverRefused) as e:
-        CH.approver_rule(st, kid(owner.phone), "approver.add", body, now - CH.APPROVER_SKEW_MS - 1, now)
-    assert e.value.code == "clock"
-    assert CH.approver_rule(st, kid(owner.phone), "approver.add", body, now - CH.APPROVER_SKEW_MS, now)["at_once"]
+    for ts in (now - CH.APPROVER_SKEW_MS - 1, now + CH.APPROVER_AHEAD_MS + 1):
+        with pytest.raises(CH.ApproverRefused) as e:
+            CH.approver_rule(st, kid(owner.phone), "approver.add", body, ts, now)
+        assert e.value.code == "clock"
+    for ts in (now - CH.APPROVER_SKEW_MS, now + CH.APPROVER_AHEAD_MS):
+        assert CH.approver_rule(st, kid(owner.phone), "approver.add", body, ts, now)["at_once"]
     # replay has no clock: only the record's own time
     assert CH.approver_rule(st, kid(owner.phone), "approver.add", body, owner.now_ms)["provisional_until"] == 0
 
@@ -262,12 +266,21 @@ def test_desk_core_shows_and_enforces_the_rules_on_its_routes(tmp_path):
     s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
         ("approvers", "recovery.cancel", "recovery", {"seq": seq})], key=found))
     assert (s, out["code"]) == (422, "provisional"), out
-    # signed further than ten minutes from desk-core's clock
+    # signed more than ten minutes before desk-core's clock, or more than 2 seconds after it: `clock`, with
+    # desk-core's time and the owner's words
+    import core_routes as RT
+    for ts in (kit.clock() - CH.APPROVER_SKEW_MS - 1, kit.clock() + CH.APPROVER_AHEAD_MS + 1):
+        s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+            ("approvers", "recovery.cancel", "recovery", {"seq": seq})], ts=ts))
+        assert (s, out) == (422, {"code": "clock", "server_time": kit.clock(),
+                                  "error": RT.words("en")["approvers.refused.clock"]}), out
+    # signed more than 5 seconds before the newest approvers record: `ts_order`, with desk-core's time and that
+    # record's (`last_ts`), so the app can say the device's clock is behind
+    last = CH.verify(kit.dir).approvers_ts
     s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
-        ("approvers", "recovery.cancel", "recovery", {"seq": seq})], ts=kit.clock() - CH.APPROVER_SKEW_MS - 1))
-    assert (s, out["code"]) == (422, "clock"), out
-    assert out == {"code": "clock", "server_time": kit.clock(), "error": "signed more than 10 minutes from the "
-                   "server's clock: check this device's time, then sign again"}
+        ("approvers", "recovery.cancel", "recovery", {"seq": seq})], ts=last - CH.APPROVER_BACK_MS - 1))
+    assert (s, out) == (422, {"code": "ts_order", "server_time": kit.clock(), "last_ts": last,
+                              "error": RT.words("en")["approvers.refused.ts_order"]}), out
     s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
         ("approvers", "recovery.cancel", "recovery", {"seq": seq})]))
     assert s == 200, out
@@ -335,13 +348,18 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "794464a58d2a4186fc739ae62fd52ade76353c2172d8c1f57067f08f8175d816"
+APPROVERS_FOLD_SHA256 = "ccbe3f16d58248ad7f7de79fb9153d0e63a09a7ec2b514a165e003f6e0e6b605"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):
     """frontdesk/vectors/approvers-fold.json, the vector every chain reader ports the 72-hour rules against (fed-signer,
     federation, desk-gate, the apps), replayed through chains.py as a reader would: each step's writer verdict at its
-    clock, whether the clock-less replay takes the record, and the whole settled state after it."""
+    clock, whether the clock-less replay takes the record, and the whole settled state after it.
+
+    This replay shares chains.verify and approver_rule with the generator (release_vectors.approvers_fold_vectors),
+    so it is a regression check and the port target, not an independent reader: each verdict is checked by hand
+    through the generator's `expect=`, and `state` and `on_replay` are what chains.py gave. The independent reader is
+    phase 4's Rust replay, whose CI replays this same file."""
     import hashlib
     import json
 
@@ -408,7 +426,7 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
             continue
         assert (rec["env"]["ts"], rec["chain"], rec["leaf"]["op"], names[rec["env"]["key"]]) == \
             (step["ts"], step["chain"], step["op"], step["by"]), step["what"]
-        assert verdict(settled(step["now_ms"]), rec, step["now_ms"]) == step["verdict"], step["what"]
+        got = verdict(settled(step["now_ms"]), rec, step["now_ms"])
         path = CH.record_path(d, rec["chain"], rec["seq"])
         CH.write_atomic(path, bytes.fromhex(step["record_hex"]))
         try:
@@ -416,6 +434,9 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
             on_replay = True
         except CH.ChainError:
             on_replay = False
+        if got == "accepted" and not on_replay:
+            got = "refused"                        # the writer's append replays the chain with it on, and refuses it
+        assert got == step["verdict"], step["what"]
         assert on_replay == step["on_replay"], step["what"]
         if step["verdict"] != "accepted":
             os.unlink(path)
@@ -423,7 +444,8 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
         seen.add(step["verdict"])
     # every refusal approver_rule and the writer can give a signed change, and the taken ones
     assert seen >= {"accepted", "clock", "not_approver", "suspended", "unknown_key", "recovery_approver", "pending",
-                    "provisional", "rotation_pending", "bad_cancel", "not_seasoned", "not_recovery", "malformed"}, seen
+                    "provisional", "rotation_pending", "bad_cancel", "not_seasoned", "not_recovery", "malformed",
+                    "ts_order", "refused"}, seen
 
 
 @pytest.mark.parametrize("field, bad", [("seq", True), ("v", True), ("index", False)])
@@ -461,18 +483,25 @@ def test_a_mark_whose_seq_is_not_an_integer_is_unreadable(owner):
 
 
 def test_the_approvers_chain_never_goes_back_in_time(owner):
-    """Each approvers record is signed at or after the one it follows (PROTOCOL.md §4): else one record dated ahead
-    settles every wait at once on replay. A component.add, which approver_rule does not judge, is held to it too."""
-    t0 = owner.now_ms
+    """Each approvers record is signed no more than 5 seconds before the newest one on the chain (PROTOCOL.md §4).
+    A component.add, which approver_rule does not judge, is held to it too. One signed a little earlier takes effect
+    at the newest time the chain has seen (State.approvers_at)."""
+    t0, back = owner.now_ms, CH.APPROVER_BACK_MS
     add(owner, P.new_key(), ts=t0 + H)
     with pytest.raises(CH.ChainError, match="goes back"):
-        add(owner, P.new_key(), ts=t0 + H - 1)
+        add(owner, P.new_key(), ts=t0 + H - back - 1)
     gate = P.new_key()
     owner.publish("desk-gate", gate)
     with pytest.raises(CH.ChainError, match="goes back"):
         owner.commit("approvers", "component.add", "desk-gate", {"name": "desk-gate", "pub": P.pub_of(gate)},
-                     ts=t0 + H - 1)
-    owner.commit("approvers", "component.add", "desk-gate", {"name": "desk-gate", "pub": P.pub_of(gate)}, ts=t0 + H)
+                     ts=t0 + H - back - 1)
+    owner.commit("approvers", "component.add", "desk-gate", {"name": "desk-gate", "pub": P.pub_of(gate)},
+                 ts=t0 + H - back)
+    mac = P.new_key()
+    add(owner, mac, ts=t0 + H - 1)
+    st = owner.state()
+    assert st.approvers_ts == t0 + H and st.approvers[kid(mac)].added_ms == t0 + H     # the newest time, not its own
     with pytest.raises(CH.ApproverRefused) as e:                   # what desk-core answers before it takes one
-        CH.approver_rule(owner.state(), kid(owner.phone), "approver.add", {}, t0 + H - 1, t0 + H - 1)
+        CH.approver_rule(st, kid(owner.phone), "approver.add", {}, t0 + H - back - 1, t0 + H)
     assert e.value.code == "ts_order"
+    assert CH.approver_rule(st, kid(owner.phone), "approver.add", {}, t0 + H - back, t0 + H)["at_once"]

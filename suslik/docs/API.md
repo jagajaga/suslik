@@ -1136,11 +1136,16 @@ until then a later `component.add` is unpinned in the app.
 - `recovery.cancel {seq}` of a rotation is signed by a hardware approver that is not provisional, never by the
   recovery key (a leaked code would veto every rotation away from it). A second `recovery.rotate` while one is
   pending is refused: the first in the chain wins.
-- An approvers change is never signed before the approvers chain's last record: its `env.ts` does not go back.
-- An approvers change signed more than 10 minutes from desk-core's clock is refused: 422 `{"error": "signed more than
-  10 minutes from the server's clock: check this device's time, then sign again", "code": "clock", "server_time":
-  1795620000000}`, so the app can say how far off its clock is. The other refusals
-  answer 422 with `approver_rule`'s code: `ts_order` (signed before the chain's last approvers change), `bad_body`,
+- The approvers chain takes no future `env.ts`. An approvers change signed more than 2 seconds after desk-core's
+  clock, or more than 10 minutes before it, is refused: 422 `{"error": "This device's clock is wrong. Set its time
+  automatically, then try again.", "code": "clock", "server_time": 1795620000000}`, so the app can say how far off
+  its clock is. `error` is desk-core's words in the owner's language (`approvers.refused.clock`).
+- An approvers change signed more than 5 seconds before the newest approvers record is refused: 422 `{"error":
+  "This device's clock is behind. Set its time automatically, then try again.", "code": "ts_order", "server_time":
+  1795620000000, "last_ts": 1795620004000}`, where `last_ts` is that record's `env.ts` and `error` is
+  `approvers.refused.ts_order` in the owner's language. A device whose clock is behind signs again once its clock is
+  right.
+- The other refusals answer 422 with `approver_rule`'s code: `bad_body`,
   `not_approver` (the signer is gone, through a revocation or a rotation that took effect), `not_recovery` (a
   rotation not signed by the recovery key), `unknown_key`, `recovery_approver`, `pending`, `provisional`,
   `rotation_pending`, `bad_cancel`, `not_seasoned`.

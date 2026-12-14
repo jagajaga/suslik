@@ -25,7 +25,9 @@ import proto as P
 MAX_RECORDS = 1_000_000
 RECOVERY_DELAY_MS = 24 * 3600 * 1000           # a recovery.rotate takes effect after a day unless cancelled (§8.2)
 APPROVER_WAIT_MS = 72 * 3600 * 1000            # provisional devices; a recovery-key revocation of a seasoned device
-APPROVER_SKEW_MS = 10 * 60 * 1000              # a writer refuses an approvers change signed further from its clock
+APPROVER_SKEW_MS = 10 * 60 * 1000              # a writer refuses an approvers change signed longer before its clock
+APPROVER_AHEAD_MS = 2 * 1000                   # ... or signed later than this after it: the chain takes no future ts
+APPROVER_BACK_MS = 5 * 1000                    # an approvers record may be signed this much before the newest one
 SUSPENDED_MAY = frozenset({"stop.all", "asker.revoke", "asker.suspend"})   # what a suspended device may still sign
 
 
@@ -103,6 +105,12 @@ class State:
     heads: dict = field(default_factory=dict)            # chain -> hex head (the genesis hash when empty)
     positions: dict = field(default_factory=dict)        # chain -> {head hex: seq}
     versions: dict = field(default_factory=dict)         # (chain, obj) -> version
+    approvers_ts: int | None = None    # the newest env.ts on the approvers chain: when each of its records takes effect
+
+    def approvers_at(self, ts: int) -> int:
+        """When an approvers change signed at `ts` takes effect: the newest time the chain has seen, its own
+        included. A record dated up to APPROVER_BACK_MS earlier never un-settles or re-orders anything."""
+        return ts if self.approvers_ts is None else max(ts, self.approvers_ts)
 
     def seq(self, chain: str) -> int:
         return len(self.records[chain])
@@ -332,10 +340,13 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
                 st.positions["approvers"].get(env["heads"]["approvers"])
             if ap is None:
                 raise ChainError(f"approvers #{i} was signed against a head this chain never had")
+            at = env["ts"]
             if chain == "approvers":
-                if st.records["approvers"] and env["ts"] < st.records["approvers"][-1].env["ts"]:
-                    raise ChainError(f"approvers #{i} is signed before the record it follows (env.ts goes back)")
-                _settle_by(st, env["ts"], i)            # what had taken effect by the time this record was signed
+                if st.approvers_ts is not None and env["ts"] < st.approvers_ts - APPROVER_BACK_MS:
+                    raise ChainError(f"approvers #{i} is signed more than 5 seconds before the newest approvers "
+                                     "record (env.ts goes back)")
+                st.approvers_ts = at = st.approvers_at(env["ts"])
+                _settle_by(st, at, i)                   # what had taken effect by the time this record was signed
             signer = st.approvers.get(env["key"])
             # valid where the signer stood, and not revoked anywhere this chain has already acknowledged; a suspended
             # signer only narrows
@@ -347,7 +358,7 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
                 raise ChainError(f"{chain} #{i} is signed by a key revoked before it")
             if not narrowing and st.suspended(env["key"], acked):
                 raise ChainError(f"{chain} #{i} is signed by a key suspended before it")
-            if st.removed_by(env["key"], env["ts"]):    # a waited revocation or a rotation is in effect at its due
+            if st.removed_by(env["key"], at):           # a waited revocation or a rotation is in effect at its due
                 raise ChainError(f"{chain} #{i} is signed after its key was removed")   # time, on every chain
             if not P.verify_leaf(env, r["leaf"], r["index"], r["path"], r["sig"], signer.pub):
                 raise ChainError(f"{chain} #{i}: the signature does not verify")
@@ -401,13 +412,17 @@ def _removed(st: State, key: str, at_ms: int) -> bool:
 def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int | None = None) -> dict:
     """The approvers chain's rules for one change signed by `key` at `ts` (docs/CIRCLES.md §8.2, "Revoking an
     approver" and "What the recovery key may revoke"; PROTOCOL.md §4). Every reader applies it on replay; desk-core
-    calls it with its clock (`now_ms`) before it takes an approvers change, so a change signed further than
-    APPROVER_SKEW_MS from it is refused there. vectors/approvers-fold.json pins every rule.
+    calls it with its clock (`now_ms`) before it takes an approvers change, so a change signed later than
+    APPROVER_AHEAD_MS after it, or longer than APPROVER_SKEW_MS before it, is refused there: the chain takes no future
+    ts. Every time rule below reads the change's time as st.approvers_at(ts), the newest the chain has seen.
+    vectors/approvers-fold.json pins every rule.
 
     Returns what the change does: {"at_once": bool, "effective_ms": int | None, "provisional_until": int,
     "cancels": "rotation" | "revocation" | None}. Raises ApproverRefused with a code:
-    - `clock`, `bad_body`: signed too far from the writer's clock, or a body that is not a map;
-    - `ts_order`: signed before the approvers chain's last record (its env.ts never goes back);
+    - `clock`, `bad_body`: signed more than 2 seconds after the writer's clock or more than 10 minutes before it, or
+      a body that is not a map;
+    - `ts_order`: signed more than APPROVER_BACK_MS before the newest approvers record (env.ts never goes back
+      further);
     - `not_recovery`: a rotation not signed by the recovery key;
     - `not_approver`, `suspended`: the signer is gone, or its own revocation is pending (it cancels nothing either);
     - `unknown_key`, `recovery_approver`, `pending`: the revocation names no live approver, the recovery approver
@@ -424,12 +439,15 @@ def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int
     approver within the last APPROVER_WAIT_MS."""
     def no(code, msg):
         raise ApproverRefused(code, msg)
-    if now_ms is not None and abs(ts - now_ms) > APPROVER_SKEW_MS:
-        no("clock", "signed more than 10 minutes from the server's clock: check this device's time, then sign again")
+    if now_ms is not None and ts > now_ms + APPROVER_AHEAD_MS:
+        no("clock", "signed after the server's clock: check this device's time, then sign again")
+    if now_ms is not None and ts < now_ms - APPROVER_SKEW_MS:
+        no("clock", "signed more than 10 minutes before the server's clock: check this device's time, then sign again")
     if not isinstance(body, dict):
         no("bad_body", "a change body is a map")
-    if st.records["approvers"] and ts < st.records["approvers"][-1].env["ts"]:
+    if st.approvers_ts is not None and ts < st.approvers_ts - APPROVER_BACK_MS:
         no("ts_order", "signed before the last approvers change: check this device's time, then sign again")
+    ts = st.approvers_at(ts)
     s = st.approvers.get(key)
     if s is None or _removed(st, key, ts):
         no("not_approver", "the signer is not an approver")
@@ -498,16 +516,17 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
             if op in ("approver.add", "approver.revoke", "recovery.rotate", "recovery.cancel") else None
     except ApproverRefused as e:
         raise ChainError(f"approvers #{i}: {e}") from e
+    at = st.approvers_at(rec.env["ts"])                    # when it takes effect (verify has counted this record)
     if op == "approver.add":
         if set(b) - {"key", "pub", "kind", "audit_wrap"} or b.get("kind") != "hardware" \
                 or not isinstance(b.get("key"), str) or not isinstance(b.get("pub"), str) \
                 or P.key_id(b["pub"]) != b["key"] or b["key"] in st.approvers:
             raise ChainError(f"approvers #{i}: a bad approver.add")
-        st.approvers[b["key"]] = Approver(b["key"], b["pub"], "hardware", (i,), added_ms=rec.env["ts"],
+        st.approvers[b["key"]] = Approver(b["key"], b["pub"], "hardware", (i,), added_ms=at,
                                           provisional_until=rule["provisional_until"])
     elif op == "approver.revoke":
         target = st.approvers[b["key"]]
-        signer.last_revoke_ms = rec.env["ts"]
+        signer.last_revoke_ms = at
         if rule["at_once"]:
             target.revoked_at = i                              # a device may retire itself
             for r in st.pending_revocations:
@@ -532,7 +551,7 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
         for k in ("recovery_pub", "audit_pub"):
             if not isinstance(b.get(k), str) or len(P.unb64u(b[k])) != 1216:
                 raise ChainError(f"approvers #{i}: {k} is not an X-Wing key")
-        st.pending_rotations.append({"seq": i, "effective_ms": rec.env["ts"] + RECOVERY_DELAY_MS,
+        st.pending_rotations.append({"seq": i, "effective_ms": at + RECOVERY_DELAY_MS,
                                      "recovery_pub": b["recovery_pub"], "audit_pub": b["audit_pub"],
                                      "old": signer.key, "new": new, "cancelled": None})
     elif op == "recovery.cancel":
