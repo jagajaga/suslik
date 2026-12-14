@@ -35,11 +35,13 @@ def served(o: Owner) -> dict:
             "fingerprint": st.fingerprint, "head": st.heads["approvers"]}
 
 
-def form(o: Owner, key, name: str) -> dict:
-    """An owner.name signed by `key` at the approvers head as it is now, as a page form. Not appended: a key the
-    chain does not count yet signs nothing a reader of the files takes, but a compromised gate could serve it."""
-    leaf = o.change("release", "owner.name", "owner.name", {"name": name, "lang": "en"})
-    signed = o.sign("owner.name", [leaf], key=key)
+def form(o: Owner, key, name: str, chain="release", op="owner.name", body=None, env_op=None, t="change") -> dict:
+    """An owner.name signed by `key` at the approvers head as it is now, as a page form; or another change (`chain`,
+    `op`, `body`), signed under envelope op `env_op` (the change's own by default), with leaf type `t`. Not appended:
+    a key the chain does not count yet signs nothing a reader of the files takes, but a compromised gate could serve
+    it."""
+    leaf = {**o.change(chain, op, op, body if body is not None else {"name": name, "lang": "en"}), "t": t}
+    signed = o.sign(env_op or op, [leaf], key=key)
     it = signed["leaves"][0]
     return G.page_form(signed["env"], it["leaf"], it["index"], it["path"], signed["sig"])
 
@@ -104,6 +106,34 @@ def main() -> None:
         CH.append(o.dir, o.sign(P.DECIDE_BATCH, [leaf]))
         assert P.key_id(P.pub_of(stray)) not in o.state().approvers
         out["batch"] = {**served(o), "forms": {"stray": form(o, stray, "Mallory"), "phone": form(o, o.phone, "Alex")}}
+
+        # the owner's words and a device's nonce, each also as a record of another kind the page must not take
+        o = Owner(os.path.join(tmp, "words"))
+        nonce = {"asker": "as_dana", "cred_sha256": "ab" * 32, "nonce": "AAECAwQFBgc"}
+        holding = {"lang": "en", "templates": {"holding": "Thanks, {owner} will see this soon."}}
+        long_name = "Bartholomew Fitzwilliam Montgomery-Abernathy, Keeper of the Invented Shire Lighthouse"
+        out["words"] = {**served(o), "forms": {
+            "name": form(o, o.phone, "Al\u202eex\u0007 "),
+            "name_long": form(o, o.phone, long_name),
+            "name_rtl": form(o, o.phone, "\u05d0\u05dc\u05db\u05e1 2"),
+            "name_empty": form(o, o.phone, "\u200e\u202e "),
+            "name_stranger": form(o, P.new_key(), "Mallory"),
+            "name_in_batch": form(o, o.phone, "Mallory", env_op=P.DECIDE_BATCH),
+            "name_in_card": form(o, o.phone, "Mallory", env_op="asks.decide1"),
+            "name_askers": form(o, o.phone, "Mallory", chain="askers"),
+            "name_text_leaf": form(o, o.phone, "Mallory", t="text"),
+            "name_as_wording": form(o, o.phone, "Mallory", op="wording.set"),
+            "holding": form(o, o.phone, "", op="wording.set", body=holding),
+            "holding_ru": form(o, o.phone, "", op="wording.set", body={**holding, "lang": "ru"}),
+            "holding_in_batch": form(o, o.phone, "", op="wording.set", body=holding, env_op=P.DECIDE_BATCH),
+            "holding_as_name": form(o, o.phone, "", op="owner.name", body=holding),
+            "nonce": form(o, o.phone, "", chain="askers", op="asker.nonce", body=nonce),
+            "nonce_release": form(o, o.phone, "", op="asker.nonce", body=nonce),
+            "nonce_in_batch": form(o, o.phone, "", chain="askers", op="asker.nonce", body=nonce,
+                                   env_op=P.DECIDE_BATCH),
+            "nonce_as_confirm": form(o, o.phone, "", chain="askers", op="asker.confirm", body=nonce),
+            "nonce_text_leaf": form(o, o.phone, "", chain="askers", op="asker.nonce", body=nonce, t="text"),
+            "nonce_stranger": form(o, P.new_key(), "", chain="askers", op="asker.nonce", body=nonce)}}
 
         # a fork as long as the real chain without its revocation: the owner adds a second device and later revokes
         # it; a gate holding that device's stolen key serves the chain up to the add, then a record of its own signed

@@ -15,10 +15,29 @@ export function pickLang(langs) {
 }
 
 // A value that opens a sentence starts with a capital ("the owner" at the start of a sentence is "The owner").
-export function fill(text, vars) {
-  return text.replace(/\{(\w+)\}/g, (m, k, at, all) => {
-    if (!(k in vars)) return m;
+// The text in pieces: plain strings, and [key, value] for each placeholder filled; one unknown stays as written.
+function pieces(text, vars) {
+  const out = [];
+  let last = 0;
+  for (const m of text.matchAll(/\{(\w+)\}/g)) {
+    const [whole, k] = m, at = m.index;
+    if (!(k in vars)) continue;
     const v = String(vars[k]);
-    return at === 0 || /[.!?]\s+$/.test(all.slice(0, at)) ? v.charAt(0).toLocaleUpperCase() + v.slice(1) : v;
-  });
+    out.push(text.slice(last, at),
+             [k, at === 0 || /[.!?]\s+$/.test(text.slice(0, at)) ? v.charAt(0).toLocaleUpperCase() + v.slice(1) : v]);
+    last = at + whole.length;
+  }
+  out.push(text.slice(last));
+  return out;
+}
+
+export function fill(text, vars) {
+  return pieces(text, vars).map((p) => (typeof p === "string" ? p : p[1])).join("");
+}
+
+/** fill, as an element's children: each key of `wrap` filled as wrap[key](value) (the owner's name as an isolated
+ *  run, a <bdi>), everything else plain text. */
+export function fillParts(text, vars, wrap = {}) {
+  return pieces(text, vars).map((p) => (typeof p === "string" ? p : Object.hasOwn(wrap, p[0]) ? wrap[p[0]](p[1]) : p[1]))
+    .filter((p) => p !== "");
 }

@@ -99,3 +99,20 @@ test("a name that opens a sentence starts with a capital, and nowhere else", asy
   assert.equal(fill("{owner} waits.", { owner: "the owner" }), "The owner waits.");
   assert.equal(fill("{missing} stays", {}), "{missing} stays");
 });
+
+test("a line as an element's children: the owner's name in its own run, the rest plain text", async () => {
+  const { WORDS, fill, fillParts } = await import("../../stack/public/asker/words.js");
+  const run = (s) => ({ run: s });
+  assert.deepEqual(fillParts(WORDS.en.intro, { owner: "alex" }, { owner: run }),
+                   ["Ask ", { run: "alex" }, " a question. ", { run: "Alex" }, " sees it and decides what to answer."]);
+  assert.deepEqual(fillParts("{owner}", { owner: "\u05d0\u05dc\u05db\u05e1" }, { owner: run }),
+                   [{ run: "\u05d0\u05dc\u05db\u05e1" }]);
+  assert.deepEqual(fillParts("{n} of {max}, {missing}", { n: 3, max: 1000 }, { owner: run }),
+                   ["3", " of ", "1000", ", {missing}"]);
+  for (const lang of Object.keys(WORDS))
+    for (const [key, text] of Object.entries(WORDS[lang])) {
+      const parts = fillParts(text, { owner: "Alex", n: 2, max: 1000 }, { owner: run });
+      assert.equal(parts.map((p) => (typeof p === "string" ? p : p.run)).join(""),
+                   fill(text, { owner: "Alex", n: 2, max: 1000 }), `${lang}.${key}`);
+    }
+});

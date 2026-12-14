@@ -373,6 +373,39 @@ export async function directRevocations(narrowed, chain) {
   return out;
 }
 
+// ── what the owner signs for the page outside an answer: his name, his wording, a device's nonce ──
+/** A page form of a `change` leaf of `chainName` with `op`, signed in a change envelope, never in a decision (a
+ *  change signed in a batch of decisions counts for nothing, PROTOCOL.md §3, and none of these rides in one card's),
+ *  by a key valid on the chain and revoked nowhere. Returns the leaf's body, or null. */
+export async function ownerChange(pf, chain, chainName, op, revoked = new Set()) {
+  const l = pf?.leaf;
+  if (!l || l.t !== "change" || l.chain !== chainName || l.op !== op || typeof pf.op !== "string" ||
+      DECIDE_OPS.has(pf.op) || !l.body || typeof l.body !== "object" || Array.isArray(l.body)) return null;
+  return (await verifyOwnerSigned(pf, chain, revoked)) === "" ? l.body : null;
+}
+
+/** The owner's signed words among those GET /v1/approvers serves: his display name, cleaned by the invite name's rule
+ *  (it is shown where the link's would be), and the holding reply in `lang`. The last of each that verifies wins.
+ *  {name, holding}, each null when there is none. */
+export async function ownerWords(words, chain, lang, revoked = new Set()) {
+  let name = null, holding = null;
+  for (const pf of words || []) {
+    const n = await ownerChange(pf, chain, "release", "owner.name", revoked);
+    const clean = n ? cleanInviteName(n.name) : null;
+    if (clean) name = clean;
+    const w = await ownerChange(pf, chain, "release", "wording.set", revoked);
+    if (w && w.lang === lang && typeof w.templates?.holding === "string") holding = w.templates.holding;
+  }
+  return { name, holding };
+}
+
+/** The owner's confirmation nonce for this device (the circles design §9.1 step 5): an `asker.nonce` of the askers
+ *  chain naming this asker and this browser's key hash. The nonce, or null. */
+export async function confirmNonce(pf, chain, asker, credSha256, revoked = new Set()) {
+  const b = await ownerChange(pf, chain, "askers", "asker.nonce", revoked);
+  return b && b.asker === asker && b.cred_sha256 === credSha256 && typeof b.nonce === "string" ? b.nonce : null;
+}
+
 /** The highest approvers head this browser has seen, against a chain served now (the circles design §7.1 step 10:
  *  "at least up to the highest head it has seen before"). A count would not do: a gate holding a revoked key can serve
  *  a fork as long as the real chain, with the revocation left out. So the chain must hold that very head; its own head

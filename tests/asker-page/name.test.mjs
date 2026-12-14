@@ -2,8 +2,9 @@
 // The owner's name an invite link carries (`n`, PROTOCOL.md "The invite link") on the asker page in Chromium, at a
 // phone's width and a desktop's: before sign-in it shows as the link's word, as plain text in an isolated run, never
 // as the owner's signed name; after sign-in it is gone and only the signed name shows. A name with controls or bidi
-// overrides renders inert, and a long one is cut at 64 grapheme clusters without overflowing its card. Mutants of
-// app.js, each re-pinned in its own copy of the page, are each caught.
+// overrides renders inert, and a long one is cut at 64 grapheme clusters without overflowing its card. The signed name
+// is cleaned by the same rule and each mention of it is an isolated run of its own. Mutants of app.js (and lib.js),
+// each re-pinned in its own copy of the page, are each caught.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -112,6 +113,72 @@ test("controls and bidi overrides render inert; a long name is cut at 64 cluster
     }
   } finally {
     stand.p.kill();
+  }
+});
+
+// The owner's signed name (owner.name), once signed in: cleaned by the link name's rule, and each {owner} of a line an
+// isolated run of its own, so a right-to-left name never reorders the words around it. Returns what went wrong.
+const RTL = "\u05d0\u05dc\u05db\u05e1 2";
+async function signedName(stand, shoot = false) {
+  const bad = [];
+  const { ctx, page } = await pageWithAuthenticator(browser, WIDTHS[0]);
+  try {
+    await page.goto(`${stand.base}/${stand.fragment}`);
+    await page.getByRole("button", { name: "Create a passkey" }).click();
+    await page.getByText("Waiting for Alex to confirm this device.").waitFor();
+    for (const [signed, shown] of [["Al\u202eex\u0007 ", "Alex"], [RTL, RTL]]) {
+      await stand.control("owner_name", { name: signed });
+      await page.reload();
+      await page.locator("#device p", { hasText: "to confirm this device." }).waitFor();     // the chain is in
+      const h1 = page.locator("h1");
+      const want = `Ask ${shown} a question. ${shown} sees it and decides what to answer.`;
+      if ((await h1.textContent()) !== want) bad.push(`heading: ${await h1.textContent()}`);
+      const runs = await h1.locator("bdi").allTextContents();
+      if (JSON.stringify(runs) !== JSON.stringify([shown, shown])) bad.push(`isolated runs: ${JSON.stringify(runs)}`);
+      const line = page.locator("#device p", { hasText: "to confirm this device." });
+      if ((await line.textContent()) !== `Waiting for ${shown} to confirm this device.`)
+        bad.push(`device line: ${await line.textContent()}`);
+      if ((await line.locator("bdi").allTextContents()).join() !== shown) bad.push("device line not isolated");
+      if (shoot && shown === RTL) for (const w of WIDTHS) await at(page, w, "name-4-signed-rtl");
+      await page.setViewportSize({ width: WIDTHS[0], height: 900 });
+    }
+  } finally {
+    await ctx.close();
+  }
+  return bad;
+}
+
+// [what, text (exactly once), replacement, the file when not app.js]
+const SIGNED_MUTANTS = [
+  ["the owner's name not isolated", "{ owner: isolated }", "{}"],
+  ["the signed name not cleaned", "const clean = n ? cleanInviteName(n.name) : null;",
+   'const clean = n && typeof n.name === "string" ? n.name : null;', "lib.js"],
+];
+
+test("the owner's signed name is cleaned, and shown in an isolated run", { skip }, async () => {
+  const stand = await startStand();
+  try {
+    assert.deepEqual(await signedName(stand, true), []);
+  } finally {
+    stand.p.kill();
+  }
+});
+
+test("each mutant of the page's handling of the signed name is caught", { skip }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "asker-signed-name-mut-"));
+  try {
+    for (const [i, [what, text, repl, file]] of SIGNED_MUTANTS.entries()) {
+      const stand = await startStand({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl, file) });
+      try {
+        const bad = await signedName(stand);
+        assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
+        console.log(`mutant caught: ${what}: ${bad.join("; ")}`);
+      } finally {
+        stand.p.kill();
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -231,6 +231,8 @@ class Stand(G.Handler):
         elif what == "advance":
             w.clock.t += float(body.get("seconds", 0))
             w.gate.tick()
+        elif what == "owner_name":                       # the owner signs another display name
+            w.owner.commit("release", "owner.name", "owner.name", {"name": body["name"], "lang": "en"})
         elif what == "words":
             w.owner.commit("release", "wording.set", "wording:en",
                            {"lang": "en", "templates": {"holding": "Thanks, {owner} will see this soon."}})

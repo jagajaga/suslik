@@ -4,7 +4,7 @@
 // chain from the genesis fingerprint its invite link pinned. It never labels text as the owner's unless that check
 // passed.
 import * as L from "./lib.js";
-import { WORDS, fill, pickLang } from "./words.js";
+import { WORDS, fillParts, pickLang } from "./words.js";
 
 const MAX = 1000;
 const KEY = "suslik-asker-v1";
@@ -36,15 +36,27 @@ let pinState = "ok";            // ok | none (never saw a fragment) | reset (a l
 function owner() {
   return ownerName || W.owner_fallback;
 }
+// A name (the owner's signed one, or the link's) as plain text in an isolated run: a name written right to left, or
+// ending in a digit, never reorders the words around it.
+function isolated(name) {
+  const b = document.createElement("bdi");
+  b.textContent = name;
+  return b;
+}
+// A line of the page's words, as an element's children: {owner} isolated, everything else plain text.
+function owned(text, vars = {}) {
+  return fillParts(text, { owner: owner(), max: MAX, tz, ...vars }, { owner: isolated });
+}
 function say(key, vars = {}) {
   // a word that counts has a form per plural category, picked by the count's own language rule
   const text = typeof vars.n === "number" ? W[`${key}#${L.plural(W.lang, vars.n)}`] ?? W[`${key}#other`] : W[key];
-  return fill(text, { owner: owner(), max: MAX, tz, ...vars });
+  return owned(text, vars);
 }
 function el(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
+  if (Array.isArray(text)) e.append(...text);
+  else if (text !== undefined) e.textContent = text;
   return e;
 }
 function fmtDate(ms) {
@@ -72,10 +84,11 @@ async function api(method, path, body) {
   return { status: r.status, doc };
 }
 
-function show(id, text) {
+// a panel's line: the parts of a line of words (say), or nothing to hide it
+function show(id, parts) {
   const e = $(id);
-  e.hidden = !text;
-  if (text) e.querySelector("p").textContent = text;
+  e.hidden = !parts?.length;
+  if (!e.hidden) e.querySelector("p").replaceChildren(...parts);
 }
 
 // ── the invite link ──
@@ -126,12 +139,10 @@ async function loadChain() {
         save(store);
       }
     }
-    for (const pf of doc.words || []) {
-      if (!chain || (await L.verifyOwnerSigned(pf, chain, revoked)) !== "") continue;
-      const b = pf.leaf.body || {};
-      if (pf.leaf.op === "owner.name" && typeof b.name === "string" && b.name.length <= 80) ownerName = b.name;
-      if (pf.leaf.op === "wording.set" && b.lang === lang && typeof b.templates?.holding === "string")
-        holdingText = b.templates.holding;
+    if (chain) {
+      const w = await L.ownerWords(doc.words, chain, lang, revoked);
+      if (w.name) ownerName = w.name;
+      if (w.holding !== null) holdingText = w.holding;
     }
     store.vapid = doc.vapid || null;
     return true;
@@ -247,8 +258,8 @@ async function send() {
     save(store);
     $("question").value = "";
     count();
-    show("message", "");
-    show("holding", holdingText ? fill(holdingText, { owner: owner() }) : say("holding"));
+    show("message", null);
+    show("holding", holdingText ? owned(holdingText) : say("holding"));
     await refresh();
   } finally {
     $("send").disabled = false;
@@ -282,14 +293,12 @@ function linkName(name) {
   p.hidden = !name;
   if (!name) return;
   const [before, after = ""] = W.name_from_link.split("{name}");
-  const b = document.createElement("bdi");
-  b.textContent = name;
-  p.append(before, b, after);
+  p.append(before, isolated(name), after);
 }
 
 function count() {
   const n = $("question").value.length;
-  $("counter").textContent = say("counter", { n });
+  $("counter").replaceChildren(...say("counter", { n }));
   $("counter").classList.toggle("warn", n > MAX);
 }
 
@@ -334,7 +343,7 @@ async function renderAsk(item) {
     card.append(el("p", "state", say("waiting")), el("p", "state", say("no_answer_by",
                                                                        { date: fmtDate(item.no_answer_after) })));
   } else {
-    card.append(el("p", "state", holdingText ? fill(holdingText, { owner: owner() }) : say("sent")));
+    card.append(el("p", "state", holdingText ? owned(holdingText) : say("sent")));
   }
   return card;
 }
@@ -369,21 +378,21 @@ async function device() {
   const code = $("code");
   code.hidden = true;
   $("code-why").hidden = true;
-  p.textContent = say("confirm_wait");
+  p.replaceChildren(...say("confirm_wait"));
   if (!pf || !chain) return;
-  if ((await L.verifyOwnerSigned(pf, chain, revoked)) !== "") return;
-  const b = pf.leaf.body || {};
   if (!store.credPub) {
-    p.textContent = W.storage_lost;
+    // the owner's signed nonce came, but this browser lost the key the code is made from
+    if (await L.ownerChange(pf, chain, "askers", "asker.nonce", revoked)) p.textContent = W.storage_lost;
     return;
   }
   const mine = L.hex(await L.sha256(L.unb64u(store.credPub)));
-  if (b.asker !== store.asker || b.cred_sha256 !== mine) return;
-  const digits = await L.confirmationCode(L.unb64u(store.credPub), store.asker, b.nonce);
-  p.textContent = say("confirm_code");
+  const nonce = await L.confirmNonce(pf, chain, store.asker, mine, revoked);
+  if (!nonce) return;
+  const digits = await L.confirmationCode(L.unb64u(store.credPub), store.asker, nonce);
+  p.replaceChildren(...say("confirm_code"));
   code.textContent = `${digits.slice(0, 3)} ${digits.slice(3)}`;
   code.hidden = false;
-  $("code-why").textContent = say("confirm_why");
+  $("code-why").replaceChildren(...say("confirm_why"));
   $("code-why").hidden = false;
 }
 
@@ -409,7 +418,7 @@ async function notifyOptIn() {
 function words() {
   document.documentElement.lang = lang;
   document.title = W.title;
-  for (const e of document.querySelectorAll("[data-w]")) e.textContent = say(e.dataset.w);
+  for (const e of document.querySelectorAll("[data-w]")) e.replaceChildren(...say(e.dataset.w));
   $("question").placeholder = W.placeholder;
   $("question").maxLength = MAX + 200;
 }
