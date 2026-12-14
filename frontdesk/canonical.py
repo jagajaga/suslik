@@ -16,9 +16,12 @@ owner-written body, a statement or a quote cannot carry anything the owner did n
    and Inherited characters pass (digits, punctuation, symbols, emoji) except Common letters, and a character with
    Script_Extensions passes if one of them is allowed;
 6. per word (a run of letters, marks and digits), the UTS #39 mixed-script check over the augmented Script_Extensions,
-   digits from one numbering system, and at most four combining marks in a row, none twice;
-7. refuses URLs: a scheme and "//", "www.", a dot between a letter or digit and two letters (a host name), and a
-   dotted IPv4 address;
+   digits from one numbering system, and at most four combining marks on a letter, none twice, counting the marks a
+   composed letter already carries (its NFD);
+7. refuses URLs, looked for in the text folded by NFKC (and the ideographic full stops as "."), so fullwidth and
+   other look-alike dots, colons and slashes count: a scheme and "//", "www.", a dot between a letter or digit and two
+   letters (a host name), a dotted IPv4 address, and the schemes that need no "//" (`mailto:`, `javascript:`,
+   `vbscript:`, `file:/`, `data:` with a media type);
 8. refuses an empty text and one longer than MAX_CHARS code points.
 
 A refusal raises Refused(code, char) and names the offending character ("U+200B ZERO WIDTH SPACE"). Every check is
@@ -170,7 +173,21 @@ _URL = (
     re.compile(r"(?<![^\W_])www\.", re.IGNORECASE),                 # www.
     re.compile(r"(?<=[^\W_])\.(?=[^\W\d_]{2})"),                    # a host name: x.ab
     re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])"),       # a dotted IPv4 address
+    re.compile(r"(?<![^\W_])(?:mailto|javascript|vbscript):|(?<![^\W_])file:/|(?<![^\W_])data:[a-z]+/",
+               re.IGNORECASE),                                       # schemes without "//"
 )
+_DOTS = str.maketrans({"\u3002": ".", "\uFF61": ".", "\uFE12": "."})     # ideographic full stops NFKC keeps
+
+
+def _url_folded(s: str) -> tuple[str, list[int]]:
+    """`s` with each character folded by NFKC (one dot, colon or slash for each look-alike), and for each folded
+    character the index of the one it came from, so a refusal names the character actually written."""
+    out, idx = [], []
+    for i, ch in enumerate(s):
+        f = unicodedata.normalize("NFKC", ch).translate(_DOTS)
+        out.append(f)
+        idx.extend([i] * len(f))
+    return "".join(out), idx
 
 
 def canonical(text: str, langs=()) -> str:
@@ -206,10 +223,11 @@ def canonical(text: str, langs=()) -> str:
             word = []
         i += 1
     _check_word(word)
+    folded, idx = _url_folded(s)
     for rx in _URL:
-        m = rx.search(s)
+        m = rx.search(folded)
         if m:
-            raise Refused("url", s[m.start()])
+            raise Refused("url", s[idx[m.start()]])
     return s
 
 
@@ -266,11 +284,11 @@ def _check_word(word: list[str]) -> None:
             elif z != zero:
                 raise Refused("mixed_digits", ch, "".join(word))
         if gc[0] == "M":
-            if marks and marks[-1] == ch or len(marks) >= MAX_MARKS:
+            if ch in marks or len(marks) >= MAX_MARKS:
                 raise Refused("marks", ch, "".join(word))
             marks.append(ch)
         else:
-            marks = []
+            marks = list(unicodedata.normalize("NFD", ch)[1:])     # a composed letter's own marks count too
 
 
 def is_canonical(text: str, langs=()) -> bool:

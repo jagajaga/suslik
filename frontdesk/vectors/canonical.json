@@ -93,6 +93,15 @@
    "why": "abbreviations and decimals are not host names"
   },
   {
+   "body_sha256": "1250adb993a74ec3d5d558057e8b46693e4c88f2a9c489b0e93ab01828da001a",
+   "in": "The data: see below. Tel: 555 0100",
+   "langs": [
+    "en"
+   ],
+   "out": "The data: see below. Tel: 555 0100",
+   "why": "a word and a colon is not a scheme"
+  },
+  {
    "body_sha256": "f918e16f64e310d4836f73b91939c46e20101153e5547e156808faf93518c2cf",
    "in": "Price \u20ac20, \u00bd off \u21165",
    "langs": [
@@ -302,6 +311,62 @@
    "char": "U+0031",
    "code": "url",
    "in": "at 10.0.0.1",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+FF0E",
+   "code": "url",
+   "in": "see example\uff0ecom",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+2024",
+   "code": "url",
+   "in": "see example\u2024com",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0068",
+   "code": "url",
+   "in": "go https\uff1a\uff0f\uff0fx",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006D",
+   "code": "url",
+   "in": "write to mailto:dana",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+006A",
+   "code": "url",
+   "in": "run javascript:alert",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0301",
+   "code": "marks",
+   "in": "x\u0301\u0300\u0301",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0301",
+   "code": "marks",
+   "in": "\u00e1\u0300\u0301",
    "langs": [
     "en"
    ]
