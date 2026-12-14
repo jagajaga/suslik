@@ -12,7 +12,7 @@ import {
 } from '@simplewebauthn/server';
 import { AuthError, OWNER_ID } from './auth.js';
 import { PairError } from './pairing.js';
-import { pairPage, assetLinks } from './pair-page.js';
+import { pairPage, peerPage, assetLinks } from './pair-page.js';
 import { BridgeError } from './bridge.js';
 import { mergeDuplicateReplies } from './reply-dupes.js';
 import { FolderError } from './folders.js';
@@ -371,6 +371,20 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
       experimental: config.appReleases.channel === 'experimental', basePath: config.basePath });
     return reply
       .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+      .header('Referrer-Policy', 'no-referrer')
+      .header('Cache-Control', 'no-store')
+      .header('Vary', 'User-Agent')
+      .header('X-Content-Type-Options', 'nosniff')
+      .type('text/html; charset=utf-8')
+      .send(html);
+  });
+
+  // A Suslik-to-Suslik invite's landing page (docs/CIRCLES.md §10.4): the code is in the fragment, never sent here.
+  app.get('/peer', async (req, reply) => {
+    const { html, styleHash, scriptHash } = peerPage({ userAgent: req.headers['user-agent'],
+      experimental: config.appReleases.channel === 'experimental' });
+    return reply
+      .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; script-src 'sha256-${scriptHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
       .header('Referrer-Policy', 'no-referrer')
       .header('Cache-Control', 'no-store')
       .header('Vary', 'User-Agent')

@@ -1432,6 +1432,7 @@ gateway_internal:
   - "GET /healthz"  # health check for deploys and monitors
   - "GET /.well-known/assetlinks.json"  # Android's app links verification, read by the system
   - "GET /pair"  # the setup link opened in a browser (pair-page.js), not by the apps
+  - "GET /peer"  # a Suslik-to-Suslik invite link opened in a browser (pair-page.js peerPage), not by the apps
   - "* /internal/*"  # loopback admin API and the bot listener: never reachable from the apps
   - "GET /api/v1/connect/google/callback"  # the browser's redirect after Google's consent
   - "GET /api/v1/connect/google/from-setup"  # the setup page's one-time "Sign in with Google" link, opened in a browser
