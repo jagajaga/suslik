@@ -1128,9 +1128,10 @@ tie-break.
 **Time in the approver log.** Every 72-hour and 24-hour rule above reads a record's `ts`, so the writer bounds it:
 
 - **Against the server's clock.** The writer refuses a record whose `ts` is more than 2 seconds ahead of its clock or
-  more than 10 minutes behind it, with `422 clock` and the server time. Without the lower bound, a leaked recovery code
+  more than 30 seconds behind it, with `422 clock` and the server time. Without the lower bound, a leaked recovery code
   could sign an `approver.add` dated 72 hours back on a quiet chain: that device would never be provisional, and a
-  revocation it signed would settle at once.
+  revocation it signed would settle at once. Every wait counts from the signed `ts`, so the 30 seconds is also the most
+  any wait can be shortened by.
 - **Against the log.** The writer refuses a record more than 5 seconds older than the newest `ts` in `log/approvers/`,
   with `422 ts_order`, the server time and that newest `ts`. Every time rule reads the later of the record's `ts` and
   that newest one.
@@ -1176,7 +1177,9 @@ calendar-horizon) have network access, so a parser bug there would matter more.
 - **Marks.** Each reader keeps a high-water mark, the last `(seq, head)` it accepted per chain, in `marks/<reader>/`.
   The marks are excluded from backups, and a reader refuses any log behind its mark.
 - **After a restore** the marks are missing, and nothing is released until an approver device signs the current heads.
-  The app checks them against the heads it last saw and the revocations it knows.
+  The app checks them against the heads it last saw and the revocations it knows. The writer refuses that signature
+  unless it names the chains' current heads, and bounds its `ts` as for approver changes (above), so a signature
+  over older heads, or dated ahead, never accepts a rolled-back chain later.
 - **Signed marks.** Every reader signs the head it accepted with its component key. The app collects these, and alarms
   whenever any head or mark is behind the head it last saw. That catches a narrowing desk-core left out, and also a
   disk image that restored logs and marks together.
