@@ -25,6 +25,8 @@ import { Tidy } from './tidy.js';
 import { Organiser } from './organiser.js';
 import { NewThread } from './new-thread.js';
 import { MemoryGate } from './memory-gate.js';
+import { Contours } from './contours.js';
+import { TaskProfiles } from './task-profiles.js';
 import { Dossiers } from './dossier.js';
 import { TelegramIndex } from './telegram-index.js';
 import { Graphs } from './graphs.js';
@@ -80,6 +82,11 @@ const organiser = new Organiser({ store, bridge, folders, config, log });
 folders.onFiled = (userId, chatId, folderId, why, score) => organiser.logFiled(userId, chatId, folderId, why, score);
 const newThread = new NewThread({ store, bridge, folders, namer, config, log });
 const memoryGate = new MemoryGate({ store, config, log });
+// Circles (src/contours.js) and the task profiles of the owner's own agent (src/task-profiles.js), shared by the app's
+// routes and the bot listener's claims.
+const contours = new Contours({ dir: config.circles.dir, graphTools: config.graphTools?.url, bearerFile: config.circles.bearerFile, log });
+const taskProfiles = new TaskProfiles({ contours, store, enabled: config.taskProfiles, log });
+const circlesBearer = () => { try { return config.circles.bearerFile ? fs.readFileSync(config.circles.bearerFile, 'utf8').trim() : ''; } catch { return ''; } };
 const authelia = config.authelia.url ? new AutheliaClient({ url: config.authelia.url, host: config.authelia.host }) : null;
 const fcmKey = loadServiceAccount(config.fcmDir);
 const apnsKey = loadApnsKey(config.apns);
@@ -115,7 +122,7 @@ const mentions = new Mentions({ store, find, files, vault, msGet: config.meeting
 bridge.mentions = mentions;
 const skills = exists(config.skillsDir) ? new Skills({ root: config.skillsDir }) : null;
 // The Graphs section: views built by graph-tools from the knowledge graph, cached here (graphs.js).
-const graphs = new Graphs({ url: config.graphTools.url, log, circles: new CircleNames({ db, namer, log }), file: path.join(config.dataDir, 'graphs-cache.json') });
+const graphs = new Graphs({ url: config.graphTools.url, log, circles: new CircleNames({ db, namer, log }), file: path.join(config.dataDir, 'graphs-cache.json'), bearerFile: config.circles.bearerFile });
 // The organiser keeps chats with the people who matter to him (his circles) and with what is coming up with them.
 organiser.people = async () => (graphs.enabled ? ((await graphs.get('network', { limit: 250 }))?.nodes || []).filter((n) => n.kind === 'person').map((n) => ({ id: n.id, name: n.name || n.label, rank: Number(n.rank) || 0 })) : []);
 organiser.events = async (pid) => (config.meetings.url ? ((await msGet(`/v1/people/${encodeURIComponent(pid)}`))?.events || []) : []);
@@ -167,7 +174,7 @@ const setupLinks = new SetupLinks({ db });
 // What his records hold for each live question (src/live-memory.js): read-only search and lookup, no model.
 const liveMemory = new LiveMemory({ graphs, vault, meetingsApi: msCall, dossiers, userId: 1, log });
 const live = new LiveSessions({ db, oc, agentId: config.openclaw.agentId, config: config.live, ownerName: config.ownerName, graphs, meetingsApi: msCall, memory: liveMemory, log });
-const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, log: { level: 'warn' }, requestLog: log });
+const app = buildServer({ config, auth, bridge, store, pairing, macTools, files, authelia, avatars, folders, organiser, tidy, newThread, push, inbox, vault, workspace, tts, dossiers, secure, secrets, connect, setupLinks, connectors, skills, find, mentions, graphs, live, contours, taskProfiles, log: { level: 'warn' }, requestLog: log });
 const deliverInbox = (userId, item) => { find.soon('inbox'); return app.deliverInbox(userId, item); };
 const notify = (userId, body) => botNotify({ inbox, bridge, deliver: deliverInbox, log }, userId, body);
 const internal = buildInternalServer({ auth, bridge, pairing, setupLinks, files, db, push, tts, inbox, notify, folders, notifyTest: (id) => app.notifyTest(id) });
@@ -191,7 +198,7 @@ if (config.ai.backfill) {
 }
 await app.listen({ port: config.port, host: config.host });
 await internal.listen({ port: config.internalPort, host: '127.0.0.1' });
-const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, memoryGate, log });
+const bot = buildBotServer({ inbox, token: config.botToken, deliver: deliverInbox, connectors, bridge, cards, widgets, newThread, macTools, macToolsToken: config.macToolsToken, memoryGate, taskProfiles, circlesBearer, log });
 // SUSLIK_BOT_HOST: loopback unless set; the container image sets 0.0.0.0 so OpenClaw reaches it on the docker network
 // (the port is never published nor behind Caddy, and every call needs the bot secret).
 await bot.listen({ port: config.botPort, host: config.botHost });

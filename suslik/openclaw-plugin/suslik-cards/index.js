@@ -13,6 +13,9 @@ const TOKEN_FILE = process.env.SUSLIK_NOTIFY_TOKEN_FILE || '/home/node/.openclaw
 const MAC_TOOLS_PREFIX = 'suslik-mac__';
 /** The tools that write the owner's memory (mcp.servers.graphiti): each claimed with the gateway (src/memory-gate.js). */
 const MEMORY_WRITE_TOOLS = new Set(['graphiti__add_memory']);
+/** The graph's MCP servers (mcp.servers.graph-tools and .graphiti in openclaw.json): every call of theirs is claimed
+ * for the session's task profile when task profiles are on. */
+const PROFILE_TOOL_PREFIXES = ['graph-tools__', 'graphiti__'];
 
 async function post (path, body) {
   const token = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
@@ -273,6 +276,28 @@ export default definePluginEntry({
         return { block: true, blockReason: `Not saved: Suslik is unreachable (${e.message}), so the write cannot be checked. Try again later.` };
       }
     }, { priority: 100 });
+
+    // Least privilege for the owner's own agent (docs/CIRCLES.md §12b; the gateway's src/task-profiles.js): with task
+    // profiles on, every call of a memory tool is claimed with the gateway first, which works out the session's task
+    // (his own chat, a hook reading incoming mail, an automation, anything else) and blocks what that task may not use.
+    // graph-tools refuses any call nobody claimed, and cuts its answers to the task. Fails closed: nothing is read
+    // while the gateway cannot be asked. Off: this hook is not even registered.
+    if (process.env.SUSLIK_TASK_PROFILES === 'on') {
+      api.on('before_tool_call', async (event, ctx) => {
+        const name = String(event?.toolName || '');
+        if (!PROFILE_TOOL_PREFIXES.some((p) => name.startsWith(p)) || MEMORY_WRITE_TOOLS.has(name)) return undefined;
+        try {
+          const r = await post('/internal/profiles/claim', {
+            sessionKey: ctx?.sessionKey || '', toolName: name, params: event?.params || {},
+            requester: ctx?.requester ? { channel: ctx.requester.channel, senderIsOwner: ctx.requester.senderIsOwner === true } : null,
+          });
+          if (r.ok === true) return undefined;
+          return { block: true, blockReason: r.reason || r.error || 'This part of memory is not available in this task.' };
+        } catch (e) {
+          return { block: true, blockReason: `Suslik is unreachable (${e.message}), so memory cannot be read in this task now.` };
+        }
+      }, { priority: 90 });
+    }
 
     // Taps on the cards' Telegram copies: callback data "sk:<card>:<op>".
     api.registerInteractiveHandler({
