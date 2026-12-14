@@ -491,16 +491,25 @@ class Desk:
         if held:
             self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"], self.clock(),
                       held) if held == "hold" else None
-        if not r["owner_only"] and o.get("parse") is None and self.llm is not None:
-            o["parse"] = self._parse(o, r)
-            self._write_open(ask_id, o)
-            self.audit.append("ask.parsed", r["person"], ask_id, None, now_ms=self.clock())
+        if not held:                     # an ask over budget or under a hold never reaches the parser (§7.6)
+            o = self.ensure_parsed(ask_id) or o
         self.db.x("UPDATE asks SET state='open', collapsed=? WHERE id=?", 1 if held else 0, ask_id)
         self.draft_and_sign(ask_id, held=held)
         urgent = self._is_urgent(r, v, o)
         if urgent:
             self.db.x("UPDATE asks SET urgent=1 WHERE id=?", ask_id)
             self.event("urgent", f"urgent:{ask_id}", through_quiet=False)
+
+    def ensure_parsed(self, ask_id: str) -> dict | None:
+        """The ask's open record, parsed by desk-llm through the proxy if it was not yet (never an owner-only ask)."""
+        r = self.db.one("SELECT * FROM asks WHERE id=?", ask_id)
+        o = self.read_open(ask_id)
+        if r is None or o is None or r["owner_only"] or o.get("parse") is not None or self.llm is None:
+            return o
+        o["parse"] = self._parse(o, r)
+        self._write_open(ask_id, o)
+        self.audit.append("ask.parsed", r["person"], ask_id, None, now_ms=self.clock())
+        return o
 
     def _parse(self, o: dict, r) -> dict | None:
         """desk-llm, then desk-llm-proxy, which checks the assertion again and signs. Failures mean no parse."""
@@ -557,7 +566,8 @@ class Desk:
         if self.db.one("SELECT 1 FROM holds WHERE person=?", person):
             return "hold"
         b = v.budgets_for(person)
-        rows = self.db.q("SELECT received_at FROM asks WHERE person=? AND id != ? AND state != 'preview'",
+        # asks still waiting to be processed (a burst arriving together) count once their own turn comes
+        rows = self.db.q("SELECT received_at FROM asks WHERE person=? AND id != ? AND state NOT IN ('preview', 'new')",
                          person, r["id"])
         times = [x["received_at"] for x in rows]
         first = min(times + [r["received_at"]])
@@ -764,7 +774,7 @@ class Desk:
         body = None
         if parts and all(p["status"] == "draft" for p in parts):
             body = self.render_body(parse, None, policy, quotes_by_n, first_day, rows_used, rel, r)
-        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None)
+        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held)
         widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
@@ -944,8 +954,10 @@ class Desk:
         return [q for _, _, q in scored[:3]]
 
     @staticmethod
-    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False) -> str:
+    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
+        if held in ("hold", "over_budget"):
+            return held                          # held asks are not parsed, so they have no parts to say so
         if not parts:
             return "owner_only"
         for p in parts:

@@ -477,6 +477,9 @@ def release_hold(desk: Desk, ask_id: str, signed: dict) -> dict:
     desk.db.x("UPDATE asks SET collapsed=0 WHERE person=? AND state='open'", r["person"])
     applied = desk.apply(signed, checked)
     released = [x["id"] for x in desk.db.q("SELECT id FROM asks WHERE person=? AND state='open'", r["person"])]
+    for a in released:                  # held, they never reached the parser: now they do, and are drafted
+        desk.ensure_parsed(a)
+        desk.draft_and_sign(a)
     return {"person": r["person"], "released": released, "applied": applied}
 
 

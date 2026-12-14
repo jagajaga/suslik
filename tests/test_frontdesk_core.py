@@ -456,9 +456,40 @@ def test_over_budget_asks_are_held_and_collapse(kit):
     cards = [kit.card(a)[0] for a in ids]
     # first week: five a day
     assert [c["ready_reason"] for c in cards[5:]] == ["over_budget", "over_budget"]
-    assert all(p["reason"] == "over_budget" for c in cards[5:] for p in c["parts"])
+    assert [c["parts"] for c in cards[5:]] == [[], []]                 # never parsed
+    assert [P.ask_sha256(ask) for ask, _ in kit.llm_calls] == \
+        [kit.desk.db.one("SELECT ask_sha256 FROM asks WHERE id=?", a)["ask_sha256"] for a in ids[:5]]
     s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
     assert out["collapsed"] and out["collapsed"][0]["count"] == 2
+
+
+def test_asks_arriving_together_count_against_the_budget_in_turn(kit):
+    """A burst is counted as it is processed: the first ask of two that arrive together is within a budget of one a
+    day, the second is over it."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.budget(kit.person, first_week_day=1, asks_day=1)
+    a1 = kit.ask(text="Free on the 20th?")[0]
+    a2 = kit.ask(text="And the 21st?")[0]
+    kit.desk.process_pending()
+    assert [kit.card(a)[0]["ready_reason"] == "over_budget" for a in (a1, a2)] == [False, True]
+    assert len(kit.llm_calls) == 1
+
+
+def test_a_held_ask_reaches_the_parser_only_once_the_hold_is_lifted(kit):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    kit.desk._alert(kit.person, "sweep")
+    a = kit.ask()[0]
+    kit.desk.process_pending()
+    assert kit.card(a)[0]["ready_reason"] == "hold" and kit.card(a)[0]["parts"] == [] and kit.llm_calls == []
+    s, out = kit.call("POST", f"/v1/asks/{a}/release-hold", kit.signed([
+        ("changes", "hold.lift", f"hold:{kit.person}", {"person": kit.person})]))
+    assert s == 200 and out["released"] == [a], out
+    assert len(kit.llm_calls) == 1
+    card = kit.card(a)[0]
+    assert card["ready_reason"] != "hold" and [p["status"] for p in card["parts"]] == ["draft"], card
 
 
 def test_a_sudden_rate_holds_the_person_and_raises_a_security_item(kit):
