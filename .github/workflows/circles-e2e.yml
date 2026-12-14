@@ -26,13 +26,15 @@ jobs:
     timeout-minutes: 75
     env:
       E2E_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
-      E2E_WORK: ${{ runner.temp }}/circles-e2e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: A pip cache of this job
-        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+      - name: A pip cache and a work directory of this job
+        # The runner context does not exist yet where the job's env is read, so the run's directory is set here.
+        run: |
+          echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+          echo "E2E_WORK=$RUNNER_TEMP/circles-e2e" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
