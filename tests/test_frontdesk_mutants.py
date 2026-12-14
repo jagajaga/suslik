@@ -31,7 +31,7 @@ MUTANTS = [
      "test_frontdesk_chains.py"),
     ("a chain behind a mark passes", "chains.py", "            if st.seq(chain) < seq:", "            if False:",
      "test_frontdesk_chains.py"),
-    ("a rewritten chain passes its mark", "chains.py", "            if at != head:", "            if False:",
+    ("a rewritten chain passes its mark", "chains.py", "            if here != head:", "            if False:",
      "test_frontdesk_chains.py"),
     ("records need not follow each other", "chains.py", "            if r[\"prev\"] != st.heads[chain]:",
      "            if False:", "test_frontdesk_chains.py"),
@@ -50,6 +50,10 @@ MUTANTS = [
      "    return LABEL_CHANGE", "test_frontdesk_proto.py"),
     ("padding is a constant", "proto.py", "[os.urandom(32) for _ in range(width - n)]", "[bytes(32)] * (width - n)",
      "test_frontdesk_proto.py"),
+    ("an old acceptance passes a restore", "chains.py", "        if rec.op != \"heads.accept\" or rec.env[\"ts\"] <= at_ms:",
+     "        if rec.op != \"heads.accept\":", "test_frontdesk_chains.py"),
+    ("a missing mark is fine", "chains.py", "            out[chain] = \"ok\" if accepted else \"missing\"",
+     "            out[chain] = \"ok\"", "test_frontdesk_chains.py"),
 ]
 
 

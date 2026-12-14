@@ -138,22 +138,46 @@ def test_component_add_must_match_what_the_component_published(owner):
     assert owner.state().components["desk-gate"] == P.pub_of(gate)
 
 
+def accept_heads(owner, ts):
+    st = owner.state()
+    owner.commit("release", "heads.accept", "heads", {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}},
+                 ts=ts)
+
+
+def test_no_mark_releases_nothing_until_the_owner_accepts_the_heads(owner):
+    owner.commit("release", "policy.set", "tc_a", {})
+    t0 = owner.now_ms
+    assert set(CH.check_marks(owner.dir, "desk-gate", owner.state(), now_ms=t0).values()) == {"missing"}
+    # an acceptance signed before the reader found its marks missing (an old one, restored with the logs) is not enough
+    accept_heads(owner, t0 - 1)
+    assert set(CH.check_marks(owner.dir, "desk-gate", owner.state(), now_ms=t0 + 5).values()) == {"missing"}
+    accept_heads(owner, t0 + 10)
+    assert set(CH.check_marks(owner.dir, "desk-gate", owner.state()).values()) == {"ok"}
+    assert not os.path.exists(os.path.join(owner.dir, "marks", "desk-gate", "restored.json"))
+
+
+def marked(owner, reader):
+    CH.check_marks(owner.dir, reader, owner.state(), now_ms=owner.now_ms)
+    accept_heads(owner, owner.now_ms + 10)
+    assert set(CH.check_marks(owner.dir, reader, owner.state()).values()) == {"ok"}
+
+
 def test_marks_refuse_a_rollback(owner):
     owner.commit("release", "policy.set", "tc_a", {})
     owner.commit("release", "policy.set", "tc_b", {})
-    st = owner.state()
-    assert CH.check_marks(owner.dir, "desk-gate", st)["release"] == "missing"
-    assert CH.check_marks(owner.dir, "desk-gate", owner.state())["release"] == "ok"
-    os.unlink(CH.record_path(owner.dir, "release", 2))
+    marked(owner, "desk-gate")
+    n = owner.state().seq("release")
+    os.unlink(CH.record_path(owner.dir, "release", n))
     with pytest.raises(CH.ChainError):
         CH.check_marks(owner.dir, "desk-gate", owner.state())
 
 
 def test_marks_refuse_a_rewrite_at_the_same_length(owner):
     owner.commit("release", "policy.set", "tc_a", {"x": 1})
-    CH.check_marks(owner.dir, "desk-export", owner.state())
-    os.unlink(CH.record_path(owner.dir, "release", 1))
-    owner.commit("release", "policy.set", "tc_a", {"x": 2})
+    marked(owner, "desk-export")
+    n = owner.state().seq("release")
+    os.unlink(CH.record_path(owner.dir, "release", n))
+    owner.commit("release", "policy.set", "tc_z", {"x": 2})
     with pytest.raises(CH.ChainError):
         CH.check_marks(owner.dir, "desk-export", owner.state())
 
