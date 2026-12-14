@@ -126,7 +126,7 @@ pub fn merkle_root_from(leaf_h: [u8; 32], index: u32, path: &[[u8; 32]]) -> Resu
 
 /// What a decision may carry under its op, as frontdesk/sender.py `_check` and `_check_verdict` hold it; the error is
 /// sender.py's refusal code. An owner-written body, and a held verdict's second step, are valid only on one card
-/// signed alone (`asks.decide1`, page leaf 0, sender leaf 1); `failed`, or no class, is never sent.
+/// signed alone (`asks.decide1`, page leaf 0, sender leaf 1); a `failed` verdict is never sent.
 pub fn check_decision_shape(op: &str, page_index: u32, sender_index: u32, sender: &Value, verdict_class: Option<&str>)
     -> Result<(), &'static str> {
     if !DECIDE_OPS.contains(&op) {
@@ -143,7 +143,8 @@ pub fn check_decision_shape(op: &str, page_index: u32, sender_index: u32, sender
         return Err("flagged");
     }
     match verdict_class {
-        Some("proceed") => Ok(()),
+        // no verdict to judge (a template answer without an added sentence); fed-signer always has one
+        None | Some("proceed") => Ok(()),
         Some("held") if sender.get("second") == Some(&Value::Bool(true)) && single => Ok(()),
         _ => Err("held"),
     }
@@ -362,25 +363,45 @@ mod tests {
         }
     }
 
-    /// frontdesk/vectors/sender-checks.json's op cases, as check_decision_shape sees them: (op, page index, sender
-    /// index, sender leaf, verdict class) → sender.py's code.
+    /// frontdesk/vectors/sender-checks.json, read as it is: every decision there, as check_decision_shape sees it
+    /// (op, page and sender index, sender leaf, draft-check's class). A case sender.py accepts passes; a case it
+    /// refuses with a shape code (not_alone, held) is refused with that code; and check_decision_shape never refuses
+    /// a case with any code other than sender.py's.
     #[test]
-    fn one_card_alone_and_a_batch_hold_what_sender_py_holds() {
+    fn decisions_are_held_to_sender_py_on_its_own_vectors() {
+        let v: Value = serde_json::from_str(include_str!("../../../frontdesk/vectors/sender-checks.json")).unwrap();
+        let (mut decisions, mut refused) = (0, 0);
+        for c in v["cases"].as_array().unwrap() {
+            let Some(d) = c["item"].get("decision") else { continue };
+            decisions += 1;
+            let class = c["item"].get("verdict").and_then(|v| v["obj"]["class"].as_str());
+            let got = check_decision_shape(d["env"]["op"].as_str().unwrap(), d["page"]["index"].as_u64().unwrap() as u32,
+                                           d["sender"]["index"].as_u64().unwrap() as u32, &d["sender"]["leaf"], class);
+            let (name, code) = (c["name"].as_str().unwrap(), c["code"].as_str().unwrap());
+            match got {
+                Ok(()) => assert!(!["not_alone", "held"].contains(&code), "{name}: sender.py refuses it with {code}"),
+                Err(e) => {
+                    assert_eq!(e, code, "{name}");
+                    refused += 1;
+                }
+            }
+        }
+        assert!(decisions >= 20 && refused >= 3, "{decisions} decisions, {refused} refused: the vectors lost their op cases");
+    }
+
+    /// What the vectors do not show: a single card's leaves out of place, another leaf beside them, `failed`,
+    /// a flagged card in a batch, and an op that is no decision.
+    #[test]
+    fn one_card_alone_and_a_batch_at_their_edges() {
         let owner = json!({"kind": "owner"});
         let tpl = json!({"kind": "template"});
-        let second = |k: &str| json!({"kind": k, "second": true});
         type Case<'a> = (&'a str, u32, u32, Value, Option<&'a str>, Result<(), &'a str>);
-        let cases: [Case; 13] = [
-            ("asks.decide1", 0, 1, owner.clone(), Some("proceed"), Ok(())),       // an owner body with its verdict
-            ("asks.decide", 0, 1, owner.clone(), Some("proceed"), Err("not_alone")), // an owner body in a batch's envelope
-            ("asks.decide1", 0, 1, owner.clone(), Some("held"), Err("held")),     // held, without the second step
-            ("asks.decide1", 0, 1, second("template"), Some("held"), Ok(())),    // a held added sentence, second step
-            ("asks.decide", 2, 3, second("template"), Some("held"), Err("held")), // the same in a batch
-            ("asks.decide", 2, 3, tpl.clone(), Some("proceed"), Ok(())),          // a batch's second card
+        let cases: [Case; 8] = [
             ("asks.decide1", 1, 0, owner.clone(), Some("proceed"), Err("not_alone")), // one card, leaves swapped
             ("asks.decide1", 0, 2, tpl.clone(), Some("proceed"), Err("not_alone")),   // one card, another leaf beside it
-            ("asks.decide1", 0, 1, second("owner"), Some("failed"), Err("held")),  // failed is never sent
-            ("asks.decide1", 0, 1, owner.clone(), None, Err("held")),
+            ("asks.decide1", 0, 1, json!({"kind": "owner", "second": true}), Some("failed"), Err("held")), // never sent
+            ("asks.decide1", 0, 1, owner.clone(), None, Ok(())),
+            ("asks.decide", 2, 3, tpl.clone(), Some("proceed"), Ok(())),          // a batch's second card
             ("asks.decide", 0, 1, json!({"kind": "template", "flagged": true}), Some("proceed"), Err("flagged")),
             ("asks.decide1", 0, 1, json!({"kind": "template", "flagged": true}), Some("proceed"), Ok(())),
             ("peer.ask", 0, 1, owner.clone(), Some("proceed"), Err("wrong_op")),
