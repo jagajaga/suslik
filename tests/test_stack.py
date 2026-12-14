@@ -1835,3 +1835,24 @@ def test_federation_gets_its_own_name_or_a_path_and_only_json_without_script():
         render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="fed.example/../x")
     # the setup page's own render passes no modules
     assert "public_caddyfile(values)" in open(os.path.join(ROOT, "scripts", "setup_boot.py"), encoding="utf-8").read()
+
+
+def test_the_experimental_federation_edge_routes_exactly_as_public_edges_federation_site():
+    """stack/public/federation-edge.Caddyfile (an experimental instance, public-edge off) serves /federation/v1/*
+    with the same limits and forced headers as the FEDERATION=site block of Caddyfile.tmpl, and nothing else."""
+    def block(text, start):
+        i = text.index(start)
+        depth, j = 0, text.index("{", i)
+        for k in range(j, len(text)):
+            depth += {"{": 1, "}": -1}.get(text[k], 0)
+            if depth == 0:
+                return text[i:k + 1]
+        raise AssertionError(start)
+
+    tmpl = open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8").read()
+    edge = open(os.path.join(ROOT, "stack", "public", "federation-edge.Caddyfile"), encoding="utf-8").read()
+    site = tmpl[tmpl.index("#if FEDERATION=site"):]
+    norm = lambda b: [line.strip() for line in b.replace("{{FED_UPSTREAM}}", "UP").replace("{$FED_UPSTREAM}", "UP").splitlines()
+                      if line.strip()]
+    assert norm(block(site, "handle /federation/v1/*")) == norm(block(edge, "handle /federation/v1/*"))
+    assert "respond 404" in block(edge, ":8080") and "auto_https off" in edge and "admin off" in edge
