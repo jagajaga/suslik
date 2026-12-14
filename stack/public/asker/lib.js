@@ -377,26 +377,48 @@ export async function verifyComponent(o, signer, kind, chain) {
 const AUTO_INTENTS = new Set(["availability", "whereabouts", "plans", "meeting_request"]);
 const ROW_KINDS = new Set(["day", "trip"]);
 
-/** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows} for this
- *  page's ask: the parse desk-llm-proxy signed for exactly this question; a day signer's explicit "no flag" that also
- *  lets the range go out automatically (`auto: true`); rows the day signer signed, all for one person; and the
- *  owner's own `auto_switch.set` records, on, for one circle, covering every intent the parse found, each checked
- *  against the replayed approver chain. Returns "" or a short reason. */
-export async function verifyAuto(ans, { chain, askSha256, minSeq = 0, revoked = new Set() }) {
+// PROTOCOL.md §12: an automatic answer is bound to its ask, its asker and its text by desk-core and co-signed by the
+// auto co-signer, each under its own component key from the approver chain, with kind `bind`.
+export const BIND_SIGNER = "desk-core";
+export const AUTO_COSIGNER = "day-signer";
+const BIND_FIELDS = ["ask", "ask_sha256", "at", "body_sha256", "k", "to", "v"];
+
+/** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows, bind, cosig}
+ *  for this page's own ask, checked only against what the page pinned itself: `askId`, `askSha256` and `ask` as it
+ *  kept them when it asked, `asker` from its invite, and `credSha256` when it holds its key. Both bindings (desk-core's
+ *  and the co-signer's) over one obj naming that ask, that asker and this text; the parse desk-llm-proxy signed for
+ *  this question, naming the same asker and the ask's own lang and tz; a day signer's explicit "no flag" that also lets
+ *  the range go out automatically (`auto: true`); rows the day signer signed, all for the bound person; and the owner's
+ *  own `auto_switch.set` records, on, for one circle, covering every intent the parse found. Every key comes from the
+ *  approver chain replayed from the pinned genesis. Anything missing or unknown fails. Returns "" or a short reason. */
+export async function verifyAuto(ans, { chain, askId, askSha256, ask, asker, credSha256 = null, minSeq = 0,
+                                        revoked = new Set() }) {
   if (!ans || ans.auto !== true || typeof ans.body?.text !== "string" || !ans.body.text) return "shape";
+  if (!askId || !askSha256 || !ask || !asker) return "not mine";
   if (chain.seq < minSeq) return "chain cut";
-  if (ans.ask_sha256 !== askSha256) return "another ask";
+  const b = ans.bind, c = ans.cosig;
+  if (!b || typeof b !== "object" || Object.keys(b).sort().join() !== "by,obj,sig" ||
+      !c || typeof c !== "object" || Object.keys(c).sort().join() !== "by,sig") return "bind";
+  const o = await verifyComponent(b, BIND_SIGNER, "bind", chain);
+  if (!o || !(await verifyComponent({ obj: b.obj, sig: c.sig, by: c.by }, AUTO_COSIGNER, "bind", chain)))
+    return "bind";
+  if (Object.keys(o).sort().join() !== BIND_FIELDS.join() || o.k !== "auto") return "bind";
+  if (o.ask !== askId || o.ask_sha256 !== askSha256) return "another ask";
+  if (o.to?.channel !== "link" || o.to?.asker !== asker || typeof o.to?.person !== "string") return "another asker";
+  if ((await dhash({ text: ans.body.text })) !== o.body_sha256) return "body";
   const parse = await verifyComponent(ans.parse, "desk-llm-proxy", "parse", chain);
   if (!parse || parse.k !== "parse" || parse.ask_sha256 !== askSha256) return "parse";
+  if (parse.asker !== asker || parse.ask_lang !== ask.lang || parse.ask_tz !== ask.tz) return "another asker";
+  if (credSha256 && parse.cred_sha256 !== credSha256) return "another asker";
   const intents = (parse.parse?.asks || []).map((a) => a?.intent);
   if (!intents.length || !intents.every((i) => AUTO_INTENTS.has(i))) return "intent";
   const flag = await verifyComponent(ans.flag, "day-signer", "flags", chain);
-  if (!flag || flag.k !== "flags" || flag.flag !== false || flag.auto !== true || typeof flag.person !== "string")
+  if (!flag || flag.k !== "flags" || flag.flag !== false || flag.auto !== true || flag.person !== o.to.person)
     return "flag";
   if (!Array.isArray(ans.rows)) return "rows";
   for (const r of ans.rows) {
     const row = await verifyComponent(r, "day-signer", "row", chain);
-    if (!row || !ROW_KINDS.has(row.k) || row.person !== flag.person) return "rows";
+    if (!row || !ROW_KINDS.has(row.k) || row.person !== o.to.person) return "rows";
   }
   if (!Array.isArray(ans.switches) || !ans.switches.length) return "switch";
   const circles = new Set();

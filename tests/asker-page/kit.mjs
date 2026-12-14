@@ -21,9 +21,9 @@ export const WIDTHS = [390, 1280];          // a phone and a desktop
 export const skip = !chromium && process.env.E2E_REQUIRE_BROWSER !== "1"
   ? "Playwright is not installed (npm ci in tests/setup-e2e)" : false;
 
-export async function startStand() {
+export async function startStand(env = {}) {
   const p = spawn(process.env.ASKER_PYTHON || "python3", [join(HERE, "stand.py"), "--port", "0"],
-                  { stdio: ["ignore", "pipe", "pipe"] });
+                  { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
   let err = "";
   p.stderr.on("data", (d) => (err += d));
   const line = await new Promise((resolve, reject) => {

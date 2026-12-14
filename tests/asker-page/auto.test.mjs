@@ -20,7 +20,8 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 before(async () => {
   stand = await startStand();
   vectors.good = await stand.control("auto_vector");
-  for (const variant of ["flag", "noauto", "row", "intent", "uncovered", "parse", "two_circles"])
+  for (const variant of ["flag", "noauto", "row", "intent", "uncovered", "parse", "two_circles", "person",
+                         "parse_asker", "bind_extra", "bind_kind", "bind_asker"])
     vectors[variant] = await stand.control("auto_vector", { variant });
   // after every switch the stand signed, so the chain holds them all
   doc = await (await fetch(`${stand.base}/v1/approvers`)).json();
@@ -32,20 +33,34 @@ after(() => stand?.p.kill());
 async function expectations(Lib) {
   const wrong = [];
   const chain = await Lib.replayApprovers(Lib.unb64u(doc.genesis), doc.records || []);
-  const check = async (what, answer, h, want, extra = {}) => {
+  // what the page pinned itself: its own ask (id, text, hash) and the asker from its invite
+  const pins = (v) => ({ askId: v.ask_id, askSha256: v.ask_sha256, ask: v.ask, asker: "as_dana" });
+  const check = async (what, answer, v, want, extra = {}) => {
     let got;
     try {
-      got = await Lib.verifyAuto(answer, { chain, askSha256: h, ...extra });
+      got = await Lib.verifyAuto(answer, { chain, ...pins(v), ...extra });
     } catch (e) {
       got = `threw ${e}`;
     }
     if (got !== want) wrong.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
   };
-  const { answer, ask_sha256: h } = vectors.good;
-  await check("the gate's automatic answer", answer, h, "");
+  const good = vectors.good;
+  const { answer } = good;
+  await check("the gate's automatic answer", answer, good, "");
   const tampered = {
-    "another ask": [(a) => (a.ask_sha256 = "0".repeat(64)), "another ask"],
+    "the gate's ask hash changed": [(a) => (a.ask_sha256 = "0".repeat(64)), ""],      // the page never reads it
     "no body": [(a) => (a.body.text = ""), "shape"],
+    "the text changed": [(a) => (a.body.text = "Busy all week."), "body"],
+    "no bind": [(a) => delete a.bind, "bind"],
+    "no cosig": [(a) => delete a.cosig, "bind"],
+    "the bound obj changed": [(a) => (a.bind.obj.at += 1), "bind"],
+    "the bound asker changed": [(a) => (a.bind.obj.to.asker = "as_bob"), "bind"],
+    "the bind by the co-signer": [(a) => (a.bind.by = "day-signer"), "bind"],
+    "the cosig by desk-core": [(a) => (a.cosig.by = "desk-core"), "bind"],
+    "desk-core's signature as the cosig": [(a) => (a.cosig.sig = a.bind.sig), "bind"],
+    "the co-signer's signature as the bind": [(a) => (a.bind.sig = a.cosig.sig), "bind"],
+    "a card's signature as the bind": [(a) => (a.bind.sig = a.parse.sig), "bind"],
+    "an extra field beside the binding": [(a) => (a.cosig.obj = a.bind.obj), "bind"],
     "not marked automatic": [(a) => delete a.auto, "shape"],
     "the flag flipped": [(a) => (a.flag.obj.flag = true), "flag"],
     "the flag's auto cleared": [(a) => (a.flag.obj.auto = false), "flag"],
@@ -62,16 +77,27 @@ async function expectations(Lib) {
   for (const [what, [tamper, want]] of Object.entries(tampered)) {
     const a = clone(answer);
     tamper(a);
-    await check(what, a, h, want);
+    await check(what, a, good, want);
   }
-  await check("a chain served shorter than seen", answer, h, "chain cut", { minSeq: chain.seq + 1 });
-  await check("a key revoked on the direct path", answer, h, "switch revoked",
+  await check("a chain served shorter than seen", answer, good, "chain cut", { minSeq: chain.seq + 1 });
+  await check("a key revoked on the direct path", answer, good, "switch revoked",
               { revoked: new Set([answer.switches[0].key]) });
+  // the same signed answer, shown to a page that pinned something else
+  await check("an ask this page never kept", answer, good, "not mine", { askId: undefined });
+  await check("under another of this page's asks (id)", answer, good, "another ask", { askId: "ak_OTHEROTHEROTHER" });
+  await check("under another of this page's asks (hash)", answer, good, "another ask", { askSha256: "0".repeat(64) });
+  await check("on another asker's page", answer, good, "another asker", { asker: "as_bob" });
+  await check("an ask in another language", answer, good, "another asker", { ask: { ...good.ask, lang: "ru" } });
+  await check("an ask from another time zone", answer, good, "another asker",
+              { ask: { ...good.ask, tz: "Asia/Tokyo" } });
+  await check("this browser's own key differs", answer, good, "another asker", { credSha256: "0".repeat(64) });
   for (const [variant, want] of [["flag", "flag"], ["noauto", "flag"], ["row", "rows"], ["intent", "intent"], ["uncovered", "switch"],
-                                 ["parse", "parse"], ["two_circles", "switch"]])
-    await check(`signed, but ${variant}`, vectors[variant].answer, vectors[variant].ask_sha256, want);
+                                 ["parse", "parse"], ["two_circles", "switch"], ["person", "flag"],
+                                 ["parse_asker", "another asker"], ["bind_extra", "bind"], ["bind_kind", "bind"],
+                                 ["bind_asker", "another asker"]])
+    await check(`signed, but ${variant}`, vectors[variant].answer, vectors[variant], want);
   // an automatic answer is not an owner-signed one
-  if ((await Lib.verifyAnswer(answer, { chain, askSha256: h, asker: "as_dana" })) === "")
+  if ((await Lib.verifyAnswer(answer, { chain, askSha256: good.ask_sha256, asker: "as_dana" })) === "")
     wrong.push("an automatic answer passed as an owner-signed one");
   return wrong;
 }
@@ -89,13 +115,28 @@ const MUTANTS = [
   ["quote intents automatic", "!intents.every((i) => AUTO_INTENTS.has(i))", "false"],
   ["a blocking flag", "flag.flag !== false || ", ""],
   ["a range not cleared to go out automatically", "flag.auto !== true || ", ""],
-  ["rows of another person", " || row.person !== flag.person", ""],
+  ["rows of another person", " || row.person !== o.to.person", ""],
+  ["a flag for another person", " || flag.person !== o.to.person", ""],
+  ["desk-core's binding unverified", 'const o = await verifyComponent(b, BIND_SIGNER, "bind", chain);', "const o = b.obj;"],
+  ["the co-signer's binding unverified",
+   'if (!o || !(await verifyComponent({ obj: b.obj, sig: c.sig, by: c.by }, AUTO_COSIGNER, "bind", chain)))',
+   "if (!o)"],
+  ["a binding of another shape", 'if (Object.keys(o).sort().join() !== BIND_FIELDS.join() || o.k !== "auto") return "bind";',
+   ""],
+  ["the bound ask unchecked", 'if (o.ask !== askId || o.ask_sha256 !== askSha256) return "another ask";', ""],
+  ["the bound ask id unchecked", "if (o.ask !== askId || ", "if ("],
+  ["the bound asker unchecked", "o.to?.asker !== asker || ", ""],
+  ["the bound text unchecked", 'if ((await dhash({ text: ans.body.text })) !== o.body_sha256) return "body";', ""],
+  ["the parse's asker unchecked", "if (parse.asker !== asker || ", "if ("],
+  ["the parse's lang unchecked", "parse.ask_lang !== ask.lang || ", ""],
+  ["the parse's tz unchecked", " || parse.ask_tz !== ask.tz", ""],
+  ["the parse's key unchecked", 'if (credSha256 && parse.cred_sha256 !== credSha256) return "another asker";', ""],
+  ["an answer to an ask this page never kept", 'if (!askId || !askSha256 || !ask || !asker) return "not mine";', ""],
   ["a switch that is off", "l.body?.on !== true ||", ""],
   ["switches unsigned", "const why = await verifyOwnerSigned(pf, chain, revoked);", 'const why = "";'],
   ["switches of two circles", 'if (circles.size !== 1) return "switch";', ""],
   ["an intent no switch covers", 'if (!intents.every((i) => on.has(i))) return "switch";', ""],
-  ["another ask's answer", 'if (ans.ask_sha256 !== askSha256) return "another ask";', ""],
-  ["a cut chain", '  if (chain.seq < minSeq) return "chain cut";\n  if (ans.ask_sha256', "  if (ans.ask_sha256"],
+  ["a cut chain", '  if (chain.seq < minSeq) return "chain cut";\n  const b = ans.bind', "  const b = ans.bind"],
   ["no component keys", "if (typeof pub === \"string\") components[name] = pub;", ";"],
 ];
 

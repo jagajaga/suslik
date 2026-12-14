@@ -276,7 +276,8 @@ function answerBox(text, auto, when) {
 }
 
 async function renderAsk(item) {
-  const mine = (store.history || []).find((x) => x.id === item.id || x.h === item.ask_sha256);
+  // matched by id alone, and checked against the hash this page kept when it asked: never the gate's ask_sha256
+  const mine = (store.history || []).find((x) => x.id === item.id);
   const card = el("section", "card");
   if (mine) {
     card.append(el("p", "label", W.you_asked), el("p", "q", mine.ask.text));
@@ -285,9 +286,10 @@ async function renderAsk(item) {
     let why = "missing";
     // an automatic answer carries its envelope instead of the owner's signature (phase 3), and says so
     const auto = item.answer?.auto === true;
-    const opts = { chain, askSha256: item.ask_sha256, asker: store.asker,
+    const credSha256 = store.credPub ? L.hex(await L.sha256(L.unb64u(store.credPub))) : null;
+    const opts = { chain, askId: mine?.id, askSha256: mine?.h, ask: mine?.ask, asker: store.asker, credSha256,
                    minSeq: store.minSeq?.[chain?.fingerprint] || 0, revoked };
-    if (chain && store.asker && pinState !== "none")
+    if (chain && store.asker && pinState !== "none" && mine)
       why = auto ? await L.verifyAuto(item.answer, opts) : await L.verifyAnswer(item.answer, opts);
     if (why === "") {
       card.append(answerBox(item.answer.body.text, auto,
@@ -412,10 +414,8 @@ async function start() {
     $("login").hidden = !!store.invite;
     return;
   }
-  if (store.asker && session.asker !== store.asker) {
-    store.asker = session.asker;            // the gate's word only picks which history to show; answers still check
-    save(store);
-  }
+  // the asker id is pinned from the invite link alone: a session for another asker changes nothing here, and its
+  // answers then never verify (they are shown as unchecked)
   $("ask").hidden = false;
   $("question").focus();
   await device();
