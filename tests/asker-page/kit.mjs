@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// What the asker page's browser tests share: the stand (tests/asker-page/stand.py) in a process of its own, a
+// Chromium context with a CDP virtual authenticator, the stand's control route and screenshots at both widths.
+// Uses the setup harness's Playwright (tests/setup-e2e: npm ci there first).
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, "..", "..");
+export let chromium = null;
+try {
+  ({ chromium } = createRequire(join(ROOT, "tests", "setup-e2e", "package.json"))("@playwright/test"));
+} catch {
+  chromium = null;
+}
+export const SHOTS = process.env.ASKER_SHOTS || join(HERE, "shots");
+export const WIDTHS = [390, 1280];          // a phone and a desktop
+export const skip = !chromium && process.env.E2E_REQUIRE_BROWSER !== "1"
+  ? "Playwright is not installed (npm ci in tests/setup-e2e)" : false;
+
+export async function startStand() {
+  const p = spawn(process.env.ASKER_PYTHON || "python3", [join(HERE, "stand.py"), "--port", "0"],
+                  { stdio: ["ignore", "pipe", "pipe"] });
+  let err = "";
+  p.stderr.on("data", (d) => (err += d));
+  const line = await new Promise((resolve, reject) => {
+    let buf = "";
+    p.stdout.on("data", (d) => {
+      buf += d;
+      if (buf.includes("\n")) resolve(buf.split("\n")[0]);
+    });
+    p.on("exit", (c) => reject(new Error(`stand exited ${c}: ${err.slice(-2000)}`)));
+  });
+  const { port, fragment } = JSON.parse(line);
+  const base = `http://localhost:${port}`;
+  const control = async (what, body = {}) => {
+    const r = await fetch(`${base}/__stand/${what}`, { method: "POST", body: JSON.stringify(body) });
+    assert.equal(r.status, 200, what);
+    return r.json();
+  };
+  return { p, port, fragment, base, control };
+}
+
+export async function pageWithAuthenticator(browser, width) {
+  const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2,
+                                          locale: "en-GB", timezoneId: "Europe/Lisbon" });
+  const page = await ctx.newPage();
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
+    isUserVerified: true, automaticPresenceSimulation: true } });
+  return { ctx, page, cdp, authenticatorId };
+}
+
+export async function shot(page, name) {
+  await page.screenshot({ path: join(SHOTS, `${name}-${page.viewportSize().width}.png`), fullPage: true });
+}
+
+// The same screen at every width, back to the first afterwards.
+export async function shots(page, name) {
+  const first = page.viewportSize();
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 900 });
+    await shot(page, name);
+  }
+  await page.setViewportSize(first);
+}

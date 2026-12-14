@@ -5,8 +5,9 @@
 
   python3 tests/asker-page/stand.py --port 0      prints one JSON line {port, fragment}, then serves until killed
 
-Control (POST /__stand/<what>, JSON): pending (the owner records the device and sends a nonce), confirm, answer
-{text, forge?}, advance {seconds}, name {name}, words, reset, revoke_key."""
+Control (POST /__stand/<what>, JSON): pending (the owner records the device, and sends a nonce unless {nonce: false}),
+nonce, confirm, answer {text, forge?}, advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/
+answer is the edge's 503)."""
 import argparse
 import json
 import os
@@ -43,6 +44,7 @@ def make(port: int, stand_dir: str):
 class Stand(G.Handler):
     world: World = None
     serve_html_under_v1 = False
+    gate_down = False
 
     def _static(self, path: str) -> None:
         name = "index.html" if path in ("/", "") else path.lstrip("/")
@@ -63,9 +65,22 @@ class Stand(G.Handler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _down(self):
+        # what the edge answers while desk-gate is down (stack/public/Caddyfile.tmpl, handle_errors)
+        data = b'{"error":"down"}'
+        self.send_response(503)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "sandbox; default-src 'none'")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/v1/"):
+            if self.gate_down:
+                return self._down()
             if self.serve_html_under_v1:
                 return self._evil_html()
             return G.Handler.do_GET(self)
@@ -86,6 +101,8 @@ class Stand(G.Handler):
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/__stand/"):
             return self._control(path[len("/__stand/"):])
+        if self.gate_down:
+            return self._down()
         return G.Handler.do_POST(self)
 
     def _control(self, what: str):
@@ -94,9 +111,12 @@ class Stand(G.Handler):
         w = self.world
         out = {}
         creds = w.gate.store.q("SELECT cred, asker FROM creds ORDER BY at")
-        if what == "pending":
+        if what in ("pending", "nonce"):
             cred, asker = creds[-1]
-            w.owner.commit("askers", "asker.pending", f"asker:{asker}", {"asker": asker, "cred_sha256": cred})
+            if what == "pending":
+                w.owner.commit("askers", "asker.pending", f"asker:{asker}", {"asker": asker, "cred_sha256": cred})
+            if body.get("nonce") is False:
+                return self._reply({})
             nonce = P.b64u(os.urandom(8))
             w.owner.commit("askers", "asker.nonce", f"asker:{asker}",
                            {"asker": asker, "cred_sha256": cred, "nonce": nonce, "ts": 1})
@@ -121,11 +141,16 @@ class Stand(G.Handler):
                            {"lang": "en", "templates": {"holding": "Thanks, {owner} will see this soon."}})
         elif what == "evil_v1":
             type(self).serve_html_under_v1 = bool(body.get("on"))
+        elif what == "down":
+            type(self).gate_down = bool(body.get("on"))
         else:
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        return self._reply(out)
+
+    def _reply(self, out: dict):
         data = json.dumps(out).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
