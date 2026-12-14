@@ -383,6 +383,8 @@ MUTANTS += [(what, file, text, repl, FOLD) for what, file, text, repl in [
     ("a suspend record with no boolean `on` read by its truth", "gate.py",
      '            if isinstance(b.get("on"), bool):\n                (v.suspended_askers.add if b["on"] else',
      '            if True:\n                (v.suspended_askers.add if b.get("on") else'),
+    ("an invite whose obj is another asker taken", "gate.py",
+     "            if rec.leaf.get(\"obj\") != asker:\n                continue", "            if False:\n                continue"),
     ("a repeated asker.peer lifts the suspension", "gate.py", '        asker = b.get("asker")\n',
      '        asker = b.get("asker")\n'
      '        if op == "asker.peer":\n            v.suspended_askers.discard(rec.leaf.get("obj"))\n'),

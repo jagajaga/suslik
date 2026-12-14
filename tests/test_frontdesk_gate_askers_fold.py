@@ -78,3 +78,21 @@ def test_a_repeated_asker_peer_keeps_the_suspension(tmp_path):
         assert "as_kim" in G.fold(CH.verify(str(tmp_path))).suspended_askers
     o.commit("askers", "asker.suspend", "suspend:as_kim", {"asker": "as_kim", "on": False})
     assert "as_kim" not in G.fold(CH.verify(str(tmp_path))).suspended_askers
+
+
+def test_an_invite_whose_obj_is_not_its_asker_changes_nothing(tmp_path):
+    """An `asker.invite` whose leaf obj is not the asker its body names is malformed, and every reader refuses it the
+    same way, with no change: the senders key an invite by its obj and desk-gate by its body, so taking it would let
+    the two disagree on who was invited (PROTOCOL.md §4)."""
+    import hashlib
+    sys.path.insert(0, os.path.join(ROOT, "tests"))
+    from frontdesk_kit import Owner
+    o = Owner(str(tmp_path))
+    tok = hashlib.sha256(b"an invented token").hexdigest()
+    body = {"asker": "as_kim", "person": "pe_kim", "token_sha256": tok, "fingerprint": ""}
+    o.commit("askers", "asker.invite", "as_lee", body)
+    v = G.fold(CH.verify(str(tmp_path)))
+    assert (v.persons, v.invites, v.invited_at) == ({}, {}, {})
+    o.commit("askers", "asker.invite", "as_kim", body)
+    v = G.fold(CH.verify(str(tmp_path)))
+    assert v.persons == {"as_kim": "pe_kim"} and v.invites[tok]["asker"] == "as_kim"

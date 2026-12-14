@@ -264,6 +264,8 @@ def fold(st: CH.State) -> View:
             continue
         cred = b.get("cred_sha256")
         if op == "asker.invite":
+            if rec.leaf.get("obj") != asker:
+                continue                                # malformed: the senders key an invite by its obj (§4)
             tok = b.get("token_sha256")
             if isinstance(tok, str) and len(tok) == 64:
                 exp = b.get("expires_at")
