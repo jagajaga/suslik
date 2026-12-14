@@ -60,7 +60,7 @@ permissions:
 # would hold the pushes after it queued until it ends.
 # A label other than full-ci starts a run that does nothing: a group of its own, so it cancels no run.
 concurrency:
-  group: test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
+  group: test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}${{ github.event_name == 'pull_request' && (github.event.action == 'ready_for_review' || (github.event.action == 'labeled' && github.event.label.name == 'full-ci')) && '-full' || '' }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 # setup-python's builds find their libpython only under GitHub's path (their rpath): a tool's own
@@ -80,7 +80,7 @@ jobs:
     timeout-minutes: 15         # 5 normally; a cold pull of the heal image may take longer
     permissions:
       contents: read
-      actions: read             # scripts/ci-push-base.sh: the branch's last passing push run
+      actions: write            # scripts/ci-push-base.sh reads the last passing push run; a push cancels older heads' runs
       pull-requests: write      # a push to a pull request takes its label full-ci off
     outputs:
       tier: ${{ steps.tier.outputs.tier }}
@@ -112,12 +112,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0          # the diff against the pull request's base
-      # fast: a push to a pull request; full: everything else (see "on" above)
+      # fast: a push to a pull request; full: everything else (see "on" above). A push takes the label full-ci off,
+      # unless it was put on with the push. Put on after the push, its own run (concurrency group "-full") runs the
+      # full tier for this head, and this run stays fast; put on up to a minute before it, its run was for the head
+      # before and is cancelled here, so this run takes the full tier. The labels are read as they are now, not as
+      # the push's event saw them. Unsure (the API failed): the fast tier, which no merge waits for.
+      # The two tiers run in two concurrency groups (a label does not cancel the push's fast run), so a push cancels
+      # the runs of the heads before it itself, in both.
       - id: tier
         env:
           ACTION: ${{ github.event.action }}
           HAS_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          PUSHED_AT: ${{ github.event.pull_request.updated_at }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           tier=full
@@ -128,9 +137,33 @@ jobs:
               *) [ "$HAS_FULL" = true ] || tier=fast ;;
             esac
           fi
-          if [ "$ACTION" = synchronize ] && [ "$HAS_FULL" = true ]; then
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/full-ci" >/dev/null || true
-            echo "A push took the label full-ci off: label the pull request again for its full verdict." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ACTION" = synchronize ]; then
+            gh run list -R "$GITHUB_REPOSITORY" --workflow test.yml --event pull_request --branch "$HEAD_REF" \
+              --json databaseId,headSha,status --jq '.[] | "\(.databaseId) \(.headSha) \(.status)"' |
+              while read -r id sha status; do
+                if [ "$sha" != "$HEAD_SHA" ] && [ "$status" != completed ]; then
+                  gh run cancel -R "$GITHUB_REPOSITORY" "$id" >/dev/null || true
+                  echo "Cancelled run $id of the head before this push ($sha)." >> "$GITHUB_STEP_SUMMARY"
+                fi
+              done
+            if labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name'); then
+              has_now=false; grep -qx full-ci <<<"$labels" && has_now=true
+            else
+              has_now=$HAS_FULL
+            fi
+            if [ "$has_now" = true ]; then
+              added=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/events" \
+                --jq '.[] | select(.event == "labeled" and .label.name == "full-ci") | .created_at' | sort | tail -n 1) || added=
+              if [ -n "$added" ] && [ -n "$PUSHED_AT" ] && [ "$(date -u -d "$added" +%s)" -gt "$(date -u -d "$PUSHED_AT" +%s)" ]; then
+                echo "The label full-ci was put on after this push ($added): its own run takes the full tier." >> "$GITHUB_STEP_SUMMARY"
+              elif [ -n "$added" ] && [ -n "$PUSHED_AT" ] && [ "$(date -u -d "$added" +%s)" -ge "$(( $(date -u -d "$PUSHED_AT" +%s) - 60 ))" ]; then
+                tier=full
+                echo "The label full-ci was put on with this push ($added, the push $PUSHED_AT): the full tier." >> "$GITHUB_STEP_SUMMARY"
+              else
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/full-ci" >/dev/null || true
+                echo "A push took the label full-ci off: label the pull request again for its full verdict." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
           fi
           echo "tier=$tier" | tee -a "$GITHUB_OUTPUT"
       - id: plan
@@ -286,8 +319,10 @@ jobs:
   unit:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
     needs: changes
-    # the fast tier's on the quick runners, the full tier's on the pool
-    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
+    # the fast tier's chosen test files (at most four shards, scripts/ci-changes.py) on the quick runners; all eight
+    # shards (a fast run that changed conftest.py or the locks, and the full tier) on the pool, or one run would hold
+    # every quick runner and the next pull request's plan would queue behind it
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:
@@ -302,28 +337,50 @@ jobs:
       # pip's cache and the interpreter's site-packages of this job alone: the CI server's runners share one
       # HOME and one /opt/hostedtoolcache, and a job installing other versions into the shared
       # interpreter pulled pytest out from under another ("No module named '_pytest.mark.structures'").
+      # Skip what already passed: a push run of main or experimental that passed this shard for exactly this tree,
+      # Python, shard and test list left a mark (actions/cache, which a pull request reads and never writes: a
+      # merged pull request's tree is often main's next one). The nightly run always runs.
+      - name: What this shard checks
+        id: passed-key
+        env:
+          SPEC: ${{ matrix.python }} ${{ matrix.shard }} ${{ needs.changes.outputs.pytests }}
+        run: echo "key=unit-passed-$(printf '%s %s' "$(git rev-parse 'HEAD^{tree}')" "$SPEC" | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+      - name: Passed before for exactly this
+        id: passed
+        if: github.event_name != 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-marks/unit-passed
+          key: ${{ steps.passed-key.outputs.key }}
+          lookup-only: true
       - name: A pip cache of this job
+        if: steps.passed.outputs.cache-hit != 'true'
         run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.passed.outputs.cache-hit != 'true'
         with:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - name: A virtualenv of this job (the toolcache's interpreter is shared)
+        if: steps.passed.outputs.cache-hit != 'true'
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.passed.outputs.cache-hit != 'true'
         with:
           node-version: "22"
       - name: Install the locked test requirements
+        if: steps.passed.outputs.cache-hit != 'true'
         run: python -m pip install --require-hashes -r requirements-dev.txt -r stack/scheduler/requirements.txt
       # A scratch graph for tests/test_people_graph.py, which loads its own synthetic data: the
       # Memgraph stack/compose.yml pins. A step, not a service container: it needs its flags.
       # Only the shard holding the tests that read it (tests/conftest.py deals whole files to shards): the
       # others skip its start and stop, a minute on a busy box.
       - name: Does this shard hold the tests that need the scratch graph
+        if: steps.passed.outputs.cache-hit != 'true'
         id: graph
         env:
           PYTEST_SHARD: ${{ matrix.shard }}
@@ -343,7 +400,7 @@ jobs:
           print("need=" + ("true" if any(conftest.shard_of(f, total) == index for f in files) else "false"))
           PY
       - name: Start a scratch Memgraph
-        if: steps.graph.outputs.need == 'true'
+        if: steps.passed.outputs.cache-hit != 'true' && (steps.graph.outputs.need == 'true')
         env:
           IMAGE: memgraph/memgraph:3.14.0@sha256:a732421217951066e42f5749111bc3d0c7b51b12c756be04850d4dafa84cc05e
         run: |
@@ -365,8 +422,10 @@ jobs:
       # The tests' scratch files (tmp_path, SQLite files) in memory: on the build server's shared disk
       # every file sync waited seconds (scripts/ci-tmpfs.sh).
       - name: Scratch files and a home of this job, in memory
+        if: steps.passed.outputs.cache-hit != 'true'
         run: scripts/ci-tmpfs.sh make "unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}" >> "$GITHUB_ENV"
       - name: make test
+        if: steps.passed.outputs.cache-hit != 'true'
         run: make test
         env:
           PYTHON: python
@@ -384,6 +443,22 @@ jobs:
         if: always()
         timeout-minutes: 4
         run: '[ -z "${MEMGRAPH:-}" ] || scripts/ci-containers.sh remove-own "$MEMGRAPH"'
+      - name: Say that it passed before
+        if: steps.passed.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ steps.passed-key.outputs.key }}
+        run: |
+          echo "This shard passed before for exactly this tree, Python and test list (\`$KEY\`): not run again." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remember that it passed
+        id: mark
+        if: success() && steps.passed.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && github.event_name == 'push'
+        run: mkdir -p .ci-marks/unit-passed && echo "$GITHUB_SHA" > .ci-marks/unit-passed/commit
+      - name: Keep the mark
+        if: github.event_name != 'pull_request' && steps.mark.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-marks/unit-passed
+          key: ${{ steps.passed-key.outputs.key }}
 
   # The tree is scanned by make guard; this scans the commits a push or pull request adds, so a
   # secret committed and removed again in the same branch still fails (history is kept now).
@@ -427,7 +502,8 @@ jobs:
     name: compose config (every profile combination)
     needs: changes
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.compose == 'true'
-    runs-on: [self-hosted, suslik-linux]
+    # seconds long, so the fast tier keeps it (scripts/ci-changes.py FAST_KEEP), on the quick runners
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     timeout-minutes: 15
     steps:
       # First and with no condition, so it is said whenever this job runs, whatever the steps after it do.
@@ -701,10 +777,13 @@ jobs:
   # The one check a merge waits for: every job that ran passed, and the ones every change needs ran.
   # One verdict job, named for its tier: "fast verdict" on a fast-tier run, "CI verdict" on a full one. A fast run
   # has no job named "CI verdict" at all, not even a skipped one: a skipped required check counts as passed, and
-  # "CI verdict" is the one a merge needs. (Nor has a run started by another label, whose verdict is skipped.)
+  # "CI verdict" is the one a merge needs. (Nor has a run started by another label, whose verdict is skipped, nor
+  # a cancelled run: a newer push replaced it, or a job ran out of time. Its verdict is skipped, named "no verdict
+  # (cancelled)", never a red "CI verdict" or "fast verdict" on a head nobody broke; and with no "CI verdict" of the
+  # head, the merge waits.)
   verdict:
-    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (needs.changes.outputs.tier == 'fast' && 'fast verdict') || 'CI verdict' }}
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (contains(needs.*.result, 'cancelled') && 'no verdict (cancelled)') || (needs.changes.outputs.tier == 'fast' && 'fast verdict') || (needs.changes.outputs.tier == 'full' && 'CI verdict') || 'no verdict (stopped before the plan)' }}
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && !contains(needs.*.result, 'cancelled')
     needs: [changes, lint, guard, harness, history, unit, compose, go, go-proof, site, suslik, setup, install, image]
     runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     timeout-minutes: 5
