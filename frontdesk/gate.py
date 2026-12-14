@@ -131,6 +131,14 @@ class Config:
                    listen=env.get("DESK_GATE_LISTEN", "0.0.0.0:8790"))
 
 
+ASK_ID_RE = re.compile(r"ak_[A-Z2-7]{16}")
+
+
+def new_ask_id() -> str:
+    """An ask's id as desk-core takes it (PROTOCOL.md §12): `ak_` and 80 random bits in base32, upper case."""
+    return "ak_" + base64.b32encode(secrets.token_bytes(10)).decode("ascii")
+
+
 def host_matches(host: str, patterns: list[str]) -> bool:
     """A push endpoint's host against the setting: exact, or one or more labels under a `*.` entry."""
     host = host.lower().rstrip(".")
@@ -548,7 +556,7 @@ class Gate:
             if waiting >= QUEUE_CAP:
                 raise Refuse("busy")
             now = self.clock()
-            ask_id = "ak_" + secrets.token_hex(12)
+            ask_id = new_ask_id()
             close_at = now + self.cfg.ask_ttl_s + self.rand.uniform(0, SLOT_S)
             self.store.q("INSERT INTO asks(id, asker, cred, ask_sha256, ask, assertion, received, close_at) "
                          "VALUES(?,?,?,?,?,?,?,?)", (ask_id, sess["asker"], sess["cred"], h, json.dumps(ask),

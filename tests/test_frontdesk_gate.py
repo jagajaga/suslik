@@ -151,6 +151,14 @@ def test_an_ask_needs_its_own_assertion_over_exactly_its_canonical_form(w):
         w.gate.ask(sess, body)
 
 
+def test_an_ask_id_is_in_the_one_form_desk_core_takes(w):
+    """PROTOCOL.md §12: `ak_` and 16 upper-case base32 characters (desk-core refuses any other as bad_ask_id)."""
+    auth, sess, _ = w.register()
+    ids = [w.ask(auth, sess, text=f"Free on day {i}?")[0]["ask"] for i in range(3)]
+    assert all(G.ASK_ID_RE.fullmatch(i) for i in ids) and len(set(ids)) == 3
+    assert [json.loads(x)["ask_id"] for (x,) in w.gate.store.q("SELECT item FROM inbound WHERE kind='ask'")] == ids
+
+
 def test_ask_text_limits(w):
     auth, sess, _ = w.register()
     with pytest.raises(G.Refuse) as e:

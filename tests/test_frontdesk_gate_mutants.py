@@ -39,6 +39,8 @@ MUTANTS = [
     ("a challenge used twice", "gate.py", "            c = self._challenges.pop(nonce, None)",
      "            c = self._challenges.get(nonce)"),
     ("another device's assertion", "gate.py", ' or a.get("cred") != sess["cred_id"]:', ":"),
+    ("an ask id desk-core refuses", "gate.py", '    return "ak_" + base64.b32encode(secrets.token_bytes(10)).decode("ascii")',
+     '    return "ak_" + secrets.token_hex(12)'),
     ("a question over the limit", "gate.py", "        if len(text) > MAX_TEXT:", "        if False:"),
     ("the holding reply at once", "gate.py", "                time.sleep(wait)", "                pass"),
     ("a close at a fixed time", "gate.py", "            close_at = now + self.cfg.ask_ttl_s + self.rand.uniform(0, SLOT_S)",

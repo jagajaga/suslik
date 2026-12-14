@@ -534,7 +534,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     every intent. It labels the answer as automatic. The wording itself is the senders' rendering, which the page
     does not repeat.
 - **desk-core ← desk-gate** on `desk-core`:
-  - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`;
+  - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`; desk-gate mints `ask_id` as `ak_`
+    and 16 characters of upper-case base32 (80 random bits), the only form desk-core takes for a link ask;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`;
   - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
