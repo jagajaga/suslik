@@ -231,6 +231,10 @@ def test_the_edge_s_configurations_and_its_live_test_rebuild_and_test_the_edge_i
         p = cc.plan([f], images, images)
         assert [i["name"] for i in p["images"]] == ["public-edge"] and p["install"], f
     assert os.path.exists(os.path.join(ROOT, "tests", "test_public_edge_live.py"))
+    # the asker host's block that job validates: what renders it and the page that shows it, even a docs-only change
+    assert {"scripts/experimental.py", "docs/modules/circles.md"} <= set(cc.IMAGE_ALSO["public-edge"])
+    docs_only = cc.plan(["docs/modules/circles.md"], images, images)
+    assert [i["name"] for i in docs_only["images"]] == ["public-edge"], docs_only
     job = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "test.yml"), encoding="utf-8"))["jobs"]["image"]
     live = [s for s in job["steps"] if "test_public_edge_live.py" in s.get("run", "")]
     assert len(live) == 1 and live[0]["if"] == "matrix.image.name == 'public-edge'"

@@ -194,10 +194,12 @@ def docs_tests(changed: list[str], root: str = None) -> list[str]:
 # A change to any of these rebuilds and rescans every image.
 IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scripts/ci-image-scan.sh",
                "scripts/pins.py"}
-# Files outside an image's context that its image job also tests, on the image it has just built: the edge's
-# configurations and the live rate-limit test (test.yml, job image, tests/test_public_edge_live.py).
+# Files outside an image's context that its image job also tests (test.yml, job image, tests/test_public_edge_live.py):
+# the edge's configurations and the live rate-limit test, on the image it has just built; and the asker host's block
+# for an experimental machine's own Caddy, which that job runs `caddy validate` on: scripts/experimental.py renders it
+# and docs/modules/circles.md shows it.
 IMAGE_ALSO = {"public-edge": ("stack/public/Caddyfile.tmpl", "stack/public/asker-edge.Caddyfile",
-                              "tests/test_public_edge_live.py")}
+                              "tests/test_public_edge_live.py", "scripts/experimental.py", "docs/modules/circles.md")}
 
 
 def area(path: str) -> str:
