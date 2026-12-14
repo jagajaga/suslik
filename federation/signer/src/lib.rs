@@ -59,6 +59,9 @@ struct Ledger {
 struct GroupEntry {
     approval: String,
     issued: Vec<u64>,
+    /// when an approved rejoin certified a fresh leaf: its one rejoin statement may follow within 10 minutes
+    #[serde(default)]
+    rejoin_at: Option<u64>,
 }
 
 pub struct Signer {
@@ -204,6 +207,7 @@ impl Signer {
                 }
                 e.approval = a.id().to_owned();
                 e.issued.push(now);
+                e.rejoin_at = (a.op() == "peer.rejoin").then_some(now);
             }
             _ => {
                 let Some(e) = self.ledger.groups.get_mut(&gk) else { return no("no approval for this group") };
@@ -373,9 +377,24 @@ impl Signer {
         };
         let body = req.get("body").cloned().ok_or(Refusal("body".into()))?;
         let bo: &Map<String, Value> = body.as_object().ok_or(Refusal("body".into()))?;
-        let (a, _) = self.approved(req.get("approval").ok_or(Refusal("approval".into()))?, &[op])?;
+        let approval = req.get("approval").filter(|a| !a.is_null());
+        let ab = match approval {
+            Some(w) => {
+                let (a, _) = self.approved(w, &[op])?;
+                a.change(op).map_err(|e| Refusal(e.to_string()))?.body().as_object().cloned().unwrap_or_default()
+            }
+            // the rejoin statement that goes with the leaf an approved rejoin just certified (once, within 10 minutes)
+            None if kind == "rejoin" => {
+                let g = bo.get("group").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let e = self.ledger.groups.get_mut(&g).ok_or(Refusal("no approved rejoin for this group".into()))?;
+                match e.rejoin_at.take() {
+                    Some(t) if now_s() <= t + 600 => Map::new(),
+                    _ => return no("no approved rejoin for this group"),
+                }
+            }
+            None => return no("approval"),
+        };
         // every field the owner approved must be in the statement as he approved it
-        let ab = a.change(op).map_err(|e| Refusal(e.to_string()))?.body().as_object().cloned().unwrap_or_default();
         for (k, v) in &ab {
             if bo.get(k) != Some(v) {
                 return no(format!("statement's {k} is not what the owner approved"));
