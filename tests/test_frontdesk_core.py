@@ -621,14 +621,17 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
-def test_counted_words_carry_every_plural_form_of_their_language():
-    """A word with a count has no bare key, only "<key>#<form>" for exactly its language's CLDR forms, each with the
-    count in it; each language's map says which language it is ("lang", metadata, not a word)."""
+@pytest.mark.parametrize("where, counted", [("core_words.json", 10), ("vectors/words.json", 2)])
+def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
+    """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare
+    key, only "<key>#<form>" for exactly its language's CLDR forms, each with the count in it; each language's map
+    says which language it is ("lang", metadata, not a word)."""
     import re
 
     import plural as PL
-    with open(os.path.join(os.path.dirname(PL.__file__), "core_words.json"), encoding="utf-8") as f:
+    with open(os.path.join(os.path.dirname(PL.__file__), where), encoding="utf-8") as f:
         words = json.load(f)
+    words = words.get("langs", words)
     assert set(words) == set(PL.FORMS)
     bases = {}
     for lang, w in words.items():
@@ -639,7 +642,6 @@ def test_counted_words_carry_every_plural_form_of_their_language():
                 continue
             if "#" not in k:
                 assert "{n}" not in v, f"{lang} {k}: a counted word needs its plural forms, not a bare key"
-                assert not k.startswith("lang"), k
                 continue
             key, form = k.split("#")
             assert form in PL.FORMS[lang], f"{lang} {k}: {lang} has no form {form!r}"
@@ -649,8 +651,9 @@ def test_counted_words_carry_every_plural_form_of_their_language():
         for key, got in forms.items():
             assert got == set(PL.FORMS[lang]), f"{lang} {key}: forms {sorted(got)}, not {list(PL.FORMS[lang])}"
         bases[lang] = set(forms)
-    assert bases["en"] == bases["ru"] and len(bases["en"]) == 10, bases
+    assert bases["en"] == bases["ru"] and len(bases["en"]) == counted, bases
     assert not re.search(r"{\w+}", words["en"]["lang"] + words["ru"]["lang"])
+    assert "дн." not in json.dumps(words["ru"], ensure_ascii=False)      # full forms, never the abbreviation
 
 
 def test_the_plural_forms_follow_cldr_and_the_shared_vectors():

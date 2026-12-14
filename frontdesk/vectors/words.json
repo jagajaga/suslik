@@ -1,6 +1,5 @@
 {
- "v": 1,
- "about": "The app-local words of docs/CIRCLES.md §15.2: the only words the apps keep themselves. Codes come from the server (intent and precision ids, reason, ready and risk codes, component names); the apps show these words for them. Placeholders: {person}, {intent}, {precision}, {was}, {contour}, {component} (the component.<name> word), {from} and {to} (the first and last of a risk line's dates, formatted by the app), {n} (a count), {date}. calendar.title is the title of the event \"Add to calendar\" makes for an accepted slot: only {person}, the asker's signed display name; the slot is the event's own time. A reason or ready code with no entry shows reason.other; a risk code with no entry shows no line. Never invent words for a code. Kotlin and Swift copy this file into their resources with a test that fails when the copy differs.",
+ "about": "The app-local words of docs/CIRCLES.md §15.2: the only words the apps keep themselves. Codes come from the server (intent and precision ids, reason, ready and risk codes, component names); the apps show these words for them. Placeholders: {person}, {intent}, {precision}, {was}, {contour}, {component} (the component.<name> word), {from} and {to} (the first and last of a risk line's dates, formatted by the app), {n} (a count), {date}. A word with {n} has no bare key, only \"<key>#<form>\" for each CLDR plural form of its language (en one, other; ru one, few, many, other): the app picks the form for n by the cases in frontdesk/plural_vectors.json. Each language's map names its language in \"lang\" (not a word). calendar.title is the title of the event \"Add to calendar\" makes for an accepted slot: only {person}, the asker's signed display name; the slot is the event's own time. A reason or ready code with no entry shows reason.other; a risk code with no entry shows no line. Never invent words for a code. Kotlin and Swift copy this file into their resources with a test that fails when the copy differs.",
  "langs": {
   "en": {
    "banner.no_genesis": "Set up circles first: enrol this device.",
@@ -42,6 +41,7 @@
    "intent.recommendation": "A recommendation",
    "intent.status": "How I'm doing",
    "intent.whereabouts": "Where I am",
+   "lang": "en",
    "precision.city": "The city",
    "precision.country": "The country",
    "precision.free_busy_day": "Free or busy, by day",
@@ -81,7 +81,8 @@
    "reason.unconfirmed": "This device is not confirmed yet",
    "reason.unseen": "Your calendar changed since you last looked",
    "reason.unverified": "Compare safety numbers with this Suslik first",
-   "risk.blocking_run": "{n} busy days in a row from things that never leave, {from}–{to}",
+   "risk.blocking_run#one": "{n} busy day in a row from things that never leave, {from}–{to}",
+   "risk.blocking_run#other": "{n} busy days in a row from things that never leave, {from}–{to}",
    "risk.cross_reader": "Together, people you answered would know you are away {from}–{to}",
    "risk.first_ask": "{person}'s first answered question",
    "risk.no_ai": "{person} chose: no AI",
@@ -89,7 +90,8 @@
    "risk.quote": "Quotes your own words",
    "risk.send_now": "Send now shows {person} when you answered",
    "risk.today": "About today",
-   "risk.told_changed": "{n} days changed since {person} was last told",
+   "risk.told_changed#one": "{n} day changed since {person} was last told",
+   "risk.told_changed#other": "{n} days changed since {person} was last told",
    "risk.translations_differ": "The two machine translations disagree",
    "risk.unconfirmed_device": "Unconfirmed device",
    "risk.union": "{person} would know you are away {from}–{to}",
@@ -141,6 +143,7 @@
    "intent.recommendation": "Совет",
    "intent.status": "Как у меня дела",
    "intent.whereabouts": "Где я",
+   "lang": "ru",
    "precision.city": "Город",
    "precision.country": "Страна",
    "precision.free_busy_day": "Свободен или занят, по дням",
@@ -180,7 +183,10 @@
    "reason.unconfirmed": "Это устройство ещё не подтверждено",
    "reason.unseen": "Календарь изменился с тех пор, как вы смотрели",
    "reason.unverified": "Сначала сверьте коды безопасности с этим Сусликом",
-   "risk.blocking_run": "{n} занятых дней подряд из того, что не выходит наружу, {from}–{to}",
+   "risk.blocking_run#few": "{n} занятых дня подряд из того, что не выходит наружу, {from}–{to}",
+   "risk.blocking_run#many": "{n} занятых дней подряд из того, что не выходит наружу, {from}–{to}",
+   "risk.blocking_run#one": "{n} занятой день подряд из того, что не выходит наружу, {from}–{to}",
+   "risk.blocking_run#other": "{n} занятого дня подряд из того, что не выходит наружу, {from}–{to}",
    "risk.cross_reader": "Вместе те, кому вы ответили, узнают, что вас не будет {from}–{to}",
    "risk.first_ask": "Первый ответ для {person}",
    "risk.no_ai": "{person} выбрал(а): без ИИ",
@@ -188,7 +194,10 @@
    "risk.quote": "Цитирует ваши слова",
    "risk.send_now": "«Отправить сейчас» покажет {person}, когда вы ответили",
    "risk.today": "Про сегодня",
-   "risk.told_changed": "{n} дн. изменились с тех пор, как {person} узнал(а) о них",
+   "risk.told_changed#few": "{n} дня изменились с тех пор, как {person} узнал(а) о них",
+   "risk.told_changed#many": "{n} дней изменились с тех пор, как {person} узнал(а) о них",
+   "risk.told_changed#one": "{n} день изменился с тех пор, как {person} узнал(а) о нём",
+   "risk.told_changed#other": "{n} дня изменились с тех пор, как {person} узнал(а) о них",
    "risk.translations_differ": "Два машинных перевода расходятся",
    "risk.unconfirmed_device": "Устройство не подтверждено",
    "risk.union": "{person} узнает, что вас не будет {from}–{to}",
@@ -200,5 +209,6 @@
    "widen.intent": "{person}: {intent}, {precision} (было: {was})",
    "widen.once": "Только в этот раз: {intent}, {precision}"
   }
- }
+ },
+ "v": 1
 }

@@ -172,6 +172,14 @@ MUTANTS = [
      '  "summary.line#few": "{n} answers went automatically today",\n'
      '  "summary.line#one": "{n} answer went automatically today",', CORE, "plural_form"),
     ("the ru words say they are en", "core_words.json", '  "lang": "ru",', '  "lang": "en",', CORE, "plural_form"),
+    ("an app word with a bare count", "vectors/words.json",
+     '"risk.told_changed#one": "{n} day changed since {person} was last told",',
+     '"risk.told_changed": "{n} day changed since {person} was last told",\n'
+     '   "risk.told_changed#one": "{n} day changed since {person} was last told",', CORE, "plural_form"),
+    ("an app word without its ru many", "vectors/words.json",
+     '   "risk.blocking_run#many": "{n} занятых дней подряд из того, что не выходит наружу, {from}–{to}",\n', "", CORE,
+     "plural_form"),
+    ("the app's ru words say they are en", "vectors/words.json", '"lang": "ru"', '"lang": "en"', CORE, "plural_form"),
     ("ru 11 is one", "plural.py", "if n % 10 == 1 and n % 100 != 11:", "if n % 10 == 1:", CORE, "cldr or fills"),
     ("ru 14 is few", "plural.py", "not 12 <= n % 100 <= 14", "not 12 <= n % 100 <= 13", CORE, "cldr or fills"),
     ("ru 5 is few", "plural.py", "if 2 <= n % 10 <= 4 and", "if 2 <= n % 10 <= 5 and", CORE, "cldr or fills"),
