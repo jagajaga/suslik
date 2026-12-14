@@ -247,6 +247,11 @@ fn parse_record(raw: &[u8], chain: &str, seq: u64) -> Result<(Value, SignedLeaf)
 /// Replay the chains from the genesis. `published(component)` gives a component's own published key
 /// (default: pub/<component>/key.pub); a component.add that differs is refused.
 pub fn verify(circles_dir: &Path) -> Result<State, ChainError> {
+    verify_at_most(circles_dir, MAX_RECORDS)
+}
+
+/// [verify], refusing a chain of more than `max_records` records (MAX_RECORDS in production; tests pass a small one).
+pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, ChainError> {
     let graw = read_limited(&circles_dir.join("anchor/genesis.cbor"), 1 << 20)
         .map_err(|_| ChainError::Bad("no genesis: circles is not set up".into()))?;
     let g = dcbor::decode(&graw).map_err(|e| ChainError::Bad(format!("the genesis is not well formed: {e}")))?;
@@ -283,7 +288,7 @@ pub fn verify(circles_dir: &Path) -> Result<State, ChainError> {
             Err(e) => return Err(e.into()),
         };
         names.sort();
-        if names.len() > MAX_RECORDS {
+        if names.len() > max_records {
             return bad("too many records");
         }
         for (n, name) in names.iter().enumerate() {
@@ -697,6 +702,19 @@ mod tests {
         assert_eq!(st.peer_by_fp("fp-dana").unwrap().person, "pr_1");
         w.append("askers", "asker.revoke", "as_1", json!({}));
         assert!(verify(&d).unwrap().peer_by_fp("fp-dana").is_none());
+    }
+
+    #[test]
+    fn a_chain_may_hold_exactly_the_limit_and_not_one_record_more() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        for o in ["x", "y", "z"] {
+            w.append("changes", "peer.verify", o, json!({}));
+        }
+        assert!(verify_at_most(&d, 3).is_ok(), "three records, a limit of three");
+        let e = verify_at_most(&d, 2).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("too many records"), "three records, a limit of two: {e}");
+        assert!(verify(&d).is_ok());
     }
 
     #[test]

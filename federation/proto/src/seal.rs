@@ -47,6 +47,9 @@ pub fn seal(pub_b64u: &str, purpose: &str, plaintext: &[u8]) -> Result<String, S
 
 /// Open a sealed value with the recipient's 32-byte seed (the apps and the host do this; fed-signer only seals).
 pub fn open(seed: &[u8; 32], purpose: &str, sealed_b64u: &str) -> Result<Vec<u8>, SealError> {
+    // `>` and not `>=`: at exactly ENC_LEN the ciphertext is empty and could not carry the AEAD's 16-byte tag, so
+    // HPKE's open refuses it with the same SealError::Open (a_sealed_value_too_short_… checks ENC_LEN itself).
+    // `>=` here is an equivalent mutant: no input opens or fails differently.
     let raw = unb64(sealed_b64u).filter(|r| r.len() > ENC_LEN).ok_or(SealError::Open)?;
     let info = info(purpose)?;
     let (enc, ct) = raw.split_at(ENC_LEN);
@@ -72,6 +75,7 @@ pub fn wrap_p256(agree_pub_b64u: &str, info: &[u8], plaintext: &[u8]) -> Result<
 
 /// Open with the 32-byte P-256 scalar (the apps do this; here for tests).
 pub fn open_p256(scalar: &[u8; 32], info: &[u8], sealed_b64u: &str) -> Result<Vec<u8>, SealError> {
+    // as in open: at exactly P256_ENC_LEN the empty ciphertext has no AES-GCM tag, so `>=` is an equivalent mutant
     let raw = unb64(sealed_b64u).filter(|r| r.len() > P256_ENC_LEN).ok_or(SealError::Open)?;
     let (enc, ct) = raw.split_at(P256_ENC_LEN);
     hpke_p256().open(enc, &HpkePrivateKey::new(scalar.to_vec()), info, b"", ct, None, None, None).map_err(|_| SealError::Open)
