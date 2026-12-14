@@ -938,7 +938,10 @@ reads come from the cache).
   trip line: dates, country, city), `label.inYourLanguage` (the card's preview: the same answer rendered in the
   owner's language from the same values, never a translation), `label.machineTranslation` (desk-llm's translation of
   a question in a language the owner does not read, shown only inside the "someone else's words" component),
-  `line.asks` ("{n} waiting for you"), `line.asks.none` (no questions yet) and `line.asks.allClear` (all answered).
+  `line.asks` ("{n} waiting for you"), `line.asks.none` (no questions yet) and `line.asks.allClear` (all answered),
+  `empty.calendars` and `empty.trips` (what Settings shows for an empty list). In Settings the server fills each
+  calendar's, trip's and the asker address's line from these words: `mine`, `shared`, `notMine` or `isThisYourCalendar`,
+  `line.trip.confirmed`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.
   `{…}` placeholders are filled by the app from fields beside them. Words are in sentence case; an app that
   title-cases its buttons (macOS) does so itself, for English only.
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an

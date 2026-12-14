@@ -638,6 +638,24 @@ def test_a_persons_summary_counts_the_days_and_trips_told(kit):
     assert p["summary"] == {"released_days": 2, "released_trips": 2, "line": "Told about 2 days and 2 trips"}
 
 
+def test_settings_fill_every_line_from_the_words(kit):
+    """No empty `line` reaches the apps: each calendar says how it is sorted, each trip that it is confirmed, and the
+    asker address where invite links open, or that it must be set first."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 1)
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert s == 200, out
+    w = out["words"]
+    assert out["calendars"] and all(c["line"] == w[{"mine": "mine", "shared": "shared", "not_mine": "notMine"}.get(
+        c["class"], "isThisYourCalendar")] for c in out["calendars"])
+    assert all(t["line"] == w["line.trip.confirmed"] for t in out["trips"])
+    assert out["asker_host"]["line"] == w["line.askerHost"].replace("{host}", HOST) and HOST in out["asker_host"]["line"]
+    assert w["empty.calendars"] and w["empty.trips"]
+    kit.desk.host = None
+    s, out = kit.call("GET", "/v1/circles-settings")
+    assert out["asker_host"]["line"] == w["invite.refused.no_host"]
+
+
 def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit):
     """Phase 3: at a release moment desk-core hands desk-gate {type: "auto", ask, switches, rows, manifest, flag, parse,
     slot_at} for an open ask the owner's signed switch covers, and sender.check_auto accepts exactly that item."""
