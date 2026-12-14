@@ -462,6 +462,7 @@ def test_over_budget_asks_are_held_and_collapse(kit):
         [kit.desk.db.one("SELECT ask_sha256 FROM asks WHERE id=?", a)["ask_sha256"] for a in ids[:5]]
     s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
     assert out["collapsed"] and out["collapsed"][0]["count"] == 2
+    assert out["collapsed"][0]["line"] == "{person} sent 1 more"
 
 
 def test_asks_arriving_together_count_against_the_budget_in_turn(kit):
@@ -603,17 +604,84 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
             "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
             "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey"} <= keys
+
+    def base(w):                                                   # a counted word is listed by its bare key
+        return {k.split("#")[0] for k in w}
     for lang in ("en", "ru"):
         w = R.words(lang)
-        assert keys <= set(w), keys - set(w)
+        assert keys <= base(w), keys - base(w)
     en, ru = R.words("en"), R.words("ru")
     assert {"asker.unchecked", "asker.new_device", "asker.record_note"} <= set(en)    # the asker page's source
-    assert set(en) == set(ru), set(en) ^ set(ru)                   # every word in both languages
-    for k in en:                                                   # with the same placeholders
-        assert set(re.findall(r"{\w+}", en[k])) == set(re.findall(r"{\w+}", ru[k])), k
+    assert base(en) == base(ru), base(en) ^ base(ru)               # every word in both languages
+    for k in base(en):                                             # with the same placeholders in every form
+        assert set().union(*(re.findall(r"{\w+}", v) for x, v in en.items() if x.split("#")[0] == k)) == \
+            set().union(*(re.findall(r"{\w+}", v) for x, v in ru.items() if x.split("#")[0] == k)), k
     kit.setup_person()
     s, out = kit.call("GET", "/v1/trust-circles")
-    assert keys <= set(out["words"])
+    assert keys <= base(out["words"])
+
+
+def test_counted_words_carry_every_plural_form_of_their_language():
+    """A word with a count has no bare key, only "<key>#<form>" for exactly its language's CLDR forms, each with the
+    count in it; each language's map says which language it is ("lang", metadata, not a word)."""
+    import re
+
+    import plural as PL
+    with open(os.path.join(os.path.dirname(PL.__file__), "core_words.json"), encoding="utf-8") as f:
+        words = json.load(f)
+    assert set(words) == set(PL.FORMS)
+    bases = {}
+    for lang, w in words.items():
+        assert w["lang"] == lang                                   # the language actually in this map
+        forms = {}
+        for k, v in w.items():
+            if k == "lang":
+                continue
+            if "#" not in k:
+                assert "{n}" not in v, f"{lang} {k}: a counted word needs its plural forms, not a bare key"
+                assert not k.startswith("lang"), k
+                continue
+            key, form = k.split("#")
+            assert form in PL.FORMS[lang], f"{lang} {k}: {lang} has no form {form!r}"
+            assert "{n}" in v, f"{lang} {k}: a plural form without its count"
+            assert key not in w, f"{lang} {key}: a bare key beside its forms"
+            forms.setdefault(key, set()).add(form)
+        for key, got in forms.items():
+            assert got == set(PL.FORMS[lang]), f"{lang} {key}: forms {sorted(got)}, not {list(PL.FORMS[lang])}"
+        bases[lang] = set(forms)
+    assert bases["en"] == bases["ru"] and len(bases["en"]) == 10, bases
+    assert not re.search(r"{\w+}", words["en"]["lang"] + words["ru"]["lang"])
+
+
+def test_the_plural_forms_follow_cldr_and_the_shared_vectors():
+    import plural as PL
+    en = {0: "other", 1: "one", 2: "other", 5: "other", 11: "other", 21: "other", 22: "other", 25: "other"}
+    ru = {0: "many", 1: "one", 2: "few", 5: "many", 11: "many", 21: "one", 22: "few", 25: "many"}
+    assert {n: PL.plural("en", n) for n in en} == en
+    assert {n: PL.plural("ru", n) for n in ru} == ru
+    assert PL.plural("ru", 1.5) == PL.plural("en", 1.5) == "other"
+    with open(os.path.join(os.path.dirname(PL.__file__), "plural_vectors.json"), encoding="utf-8") as f:
+        vec = json.load(f)
+    ns = [0, 1, 2, 3, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111, 1001]
+    assert {lang: list(m) for lang, m in vec.items()} == {lang: [str(n) for n in ns] for lang in PL.FORMS}
+    for lang, m in vec.items():
+        for n, form in m.items():
+            assert PL.plural(lang, int(n)) == form, (lang, n)
+        assert set(m.values()) == set(PL.FORMS[lang]) - {"other"} if lang == "ru" else set(PL.FORMS[lang])
+    assert PL.plural("xx", 1) == "other"                           # never throws, like the page's
+
+
+def test_the_server_fills_a_count_with_its_languages_form():
+    import core_routes as R
+    import plural as PL
+    ru, en = R.words("ru"), R.words("en")
+    assert [PL.counted(ru, "line.asks", n) for n in (1, 3, 11, 21, 22, 25)] == [
+        "1 вопрос ждёт вас", "3 вопроса ждут вас", "11 вопросов ждут вас", "21 вопрос ждёт вас", "22 вопроса ждут вас",
+        "25 вопросов ждут вас"]
+    assert [PL.counted(en, "summary.line", n) for n in (1, 2)] == [
+        "1 answer went automatically today", "2 answers went automatically today"]
+    assert PL.counted(en, "auto.line", 3, total=5) == "Unedited sends in a row: 3 of 5 recommended"
+    assert R.words("xx")["lang"] == "en"                           # the fallback says it is English
 
 
 def test_an_invite_says_when_it_was_opened_and_that_someone_joined(kit):

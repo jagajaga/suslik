@@ -920,6 +920,13 @@ reads come from the cache).
   (`ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`). Asks are `ak_` + 16 base32 (made by desk-gate), cards `cd_` + 16 (desk-core).
 - **`obj` and `base_version`.** Each change leaf names the object it changes (`obj`, below per op);
   `base_version` is the number of earlier records with the same `(chain, obj)`, which the app counts from the logs.
+- **Counted words.** A word with a count (`{n}`) has no bare key: the words carry `<key>#<form>` for each CLDR
+  plural form of their language (en `one`, `other`; ru `one`, `few`, `many`, `other`), and each language's words carry
+  `lang`, the language actually served (English when the owner's is not there). The app picks the form for `lang` and
+  `n` and fills the placeholders; `frontdesk/plural_vectors.json` holds the cases every reader must give, and
+  `frontdesk/plural.py` is the server's. Below, such a word is listed by its bare key: `sendReady`, `line.asks`,
+  `summary.line`, `learned.line`, `auto.line`, `collapsed.line`, `lines.expiring`, `lines.held`, `lines.no_draft` and
+  the asker page's `asker.counter`.
 - **`Words` keys** on the circles screens (each answer carries the ones its screen uses): `send`, `sendReady`
   ("Send {n} ready"), `edit`, `deny`, `remember`, `more`, `politeNo`, `later`, `undo`, `adjust`, `addSentence`,
   `writeOwn`, `draftAbove`, `sendPartsICan`, `sendAtPrecisionOnce`, `dismissNoDraft`, `releaseHold`, `revoke`,

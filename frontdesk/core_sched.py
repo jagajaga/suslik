@@ -172,9 +172,10 @@ def sign_bind(desk: Desk, r, card: dict, mat: dict, slot: int) -> dict | None:
         return None
     if not r["received_at"] <= at <= slot:
         return None
-    bind = {"v": 1, "k": "auto", "ask": r["id"], "ask_sha256": r["ask_sha256"],
-            "to": {"channel": "link", "asker": r["asker"], "person": r["person"]},
-            "body_sha256": D.body_sha256(b["text"]), "at": at}
+    has = {"v": 1, "k": "auto", "ask": r["id"], "ask_sha256": r["ask_sha256"],
+           "to": {"channel": "link", "asker": r["asker"], "person": r["person"]},
+           "body_sha256": D.body_sha256(b["text"]), "at": at}
+    bind = {k: has[k] for k in P.BIND_FIELDS}             # the one field list, shared with the day signer and senders
     return compkey.sign_obj(desk.priv, "desk-core", "bind", bind)
 
 

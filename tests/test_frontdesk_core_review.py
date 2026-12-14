@@ -375,6 +375,7 @@ def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
                                   "to": {"channel": "link", "asker": kit.asker, "person": kit.person},
                                   "body_sha256": P.dhash({"text": card["body"]["text"]}), "at": NOW}
     assert r["received_at"] <= got["bind"]["obj"]["at"] <= got["item"]["slot_at"]
+    assert set(got["bind"]["obj"]) == P.BIND_FIELDS
     pub = P.pub_of(kit.owner.comp_keys["desk-core"])
     assert got["bind"]["by"] == "desk-core"
     assert P.component_verify(pub, "desk-core", "bind", got["bind"]["obj"], got["bind"]["sig"])

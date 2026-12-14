@@ -13,6 +13,7 @@ import core_decide as D
 import core_fold as F
 import core_ops as OPS
 import core_sched as S
+import plural as PL
 import proto as P
 from core_desk import DAY_MS, DECISION_VALID_MS, Desk
 from fdhttp import HttpError, Router
@@ -229,7 +230,7 @@ def owner_router(desk: Desk) -> Router:
                           "decided": {"state": d["state"], "slot_at": d["slot_at"],
                                       "line": w.get(f"decided.{d['state']}", "")} if d else None})
         for c in collapsed.values():
-            c["line"] = w["collapsed.line"].replace("{n}", str(c["count"] - 1))
+            c["line"] = PL.counted(w, "collapsed.line", c["count"] - 1)
         return 200, page(desk, "asks", {"banner": None, "cards": items,
                                         "collapsed": [c for c in collapsed.values() if c["count"] > 1],
                                         "cursor": rows[-1]["id"] if len(rows) == 100 else None,
@@ -239,7 +240,7 @@ def owner_router(desk: Desk) -> Router:
     def digest(req):
         out = D.digest(desk)
         w = words(_lang(desk))
-        out["lines"] = [{"id": k, "text": w[f"lines.{k}"].replace("{n}", str(out["counts"][key]))}
+        out["lines"] = [{"id": k, "text": PL.counted(w, f"lines.{k}", out["counts"][key])}
                         for k, key in (("expiring", "expiring"), ("no_draft", "no_draft"), ("held", "held"))
                         if out["counts"][key]]
         return 200, page(desk, "digest", out)
@@ -312,8 +313,7 @@ def owner_router(desk: Desk) -> Router:
         w = words(_lang(desk))
         rows = S.auto_rows(desk, req["params"]["id"])
         for x in rows:
-            x["line"] = w["auto.line"].replace("{n}", str(x["unedited_in_row"])).replace(
-                "{total}", str(S.RECOMMENDED_UNEDITED))
+            x["line"] = PL.counted(w, "auto.line", x["unedited_in_row"], total=S.RECOMMENDED_UNEDITED)
         return 200, page(desk, "auto", {"explainer": w["auto.explainer"], "rows": rows})
     add("GET", "/v1/trust-circles/:id/auto", auto_get)
 
