@@ -2437,6 +2437,49 @@ def test_the_asker_api_has_one_fixed_limit_at_the_edge_above_every_budget():
     assert "respond `{\"error\":\"down\"}` 503" in _block(snip, "handle_errors {")
 
 
+def test_the_asker_api_sends_only_the_edge_s_headers_and_answers_an_oversized_body_413():
+    """What desk-gate's answers may carry past the edge: the forced headers, none that acts on the page's origin
+    (clears it, links or preloads, refreshes away, downloads, opens the API to other origins), and no cookie but the
+    session's in the shape desk-gate sends it; anything else becomes an empty session cookie. A body over the size
+    limit gets the gate's own `too_long` with the API's headers, not the "down" of every other error.
+    tests/test_public_edge_live.py checks both on the built image against a hostile desk-gate."""
+    import gate
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    snip = _snippet(on)
+    proxy = _block(snip, "reverse_proxy desk-gate:8790 {")
+    drops = sorted(l.split()[1] for l in proxy if l.startswith("header_down -"))
+    assert drops == sorted(["-Service-Worker-Allowed", "-Server", "-Clear-Site-Data", "-Link", "-Refresh",
+                            "-Content-Disposition", "-Access-Control-*"]), drops
+    rewrite = [l for l in proxy if l.startswith("header_down Set-Cookie ")]
+    assert len(rewrite) == 1 and len([l for l in proxy if "Set-Cookie" in l and not l.startswith("#")]) == 1
+    find, repl = re.fullmatch(r'header_down Set-Cookie "([^"]+)" "([^"]+)"', rewrite[0]).groups()
+    # as Go reads it: `$` is the end of the text (Python's \Z), and `.` takes a line break too ((?s), asked for)
+    assert find.startswith("(?s)^")
+    find_re, repl_py = re.compile(find.replace("$|", r"\Z|").removesuffix("$") + r"\Z"), re.sub(r"\$(\d)", r"\\\1", repl)
+
+    def out(cookie):        # Go's ReplaceAllString; this pattern matches once, from the start
+        return find_re.sub(repl_py, cookie, count=1)
+    session = f"{gate.COOKIE}={'A' * 43}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={gate.SESSION_S}"
+    assert out(session) == session
+    empty = f"{gate.COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="
+    for bad in ("tracker=1; Domain=example.org; Path=/", session + "; Domain=example.org",
+                session.replace("SameSite=Strict", "SameSite=None"), "__Host-desk=a b; Path=/", "",
+                f"{gate.COOKIE}=x; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=1\nSet-Cookie: a=b"):
+        assert out(bad) == empty, bad
+    # the shape is desk-gate's own: what _send writes for a session
+    src = open(os.path.join(ROOT, "frontdesk", "gate.py"), encoding="utf-8").read()
+    assert '"Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; "' in src
+    assert 'f"Max-Age={SESSION_S}"' in src and "secrets.token_urlsafe(32)" in src
+    big = _block(snip, "handle_errors 413 {")
+    assert "respond `{\"error\":\"too_long\"}` 413" in big and gate.ERRORS["too_long"] == 413
+    assert big[:4] == _block(snip, "handle_errors 429 {")[:4]       # the API's own headers, no-store included
+    # the limit that 413 answers, on both edges' asker sites
+    with open(os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile"), encoding="utf-8") as f:
+        edge = f.read()
+    for text, site in ((on, "ask.example.org {"), (edge, ":8080 {")):
+        assert _block(text, site)[:3] == ["request_body {", "max_size 64KB", "}"], site
+
+
 def test_the_experimental_edge_believes_the_forwarded_address_from_the_one_measured_hop_only():
     """desk-edge sits behind the machine's own Caddy, reached through Docker's port forward on the loopback, which
     arrives from the `public` network's gateway (measured on Docker 29 with the userland proxy). It trusts that one

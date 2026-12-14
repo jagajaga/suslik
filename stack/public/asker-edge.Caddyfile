@@ -35,6 +35,14 @@
 				header_down Cache-Control no-store
 				header_down -Service-Worker-Allowed
 				header_down -Server
+				# nothing that clears, links, refreshes, downloads, opens the API to another origin, or sets a cookie
+				# but desk-gate's own session cookie in its one shape (any other Set-Cookie becomes an empty session)
+				header_down -Clear-Site-Data
+				header_down -Link
+				header_down -Refresh
+				header_down -Content-Disposition
+				header_down -Access-Control-*
+				header_down Set-Cookie "(?s)^__Host-desk=([A-Za-z0-9_-]{0,128}); Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=([0-9]{1,9})$|^.*$" "__Host-desk=$1; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=$2"
 			}
 		}
 	}
@@ -62,6 +70,14 @@
 		header Content-Security-Policy "sandbox; default-src 'none'"
 		header Cache-Control no-store
 		respond `{"error":"rate"}` 429
+	}
+	# a body over request_body's max_size (Caddy answers before desk-gate is reached): the gate's own `too_long`
+	handle_errors 413 {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		header Cache-Control no-store
+		respond `{"error":"too_long"}` 413
 	}
 	handle_errors {
 		header Content-Type application/json
