@@ -1833,6 +1833,10 @@ def test_federation_gets_its_own_name_or_a_path_and_only_json_without_script():
     assert "10.77.3.237:8460" in render({"suslik", "federation"}, STACK_NET="10.77.3")
     with pytest.raises(ValueError):
         render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="fed.example/../x")
+    # the federation name may be the main name itself: the path on the one site, which Caddy would refuse twice
+    same = render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="203-0-113-7.sslip.io")
+    assert same.count("203-0-113-7.sslip.io {") == 1 and "handle /federation/v1/*" in same
+    assert same == render({"suslik", "federation"})
     # the setup page's own render passes no modules
     assert "public_caddyfile(values)" in open(os.path.join(ROOT, "scripts", "setup_boot.py"), encoding="utf-8").read()
 
