@@ -368,6 +368,10 @@ release objects:
   verdict: {obj, sig, by} | null, quotes: {"<n>": [quote row ids]}, slot_at }
 ```
 
+- **The chains a sender compares.** `SenderState.chains` names the chains the sender verified itself, and desk-gate
+  passes `GATE_CHAINS` = approvers, askers, release (it never mounts `changes`). Envelope heads and slice heads still
+  name all four chains, which the signatures cover, but a sender looks up, orders and checks `heads.min` only on the
+  chains it verified.
 - **One card's decision** puts its page leaf at index 0 and its sender leaf at index 1. A decision that brings a
   change leaf (a `policy.widen` of Remember, or `substitute`, the owner's `parse.substitute` when "No AI reads this")
   must sit there, and the sender refuses a second decision under the same envelope (its ledger keeps `C`).

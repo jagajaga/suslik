@@ -319,6 +319,9 @@ class Ledger:
 
 # ------------------------------------------------------------------------------------------------ the state a sender holds
 
+GATE_CHAINS = ("approvers", "askers", "release")   # desk-gate's mounts (docs/CIRCLES.md §4): never `changes`
+
+
 @dataclass
 class SenderState:
     """What the sender verified itself: the chains (chains.verify of its own mounts), the fold, the newest signed heads
@@ -328,6 +331,7 @@ class SenderState:
     heads: dict
     channel: str
     asks: dict
+    chains: tuple = P.CHAINS        # the chains this sender verified itself; desk-gate passes GATE_CHAINS
 
 
 @dataclass
@@ -371,12 +375,14 @@ def _pos(rel: ReleaseState, chain: str, head) -> int:
     return p
 
 
-def _fresh(obj: dict, rel: ReleaseState, head: dict | None, now: int) -> None:
-    """Not past not_after; heads and export_seq at least the newest signed head seen and every heads.min."""
+def _fresh(obj: dict, rel: ReleaseState, head: dict | None, now: int, chains=P.CHAINS) -> None:
+    """Not past not_after; heads and export_seq at least the newest signed head seen and every heads.min. `heads`
+    names all four chains (the signer saw them all), but only the `chains` this sender verified can be compared: a
+    head on a chain it does not mount (desk-gate never mounts `changes`) is neither known nor refused."""
     _need(isinstance(obj.get("not_after"), int) and obj["not_after"] > now, "stale")
     heads = obj.get("heads")
     _need(isinstance(heads, dict) and set(heads) == set(P.CHAINS), "stale")
-    for c in P.CHAINS:
+    for c in chains:
         p = _pos(rel, c, heads[c])
         _need(p >= rel.heads_min.get(c, 0), "below_heads_min")
         if head is not None:
@@ -489,9 +495,11 @@ def resolve_parts(parse: dict, adjust, policy: dict, quotes: dict, today: str) -
 
 # ------------------------------------------------------------------------------------------------ the checks
 
-def check_decision(dec: dict, rel: ReleaseState, now: int, auto: bool = False) -> tuple[dict, dict, dict]:
+def check_decision(dec: dict, rel: ReleaseState, now: int, auto: bool = False,
+                   chains=P.CHAINS) -> tuple[dict, dict, dict]:
     """The decision envelope: (env, page leaf, sender leaf), or a Refusal. The key must be a valid approver at the
-    head the owner signed against and at the sender's current head."""
+    head the owner signed against and at the sender's current head. Only the heads of the `chains` this sender
+    verified are looked up; the envelope still names all four, and the approver's signature covers them."""
     _need(isinstance(dec, dict) and {"env", "page", "sender", "sig"} <= set(dec), "no_envelope")
     env, sig = dec["env"], dec["sig"]
     try:
@@ -500,7 +508,7 @@ def check_decision(dec: dict, rel: ReleaseState, now: int, auto: bool = False) -
         raise Refusal("no_envelope") from e
     _need(env["op"] == "asks.decide", "wrong_op")
     st = rel.chains
-    for c in P.CHAINS:
+    for c in chains:
         _need(env["heads"][c] in st.positions[c], "unknown_head")
     at = st.positions["approvers"][env["heads"]["approvers"]]
     _need(st.key_valid(env["key"], at) and st.key_valid(env["key"]), "key_not_valid")
@@ -560,7 +568,7 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     if item["type"] == "auto":
         return check_auto(item, state, ledger, now, ask_hash)
     dec = item.get("decision")
-    env, page, snd = check_decision(dec, rel, now)
+    env, page, snd = check_decision(dec, rel, now, chains=state.chains)
     c_hex = P.commitment(env).hex()
     _need(snd.get("ask") == ask_id and snd["ask_sha256"] == ask_hash, "wrong_ask")
     _need(ask_id not in rel.undone, "undone")
@@ -593,14 +601,14 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     head_days, head_rel = _head(state, "day-signer"), _head(state, "desk-export")
     manifest = _signed(item.get("manifest"), "manifest", rel, "day-signer")
     _need(manifest.get("k") == "manifest" and manifest.get("person") == person, "wrong_manifest")
-    _fresh(manifest, rel, head_days, now)
-    rows = _rows(item.get("rows"), person, policy, manifest, rel, head_days, head_rel, now)
+    _fresh(manifest, rel, head_days, now, state.chains)
+    rows = _rows(item.get("rows"), person, policy, manifest, rel, head_days, head_rel, now, state.chains)
     parts = resolve_parts(parse, snd.get("parts"), policy, item.get("quotes") or {}, manifest["from"])
     for p in parts:
         if p["range"]:
             for d in R.dates_of(p["range"]):
                 _need(manifest["from"] <= d.isoformat() <= manifest["to"], "outside_manifest")
-    _check_flag(item.get("flag"), parts, snd, dec, person, rel, head_days, now)
+    _check_flag(item.get("flag"), parts, snd, dec, person, rel, head_days, now, state.chains)
     lang = R.body_lang(parse["lang"], owner["lang"])
     body, preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
                              person)
@@ -674,7 +682,7 @@ def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str
 
 
 def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseState, head_days, head_rel,
-          now: int) -> dict:
+          now: int, chains=P.CHAINS) -> dict:
     """Every row: signed by its signer, for this person, fresh, and allowed by the policy recomputed from
     log/release/ (precision, contours, receivers, the owner-signed record it is bound to)."""
     _need(isinstance(signed_rows, list) and len(signed_rows) <= 1000, "malformed")
@@ -684,7 +692,7 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
         obj = _signed(s, "row", rel, s["by"])
         k = obj.get("k")
         _need(ROW_SIGNER.get(k) == s["by"] and obj.get("person") == person, "wrong_row")
-        _fresh(obj, rel, head_days if s["by"] == "day-signer" else head_rel, now)
+        _fresh(obj, rel, head_days if s["by"] == "day-signer" else head_rel, now, chains)
         _need(obj.get("id") not in out, "duplicate_row")
         if k == "day":
             _need(obj["id"] == f"d:{person}:{obj.get('date')}", "wrong_row")
@@ -737,7 +745,7 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
     _need(rel.receives(person, m["receivers"], m["seq"]), "not_a_receiver")
 
 
-def _check_flag(flag, parts, snd, dec, person, rel, head_days, now) -> None:
+def _check_flag(flag, parts, snd, dec, person, rel, head_days, now, chains=P.CHAINS) -> None:
     """A verified "no flag" over every day the body tells, or a card the owner signed alone with its flag line shown
     (`flagged: true`, page and sender leaves at 0 and 1): a flagged card is never batch-signed (§7.6)."""
     days = sorted(d.isoformat() for p in parts if p["range"] and p["intent"] in R.DAY_INTENTS + ("whereabouts",)
@@ -749,7 +757,7 @@ def _check_flag(flag, parts, snd, dec, person, rel, head_days, now) -> None:
         _need(obj.get("k") == "flags" and obj.get("person") == person and obj.get("flag") is False, "flagged")
         _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)
               and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
-        _fresh(obj, rel, head_days, now)
+        _fresh(obj, rel, head_days, now, chains)
         return
     _need(snd.get("flagged") is True and dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "flagged")
 
@@ -796,8 +804,9 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
     head_days = _head(state, "day-signer")
     manifest = _signed(item.get("manifest"), "manifest", rel, "day-signer")
     _need(manifest.get("k") == "manifest" and manifest.get("person") == person, "wrong_manifest")
-    _fresh(manifest, rel, head_days, now)
-    rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, _head(state, "desk-export"), now)
+    _fresh(manifest, rel, head_days, now, state.chains)
+    rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, _head(state, "desk-export"), now,
+                 state.chains)
     parts = resolve_parts(p, None, pol, {}, manifest["from"])
     for part in parts:
         _need(part["range"] is not None, "no_range")
@@ -805,7 +814,8 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
             _need(manifest["from"] < d.isoformat() <= manifest["to"], "today")
     flag = item.get("flag")
     _need(flag is not None, "flagged")
-    _check_flag(flag, parts, {}, {"page": {"index": -1}, "sender": {"index": -1}}, person, rel, head_days, now)
+    _check_flag(flag, parts, {}, {"page": {"index": -1}, "sender": {"index": -1}}, person, rel, head_days, now,
+                state.chains)
     lang = R.body_lang(p["lang"], owner["lang"])
     body, _preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
                               person)

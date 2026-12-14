@@ -7,6 +7,7 @@ import datetime as dt
 import pytest
 
 import canonical as CN
+import chains as CH
 import compkey
 import proto as P
 import render as R
@@ -543,3 +544,31 @@ def test_phase3_the_daily_summary_is_signed_and_sealed_to_the_audit_key(scene, t
     plain = P.dcbor_decode(P.open_sealed(det(f"{scene.w.label}:audit"), "digest", f["sealed"]))
     assert plain["sent"] == [{"ask": "ak_1", "person": PERSON, "intents": ["availability"], "released_days": 3}]
     assert PERSON not in repr(f["obj"])                  # who got what stays sealed
+
+
+def gate_state(scene, heads=None):
+    """desk-gate's view: it verifies only approvers, askers and release (CIRCLES.md §4), never `changes`."""
+    rel = S.release_state(CH.verify(scene.w.dir, chains=S.GATE_CHAINS))
+    if heads is None:
+        heads = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
+    return S.SenderState(rel=rel, heads=heads, channel="link", asks=scene.asks, chains=S.GATE_CHAINS)
+
+
+def test_a_gate_without_the_changes_chain_sends_what_was_signed_after_a_changes_record(scene):
+    """Slices, heads and the decision all name a `changes` head the gate never verified: it compares only the chains
+    it mounts, so a settings change on the owner's side does not stop every answer."""
+    scene.w.commit("changes", "settings.set", "settings:quiet", {"key": "quiet", "value": True})
+    assert scene.w.state().seq("changes") == 1
+    item = scene.item()
+    assert item["decision"]["env"]["heads"]["changes"] not in CH.verify(scene.w.dir, chains=S.GATE_CHAINS) \
+        .positions.get("changes", {})
+    out = check(scene, item, state=gate_state(scene))
+    assert out.ok, out.code
+    assert check(scene, item).ok                                     # a sender that verifies all four agrees
+
+
+def test_a_gate_still_refuses_a_stale_head_on_a_chain_it_verified(scene):
+    scene.w.commit("changes", "settings.set", "settings:quiet", {"key": "quiet", "value": True})
+    item = scene.item()
+    scene.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    assert check(scene, item, state=gate_state(scene)).code == "older_than_head"
