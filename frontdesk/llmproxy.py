@@ -9,7 +9,9 @@ It accepts only desk-llm's bearer and builds every provider request itself:
     or an owner `preview` signature (checked against log/approvers/);
   - the pinned model, fixed limits, thinking off, a structured output for the parse; no tools, no files, no betas.
 It refuses `owner_only` asks, serves at most one parse and two translations per signed text (a hash record on disk,
-pruned at ask_ttl), schema-checks the parse and signs it bound to the text's hash. Its only way out is desk-egress,
+pruned at ask_ttl), schema-checks the parse and signs it bound to the text's hash. The record is not backed up: when
+the proxy starts with none (first start, or after a restore), it refuses every text signed before that start, so a
+replay a fresh record could not see is refused all the same. Its only way out is desk-egress,
 to the provider's host.
 """
 from __future__ import annotations
@@ -96,6 +98,8 @@ def check_peer_proof(st, sig: dict, ask: dict) -> str:
     return P.dhash(f)
 
 
+SINCE = "since.json"                       # when the served record began (state_dir); every other file is a hash
+
 class Refused(Exception):
     def __init__(self, code: str):
         super().__init__(code)
@@ -171,6 +175,8 @@ class Proxy:
         self.clock = clock or (lambda: int(time.time() * 1000))
         self.state_dir = state_dir
         os.makedirs(state_dir, exist_ok=True)
+        self.floor = self._floor()
+        self.prune()
         self.prompts = load_prompts()
         self.priv = compkey.load_or_make(circles_dir, "desk-llm-proxy")
         self.lock = threading.Lock()
@@ -204,6 +210,7 @@ class Proxy:
         if sig["kind"] == "peer":
             h = check_peer_proof(st, sig, ask)
             who["asker"] = sig["asker"]
+            signed_at = sig["frame"]["at"]
         elif sig["kind"] == "assertion":
             v = F.fold(st)
             a = v.askers.get(sig["asker"])
@@ -216,6 +223,7 @@ class Proxy:
             except AS.AssertionError_ as e:
                 raise Refused("assertion") from e
             who = {"asker": sig["asker"], "cred_sha256": AS.cred_sha256(sig["cred_pub"])}
+            signed_at = sig["assertion"]["ts"]
         else:
             s = sig["signed"]
             try:
@@ -237,6 +245,9 @@ class Proxy:
                 raise Refused("signature")
             if not now - self.ttl_ms <= env["ts"] <= now + 5 * 60_000:
                 raise Refused("old")
+            signed_at = env["ts"]
+        if signed_at < self.floor:          # signed before this record began: it may have been served already
+            raise Refused("before_start")
         owner_lang = "en"
         for rec in st.records["release"]:
             if rec.op == "owner.name" and isinstance(rec.body.get("lang"), str):
@@ -244,6 +255,21 @@ class Proxy:
         return ask, h, owner_lang, who
 
     # -- one parse and two translations per signed text, kept as hashes only
+    def _floor(self) -> int:
+        """When this record began: a start that finds no record (llm-proxy/ is not backed up, CIRCLES.md §4) begins
+        one now, and nothing signed before it is served, since a record kept before it might have held its hash."""
+        p = os.path.join(self.state_dir, SINCE)
+        try:
+            with open(p, encoding="utf-8") as f:
+                at = json.load(f)["at"]
+            if isinstance(at, int) and not isinstance(at, bool):
+                return at
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        at = self.clock()
+        CH.write_atomic(p, json.dumps({"at": at}).encode())
+        return at
+
     def _served(self, h: str) -> str:
         return os.path.join(self.state_dir, f"{h}.json")
 
@@ -257,6 +283,8 @@ class Proxy:
     def prune(self) -> None:
         cut = self.clock() - self.ttl_ms
         for n in os.listdir(self.state_dir):
+            if n == SINCE:
+                continue
             p = os.path.join(self.state_dir, n)
             try:
                 with open(p, encoding="utf-8") as f:

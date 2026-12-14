@@ -194,7 +194,45 @@ def test_the_served_record_is_hashes_only_and_survives_a_restart(world, tmp_path
         again.parse(asked(kit, "A canary CANARY-PX question"))
     kit.clock.t += 8 * 86400_000
     again.prune()
-    assert os.listdir(proxy.state_dir) == []
+    assert os.listdir(proxy.state_dir) == [LP.SINCE]                  # the hashes go at ask_ttl; when it began stays
+
+
+def test_a_restart_that_kept_the_record_serves_what_it_has_not_served(world):
+    """The record kept: a replay is refused, a text signed before the restart but not yet served is parsed."""
+    kit, proxy, rec = world
+    proxy.parse(asked(kit, "First, before the restart"))
+    waiting = asked(kit, "Second, signed before the restart", ts=NOW + 1000)
+    kit.clock.t = NOW + 60_000
+    again = LP.Proxy(kit.dir, HOST, rec, proxy.state_dir, clock=kit.clock)
+    assert again.floor == NOW
+    with pytest.raises(LP.Refused, match="served"):
+        again.parse(asked(kit, "First, before the restart"))
+    assert again.parse(waiting)["obj"]["k"] == "parse"
+
+
+def test_with_no_record_nothing_signed_before_the_start_is_served(world, tmp_path):
+    """llm-proxy/ is not backed up (CIRCLES.md §4): after a restore the record is empty, so a replay of a text it
+    served before is invisible to it. It refuses every text signed before its own start, of every kind."""
+    kit, proxy, rec = world
+    old = asked(kit, "Served before the restore")
+    proxy.parse(old)
+    pask = {"text": "Free next week?", "owner_only": False, "lang": "en", "tz": "UTC"}
+    preview = {"text_obj": pask, "signature": {"kind": "preview", "signed": kit.text_signed("preview",
+                                                                                         P.ask_sha256(pask))}}
+    kit.clock.t = NOW + 60_000
+    fresh = LP.Proxy(kit.dir, HOST, rec, str(tmp_path / "restored-state"), clock=kit.clock)
+    assert fresh.floor == NOW + 60_000
+    with pytest.raises(LP.Refused, match="before_start"):
+        fresh.parse(old)                                              # the replay
+    with pytest.raises(LP.Refused, match="before_start"):
+        fresh.parse(asked(kit, "Never served, signed before the start", ts=NOW + 59_999))
+    with pytest.raises(LP.Refused, match="before_start"):
+        fresh.parse(preview)                                          # the owner's preview too
+    assert fresh.parse(asked(kit, "Signed after the start", ts=NOW + 60_000))["obj"]["k"] == "parse"
+    with open(os.path.join(fresh.state_dir, LP.SINCE), "w", encoding="utf-8") as f:
+        f.write("not json")                                           # an unreadable start is a new start
+    kit.clock.t = NOW + 120_000
+    assert LP.Proxy(kit.dir, HOST, rec, fresh.state_dir, clock=kit.clock).floor == NOW + 120_000
 
 
 def test_desk_llm_forwards_in_a_fresh_worker_and_checks_nothing_but_the_shape(world, tmp_path):

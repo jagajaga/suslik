@@ -147,6 +147,15 @@ MUTANTS = [
     ("desk-gate's sent keeps the question", "core_decide.py", "    desk.drop_open(ask_id)\n    return {\"ok\": True, \"state\": \"sent\"}",
      '    return {"ok": True, "state": "sent"}', REVIEW, "went"),
     # §12 option B: who asked, in the proxy's signed parse, and desk-core's check of it
+    # llm-proxy/ is not backed up: a start with no record serves nothing signed before it, and keeps when it began
+    ("an empty record serves what was signed before the start", "llmproxy.py",
+     '        if signed_at < self.floor:', "        if False:", LLM, "no_record"),
+    ("every restart begins a new record", "llmproxy.py", '            with open(p, encoding="utf-8") as f:\n'
+     '                at = json.load(f)["at"]', "            at = None", LLM, "kept_the_record"),
+    ("the served hashes are kept for ever", "llmproxy.py", '                    if json.load(f)["at"] < cut:',
+     "                    if False:", LLM, "survives_a_restart"),
+    ("pruning forgets when the record began", "llmproxy.py", "            if n == SINCE:\n                continue\n",
+     "", LLM, "survives_a_restart"),
     ("the parse names no asker", "llmproxy.py", '"asker": who["asker"], "cred_sha256"', '"asker": None, "cred_sha256"',
      LLM, "who_asked"),
     ("the parse names no credential", "llmproxy.py", '"cred_sha256": who["cred_sha256"],\n',
