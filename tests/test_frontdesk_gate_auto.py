@@ -33,6 +33,8 @@ def test_an_automatic_answer_leaves_at_its_release_moment_exactly_with_its_envel
     sess, ask_id, ask = _asked(w)
     at = w.moment()
     item = w.auto(ask_id, [sw], at)
+    for part in (item["parse"], item["flag"], *item["rows"]):
+        part["note"] = "Ask Dana first."                 # beside a signed part: never relayed to the page
     w.gate.accept_auto(item)
     deliver_at = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
     assert deliver_at == at / 1000                     # the moment itself: no slot, no random offset

@@ -1,0 +1,298 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-gate's checks (frontdesk/gate.py), each on its own: every request, decision and narrowing here is signed
+correctly over exactly what it carries and is well formed except for the one thing under test, so only that check can
+refuse it, and a clean one goes through beside it. Each test is the one that fails against its mutant in
+tests/test_frontdesk_gate_mutants.py's review set. Invented owner, asker and keys only."""
+import hashlib
+import json
+import os
+import shutil
+
+import pytest
+
+import gate as G
+import proto as P
+import webauthn as W
+from gate_kit import ORIGIN, RP, Server, World
+
+ASK = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
+
+
+@pytest.fixture
+def w(tmp_path):
+    return World(tmp_path)
+
+
+def _signed_ask(auth, c, ask=ASK, ts=None):
+    ts = c["ts"] if ts is None else ts
+    a = auth.assert_(P.webauthn_challenge(c["nonce"], ts, P.ask_sha256(ask)))
+    return {"ask": ask, "assertion": {**a, "gate_nonce": c["nonce"], "ts": ts}}
+
+
+def _asked(w):
+    auth, sess, _ = w.register()
+    doc, ask = w.ask(auth, sess)
+    return auth, sess, doc["ask"], ask
+
+
+def _login(w, auth, c):
+    x = auth.assert_(P.unb64u(c["nonce"]))
+    return w.gate.login({"id": x["cred"], "nonce": c["nonce"], **x})
+
+
+# ---------------------------------------------------------------------------------------------------- challenges
+
+def test_an_ask_signed_over_another_time_than_its_challenges_is_refused(w):
+    """The assertion is over H(gate_nonce ‖ ts ‖ ask), and ts must be the one the gate issued with that nonce."""
+    auth, sess, _ = w.register()
+    c = w.gate.challenge("ask", session=sess["id"])
+    with pytest.raises(G.Refuse, match="assertion"):
+        w.gate.ask(sess, _signed_ask(auth, c, ts=c["ts"] + 1))
+    c = w.gate.challenge("ask", session=sess["id"])
+    assert w.gate.ask(sess, _signed_ask(auth, c))["state"] == "sent"
+
+
+def test_a_challenge_is_taken_only_for_its_own_kind(w):
+    """A subscription's nonce signs no ask, and a registration's opens no sign-in."""
+    auth, sess, _ = w.register()
+    with pytest.raises(G.Refuse, match="assertion"):
+        w.gate.ask(sess, _signed_ask(auth, w.gate.challenge("push", session=sess["id"])))
+    with pytest.raises(G.Refuse, match="link"):
+        _login(w, auth, w.gate.challenge("register", size=32, token_sha256=hashlib.sha256(w.token).hexdigest()))
+    assert _login(w, auth, w.gate.challenge("login", size=32))[1] == "as_dana"
+
+
+def test_a_challenge_used_after_its_time_is_refused(w):
+    auth, sess, _ = w.register()
+    c, login = w.gate.challenge("ask", session=sess["id"]), w.gate.challenge("login", size=32)
+    w.clock.t += G.CHALLENGE_TTL_S + 1
+    with pytest.raises(G.Refuse, match="assertion"):
+        w.gate.ask(sess, _signed_ask(auth, c))
+    with pytest.raises(G.Refuse, match="link"):
+        _login(w, auth, login)
+    assert w.gate.ask(sess, _signed_ask(auth, w.gate.challenge("ask", session=sess["id"])))["state"] == "sent"
+
+
+def test_a_registration_challenge_opens_only_the_invite_it_was_issued_for(w):
+    other = w.invite()
+    auth = W.SoftAuthenticator(RP, ORIGIN)
+    c = w.gate.challenge("register", size=32, token_sha256=hashlib.sha256(w.token).hexdigest())
+    with pytest.raises(G.Refuse, match="link"):
+        w.gate.register({"invite": P.b64u(other), "nonce": c["nonce"], **auth.register(P.unb64u(c["nonce"]))})
+    assert w.gate.store.q("SELECT * FROM creds") == []
+    assert w.register(token=other)[1]["asker"] == "as_eli"            # the other invite is not used up
+
+
+def test_a_passkey_registers_once(w):
+    """The same credential under a second invite is refused, and that invite stays usable for a new passkey."""
+    auth, sess, _ = w.register()
+    tok = w.invite()
+    with pytest.raises(G.Refuse, match="link"):
+        w.register(auth=auth, token=tok)
+    assert w.gate.store.one("SELECT COUNT(*) FROM creds")[0] == 1
+    assert w.register(token=tok)[1]["asker"] == "as_eli"
+
+
+def test_a_session_ends_after_its_time(w):
+    auth, sess, cookie = w.register()
+    w.clock.t += G.SESSION_S - 1
+    assert w.gate.session(cookie)["asker"] == "as_dana"
+    w.clock.t += 2
+    assert w.gate.session(cookie) is None
+
+
+# ---------------------------------------------------------------------------------------------------- an ask's fields
+
+@pytest.mark.parametrize("field,value", [("owner_only", 1), ("owner_only", "false"), ("owner_only", None),
+                                         ("tz", "A" * 65), ("tz", "Mars/Olympus Mons"), ("tz", "/Olympus"),
+                                         ("tz", 3600), ("lang", "e"), ("lang", 5)])
+def test_an_ask_field_of_the_wrong_kind_is_refused_however_well_signed(w, field, value):
+    """Refused as an ask, never let through to fail further on. A value of the wrong type has no canonical form at all
+    (proto.ask_sha256 raises), so its assertion is over the ask with that field as it should be."""
+    auth, sess, _ = w.register()
+    typed = isinstance(value, bool) if field == "owner_only" else isinstance(value, str)
+    with pytest.raises(G.Refuse) as e:
+        w.ask(auth, sess, **{field: value}, tamper=None if typed else {field: ASK[field]})
+    assert e.value.why == "ask"
+    assert w.ask(auth, sess, tz="A" * 64)[0]["state"] == "sent"
+
+
+# ---------------------------------------------------------------------------------------------------- decisions
+
+DECISIONS = {
+    "another op": (dict(op="asks.undo"), "op"),
+    "an approvers head the chain never had": ("head", "head"),
+    "a page leaf under another approvers head": (dict(page_tamper={"heads_approvers": "ab" * 32}), "leaves"),
+    "a page leaf of another type": (dict(page_tamper={"t": "text"}), "leaves"),
+    "a sender leaf of another type": (dict(sender_tamper={"t": "text"}), "leaves"),
+    "a sender leaf to another person": (dict(sender_tamper={"to": {"channel": "link", "asker": "as_dana",
+                                                                   "person": "pe_eli"}}), "recipient"),
+}
+
+
+@pytest.mark.parametrize("why", list(DECISIONS), ids=list(DECISIONS))
+def test_a_signed_decision_wrong_in_one_part_is_refused(w, why):
+    kw, code = DECISIONS[why]
+    auth, sess, ask_id, ask = _asked(w)
+    if kw == "head":
+        kw = dict(heads={**w.owner.state().heads, "approvers": "ab" * 32})
+    with pytest.raises(G.Refuse) as e:
+        w.gate.accept_answer(w.answer(ask_id, ask, **kw))
+    assert e.value.why == code
+    assert w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
+    w.gate.accept_answer(w.answer(ask_id, ask))
+
+
+def test_minimum_heads_the_chain_has_not_reached_refuse_everything(w):
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.narrow(w.narrow("heads.min", {"heads": {"release": "cd" * 32}}))
+    with pytest.raises(G.Refuse) as e:
+        w.gate.accept_answer(w.answer(ask_id, ask))
+    assert e.value.why == "heads.min ahead of the chain"
+
+
+# ---------------------------------------------------------------------------------------------------- the narrowing path
+
+def test_an_approver_revoked_on_the_direct_path_signs_no_narrowing(w):
+    tablet = P.new_key()
+    w.owner.commit("approvers", "approver.add", "approver:tablet",
+                   {"key": P.key_id(P.pub_of(tablet)), "pub": P.pub_of(tablet), "kind": "hardware"})
+    w.accept_heads()
+    w.gate.narrow(w.narrow("approver.revoke", {"key": P.key_id(P.pub_of(w.owner.phone))}, chain="approvers",
+                           key=tablet))
+    with pytest.raises(G.Refuse, match="key"):
+        w.gate.narrow(w.narrow("stop.all", {"on": True}))
+    assert w.gate.narrow(w.narrow("stop.all", {"on": True}, key=tablet)) == 1
+
+
+def test_a_narrowing_leaf_that_is_not_a_change_is_refused(w):
+    leaf = {**w.owner.change("release", "stop.all", "narrow:stop.all", {"on": True}), "t": "text"}
+    signed = P.sign_envelope(w.owner.phone, w.owner.envelope("stop.all"), [leaf])
+    with pytest.raises(G.Refuse, match="op"):
+        w.gate.narrow(signed)
+    assert w.gate.narrowings() == []
+
+
+# ---------------------------------------------------------------------------------------------------- nonces, invites
+
+def test_a_nonce_in_the_chain_for_this_device_under_another_asker_is_not_shown(w):
+    auth, sess, _ = w.register()
+    w.owner.commit("askers", "asker.nonce", "as_eli", {"asker": "as_eli", "cred_sha256": sess["cred"],
+                                                       "nonce": P.b64u(os.urandom(8)), "ts": 1})
+    assert w.gate.nonce_for(sess) is None
+
+
+def test_a_relayed_nonce_for_this_device_under_another_asker_is_not_shown(w):
+    auth, sess, _ = w.register()
+    signed = w.narrow("asker.nonce", {"asker": "as_eli", "cred_sha256": sess["cred"], "nonce": P.b64u(os.urandom(8)),
+                                      "ts": 1}, chain="askers")
+    w.gate.handle_outbound({"type": "nonce", "signed": signed})
+    assert w.gate.nonce_for(sess) is None
+
+
+def test_a_link_from_before_a_revoke_stays_dead_after_a_re_invite(w):
+    old = w.invite(asker="as_eli", person="pe_eli")
+    w.owner.commit("askers", "asker.revoke", "as_eli", {"asker": "as_eli"})
+    w.owner.now_ms += 60_000
+    new = w.invite(asker="as_eli", person="pe_eli")
+    assert w.gate.invite(P.b64u(old)) is None
+    assert w.gate.invite(P.b64u(new))["asker"] == "as_eli"
+
+
+# ---------------------------------------------------------------------------------------------------- delivery
+
+def _delivered(w, sess, ask_id):
+    return {a["id"]: a for a in w.gate.asks(sess)}[ask_id]
+
+
+def test_an_answer_never_shows_before_its_slot_on_the_gates_clock(w):
+    """Released at its slot, then the clock steps back: the page reads it as not yet answered again."""
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    deliver_at = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.clock.t = deliver_at
+    w.gate.tick()
+    assert _delivered(w, sess, ask_id)["state"] == "answered"
+    w.clock.t = deliver_at - 1
+    assert "answer" not in _delivered(w, sess, ask_id)
+
+
+def test_a_closed_ask_loses_its_text_at_its_close(w):
+    auth, sess, ask_id, ask = _asked(w)
+    close_at = w.gate.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.clock.t = close_at - 1
+    w.gate.tick()
+    assert w.gate.store.one("SELECT ask FROM asks WHERE id=?", (ask_id,))[0] is not None
+    w.clock.t = close_at
+    w.gate.tick()
+    assert w.gate.store.one("SELECT ask, assertion FROM asks WHERE id=?", (ask_id,)) == (None, None)
+    assert _delivered(w, sess, ask_id)["state"] == "closed"
+
+
+def test_no_notice_goes_out_for_an_answer_its_slot_has_not_let_go(w):
+    """At the slot the chains cannot be read (the marks are gone): the answer is neither released nor announced."""
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.store.q("INSERT INTO push(cred, asker, sub, at) VALUES(?,?,?,?)",
+                   (sess["cred"], "as_dana", json.dumps({"endpoint": "https://a.push.example.test/x"}), 0))
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    shutil.rmtree(os.path.join(w.circles, "marks", "desk-gate"))
+    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.gate.tick()
+    assert w.push.sent == [] and "answer" not in _delivered(w, sess, ask_id)
+
+
+def test_an_undo_after_the_answer_left_takes_nothing_back(w):
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.gate.tick()
+    w.gate.narrow(w.narrow("asks.undo", {"ask": ask_id}))
+    assert _delivered(w, sess, ask_id)["state"] == "answered"
+    assert len(w.gate.store.q("SELECT * FROM ledger")) == 1
+
+
+@pytest.mark.parametrize("cursor", [-5, True, "7"])
+def test_desk_cores_cursor_is_taken_only_as_a_whole_number_not_below_zero(w, cursor):
+    w.gate.store.set_kv("outbound_cursor", "3")
+    w.core.outbound = lambda c, wait_s: ([], cursor)
+    w.gate.poll_outbound(wait_s=0)
+    assert w.gate.store.kv("outbound_cursor") == "3"
+    w.core.outbound = lambda c, wait_s: ([], 0)
+    w.gate.poll_outbound(wait_s=0)
+    assert w.gate.store.kv("outbound_cursor") == "0"
+
+
+def test_the_approvers_doc_carries_only_approver_revokes_from_the_direct_path(w):
+    auth, sess, _ = w.register()
+    w.gate.narrow(w.narrow("stop.all", {"on": True}))
+    w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_eli"}, chain="askers"))
+    assert w.gate.approvers_doc()["narrowed"] == []
+
+
+class _Fixed:
+    """A stand-in for the gate's randomness: always the same fraction of the range."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def uniform(self, a, b):
+        return a + (b - a) * self.f
+
+
+@pytest.mark.parametrize("f", [0.0, 0.9])
+def test_the_holding_reply_adds_its_random_part(w, monkeypatch, f):
+    auth, sess, cookie = w.register()
+    srv = Server(w.gate)
+    try:
+        w.gate.rand = _Fixed(f)
+        waits = []
+        monkeypatch.setattr(G.time, "sleep", waits.append)
+        _, _, c = srv.call("POST", "/v1/asks/options", {"x": 1}, cookie=cookie)
+        st, _, _ = srv.call("POST", "/v1/asks", _signed_ask(auth, {"nonce": c["gate_nonce"], "ts": c["ts"]}),
+                            cookie=cookie)
+    finally:
+        srv.close()
+    assert st == 200
+    (wait,) = waits
+    assert G.HOLD_S + G.JITTER_S * f - 0.5 < wait <= G.HOLD_S + G.JITTER_S * f
