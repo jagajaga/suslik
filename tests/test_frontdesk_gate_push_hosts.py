@@ -53,7 +53,8 @@ def test_anything_else_stops_desk_gate(raw, monkeypatch):
     env = {"DESK_ASKER_HOST": "ask.example.test", "DESK_PUSH_HOSTS": raw}
     assert G.push_hosts_problem(env)
     assert G.Config.from_env(env).push_hosts == []        # no host reachable, should it ever be built anyway
-    monkeypatch.setattr(os, "environ", env)
+    for k, val in env.items():                         # main reads the process's own environment
+        monkeypatch.setenv(k, val)
     assert G.main(["--check"]) == 2
 
 

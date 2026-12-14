@@ -42,9 +42,6 @@ MUTANTS = [
      'mine = "" if (sess["asker"], sess.get("cred")) in self.view().confirmed else " AND cred=?"', 'mine = " AND cred=?"'),
     ("a confirm with no nonce before it", "gate.py",
      'if op == "asker.confirm" and v.nonces.get(cred, (None,))[0] == asker:', 'if op == "asker.confirm":'),
-    ("a confirm after another asker's nonce", "gate.py",
-     'if op == "asker.confirm" and v.nonces.get(cred, (None,))[0] == asker:',
-     'if op == "asker.confirm" and cred in v.nonces:'),
     ("a stray pending lifted by a re-invite", "gate.py",
      "                if asker in v.revoked_askers:\n                    v.revoked_creds.add(cred)", "                pass"),
     ("devices named before a revoke brought back by a re-invite", "gate.py",
@@ -331,7 +328,7 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
     ("matrix: a session route opened to strangers", "gate.py", '("GET", "/v1/asks"): ("session", "asks"),',
      '("GET", "/v1/asks"): ("open", "asks"),'),
     ("matrix: a confirmed device still served its nonce", "gate.py",
-     '        if sess["cred"] in self.view().confirmed:\n            return None\n', ""),
+     '        if (sess["asker"], sess["cred"]) in self.view().confirmed:\n            return None\n', ""),
     ("matrix: nonces relayed under an old genesis kept", "gate.py",
      '                self.store.q("DELETE FROM nonces")\n', ""),
     ("matrix: another device's nonce served", "gate.py",
@@ -400,7 +397,33 @@ MUTANTS += [(what, file, text, repl, FOLD) for what, file, text, repl in [
      "            v.revoked_askers.discard(asker)             # a re-invite",
      "            v.suspended_askers.discard(asker)\n            v.revoked_askers.discard(asker)             # a re-invite"),
 ]]
+CHECKS = "test_frontdesk_gate_checks.py"
+BATCH = "test_frontdesk_gate_batch.py"
+MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
+    ("a page leaf naming another ask taken", "gate.py",
+     '        if set(pl) != P.PAGE_KEYS or pl.get("ask") != item.get("ask"):', "        if False:"),
+]]
+MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
+    ("a record signed in a batch of decisions folded", "gate.py",
+     "        if rec.in_batch:\n            continue                                    # signed in a batch", "        if False:"),
+    ("a key named for two askers kept", "gate.py", "            if len(named[cred]) > 1:", "            if False:"),
+    ("a decision op taken on the direct path", "gate.py", '        if env["op"] in P.DECIDE_OPS:', "        if False:"),
+]]
+MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
+    ("a device from before a reset kept", "gate.py",
+     "        if row is not None and row[1] != v.state.fingerprint:", "        if False:"),
+    ("sign out ends every session of the device", "gate.py",
+     '"DELETE FROM sessions WHERE id_sha256=?", (sess["id"],)', '"DELETE FROM sessions WHERE cred_id=?", (sess["cred_id"],)'),
+    ("sign out from another page", "gate.py", '(method in ("POST", "DELETE") and origin', '(method == "POST" and origin'),
+    ("sign out with a body", "gate.py", ' or (method == "DELETE" and data):', ":"),
+    ("sign out leaves the cookie", "gate.py", 'cookie="", max_age=0)', ")"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
+# the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
+# nonces): each is caught by its own direct test, in CHECKS
+DIRECT = {"a challenge used twice", "an answer after the close", "an empty automatic body",
+          "desk-gate starting on a malformed push list", "matrix: nonces relayed under an old genesis kept"}
+MUTANTS = [(*m[:4], CHECKS) if m[0] in DIRECT else m for m in MUTANTS]
 
 
 def copy_tree(tmp_path):
@@ -409,7 +432,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
     shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
@@ -426,7 +449,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

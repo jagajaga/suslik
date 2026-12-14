@@ -326,3 +326,55 @@ def test_a_second_answer_for_one_ask_is_refused_and_the_first_stays(w):
                         {"body": {"text": "Busy all week."}})
     assert w.gate.store.one("SELECT deliver_at, answer FROM asks WHERE id=?", (ask_id,)) == before
     assert len(w.gate.store.q("SELECT * FROM ledger")) == 1
+
+
+def test_a_challenge_is_taken_once(w):
+    """take_challenge on its own: the same nonce twice gives the challenge once. (A replayed assertion also fails the
+    sign count, which must not be the only thing that stops it.)"""
+    for kind, size in (("login", 32), ("ask", 16)):
+        c = w.gate.challenge(kind, size=size)
+        assert w.gate.take_challenge(c["nonce"], kind) is not None
+        assert w.gate.take_challenge(c["nonce"], kind) is None
+
+
+def test_an_answer_for_an_ask_past_its_close_finds_no_open_ask(w):
+    """_open_ask on its own: up to the close the ask is open; at and after it, closed."""
+    auth, sess, ask_id, ask = _asked(w)
+    close_at = w.gate.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.clock.t = close_at - 1
+    assert w.gate._open_ask({"ask": ask_id})[0] == ask_id
+    w.clock.t = close_at
+    with pytest.raises(G.Refuse, match="closed"):
+        w.gate._open_ask({"ask": ask_id})
+
+
+@pytest.mark.parametrize("body", ["", None, 7])
+def test_an_automatic_answer_with_no_text_is_refused(w, body):
+    """_auto_text on its own: the senders' rendering must be a non-empty text, even one whose hash the bind names."""
+    item = {"bind": {"obj": {"body_sha256": P.dhash({"text": body})}}}
+    with pytest.raises(G.Refuse, match="no body"):
+        w.gate._auto_text(item, {"body": body})
+    assert w.gate._auto_text({"bind": {"obj": {"body_sha256": P.dhash({"text": "Free."})}}}, {"body": "Free."}) == "Free."
+
+
+def test_desk_gate_does_not_start_on_a_malformed_push_list_however_healthy(monkeypatch):
+    """main on its own, with a healthy queue: a push list it cannot read stops it, a good one does not."""
+    monkeypatch.setattr(G, "healthy", lambda d: 0)
+    monkeypatch.setenv("DESK_ASKER_HOST", "ask.example.test")      # the process's own environment, which main reads
+    monkeypatch.setenv("DESK_PUSH_HOSTS", "*")
+    assert G.main(["--check"]) == 2
+    monkeypatch.setenv("DESK_PUSH_HOSTS", "fcm.example.test")
+    assert G.main(["--check"]) == 0
+
+
+def test_a_new_genesis_voids_the_nonces_relayed_under_the_old(w):
+    """_after_fold on its own: a new genesis empties the relayed nonces; the same genesis keeps them."""
+    _, sess, _ = w.register()
+    w.gate.relay_nonce(w.narrow("asker.nonce", {"asker": "as_dana", "cred_sha256": sess["cred"],
+                                                "nonce": P.b64u(os.urandom(8)), "ts": 1}, chain="askers"))
+    v = w.gate.view()
+    w.gate._after_fold(v)
+    assert w.gate.store.q("SELECT asker FROM nonces") == [("as_dana",)]
+    w.gate.store.set_kv("genesis", "00" * 32)
+    w.gate._after_fold(v)
+    assert w.gate.store.q("SELECT asker FROM nonces") == []
