@@ -238,16 +238,17 @@ def test_load_all_is_the_manifest_and_the_generated_jobs(tmp_path, fixture_catal
 
 
 def test_production_descriptions_generate_only_the_platform_runs():
-    """The checkout's own connectors/ directories have three scheduled runs, all platform parts', so they run on every
-    installation: the vault's notes feed (notes-incremental), the memory graph's consolidation (memory-consolidate) and
-    its sorting of past plans (past-plans);
+    """The checkout's own connectors/ directories have four scheduled runs, all platform parts', so they run on every
+    installation: the vault's notes feed (notes-incremental), the memory graph's consolidation (memory-consolidate),
+    its sorting of past plans (past-plans) and its labelling with the owner's contours (contour-label, a no-op where
+    circles is off);
     the fixture tree is only ever read by tests."""
     cat = r.catalogue(r.Roots())
     assert cat.refused == []
     made = g.jobs(cat, taken=frozenset(jobs.load()), strict=True)      # strict: any refusal fails here
-    assert sorted(made) == ["memory-consolidate", "notes-incremental", "past-plans"]
+    assert sorted(made) == ["contour-label", "memory-consolidate", "notes-incremental", "past-plans"]
     assert made["notes-incremental"].module == "ext:vault" and made["memory-consolidate"].module == "ext:graph"
-    assert made["past-plans"].module == "ext:graph"
+    assert made["past-plans"].module == "ext:graph" and made["contour-label"].module == "ext:graph"
     assert jobs.load_all() == {**jobs.load(), **made}
 
 
