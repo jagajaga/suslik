@@ -380,6 +380,34 @@ def test_a_rendering_the_senders_check_makes_must_equal_the_body(tmp_path):
         w.gate.accept_answer(w.answer(ask_id, ask))
 
 
+@pytest.mark.parametrize("rendered, ok", [("Mostly free on Friday.", True), ("Free all week.", False), (None, False)])
+def test_a_template_body_is_the_senders_own_rendering_bound_by_the_owners_signature(tmp_path, rendered, ok):
+    """desk-core need not send the text (PROTOCOL.md §12): the senders' check renders it from the signed rows, and only
+    a rendering whose hash the owner signed leaves; desk-core's copy, when it sends one, must be the same text."""
+    w = World(tmp_path, sender=lambda item, st, ledger, now: {"ok": True, "body": rendered})
+    auth, sess, ask_id, ask = _asked(w)
+    item = w.answer(ask_id, ask)
+    del item["body"]
+    if not ok:
+        with pytest.raises(G.Refuse) as e:
+            w.gate.accept_answer(item)
+        assert e.value.why == "body hash"
+        return
+    w.gate.accept_answer(item)
+    assert json.loads(w.gate.store.one("SELECT answer FROM asks WHERE id=?", (ask_id,))[0])["body"]["text"] == rendered
+
+
+def test_an_owner_answer_needs_its_text_in_the_signed_leaf_and_the_leaves_one_body(w):
+    auth, sess, ask_id, ask = _asked(w)
+    with pytest.raises(G.Refuse) as e:                     # signed, but with no text: desk-core's copy is not enough
+        w.gate.accept_answer(w.answer(ask_id, ask, kind="owner", owner_text=False))
+    assert e.value.why == "body hash"
+    with pytest.raises(G.Refuse) as e:
+        w.gate.accept_answer(w.answer(ask_id, ask, sender_tamper={"body_sha256": sha("Free all week.")}))
+    assert e.value.why == "body hash"
+    w.gate.accept_answer(w.answer(ask_id, ask, kind="owner", text="Yes, all evening."))
+
+
 # ---------------------------------------------------------------------------------------------------- the narrowing path
 
 def test_narrowings_on_the_direct_path_stop_releases_and_are_sticky(w):

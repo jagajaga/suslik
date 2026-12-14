@@ -518,9 +518,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     `waiting`, `closed` or `answered`; an answered one adds `answer` (the `decision.page` page form and
     `body: {text}`), `answered_at` and `visible_until`. Times are ms.
   - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
-    index, path}}, body: {text}, rows, manifest}`. `body` is the text desk-core rendered from a template, which the
-    senders' check renders again from the signed rows; an owner's own text travels in the `decision.sender` leaf
-    instead. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
+    index, path}}, rows, manifest, flag, parse, verdict, quotes, slot_at}`. A template's text is the senders' check's
+    own rendering from the signed rows; desk-core need not send it, and a `body: {text}` it sends must be that same
+    text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
+    `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
   - Phase 3: an outbound `auto` item is `{type: "auto", ask, switches: [hash of each auto_switch.set record], rows,
     manifest, flag, parse, slot_at}`. The gate takes only switches in its own release chain, on, the newest for their
     circle and intent, all of one circle, and not switched off on the direct path; then the senders' `check_auto`.

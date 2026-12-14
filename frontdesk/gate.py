@@ -767,8 +767,13 @@ class Gate:
         if _field(res, "auto") is True:
             raise Refuse("sender took a decision for an automatic answer")
         rendered = _field(res, "body")
-        if rendered is not None and rendered != text:
+        if text is None:
+            text = rendered
+        elif rendered is not None and rendered != text:
             raise Refuse("sender rendered another body")
+        # what leaves is bound by the owner's signature, whoever rendered it
+        if not isinstance(text, str) or body_sha256(text) != page["leaf"].get("body_sha256"):
+            raise Refuse("body hash")
         self._deliver(item, v, asker, now, self.slot_after(max(now, received + MIN_AFTER_ASK_S)),
                       {**page, "body": {"text": text}})
 
@@ -846,12 +851,11 @@ class Gate:
             raise Refuse("recipient")
         if pl.get("heads_approvers") != env["heads"]["approvers"]:
             raise Refuse("leaves")
-        # an owner body travels in its signed leaf; a template body as desk-core rendered it, which the senders'
-        # check renders again from the signed rows, byte for byte
-        text = (sl.get("body") or {}).get("text") if sl.get("kind") == "owner" else (item.get("body") or {}).get("text")
-        if not isinstance(text, str) or body_sha256(text) != pl.get("body_sha256") or \
-                sl.get("body_sha256") != pl.get("body_sha256"):
+        # an owner body travels in its signed leaf. A template body is the senders' check's own rendering from the
+        # signed rows (accept_answer); a copy desk-core may send beside it must be that same text
+        if sl.get("body_sha256") != pl.get("body_sha256"):
             raise Refuse("body hash")
+        text = (sl.get("body") or {}).get("text") if sl.get("kind") == "owner" else (item.get("body") or {}).get("text")
         self.check_heads_min(item, v)
         return page_form(env, pl, dec["page"]["index"], dec["page"]["path"], sig), text
 

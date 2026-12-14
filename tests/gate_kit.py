@@ -144,7 +144,7 @@ class World:
         return self.gate.ask(sess, {"ask": ask, "assertion": {**a, "gate_nonce": c["nonce"], "ts": c["ts"]}}), ask
 
     def answer(self, ask_id, ask, text="Mostly free on Friday.", kind="template", key=None, heads=None, to=None,
-               rows=None, body_text=None, page_tamper=None, sender_tamper=None):
+               rows=None, body_text=None, page_tamper=None, sender_tamper=None, owner_text=True):
         st = self.owner.state()
         h = P.ask_sha256(ask)
         to = to or {"channel": "link", "asker": "as_dana", "person": "pe_dana"}
@@ -154,7 +154,7 @@ class World:
         sender = {"t": "decision.sender", "salt": P.salt(), "ask": ask_id, "ask_sha256": h, "do": "send",
                   "kind": kind, "card_sha256": "0" * 64, "to": to, "body_sha256": sha(text),
                   "preview_sha256": sha(text), "page_leaf": P.leaf_hash(page).hex(), **(sender_tamper or {})}
-        if kind == "owner":
+        if kind == "owner" and owner_text:
             sender["body"] = {"text": text}
         signed = P.sign_envelope(key or self.owner.phone, env, [page, sender])
         heads = dict(st.heads)
