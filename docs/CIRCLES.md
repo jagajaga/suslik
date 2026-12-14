@@ -590,8 +590,10 @@ sequenceDiagram
      has seen, and its `not_after` (2 hours) must not have passed;
    - for a template body, that the body and the owner-language preview are **byte for byte** what the template, with
      the owner's wording from `log/release/`, renders from those rows for this ask's range;
-   - for an owner-written body (`kind: owner`), the canonical form, and draft-check's signed verdict, plus the owner's
-     second signature if the verdict was "held";
+   - for an owner-written body (`kind: owner`), the canonical form, and draft-check's signed verdict, plus, if the verdict was "held",
+     the owner's second confirmation (`second: true` in that decision, which the app sets only after a separate
+     confirmation step that shows the held reason; a second signature from the same device key would prove nothing
+     more to the server);
    - its own released-dates ledger, against the person's budget share for that channel (from `log/release/`).
 
    desk-core cannot pass release-store data off as a template answer, replay a slice from before a narrowing, or
@@ -869,7 +871,7 @@ The senders check the verdict (section 7.1, step 9).
 |---|---|---|
 | "Checking…" | — | waits; the check takes seconds |
 | touches some of his contours | "touches: {contour names}" | proceeds |
-| touches a `never_out` or unsorted item, or names someone else | the contours, or "names someone else" | **held**, with a push, until the owner confirms in a second signed step |
+| touches a `never_out` or unsorted item, or names someone else | the contours, or "names someone else" | **held**, with a push, until the owner confirms in a separate step (`second: true` in the signed decision) |
 | nothing of his found | "no overlap found", as information (paraphrase and translation escape the check) | proceeds |
 | the check failed | "could not check; try again" | waits, or the owner confirms in a second step |
 
@@ -1179,7 +1181,7 @@ payload = { "id": "<hex>", "op": "asks.decide", "ts": <ms>, "nonce": "<…>", "k
 // card_sha256) live in each salted leaf, so a sender learns only its own decision's. Senders get the opening of C; the asker page gets only
 // C, so it learns neither when the owner signed nor how often. Approver-chain records commit their timestamps the same way.
 // Each decision is two leaves: a page leaf {salt, ask_sha256, body_sha256, to, heads.approvers}, the only one the
-// asker page receives, and a sender leaf with the rest (preview, check, card, widen, any second signature).
+// asker page receives, and a sender leaf with the rest (preview, check, card, widen, the held confirmation `second`).
 // The tree is padded to a fixed depth, so a path does not reveal the batch size.
 // The root is a Merkle root over salted, typed leaves (decision | change), hashed with distinct prefixes for leaves and
 // inner nodes, as RFC 6962 does, so a change leaf can never pass as a decision.
@@ -2264,7 +2266,7 @@ covers the cache in the Mac app's repository.
   - an item with no valid envelope;
   - a template body or preview that does not re-render byte for byte from a fresh signed slice and the wording in
     `log/release/`;
-  - an owner body without a valid draft-check verdict (or the second signature when held), or not in canonical form;
+  - an owner body without a valid draft-check verdict (or its `second: true` confirmation when held), or not in canonical form;
   - a recipient other than the asker of that ask id;
   - a channel mismatch;
   - a total over the released-days budget.
