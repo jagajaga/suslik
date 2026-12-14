@@ -309,7 +309,8 @@ class Refuse(Exception):
 
 
 def body_sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    """What a decision binds a body by (PROTOCOL.md §10): dhash({"text": T}) over the canonical body."""
+    return P.dhash({"text": text})
 
 
 def released_dates(rows: list) -> list[str]:
@@ -1187,7 +1188,8 @@ def workers(g: Gate) -> list[threading.Thread]:
 
 def serve(g: Gate) -> ThreadingHTTPServer:
     host, _, port = g.cfg.listen.rpartition(":")
-    srv = ThreadingHTTPServer((host, int(port)), type("GateHandler", (Handler,), {"gate": g}))
+    handler = type("GateHandler", (Handler,), {"gate": g})
+    srv = type("GateServer", (ThreadingHTTPServer,), {"request_queue_size": 256})((host, int(port)), handler)
     srv.daemon_threads = True
     return srv
 

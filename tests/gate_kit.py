@@ -68,7 +68,8 @@ class Yes:
 
 
 def sha(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
+    """A body's hash as decisions bind it: dhash({"text": T})."""
+    return P.dhash({"text": text})
 
 
 class World:
