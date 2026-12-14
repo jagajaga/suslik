@@ -521,11 +521,11 @@ The sender sends one only when all of these hold:
 
 A parse field or a bind that fails is `auto_bind`; a missing or failing `approved` is `first_ask`, never `auto_bind`.
 
-**`approved`, the first-answer proof** (CIRCLES.md §8.4). An automatic answer goes only to a person the owner has
-already answered himself. The proof is one sender leaf of a decision he signed, `approved` = `{C, env, sender: {leaf,
-index, path}, sig}`: `item.decision` without its page leaf. desk-core attaches the newest one it holds for the person,
-the same object in the item it writes to `check-in/auto/` and the one it hands desk-gate; it is not part of the bind
-`obj`. Every checker (the senders and the day signer) requires, refusing with `first_ask`:
+**`approved`, the first-answer proof** (the circles design §8.4). An automatic answer goes only to a person the owner
+has already answered himself. The proof is one sender leaf of a decision he signed, `approved` = `{C, env, sender:
+{leaf, index, path}, sig}`: `item.decision` without its page leaf. desk-core attaches the newest one it holds for the
+person, the same object in the item it writes to `check-in/auto/` and the one it hands desk-gate; it is not part of the
+bind `obj`. Every checker (the senders and the day signer) requires, refusing with `first_ask`:
 
 - `env` well formed, `C` = `commitment(env)` and `env.op` `asks.decide` or `asks.decide1` (one card or a batch);
 - `env.key` valid at `env.heads.approvers` and still valid at the checker's own current approvers head: a key revoked
