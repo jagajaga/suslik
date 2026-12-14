@@ -172,7 +172,9 @@ Kinds include `card` (desk-core), `slice`, `manifest`, `flags` and `head` (desk-
 - **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
   32-byte master key as `seal(effective_recovery_pub, "keyring", master)` (§4). fed-signer escrows its root key the
   same way as `seal(effective_recovery_pub, "root", root)`, kept in `DATA_DIR/federation/root-sealed` as
-  `{v, fp, root, recovery_sha256, sealed, at}` and backed up.
+  `{v, fp, root, recovery_sha256, sealed, revocation, at}` and backed up. `revocation` is its pre-signed revocation
+  notice (`{kind: "revoked", signed: {v, kind, root, fp, ts}, sig}`, docs/CIRCLES.md §10) as
+  `seal(effective_recovery_pub, "revocation", notice)`, so the owner can revoke the root with the recovery code alone.
 - **The recovery code and its keys.** The recovery code is 128 random bits, typed as 26 base32 characters (§4). The
   app keeps the recovery blob on the server: `anchor/recovery-blob.cbor`, written with the genesis and replaced by
   each `recovery.rotate`, as `{v, salt, nonce, ct}`.
