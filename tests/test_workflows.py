@@ -1248,3 +1248,41 @@ def test_the_go_check_runs_once_for_the_same_inputs():
     assert body and "go vet" in body.group(1) and "\n}\n" not in body.group(1)
     with open(os.path.join(ROOT, "telegram-backup", "tools", "release-build.sh"), encoding="utf-8") as f:
         assert "$HERE/../Dockerfile" in f.read()          # the golang image it builds with: in the key above
+
+
+def _pins(rel) -> dict:
+    """{normalised name: version} of a hashed lock file."""
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        return {re.sub(r"[-_.]+", "-", m.group(1)).lower(): m.group(2)
+                for m in re.finditer(r"^([A-Za-z0-9_.-]+)==([^ \\\n]+)", f.read(), re.M)}
+
+
+def _shared_pin_conflicts(locks) -> list:
+    """The packages two of `locks` pin at different versions: pip refuses to install them in one call."""
+    pins = {rel: _pins(rel) for rel in locks}
+    out = []
+    for i, a in enumerate(locks):
+        for b in locks[i + 1:]:
+            out += [f"{n}: {a} {pins[a][n]}, {b} {pins[b][n]}" for n in sorted(pins[a].keys() & pins[b].keys())
+                    if pins[a][n] != pins[b][n]]
+    return out
+
+
+def test_the_locks_installed_together_agree_on_every_shared_package():
+    """A job that installs several locks in one pip call (`-r a -r b`) fails when two pin a package differently
+    (a dev lock that pulled a newer idna than the scheduler's did)."""
+    together = set()
+    for name in sorted(os.listdir(os.path.join(ROOT, ".github", "workflows"))):
+        for line in _text(name).splitlines():
+            if "pip install" in line and line.count(" -r ") > 1:
+                together.add(tuple(re.findall(r" -r (\S+)", line)))
+    assert ("requirements-dev.txt", "stack/scheduler/requirements.txt") in together
+    for locks in sorted(together):
+        assert _shared_pin_conflicts(list(locks)) == [], locks
+
+
+def test_a_shared_package_pinned_twice_is_found(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_text("idna==3.20 \\\n    --hash=sha256:00\nruff==0.1\n")
+    (tmp_path / "b.txt").write_text("IDNA==3.22 \\\n    --hash=sha256:11\nruff==0.1\n")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", str(tmp_path))
+    assert _shared_pin_conflicts(["a.txt", "b.txt"]) == ["idna: a.txt 3.20, b.txt 3.22"]

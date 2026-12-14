@@ -4,6 +4,7 @@
 anyascii==0.3.3
 babel==2.19.0          # CLDR names (scripts/maps_timeline.py), at the version the images install
 cryptography==51.0.1   # the connector vault (scripts/connector_vault.py), at the version the scheduler image installs
+idna==3.20             # at the scheduler's version: CI installs this lock and stack/scheduler/requirements.txt together
 mcp==1.30.0            # graph-tools' server, run in-process by tests/test_sealed_copy_routes.py, at the version its image installs
 neo4j==5.28.8
 pytest==9.2.0

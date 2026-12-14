@@ -141,7 +141,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `httpx-sse` | 0.4.3 | MIT | development, graph-tools |
 | `httpx2` | 2.16.2 | BSD-3-Clause | embedder |
 | `huggingface-hub` | 2.4.0 | Apache-2.0 | embedder |
-| `idna` | 3.17, 3.20, 3.22 | BSD-3-Clause | development, embedder, graph-tools, stack/scheduler, telegram-backup, whatsapp-importer |
+| `idna` | 3.17, 3.20 | BSD-3-Clause | development, embedder, graph-tools, stack/scheduler, telegram-backup, whatsapp-importer |
 | `iniconfig` | 2.3.1 | MIT | development |
 | `inquirer` | 3.4.1 | MIT | whatsapp-importer |
 | `javaobj-py3` | 0.6.1 | Apache-2.0 | whatsapp-importer |
