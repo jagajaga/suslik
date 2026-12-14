@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # The keyring's build context is the repository root, cut down to what keyring/Dockerfile copies.
 *
 !keyring/requirements.txt
