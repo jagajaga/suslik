@@ -851,6 +851,11 @@ const STRIP_HEIGHT = 160;
 // median run: 1 everywhere as shipped, 2 everywhere without. Each mean limit is the geometric
 // midpoint (margin x1.47 at 360, x1.59 at 768, x1.74 at 1280, x1.90 at 1920 on either side).
 const MEDIAN_LIMIT = 2;
+// The same strip with the grain hidden, so only coaurora's dither breaks the runs. Measured, mean run, as shipped /
+// with the dither off (2026-12-14): 360: 1.87 / 2.63   768: 2.22 / 3.41   1280: 2.44 / 4.06   1920: 2.60 / 4.72;
+// median run 1 everywhere as shipped, 2 everywhere without. Each limit is the geometric midpoint (x1.19 at 360,
+// x1.24 at 768, x1.29 at 1280, x1.35 at 1920 on either side); the median alone also tells them apart.
+const DITHER_MEAN_LIMIT = { 360: 2.22, 768: 2.75, 1280: 3.15, 1920: 3.50 };
 const MEAN_LIMIT = { 360: 1.79, 768: 2.15, 1280: 2.35, 1920: 2.49 };
 const TALL = { 360: 320, 768: 120, 1280: 0, 1920: 0 };
 
@@ -882,6 +887,17 @@ whole('background has no banding', async ({ browser, browserName }) => {
     // pixels whether it is dithered or not; down a column a banded gradient sits on one level.
     expect.soft(median, `median flat run down columns at ${width}`).toBeLessThan(MEDIAN_LIMIT);
     expect.soft(mean, `mean flat run down columns at ${width}`).toBeLessThan(MEAN_LIMIT[width]);
+    // The dither on its own: the grain hidden, the canvas alone must not band. The grain breaks the runs above
+    // whether coaurora dithers or not, so without this a frame with the dither off passed them all.
+    await page.evaluate(() => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('html, html *, html::before, html::after, body::before, body::after { --grain: none !important; }');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    });
+    await page.waitForTimeout(300);
+    const bare = decodePng(await page.screenshot());
+    expect.soft(medianFlatRun(bare.rgba, bare.width, bare.height, strip, 'columns'), `median flat run down columns at ${width}, grain hidden`).toBeLessThan(MEDIAN_LIMIT);
+    expect.soft(meanFlatRun(bare.rgba, bare.width, bare.height, strip, 'columns'), `mean flat run down columns at ${width}, grain hidden`).toBeLessThan(DITHER_MEAN_LIMIT[width]);
     await context.close();
   }
 });
