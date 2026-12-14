@@ -177,14 +177,20 @@ fed-signer has no network. Its root key is this instance's own, on a Docker volu
 the backup takes is sealed to this instance's recovery key (`DATA_DIR/federation/root-sealed`).
 
 **The federation name.** public-edge is off here. The machine's own front door terminates TLS for
-`FEDERATION_PUBLIC_NAME` and proxies it to fed-edge on the loopback (`EXPERIMENTAL_FEDERATION_PORT`, default 18795).
-fed-edge serves `/federation/v1/*` with the 64 KB body cap and the forced headers, and 404 for everything else,
-exactly as public-edge's federation site does (`stack/public/federation-edge.Caddyfile`). The front door's block, with
-the instance's own name in place of the placeholder:
+`FEDERATION_PUBLIC_NAME` and proxies `/federation/*` to fed-edge on the loopback (`EXPERIMENTAL_FEDERATION_PORT`,
+default 18795). fed-edge serves `/federation/v1/*` with the 64 KB body cap and the forced headers, and 404 for
+everything else, exactly as public-edge's federation routes (`stack/public/federation-edge.Caddyfile`). Federation
+answers nothing outside `/federation/v1/`, so its name may be the instance's own Suslik name, split by path; an invite's
+landing page (`/peer`) is the gateway's. The front door's block, with the instance's name in place of the placeholder:
 
 ```
-federation.example.org {
-	reverse_proxy 127.0.0.1:18795
+suslik.example.org {
+	handle /federation/* {
+		reverse_proxy 127.0.0.1:18795
+	}
+	handle {
+		reverse_proxy 127.0.0.1:18793
+	}
 }
 ```
 
