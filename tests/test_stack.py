@@ -369,6 +369,9 @@ def test_only_the_two_proxies_publish_ports():
     runtime = re.fullmatch(r"caddy:([0-9.]+)@sha256:[0-9a-f]{64}", SERVICES["edge"]["image"])
     builder = rf"^FROM caddy:{re.escape(runtime[1]) if runtime else '-'}-builder@sha256:[0-9a-f]{{64}} AS build$"
     assert runtime and re.search(builder, df, re.M)
+    # and the Caddy it compiles is that release too (go.mod's require, which main.go is built against)
+    gomod = open(os.path.join(ROOT, "stack", "public-edge", "go.mod"), encoding="utf-8").read()
+    assert re.findall(r"^\s*github\.com/caddyserver/caddy/v2 (v\S+)$", gomod, re.M) == [f"v{runtime[1]}"]
     assert pub["restart"] == "unless-stopped"
     assert STACK["networks"]["public"].get("internal") is not True
 
