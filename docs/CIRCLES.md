@@ -219,6 +219,7 @@ never modified afterwards. Readers open it immutable, check the path's inode, an
 | `release/`, `release-head/` | desk-export | no (rebuilt) |
 | `days/`, `days-head/` | the day signer; in phase 3 `days/auto/` holds its signatures on automatic answers | no (rebuilt) |
 | `day-signer/` | the day signer's own state: the automatic-answer ledger (budgets and replay), the versions it has seen, and its export sequence, which must never go backwards | yes |
+| `desk-export/` | desk-export's own state: its export and digest sequence counters, which must never go backwards | yes |
 | `llm-proxy/` | desk-llm-proxy: hashes of the texts it has parsed, kept for `ask_ttl` and pruned after, so a replayed assertion is refused. When it starts with no record, as after a restore, it refuses every assertion older than its own start | no |
 | `labels/` | contour-label: a snapshot published after each run | yes |
 | `calendar/` | the scheduler's raw calendar fetch (`calendar-horizon`), read only by the day signer, contour-label and draft-check | no |
