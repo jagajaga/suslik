@@ -400,6 +400,11 @@ MUTANTS += [(what, file, text, repl, FOLD) for what, file, text, repl in [
 CHECKS = "test_frontdesk_gate_checks.py"
 BATCH = "test_frontdesk_gate_batch.py"
 MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
+    ("a device record with no key hash folded", "gate.py",
+     "                not (isinstance(cred, str) and CRED_RE.match(cred)):", "                not isinstance(cred, str):"),
+    ("a revoke with no key hash taken as one device's", "gate.py",
+     "            if isinstance(cred, str) and CRED_RE.match(cred) and asker not in peers:",
+     "            if isinstance(cred, str) and asker not in peers:"),
     ("a page leaf naming another ask taken", "gate.py",
      '        if set(pl) != P.PAGE_KEYS or pl.get("ask") != item.get("ask"):', "        if False:"),
 ]]

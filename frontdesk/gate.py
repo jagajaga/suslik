@@ -177,6 +177,7 @@ class Config:
 
 
 ASK_ID_RE = re.compile(r"ak_[A-Z2-7]{16}")
+CRED_RE = re.compile(r"[0-9a-f]{64}\Z")                 # a passkey's key hash, the only device name there is
 
 
 def new_ask_id() -> str:
@@ -271,6 +272,9 @@ def fold(st: CH.State) -> View:
         if not isinstance(asker, str):
             continue
         cred = b.get("cred_sha256")
+        if op in ("asker.pending", "asker.nonce", "asker.confirm") and \
+                not (isinstance(cred, str) and CRED_RE.match(cred)):
+            continue                                    # malformed: it names no device a passkey can be, so no change
         if op == "asker.invite":
             if rec.leaf.get("obj") != asker:
                 continue                                # malformed: the senders key an invite by its obj (§4)
@@ -293,7 +297,7 @@ def fold(st: CH.State) -> View:
             v.revoked_askers.discard(asker)
             peers.add(asker)
             continue
-        if op in ("asker.pending", "asker.nonce", "asker.confirm") and isinstance(cred, str) and cred:
+        if op in ("asker.pending", "asker.nonce", "asker.confirm"):
             named.setdefault(cred, set()).add(asker)
             if len(named[cred]) > 1:
                 # one key named for two askers (registered again through another's link, §7.1): cut off for every
@@ -316,7 +320,7 @@ def fold(st: CH.State) -> View:
                 v.nonces[cred] = (asker, page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
         elif op == "asker.revoke":
             # a peer has no devices: a revoke that names one revokes the whole peer, as every reader reads it
-            if isinstance(cred, str) and asker not in peers:
+            if isinstance(cred, str) and CRED_RE.match(cred) and asker not in peers:
                 v.revoked_creds.add(cred)
             else:
                 # the whole asker: her devices so far stay cut off for good, a re-invite starts only new ones

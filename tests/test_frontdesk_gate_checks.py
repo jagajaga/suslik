@@ -378,3 +378,21 @@ def test_a_new_genesis_voids_the_nonces_relayed_under_the_old(w):
     w.gate.store.set_kv("genesis", "00" * 32)
     w.gate._after_fold(v)
     assert w.gate.store.q("SELECT asker FROM nonces") == []
+
+
+@pytest.mark.parametrize("cred", ["", "AB" * 32, "ab" * 31 + "a", "ab" * 32 + "\n", 7, None],
+                         ids=["empty", "upper", "short", "newline", "number", "none"])
+def test_a_device_record_naming_no_key_hash_changes_nothing(w, cred):
+    """fold on its own: an asker.pending, asker.nonce or asker.confirm whose cred_sha256 is not 64 lowercase hex names
+    no device a passkey can be, so it changes nothing, not even under one asker after another (fail closed); an
+    asker.revoke with such a cred revokes the whole asker."""
+    before = w.gate.view()
+    for asker in ("as_dana", "as_eli"):
+        for op in ("asker.pending", "asker.nonce", "asker.confirm"):
+            w.owner.commit("askers", op, asker, {"asker": asker, "cred_sha256": cred, "nonce": P.b64u(os.urandom(8)),
+                                                 "ts": 1})
+    v = w.gate.view()
+    for f in ("known_creds", "confirmed", "nonces", "revoked_creds", "shared", "revoked_askers"):
+        assert getattr(v, f) == getattr(before, f), f
+    w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
+    assert "as_dana" in w.gate.view().revoked_askers
