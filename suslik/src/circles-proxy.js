@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+// Circles (phases 2 and 3): the owner's routes for asks, approval, circles and askers, passed to desk-core
+// (frontdesk/core_routes.py) literally: /api/v1/<route> → <SUSLIK_DESK_URL>/v1/<route>, request and response bodies
+// unchanged (docs/API.md "Circles: asks, approval, circles, askers"; the circles design, jagajaga/suslik#94, §8.1,
+// §14.1). Owner only, behind the device token (requireDevice on the `api` scope): the assistant holds the bot-listener
+// secret, not a device token, so it cannot reach any of these. The gateway holds no release store and can approve
+// nothing: every write that matters is an owner signature desk-core and the senders check themselves.
+//
+// The genesis (§8.2) goes to suslik-connect's `circles` login (/v1/logins/circles), never to desk-core: desk-core
+// cannot write anchor/.
+//
+// The gateway also long-polls desk-core's /v1/events: a new digest, an urgent ask, a device to confirm, a draft-check
+// result or a security item becomes an inbox item of kind `asks` (no question text; its own limit; target
+// suslik://asks), pushed as `asks`.
+
+import fs from 'node:fs';
+
+/** Every route: [method, gateway path, desk-core path, body limit]. Literal, so scripts/features.py reads them. */
+export const CIRCLES_ROUTES = [
+  ['get', '/api/v1/circles/state'],
+  ['get', '/api/v1/approvers'],
+  ['post', '/api/v1/approvers'],
+  ['delete', '/api/v1/approvers/:key'],
+  ['get', '/api/v1/approvers/recovery'],
+  ['post', '/api/v1/approvers/recovery/rotate', 128 * 1024],
+  ['post', '/api/v1/approvers/recovery/cancel'],
+  ['get', '/api/v1/approvers/pending'],
+  ['post', '/api/v1/approvers/pending'],
+  ['get', '/api/v1/approvers/pending/pins'],
+  ['post', '/api/v1/approvers/pending/pins'],
+  ['get', '/api/v1/circles/components/pending'],
+  ['get', '/api/v1/asks'],
+  ['get', '/api/v1/asks/digest'],
+  ['post', '/api/v1/asks/decisions', 512 * 1024],
+  ['post', '/api/v1/asks/dismiss'],
+  ['post', '/api/v1/asks/:id/undo'],
+  ['post', '/api/v1/asks/:id/release-hold'],
+  ['post', '/api/v1/asks/:id/check'],
+  ['get', '/api/v1/asks/:id/check'],
+  ['post', '/api/v1/circles/people/:id/preview'],
+  ['get', '/api/v1/trust-circles'],
+  ['post', '/api/v1/trust-circles'],
+  ['patch', '/api/v1/trust-circles/:id'],
+  ['delete', '/api/v1/trust-circles/:id'],
+  ['put', '/api/v1/trust-circles/:id/members'],
+  ['put', '/api/v1/trust-circles/:id/policy'],
+  ['get', '/api/v1/trust-circles/:id/auto'],
+  ['put', '/api/v1/trust-circles/:id/auto'],
+  ['post', '/api/v1/circles/people'],
+  ['get', '/api/v1/askers'],
+  ['post', '/api/v1/askers/invites'],
+  ['post', '/api/v1/askers/:id/nonce'],
+  ['post', '/api/v1/askers/:id/confirm'],
+  ['delete', '/api/v1/askers/:id'],
+  ['post', '/api/v1/askers/reinvite-all', 256 * 1024],
+  ['get', '/api/v1/circles/people/:id/asks'],
+  ['get', '/api/v1/circles-settings'],
+  ['post', '/api/v1/circles/changes', 256 * 1024],
+  ['get', '/api/v1/logs'],
+];
+
+const PASS_HEADERS = ['x-approver-key'];
+const SEGMENT = /^[A-Za-z0-9_.:-]{1,80}$/;
+
+export class CirclesDesk {
+  /** url: desk-core's listener on `desk` (empty: circles is off, every route answers 404). */
+  constructor ({ url = '', bearerFile = '', connect = null, fetchImpl = globalThis.fetch, log = () => {} } = {}) {
+    this.url = url.replace(/\/+$/, '');
+    this.bearerFile = bearerFile;
+    this.connect = connect;
+    this.fetch = fetchImpl;
+    this.log = log;
+  }
+
+  get enabled () { return Boolean(this.url); }
+
+  bearer () {
+    return fs.readFileSync(this.bearerFile, 'utf8').trim();
+  }
+
+  /** One call to desk-core: status and JSON body passed through. */
+  async call (method, path, { body = null, headers = {}, query = '', timeoutMs = 30_000 } = {}) {
+    const h = { authorization: `Bearer ${this.bearer()}`, ...headers };
+    if (body != null) h['content-type'] = 'application/json';
+    const r = await this.fetch(`${this.url}${path}${query}`, {
+      method: method.toUpperCase(), headers: h, body: body == null ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    let out = {};
+    try { out = await r.json(); } catch { out = {}; }
+    return { status: r.status, body: out };
+  }
+}
+
+/** The desk-core path for a gateway path, with its :params filled in from the request. */
+export function deskPath (route, params) {
+  return route.replace(/^\/api\/v1\//, '/v1/').replace(/:([a-z]+)/g, (_, k) => {
+    const v = String(params[k] ?? '');
+    if (!SEGMENT.test(v)) throw Object.assign(new Error('bad path'), { statusCode: 400 });
+    return encodeURIComponent(v);
+  });
+}
+
+function queryOf (req) {
+  const i = req.url.indexOf('?');
+  return i >= 0 ? req.url.slice(i) : '';
+}
+
+/** The owner's circles routes on the signed-in `api` scope. */
+export function registerCircles (api, desk) {
+  const handler = (method, route) => async (req, reply) => {
+    if (!desk?.enabled) return reply.code(404).send({ error: 'Not found' });
+    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Circles are only available to the owner' });
+    let path;
+    try { path = deskPath(route, req.params || {}); } catch { return reply.code(400).send({ error: 'Bad path' }); }
+    const headers = {};
+    for (const h of PASS_HEADERS) if (typeof req.headers[h] === 'string') headers[h] = req.headers[h];
+    let r;
+    try {
+      r = await desk.call(method, path, { body: method === 'get' ? null : (req.body ?? {}), headers, query: queryOf(req) });
+    } catch (e) {
+      desk.log(`circles: ${method.toUpperCase()} ${route}: ${e.name}`);
+      return reply.code(503).send({ error: 'The front desk is not reachable', code: 'desk_down' });
+    }
+    return reply.code(r.status).send(r.body);
+  };
+  for (const [method, route, limit] of CIRCLES_ROUTES) {
+    api[method](route, { bodyLimit: limit || 64 * 1024 }, handler(method, route));
+  }
+
+  // The genesis (§8.2): suslik-connect's `circles` login writes anchor/ (once only); desk-core never does.
+  const genesis = (method) => async (req, reply) => {
+    if (!desk?.enabled) return reply.code(404).send({ error: 'Not found' });
+    if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Circles are only available to the owner' });
+    if (!desk.connect) return reply.code(501).send({ error: 'This server cannot enrol from the apps', code: 'no_connect' });
+    try {
+      const out = await desk.connect.client.call(method, '/v1/logins/circles', method === 'POST' ? (req.body || {}) : undefined);
+      return reply.send(out);
+    } catch (e) {
+      return reply.code(e.status || 503).send({ error: e.message || 'suslik-connect is not reachable', code: e.code || 'connect_down' });
+    }
+  };
+  api.get('/api/v1/circles/genesis', genesis('GET'));
+  api.post('/api/v1/circles/genesis', { bodyLimit: 128 * 1024 }, genesis('POST'));
+}
+
+/** The inbox item for one desk-core event: fixed words, no question text, kind `asks`, target suslik://asks (§8.1). */
+const EVENT_TITLES = {
+  digest: 'Your asks digest is ready',
+  urgent: 'An urgent ask is waiting',
+  device: 'A new device to confirm',
+  check: 'The check of your answer is done',
+  security: 'Asks were held: something looks like probing',
+};
+
+export function deskEventItem (ev) {
+  const kind = Object.hasOwn(EVENT_TITLES, ev?.kind) ? ev.kind : 'digest';
+  return { title: EVENT_TITLES[kind], kind: 'asks', target: 'suslik://asks', priority: kind === 'security' ? 'high' : 'normal',
+    dedupeKey: `asks:${String(ev?.dedupe || ev?.id).slice(0, 180)}` };
+}
+
+/** Long-poll desk-core's events and turn each into an inbox item of kind `asks` (§8.1). Returns a stop function. */
+export function pollDeskEvents (desk, { notify, store = null, log = () => {}, waitS = 25 } = {}) {
+  let stopped = false;
+  let cursor = Number(store?.get?.() || 0);
+  const loop = async () => {
+    while (!stopped) {
+      try {
+        const r = await desk.call('GET', '/v1/events', { query: `?after=${cursor}&wait=${waitS}`, timeoutMs: (waitS + 10) * 1000 });
+        if (r.status !== 200) throw new Error(`desk-core ${r.status}`);
+        const evs = r.body.events || [];
+        // desk-core holds the poll open until something happens; an early empty answer waits a little here
+        if (!evs.length) await new Promise((res) => setTimeout(res, 1000));
+        for (const ev of evs) {
+          try { await notify(ev); } catch (e) { log(`circles: an event did not reach the inbox: ${e.name}`); }
+          cursor = Math.max(cursor, Number(ev.id) || 0);
+          store?.set?.(cursor);
+        }
+      } catch (e) {
+        if (stopped) return;
+        log(`circles: the event poll failed: ${e.name}`);
+        await new Promise((res) => setTimeout(res, 5000));
+      }
+    }
+  };
+  loop();
+  return () => { stopped = true; };
+}

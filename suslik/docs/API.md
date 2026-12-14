@@ -929,6 +929,7 @@ reads come from the cache).
   `approvers`, `addDevice`, `removeDevice`, `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `tripLeadDays`, `askerHost`,
   `autoSwitch`, `autoRecommended`, `learnedFrom`, `dailySummary`, `save`, `cancel`, `confirm`, `done`,
+  `delete`, `newCircle`, `people`, `scan`, `recover`, `recoveryShown`, `recoveryTypeBack`, `devices`, `history`, `name`,
   `needsServer`, `offline`, `unverified`. `{…}` placeholders are filled by the app from fields beside them.
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an
   `Idempotency-Key`, and are refused when stale and shown again (§15.4). Refused offline, with `words.needsServer`:

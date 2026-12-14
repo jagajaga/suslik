@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Circles phases 2 and 3 (src/circles-proxy.js; docs/API.md "Circles: asks, approval, circles, askers"): the owner's
+// routes passed to desk-core literally, the bot-listener secret refused on every one, the genesis through
+// suslik-connect, and desk-core's events as inbox items of kind `asks` with their own limit and the `asks` push.
+// desk-core is a stand-in. Invented names only.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDb, Store } from '../src/db.js';
+import { Auth, totpAt } from '../src/auth.js';
+import { Bridge } from '../src/bridge.js';
+import { buildServer } from '../src/server.js';
+import { Inbox } from '../src/inbox.js';
+import { apnsMessage } from '../src/push.js';
+import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents } from '../src/circles-proxy.js';
+import { loadConfig } from './test-config.js';
+import { FakeOpenClaw } from './fake-openclaw.js';
+
+const SECRET = Buffer.from('12345678901234567890');
+
+/** desk-core, in memory: records each call and answers with what it got. */
+function fakeDesk ({ down = false, events = [] } = {}) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url);
+    calls.push({ method: init.method, path: u.pathname, query: u.search, auth: init.headers.authorization,
+      approver: init.headers['x-approver-key'], body: init.body ? JSON.parse(init.body) : null });
+    if (down) throw new TypeError('fetch failed');
+    if (u.pathname === '/v1/events') {
+      const after = Number(u.searchParams.get('after'));
+      const ev = events.filter((e) => e.id > after);
+      return { status: 200, json: async () => ({ events: ev, cursor: ev.at(-1)?.id ?? after }) };
+    }
+    if (u.pathname === '/v1/asks/decisions') return { status: 409, json: async () => ({ error: 'stale', code: 'replay' }) };
+    return { status: 200, json: async () => ({ path: u.pathname, echo: init.body ? JSON.parse(init.body) : null, words: { send: 'Send' } }) };
+  };
+  return { fetchImpl, calls };
+}
+
+async function setup ({ down = false, connect = null } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-'));
+  fs.writeFileSync(path.join(tmp, 'desk.bearer'), 'gw-desk-bearer\n');
+  const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
+  const fake = fakeDesk({ down });
+  const circlesDesk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'desk.bearer'), fetchImpl: fake.fetchImpl, connect });
+  const db = openDb(':memory:');
+  const store = new Store(db);
+  const auth = new Auth({ db, config });
+  auth.setPassword('owner password 123');
+  auth.setTotpSecret(SECRET);
+  const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
+  const app = buildServer({ config, auth, bridge, store, circlesDesk });
+  const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
+  const h = { authorization: `Bearer ${r.json().token}` };
+  const t = auth.createTestUser('t');
+  const testToken = auth.issueToken('probe', t.id, { account: 't', method: 'password' }).token;
+  return { app, fake, h, testToken, config };
+}
+
+const filled = (route) => route.replace(/:([a-z]+)/g, (_, k) => (k === 'key' ? 'cdb9407e1585d2156079ef64dcde0eb1' : 'ak_ABCDEFGHIJKLMNOP'));
+
+test('every owner route reaches desk-core under /v1 with the gateway bearer, bodies unchanged', async () => {
+  const { app, fake, h } = await setup();
+  for (const [method, route] of CIRCLES_ROUTES) {
+    const url = filled(route) + (method === 'get' ? '?state=open' : '');
+    const body = method === 'get' ? undefined : { env: { op: 'x' }, leaves: [], sig: 'AA' };
+    const r = await app.inject({ method: method.toUpperCase(), url, headers: { ...h, 'x-approver-key': 'k1' }, payload: body });
+    if (route === '/api/v1/asks/decisions') {
+      assert.equal(r.statusCode, 409, 'desk-core\'s refusal passes through');
+      assert.equal(r.json().code, 'replay');
+    } else {
+      assert.equal(r.statusCode, 200, `${method} ${route}: ${r.body}`);
+      assert.equal(r.json().path, filled(route).replace('/api/v1/', '/v1/'));
+      if (body) assert.deepEqual(r.json().echo, body);
+    }
+    const c = fake.calls.at(-1);
+    assert.equal(c.auth, 'Bearer gw-desk-bearer');
+    assert.equal(c.approver, 'k1');
+    assert.equal(c.method, method.toUpperCase());
+    if (method === 'get') assert.equal(c.query, '?state=open');
+  }
+});
+
+test('the bot-listener secret, another account and no token are refused on every app route', async () => {
+  const { app, fake, testToken, config } = await setup();
+  assert.ok(config.botToken, 'the test config has a bot secret');
+  const routes = [...CIRCLES_ROUTES, ['get', '/api/v1/circles/genesis'], ['post', '/api/v1/circles/genesis']];
+  for (const [method, route] of routes) {
+    for (const [auth, want] of [[`Bearer ${config.botToken}`, 401], [null, 401], [`Bearer ${testToken}`, 403]]) {
+      const r = await app.inject({ method: method.toUpperCase(), url: filled(route), headers: auth ? { authorization: auth } : {}, payload: method === 'get' ? undefined : {} });
+      assert.equal(r.statusCode, want, `${method} ${route} with ${auth ? auth.slice(0, 12) : 'nothing'}`);
+    }
+  }
+  assert.equal(fake.calls.length, 0, 'nothing reached desk-core');
+});
+
+test('without desk-core every route is a 404; desk-core down is a 503 the apps read from their cache', async () => {
+  const off = await (async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-off-'));
+    const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
+    const db = openDb(':memory:');
+    const auth = new Auth({ db, config });
+    auth.setPassword('owner password 123');
+    auth.setTotpSecret(SECRET);
+    const store = new Store(db);
+    const app = buildServer({ config, auth, bridge: new Bridge({ store, oc: new FakeOpenClaw(), config }), store });
+    const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
+    return { app, h: { authorization: `Bearer ${r.json().token}` } };
+  })();
+  assert.equal((await off.app.inject({ method: 'GET', url: '/api/v1/asks', headers: off.h })).statusCode, 404);
+  const { app, h } = await setup({ down: true });
+  const r = await app.inject({ method: 'GET', url: '/api/v1/asks', headers: h });
+  assert.equal(r.statusCode, 503);
+  assert.equal(r.json().code, 'desk_down');
+});
+
+test('a path segment that is not an id never reaches desk-core', () => {
+  assert.throws(() => deskPath('/api/v1/asks/:id/undo', { id: '../../keys' }));
+  assert.throws(() => deskPath('/api/v1/asks/:id/undo', { id: 'a b' }));
+  assert.equal(deskPath('/api/v1/asks/:id/undo', { id: 'ak_ABC' }), '/v1/asks/ak_ABC/undo');
+});
+
+test('the genesis goes to suslik-connect\'s circles login, never to desk-core', async () => {
+  const seen = [];
+  const connect = { client: { call: async (m, p, b) => { seen.push([m, p, b]); return { state: 'waiting', path: 'terminal' }; } } };
+  const { app, fake, h } = await setup({ connect });
+  let r = await app.inject({ method: 'GET', url: '/api/v1/circles/genesis', headers: h });
+  assert.equal(r.json().state, 'waiting');
+  r = await app.inject({ method: 'POST', url: '/api/v1/circles/genesis', headers: h, payload: { session: 's', bundle: { v: 1 }, blob: 'AA' } });
+  assert.deepEqual(seen, [['GET', '/v1/logins/circles', undefined], ['POST', '/v1/logins/circles', { session: 's', bundle: { v: 1 }, blob: 'AA' }]]);
+  assert.equal(fake.calls.length, 0);
+});
+
+test('desk-core\'s events become inbox items of kind asks: no question text, suslik://asks, their own limit', async () => {
+  const inbox = new Inbox({ db: openDb(':memory:'), limits: { minute: 2, hour: 5 }, asksLimits: { minute: 3, hour: 10 } });
+  for (let i = 0; i < 2; i++) inbox.create(1, { title: `bot ${i}` });
+  assert.throws(() => inbox.create(1, { title: 'bot again' }), /too many/);
+  // the bot's notifications filled their count; asks still get through, and count on their own
+  for (let i = 0; i < 3; i++) assert.equal(inbox.create(1, deskEventItem({ id: i + 1, kind: 'digest', dedupe: `digest:${i}` })).created, true);
+  assert.throws(() => inbox.create(1, deskEventItem({ id: 9, kind: 'urgent', dedupe: 'urgent:x' })), /too many/);
+  const it = deskEventItem({ id: 4, kind: 'security', dedupe: 'probe:pe_A:1' });
+  assert.deepEqual(Object.keys(it).sort(), ['dedupeKey', 'kind', 'priority', 'target', 'title']);
+  assert.equal(it.target, 'suslik://asks');
+  assert.equal(it.priority, 'high');
+  assert.equal(deskEventItem({ id: 5, kind: 'anything else' }).title, deskEventItem({ id: 6, kind: 'digest' }).title);
+  // the same digest twice is one item
+  const again = new Inbox({ db: openDb(':memory:') });
+  assert.equal(again.create(1, deskEventItem({ id: 1, kind: 'digest', dedupe: 'digest:1' })).created, true);
+  assert.equal(again.create(1, deskEventItem({ id: 1, kind: 'digest', dedupe: 'digest:1' })).created, false);
+});
+
+test('the asks push is an alert with fixed words on Apple, and opens Asks', () => {
+  const m = apnsMessage({ kind: 'asks', id: 'n1' });
+  assert.equal(m.pushType, 'alert');
+  assert.equal(m.payload.aps.alert.body, 'Someone asked your Suslik');
+  assert.equal(m.payload.kind, 'asks');
+  assert.equal(apnsMessage({ kind: 'inbox', id: 'n1' }).pushType, 'background');
+});
+
+test('the long poll walks desk-core\'s cursor and hands each event over once', async () => {
+  const events = [{ id: 1, kind: 'digest', dedupe: 'd1' }, { id: 2, kind: 'urgent', dedupe: 'u2' }];
+  const fake = fakeDesk({ events });
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-poll-'));
+  fs.writeFileSync(path.join(tmp, 'b'), 'x\n');
+  const desk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'b'), fetchImpl: fake.fetchImpl });
+  const got = [];
+  let saved = 0;
+  const stop = pollDeskEvents(desk, { notify: async (e) => got.push(e.id), store: { get: () => saved, set: (v) => { saved = v; } }, waitS: 0 });
+  await new Promise((r) => setTimeout(r, 50));
+  stop();
+  assert.deepEqual(got, [1, 2]);
+  assert.equal(saved, 2);
+  assert.ok(fake.calls.every((c) => c.path === '/v1/events'));
+});

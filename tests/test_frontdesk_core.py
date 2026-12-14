@@ -421,3 +421,20 @@ def test_the_mount_for_federation(kit):
     assert s == 200 and out["q"] == {"x": "1"}
     with pytest.raises(ValueError):
         R.mount_peers(kit.router, kit.desk, types.SimpleNamespace(ROUTES=[("GET", "/v1/asks", ping)]))
+
+
+def test_every_answer_carries_the_words_the_apps_read(kit):
+    """The keys suslik/docs/API.md lists under `Words`, in every language the desk speaks; an app never has its own."""
+    import re
+
+    import core_routes as R
+    api = open(os.path.join(os.path.dirname(__file__), "..", "suslik", "docs", "API.md"), encoding="utf-8").read()
+    block = api[api.index("- **`Words` keys** on the circles screens"):api.index("- **Offline.** Reads are ordinary")]
+    keys = set(re.findall(r"`([a-zA-Z]+)`", block)) - {"Words"}
+    assert {"send", "delete", "recoveryTypeBack", "needsServer"} <= keys
+    for lang in ("en", "ru"):
+        w = R.words(lang)
+        assert keys <= set(w), keys - set(w)
+    kit.setup_person()
+    s, out = kit.call("GET", "/v1/trust-circles")
+    assert keys <= set(out["words"])

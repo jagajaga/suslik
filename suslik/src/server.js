@@ -36,6 +36,7 @@ import { registerGraphs } from './graphs.js';
 import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
 import { Contours, registerContours } from './contours.js';
+import { CirclesDesk, registerCircles, pollDeskEvents, deskEventItem } from './circles-proxy.js';
 import { registerLive } from './live.js';
 import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
@@ -202,7 +203,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, contours = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, contours = null, circlesDesk = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -275,8 +276,23 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
   /** A new bot notification: live sockets get it at once, the rest a content-free push. */
   app.decorate('deliverInbox', async (userId, item) => {
     broadcast({ type: 'inbox', item: { id: item.id } }, userId);
-    if (push) await push.wake(userId, { kind: 'inbox', id: item.id });
+    // circles' items push as `asks` (an alert on APNs that opens Asks), everything else as `inbox` (§8.1)
+    if (push) await push.wake(userId, { kind: item.kind === 'asks' ? 'asks' : 'inbox', id: item.id });
   });
+
+  // Circles (src/circles-proxy.js): desk-core behind the owner's routes, and its events as inbox items of kind `asks`.
+  const theDesk = circlesDesk || new CirclesDesk({ url: config.desk?.url || '', bearerFile: config.desk?.bearerFile || '', connect,
+    log: requestLog || (() => {}) });
+  if (theDesk.enabled && inbox && config.desk?.poll !== false) {
+    const stop = pollDeskEvents(theDesk, {
+      log: requestLog || (() => {}),
+      notify: async (ev) => {
+        const { item, created } = inbox.create(1, deskEventItem(ev));
+        if (created) await app.deliverInbox(1, item);
+      },
+    });
+    app.addHook('onClose', async () => stop());
+  }
 
   /** Admin test: a notification to one device, by its push (Google or Apple) if it has a token and over its live socket if open. */
   app.decorate('notifyTest', async (deviceId) => {
@@ -870,6 +886,8 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     registerSources(api, memorySources);
     // Memory ▸ Contours (src/contours.js; circles phase 1, docs/CIRCLES.md §5): his own labels, the review, statements.
     registerContours(api, contours || new Contours({ dir: config.circles?.dir, graphTools: config.graphTools?.url, bearerFile: config.circles?.bearerFile, log: requestLog || (() => {}) }));
+    // Asks, approval, circles and askers (src/circles-proxy.js; circles phases 2 and 3): passed to desk-core literally.
+    registerCircles(api, theDesk);
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };
