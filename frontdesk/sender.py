@@ -269,13 +269,17 @@ def release_state(st: CH.State) -> ReleaseState:
                 a.update(person=b["person"], channel="link" if op == "asker.invite" else "group", revoked=False)
                 if op == "asker.peer":
                     a["root"] = b.get("root")
-            elif op in ("asker.pending", "asker.confirm"):
-                a = rs.askers[b["asker"]]
-                if a["revoked"]:            # registered or confirmed while the asker is revoked: cut off with it
-                    a["creds"][b["cred_sha256"]] = "revoked"
-                elif a["creds"].get(b["cred_sha256"]) != "revoked":
-                    a["creds"][b["cred_sha256"]] = "confirmed" if op == "asker.confirm" else \
-                        a["creds"].get(b["cred_sha256"], "pending")
+            elif op in ("asker.pending", "asker.nonce", "asker.confirm"):
+                # a device goes pending -> nonce_sent -> confirmed, one record each, as in desk-core's fold (§7.1)
+                a, cred = rs.askers[b["asker"]], b["cred_sha256"]
+                now = a["creds"].get(cred)
+                if op == "asker.pending" and now != "revoked":
+                    # registered while the whole asker is revoked: cut off with it, also after a re-invite
+                    a["creds"][cred] = "revoked" if a["revoked"] else now or "pending"
+                elif op == "asker.nonce" and now in ("pending", "nonce_sent"):
+                    a["creds"][cred] = "nonce_sent"
+                elif op == "asker.confirm" and now == "nonce_sent":
+                    a["creds"][cred] = "confirmed"
             elif op == "asker.revoke":
                 a = rs.askers[b["asker"]]
                 if b.get("cred_sha256"):
@@ -284,7 +288,9 @@ def release_state(st: CH.State) -> ReleaseState:
                     a["revoked"] = True
                     a["creds"] = dict.fromkeys(a["creds"], "revoked")
             elif op == "asker.suspend":
-                rs.askers[b["asker"]]["suspended"] = bool(b.get("on", True))
+                on = b["on"]                    # required: a record without a boolean `on` changes nothing
+                if isinstance(on, bool):
+                    rs.askers[b["asker"]]["suspended"] = on
         except (KeyError, TypeError):
             continue
     return rs

@@ -40,7 +40,7 @@ class Scene:
         w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
         w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
                                                      "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
-        w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
+        w.device(ASKER, "cd" * 32)
         trip = w.commit("release", "trip.confirm", "trip:tr_1", {
             "trip": "tr_1", "sha": w.content('{"from": "2027-01-14", "to": "2027-01-16"}'),
             "contours": ["ct_open"], "deleted": False})
@@ -190,13 +190,27 @@ def test_a_re_invited_asker_gets_answers_again_but_never_on_a_device_of_before(s
     w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "a1" * 32,
                                                "expires_at": NOW + DAY, "fingerprint": "bb" * 32})
     for cred in (old, stray, new):
-        w.commit("askers", "asker.pending", ASKER, {"asker": ASKER, "cred_sha256": cred})
-        w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": cred})
+        w.device(ASKER, cred)
     a = S.release_state(w.state()).askers[ASKER]
     assert not a["revoked"] and a["creds"] == {old: "revoked", stray: "revoked", new: "confirmed"}
     for cred, code in ((new, "ok"), (old, "device_revoked"), (stray, "device_revoked")):
         scene.asks["ak_1"]["cred"] = cred
         assert check(scene, scene.item()).code == code, cred
+
+
+def test_the_askers_fold_is_the_shared_vector(tmp_path):
+    """frontdesk/vectors/askers-fold.json: desk-core and desk-gate replay the same steps through their own folds."""
+    import os
+    vec = json.load(open(os.path.join(os.path.dirname(__file__), "..", "frontdesk", "vectors", "askers-fold.json"),
+                         encoding="utf-8"))
+    d = str(tmp_path)
+    CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
+    for step in vec["steps"]:
+        rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
+        CH.write_atomic(CH.record_path(d, rec["chain"], rec["seq"]), bytes.fromhex(step["record_hex"]))
+        got = S.release_state(CH.verify(d)).askers
+        assert {a: {"person": v["person"], "revoked": v["revoked"], "suspended": v["suspended"],
+                    "creds": v["creds"]} for a, v in got.items()} == step["askers"], step["what"]
 
 
 def test_a_key_revoked_since_it_signed_is_refused(scene):
@@ -1180,8 +1194,9 @@ def test_no_chain_applies_a_change_signed_in_a_batch(scene):
     """PROTOCOL §2: a change leaf under asks.decide lands on its chain and no reader applies it: not an asker's
     device, not an approver key, not a heads.accept."""
     w = scene.w
+    w.device(ASKER, "ef" * 32, confirm=False)
     sign_in_batch(w, "askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
-    assert "ef" * 32 not in S.release_state(w.state()).askers[ASKER]["creds"]
+    assert S.release_state(w.state()).askers[ASKER]["creds"]["ef" * 32] == "nonce_sent"
     w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
     assert S.release_state(w.state()).askers[ASKER]["creds"]["ef" * 32] == "confirmed"   # signed alone, it counts
     tablet = key("test:tablet-batch")

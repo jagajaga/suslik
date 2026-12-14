@@ -159,8 +159,14 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 
 **Ops of the other chains.** These are reserved names; each owner's reader enforces their bodies.
 
-- `askers`: `asker.invite`, `asker.pending`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
-  `root.pin` (ids and keys only).
+- `askers`: `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`,
+  `asker.peer`, `root.pin` (ids and keys only).
+  - Every reader folds it the same way, checked by `vectors/askers-fold.json`. A device goes `pending`,
+    `nonce_sent`, `confirmed`, one record each and in that order; a record out of order changes nothing. A
+    whole-asker `asker.revoke` (no `cred_sha256`) revokes every device the asker has, and a device registered while
+    the asker is revoked is revoked. An `asker.invite` of a revoked asker clears the revoke and keeps every device as
+    it was, and any suspension.
+  - `asker.suspend`: body `{asker, on}`, `on` a boolean and required; a record without one changes nothing.
   - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.
 - `release`:

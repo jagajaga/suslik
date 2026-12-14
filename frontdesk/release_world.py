@@ -93,6 +93,14 @@ class World:
                                   [self.change(chain, op, obj, body, st)], signer)
         return CH.append(self.dir, signed, st)[0]
 
+    def device(self, asker: str, cred_sha256: str, confirm: bool = True) -> None:
+        """An asker's device the owner confirmed: asker.pending, asker.nonce, then asker.confirm (§7.1)."""
+        body = {"asker": asker, "cred_sha256": cred_sha256}
+        self.commit("askers", "asker.pending", asker, body)
+        self.commit("askers", "asker.nonce", asker, {**body, "nonce": self.b64("nonce"), "ts": self.now})
+        if confirm:
+            self.commit("askers", "asker.confirm", asker, body)
+
     def content(self, text: str) -> str:
         """A salted content row in log/content/ (desk-core's writer job): its hash."""
         raw = P.dcbor({"salt": self.b64("content"), "text": text})
