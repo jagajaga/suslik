@@ -26,7 +26,7 @@ circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
 | read-write | `C/days` (with `days/auto/<ask>.json`), `C/days-head`, `C/digest/horizon`, `C/keys/day-signer`, `C/pub/day-signer`, `C/marks/day-signer`, `C/day-signer` (its private state: the auto ledger, the event versions it showed, its export sequence; backed up) |
 | health | the loop touches `/tmp/heartbeat` (tmpfs, noexec); `daysign.py --check /tmp/heartbeat` passes while it is under 120 s old |
 | limits | 512 MB, 1 CPU, 64 processes |
-| who sees days/ | desk-core read-only; desk-gate never: it mounts `days-head/` only |
+| who sees days/ | desk-core read-only; desk-gate never. desk-gate reads both signed export heads, `days-head/` and `release-head/`, read-only: sequence numbers, log heads and validity times, nothing about people |
 | cost | about 5 s of one core per full recompute for a year of days and a dozen people; no money; days/ is about 1 KB per person per day |
 
 ## desk-export (`python export.py run`)

@@ -26,8 +26,9 @@ desk-llm (reads a question; no data, no key), desk-llm-proxy (adds the key), des
 hosts and the model's API host), on four internal networks of their own, and the day signer. The day signer is a
 long-running service with no network at all: it signs the day table, trips and flags from your calendar into `days/`,
 and co-signs each automatic answer it rendered itself (it reads `check-in/` and writes `days/`, which desk-core reads;
-desk-gate sees only the signed head in `days-head/`). The run-on-demand jobs desk-export and draft-check run in the
-`jobs` profile. Their directories live under `DATA_DIR/circles/`, one writer each; backups leave out what is rebuilt,
+desk-gate never does). desk-gate reads both signed export heads, `days-head/` and `release-head/`, read-only: sequence
+numbers, log heads and validity times, nothing about people. The run-on-demand jobs desk-export and draft-check run in
+the `jobs` profile. Their directories live under `DATA_DIR/circles/`, one writer each; backups leave out what is rebuilt,
 the open asks' clear text, the marks and the component keys (`connectors/platform/circles`), and keep the day
 signer's own state (`day-signer/`: the automatic answers' ledger).
 
