@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Application messages inside MLS (docs/CIRCLES.md §10.9), and their padding.
+//!
+//! One dCBOR map per message: {v: 1, type, id: <16 random bytes, hex>, re?, to?, at: <unix minutes>, body, cosig?}.
+//! Bodies are closed schemas per type: unknown fields refuse the message, unknown types are dropped and
+//! counted. Nothing in a message runs a tool, changes a setting or reaches the main agent: these are data.
+//!
+//! Padding: the MLS plaintext is u32 BE length ‖ frame ‖ zero bytes. Front-desk types are always exactly
+//! 8 KiB, so a network observer cannot tell an answer from a close; the rest pad to 512 B, 2 KiB, then
+//! whole 2 KiB steps.
+
+use crate::crypto::{b64, h, unb64, unhex};
+use crate::dcbor;
+use crate::labels;
+use serde_json::{json, Map, Value};
+use thiserror::Error;
+
+pub const FRONT_DESK_SIZE: usize = 8192;
+pub const ASK_MAX_CHARS: usize = 1000;
+pub const ANSWER_MAX_CHARS: usize = 1800;
+pub const MAX_SLOTS: usize = 3;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum FrameError {
+    #[error("malformed: {0}")]
+    Malformed(&'static str),
+    #[error("unknown type")]
+    UnknownType,
+    #[error("padding")]
+    Padding,
+    #[error("too large for its padding class")]
+    TooLarge,
+    #[error("co-signature missing")]
+    NoCosig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Ask,
+    AskHeld,
+    Answer,
+    AskClosed,
+    Proposal,
+    ProposalReply,
+    KeypackageRequest,
+    Keypackage,
+    DeliveryToken,
+    EndpointMoved,
+    Cover,
+}
+
+impl Kind {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "ask" => Self::Ask,
+            "ask.held" => Self::AskHeld,
+            "answer" => Self::Answer,
+            "ask.closed" => Self::AskClosed,
+            "proposal" => Self::Proposal,
+            "proposal.reply" => Self::ProposalReply,
+            "keypackage.request" => Self::KeypackageRequest,
+            "keypackage" => Self::Keypackage,
+            "delivery.token" => Self::DeliveryToken,
+            "endpoint.moved" => Self::EndpointMoved,
+            "cover" => Self::Cover,
+            _ => return None,
+        })
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::AskHeld => "ask.held",
+            Self::Answer => "answer",
+            Self::AskClosed => "ask.closed",
+            Self::Proposal => "proposal",
+            Self::ProposalReply => "proposal.reply",
+            Self::KeypackageRequest => "keypackage.request",
+            Self::Keypackage => "keypackage",
+            Self::DeliveryToken => "delivery.token",
+            Self::EndpointMoved => "endpoint.moved",
+            Self::Cover => "cover",
+        }
+    }
+    /// Front-desk messages: padded to one fixed size.
+    pub fn front_desk(self) -> bool {
+        matches!(self, Self::Ask | Self::AskHeld | Self::Answer | Self::AskClosed | Self::Cover)
+    }
+    /// Messages that speak for the owner: co-signed by fed-signer under the root, dropped without it.
+    pub fn cosigned(self) -> bool {
+        matches!(self, Self::Ask | Self::Answer | Self::Proposal | Self::ProposalReply)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub kind: Kind,
+    pub id: String,
+    pub re: Option<String>,
+    pub to: Option<String>,
+    pub at: i64,
+    pub body: Value,
+    pub cosig: Option<Vec<u8>>,
+}
+
+fn is_msg_id(s: &str) -> bool {
+    s.len() == 32 && unhex(s).is_some()
+}
+
+fn text_field(b: &Map<String, Value>, k: &'static str, max: usize) -> Result<(), FrameError> {
+    let t = b.get(k).and_then(Value::as_str).ok_or(FrameError::Malformed(k))?;
+    if t.is_empty() || t.chars().count() > max {
+        return Err(FrameError::Malformed(k));
+    }
+    Ok(())
+}
+
+fn only(b: &Map<String, Value>, allowed: &[&str]) -> Result<(), FrameError> {
+    if b.keys().all(|k| allowed.contains(&k.as_str())) {
+        Ok(())
+    } else {
+        Err(FrameError::Malformed("unknown body field"))
+    }
+}
+
+/// A language tag: letters, digits and hyphens, at most 35 characters (BCP 47's practical bound).
+fn lang_ok(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 35 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+}
+
+pub fn check_body(kind: Kind, body: &Value) -> Result<(), FrameError> {
+    let b = body.as_object().ok_or(FrameError::Malformed("body"))?;
+    match kind {
+        Kind::Ask => {
+            only(b, &["text", "lang", "owner_only", "tz"])?;
+            text_field(b, "text", ASK_MAX_CHARS)?;
+            if !b.get("owner_only").is_some_and(Value::is_boolean) {
+                return Err(FrameError::Malformed("owner_only"));
+            }
+            if b.get("lang").is_some_and(|l| !lang_ok(l)) {
+                return Err(FrameError::Malformed("lang"));
+            }
+            if b.get("tz").is_some_and(|t| !t.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64)) {
+                return Err(FrameError::Malformed("tz"));
+            }
+        }
+        Kind::Answer => {
+            only(b, &["text"])?;
+            text_field(b, "text", ANSWER_MAX_CHARS)?;
+        }
+        Kind::AskHeld | Kind::AskClosed | Kind::Cover | Kind::KeypackageRequest => only(b, &[])?,
+        Kind::Proposal | Kind::ProposalReply => {
+            only(b, &["slots"])?;
+            let slots = b.get("slots").and_then(Value::as_array).ok_or(FrameError::Malformed("slots"))?;
+            if slots.len() > MAX_SLOTS || (kind == Kind::Proposal && slots.is_empty()) {
+                return Err(FrameError::Malformed("slots"));
+            }
+            for s in slots {
+                let ok = s.as_array().is_some_and(|p| {
+                    p.len() == 2 && p[0].as_i64().is_some_and(|t| t > 0) && p[1].as_i64().is_some_and(|m| (1..=24 * 60).contains(&m))
+                });
+                if !ok {
+                    return Err(FrameError::Malformed("slot"));
+                }
+            }
+        }
+        Kind::Keypackage => {
+            only(b, &["kp"])?;
+            let kp = b.get("kp").and_then(Value::as_str).and_then(unb64).ok_or(FrameError::Malformed("kp"))?;
+            if kp.is_empty() || kp.len() > 6000 {
+                return Err(FrameError::Malformed("kp"));
+            }
+        }
+        Kind::DeliveryToken => {
+            only(b, &["token"])?;
+            if b.get("token").and_then(Value::as_str).and_then(unb64).map(|t| t.len()) != Some(32) {
+                return Err(FrameError::Malformed("token"));
+            }
+        }
+        Kind::EndpointMoved => {
+            only(b, &["endpoint", "statement"])?;
+            let e = b.get("endpoint").and_then(Value::as_str).ok_or(FrameError::Malformed("endpoint"))?;
+            if !crate::identity::valid_endpoint(e) {
+                return Err(FrameError::Malformed("endpoint"));
+            }
+            if b.get("statement").and_then(Value::as_str).and_then(unb64).map(|s| s.len()) != Some(64) {
+                return Err(FrameError::Malformed("statement"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn new_id() -> String {
+    hex::encode(rand::random::<[u8; 16]>())
+}
+
+impl Frame {
+    pub fn to_value(&self) -> Value {
+        let mut m = Map::new();
+        m.insert("v".into(), json!(1));
+        m.insert("type".into(), json!(self.kind.as_str()));
+        m.insert("id".into(), json!(self.id));
+        if let Some(r) = &self.re {
+            m.insert("re".into(), json!(r));
+        }
+        if let Some(t) = &self.to {
+            m.insert("to".into(), json!(t));
+        }
+        m.insert("at".into(), json!(self.at));
+        m.insert("body".into(), self.body.clone());
+        if let Some(c) = &self.cosig {
+            m.insert("cosig".into(), json!(b64(c)));
+        }
+        Value::Object(m)
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        dcbor::encode(&self.to_value()).expect("frames are in the subset")
+    }
+
+    /// Parse and check a frame. `Err(UnknownType)` is the drop-and-count case.
+    pub fn decode(b: &[u8]) -> Result<Self, FrameError> {
+        let v = dcbor::decode(b).map_err(|_| FrameError::Malformed("not dCBOR"))?;
+        Self::from_value(&v)
+    }
+
+    pub fn from_value(v: &Value) -> Result<Self, FrameError> {
+        let o = v.as_object().ok_or(FrameError::Malformed("not a map"))?;
+        only(o, &["v", "type", "id", "re", "to", "at", "body", "cosig"])?;
+        if o.get("v").and_then(Value::as_i64) != Some(1) {
+            return Err(FrameError::Malformed("v"));
+        }
+        let kind = Kind::parse(o.get("type").and_then(Value::as_str).ok_or(FrameError::Malformed("type"))?)
+            .ok_or(FrameError::UnknownType)?;
+        let id = o.get("id").and_then(Value::as_str).filter(|s| is_msg_id(s)).ok_or(FrameError::Malformed("id"))?;
+        let re = match o.get("re") {
+            None => None,
+            Some(r) => Some(r.as_str().filter(|s| is_msg_id(s)).ok_or(FrameError::Malformed("re"))?.to_owned()),
+        };
+        let to = match o.get("to") {
+            None => None,
+            Some(t) => Some(t.as_str().filter(|s| s.len() == 52).ok_or(FrameError::Malformed("to"))?.to_owned()),
+        };
+        let at = o.get("at").and_then(Value::as_i64).filter(|a| *a > 0).ok_or(FrameError::Malformed("at"))?;
+        let body = o.get("body").cloned().ok_or(FrameError::Malformed("body"))?;
+        check_body(kind, &body)?;
+        let cosig = match o.get("cosig") {
+            None => None,
+            Some(c) => Some(c.as_str().and_then(unb64).filter(|s| s.len() == 64).ok_or(FrameError::Malformed("cosig"))?),
+        };
+        if kind.cosigned() && cosig.is_none() {
+            return Err(FrameError::NoCosig);
+        }
+        if !kind.cosigned() && cosig.is_some() {
+            return Err(FrameError::Malformed("cosig on an unsigned type"));
+        }
+        if matches!(kind, Kind::AskHeld | Kind::AskClosed | Kind::Answer | Kind::ProposalReply) && re.is_none() {
+            return Err(FrameError::Malformed("re"));
+        }
+        Ok(Self { kind, id: id.to_owned(), re, to, at, body, cosig })
+    }
+
+    /// What fed-signer co-signs, and peers, desk-core and the app check (§9.2): the group, the message id,
+    /// `re`, `at`, the type, `lang`, the body hash and the recipients' root fingerprints.
+    pub fn cosig_input(&self, group: &[u8], recipients: &[String]) -> Vec<u8> {
+        let mut to: Vec<&String> = recipients.iter().collect();
+        to.sort();
+        to.dedup();
+        let body_hash = h(&[&dcbor::encode(&self.body).expect("subset")]);
+        let m = json!({"group": b64(group), "id": self.id, "re": self.re, "at": self.at, "type": self.kind.as_str(),
+                       "lang": self.body.get("lang"), "body_sha256": hex::encode(body_hash), "to": to});
+        labels::with_label(labels::COSIG, &dcbor::encode(&m).expect("subset"))
+    }
+}
+
+pub fn padded_size(kind: Kind, len: usize) -> Result<usize, FrameError> {
+    let need = len + 4;
+    if kind.front_desk() {
+        return if need <= FRONT_DESK_SIZE { Ok(FRONT_DESK_SIZE) } else { Err(FrameError::TooLarge) };
+    }
+    Ok(if need <= 512 {
+        512
+    } else if need <= 2048 {
+        2048
+    } else if need <= 16 * 2048 {
+        need.div_ceil(2048) * 2048
+    } else {
+        return Err(FrameError::TooLarge);
+    })
+}
+
+pub fn pad(frame: &Frame) -> Result<Vec<u8>, FrameError> {
+    let enc = frame.encode();
+    let size = padded_size(frame.kind, enc.len())?;
+    let mut out = Vec::with_capacity(size);
+    out.extend_from_slice(&(enc.len() as u32).to_be_bytes());
+    out.extend_from_slice(&enc);
+    out.resize(size, 0);
+    Ok(out)
+}
+
+/// Strip padding; the size must be the one its type pads to, and the padding all zeros.
+pub fn unpad(b: &[u8]) -> Result<Frame, FrameError> {
+    if b.len() < 4 {
+        return Err(FrameError::Padding);
+    }
+    let n = u32::from_be_bytes(b[..4].try_into().unwrap()) as usize;
+    if n > b.len() - 4 || b[4 + n..].iter().any(|x| *x != 0) {
+        return Err(FrameError::Padding);
+    }
+    let f = Frame::decode(&b[4..4 + n])?;
+    if padded_size(f.kind, n)? != b.len() {
+        return Err(FrameError::Padding);
+    }
+    Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(text: &str) -> Frame {
+        Frame { kind: Kind::Ask, id: new_id(), re: None, to: None, at: 29_000_000,
+                body: json!({"text": text, "owner_only": false, "lang": "en"}), cosig: Some(vec![1; 64]) }
+    }
+
+    #[test]
+    fn front_desk_messages_are_all_one_size() {
+        let held = Frame { kind: Kind::AskHeld, id: new_id(), re: Some(new_id()), to: None, at: 1, body: json!({}), cosig: None };
+        let closed = Frame { kind: Kind::AskClosed, ..held.clone() };
+        let answer = Frame { kind: Kind::Answer, body: json!({"text": "ж".repeat(ANSWER_MAX_CHARS)}), cosig: Some(vec![2; 64]), ..held.clone() };
+        // the largest answer: 1,800 four-byte characters still fits
+        let big = Frame { body: json!({"text": "𝔸".repeat(ANSWER_MAX_CHARS)}), ..answer.clone() };
+        for f in [ask("when are you free?"), held, closed, answer, big] {
+            let p = pad(&f).unwrap();
+            assert_eq!(p.len(), FRONT_DESK_SIZE);
+            assert_eq!(unpad(&p).unwrap(), f);
+        }
+    }
+
+    #[test]
+    fn other_messages_pad_to_buckets() {
+        let tok = Frame { kind: Kind::DeliveryToken, id: new_id(), re: None, to: None, at: 1,
+                          body: json!({"token": b64(&[3; 32])}), cosig: None };
+        assert_eq!(pad(&tok).unwrap().len(), 512);
+        let kp = Frame { kind: Kind::Keypackage, body: json!({"kp": b64(&[1; 2900])}), ..tok.clone() };
+        assert_eq!(pad(&kp).unwrap().len(), 4096);
+    }
+
+    #[test]
+    fn padding_is_checked() {
+        let mut p = pad(&ask("hi")).unwrap();
+        *p.last_mut().unwrap() = 1;
+        assert_eq!(unpad(&p), Err(FrameError::Padding));
+        let p = pad(&ask("hi")).unwrap();
+        assert_eq!(unpad(&p[..4096]), Err(FrameError::Padding));
+    }
+
+    #[test]
+    fn schemas_are_closed() {
+        assert_eq!(Frame::from_value(&json!({"v":1,"type":"run.tool","id":new_id(),"at":1,"body":{}})),
+                   Err(FrameError::UnknownType));
+        let mut v = ask("x").to_value();
+        v["body"]["intent"] = json!("availability");
+        assert!(Frame::from_value(&v).is_err());
+        let mut v = ask("x").to_value();
+        v.as_object_mut().unwrap().remove("cosig");
+        assert_eq!(Frame::from_value(&v), Err(FrameError::NoCosig));
+        assert!(Frame::from_value(&ask(&"a".repeat(ASK_MAX_CHARS + 1)).to_value()).is_err());
+        let held = json!({"v":1,"type":"ask.held","id":new_id(),"at":1,"body":{}});
+        assert!(Frame::from_value(&held).is_err(), "ask.held needs re");
+    }
+
+    #[test]
+    fn cosig_input_binds_every_field() {
+        let f = ask("x");
+        let base = f.cosig_input(b"g", &["b".repeat(52)]);
+        assert_ne!(base, f.cosig_input(b"h", &["b".repeat(52)]));
+        assert_ne!(base, f.cosig_input(b"g", &["c".repeat(52)]));
+        let mut g = f.clone();
+        g.re = Some(new_id());
+        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(52)]));
+        let mut g = f.clone();
+        g.at += 1;
+        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(52)]));
+        let mut g = f.clone();
+        g.body["text"] = json!("y");
+        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(52)]));
+        // the co-signature itself is not part of what it signs
+        let mut g = f.clone();
+        g.cosig = Some(vec![9; 64]);
+        assert_eq!(base, g.cosig_input(b"g", &["b".repeat(52)]));
+    }
+}

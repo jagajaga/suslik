@@ -1,0 +1,416 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! fed-signer: the root key, with no network (docs/CIRCLES.md §10.4, §9.2).
+//!
+//! federation reaches it only over a Unix socket, one JSON request per line. It signs nothing on
+//! federation's word: every signature needs an owner approval it verifies itself against the chains it
+//! mounts read-only (keeping its own marks, so federation cannot hand it an old chain), except leaf
+//! certificate renewals, which it limits to one per group per 7 days for groups an approval created.
+//!
+//! What it signs, each under its own label (federation/proto/src/labels.rs):
+//!   * leaf certificates, for groups created by an approved invite, accept or welcome, or an approved rejoin;
+//!   * co-signatures of outgoing `ask`, `proposal`, `proposal.reply` (an approved peer.ask) and `answer`
+//!     (an owner decision for exactly that inbound ask, whose own co-signature it checks);
+//!   * typed statements (rejoin, endpoint moved, welcome, keypackage request), each with an approval.
+//!
+//! Compromised, federation can ask for one leaf certificate per approved group per 7 days, which it already
+//! has; it cannot make the root speak for the owner.
+
+use ed25519_dalek::{Signer as _, SigningKey};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use suslik_fedproto::approval::Approval;
+use suslik_fedproto::chains;
+use suslik_fedproto::crypto::{b64, ed25519_verify, h, root_fingerprint, unb64};
+use suslik_fedproto::frame::{Frame, Kind};
+use suslik_fedproto::identity::{cert_tbs, valid_endpoint, LEAF_MAX_SECS};
+use suslik_fedproto::{dcbor, labels};
+
+pub const APPROVAL_MAX_AGE_MS: i64 = 24 * 3600 * 1000;
+pub const RENEW_EVERY_SECS: u64 = 7 * 24 * 3600;
+pub const NONCE_KEEP_MS: i64 = 48 * 3600 * 1000;
+pub const MAX_REQUEST: usize = 256 * 1024;
+
+#[derive(Debug)]
+pub struct Refusal(pub String);
+
+fn no<T>(why: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal(why.into()))
+}
+
+pub struct Config {
+    pub key_dir: PathBuf,
+    /// DATA_DIR/circles, read-only except marks/fed-signer/ (its own high-water marks)
+    pub circles_dir: PathBuf,
+    pub endpoint: String,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Ledger {
+    /// group (b64) → the approval that created it and when each certificate was issued (unix s)
+    groups: BTreeMap<String, GroupEntry>,
+    /// approval nonces already used (key id + nonce) → env ts (ms); kept 48 h
+    used: BTreeMap<String, i64>,
+    /// approval id → the one group it created
+    bound: BTreeMap<String, String>,
+}
+
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+struct GroupEntry {
+    approval: String,
+    issued: Vec<u64>,
+}
+
+pub struct Signer {
+    cfg: Config,
+    root: SigningKey,
+    ledger: Ledger,
+}
+
+fn now_s() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)
+}
+
+impl Signer {
+    /// Load the root key, making it on first start (federation switched on for the first time).
+    pub fn open(cfg: Config) -> std::io::Result<Self> {
+        if !valid_endpoint(&cfg.endpoint) {
+            return Err(std::io::Error::other("FEDERATION_ENDPOINT is not https://…/federation/v1"));
+        }
+        std::fs::create_dir_all(&cfg.key_dir)?;
+        let kp = cfg.key_dir.join("root.key");
+        let root = match std::fs::read(&kp) {
+            Ok(b) => SigningKey::from_bytes(&b.try_into().map_err(|_| std::io::Error::other("root.key is not 32 bytes"))?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let k = SigningKey::generate(&mut rand::rngs::OsRng);
+                write_private(&kp, &k.to_bytes())?;
+                k
+            }
+            Err(e) => return Err(e),
+        };
+        let ledger = match std::fs::read(cfg.key_dir.join("ledger.json")) {
+            Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other)?,
+            Err(_) => Ledger::default(),
+        };
+        Ok(Self { cfg, root, ledger })
+    }
+
+    pub fn root_pub(&self) -> [u8; 32] {
+        self.root.verifying_key().to_bytes()
+    }
+
+    pub fn fp(&self) -> String {
+        root_fingerprint(&self.root_pub())
+    }
+
+    fn save(&self) -> Result<(), Refusal> {
+        let b = serde_json::to_vec(&self.ledger).map_err(|e| Refusal(e.to_string()))?;
+        write_private(&self.cfg.key_dir.join("ledger.json"), &b).map_err(|e| Refusal(format!("ledger: {e}")))
+    }
+
+    fn chains(&self) -> Result<chains::State, Refusal> {
+        chains::load(&self.cfg.circles_dir, "fed-signer").map_err(|e| Refusal(e.to_string()))
+    }
+
+    /// Whether this signer has acted before: then missing marks mean a restore, not a first start.
+    fn has_history(&self) -> bool {
+        !self.ledger.groups.is_empty() || !self.ledger.used.is_empty()
+    }
+
+    /// Verify an approval for `op`, fresh and unused; returns it with the chains it was checked against.
+    fn approved(&mut self, wire: &Value, ops: &[&str]) -> Result<(Approval, chains::State), Refusal> {
+        let a = Approval::parse(wire).map_err(|e| Refusal(e.to_string()))?;
+        if !ops.contains(&a.op()) {
+            return no(format!("approval is for {}, not {:?}", a.op(), ops));
+        }
+        let st = self.chains()?;
+        st.verify_approval(&a).map_err(|e| Refusal(e.to_string()))?;
+        if st.marks_missing() && self.has_history() && !st.at_current_heads(&a) {
+            return no("restored: the owner must sign against the current heads first");
+        }
+        let age = now_ms() - a.ts_ms();
+        if !(-5 * 60_000..=APPROVAL_MAX_AGE_MS).contains(&age) {
+            return no("approval expired or from the future");
+        }
+        // the owner's own root must be the one he pinned
+        if st.root_pin.as_deref() != Some(self.fp().as_str()) && a.op() != "root.pin" {
+            return no("this root is not pinned by the owner (root.pin)");
+        }
+        let n = format!("{}:{}", a.key(), a.nonce());
+        let cutoff = now_ms() - NONCE_KEEP_MS;
+        self.ledger.used.retain(|_, ts| *ts > cutoff);
+        if self.ledger.used.contains_key(&n) {
+            return no("approval already used");
+        }
+        self.ledger.used.insert(n, a.ts_ms());
+        Ok((a, st))
+    }
+
+    pub fn handle(&mut self, req: &Value) -> Result<Value, Refusal> {
+        let op = req.get("op").and_then(Value::as_str).unwrap_or("");
+        let out = match op {
+            "identity" => Ok(json!({"root": b64(&self.root_pub()), "fp": self.fp(), "endpoint": self.cfg.endpoint})),
+            "leaf_cert" => self.leaf_cert(req),
+            "cosign" => self.cosign(req),
+            "statement" => self.statement(req),
+            _ => no("unknown op"),
+        }?;
+        self.save()?;
+        Ok(out)
+    }
+
+    fn leaf_cert(&mut self, req: &Value) -> Result<Value, Refusal> {
+        let group = req.get("group").and_then(Value::as_str).and_then(unb64).filter(|g| (16..=64).contains(&g.len()));
+        let Some(group) = group else { return no("group") };
+        let gk = b64(&group);
+        let sig_key: [u8; 32] = match req.get("sig_key").and_then(Value::as_str).and_then(unb64).map(|k| k.try_into()) {
+            Some(Ok(k)) => k,
+            _ => return no("sig_key"),
+        };
+        let not_after = req.get("not_after").and_then(Value::as_u64).ok_or(Refusal("not_after".into()))?;
+        let now = now_s();
+        if not_after <= now || not_after > now + LEAF_MAX_SECS {
+            return no("not_after must be within 30 days");
+        }
+        match req.get("approval") {
+            Some(w) if !w.is_null() => {
+                let (a, _) = self.approved(w, &["peer.invite", "peer.accept", "peer.welcome", "peer.rejoin"])?;
+                let body = a.change(a.op()).map_err(|e| Refusal(e.to_string()))?.body().clone();
+                // accept, welcome and rejoin name their group; an invite creates exactly one
+                if a.op() != "peer.invite" && body.get("group").and_then(Value::as_str) != Some(gk.as_str()) {
+                    return no("approval is for another group");
+                }
+                match self.ledger.bound.get(a.id()) {
+                    Some(g) if *g != gk => return no("this approval already created another group"),
+                    _ => {}
+                }
+                self.ledger.bound.insert(a.id().to_owned(), gk.clone());
+                let e = self.ledger.groups.entry(gk.clone()).or_default();
+                if a.op() != "peer.rejoin" && !e.issued.is_empty() && e.approval != a.id() {
+                    return no("group already certified under another approval");
+                }
+                e.approval = a.id().to_owned();
+                e.issued.push(now);
+            }
+            _ => {
+                let Some(e) = self.ledger.groups.get_mut(&gk) else { return no("no approval for this group") };
+                if e.issued.last().is_some_and(|t| now < t + RENEW_EVERY_SECS) {
+                    return no("one renewal per group per 7 days");
+                }
+                e.issued.push(now);
+            }
+        }
+        let rp = self.root_pub();
+        let id = root_fingerprint(&rp);
+        let cert = self.root.sign(&cert_tbs(&id, &rp, &group, &self.cfg.endpoint, &sig_key, not_after));
+        Ok(json!({"cert": b64(&cert.to_bytes()), "id": id, "root": b64(&rp), "endpoint": self.cfg.endpoint,
+                  "not_after": not_after}))
+    }
+
+    fn cosign(&mut self, req: &Value) -> Result<Value, Refusal> {
+        let group = req.get("group").and_then(Value::as_str).and_then(unb64).ok_or(Refusal("group".into()))?;
+        let mut fv = req.get("frame").cloned().ok_or(Refusal("frame".into()))?;
+        // the frame is checked as it will be sent, with a placeholder co-signature
+        fv.as_object_mut().ok_or(Refusal("frame".into()))?.insert("cosig".into(), json!(b64(&[0u8; 64])));
+        let mut frame = Frame::from_value(&fv).map_err(|e| Refusal(e.to_string()))?;
+        frame.cosig = None;
+        let recipients: Vec<String> = req
+            .get("recipients")
+            .and_then(Value::as_array)
+            .ok_or(Refusal("recipients".into()))?
+            .iter()
+            .filter_map(|r| r.as_str().map(str::to_owned))
+            .collect();
+        if recipients.is_empty() {
+            return no("recipients");
+        }
+        let approval = req.get("approval").ok_or(Refusal("approval".into()))?;
+        match frame.kind {
+            Kind::Ask | Kind::Proposal | Kind::ProposalReply => {
+                let (a, st) = self.approved(approval, &["peer.ask"])?;
+                let b = a.change("peer.ask").map_err(|e| Refusal(e.to_string()))?.body().clone();
+                let peer = b.get("peer").and_then(Value::as_str).ok_or(Refusal("approval names no peer".into()))?;
+                if recipients != [peer.to_owned()] {
+                    return no("recipients are not the peer the owner approved");
+                }
+                if st.peer_by_fp(peer).is_none() {
+                    return no("peer is not bound, or was revoked");
+                }
+                if frame.to.as_deref().is_some_and(|t| t != peer) {
+                    return no("to");
+                }
+                // the approval binds the exact body: its hash
+                let body_hash = hex::encode(h(&[&dcbor::encode(&frame.body).map_err(|e| Refusal(e.to_string()))?]));
+                if b.get("body_sha256").and_then(Value::as_str) != Some(body_hash.as_str())
+                    || b.get("type").and_then(Value::as_str) != Some(frame.kind.as_str())
+                {
+                    return no("body is not what the owner approved");
+                }
+                if frame.kind == Kind::ProposalReply && b.get("re").and_then(Value::as_str) != frame.re.as_deref() {
+                    return no("re");
+                }
+            }
+            Kind::Answer => {
+                let (a, st) = self.approved(approval, &["asks.decide"])?;
+                if a.leaves.len() != 2 || a.leaf_of_type("decision.page").is_none() {
+                    return no("an answer comes with exactly its decision's two leaves");
+                }
+                let leaf = &a.leaf_of_type("decision.sender").ok_or(Refusal("answer needs the decision's sender leaf".into()))?.leaf;
+                let page = a.leaf_of_type("decision.page").unwrap();
+                let page_hash = hex::encode(suslik_fedproto::approval::leaf_hash(&page.leaf).map_err(|e| Refusal(e.to_string()))?);
+                if leaf.get("page_leaf").and_then(Value::as_str) != Some(page_hash.as_str())
+                    || page.field("body_sha256") != leaf.get("body_sha256")
+                    || page.field("ask_sha256") != leaf.get("ask_sha256")
+                {
+                    return no("page and sender leaves disagree");
+                }
+                if leaf.get("do").and_then(Value::as_str) != Some("send") {
+                    return no("the decision does not send");
+                }
+                // interim (phase 2's renderer not ported yet): owner-written bodies only
+                if leaf.get("kind").and_then(Value::as_str) != Some("owner") {
+                    return no("only owner-written answers are co-signed until the template renderer is ported");
+                }
+                // body_sha256 = dhash(the outgoing body object), as frontdesk's dhash
+                let body_hash = hex::encode(h(&[&dcbor::encode(&frame.body).map_err(|e| Refusal(e.to_string()))?]));
+                if leaf.get("body_sha256").and_then(Value::as_str) != Some(body_hash.as_str()) {
+                    return no("body is not the one the owner signed");
+                }
+                self.check_verdict(&st, leaf, &body_hash)?;
+                // the inbound ask: its co-signature by the peer's root, bound to this answer by ask_sha256
+                let inbound = req.get("inbound").ok_or(Refusal("inbound ask".into()))?;
+                let peer_root: [u8; 32] = inbound
+                    .get("root")
+                    .and_then(Value::as_str)
+                    .and_then(unb64)
+                    .and_then(|r| r.try_into().ok())
+                    .ok_or(Refusal("inbound root".into()))?;
+                let peer_fp = root_fingerprint(&peer_root);
+                if st.peer_by_fp(&peer_fp).is_none() {
+                    return no("asker's Suslik is not bound, or was revoked");
+                }
+                let ask = Frame::from_value(inbound.get("frame").ok_or(Refusal("inbound frame".into()))?)
+                    .map_err(|e| Refusal(e.to_string()))?;
+                if ask.kind != Kind::Ask || frame.re.as_deref() != Some(ask.id.as_str()) {
+                    return no("answer is not a reply to this ask");
+                }
+                if !ed25519_verify(&peer_root, &ask.cosig_input(&group, &[self.fp()]), ask.cosig.as_deref().unwrap_or_default()) {
+                    return no("inbound ask's co-signature does not verify");
+                }
+                // a peer's ask is named by the hash of the co-signed frame itself: no other ask has it
+                let ask_hash = hex::encode(h(&[&ask.encode()]));
+                if leaf.get("ask_sha256").and_then(Value::as_str) != Some(ask_hash.as_str()) {
+                    return no("decision is for another ask");
+                }
+                let to = leaf.get("to").cloned().unwrap_or(Value::Null);
+                if to.get("channel").and_then(Value::as_str) != Some("group")
+                    || to.get("members").and_then(Value::as_array).map(|m| m.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
+                        != Some(recipients.clone())
+                    || recipients != [peer_fp]
+                {
+                    return no("recipient is not the asker of that ask");
+                }
+            }
+            _ => return no("this type is not co-signed"),
+        }
+        let sig = self.root.sign(&frame.cosig_input(&group, &recipients));
+        Ok(json!({"cosig": b64(&sig.to_bytes())}))
+    }
+
+    /// draft-check's verdict: {body_sha256, class} signed by the draft-check component key from the genesis.
+    fn check_verdict(&self, st: &chains::State, leaf: &Value, body_hash: &str) -> Result<(), Refusal> {
+        let check = leaf.get("check").and_then(Value::as_object).ok_or(Refusal("no draft-check verdict".into()))?;
+        let obj = check.get("verdict").ok_or(Refusal("verdict".into()))?;
+        let sig = check.get("sig").and_then(Value::as_str).and_then(unb64).ok_or(Refusal("verdict sig".into()))?;
+        let Some(pk) = st.components.get("draft-check").and_then(|p| unb64(p)) else { return no("draft-check is not enrolled") };
+        let mut msg = b"suslik-draft-check-verdict-v1".to_vec();
+        msg.extend_from_slice(&h(&[&dcbor::encode(obj).map_err(|e| Refusal(e.to_string()))?]));
+        if !suslik_fedproto::crypto::p256_verify(&pk, &msg, &sig) {
+            return no("verdict signature");
+        }
+        if obj.get("body_sha256").and_then(Value::as_str) != Some(body_hash) {
+            return no("verdict is for another body");
+        }
+        match obj.get("class").and_then(Value::as_str) {
+            Some("proceed") => Ok(()),
+            _ => no("held verdicts need the owner's second signature (not supported yet)"),
+        }
+    }
+
+    fn statement(&mut self, req: &Value) -> Result<Value, Refusal> {
+        let kind = req.get("kind").and_then(Value::as_str).unwrap_or("");
+        let label = labels::statement(kind).ok_or(Refusal("statement kind".into()))?;
+        let op = match kind {
+            "rejoin" => "peer.rejoin",
+            "endpoint.moved" => "peer.endpoint",
+            "welcome" | "keypackage.request" => "peer.add",
+            _ => return no("not supported"),
+        };
+        let body = req.get("body").cloned().ok_or(Refusal("body".into()))?;
+        let bo: &Map<String, Value> = body.as_object().ok_or(Refusal("body".into()))?;
+        let (a, _) = self.approved(req.get("approval").ok_or(Refusal("approval".into()))?, &[op])?;
+        // every field the owner approved must be in the statement as he approved it
+        let ab = a.change(op).map_err(|e| Refusal(e.to_string()))?.body().as_object().cloned().unwrap_or_default();
+        for (k, v) in &ab {
+            if bo.get(k) != Some(v) {
+                return no(format!("statement's {k} is not what the owner approved"));
+            }
+        }
+        let ts = bo.get("ts").and_then(Value::as_i64).ok_or(Refusal("ts".into()))?;
+        if (now_ms() - ts).abs() > 10 * 60_000 || !bo.get("nonce").is_some_and(Value::is_string) {
+            return no("statement needs a fresh ts and a nonce");
+        }
+        let mut full = bo.clone();
+        full.insert("root".into(), json!(b64(&self.root_pub())));
+        let full = Value::Object(full);
+        let bytes = dcbor::encode(&full).map_err(|e| Refusal(e.to_string()))?;
+        let sig = self.root.sign(&labels::with_label(label, &bytes));
+        Ok(json!({"statement": full, "sig": b64(&sig.to_bytes())}))
+    }
+}
+
+/// Serve one connection: one JSON request per line, one JSON answer per line.
+pub fn serve_conn(signer: &std::sync::Mutex<Signer>, stream: std::os::unix::net::UnixStream) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+    let Ok(mut w) = stream.try_clone() else { return };
+    let mut r = BufReader::new(stream.take(MAX_REQUEST as u64 * 64));
+    loop {
+        let mut line = String::new();
+        match r.by_ref().take(MAX_REQUEST as u64).read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if !line.ends_with('\n') {
+            let _ = writeln!(w, "{}", json!({"ok": false, "error": "request too large"}));
+            return;
+        }
+        let answer = match serde_json::from_str::<Value>(&line) {
+            Ok(req) => match signer.lock().map(|mut s| s.handle(&req)) {
+                Ok(Ok(v)) => json!({"ok": true, "result": v}),
+                Ok(Err(Refusal(why))) => json!({"ok": false, "error": why}),
+                Err(_) => json!({"ok": false, "error": "signer state poisoned"}),
+            },
+            Err(_) => json!({"ok": false, "error": "not JSON"}),
+        };
+        if writeln!(w, "{answer}").is_err() {
+            return;
+        }
+    }
+}
