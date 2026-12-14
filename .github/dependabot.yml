@@ -42,6 +42,7 @@ updates:
       - /stack/backup
       - /stack/gateway
       - /stack/scheduler
+      - /frontdesk
       - /stack/sync/bridge
       - /suslik
     schedule: { interval: weekly, day: monday }
@@ -93,6 +94,7 @@ updates:
       - /telegram-backup
       - /stack/gateway
       - /stack/scheduler
+      - /frontdesk
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "chore(deps)" }
     groups:

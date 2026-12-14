@@ -4,8 +4,8 @@
 // and the refusals (an answer a gate stand-in reworded, a link with another fingerprint, a browser that never saw the
 // invite, HTML under /v1/). Screenshots at two widths go to ASKER_SHOTS (default tests/asker-page/shots).
 //
-// Uses the setup harness's Playwright (tests/setup-e2e: npm ci there first). In CI it runs in the pinned Playwright
-// image (.github/workflows/test.yml, job harness). Locally: node --test tests/asker-page/page.test.mjs
+// Uses the setup harness's Playwright (tests/setup-e2e: npm ci there first). In CI it runs with the setup-e2e
+// harness job's Chromium (.github/workflows/test.yml). Locally: node --test tests/asker-page/page.test.mjs
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
