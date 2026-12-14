@@ -127,8 +127,7 @@ class World:
 
     def manifest(self, person, frm, to, trips=(), **kw):
         return self.signed("day-signer", "manifest", {
-            "v": 1, "k": "manifest", "person": person, "from": frm, "to": to, "tz": kw.pop("tz", "UTC"),
-            "trips": list(trips), "quotes": [],
+            "v": 1, "k": "manifest", "person": person, "from": frm, "to": to, "trips": list(trips), "quotes": [],
             "quote_stats": {}, **self.fresh(**kw)})
 
     def flags(self, person, frm, to, flag=False, auto=None, **kw):
@@ -153,15 +152,17 @@ class World:
     # ------------------------------------------------------------------------------------------------ decisions
 
     def decision(self, ask, ask_sha256, to, kind, body_text, preview_text, card="cc" * 32, extra_leaves=(), signer=None,
-                 ts=None, first=True, **sender_fields):
-        """One card's decision (page leaf at 0, sender leaf at 1), optionally with change leaves after them; or, with
-        first=False, a decision placed later in a batch (two filler leaves first)."""
+                 ts=None, first=True, op=None, heads=None, **sender_fields):
+        """One card's decision (`asks.decide1`: page leaf at 0, sender leaf at 1), optionally with change leaves
+        after them; or, with first=False, a decision placed later in a batch (`asks.decide`, two filler leaves
+        first). `op` overrides the op, `heads` the chain heads the owner signed against."""
+        heads = heads or dict(self.state().heads)
         page = {"t": "decision.page", "salt": self.b64("page"), "ask_sha256": ask_sha256,
-                "body_sha256": CN.body_sha256(body_text), "to": to, "heads_approvers": self.state().heads["approvers"]}
+                "body_sha256": CN.body_sha256(body_text), "to": to, "heads_approvers": heads["approvers"]}
         snd = {"t": "decision.sender", "salt": self.b64("sender"), "ask": ask, "ask_sha256": ask_sha256, "do": "send",
                "kind": kind, "card_sha256": card, "to": to, "body_sha256": CN.body_sha256(body_text),
                "preview_sha256": CN.body_sha256(preview_text), "page_leaf": P.leaf_hash(page).hex(), **sender_fields}
-        env = self.envelope("asks.decide", signer, ts=ts)
+        env = self.envelope(op or (P.DECIDE_ONE if first else P.DECIDE_BATCH), signer, ts=ts, heads=heads)
         filler = [] if first else [
             {"t": "decision.page", "salt": self.b64("fp"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
              "to": to, "heads_approvers": env["heads"]["approvers"]},

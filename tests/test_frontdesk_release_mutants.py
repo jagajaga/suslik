@@ -13,9 +13,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 FD = ROOT / "frontdesk"
-SND, CAN, REN, DAY, EXP, DCK = ("test_frontdesk_sender.py", "test_frontdesk_canonical.py", "test_frontdesk_render.py",
-                                "test_frontdesk_daysign.py", "test_frontdesk_export.py",
-                                "test_frontdesk_draftcheck.py")
+SND, CAN, REN, DAY, EXP, DCK, PRO = ("test_frontdesk_sender.py", "test_frontdesk_canonical.py",
+                                     "test_frontdesk_render.py", "test_frontdesk_daysign.py", "test_frontdesk_export.py",
+                                     "test_frontdesk_draftcheck.py", "test_frontdesk_proto.py")
 
 # (what breaks, file, text, replacement, the test file that must fail)
 MUTANTS = [
@@ -49,8 +49,14 @@ MUTANTS = [
      "pass", SND),
     ("heads.min is ignored", "sender.py", '_need(p >= rel.heads_min.get(c, 0), "below_heads_min")', "pass", SND),
     ("a held verdict sends without the second step", "sender.py",
-     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True), "held")',
-     '_need(cls in ("proceed", "held"), "held")', SND),
+     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")',
+     '_need(cls == "proceed" or (cls == "held" and single), "held")', SND),
+    ("a held verdict goes in a batch", "sender.py",
+     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")',
+     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True), "held")', SND),
+    ("a failed verdict is sent", "sender.py",
+     '_need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")',
+     '_need(cls != "held" or (snd.get("second") is True and single), "held")', SND),
     ("an owner body outside canonical form passes", "sender.py",
      '_need(CN.canonical(text, (owner["lang"], asked["ask"]["lang"])) == text, "not_canonical")', "pass", SND),
     ("the per-ask budget is ignored", "sender.py", '_need(days <= int(b["days_ask"]), "over_budget")', "pass", SND),
@@ -58,10 +64,9 @@ MUTANTS = [
      '_need(ledger.days_since(person, now - MONTH_MS) + days <= int(b["days_month"]) * share // 100, "over_budget")',
      "pass", SND),
     ("a flagged card goes in a batch", "sender.py",
-     '_need(snd.get("flagged") is True and dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "flagged")',
-     '_need(snd.get("flagged") is True, "flagged")', SND),
+     '_need(snd.get("flagged") is True and single, "flagged")', '_need(snd.get("flagged") is True, "flagged")', SND),
     ("a change leaf rides in a batch", "sender.py",
-     '_need(dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "change_in_batch")', "pass", SND),
+     '        _need(env["op"] == P.DECIDE_ONE, "change_in_batch")', "        pass", SND),
     ("a left-out trip row passes", "sender.py", '_need(tid in out, "left_out_row")', "pass", SND),
     ("a quote goes to someone the mark does not name", "sender.py",
      '_need(rel.receives(person, m["receivers"], m["seq"]), "not_a_receiver")', "pass", SND),
@@ -117,18 +122,17 @@ MUTANTS = [
     ("a counter reused under another envelope passes", "sender.py",
      ' or (c is not None and c["c"] != c_hex) or ask in self.asks', " or ask in self.asks", SND),
     ("an owner body rides in a batch", "sender.py",
+     '        _need(single, "not_alone")', "        pass", SND),
+    ("one card's envelope holds a decision at 2/3", "sender.py",
      '        _need(dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "not_alone")', "        pass", SND),
-    ("an owner body follows a sibling decision", "sender.py",
+    ("one card's decision follows a sibling decision", "sender.py",
      '        _need(ledger.envs.get(c_hex) in (None, ask_id), "not_alone")', "        pass", SND),
-    ("a sibling follows an owner body", "sender.py",
-     '    _need(ledger.single.get(c_hex) in (None, ask_id), "not_alone")', "    pass", SND),
+    ("a batch's decision counts as one card's", "sender.py",
+     '    single = env["op"] == P.DECIDE_ONE', '    single = env["op"] in P.DECIDE_OPS', SND),
     ("a revoked device gets the answer", "sender.py",
      '    _need(a["creds"].get(asked.get("cred")) != "revoked", "device_revoked")', "    pass", SND),
     ("a change leaf from a batch takes effect", "sender.py",
-     '        if rec.env["op"] in P.DECIDE_OPS and rec.index not in DECIDE_CHANGE_INDICES:\n            continue',
-     "        if False:\n            continue", SND),
-    ("a substitute parse far down a batch counts", "sender.py",
-     '    _need(sub["index"] in DECIDE_CHANGE_INDICES, "change_in_batch")', "    pass", SND),
+     '        if rec.env["op"] == P.DECIDE_BATCH:\n            continue', "        if False:\n            continue", SND),
     ("a quote survives a contour merge", "sender.py",
      '    _need(rel.marks_hold(m["contours"], m["seq"]), "contour_changed")', "    pass", SND),
     ("a trip survives a contour merge (sender)", "sender.py",
@@ -147,9 +151,8 @@ MUTANTS = [
      '                a = max(R._date(t["from"]), R.dates_of(p["range"])[0])\n'
      '                b = min(R._date(t["to"]), R.dates_of(p["range"])[-1])', SND),
     # ---- review of #130: today, the home zone and phase 3
-    ("today is the signer's run, not the check time", "sender.py",
-     '    _need(manifest.get("from") == today, "stale")', "    pass", SND),
-    ("the manifest's zone is not read", "sender.py", 'ZoneInfo(manifest.get("tz"))', 'ZoneInfo("UTC")', SND),
+    ("the manifest names the home zone", "daysign.py", '"to": out["last"].isoformat(), "trips"',
+     '"to": out["last"].isoformat(), "tz": str(out["tz"]), "trips"', DAY),
     ("rows outlive the home-zone midnight", "daysign.py",
      '    not_after = min(now + NOT_AFTER_MS, midnight_after(now, out["tz"]))', "    not_after = now + NOT_AFTER_MS",
      DAY),
@@ -241,10 +244,10 @@ MUTANTS = [
     ("file: and data: URLs pass", "canonical.py",
      '|(?<![^\\W_])file:/"\n               r"|(?<![^\\W_])data:[a-z]+/"', '"\n               r"|(?!x)x"', CAN),
     ("mailto: and javascript: pass", "canonical.py", "(?:mailto|javascript|vbscript):", "(?:vbscript):", CAN),
+    ("tel: passes", "canonical.py", "|(?<![^\\W_])tel:(?!\\s)|", "|", CAN),
     ("a precomposed letter's own marks are not counted", "canonical.py",
      '            marks = list(unicodedata.normalize("NFD", ch)[1:])', "            marks = []", CAN),
     ("a mark repeated apart passes", "canonical.py", "            if ch in marks or",
-    ("tel: passes", "canonical.py", "|(?<![^\\W_])tel:(?!\\s)|", "|", CAN),
      "            if marks and marks[-1] == ch or", CAN),
     ("control characters pass", "canonical.py", '    if gc == "Cc":', "    if False:", CAN),
     ("bidi controls pass", "canonical.py", '    if _is("bidi_control", cp):', "    if False:", CAN),
@@ -285,7 +288,7 @@ MUTANTS = [
      '    _need(P.component_verify(pub, by, kind, o["obj"], o["sig"]), "bad_component_signature")', "    pass", SND),
     ("a row by another signer passes", "sender.py", '    _need(signer is None or by == signer, "wrong_signer")',
      "    pass", SND),
-    ("another op decides", "sender.py", '    _need(env["op"] == "asks.decide", "wrong_op")', "    pass", SND),
+    ("another op decides", "sender.py", '    _need(env["op"] in P.DECIDE_OPS, "wrong_op")', "    pass", SND),
     ("an unknown head decides", "sender.py", '        _need(env["heads"][c] in st.positions[c], "unknown_head")',
      "        pass", SND),
     ("a leaf with a bad path passes", "sender.py",
@@ -295,8 +298,6 @@ MUTANTS = [
      '    _need(snd.get("page_leaf") == P.leaf_hash(page).hex(), "page_leaf_mismatch")', "    pass", SND),
     ("page and sender leaves may differ", "sender.py", '        _need(page[k] == snd.get(k), "page_leaf_mismatch")',
      "        pass", SND),
-    ("a change leaf for another ask rides along", "sender.py",
-     '    _need(other is None or other == snd.get("ask"), "change_in_batch")', "    pass", SND),
     ("a decision for another ask sends", "sender.py",
      '    _need(snd.get("ask") == ask_id and snd["ask_sha256"] == ask_hash, "wrong_ask")', "    pass", SND),
     ("a manifest of another person passes", "sender.py",
@@ -317,9 +318,9 @@ MUTANTS = [
     ("a stale flag statement passes", "sender.py", "        _fresh(obj, rel, head_days, now, chains)\n        return obj",
      "        return obj", SND),
     ("an owner sentence needs no verdict", "sender.py",
-     '        _check_verdict(item.get("verdict"), snd, extra, rel)\n', "", SND),
+     '        _check_verdict(item.get("verdict"), snd, extra, rel, single)\n', "", SND),
     ("an owner body needs no verdict", "sender.py",
-     '        _check_verdict(item.get("verdict"), snd, text, rel)\n        return _ok(base, text, 0, now)',
+     '        _check_verdict(item.get("verdict"), snd, text, rel, single)\n        return _ok(base, text, 0, now)',
      "        return _ok(base, text, 0, now)", SND),
     ("a part at precision none is sent", "sender.py", '        _need(R.rank(intent, precision) > 0, "policy_intent")',
      "        pass", SND),
@@ -338,6 +339,44 @@ MUTANTS = [
     ("phase 3 ignores the budgets", "sender.py",
      "    days = _within_budget(released_days(parts, rows, person), person, rel, ledger, now)\n    out = _ok(",
      "    days = released_days(parts, rows, person)\n    out = _ok(", SND),
+    # review #130, round 2
+    ("the senders' clamp runs a day past the horizon", "sender.py",
+     "today + dt.timedelta(days=R.HORIZON_DAYS - 1)", "today + dt.timedelta(days=R.HORIZON_DAYS)", DAY),
+    ("the day signer's horizon runs a day long", "daysign.py",
+     "    last = today + dt.timedelta(days=HORIZON_DAYS - 1)", "    last = today + dt.timedelta(days=HORIZON_DAYS)",
+     DAY),
+    ("a substitute parse of another ask counts", "sender.py",
+     '    _need(body.get("ask_sha256") == ask_hash and body.get("ask") == item["ask"], "wrong_parse")', "    pass",
+     SND),
+    ("a stale manifest passes", "sender.py", "    _fresh(manifest, rel, head_days, now, chains)\n", "", SND),
+    ("a stale row passes", "sender.py",
+     '        _fresh(obj, rel, head_days if s["by"] == "day-signer" else head_rel, now, chains)', "        pass", SND),
+    ("a template body outside canonical form passes", "sender.py",
+     "    _canonical(body, lang, owner, asked)\n    for p in parts:", "    for p in parts:", SND),
+    ("a day row finer than the policy passes", "sender.py",
+     '            _need(R.rank("availability", obj.get("precision", "segments")) <= R.rank("availability", avail),\n'
+     '                  "row_precision")', "            pass", SND),
+    ("clock times without whereabouts pass", "sender.py",
+     '                _need(R.rank("whereabouts", policy["where"]) >= 1, "row_precision")', "                pass", SND),
+    ("a trip row finer than the policy passes", "sender.py",
+     '            _need(R.rank("whereabouts", obj.get("precision", "city")) <= R.rank("whereabouts", policy["where"])\n'
+     '                  and R.rank("whereabouts", policy["where"]) >= 1, "row_precision")', "            pass", SND),
+    ("a trip of a contour the policy lacks passes", "sender.py",
+     '            _need(t["contours"] and all(c in policy["contours"] for c in t["contours"]), "policy_contour")',
+     "            pass", SND),
+    ("a key added after the signed head passes", "sender.py",
+     '_need(st.key_valid(env["key"], at) and st.key_valid(env["key"]), "key_not_valid")',
+     '_need(st.key_valid(env["key"]), "key_not_valid")', SND),
+    ("an owner text the page does not name passes", "sender.py",
+     '        _need(CN.body_sha256(text) == snd["body_sha256"] == snd.get("preview_sha256"), "body_hash_mismatch")',
+     "        pass", SND),
+    ("a verdict the owner did not see passes", "sender.py",
+     '    _need(snd.get("check") == P.dhash(obj), "verdict_mismatch")', "    pass", SND),
+    ("one card's op signs with the change label", "proto.py",
+     "DECIDE_OPS = frozenset({DECIDE_BATCH, DECIDE_ONE})", "DECIDE_OPS = frozenset({DECIDE_BATCH})",
+     PRO),
+    ("a seen version forgets its labels", "daysign.py",
+     "        by_label = rel is not None and hidden_by_label(ref, labels, rel)", "        by_label = False", DAY),
 ]
 
 
@@ -385,7 +424,7 @@ def test_names_are_unique():
     assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
 
 
-@pytest.mark.parametrize("tests", [SND, CAN, REN, DAY, EXP, DCK])
+@pytest.mark.parametrize("tests", [SND, CAN, REN, DAY, EXP, DCK, PRO])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

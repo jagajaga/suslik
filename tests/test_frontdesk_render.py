@@ -102,8 +102,9 @@ def test_sender_check_vectors(tmp_path):
         rec = P.dcbor_decode(bytes.fromhex(h))
         CH.write_atomic(CH.record_path(d, rec["chain"], rec["seq"]), bytes.fromhex(h))
     st = CH.verify(d, published=lambda c: st_components.get(c, ""))
-    state = S.SenderState(rel=S.release_state(st), heads=SV["heads"], channel=SV["channel"], asks=SV["asks"])
     for case in SV["cases"]:
+        state = S.SenderState(rel=S.release_state(st), heads=case.get("heads", SV["heads"]), channel=SV["channel"],
+                              asks=SV["asks"])
         got = S.check_outbound(case["item"], state, S.Ledger(**case["ledger"]), case["now"])
         assert (got.ok, got.code, got.released_days) == (case["ok"], case["code"], case["released_days"]), \
             case["name"]

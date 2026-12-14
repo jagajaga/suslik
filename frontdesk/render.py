@@ -37,6 +37,7 @@ AVAIL = ("none", "free_busy_day", "free_busy_travel_day", "segments")     # coar
 WHERE = ("none", "country", "city")
 QUOTE = ("none", "quotable")
 SEGMENTS = ("morning", "afternoon", "evening")
+HORIZON_DAYS = 366       # the days the day signer releases and a sender answers: today .. today + 365, home zone
 STATES = ("free", "busy", "travel")
 LADDER = {**{i: AVAIL for i in DAY_INTENTS}, "whereabouts": WHERE, **{i: QUOTE for i in QUOTE_INTENTS},
           "other": ("none",)}

@@ -22,7 +22,6 @@ import datetime as dt
 import json
 import os
 from dataclasses import dataclass, field
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import canonical as CN
 import chains as CH
@@ -35,7 +34,6 @@ DECISION_TTL_MS = DAY_MS                   # a decision is valid for 24 hours (�
 NONCE_TTL_MS = 2 * DAY_MS                  # nonces are kept 48 hours
 CLOCK_SKEW_MS = 5 * 60 * 1000
 MONTH_MS = 30 * DAY_MS
-MAX_RANGE_DAYS = 366
 DEFAULT_BUDGET = {"days_ask": 120, "days_month": 180, "gate_share": 100}      # suslik/docs/API.md "Budgets"
 ROW_SIGNER = {"day": "day-signer", "trip": "day-signer", "flags": "day-signer", "quote": "desk-export"}
 PARSE_KEYS = {"asks", "about", "lang"}
@@ -167,8 +165,8 @@ def release_state(st: CH.State) -> ReleaseState:
     member_since: dict = {}
     for rec in st.records["release"]:
         op, b, seq, obj = rec.op, rec.body, rec.seq, rec.leaf["obj"]
-        if rec.env["op"] in P.DECIDE_OPS and rec.index not in DECIDE_CHANGE_INDICES:
-            continue                     # a change leaf rides only with one card's decision (§8.2): never in a batch
+        if rec.env["op"] == P.DECIDE_BATCH:
+            continue                     # a change leaf rides only with one card's decision (asks.decide1), never a batch
         rs.current[obj] = rec.hash
         try:
             if op == "contours.set":
@@ -290,8 +288,7 @@ class Ledger:
     nonces: dict = field(default_factory=dict)          # nonce -> {c: hex C, at}: one nonce, one envelope
     ctrs: dict = field(default_factory=dict)            # "key:ctr" -> {c: hex C, at}: one counter, one envelope
     asks: dict = field(default_factory=dict)            # ask -> at
-    envs: dict = field(default_factory=dict)            # hex C -> ask
-    single: dict = field(default_factory=dict)          # hex C -> ask, for a decision that must stand alone (owner)
+    envs: dict = field(default_factory=dict)            # hex C -> ask: an asks.decide1 envelope sends one ask only
     receipts: dict = field(default_factory=dict)        # person -> count
     auto: list = field(default_factory=list)            # [{ask, person, intents, days, at}]: the daily summary
 
@@ -309,8 +306,6 @@ class Ledger:
             self.nonces[out.nonce] = {"c": out.c_hex, "at": now}
             self.ctrs[out.ctr_key] = {"c": out.c_hex, "at": now}
             self.envs[out.c_hex] = out.ask
-            if out.single:
-                self.single[out.c_hex] = out.ask
         self.asks[out.ask] = now
         if out.auto:
             self.auto.append({"ask": out.ask, "person": out.person, "intents": out.intents, "days": out.released_days,
@@ -333,12 +328,12 @@ class Ledger:
 
     @classmethod
     def from_json(cls, s: str) -> "Ledger":
-        return cls(**json.loads(s))
+        known = {f.name for f in dataclasses.fields(cls)}
+        return cls(**{k: v for k, v in json.loads(s).items() if k in known})   # a retired field is dropped
 
 
 # ------------------------------------------------------------------------------------------------ the state a sender holds
 
-DECIDE_CHANGE_INDICES = (2, 3)    # one card's decision: page 0, sender 1, then at most two change leaves
 GATE_CHAINS = ("approvers", "askers", "release")   # desk-gate's mounts (docs/CIRCLES.md §4): never `changes`
 
 
@@ -367,7 +362,6 @@ class Outcome:
     nonce: str = ""
     ctr_key: str = ""
     c_hex: str = ""
-    single: bool = False
     auto: bool = False
     intents: list = field(default_factory=list)
 
@@ -446,7 +440,7 @@ def check_parse(p) -> dict:
 
 def _clamp(rng: dict, today: dt.date) -> dict | None:
     a, b = R._date(rng["from"]), R._date(rng["to"])
-    a, b = max(a, today), min(b, today + dt.timedelta(days=MAX_RANGE_DAYS))
+    a, b = max(a, today), min(b, today + dt.timedelta(days=R.HORIZON_DAYS - 1))
     return {"from": a.isoformat(), "to": b.isoformat()} if a <= b else None
 
 
@@ -461,7 +455,8 @@ def resolve_parts(parse: dict, adjust, policy: dict, quotes: dict, today: str) -
     - `adjust`: None (every part), or [{n, precision?, range?, meeting?}] (only these parts: "Send the parts I can
       answer"); `n` is the part's index in parse.asks.
     - `quotes`: {str(n): [quote row ids]}, desk-core's ranked choice for quote parts (bound by the body hash).
-    - `today`: the first day the rows cover (the day manifest's `from`); ranges are clamped to today..+366 days.
+    - `today`: the first day the rows cover (the day manifest's `from`); ranges are clamped to the day
+      signer's horizon, today .. today + 365 (`render.HORIZON_DAYS` days).
     """
     t0 = R._date(today)
     if adjust is None:
@@ -527,7 +522,7 @@ def check_decision(dec: dict, rel: ReleaseState, now: int, auto: bool = False,
         P.check_env(env)
     except P.ProtoError as e:
         raise Refusal("no_envelope") from e
-    _need(env["op"] == "asks.decide", "wrong_op")
+    _need(env["op"] in P.DECIDE_OPS, "wrong_op")
     st = rel.chains
     for c in chains:
         _need(env["heads"][c] in st.positions[c], "unknown_head")
@@ -552,14 +547,11 @@ def check_decision(dec: dict, rel: ReleaseState, now: int, auto: bool = False,
     return env, page, snd
 
 
-def _check_change_leaf(dec, env, snd, rel, ledger, c_hex) -> None:
-    """A change leaf rides only with one card's decision (Remember, a substitute parse): page leaf at 0, sender leaf
-    at 1, and no other decision under the same envelope, which the sender's own ledger would have seen."""
-    if c_hex not in rel.change_envs and not dec.get("substitute"):
-        return
-    _need(dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "change_in_batch")
-    other = ledger.envs.get(c_hex)
-    _need(other is None or other == snd.get("ask"), "change_in_batch")
+def _check_change_leaf(dec, env, rel, c_hex) -> None:
+    """A change leaf rides only with one card's decision (Remember, a substitute parse): under `asks.decide1`, which
+    `_check` holds to page leaf 0, sender leaf 1 and no other decision. Under the batch op it is refused."""
+    if c_hex in rel.change_envs or dec.get("substitute"):
+        _need(env["op"] == P.DECIDE_ONE, "change_in_batch")
 
 
 def check_outbound(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
@@ -595,8 +587,11 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     _need(ask_id not in rel.undone, "undone")
     nonce, ctr_key = env["nonce"], f"{env['key']}:{env['ctr']}"
     _need(not ledger.replayed(c_hex, nonce, ctr_key, ask_id), "replay")
-    _check_change_leaf(dec, env, snd, rel, ledger, c_hex)
-    _need(ledger.single.get(c_hex) in (None, ask_id), "not_alone")
+    _check_change_leaf(dec, env, rel, c_hex)
+    single = env["op"] == P.DECIDE_ONE
+    if single:       # one card's envelope: page leaf 0, sender leaf 1, and no other decision under it, either order
+        _need(dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "not_alone")
+        _need(ledger.envs.get(c_hex) in (None, ask_id), "not_alone")
     to = snd["to"]
     person, asker = _recipient(to, asked, state)
     base = dict(ask=ask_id, person=person, asker=asker, nonce=nonce, ctr_key=ctr_key, c_hex=c_hex)
@@ -611,16 +606,12 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
               "rerender_mismatch")
         return _ok(base, body, 0, now)
     if kind == "owner":
-        # an owner-written body is signed one card at a time (§8.2, §8.3): page leaf at 0, sender leaf at 1, and no
-        # other decision under that envelope, before or after it (the ledger keeps C both ways)
-        _need(dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "not_alone")
-        _need(ledger.envs.get(c_hex) in (None, ask_id), "not_alone")
-        base["single"] = True
+        _need(single, "not_alone")       # an owner-written body is signed one card at a time (§8.2, §8.3)
         text = (snd.get("body") or {}).get("text")
         _need(isinstance(text, str), "no_body")
         _need(CN.canonical(text, (owner["lang"], asked["ask"]["lang"])) == text, "not_canonical")
         _need(CN.body_sha256(text) == snd["body_sha256"] == snd.get("preview_sha256"), "body_hash_mismatch")
-        _check_verdict(item.get("verdict"), snd, text, rel)
+        _check_verdict(item.get("verdict"), snd, text, rel, single)
         return _ok(base, text, 0, now)
     # template
     parse = _parse_of(item, dec, env, rel, ask_hash)
@@ -633,7 +624,7 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
         if p["range"]:
             for d in R.dates_of(p["range"]):
                 _need(manifest["from"] <= d.isoformat() <= manifest["to"], "outside_manifest")
-    _check_flag(item.get("flag"), parts, snd, dec, person, rel, head_days, now, state.chains)
+    _check_flag(item.get("flag"), parts, snd, single, person, rel, head_days, now, state.chains)
     lang = R.body_lang(parse["lang"], owner["lang"])
     body, preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
                              person)
@@ -641,7 +632,7 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     if extra is not None:                                   # "Add a sentence": its own canonical form and verdict
         _need(isinstance(extra, str) and CN.canonical(extra, (owner["lang"], asked["ask"]["lang"])) == extra,
               "not_canonical")
-        _check_verdict(item.get("verdict"), snd, extra, rel)
+        _check_verdict(item.get("verdict"), snd, extra, rel, single)
         body, preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
     _need(CN.body_sha256(body) == snd["body_sha256"], "rerender_mismatch")
     _need(CN.body_sha256(preview) == snd.get("preview_sha256"), "preview_mismatch")
@@ -680,13 +671,14 @@ def _recipient(to, asked: dict, state: SenderState) -> tuple[str, str]:
     return a["person"], asked["asker"]
 
 
-def _check_verdict(v, snd: dict, text: str, rel: ReleaseState) -> None:
-    """draft-check's signed verdict over exactly this text: proceed, or held/failed with the owner's second step."""
+def _check_verdict(v, snd: dict, text: str, rel: ReleaseState, single: bool) -> None:
+    """draft-check's signed verdict over exactly this text: proceed, or held with the owner's second step
+    (`second: true`), which he gives on one card alone (`asks.decide1`). `failed` is never sent."""
     obj = _signed(v, "verdict", rel, "draft-check")
     _need(obj.get("k") == "verdict" and obj.get("body_sha256") == CN.body_sha256(text), "verdict_mismatch")
     _need(snd.get("check") == P.dhash(obj), "verdict_mismatch")
     cls = obj.get("class")
-    _need(cls == "proceed" or (cls == "held" and snd.get("second") is True), "held")
+    _need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")
 
 
 def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str) -> dict:
@@ -698,7 +690,6 @@ def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str
         return check_parse(obj.get("parse"))
     sub = dec.get("substitute")
     _need(isinstance(sub, dict) and set(sub) == {"leaf", "index", "path"}, "no_parse")
-    _need(sub["index"] in DECIDE_CHANGE_INDICES, "change_in_batch")
     leaf = sub["leaf"]
     pub = rel.chains.approvers[env["key"]].pub
     _need(P.verify_leaf(env, leaf, sub["index"], sub["path"], dec["sig"], pub), "bad_signature")
@@ -774,9 +765,9 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
     _need(rel.receives(person, m["receivers"], m["seq"]), "not_a_receiver")
 
 
-def _check_flag(flag, parts, snd, dec, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:
+def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:
     """A verified "no flag" over every day the body tells, or a card the owner signed alone with its flag line shown
-    (`flagged: true`, page and sender leaves at 0 and 1): a flagged card is never batch-signed (§7.6)."""
+    (`flagged: true` under `asks.decide1`): a flagged card is never batch-signed (§7.6)."""
     days = sorted(d.isoformat() for p in parts if p["range"] and p["intent"] in R.DAY_INTENTS + ("whereabouts",)
                   for d in R.dates_of(p["range"]))
     if not days:
@@ -788,21 +779,18 @@ def _check_flag(flag, parts, snd, dec, person, rel, head_days, now, chains=P.CHA
               and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
         _fresh(obj, rel, head_days, now, chains)
         return obj
-    _need(snd.get("flagged") is True and dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "flagged")
+    _need(snd.get("flagged") is True and single, "flagged")
     return None
 
 
 def _day_manifest(item: dict, rel: ReleaseState, person: str, head_days, now: int, chains) -> dict:
-    """The day signer's manifest for this person, fresh, and for today in the owner's home zone (`tz`): a manifest
-    from yesterday never answers, and "today" is the check time's date there, not the signer's run."""
+    """The day signer's manifest for this person, fresh. Its `from` is "today": the day signer writes today in the
+    owner's home zone there and caps `not_after` at the next midnight in that zone, so a fresh manifest is today's.
+    The zone itself never reaches a sender (§8.2, §22)."""
     manifest = _signed(item.get("manifest"), "manifest", rel, "day-signer")
     _need(manifest.get("k") == "manifest" and manifest.get("person") == person, "wrong_manifest")
     _fresh(manifest, rel, head_days, now, chains)
-    try:
-        today = dt.datetime.fromtimestamp(now / 1000, ZoneInfo(manifest.get("tz"))).date().isoformat()
-    except (ZoneInfoNotFoundError, TypeError, ValueError) as e:
-        raise Refusal("wrong_manifest") from e
-    _need(manifest.get("from") == today, "stale")
+    _need(isinstance(manifest.get("from"), str), "wrong_manifest")
     return manifest
 
 
@@ -856,7 +844,7 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
             _need(manifest["from"] < d.isoformat() <= manifest["to"], "today")
     flag = item.get("flag")
     _need(flag is not None, "flagged")
-    fobj = _check_flag(flag, parts, {}, {"page": {"index": -1}, "sender": {"index": -1}}, person, rel, head_days,
+    fobj = _check_flag(flag, parts, {}, False, person, rel, head_days,
                        now, state.chains)
     _need(fobj is not None and fobj.get("auto") is True, "auto_blocked")     # unsorted or model-labelled patterns
     lang = R.body_lang(p["lang"], owner["lang"])

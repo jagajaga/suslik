@@ -53,8 +53,8 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   - `key`: the signer's key id.
   - `ctr`: a per-key counter; each `(key, ctr)` names one envelope only.
   - `heads`: the four chain heads the signer saw.
-- **label** is `suslik-decide-v1` for `asks.decide` and `suslik-change-v1` for every other op. The op is inside C,
-  so ops stay domain-separated.
+- **label** is `suslik-decide-v1` for the decision ops `asks.decide` and `asks.decide1`, and `suslik-change-v1` for
+  every other op. The op is inside C, so ops stay domain-separated.
 - **What C hides.** C is salted, so a party given only C, such as the asker page, learns neither when nor how often
   the owner signed. `heads.approvers` is signed in clear, so the page can check which approver chain the signature
   stands on.
@@ -70,14 +70,17 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   - `decision.sender`: `{t, salt, ask, ask_sha256, do, kind, card_sha256, to, body_sha256, preview_sha256, page_leaf,
     body?, check?, widen?, second?}`. `page_leaf` is the hex hash of its page leaf. The sender gets this leaf, the
     page leaf, and both paths.
-- **Decision batches** (`asks.decide`) hold only `decision.*` leaves. The exception is a single card's Remember: one
-  decision plus one `change` leaf. A sender or desk-export refuses a `change` leaf that arrives in a batch of more
-  than one decision.
+- **Decision ops.** `asks.decide` is a batch: `decision.*` leaves only, any number of cards. `asks.decide1` is one
+  card's decision: its page leaf at index 0, its sender leaf at 1, then the `change` leaves that card brings (a
+  Remember's `policy.widen`, a `parse.substitute`). The padding hides how many leaves an envelope has, so only the op
+  tells a batch from one card: every reader (the fold, desk-export, the senders) applies a `change` leaf only from an
+  `asks.decide1` envelope or an ordinary change envelope, never from `asks.decide`.
 
 **On the wire** (JSON): `{env, leaves: [{leaf, index, path}], sig}`. A party that must not see the envelope gets
 `{C, key, op, heads_approvers, leaf, index, path, sig}`.
 
-Vectors: `vectors/envelope.json` (one change, and a batch of two decisions, each with tampered copies that must fail).
+Vectors: `vectors/envelope.json` (one change, a batch of two decisions, and one card's decision with its change leaf,
+each with tampered copies that must fail).
 
 ## 4. The genesis and the four chains
 
@@ -171,8 +174,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   contours and whose whereabouts precision is not `none`.
 - A `statement.mark`, `quote.mark` or `trip.confirm` holds only while none of its contours changed version (a merge,
   split or new description bumps it) or was deleted after it was signed (`marks_hold`; §5.5 of the circles design).
-- A change record signed in an `asks.decide` envelope counts only at leaf index 2 or 3, beside one card's decision
-  (page 0, sender 1). One further down the envelope came with a batch, and every reader skips it.
+- A change record signed in an `asks.decide` (batch) envelope never counts, wherever it sits; every reader skips
+  it. One signed in an `asks.decide1` envelope counts like any change record.
 - `budgets.set`'s scope is its `obj`: `budgets:default`, then `budgets:<circle>`, then `budgets:<person>`, over the
   defaults. Senders use `days_ask`, `days_month` and `gate_share`.
 - A `stop.all` holds until a `lift.stop` names its hash; `asks.undo` takes an ask back for good; `heads.min` raises
@@ -268,10 +271,11 @@ release objects:
   - `mark` is the hash of the `statement.mark` or `quote.mark` record that confirmed it for this person.
   - `sha256` is the hash that mark binds: the salted content hash for a statement, or hex(H(UTF-8 text)) for a fact.
   - `salt` is the statement's content salt (`null` for a fact), so a sender recomputes the salted hash from `text`.
-- **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, tz, trips, quotes, quote_stats}`.
+- **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, trips, quotes, quote_stats}`.
   - `from` and `to` bound the days this person has rows for. The day signer's `from` is today in the owner's home
-    zone `tz` (an IANA name), and its `not_after`, like every row and head of that run, is at most the next midnight
-    there. A sender takes "today" as its own clock's date in `tz` and refuses a manifest whose `from` is not today.
+    zone, and its `not_after`, like every row and head of that run, is at most the next midnight there, so a fresh
+    manifest is today's: a sender takes "today" as the manifest's `from`. No row, manifest or head names the zone,
+    which stays in `log/content` for the day signer alone.
   - `trips` and `quotes` list ids; a left-out row shows.
   - Each signer signs a manifest of its own rows: the day signer's carries `from`, `to` and `trips` (with `quotes: []`,
     `quote_stats: {}`), desk-export's carries `quotes` and `quote_stats` (with `from` and `to` null, `trips: []`).
@@ -310,7 +314,7 @@ release objects:
 - **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least
   half of it, or any event he did not organise overlaps it; a day is busy when two of its three segments are, and
   `travel` only where the trip is released to this person at `free_busy_travel_day` or finer. Rows run from today
-  (home zone) to the calendar fetch's `until`, at most 366 days. A flag statement's `flag` is true when the range
+  (home zone) to the calendar fetch's `until`, at most 366 days (today + 365). A flag statement's `flag` is true when the range
   touches a run of three or more fully busy days caused by hidden or unseen events, an unseen change, a trip withheld
   from this person, or while any calendar is unclassified.
 
@@ -343,7 +347,8 @@ release objects:
   gate_nonce, ts}`. The app verifies it against the credential key in the `askers` chain.
 - `card_sha256` is hex(H(dCBOR(card))).
 
-**A decision** is §3's envelope with op `asks.decide`. Its leaves:
+**A decision** is §3's envelope with op `asks.decide` (a batch of cards) or `asks.decide1` (one card alone). Its
+leaves:
 
 - **page:** `{t: "decision.page", salt, ask_sha256, body_sha256, to: {channel, asker, person}, heads_approvers}`.
 - **sender:** `{t: "decision.sender", salt, ask, ask_sha256, do: "send", kind: "template" | "owner" | "refusal",
@@ -352,7 +357,7 @@ release objects:
     confirmed a held verdict.
   - `parts` is the list of part numbers sent ("Send the parts I can answer"), and any Adjust as `[{n, precision?,
     range?}]`, which only narrows.
-  - `widen` is the hash of a `policy.widen` change leaf in the same envelope (one card only).
+  - `widen` is the hash of a `policy.widen` change leaf in the same envelope (`asks.decide1` only).
 - `asks.undo`: `{ask}`, posted to desk-core and on the direct narrowing path.
 
 **Hashes the leaves bind:**
@@ -361,7 +366,8 @@ release objects:
   outgoing body exactly as sent. A sender refuses a body whose `T` is not already in canonical form (§11). Likewise,
   `preview_sha256` = `dhash({"text": P})` over the owner-language preview.
 - **`check`** = `dhash(verdict.obj)`. The verdict travels beside the decision as `{obj, sig, by: "draft-check"}`. A
-  verdict of class `held` also needs `second: true` in the sender leaf, and `failed` is never sent.
+  verdict of class `held` also needs `second: true` in the sender leaf, under `asks.decide1` (the owner confirms a
+  held text on that card alone; a sender refuses a `held` verdict under `asks.decide`). `failed` is never sent.
 - **`ask_sha256`.** For a link asker it is §7's canonical ask. For a peer it is `dhash(frame)` over the inbound MLS
   ask frame, co-signature included: `{v, type: "ask", id, at, body: {text, owner_only, lang?, tz?}, cosig}`. The
   frame names which peer asked which ask, which the link canonical ask does not.
@@ -383,12 +389,12 @@ release objects:
   passes `GATE_CHAINS` = approvers, askers, release (it never mounts `changes`). Envelope heads and slice heads still
   name all four chains, which the signatures cover, but a sender looks up, orders and checks `heads.min` only on the
   chains it verified.
-- **One card's decision** puts its page leaf at index 0 and its sender leaf at index 1. A decision that brings a
-  change leaf (a `policy.widen` of Remember, or `substitute`, the owner's `parse.substitute` when "No AI reads this",
-  at index 2 or 3) must sit there, and the sender refuses a second decision under the same envelope (its ledger
-  keeps `C`).
-- **An owner-written body** (`kind: "owner"`) is one card's decision too: page 0, sender 1, and no other decision
-  under that envelope, whichever goes first (`not_alone`).
+- **One card's decision** is op `asks.decide1`: its page leaf at index 0 and its sender leaf at 1, and the sender
+  refuses a second decision under the same envelope, whichever goes first (its ledger keeps `C`; `not_alone`). A
+  decision that brings a change leaf (a `policy.widen` of Remember, or `substitute`, the owner's `parse.substitute`
+  when "No AI reads this") must be one card's: under `asks.decide` the sender refuses it (`change_in_batch`).
+- **An owner-written body** (`kind: "owner"`), a `held` verdict's `second: true` and a `flagged: true` card are
+  valid only under `asks.decide1` (`not_alone`, `held`, `flagged`).
 - **Batches.** Every decision of a batch shares the envelope's nonce and counter. A sender sends each once, by its ask
   id, and refuses a nonce or counter it has seen under another envelope (`replay`). Its ledger keeps
   `nonces` and `ctrs` as `{c: hex C, at}`.
@@ -396,13 +402,13 @@ release objects:
   `asker.revoke` of that `cred_sha256` stops every answer to it (`device_revoked`), approved or automatic.
 - **Parts.** `n` is the part's index in the parse's `asks`. The sender leaf's `parts` (Adjust) is
   `[{n, precision?, range?, meeting?: "accept" | "suggest"}]`: only those parts are sent, each only narrower than the
-  person's policy now and the parse's range (clamped to the day manifest's `from` and 366 days on). A
-  `meeting_request` part answers with availability on the slot's day, `accept` ("That works"), or `suggest` (the slot's
-  ISO week from tomorrow). `sender.resolve_parts` is the one resolution desk-core drafts with and senders recompute.
+  person's policy now and the parse's range. Ranges are clamped to the day manifest's `from` through `from` + 365, the
+  day signer's horizon (one constant, `render.HORIZON_DAYS`). A `meeting_request` part answers with availability on
+  the slot's day, `accept` ("That works"), or `suggest` (the slot's ISO week from tomorrow). `sender.resolve_parts` is the one resolution desk-core drafts with and senders recompute.
 - **`quotes`** is desk-core's ranked choice per quote part; the body hash binds it, and every quote must be marked for
   this person.
 - **Flags.** A body telling days needs a day-signer flag statement with `flag: false` over all of them, or the sender
-  leaf's `flagged: true` on one card's decision (the owner saw the flag line and signed that card alone).
+  leaf's `flagged: true` under `asks.decide1` (the owner saw the flag line and signed that card alone).
 - **The released-days budget** counts every distinct day a part tells and every day of each trip the body names (the
   whole trip, as its line shows it, even past the asked range), against
   `days_per_ask`, and against the channel's share of `days_per_month` over 30 days in the sender's own ledger.

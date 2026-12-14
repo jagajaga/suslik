@@ -4,7 +4,9 @@ frontdesk/make_release_vectors.py. Invented owner ("Alex"), asker ("Dana"), plac
 from __future__ import annotations
 
 import copy
+import dataclasses
 import datetime as dt
+import json
 import os
 import tempfile
 
@@ -124,12 +126,12 @@ def sender_vectors() -> dict:
         d = os.path.join(tmp, "circles")
         w = World(d, label="sv")
         w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
-        w.commit("release", "contours.set", "contours", {"contours": [
-            {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
-             "deleted": False}]})
-        w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, "intents": {"availability": "segments", "whereabouts": "country",
-                                                               "status": "quotable"},
-                                                   "contours": ["ct_open"], "trip_lead_days": 3})
+        contours = [{"id": c, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
+                     "deleted": False} for c in ("ct_open", "ct_moved")]
+        w.commit("release", "contours.set", "contours", {"contours": contours})
+        w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+            "circle": CIRCLE, "intents": {"availability": "segments", "whereabouts": "country", "status": "quotable"},
+            "contours": ["ct_open", "ct_moved"], "trip_lead_days": 3})
         w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
         w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
                                                      "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
@@ -138,6 +140,10 @@ def sender_vectors() -> dict:
                  {"circle": CIRCLE, "intent": "availability", "on": True})
         trip = w.commit("release", "trip.confirm", "trip:tr_1", {"trip": "tr_1", "sha": "ab" * 32,
                                                                 "contours": ["ct_open"], "deleted": False})
+        moved = w.commit("release", "trip.confirm", "trip:tr_2", {"trip": "tr_2", "sha": "ac" * 32,
+                                                                 "contours": ["ct_moved"], "deleted": False})
+        w.commit("release", "contours.set", "contours", {"contours": [contours[0], {**contours[1], "version": 2}]})
+        w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": "ef" * 32})
         ask_sha = P.ask_sha256(ASK)
         days = day_objs(n=7)
         rows = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in days.values()]
@@ -185,9 +191,12 @@ def sender_vectors() -> dict:
         cases.append(("a replayed decision", good, {"asks": {"ak_1": NOW - HOUR}}, NOW))
         text = "Happy to, let's talk Friday!"
         v = w.verdict(CN.body_sha256(text))
-        cases.append(("an owner body with its verdict",
+        cases.append(("asks.decide1: an owner body with its verdict",
                       item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
                                       check=P.dhash(v["obj"])), verdict=v), {}, NOW))
+        cases.append(("asks.decide: an owner body in a batch's envelope",
+                      item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
+                                      check=P.dhash(v["obj"]), op=P.DECIDE_BATCH), verdict=v), {}, NOW))
         held = w.verdict(CN.body_sha256(text), cls="held")
         cases.append(("an owner body held, without the second step",
                       item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
@@ -197,6 +206,38 @@ def sender_vectors() -> dict:
         cases.append(("an owner body not in canonical form",
                       item(w.decision("ak_1", ask_sha, to, "owner", hidden, hidden, body={"text": hidden},
                                       check=P.dhash(hv["obj"])), verdict=hv), {}, NOW))
+        extra = "My sister knows more."
+        hv2 = w.verdict(CN.body_sha256(extra), cls="held")
+        full, full_preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
+        for op, name in ((P.DECIDE_ONE, "asks.decide1: a held added sentence with the second step"),
+                         (P.DECIDE_BATCH, "asks.decide: a held added sentence, second step and all, in a batch")):
+            cases.append((name, item(w.decision("ak_1", ask_sha, to, "template", full, full_preview,
+                                                body={"text": extra}, check=P.dhash(hv2["obj"]), second=True, op=op),
+                                     verdict=hv2), {}, NOW))
+        # one batch (asks.decide) of two cards: both go, each once; the second is checked after the first went
+        env = w.envelope(P.DECIDE_BATCH)
+        leaves = []
+        for ask in ("ak_1", "ak_2"):
+            page = {"t": "decision.page", "salt": w.b64("bp"), "ask_sha256": ask_sha, "body_sha256": CN.body_sha256(body),
+                    "to": to, "heads_approvers": env["heads"]["approvers"]}
+            leaves += [page, {"t": "decision.sender", "salt": w.b64("bs"), "ask": ask, "ask_sha256": ask_sha,
+                              "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to,
+                              "body_sha256": CN.body_sha256(body), "preview_sha256": CN.body_sha256(preview),
+                              "page_leaf": P.leaf_hash(page).hex()}]
+        signed = w.sign_leaves(env, leaves)
+        L = signed["leaves"]
+        decs = [{"C": P.commitment(env).hex(), "env": env, "page": L[2 * i], "sender": L[2 * i + 1],
+                 "sig": signed["sig"]} for i in range(2)]
+        cases.append(("a batch of two: the first card", item(decs[0]), {}, NOW))
+        after_first = "a batch of two: the second card, after the first went"
+        cases.append((after_first, item(decs[1], ask="ak_2"), None, NOW))      # ledger filled in below
+        cases.append(("a revoked device", item(w.decision("ak_r", ask_sha, to, "template", body, preview),
+                                               ask="ak_r"), {}, NOW))
+        trip2 = w.trip_row(PERSON, "tr_2", "2027-01-20", "2027-01-21", "Freedonia", None, moved.hash)
+        cases.append(("a trip whose contour changed after it was confirmed", {**good, "rows": rows + [trip2]}, {},
+                      NOW))
+        no_head = "no signed head of the day signer seen yet"
+        cases.append((no_head, good, {}, NOW))
         no = R.render_refusal("en", {}, "Alex", "en")
         cases.append(("the polite no", item(w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1])), {}, NOW))
         auto = {"type": "auto", "ask": "ak_1", "rows": rows, "manifest": manifest, "flag": flag, "parse": parse,
@@ -204,25 +245,44 @@ def sender_vectors() -> dict:
         cases.append(("phase 3: an automatic answer", auto, {"receipts": {PERSON: 1}}, NOW))
         cases.append(("phase 3: never the first answered ask", auto, {}, NOW))
         cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {"receipts": {PERSON: 1}}, NOW))
+        cases.append(("phase 3: a range the day signer did not clear for automatic answers",
+                      {**auto, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {"receipts": {PERSON: 1}},
+                      NOW))
+        cases.append(("phase 3: an ask from an unconfirmed device", {**auto, "ask": "ak_u"},
+                      {"receipts": {PERSON: 1}}, NOW))
+        today = [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"}, "slot": None,
+                  "topic": None}]
+        cases.append(("phase 3: a part about today (the manifest's from)", {**auto, "parse": w.parse(ask_sha, today)},
+                      {"receipts": {PERSON: 1}}, NOW))
+        cases.append(("past not_after: the day signer's home-zone midnight has passed", auto,
+                      {"receipts": {PERSON: 1}}, NOW + 3 * HOUR))
         heads = {"day-signer": w.head("day-signer"), "desk-export": w.head("desk-export")}
         st = w.state()
         records = []
         for chain in P.CHAINS:
             for r in st.records[chain]:
                 records.append(open(CH.record_path(d, chain, r.seq), "rb").read().hex())
-        state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link",
-                              asks={"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR,
-                                                     "cred": "cd" * 32}})
+        asks = {a: {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "cred": c}
+                for a, c in (("ak_1", "cd" * 32), ("ak_2", "cd" * 32), ("ak_r", "ef" * 32), ("ak_u", "99" * 32))}
+        state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link", asks=asks)
         out = []
+        first = S.Ledger()
         for name, it, ledger, now in cases:
-            got = S.check_outbound(it, state, S.Ledger(**ledger), now)
+            case_heads = {"desk-export": heads["desk-export"]} if name == no_head else None
+            if name == after_first:
+                ledger = json.loads(first.to_json())
+            st_case = dataclasses.replace(state, heads=case_heads) if case_heads else state
+            got = S.check_outbound(it, st_case, S.Ledger(**ledger), now)
+            if name == "a batch of two: the first card":
+                first.record(got, now)
             out.append({"name": name, "item": it, "ledger": ledger, "now": now, "ok": got.ok, "code": got.code,
-                        "released_days": got.released_days})
+                        "released_days": got.released_days, **({"heads": case_heads} if case_heads else {})})
         return {"about": "frontdesk/sender.py check_outbound(item, state, ledger, now): replay the records from the "
                          "genesis (chains.verify), fold them (release_state), take `heads` as the newest signed heads "
                          "seen and `asks` as the gate's own record of who sent each ask (and from which device credential), "
-                         "then each case must give `code` ('ok' or the refusal). Items of type `auto` are phase 3's "
-                         "automatic answers (PROTOCOL.md §10).",
+                         "then each case must give `code` ('ok' or the refusal). A case's own `heads`, where it has "
+                         "them, replace the shared ones. Items of type `auto` are phase 3's automatic answers "
+                         "(PROTOCOL.md §10).",
                 "genesis_hex": w.genesis_raw.hex(), "records_hex": records, "heads": heads, "channel": "link",
                 "asks": state.asks, "cases": out}
 

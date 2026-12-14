@@ -54,7 +54,7 @@ import render as R
 import sender as S
 
 NAME = "day-signer"
-HORIZON_DAYS = 366
+HORIZON_DAYS = R.HORIZON_DAYS      # one constant with the senders' clamp: today .. today + 365
 NOT_AFTER_MS = 2 * 3600 * 1000
 DEFAULT_SEGMENTS = [[8, 13], [13, 18], [18, 23]]
 SMOOTH_WEEKS = 8
@@ -588,7 +588,7 @@ def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, la
             put(os.path.join(person, "trips", f"{o['trip']}.json"), "row", o)
         put(os.path.join(person, "manifest.json"), "manifest", {
             "v": 1, "k": "manifest", "person": person, "from": out["today"].isoformat(),
-            "to": out["last"].isoformat(), "tz": str(out["tz"]), "trips": [o["id"] for o in p["trips"]],
+            "to": out["last"].isoformat(), "trips": [o["id"] for o in p["trips"]],
             "quotes": [], "quote_stats": {}})
     flags = 0
     for person, a, b in flag_requests(circles_dir):

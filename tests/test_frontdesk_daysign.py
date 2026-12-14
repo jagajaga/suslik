@@ -325,7 +325,7 @@ def test_a_run_signs_rows_a_sender_accepts_and_answers_flag_requests(cal, tmp_pa
     flag = json.load(open(os.path.join(cal.dir, "days", "flags", f"{PERSON}_2027-01-12_2027-01-14.json")))
     assert S._signed(flag, "flags", rel, "day-signer")["flag"] is False
     assert S._signed(flag, "flags", rel, "day-signer")["auto"] is False   # e1 has no owner label: never automatic
-    assert S._signed(man, "manifest", rel, "day-signer")["tz"] == "UTC"
+    assert "tz" not in S._signed(man, "manifest", rel, "day-signer")
     # a person who leaves every circle loses every row at the next run
     cal.w.commit("release", "circle.members", f"members:{CIRCLE2}", {"circle": CIRCLE2, "people": []})
     DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)
@@ -385,6 +385,24 @@ def test_a_never_out_event_keeps_holding_a_trip_back_after_it_moves_unseen(cal):
     assert not cal.compute(never)["people"][PERSON]["trips"]
     cal.events = [ev("n", "2027-02-09T09:00:00Z", "2027-02-09T12:00:00Z", updated="3")]   # moved off the trip
     assert not cal.compute(never)["people"][PERSON]["trips"]                  # where he saw it still counts
+
+
+def test_a_seen_never_out_pattern_that_moved_unseen_still_hides(cal):
+    """The version the owner saw keeps its labels: a weekly never_out evening he saw, moved since without him
+    looking, is still hidden busy where he saw it, so the pattern is still smoothed over every week around it."""
+    cal.ready()
+    weds = ("2027-01-13", "2027-01-27", "2027-02-10")
+    never = {f"w{k}": {"contours": ["ct_never"], "conf": 0.9, "mentions_others": False, "by": "owner"}
+             for k in range(3)}
+    cal.events = [ev(f"w{k}", f"{d}T18:00:00Z", f"{d}T23:00:00Z") for k, d in enumerate(weds)]
+    cal.seen_all()
+    quiet = ("2027-01-20", "2027-02-03", "2027-02-17")                # weeks with no event: smoothed
+    assert all(segs(cal.compute(never), PERSON, d)["evening"] == "busy" for d in quiet)
+    cal.events = [ev(f"w{k}", f"2027-03-0{k + 1}T08:00:00Z", f"2027-03-0{k + 1}T09:00:00Z", updated="2")
+                  for k in range(3)]                                  # moved, not seen
+    assert all(segs(cal.compute(never), PERSON, d)["evening"] == "busy" for d in quiet)
+    plain = {k: {**v, "contours": ["ct_open"]} for k, v in never.items()}
+    assert segs(cal.compute(plain), PERSON, "2027-01-20")["evening"] == "free"   # his own plain evenings: no smoothing
 
 
 def test_only_the_newest_seen_version_counts_and_not_mine_drops_old_versions(cal, tmp_path):
@@ -494,6 +512,53 @@ def test_the_head_is_published_where_desk_gate_reads_it(cal):
                     "day-signer")
     S._fresh(row, rel, head, NOW, chains=S.GATE_CHAINS)
     assert head["export_seq"] == row["export_seq"]
+
+
+def test_a_question_to_the_horizons_last_day_is_clamped_to_it(cal):
+    """The day signer's last day and the senders' clamp are one constant: a range running past the horizon ends on
+    the last day the rows cover, never the day after (which no row covers)."""
+    cal.ready()
+    cal.seen_all()
+    st = cal.w.state()
+    DS._remember_versions(cal.state_dir, cal.versions, cal.cals, cal.events, DS.changes_state(st, cal.dir))
+    out = DS.compute(st, cal.dir, cal.cals, cal.events, {}, NOW, cal.versions)
+    assert out["last"] == TODAY + dt.timedelta(days=365)
+    days = [r["date"] for r in out["people"][PERSON]["days"]]
+    assert days[0] == TODAY.isoformat() and days[-1] == out["last"].isoformat()
+    parse = {"asks": [{"intent": "availability", "range": {"from": "2028-01-05", "to": "2028-02-20"}, "slot": None,
+                       "topic": None}], "about": "owner", "lang": "en"}
+    parts = S.resolve_parts(parse, None, S.release_state(st).policy_for(PERSON), {}, TODAY.isoformat())
+    assert parts[0]["range"] == {"from": "2028-01-05", "to": out["last"].isoformat()}
+
+
+def test_no_row_manifest_flag_or_head_names_the_home_zone(cal):
+    """§8.2, §22: the home zone stays in log/content for the day signer alone; desk-core and the senders never see
+    it. Reykjavik is UTC all year, so only the name could show."""
+    cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": "Atlantic/Reykjavik",
+                                                                                  "days": {}}))})
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.seen_all()
+    cal.write_calendar()
+    _accept(cal)
+    os.makedirs(os.path.join(cal.dir, "check-in", "flags"), exist_ok=True)
+    open(os.path.join(cal.dir, "check-in", "flags", f"{PERSON}_2027-01-12_2027-01-14"), "w").close()
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+
+    def keys(o):
+        if isinstance(o, dict):
+            return set(o) | {k for v in o.values() for k in keys(v)}
+        return {k for v in o for k in keys(v)} if isinstance(o, list) else set()
+
+    seen = 0
+    for sub in ("days", "days-head"):
+        for root, _dirs, files in os.walk(os.path.join(cal.dir, sub)):
+            for f in files:
+                raw = open(os.path.join(root, f), "rb").read()
+                assert b"Reykjavik" not in raw and b"Atlantic" not in raw, f
+                assert "tz" not in keys(json.loads(raw)), f
+                seen += 1
+    assert seen >= 5                                      # rows, manifests, a flag statement and both heads
 
 
 def test_an_unclassified_calendar_flags_every_range_and_a_stale_fetch_signs_nothing(cal):
