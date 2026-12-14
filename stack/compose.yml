@@ -1259,8 +1259,9 @@ services:
       desk-llm:
         ipv4_address: ${STACK_NET:-10.213.7}.253
       egress:
-    # each setting becomes the --allow list of its client; a client with no host is left out (no notices: no push)
-    command: ["sh", "-c", 'set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy $$DESK_LLM_HOST; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; exec python3 stack/cxegress/proxy.py --static --listen 0.0.0.0:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    # each setting becomes the --allow list of its client, split on spaces as desk-gate splits DESK_PUSH_HOSTS (a comma
+    # stops both); `set -f`: a `*.` entry is never a shell glob. A client with no host is left out (no notices: no push)
+    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy $$DESK_LLM_HOST; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; exec python3 stack/cxegress/proxy.py --static --listen 0.0.0.0:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
     tmpfs:
       - /tmp:size=1m
     healthcheck:

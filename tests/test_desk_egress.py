@@ -25,7 +25,7 @@ PSL = cx.psl_list.Suffixes("// test list\ncom\nnet\norg\ntest\n")
 GATE_B, LLM_B, FED_B = "g" * 43, "l" * 43, "f" * 43
 NAMES = {
     "api.model.example.com": [PUBLIC], "fcm.push.example.net": [PUBLIC], "other.example.org": [PUBLIC],
-    "peer.example.org": [PUBLIC],
+    "peer.example.org": [PUBLIC], "a.fcm.push.example.net": [PUBLIC], "push.example.net": [PUBLIC],
     "rfc1918.example.org": ["10.1.2.3"], "loop.example.org": ["127.0.0.1"], "link.example.org": ["169.254.169.254"],
     "cgnat.example.org": ["100.64.1.1"], "ula.example.org": ["fd00::1"], "mapped.example.org": ["::ffff:10.0.0.1"],
     "stack.example.org": ["10.213.7.162"], "own.example.org": ["198.51.100.7"],
@@ -107,6 +107,18 @@ def test_each_client_reaches_only_its_own_hosts():
             assert await w.via("other.example.org", "desk-llm-proxy", LLM_B) == 403
             assert await w.via("peer.example.org", "federation", FED_B) == 200       # any public host
             assert w.connects == [(PUBLIC, 443)] * 3
+    run(go())
+
+
+def test_a_wildcard_push_host_is_exactly_one_label_deep():
+    """`*.push.example.net` reaches fcm.push.example.net only: not the apex, not two labels down (the same rule as
+    desk-gate's, so a notice the gate allows is one desk-egress lets out)."""
+    async def go():
+        async with World() as w:
+            assert await w.via("fcm.push.example.net") == 200
+            assert await w.via("a.fcm.push.example.net") == 403
+            assert await w.via("push.example.net") == 403
+            assert w.connects == [(PUBLIC, 443)]
     run(go())
 
 

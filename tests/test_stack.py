@@ -1859,11 +1859,67 @@ def test_desk_egress_gives_each_client_its_own_bearer_and_hosts():
     eg = SERVICES["desk-egress"]
     cmd = eg["command"][2]
     assert "--static" in cmd and "--control" not in cmd
+    assert cmd.startswith("set -f; ")                                  # a `*.` host is never a shell glob
     assert "--bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy $$DESK_LLM_HOST" in cmd
     assert "--bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS" in cmd
     assert eg["environment"]["DESK_PUSH_HOSTS"] == "${DESK_PUSH_HOSTS:-}"            # a setting, empty by default
     assert sorted(_mounts("desk-egress"))[:2] == ["${DATA_DIR}/circles/keys/desk-gate-desk-egress:/bearers/desk-gate:ro",
                                                   "${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro"]
+
+
+def _egress_argv(tmp_path, env):
+    """desk-egress's own command line, run by sh as compose runs it, with python3 a stub that prints its arguments; the
+    bearer paths point at invented bearers under tmp_path. Its working directory holds a file a shell glob would take."""
+    stub = tmp_path / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "python3").write_text("#!/bin/sh\nprintf '%s\\0' \"$@\"\n")
+    (stub / "python3").chmod(0o755)
+    for client in ("desk-gate", "desk-llm-proxy"):
+        (tmp_path / "bearers" / client).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "bearers" / client / "bearer").write_text(client[-1] * 43)
+    cwd = tmp_path / "app"
+    cwd.mkdir(exist_ok=True)
+    (cwd / "fcm.push.example.org").write_text("")             # what `*.push.example.org`, unquoted, would become
+    eg = SERVICES["desk-egress"]
+    assert eg["command"][:2] == ["sh", "-c"]
+    import subprocess
+    r = subprocess.run(["sh", "-c", eg["command"][2].replace("$$", "$")], cwd=cwd, capture_output=True, check=True,
+                       env={"PATH": f"{stub}:/usr/bin:/bin", "CX_EGRESS_REFUSE": "", **env})
+    argv = r.stdout.decode().split("\0")[:-1]
+    return [a.replace("/bearers/", f"{tmp_path}/bearers/") for a in argv]
+
+
+def test_desk_egress_reads_the_push_hosts_exactly_as_desk_gate_does(tmp_path):
+    """Review High 3 on #131: one DESK_PUSH_HOSTS means the same host list to desk-gate (frontdesk/gate.py
+    push_hosts_of) and to desk-egress (compose's command line run by sh, then the proxy's own parsing): host names or
+    `*.` over one, separated by spaces. A `*.` entry stays itself even where a file name matches it, and a comma stops
+    both rather than letting them read the setting apart."""
+    import gate
+    cx = _load("cxegress_for_stack", "stack/cxegress/proxy.py")
+    llm = {"DESK_LLM_HOST": "api.model.example.com"}
+    for sample in ("fcm.push.example.net *.push.example.org web.push.example.com  updates.push.example.net",
+                   "fcm.push.example.net", " *.push.example.org  ", "a.push.example.net\tb.push.example.net"):
+        want = gate.push_hosts_of(sample)
+        argv = _egress_argv(tmp_path, {"DESK_PUSH_HOSTS": sample, **llm})
+        assert argv[0] == "stack/cxegress/proxy.py", argv
+        args = cx.parse_args(argv[1:])
+        clients = cx.static_clients(args.bearer, args.allow)
+        assert want and clients["desk-gate"][1] == want, sample
+        assert clients["desk-llm-proxy"][1] == ["api.model.example.com"]
+        cx.StaticProxy(clients, "10.213.7", psl=cx.psl_list.Suffixes("// test list\ncom\nnet\norg\n"))
+    # a comma: desk-gate does not start, and desk-egress refuses the same setting
+    for bad in ("fcm.push.example.net,web.push.example.com", "fcm.push.example.net, web.push.example.com"):
+        with pytest.raises(ValueError):
+            gate.push_hosts_of(bad)
+        assert gate.push_hosts_problem({"DESK_PUSH_HOSTS": bad})
+        args = cx.parse_args(_egress_argv(tmp_path, {"DESK_PUSH_HOSTS": bad, **llm})[1:])
+        with pytest.raises(ValueError):
+            cx.StaticProxy(cx.static_clients(args.bearer, args.allow), "10.213.7",
+                           psl=cx.psl_list.Suffixes("// test list\ncom\nnet\norg\n"))
+    # no push hosts: desk-gate is no client of desk-egress at all, and the gate sends no notice
+    assert gate.push_hosts_of("") == [] and re.search(r"^DESK_PUSH_HOSTS=$", EXAMPLE_TEXT, re.M)
+    args = cx.parse_args(_egress_argv(tmp_path, {"DESK_PUSH_HOSTS": "", **llm})[1:])
+    assert set(cx.static_clients(args.bearer, args.allow)) == {"desk-llm-proxy"}
 
 
 def _asker(**kw):
