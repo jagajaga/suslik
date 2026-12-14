@@ -22,7 +22,7 @@ def tick(desk: Desk) -> None:
     now = desk.clock()
     _expire(desk, now)
     v = desk.view()
-    today = desk.today(v.settings.get("home_tz"))
+    today = desk.today(desk.home_tz())
     for m in D.digest_moments(desk, today, v):
         key = f"digest:{m}"
         if m <= now and not desk.db.meta(key):
@@ -117,7 +117,7 @@ def auto_release(desk: Desk, release_at: int) -> list:
         desk.audit.append("message.sent", r["person"], r["id"], {"auto": card["body"]["text"]}, now_ms=desk.clock())
         desk.drop_open(r["id"])
         sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"]})
-    day = desk.today(v.settings.get("home_tz")).isoformat()
+    day = desk.today(desk.home_tz()).isoformat()
     prev = desk.db.meta(f"auto_summary:{day}") or {"day": day, "sent": [], "fell_back": []}
     prev["sent"] += sent
     prev["fell_back"] += fell

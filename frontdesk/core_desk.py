@@ -114,6 +114,16 @@ class Desk:
     def has_genesis(self) -> bool:
         return os.path.exists(os.path.join(self.dir, "anchor", "genesis.cbor"))
 
+    def home_tz(self) -> str | None:
+        """The owner's home zone, from his signed home.set (its content row in log/content/)."""
+        try:
+            sha = self.view().home_sha
+            text = CH.load_content(self.dir, sha) if sha else None
+            tz = json.loads(text).get("tz") if text else None
+            return tz if isinstance(tz, str) else None
+        except (HttpError, CH.ChainError, ValueError, AttributeError, P.ProtoError):
+            return None
+
     def _audit_pub(self) -> str:
         return self.state().audit_pub
 
@@ -820,7 +830,7 @@ class Desk:
             return at
         try:
             from zoneinfo import ZoneInfo
-            z = ZoneInfo(self.view().settings.get("home_tz") or "UTC")
+            z = ZoneInfo(self.home_tz() or "UTC")
         except Exception:
             z = dt.timezone.utc
         t = dt.datetime.fromtimestamp(at / 1000, z)

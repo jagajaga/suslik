@@ -6,8 +6,9 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-INTENT_IDS = ("availability", "whereabouts", "plans", "recommendation", "preference", "status", "meeting_request",
-              "other")
+import render as R
+
+INTENT_IDS = R.INTENTS
 ABOUT_IDS = ("owner", "someone_else", "unclear")
 MAX_PARTS, MAX_SPANS, MAX_SPAN = 3, 3, 80
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")

@@ -7,17 +7,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-INTENTS = ("availability", "whereabouts", "plans", "recommendation", "preference", "status", "meeting_request", "other")
-# Precision ids per intent, coarsest first (§6.3). Protocol identifiers, not words.
-PRECISIONS = {
-    "availability": ("none", "free_busy_day", "free_busy_travel_day", "segments"),
-    "whereabouts": ("none", "country", "city"),
-    "plans": ("none", "free_busy_day", "free_busy_travel_day", "segments"),
-    "meeting_request": ("none", "free_busy_day", "free_busy_travel_day", "segments"),
-    "recommendation": ("none", "quotable"),
-    "preference": ("none", "quotable"),
-    "status": ("none", "quotable"),
-}
+import render as R
+
+# Intent and precision ids are the parser's closed schema, defined once in frontdesk/render.py (§6.3)
+INTENTS = R.INTENTS
+PRECISIONS = {k: v for k, v in R.LADDER.items() if k != "other"}
 TEMPLATE_INTENTS = ("availability", "whereabouts", "plans", "meeting_request")
 QUOTE_INTENTS = ("recommendation", "preference", "status")
 DEFAULT_BUDGETS = {"asks_day": 10, "asks_month": 40, "first_week_day": 5, "first_week_total": 10, "days_ask": 120,

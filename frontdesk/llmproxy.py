@@ -1,0 +1,275 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-llm-proxy (docs/CIRCLES.md §4, §6.3, §16.2): the only holder of the front desk's model key.
+
+It accepts only desk-llm's bearer and builds every provider request itself:
+  - one of three system prompts pinned by hash in the image (frontdesk/prompts/: the parse, and two independent
+    translations), followed by a fixed-format preamble it writes from its own clock, the signed ask's `tz` and `lang`,
+    and the owner's language from a signed `owner.name` record in log/release/;
+  - exactly one user message, byte-equal to a text that carries a valid asker assertion (checked against log/askers/)
+    or an owner `preview` signature (checked against log/approvers/);
+  - the pinned model, fixed limits, thinking off, a structured output for the parse; no tools, no files, no betas.
+It refuses `owner_only` asks, serves at most one parse and two translations per signed text (a hash record on disk,
+pruned at ask_ttl), schema-checks the parse and signs it bound to the text's hash. Its only way out is desk-egress,
+to the provider's host.
+"""
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hashlib
+import http.client
+import json
+import os
+import ssl
+import sys
+import threading
+import time
+
+import assertion as AS
+import chains as CH
+import compkey
+import core_fold as F
+import fdhttp as H
+import parse_schema as PS
+import proto as P
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROMPTS = {"parse": "36163ee90e52a90ecaa9532c34557ad465ccc4a42ab68f33806acc2c1dfb4da2",
+           "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
+           "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f"}
+MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
+PROVIDER_HOST = "api.anthropic.com"
+API_VERSION = "2023-06-01"
+PARSE_MAX_TOKENS, TRANSLATE_MAX_TOKENS = 1024, 2048
+LANGS = ("en", "ru")
+REQUEST_KEYS = {"text_obj", "signature"}
+SIG_KEYS = {"assertion": {"kind", "asker", "assertion", "cred_pub"}, "preview": {"kind", "signed"}}
+
+
+class Refused(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def load_prompts() -> dict:
+    """The pinned prompts, or nothing starts: a prompt that differs from its hash is refused (§16.2)."""
+    out = {}
+    for name, sha in PROMPTS.items():
+        with open(os.path.join(HERE, "prompts", f"{name}.txt"), "rb") as f:
+            raw = f.read()
+        if hashlib.sha256(raw).hexdigest() != sha:
+            raise SystemExit(f"the {name} prompt is not the pinned one")
+        out[name] = raw.decode("utf-8")
+    return out
+
+
+def preamble(today: dt.date, ask: dict, owner_lang: str, target: str | None = None) -> str:
+    lines = [f"Today: {today.isoformat()}", f"Asker's time zone: {ask['tz']}",
+             f"Asker's language tag: {ask['lang']}", f"Owner's language: {owner_lang}",
+             f"Language tags: {', '.join(LANGS)}"]
+    if target:
+        lines.append(f"Target language: {target}")
+    return "\n".join(lines)
+
+
+class Provider:
+    """The one HTTPS client: CONNECT through desk-egress, TLS to the provider's host, POST /v1/messages."""
+
+    def __init__(self, key: str, egress: str | None, egress_bearer: str | None):
+        self.key, self.egress, self.egress_bearer = key, egress, egress_bearer
+
+    def __call__(self, body: dict) -> dict:
+        data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        ctx = ssl.create_default_context()
+        if self.egress:
+            host, _, port = self.egress.rpartition(":")
+            conn = http.client.HTTPSConnection(host, int(port), timeout=60, context=ctx)
+            auth = base64.b64encode(f"desk-llm-proxy:{self.egress_bearer}".encode()).decode()
+            conn.set_tunnel(PROVIDER_HOST, 443, headers={"Proxy-Authorization": f"Basic {auth}"})
+        else:
+            conn = http.client.HTTPSConnection(PROVIDER_HOST, 443, timeout=60, context=ctx)
+        conn.request("POST", "/v1/messages", body=data, headers={
+            "content-type": "application/json", "x-api-key": self.key, "anthropic-version": API_VERSION})
+        r = conn.getresponse()
+        out = json.loads(r.read() or b"{}")
+        if r.status != 200:
+            raise Refused("provider")
+        return out
+
+
+def request_body(system: str, user_text: str, schema: dict | None, max_tokens: int) -> dict:
+    """Exactly these fields; nothing a caller supplies goes in but the signed text."""
+    body = {"model": MODEL, "max_tokens": max_tokens, "system": system,
+            "messages": [{"role": "user", "content": user_text}],
+            "thinking": {"type": "disabled"}, "output_config": {"effort": "low"}}
+    if schema is not None:
+        body["output_config"]["format"] = {"type": "json_schema", "schema": schema}
+    return body
+
+
+def _text(resp: dict) -> str:
+    if resp.get("stop_reason") not in ("end_turn", "max_tokens"):
+        return ""
+    return "".join(b.get("text", "") for b in resp.get("content") or [] if b.get("type") == "text")
+
+
+class Proxy:
+    def __init__(self, circles_dir: str, host: str, provider, state_dir: str, clock=None,
+                 ttl_ms: int = 7 * 86400_000):
+        self.dir, self.host, self.provider, self.ttl_ms = circles_dir, host, provider, ttl_ms
+        self.clock = clock or (lambda: int(time.time() * 1000))
+        self.state_dir = state_dir
+        os.makedirs(state_dir, exist_ok=True)
+        self.prompts = load_prompts()
+        self.priv = compkey.load_or_make(circles_dir, "desk-llm-proxy")
+        self.lock = threading.Lock()
+
+    # -- what it reads: the approvers, askers and release chains, from the genesis
+    def chains(self):
+        try:
+            return CH.verify(self.dir, chains=("approvers", "askers", "release"))
+        except CH.ChainError as e:
+            raise Refused("chains") from e
+
+    def check(self, req) -> tuple[dict, str, str]:
+        """(the canonical ask, its hash, the owner's language), or Refused. Structural: unknown fields refuse."""
+        if not isinstance(req, dict) or set(req) != REQUEST_KEYS:
+            raise Refused("fields")
+        ask, sig = req["text_obj"], req["signature"]
+        try:
+            h = P.ask_sha256(ask)
+        except P.ProtoError as e:
+            raise Refused("ask") from e
+        if len(ask["text"]) > 1000 or not ask["text"].strip():
+            raise Refused("ask")
+        if ask["owner_only"]:
+            raise Refused("owner_only")
+        if not isinstance(sig, dict) or sig.get("kind") not in SIG_KEYS or set(sig) != SIG_KEYS[sig["kind"]]:
+            raise Refused("signature")
+        st = self.chains()
+        now = self.clock()
+        if sig["kind"] == "assertion":
+            v = F.fold(st)
+            a = v.askers.get(sig["asker"])
+            if a is None or a.revoked or a.suspended:
+                raise Refused("asker")
+            if a.creds.get(AS.cred_sha256(sig["cred_pub"])) not in ("pending", "nonce_sent", "confirmed"):
+                raise Refused("credential")
+            try:
+                AS.check(sig["assertion"], ask, sig["cred_pub"], self.host, now, self.ttl_ms)
+            except AS.AssertionError_ as e:
+                raise Refused("assertion") from e
+        else:
+            s = sig["signed"]
+            try:
+                env, leaves = s["env"], s["leaves"]
+                P.check_env(env)
+            except (P.ProtoError, KeyError, TypeError) as e:
+                raise Refused("signature") from e
+            if env["op"] != "preview" or not isinstance(leaves, list) or len(leaves) != 1:
+                raise Refused("signature")
+            item = leaves[0]
+            leaf = item.get("leaf") if isinstance(item, dict) else None
+            if not isinstance(leaf, dict) or set(leaf) != {"t", "salt", "sha256"} or leaf["t"] != "text" \
+                    or leaf["sha256"] != h:
+                raise Refused("signature")
+            signer = st.approvers.get(env["key"])
+            if signer is None or not st.key_valid(env["key"]) or env["heads"]["approvers"] not in \
+                    st.positions["approvers"] or not P.verify_leaf(env, leaf, item.get("index"), item.get("path"),
+                                                                   s.get("sig", ""), signer.pub):
+                raise Refused("signature")
+            if not now - self.ttl_ms <= env["ts"] <= now + 5 * 60_000:
+                raise Refused("old")
+        owner_lang = "en"
+        for rec in st.records["release"]:
+            if rec.op == "owner.name" and isinstance(rec.body.get("lang"), str):
+                owner_lang = rec.body["lang"]
+        return ask, h, owner_lang
+
+    # -- one parse and two translations per signed text, kept as hashes only
+    def _served(self, h: str) -> str:
+        return os.path.join(self.state_dir, f"{h}.json")
+
+    def claim(self, h: str) -> None:
+        with self.lock:
+            p = self._served(h)
+            if os.path.exists(p):
+                raise Refused("served")
+            CH.write_atomic(p, json.dumps({"at": self.clock()}).encode())
+
+    def prune(self) -> None:
+        cut = self.clock() - self.ttl_ms
+        for n in os.listdir(self.state_dir):
+            p = os.path.join(self.state_dir, n)
+            try:
+                with open(p, encoding="utf-8") as f:
+                    if json.load(f)["at"] < cut:
+                        os.unlink(p)
+            except (OSError, ValueError, KeyError):
+                continue
+
+    def parse(self, req) -> dict:
+        ask, h, owner_lang = self.check(req)
+        self.claim(h)
+        try:
+            from zoneinfo import ZoneInfo
+            z = ZoneInfo(ask["tz"])
+        except Exception:
+            z = dt.timezone.utc
+        today = dt.datetime.fromtimestamp(self.clock() / 1000, z).date()
+        system = self.prompts["parse"] + "\n\n" + preamble(today, ask, owner_lang)
+        p = PS.fallback(owner_lang)
+        try:
+            out = json.loads(_text(self.provider(request_body(system, ask["text"], PS.json_schema(LANGS),
+                                                              PARSE_MAX_TOKENS))))
+            p = PS.check(out, len(ask["text"]), LANGS)
+        except (Refused, ValueError, PS.SchemaError, TypeError, AttributeError):
+            pass
+        translations = []
+        if ask["lang"] != owner_lang:
+            for name in ("translate_a", "translate_b"):
+                sysp = self.prompts[name] + "\n\n" + preamble(today, ask, owner_lang, target=owner_lang)
+                try:
+                    t = _text(self.provider(request_body(sysp, ask["text"], None, TRANSLATE_MAX_TOKENS)))
+                except Refused:
+                    t = ""
+                if t:
+                    translations.append({"lang": owner_lang, "text": t[:4000]})
+        obj = {"v": 1, "k": "parse", "ask_sha256": h, "parse": p, "translations": translations, "model": MODEL,
+               "at": self.clock()}
+        return compkey.sign_obj(self.priv, "desk-llm-proxy", "parse", obj)
+
+
+def router(proxy: Proxy) -> H.Router:
+    r = H.Router()
+
+    def parse(req):
+        try:
+            return 200, proxy.parse(req["body"])
+        except Refused as e:
+            raise H.HttpError(403 if e.code != "served" else 409, e.code) from e
+    r.add("POST", "/v1/parse", parse)
+    return r
+
+
+def main() -> None:
+    d = H.env("CIRCLES_DIR", "/circles")
+    key = os.environ.get("DESK_LLM_API_KEY", "")
+    if not key:
+        raise SystemExit("DESK_LLM_API_KEY is not set")
+    egress = os.environ.get("DESK_EGRESS")
+    eb = H.read_bearer(os.path.join(d, "keys", "desk-llm-proxy-desk-egress", "bearer")) if egress else None
+    proxy = Proxy(d, H.env("ASKER_HOST", ""), Provider(key, egress, eb), H.env("PROXY_STATE", "/state"),
+                  ttl_ms=int(os.environ.get("ASK_TTL_DAYS", "7")) * 86400_000)
+    host, port = H.listen_addr(H.env("PROXY_LISTEN", "0.0.0.0:8792"))
+    H.serve(router(proxy), host, port, H.read_bearer(os.path.join(d, "keys", "desk-llm-desk-llm-proxy", "bearer")),
+            "desk-llm-proxy")
+    H._log("desk-llm-proxy: listening")
+    while True:
+        time.sleep(3600)
+        proxy.prune()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

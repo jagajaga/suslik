@@ -421,7 +421,7 @@ def digest_moments(desk: Desk, day: dt.date, v: F.View) -> list:
     times = times or ["09:00", "19:00"]
     try:
         from zoneinfo import ZoneInfo
-        z = ZoneInfo(v.settings.get("home_tz") or "UTC")
+        z = ZoneInfo(desk.home_tz() or "UTC")
     except Exception:
         z = dt.timezone.utc
     out = []
@@ -437,7 +437,7 @@ def digest_moments(desk: Desk, day: dt.date, v: F.View) -> list:
 def digest(desk: Desk) -> dict:
     v = desk.view()
     now = desk.clock()
-    today = desk.today(v.settings.get("home_tz"))
+    today = desk.today(desk.home_tz())
     moments = digest_moments(desk, today, v) + digest_moments(desk, today + dt.timedelta(days=1), v)
     last = max([m for m in moments if m <= now], default=None)
     nxt = min([m for m in moments if m > now], default=None)
@@ -461,12 +461,14 @@ def digest(desk: Desk) -> dict:
         d = os.path.join(desk.dir, "digest", sub)
         if os.path.isdir(d):
             for n in sorted(os.listdir(d))[:200]:
+                if not n.endswith(".cbor"):
+                    continue
                 try:
-                    with open(os.path.join(d, n), encoding="utf-8") as f:
-                        q = json.load(f)
-                    questions.append({"id": n.rsplit(".", 1)[0], "from": src, "item": q.get("item"),
-                                      "sealed": q.get("sealed")})
-                except (OSError, ValueError, AttributeError):
+                    with open(os.path.join(d, n), "rb") as f:
+                        q = P.dcbor_decode(f.read(1 << 20))
+                    questions.append({"id": n[:-5], "from": src,
+                                      "item": {k: q[k] for k in ("obj", "sig", "by")}, "sealed": q["sealed"]})
+                except (OSError, P.ProtoError, KeyError, TypeError):
                     continue
     return {"at": last // 1000 if last else None, "next_at": nxt // 1000 if nxt else None,
             "release_at": (last + 45 * 60_000) // 1000 if last else None, "ready": ready,

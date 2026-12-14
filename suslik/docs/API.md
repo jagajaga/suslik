@@ -1125,6 +1125,8 @@ GET /api/v1/asks/digest → {
   "lines": [{"id": "expiring" | "no_draft" | "held" | "unsorted", "text": "<one sentence>"}],
   "expiring": ["cd_…"],
   "questions": [{"id", "from": "day-signer" | "desk-export", "item": {"obj", "sig", "by"}, "sealed": "<base64url>"}],
+  // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9; the app signs the `change`
+  // leaf inside the opened question verbatim (calendar.classify, calendar.seen, trip.confirm)
   "marks": [{"obj", "sig", "by"}],
   "summary": null | AutoSummary }
 ```
@@ -1360,9 +1362,9 @@ otherwise the route named above.
 | changes | `approver.name` | `approver:<key>` | `{key, name_sha}` | `POST /approvers`, C |
 | changes | `hold.lift` | `hold:<pe>` | `{person}` | `…/release-hold` |
 | changes | `settings.set` | `settings:<key>` | `{key: "digest" \| "quiet" \| "delivery", value}` | C |
-| changes | `home.set` | `home` | `{sha}` (content: `{tz, days}` as JSON text: home zone, segments per weekday) | C |
-| changes | `calendar.classify` | `calendar:<id>` | `{calendar, class: "mine" \| "shared" \| "not_mine"}` | C |
-| changes | `calendar.seen` | `seen` | `{items: [[event id, updated, sha256]]}` (the exact list shown) | C |
+| changes | `home.set` | `home` | `{sha}` (content, JSON text: `{"tz": "<IANA>", "days": [7 entries, Monday first, each [[from, to], [from, to], [from, to]] in hours (a number or "HH:MM")]}`: the home zone and the morning, afternoon and evening of each weekday; a missing or malformed entry falls back to 08–13, 13–18, 18–23) | C |
+| changes | `calendar.classify` | `calendar:<calendar>` | `{calendar, class: "mine" \| "shared" \| "not_mine"}`, `calendar` = hex sha256 of the calendar's id (no address in the log) | C (the leaf inside the sealed digest answer, signed verbatim) |
+| changes | `calendar.seen` | `seen` | `{items: [[event id, updated, event_sha]]}`, a seen deletion `[event id, "", ""]` (the exact list shown) | C (the leaf inside the sealed digest answer, signed verbatim) |
 | changes | `slot.accept` | `slot:<ask>` | `{ask, sha}` (content: `{start, minutes, tz}` as JSON text, salted; `tz` the asker's zone) | decisions (meeting Accept) |
 
 `Budgets = {asks_day, asks_month, first_week_day, first_week_total, days_ask, days_month, quotes_week, repeat_days,
