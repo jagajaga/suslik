@@ -35,7 +35,22 @@
   "/srv/bot/bot-data/backups/restic-cache",
   "/srv/bot/data/memgraph",
   "*.lock",
-  ".~lock.*"
+  ".~lock.*",
+  "/srv/bot/data/circles/core-open",
+  "/srv/bot/data/circles/check-in",
+  "/srv/bot/data/circles/check-out",
+  "/srv/bot/data/circles/release",
+  "/srv/bot/data/circles/release-head",
+  "/srv/bot/data/circles/days",
+  "/srv/bot/data/circles/days-head",
+  "/srv/bot/data/circles/calendar",
+  "/srv/bot/data/circles/registry",
+  "/srv/bot/data/circles/queue",
+  "/srv/bot/data/circles/digest",
+  "/srv/bot/data/circles/log/names",
+  "/srv/bot/data/circles/marks",
+  "/srv/bot/data/circles/keys",
+  "/srv/bot/data/circles/bearer"
  ],
  "samples": [
   [
@@ -76,7 +91,8 @@
   "/home/example/meetings/data",
   "/srv/bot/telegram-backup",
   "/srv/bot/whatsapp-importer-data",
-  "/srv/bot/bot-data"
+  "/srv/bot/bot-data",
+  "/srv/bot/data/circles"
  ],
  "writer_jobs": [
   "telegram-incremental",

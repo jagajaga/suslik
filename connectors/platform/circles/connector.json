@@ -1,0 +1,15 @@
+{
+  "id": "circles", "kind": "platform", "version": 1, "title": "Circles",
+  "blurb": "The front desk: its signed logs, policy and published keys. What is rebuilt, open, private or a mark stays out.",
+  "icon": {"sf": "person.3", "material": "groups"},
+  "stores": [{"name": "circles", "what": "The front desk's directories, one writer each", "at": "data:circles"}],
+  "backup": {"stores": ["circles"], "consistency": "sqlite", "schedule": "daily",
+             "exclude": [{"store": "circles", "glob": "core-open"}, {"store": "circles", "glob": "check-in"},
+                         {"store": "circles", "glob": "check-out"}, {"store": "circles", "glob": "release"},
+                         {"store": "circles", "glob": "release-head"}, {"store": "circles", "glob": "days"},
+                         {"store": "circles", "glob": "days-head"}, {"store": "circles", "glob": "calendar"},
+                         {"store": "circles", "glob": "registry"}, {"store": "circles", "glob": "queue"},
+                         {"store": "circles", "glob": "digest"}, {"store": "circles", "glob": "log/names"},
+                         {"store": "circles", "glob": "marks"}, {"store": "circles", "glob": "keys"},
+                         {"store": "circles", "glob": "bearer"}]}
+}
