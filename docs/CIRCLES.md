@@ -2094,7 +2094,13 @@ Writes that change what can leave are signed; the `op` is in brackets.
 | `POST /api/v1/circles/people`, `POST /api/v1/askers/invites`, `GET /api/v1/askers`, `POST /api/v1/askers/:id/nonce`, `POST /api/v1/askers/:id/confirm`, `DELETE /api/v1/askers/:id[?device=]`, `POST /api/v1/askers/reinvite-all` | new people; invites with their states (`asker.invite`); the confirmation nonce and code (`asker.confirm`); revoke (`asker.revoke`); re-invite |
 | `GET /api/v1/circles/people/:id/asks` | this person's sealed history |
 | `GET /api/v1/approvers`, `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:id`, `GET /api/v1/approvers/recovery`, `POST /api/v1/approvers/recovery/rotate` | approver keys (`approver.add`, `approver.revoke`); the recovery blob; `recovery.rotate` |
-| `POST /api/v1/peers/invites`, `POST /api/v1/peers/accept`, `GET /api/v1/peers`, `GET /api/v1/peers/:fp/safety`, `POST /api/v1/peers/:fp/verify`, `DELETE /api/v1/peers/:fp`, `POST /api/v1/peers/welcomes/:id/accept`, `POST /api/v1/peers/:fp/endpoint/accept` | phase 4 (`peer.*`) |
+| `POST /api/v1/peers/invites`, `POST /api/v1/peers/accept`, `GET /api/v1/peers`, `GET /api/v1/peers/:fp/safety`, `POST /api/v1/peers/:fp/verify`, `DELETE /api/v1/peers/:fp` | phase 4: pairing (`peer.invite`, `peer.accept`), safety numbers, verifying (`peer.verify`), removing (`peer.remove`) |
+| `POST /api/v1/peers/:fp/bind` | the inviting side says whose Suslik paired with it, after the `paired` card (`asker.peer`, with `person.name` for a new person); section 10.4 |
+| `GET /api/v1/peers/cards`, `POST /api/v1/peers/cards/:id/dismiss` | federation's own cards (`paired`, `rejoin`, `restored`, `quarantined`, `removed`, `epoch_mismatch`, `endpoint.moved`, `keypackage.request`); dismissing one is unsigned, since it only hides the card |
+| `POST /api/v1/peers/rejoin`, `POST /api/v1/peers/rejoin/accept` | rejoin after a restore: the restored side asks (`peer.rejoin`), the hub's owner takes it back (`peer.add`); section 10.7. A rejoin Welcome is accepted only for a group this side asked to rejoin |
+| `POST /api/v1/peers/revocation` | the pre-signed revocation, wrapped to this device's key-agreement key (`peer.revocation {agree_pub}`, an approval that is never appended); section 10.7 |
+| `POST /api/v1/peers/:fp/endpoint/accept` | accept a peer's verified `endpoint.moved` statement (`peer.endpoint {peer, endpoint, statement_sha256}`, checked by fed-signer); until then the old endpoint is kept. Not yet built: until it is, a moved peer is reachable only by pairing again |
+| `POST /api/v1/peers/welcomes/:id/accept` | a Welcome to someone else's group: phase 4b, with circle groups. Until then every group is one-to-one with the inviter as hub, and any other Welcome is dropped |
 | `GET /api/v1/circles-settings`, `PATCH /api/v1/circles-settings` | display name, calendars, segments, trips, digest times, the asker host before the first invite (`asker_host.set`, signed), the urgent circle, quiet hours, delivery, wording (`circles.settings`). Trip lead days and budgets are per circle and per person, under the circle and person routes |
 
 **Features.** Front-desk person ids live under `/api/v1/circles/people/`, apart from the registry ids that
@@ -2108,7 +2114,8 @@ action:
 - **Askers:** `askers.invite`, `askers.confirm`, `askers.revoke`, `askers.reinvite`, `askers.list`, `people.asks_history`;
 - **Approvers:** `approvers.manage`, `approvers.recovery`, `circles.stop_all` (Settings ▸ Circles and the probe-alert
   item), `asks.undo`, `logs.verify`;
-- **Peers:** `peers.pair`, `peers.verify`, `peers.welcome`, `peers.endpoint`, `peers.ask`, `peers.remove`.
+- **Peers:** `peers.pair`, `peers.verify`, `peers.ask`, `peers.remove`, `peers.rejoin`, `peers.revoke`; `peers.endpoint`
+  once its route is built, and `peers.welcome` in phase 4b.
 
 The app's direct calls (`/v1/narrow` on the asker host and on `/federation/v1`, and peers' `/notice`) need a new
 `direct` field in `suslik/features.yml`, with `suslik/scripts/features.py` taught to check it, and are recorded in
