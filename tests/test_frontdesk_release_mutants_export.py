@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The release path's mutants that tests/test_frontdesk_export.py must catch (tests/frontdesk_mutants.py): each breaks one
+rule in a copy of frontdesk/, and the named tests must then fail (docs/CIRCLES.md §16.1 "Release", "Calendar",
+"Trips"; §16.3 "Hidden data", "draft-check")."""
+from frontdesk_mutants import harness
+
+TESTS = "test_frontdesk_export.py"
+
+# (what breaks, file, text, replacement, the test nodes that must fail)
+MUTANTS = [
+    ("desk-export quotes someone else's name", "export.py",
+     "            if not CN.is_canonical(text, (owner_lang,)) or check.names_someone(text):",
+     "            if not CN.is_canonical(text, (owner_lang,)):",
+     ["test_a_text_that_names_someone_else_is_never_exported"]),
+    ("a changed fact is still exported", "export.py",
+     '        if text is None or hashlib.sha256(text.encode("utf-8")).hexdigest() != m["sha256"]:',
+     "        if text is None:", ["test_a_run_signs_rows_the_sender_accepts"]),
+    ("desk-export guesses without the registry", "export.py",
+     '        raise RD.NotReady("the registry snapshot cannot be read") from e',
+     '        registry = {"owner": [], "others": []}', ["test_a_run_signs_rows_the_sender_accepts"]),
+    ("desk-export keeps a quote after a contour merge", "export.py",
+     '            if not rel.marks_hold(m["contours"], m["seq"]):\n                continue',
+     "            if False:\n                continue", ["test_a_contour_change_drops_marked_quotes_from_the_export"]),
+    ("desk-export's head is not published to release-head/", "export.py",
+     'RD.write_json(os.path.join(circles_dir, "release-head", "head.json")',
+     'RD.write_json(os.path.join(circles_dir, "release", "head.json")',
+     ["test_the_head_is_published_where_desk_gate_reads_it"]),
+    # ---- review of #130: desk-export and draft-check
+    ("desk-export runs without the graph", "export.py", '        raise RD.NotReady("the graph is not configured")',
+     "        pass", ["test_without_the_graph_nothing_is_exported_or_lapsed"]),
+    ("desk-export lapses every fact when the graph is down", "export.py",
+     '        raise RD.NotReady("the graph cannot be read") from e', "        others, owner, facts = set(), set(), {}",
+     ["test_without_the_graph_nothing_is_exported_or_lapsed"]),
+    ("desk-export quotes a fact without quotable_ok", "export.py", 'not rel.contour_ok(c, kind == "fact")',
+     "not rel.contour_ok(c)", ["test_a_fact_needs_a_contour_that_allows_quoting_facts"]),
+    ("desk-export ignores receivers", "export.py",
+     '            if not rel.receives(person, m["receivers"], m["seq"]):\n                continue',
+     "            if False:\n                continue", ["test_receivers_contours_and_hidden_characters"]),
+    ("desk-export reads separate storage without the keyring", "export.py",
+     "            if any(c in separate for c in m[\"contours\"]) and keyring is None:", "            if False:",
+     ["test_separate_storage_needs_the_keyring_and_a_refusal_is_skipped"]),
+    ("desk-export trusts a statement's content without its hash", "export.py",
+     "    if P.hx(raw) != h:\n        return None", "    if False:\n        return None",
+     ["test_a_statement_whose_content_file_was_changed_is_not_exported"]),
+]
+
+test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)
