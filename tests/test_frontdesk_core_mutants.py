@@ -415,6 +415,11 @@ MUTANTS = [
      'a.creds.setdefault(cred, "pending")', REVIEW, "reinvite"),
     ("a re-invite forgets the revoked devices", "core_fold.py", "            a.creds, a.nonces = old.creds, old.nonces",
      "            a.nonces = old.nonces", REVIEW, "reinvite"),
+    # a cred_sha256 that is not 64 lowercase hex names no device (proto.cred_ok, PROTOCOL.md §4)
+    ("a device record with no key hash folded", "core_fold.py", "        if not P.cred_ok(cred):   # names no device",
+     "        if False:   # names no device", REVIEW, "names_no_device"),
+    ("a revoke with no key hash taken as one device's", "core_fold.py",
+     'if P.cred_ok(cred) and a.channel != "peer":', 'if cred and a.channel != "peer":', REVIEW, "names_no_device"),
     # the shared askers-fold vector (frontdesk/vectors/askers-fold.json) catches each fold rule on its own
     ("the shared fold: a re-invite lifts a suspension", "core_fold.py", "            a.suspended = old.suspended",
      "            pass", REVIEW, "shared_vector"),
@@ -451,7 +456,7 @@ MUTANTS = [
     ("the shared fold: a device under two askers is cut off for one only", "core_fold.py",
      "            for other in named:", "            for other in [aid]:", REVIEW, "shared_vector"),
     ("the shared fold: a peer keeps working after a device revoke", "core_fold.py",
-     '        if cred and a.channel != "peer":', "        if cred:", PEERS, "device_revoke_on_a_peer"),
+     '        if P.cred_ok(cred) and a.channel != "peer":', "        if P.cred_ok(cred):", PEERS, "device_revoke_on_a_peer"),
     ("the proxy takes a device named under a second asker", "core_fold.py", "        if len(named) > 1:",
      "        if False:", LLM, "second_asker"),
     ("desk-core signs a device revoke for a peer asker", "core_routes.py",

@@ -288,7 +288,7 @@ class Desk:
         for r in recs:
             if r.op in ("asker.revoke", "asker.invite"):     # a revoked device, or an asker invited anew: unflagged
                 cred = r.body.get("cred_sha256") if r.op == "asker.revoke" else None
-                creds = [cred] if cred else [x["cred_sha"] for x in self.db.q(
+                creds = [cred] if P.cred_ok(cred) else [x["cred_sha"] for x in self.db.q(
                     "SELECT cred_sha FROM creds WHERE asker=?", r.body.get("asker"))]
                 for c in creds:
                     self.db.x("DELETE FROM copied WHERE cred_sha=?", c)

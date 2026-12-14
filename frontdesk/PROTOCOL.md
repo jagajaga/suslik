@@ -190,6 +190,9 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   - A device (`cred_sha256`) that `asker.pending`, `asker.nonce` or `asker.confirm` names under two different askers
     is revoked under both, whichever came first, and stays revoked. One asker's key registered again through
     another's link never counts as confirmed for either.
+  - A `cred_sha256` that is not exactly 64 lowercase hex (`proto.cred_ok`: not empty, not uppercase, no trailing
+    newline, a string) names no device. An `asker.pending`, `asker.nonce` or `asker.confirm` carrying one changes
+    nothing; an `asker.revoke` carrying one revokes the whole asker (`vectors/askers-fold.json`).
   - A peer asker has no devices: an `asker.revoke` naming one revokes the whole peer, as federation reads it.
     desk-core's `DELETE /askers/:id?device=` refuses one for a peer asker (`peer_device`).
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.

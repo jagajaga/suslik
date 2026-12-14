@@ -1042,7 +1042,7 @@ def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     assert suspended() is False
 
 
-ASKERS_FOLD_SHA256 = "ce683cc7bfb6740d2e6d06de185e312bbccdd423dff1ffbed376b78d71e57897"
+ASKERS_FOLD_SHA256 = "4388dcb74c054f9724e8257eb32945a570d7c224928c4f4614e5c4235452246c"
 
 
 def test_the_askers_fold_is_the_shared_vector(tmp_path):
@@ -1067,6 +1067,55 @@ def test_the_askers_fold_is_the_shared_vector(tmp_path):
         got = F.fold(CH.verify(d)).askers
         assert {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": v.creds}
                 for a, v in got.items()} == step["askers"], step["what"]
+
+
+BAD_CREDS = ("", "x", "D1" * 32, "d1" * 31 + "d", "d1" * 32 + "\n", " " + "d1" * 32, "g" * 64, 7, None,
+             ["d1" * 32], b"d1" * 32)
+
+
+def test_a_cred_that_is_not_64_lowercase_hex_names_no_device():
+    """PROTOCOL.md §4, proto.cred_ok: a `cred_sha256` that is not exactly 64 lowercase hex names no device. In
+    desk-core's fold (core_fold) and the senders' (sender._fold_asker) alike, an asker.pending, asker.nonce or
+    asker.confirm carrying one changes nothing, and an asker.revoke carrying one revokes the whole asker."""
+    from types import SimpleNamespace
+
+    import core_fold as F
+    import proto as P
+    import sender as SD
+    assert P.cred_ok("d1" * 32) and P.cred_ok("0123456789abcdef" * 4)
+    assert not any(P.cred_ok(c) for c in BAD_CREDS)
+    aid, good = "as_" + "M" * 8, "d1" * 32
+
+    def rec(op, body):
+        return SimpleNamespace(op=op, body={"asker": aid, **body}, leaf={"op": op, "obj": aid}, in_batch=False, seq=1)
+    invite = rec("asker.invite", {"person": "pe_" + "M" * 8, "token_sha256": "ab" * 16})
+    pending = rec("asker.pending", {"cred_sha256": good})
+
+    def core(recs):
+        v = F.View()
+        for r in recs:
+            F._askers(v, r)
+        a = v.askers[aid]
+        return {"revoked": a.revoked, "creds": dict(a.creds)}
+
+    def senders(recs):
+        askers, named = {}, {}
+        for r in recs:
+            SD._fold_asker(askers, named, r)
+        return {"revoked": askers[aid]["revoked"], "creds": dict(askers[aid]["creds"])}
+    for fold in (core, senders):
+        base = [invite, pending]
+        before = fold(base)
+        assert before == {"revoked": False, "creds": {good: "pending"}}
+        for bad in BAD_CREDS:
+            for op in ("asker.pending", "asker.nonce", "asker.confirm"):
+                assert fold([*base, rec(op, {"cred_sha256": bad})]) == before, (fold.__name__, op, bad)
+            body = {} if bad is None else {"cred_sha256": bad}
+            assert fold([*base, rec("asker.revoke", body)]) == {"revoked": True, "creds": {good: "revoked"}}, \
+                (fold.__name__, bad)
+        # the well-formed cred still names its device: one device revoked, the asker kept
+        assert fold([*base, rec("asker.revoke", {"cred_sha256": good})]) == {"revoked": False,
+                                                                            "creds": {good: "revoked"}}
 
 
 def test_a_device_named_under_a_second_asker_is_cut_off_for_both(kit):
