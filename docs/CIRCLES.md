@@ -1188,7 +1188,10 @@ payload = { "id": "<hex>", "op": "asks.decide", "ts": <ms>, "nonce": "<…>", "k
 // the signature is over H("suslik-decide-v1" ‖ C ‖ heads.approvers ‖ root), where
 // C = H(deterministic CBOR of {salt128, op, ts, nonce, key, ctr, the other heads}). Per-decision fields (check,
 // card_sha256) live in each salted leaf, so a sender learns only its own decision's. Senders get the opening of C; the asker page gets only
-// C, so it learns neither when the owner signed nor how often. Approver-chain records commit their timestamps the same way.
+// C, so it learns neither when the owner signed nor how often. Every chain record, genesis included, commits its time
+// and counter the same way: a chain head, and the genesis fingerprint, are hashes of the committed form, and only the
+// signers' own readers hold the opening. The page therefore takes every revocation in a pending recovery.rotate as
+// already in force.
 // Each decision is two leaves: a page leaf {salt, ask_sha256, body_sha256, to, heads.approvers}, the only one the
 // asker page receives, and a sender leaf with the rest (preview, check, card, widen, the held confirmation `second`).
 // The tree is padded to a fixed depth, so a path does not reveal the batch size.
