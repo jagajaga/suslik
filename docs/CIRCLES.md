@@ -1134,6 +1134,9 @@ tie-break.
 - **Against the log.** The writer refuses a record more than 5 seconds older than the newest `ts` in `log/approvers/`,
   with `422 ts_order`, the server time and that newest `ts`. Every time rule reads the later of the record's `ts` and
   that newest one.
+- **Settled stays settled.** The writer applies each time rule twice, at the record's `ts` and at its own clock. If the
+  two give different outcomes, it refuses the record with `422 clock`. So a cancel signed a millisecond before a change
+  was due, and sent after it, is refused rather than undoing a settled change.
 - **Replay** checks only the order rule, with the same 5 seconds. It cannot know the server's clock at write time, so a
   record written in time is still taken when a log is replayed later.
 - **Apps sign an approver change when they send it**, and never queue a signed one. After a `clock` refusal the app
