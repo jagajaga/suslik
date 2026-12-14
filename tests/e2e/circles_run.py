@@ -159,7 +159,10 @@ def _compose_env(e: dict) -> dict:
             "COMPOSE_PROJECT_NAME": e["project"], "DATA_DIR": f"{w}/data", "STATE_DIR": f"{w}/state",
             "PROJECT_ROOT": ROOT, "VAULT_HOST_DIR": f"{w}/vault", "DOCKER_GID": str(os.getgid()),
             "PUID": str(os.getuid()), "PGID": str(os.getgid()), "STACK_NET": NET, "IMAGE_PREFIX": "circles-e2e",
-            "IMAGE_TAG": e["tag"], "ASKER_PUBLIC_NAME": "ask.example.org", "DESK_PUSH_HOSTS": "", "OWNER_TZ": "UTC"}
+            "IMAGE_TAG": e["tag"], "ASKER_PUBLIC_NAME": "ask.example.org", "DESK_PUSH_HOSTS": "", "OWNER_TZ": "UTC",
+            # compose interpolates every service, run or not, so each ${NAME:?} needs a value; the graph is never
+            # started, so its password is an invented placeholder
+            "NEO4J_PASSWORD": "e2e-placeholder-not-a-password"}
 
 
 def _compose(e: dict) -> list[str]:
