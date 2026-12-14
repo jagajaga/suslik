@@ -58,13 +58,16 @@ MIN_TABLE_LETTERS = 16
 # Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
 ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
-    ("scripts/stack-init.py", "CIRCLES_BASE_DIRS"): "file-system names: phase 1's circles directories, their modes and whether they are backed up",
+    ("scripts/stack-init.py", "CIRCLES_BASE_DIRS"): "file-system names: the circles directories of every installation (phases 1 and 5), their modes and whether they are backed up",
     ("suslik/src/contours.js", "WORDS"): "interface text: the words of the Contours screens, by key",
     ("suslik/src/contours.js", "texts"): "interface text: a page's sentence per state (the state ids are the API's)",
     ("suslik/src/contours.js", "answer"): "the API's ids of the owner's answers to the review",
     ("graph-tools/contours.py", "<module>"): "the protocol ids of why an item is unsorted (never shown; the gateway words them)",
     ("graph-tools/contours.py", "tally.per"): "the JSON field names of the per-contour counts",
     ("graph-tools/contour_label.py", "PROPOSE_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
+    ("graph-tools/contour_seal.py", "Sealer._pass.stats"): "the JSON field names of a sealing pass's counts",
+    ("suslik/src/task-profiles.js", "PROFILES"): "the protocol ids of the task lines (docs/CIRCLES.md §12b), never shown",
+    ("suslik/src/task-profiles.js", "WORDS"): "interface text: the words of the task-profile screen, by key",
     ("frontdesk/proto.py", "CHAINS"): "protocol ids: the names of the four signed chains (frontdesk/PROTOCOL.md)",
     ("frontdesk/proto.py", "COMPONENTS"): "protocol ids: the components whose keys sign (frontdesk/PROTOCOL.md)",
     ("frontdesk/proto.py", "ENV_KEYS"): "a wire format's field names: the signed envelope",

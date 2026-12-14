@@ -73,6 +73,20 @@ services:
     oom_score_adj: 1000
     cpus: 1
 
+  # The keyring (SUSLIK_KEYRING=on; docs/CIRCLES.md §11): this instance's own, with its own master key and sealed
+  # store in this instance's DATA_DIR. The kernel picks it first if memory runs out.
+  keyring:
+    oom_score_adj: 1000
+
+  # contour-seal (scripts/experimental.py seal): copy and check only. The graph here is the main instance's snapshot,
+  # read-only: nothing is ever deleted or re-encrypted in it, and graph-tools masks the sealed items instead.
+  contour-seal:
+    environment:
+      GRAPH_READ_ONLY_COPY: "1"
+    mem_limit: 512m
+    memswap_limit: 512m
+    oom_score_adj: 1000
+
   openclaw-gateway: *off
   graphiti-mcp: *off
   graphiti-proxy: *off

@@ -55,6 +55,7 @@ class Contour:
     rank: int = 0
     never_out: bool = False
     quotable_ok: bool = False
+    separate_storage: bool = False  # phase 5: kept encrypted under its own key (docs/CIRCLES.md §11)
     created_seq: int = 0
     origin: str = "add"            # proposal | add | split | merge: a split's children do not queue every item
     deleted: bool = False
@@ -120,7 +121,8 @@ def defs_from(raw: dict) -> Defs:
         d.contours[c["id"]] = Contour(
             id=c["id"], name=str(c.get("name") or ""), description=str(c.get("description") or ""),
             version=int(c.get("version") or 1), rank=int(c.get("rank") or 0), never_out=bool(c.get("never_out")),
-            quotable_ok=bool(c.get("quotable_ok")), created_seq=int(c.get("created_seq") or 0),
+            quotable_ok=bool(c.get("quotable_ok")), separate_storage=bool(c.get("separate_storage")),
+            created_seq=int(c.get("created_seq") or 0),
             origin=str(c.get("origin") or "add"), deleted=bool(c.get("deleted")), merged_into=c.get("merged_into"))
     d.floors = {str(k): list(v or []) for k, v in (raw.get("floors") or {}).items()}
     for o in raw.get("overrides") or []:

@@ -704,10 +704,17 @@ def proto_constant(name: str) -> str:
 
 
 OPEN_DIR = proto_constant("OPEN_DIR")
-# phase 1's directories, on every installation (make_circles_dirs): (path, mode, backed up). bearer/ is a token the
-# gateway makes again; the rest is the owner's.
+# the directories on every installation (make_circles_dirs): (path, mode, backed up). Phase 1's: bearer/ is a token
+# the gateway makes again; the rest is the owner's. Phase 5 (§11): keyring/ (the keyring's master key and sealed keys,
+# 700, only it mounts), keyring-sock/<caller>/ (a Unix socket and its token per caller; each caller mounts only its
+# own), sealed/ (contour-seal's store), and the keyring's own key, published key and marks as a reader of the owner's
+# chains. keys/ and marks/ are not backed up, as for the front desk's (CIRCLES_DIRS).
 CIRCLES_BASE_DIRS = (("", 0o755, True), ("core", 0o700, True), ("defs", 0o755, True), ("labels", 0o755, True),
-                     ("bearer", 0o750, False))
+                     ("bearer", 0o750, False),
+                     ("keyring", 0o700, True), ("keyring-sock", 0o750, True), ("keyring-sock/graph-tools", 0o750, True),
+                     ("keyring-sock/contour-seal", 0o750, True), ("sealed", 0o750, True), ("anchor", 0o755, True),
+                     ("log", 0o755, True), ("pub", 0o755, True), ("pub/keyring", 0o755, True), ("keys", 0o700, False),
+                     ("keys/keyring", 0o700, False), ("marks", 0o755, False), ("marks/keyring", 0o700, False))
 # circles' directories beyond phase 1's, and who writes each (the circles design, §4): (path, mode, backed up). Every
 # one belongs to the installation's user, as the services that write them run as PUID (desk-llm, which writes nothing,
 # runs as nobody with the installation's group and reads only its bearer's directory). Reader-only directories are

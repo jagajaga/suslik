@@ -33,6 +33,7 @@ updates:
     directories:
       - /graphiti/memgraph
       - /graph-tools
+      - /keyring
       - /embedder
       - /graph-ui
       - /media-proxy
@@ -91,6 +92,7 @@ updates:
     directories:
       - /
       - /graph-tools
+      - /keyring
       - /embedder
       - /graph-ui
       - /whatsapp-importer

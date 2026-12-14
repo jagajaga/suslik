@@ -1689,8 +1689,13 @@ def test_circles_directories_and_the_bearer_are_made_once_for_the_installation(t
     monkeypatch.setattr(init.os, "getuid", lambda: 0)
     monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.normpath(p), (u, g)))
     made = init.make_circles_dirs(str(tmp_path), 1000, 1000)
-    assert [os.path.relpath(d, tmp_path) for d in made] == ["circles", "circles/core", "circles/defs", "circles/labels",
-                                                             "circles/bearer"]
+    assert [os.path.relpath(d, tmp_path) for d in made] == [
+        "circles", "circles/core", "circles/defs", "circles/labels", "circles/bearer",
+        # phase 5 (§11): the keyring's own, each caller's socket directory, the sealed store, and the keyring as a reader
+        "circles/keyring", "circles/keyring-sock", "circles/keyring-sock/graph-tools", "circles/keyring-sock/contour-seal",
+        "circles/sealed", "circles/anchor", "circles/log", "circles/pub", "circles/pub/keyring", "circles/keys",
+        "circles/keys/keyring", "circles/marks", "circles/marks/keyring"]
+    assert oct(os.stat(tmp_path / "circles" / "keyring").st_mode & 0o777) == "0o700"
     assert oct(os.stat(tmp_path / "circles" / "core").st_mode & 0o777) == "0o700"
     token = (tmp_path / "circles" / "bearer" / "token").read_text()
     assert len(token) == 64 and oct(os.stat(tmp_path / "circles" / "bearer" / "token").st_mode & 0o777) == "0o640"
@@ -1698,6 +1703,34 @@ def test_circles_directories_and_the_bearer_are_made_once_for_the_installation(t
     assert (tmp_path / "circles" / "bearer" / "token").read_text() == token
     src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
     assert "make_circles_dirs(" in src[src.index("def main("):]
+
+
+def test_the_keyring_has_no_network_and_each_caller_reaches_only_its_own_socket():
+    """docs/CIRCLES.md §11, §13: the keyring is network_mode none, read-only, hardened; only it mounts its keys; each
+    caller mounts only its own socket directory, read-only; it is off unless SUSLIK_KEYRING=on."""
+    kr = SERVICES["keyring"]
+    assert kr["network_mode"] == "none" and "networks" not in kr and "ports" not in kr
+    assert kr["read_only"] is True and kr["cap_drop"] == ["ALL"] and kr["profiles"] == ["feeder"]
+    assert "no-new-privileges:true" in kr["security_opt"] and kr["mem_limit"]
+    assert not [k for k in kr.get("environment", {}) if "KEY" in k and k.endswith("_FILE")]
+    for name in SERVICES:
+        for m in _mounts(name):
+            src = m.split(":")[0]
+            if src.endswith("/circles/keyring") or "/circles/keyring/" in src:
+                assert name == "keyring", f"{name} mounts the keyring's own directory"
+            if "/circles/keyring-sock" in src and name != "keyring":
+                caller = src.rstrip("/").split("/")[-1]
+                assert m.endswith(":ro") and caller in (name, "graph-tools" if name == "graph-tools" else name), m
+    assert not [m for m in _mounts("openclaw-gateway") if "keyring" in m]
+    seal = SERVICES["contour-seal"]
+    assert set(seal["networks"]) == {"graph"} and seal["profiles"] == ["feeder"] and seal["read_only"] is True
+    exp = open(os.path.join(ROOT, "scripts", "experimental.py"), encoding="utf-8").read()
+    assert "scripts/stack up -d --no-build --no-deps keyring" in exp and "SUSLIK_KEYRING=on" in exp
+
+
+def test_task_profiles_are_one_setting_for_the_gateway_the_assistant_and_graph_tools():
+    for name in ("suslik-gateway", "openclaw-gateway", "graph-tools"):
+        assert SERVICES[name]["environment"]["SUSLIK_TASK_PROFILES"] == "${SUSLIK_TASK_PROFILES:-}", name
 
 
 def _mounts(svc):
@@ -1712,7 +1745,9 @@ def test_circles_one_writer_per_directory_and_the_assistant_sees_none_of_it():
         for m in _mounts(name):
             if "/circles/" in m.split(":")[0] and not m.endswith(":ro"):
                 writes.setdefault(m.split(":")[0].split("/circles/")[1], set()).add(name)
-    phase1 = {"core": {"suslik-gateway"}, "defs": {"suslik-gateway"}, "labels": {"contour-label"}}
+    phase1 = {"core": {"suslik-gateway"}, "defs": {"suslik-gateway"}, "labels": {"contour-label"},
+              "sealed": {"contour-seal"}, "pub/keyring": {"keyring"}, "keys/keyring": {"keyring"},
+              "keyring": {"keyring"}, "keyring-sock": {"keyring"}, "marks/keyring": {"keyring"}}
     assert {k: v for k, v in writes.items() if k in phase1} == phase1
     # the front desk's: one writer each (test_the_front_desk_has_one_writer_per_directory)
     assert all(len(v) == 1 for v in writes.values()), writes

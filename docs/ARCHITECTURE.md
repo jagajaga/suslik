@@ -113,6 +113,8 @@ for containers the scheduler starts).
 | `gmail-feeder` | `feeder` | graph, egress |
 | `whatsapp-feeder` | `feeder` | graph, egress |
 | `maps-feeder` | `feeder` | graph, egress |
+| `keyring` | `feeder` | — |
+| `contour-seal` | `feeder` | graph |
 <!-- /generated:services -->
 
 ### The graph in detail

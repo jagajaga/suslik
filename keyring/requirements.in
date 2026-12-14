@@ -1,0 +1,2 @@
+# The keyring (keyring/; docs/CIRCLES.md §11): AES-GCM, Ed25519 and X-Wing HPKE (ML-KEM-768 + X25519).
+cryptography==51.0.1

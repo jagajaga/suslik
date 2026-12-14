@@ -122,6 +122,8 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"   # the skills are read-only: no __pycache__ beside them
       VAULT_DIR: /vault
       TZ: ${OWNER_TZ:-UTC}
+      # on: the suslik-cards plugin claims each memory tool call for its task (docs/CIRCLES.md §12b)
+      SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
       # The google-actions and gmail skills call this service instead of holding Google credentials.
       GOOGLE_SIDECAR_URL: http://google-actions:8000
       # Read only on the older layout (GATEWAY_GOOGLE_ACTIONS=on), where the skill calls Google itself.
@@ -307,12 +309,19 @@ services:
       # gateway's bearer, which the assistant (also on `suslik`) does not hold. No bearer file: the routes answer 404.
       CIRCLES_DIR: /circles
       CIRCLES_BEARER_FILE: /circles-bearer/token
+      # Least privilege for the owner's agent (profiles.py; docs/CIRCLES.md §12b): on, every tool call must have been
+      # claimed by the gateway for a task, and answers are cut to that task. Sealed items are masked either way, and
+      # opened only through the keyring (graph-tools holds no grant of its own; a task's own grants count).
+      SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
+      KEYRING_SOCKET_DIR: /keyring-sock
     volumes:
       - *config
       - ./graphiti-feeder:/graphiti-feeder:ro
       - ${DATA_DIR}/circles/defs:/circles/defs:ro
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/sealed:/circles/sealed:ro
       - ${DATA_DIR}/circles/bearer:/circles-bearer:ro
+      - ${DATA_DIR}/circles/keyring-sock/graph-tools:/keyring-sock:ro
       - ${DATA_DIR}/home/.local/state/suslik/roster:/roster:ro
       - ./openclaw/skills/people-registry:/people-registry:ro
       - ${OPENCLAW_CONFIG_DIR:-./openclaw}/people-registry:/people-db
@@ -818,6 +827,8 @@ services:
       GRAPH_TOOLS_URL: http://graph-tools:8000
       # Memory ▸ Contours (src/contours.js; docs/CIRCLES.md): /circles when the instance turns circles on; empty: off.
       SUSLIK_CIRCLES_DIR: ${SUSLIK_CIRCLES_DIR:-}
+      # Task profiles for the owner's own agent (src/task-profiles.js; docs/CIRCLES.md §12b): on only with circles.
+      SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
       SUSLIK_CIRCLES_BEARER_FILE: /circles-bearer/token
       # Tidy up's embedder (src/tidy.js); empty: off. It must be reachable on one of this service's networks.
       SUSLIK_EMBEDDER_URL: ${SUSLIK_EMBEDDER_URL:-}
@@ -1901,6 +1912,97 @@ services:
 # Every network has a fixed subnet under STACK_NET (default 10.213.7.x): the auth proxy's
 # address must be known in advance, and a host with many compose projects can run out of
 # Docker's automatic address pools. Change STACK_NET if that range is taken.
+  # The keyring (keyring/; docs/CIRCLES.md §11): per-contour key-encryption keys under a master key only it mounts,
+  # grants from the owner-signed release chain, envelopes for the sealed contours. No network at all: each caller has
+  # its own Unix socket directory under circles/keyring-sock/, and mounts only that one. Never started by a plain
+  # `up` (the run-only profile): started by name where the instance has SUSLIK_KEYRING=on
+  # (`scripts/stack up -d keyring`; scripts/experimental.py ship does that).
+  keyring:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: keyring/Dockerfile
+      labels: *image-labels
+    image: ${IMAGE_PREFIX:-mybot}/keyring:${IMAGE_TAG:-latest}
+    profiles: ["feeder"]
+    restart: unless-stopped
+    network_mode: none
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec
+    # room for the one Argon2id (256 MiB) of a restore from the recovery code; idle it uses a few tens of MB
+    mem_limit: 384m
+    memswap_limit: 384m
+    pids_limit: 64
+    cpus: 0.5
+    cap_drop:
+      - ALL
+    environment:
+      KEYRING_DIR: /keyring
+      KEYRING_SOCKETS: /sockets
+      # who has a socket; graph-tools alone may act for a task profile (with the gateway's signed token)
+      KEYRING_CALLERS: ${KEYRING_CALLERS:-graph-tools,contour-seal}
+      KEYRING_RELAYS: graph-tools
+      CIRCLES_DIR: /circles
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ${DATA_DIR}/circles/keyring:/keyring
+      - ${DATA_DIR}/circles/keyring-sock:/sockets
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      # it verifies component.add against every component's published key, and publishes only its own
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/keyring:/circles/pub/keyring
+      - ${DATA_DIR}/circles/keys/keyring:/circles/keys/keyring
+      - ${DATA_DIR}/circles/marks/keyring:/circles/marks/keyring
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/sealed:/sealed:ro
+    healthcheck:
+      test: ["CMD", "python", "krserver.py", "--health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # contour-seal (graph-tools/contour_seal.py; docs/CIRCLES.md §18 step 6): copies items of the owner's separate
+  # contours into the sealed store through the keyring (a wrap-only grant: it never reads them back), checks them, and
+  # with --delete removes them from the main graph. Run on demand only, like contour-label.
+  contour-seal:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
+    profiles: ["feeder"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 1g
+    cap_drop:
+      - ALL
+    entrypoint: ["python", "contour_seal.py"]
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/graph.env
+        required: false
+    volumes:
+      - *config
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/sealed:/circles/sealed
+      - ${DATA_DIR}/circles/keyring-sock/contour-seal:/keyring-sock:ro
+    environment:
+      <<: *graph-env
+      MYBOT_CONFIG_DIR: /opt/mybot/config
+      CIRCLES_DIR: /circles
+      KEYRING_SOCKET_DIR: /keyring-sock
+      GRAPH_READ_ONLY_COPY: ${GRAPH_READ_ONLY_COPY:-}
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      - memgraph
+    networks:
+      - graph
+
 networks:
   # The Telegram backup <-> google-actions, whose contacts operations alone answer callers from here. No route out.
   contacts:
