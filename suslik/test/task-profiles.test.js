@@ -8,6 +8,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { Contours } from '../src/contours.js';
 import { TaskProfiles, WORDS, PROFILES } from '../src/task-profiles.js';
 import { buildBotServer, PROFILES_TAKE_PATH } from '../src/server.js';
@@ -151,4 +153,61 @@ test('the bot listener: the hook claims with the bot secret, graph-tools takes w
   assert.equal((await take('circles-bearer')).statusCode, 403);
   const off = buildBotServer({ inbox: null, token: 'bot-secret', deliver: async () => {}, circlesBearer: () => '' });
   assert.equal((await off.inject({ method: 'POST', url: PROFILES_TAKE_PATH, headers: { authorization: 'Bearer ' }, payload: {} })).statusCode, 401);
+});
+
+// ── the plugin's hook ────────────────────────────────────────────────────────────────────────────
+async function loadPlugin (port, on) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-plugin-tp-'));
+  const sdk = path.join(dir, 'node_modules', 'openclaw');
+  fs.mkdirSync(sdk, { recursive: true });
+  fs.writeFileSync(path.join(sdk, 'package.json'), JSON.stringify({ name: 'openclaw', type: 'module', exports: { './plugin-sdk/plugin-entry': './plugin-entry.js' } }));
+  fs.writeFileSync(path.join(sdk, 'plugin-entry.js'), 'export const definePluginEntry = (e) => e;\n');
+  fs.copyFileSync(new URL('../openclaw-plugin/suslik-cards/index.js', import.meta.url), path.join(dir, 'index.js'));
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+  fs.writeFileSync(path.join(dir, 'token'), 'tok');
+  process.env.SUSLIK_CARDS_URL = `http://127.0.0.1:${port}`;
+  process.env.SUSLIK_NOTIFY_TOKEN_FILE = path.join(dir, 'token');
+  if (on) process.env.SUSLIK_TASK_PROFILES = 'on'; else delete process.env.SUSLIK_TASK_PROFILES;
+  const entry = (await import(`${pathToFileURL(path.join(dir, 'index.js')).href}?${Date.now()}`)).default;
+  const hooks = [];
+  entry.register({ registerTool () {}, registerInteractiveHandler () {}, on (name, fn) { if (name === 'before_tool_call') hooks.push(fn); } });
+  delete process.env.SUSLIK_TASK_PROFILES;
+  return { count: hooks.length, hook: async (event, ctx) => { for (const h of hooks) { const r = await h(event, ctx); if (r) return r; } return undefined; } };
+}
+
+test('the plugin claims every memory read for its task, blocks what the gateway refuses, and fails closed', async (t) => {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => { b += c; });
+    req.on('end', () => {
+      const j = JSON.parse(b);
+      seen.push({ url: req.url, ...j });
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/internal/memory/claim') return res.end(JSON.stringify({ ok: true }));
+      res.end(JSON.stringify(j.toolName.startsWith('graphiti__') ? { ok: false, reason: WORDS.refused } : { ok: true }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => srv.close());
+  const off = await loadPlugin(srv.address().port, false);
+  const on = await loadPlugin(srv.address().port, true);
+  assert.equal(on.count, off.count + 1, 'one more hook, only when task profiles are on');
+  const ctx = { sessionKey: 'agent:main:hook:gmail:1', requester: { channel: 'telegram', senderIsOwner: true, senderId: 'x' } };
+  assert.equal(await on.hook({ toolName: 'graph-tools__recall', params: { terms: ['x'] } }, ctx), undefined);
+  assert.deepEqual(await on.hook({ toolName: 'graphiti__search_memory_facts', params: { query: 'x' } }, ctx), { block: true, blockReason: WORDS.refused });
+  assert.equal(await on.hook({ toolName: 'exec', params: {} }, ctx), undefined);
+  const claims = seen.filter((s) => s.url === '/internal/profiles/claim');
+  assert.equal(claims.length, 2, 'only memory tools are claimed; the memory write is the memory gate\'s');
+  assert.deepEqual([claims[0].sessionKey, claims[0].toolName, claims[0].params, claims[0].requester],
+    [ctx.sessionKey, 'graph-tools__recall', { terms: ['x'] }, { channel: 'telegram', senderIsOwner: true }]);
+  // off: nothing is claimed
+  seen.length = 0;
+  assert.equal(await off.hook({ toolName: 'graphiti__search_memory_facts', params: {} }, ctx), undefined);
+  assert.equal(seen.filter((s) => s.url === '/internal/profiles/claim').length, 0);
+  // the gateway down: blocked
+  const down = await loadPlugin(1, true);
+  const d = await down.hook({ toolName: 'graph-tools__recall', params: {} }, ctx);
+  assert.equal(d?.block, true);
+  assert.match(d.blockReason, /unreachable/);
 });
