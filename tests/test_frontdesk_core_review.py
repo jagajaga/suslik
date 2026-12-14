@@ -1042,7 +1042,7 @@ def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     assert suspended() is False
 
 
-ASKERS_FOLD_SHA256 = "64f50e52e6da58b79cfad182891bed8bf30b70ee47201776107870613bac4430"
+ASKERS_FOLD_SHA256 = "c37aecdf68950027f5614f6cdbd9838e7e5a0daa64a78e40d7214fa861ce9b46"
 
 
 def test_the_askers_fold_is_the_shared_vector(tmp_path):
@@ -1067,6 +1067,26 @@ def test_the_askers_fold_is_the_shared_vector(tmp_path):
         got = F.fold(CH.verify(d)).askers
         assert {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": v.creds}
                 for a, v in got.items()} == step["askers"], step["what"]
+
+
+def test_a_device_named_under_a_second_asker_is_cut_off_for_both(kit):
+    """H1: a confirmed device's key registered again through another asker's link is revoked under both askers, so
+    desk-core takes no ask signed with it, through either asker; the askers' other state is untouched."""
+    import assertion as AS
+    kit.setup_person()
+    a, s, out = kit.ask()
+    assert s == 200, out
+    other = "as_" + "Q" * 8
+    kit.owner.commit("askers", "asker.invite", other, {"asker": other, "person": kit.person,
+                                                     "token_sha256": "ab" * 16, "expires_at": NOW + 86400_000,
+                                                     "fingerprint": kit.owner.state().fingerprint})
+    sha = AS.cred_sha256(kit.cred_pub)
+    kit.owner.commit("askers", "asker.pending", other, {"asker": other, "cred_sha256": sha})
+    v = kit.desk.view()
+    assert v.askers[kit.asker].creds[sha] == v.askers[other].creds[sha] == "revoked"
+    assert not v.askers[kit.asker].revoked and not v.askers[other].revoked
+    a, s, out = kit.ask(text="Free on the 22nd?")
+    assert (s, out.get("code")) == (403, "unknown_cred"), out
 
 
 def test_every_askers_record_in_the_vectors_has_the_obj_desk_core_writes():

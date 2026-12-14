@@ -131,6 +131,21 @@ def test_the_proxy_refuses_everything_else(world):
     assert len(rec.bodies) == 1
 
 
+def test_the_proxy_refuses_a_device_named_under_a_second_asker(world):
+    """H1: once the askers chain names the asker's device under another asker too, the device is revoked under
+    both (core_fold), and the proxy parses nothing it signed."""
+    kit, proxy, rec = world
+    other = "as_" + "Q" * 8
+    kit.owner.commit("askers", "asker.invite", other, {"asker": other, "person": kit.person,
+                                                     "token_sha256": "ab" * 16, "expires_at": NOW + 86400_000,
+                                                     "fingerprint": kit.owner.state().fingerprint})
+    kit.owner.commit("askers", "asker.pending", other, {"asker": other, "cred_sha256": AS.cred_sha256(kit.cred_pub)})
+    with pytest.raises(LP.Refused) as e:
+        proxy.parse(asked(kit))
+    assert e.value.code == "credential"
+    assert rec.bodies == []
+
+
 def test_an_owner_preview_signature_is_accepted_and_nothing_else_is(world):
     kit, proxy, rec = world
     ask = {"text": "Free next week?", "owner_only": False, "lang": "en", "tz": "UTC"}

@@ -55,7 +55,7 @@ class View:
     people: dict = field(default_factory=dict)       # pe -> {name_sha, registry_id, moved_seq}
     widenings: dict = field(default_factory=dict)    # pe -> [widening]
     askers: dict = field(default_factory=dict)       # as -> Asker
-    cred_asker: dict = field(default_factory=dict)   # cred_sha256 -> as
+    cred_askers: dict = field(default_factory=dict)  # cred_sha256 -> {as}: every asker the chain names it under
     budgets: dict = field(default_factory=dict)      # "default" | tc | pe -> budgets
     contours: dict = field(default_factory=dict)     # ct -> {never_out, quotable_ok, separate_storage, deleted, version}
     owner_name: str | None = None
@@ -131,12 +131,10 @@ class View:
 
 def fold(st) -> View:
     v = View()
-    for rec in st.records["askers"]:
-        _askers(v, rec)
-    for rec in st.records["changes"]:
-        _changes(v, rec)
-    for rec in st.records["release"]:
-        _release(v, rec)
+    for chain, apply in (("askers", _askers), ("changes", _changes), ("release", _release)):
+        for rec in st.records[chain]:
+            if not rec.in_batch:            # signed in a batch of decisions: on the chain, applied by no reader (§2)
+                apply(v, rec)
     # one circle per person: a person belongs to the circle whose current list names them and was signed last
     best: dict = {}
     for cid, c in v.circles.items():
@@ -175,19 +173,26 @@ def _askers(v: View, rec) -> None:
     if a is None:
         return
     cred = b.get("cred_sha256")
+    if op in ("asker.pending", "asker.nonce", "asker.confirm") and isinstance(cred, str) and cred:
+        named = v.cred_askers.setdefault(cred, set())
+        named.add(aid)
+        if len(named) > 1:        # one device under two askers (a key re-registered through another's link, §7.1):
+            for other in named:   # cut off for every asker that names it, in either order, for good (fail closed)
+                if other in v.askers:
+                    v.askers[other].creds[cred] = "revoked"
+            return
     if op == "asker.pending" and cred and a.creds.get(cred) != "revoked":
         # a device registered while the whole asker is revoked is cut off with it: a re-invite (a new Asker that
         # keeps these creds) lets in only devices registered after it, as the gate does (§7.1)
         a.creds[cred] = "revoked" if a.revoked else a.creds.get(cred, "pending")
-        v.cred_asker[cred] = aid
     elif op == "asker.nonce" and a.creds.get(cred) in ("pending", "nonce_sent"):
         a.creds[cred] = "nonce_sent"
         a.nonces[cred] = rec.seq
     elif op == "asker.confirm" and a.creds.get(cred) == "nonce_sent":
         a.creds[cred] = "confirmed"
     elif op == "asker.revoke":
-        if cred:
-            a.creds[cred] = "revoked"
+        if cred and a.channel != "peer":    # a peer has no devices: any revoke naming it revokes the whole peer, as
+            a.creds[cred] = "revoked"       # peer_binding, check_peer_proof and federation read it (fail closed)
         else:
             a.revoked = True
             for c in a.creds:
