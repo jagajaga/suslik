@@ -345,6 +345,19 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
     ("desk-gate's 429 unlike the edge's", "gate.py", '            self._send(429, {"error": "rate"})',
      '            self._send(429, {"error": "slow down"})'),
 ]]
+LEDGER = "test_frontdesk_gate_ledger.py"
+MUTANTS += [(what, file, text, repl, LEDGER) for what, file, text, repl in [
+    ("an undo leaves the senders' record of the answer", "gate.py",
+     "                        self._take_back(ask_id, json.loads(ctx) if ctx else {})",
+     '                        self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL WHERE id=?", (ask_id,))'),
+    ("a fetch's ledger not held from read to write", "gate.py",
+     "        with self.store.lock:\n            return self._module_sender(item, st, now_ms, None)",
+     "        if True:\n            return self._module_sender(item, st, now_ms, None)"),
+    ("a fetch the gate refused left in the senders' ledger", "gate.py",
+     "                self._snd.cursor = None\n                self._forget_fetch()", "                self._snd.cursor = None"),
+    ("a count one record started taken back whole", "gate.py",
+     "                if _count(x) and _count(cur[f].get(k)) and cur[f][k] > x:", "                if False:"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
@@ -354,7 +367,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
     shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
@@ -371,7 +384,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

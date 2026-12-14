@@ -294,3 +294,11 @@ def test_one_record_is_taken_out_of_the_senders_ledger_and_nothing_else(before, 
     assert got["asks"] == {**want["asks"], "ak_C": 2}
     assert got["released"] == want["released"] + [{"person": "q", "days": 3, "at": 2}]
     assert got["receipts"] == want["receipts"]
+
+
+def test_a_count_one_record_started_keeps_what_later_records_added():
+    """The person's first answer starts `receipts[p]` at 1, a later one raises it to 2: taking back the first leaves 1
+    (so the person's next answer is not taken for a first one), and an ask's own key still goes whole."""
+    delta = G.ledger_delta({}, {"asks": {"ak_A": 5}, "receipts": {"p": 1}})
+    got = G.ledger_unapply({"asks": {"ak_A": 5, "ak_B": 9}, "receipts": {"p": 2}}, delta)
+    assert got == {"asks": {"ak_B": 9}, "receipts": {"p": 1}}

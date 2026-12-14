@@ -785,9 +785,22 @@ class Gate:
                 self._ack_outbound()
             finally:
                 self._snd.cursor = None
+                self._forget_fetch()
         if isinstance(new_cursor, int) and not isinstance(new_cursor, bool) and new_cursor >= 0:
             self.store.set_kv("outbound_cursor", str(new_cursor))
         return len(items)
+
+    def _forget_fetch(self) -> None:
+        """An item the senders' check passed but the gate then refused (or failed to store) never leaves: take its
+        record back out of the senders' ledger, or it would count against the person's budget all the same."""
+        fetched, self._snd.fetched = getattr(self._snd, "fetched", None), None
+        delta = (fetched or {}).get("delta")
+        if delta:
+            with self.store.tx():
+                cur = self.store.kv("sender_ledger")
+                if cur:
+                    self.store.set_kv("sender_ledger", json.dumps(ledger_unapply(json.loads(cur), delta),
+                                                                  sort_keys=True))
 
     def _ack_outbound(self) -> None:
         """Move the outbound cursor past the item being handled; inside that item's own transaction where it has one."""
@@ -864,15 +877,14 @@ class Gate:
                          (h, leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
                           signed["env"]["ts"]))
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
-                # not yet at its slot: it never leaves, and its ledger row goes with it
-                with self.store.lock:
-                    undone = self.store.q("SELECT id FROM asks WHERE id=? AND delivered=1 AND deliver_at > ?",
-                                          (leaf["body"]["ask"], self.clock()))
-                    for (ask_id,) in undone:
-                        self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL, answer=NULL, visible_until=NULL "
-                                     "WHERE id=?", (ask_id,))
-                        self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))
-                        self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
+                # not yet at its slot: it never leaves, and is taken back as a refusal at the slot would be (its
+                # answer, its ledger row and the senders' record of it)
+                with self.store.tx():
+                    undone = self.store.q(
+                        "SELECT a.id, p.ctx FROM asks a LEFT JOIN pending p ON p.ask = a.id "
+                        "WHERE a.id=? AND a.delivered=1 AND a.deliver_at > ?", (leaf["body"]["ask"], self.clock()))
+                    for ask_id, ctx in undone:
+                        self._take_back(ask_id, json.loads(ctx) if ctx else {})
             n += 1
         if n:
             v = self.view()
@@ -1273,6 +1285,14 @@ class Gate:
         gate received them. Its own ledger is kept beside the gate's, and records an outcome only when it passed."""
         recheck = getattr(self._snd, "recheck", None)
         if recheck is not None:                   # at the slot: the inputs as they were at the fetch
+            return self._module_sender(item, st, now_ms, recheck)
+        # the ledger is read, checked against and written back as one step: a take-back (the slot's, on the clock
+        # thread, or an undo) waits for it, so its un-count is never overwritten by this fetch's earlier copy
+        with self.store.lock:
+            return self._module_sender(item, st, now_ms, None)
+
+    def _module_sender(self, item: dict, st: CH.State, now_ms: int, recheck: dict | None):
+        if recheck is not None:
             asks, heads, before = recheck.get("asks") or {}, recheck.get("heads") or {}, recheck.get("ledger") or ""
         else:
             asks = {}
@@ -1408,6 +1428,10 @@ def ledger_delta(before: dict, after: dict) -> dict:
     return out
 
 
+def _count(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
 def ledger_unapply(cur: dict, delta: dict) -> dict:
     """The ledger without that one record, whatever was recorded since."""
     cur = json.loads(json.dumps(cur))
@@ -1417,8 +1441,12 @@ def ledger_unapply(cur: dict, delta: dict) -> dict:
                 if x in cur[f]:
                     cur[f].remove(x)
         elif isinstance(cur.get(f), dict):
-            for k in d.get("keys", {}):
-                cur[f].pop(k, None)
+            for k, x in d.get("keys", {}).items():
+                # a count this record started may have been raised since by others: take back only its own share
+                if _count(x) and _count(cur[f].get(k)) and cur[f][k] > x:
+                    cur[f][k] -= x
+                else:
+                    cur[f].pop(k, None)
             for k, x in d.get("more", {}).items():
                 if isinstance(cur[f].get(k), int):
                     cur[f][k] -= x

@@ -530,6 +530,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     a key valid at the gate's current `approvers` head and not revoked on this path. It returns 202 `{applied}`.
     An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
     signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
+    An `asks.undo` of an answer not yet at its slot takes it back as a refusal at the slot does: its stored answer,
+    its ledger row and the senders' record of it, in one transaction. The senders' ledger is read, checked against
+    and written back as one step at a fetch, so a take-back running beside it is never lost; a count one answer
+    started (a person's receipts) keeps what later answers added.
   - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way, and sends the "code ready" notice to that
     credential's subscription only; `GET /v1/nonce` returns the page form for the session's credential, or null, and
     null once the chain confirms it.
