@@ -19,6 +19,8 @@ REVIEW = "test_frontdesk_core_review.py"           # imports the core and peers 
 ENTRY = "test_frontdesk_entrypoints.py"           # desk-core, desk-llm and the proxy's entry points
 RULES = "test_frontdesk_approver_rules.py"         # the approvers chain's 72-hour rules (chains.approver_rule)
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS)
+# what copy_tree copies, for the planner (scripts/ci-changes.py MUTANT_TARGETS); the kits and tests come from tests/
+COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
 # and those that read the docs or the backup descriptions beside frontdesk/
 SELECT = {GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",

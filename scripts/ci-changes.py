@@ -266,6 +266,16 @@ MUTANT_TARGETS = {
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
     "tests/test_keyring_mutants.py": ("keyring/", "graph-tools/contour_seal.py", "graph-tools/profiles.py"),
+    # desk-core's mutants and their parts: the copy of frontdesk/ and what copy_tree puts beside it, and the tests
+    # each mutant runs there, taken from tests/
+    "tests/test_frontdesk_core_mutants*.py": (
+        "frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json",
+        "openclaw/skills/people-registry/", "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
+        "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_peers.py", "tests/test_frontdesk_core_review.py",
+        "tests/test_frontdesk_entrypoints.py", "tests/test_frontdesk_approver_rules.py",
+        "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py"),
+    # not a harness: every mutant's text, read in place where each harness copies it from
+    "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/"),
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier
