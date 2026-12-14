@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Obsidian LiveSync bridge: keeps a CouchDB LiveSync database and a plain vault directory in
 # step. Upstream livesync-bridge plus three local changes (README.md in this directory).
-FROM denoland/deno:2.9.8@sha256:a0d88a7fcbd44f062cba2748e19df67d30290ad12aa203c7c1e0b12462c483f0
+FROM denoland/deno:2.9.9@sha256:e67caa938875cd44bfa65eb1eca61b5a3f8468da63180d0bdbec293523af3458
 
 RUN apt-get update && \
     apt-get install -y git curl python3 && \
