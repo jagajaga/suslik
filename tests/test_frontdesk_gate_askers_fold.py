@@ -62,3 +62,19 @@ def views(tmp_path_factory):
 def test_desk_gate_folds_the_askers_chain_as_every_reader_does(views, i):
     step = VEC["steps"][i]
     assert askers(views[i]) == step["askers"], step["what"]
+
+
+def test_a_repeated_asker_peer_keeps_the_suspension(tmp_path):
+    """A peer asker's `asker.peer` (obj = the asker id, body {person, root}) said again, as a federation re-pin does,
+    neither lifts nor resets her suspension: only an `asker.suspend` with `on: false` does (fail closed)."""
+    sys.path.insert(0, os.path.join(ROOT, "tests"))
+    from frontdesk_kit import Owner
+    o = Owner(str(tmp_path))
+    peer = {"person": "pe_kim", "root": "ab" * 32}
+    o.commit("askers", "asker.peer", "as_kim", peer)
+    o.commit("askers", "asker.suspend", "suspend:as_kim", {"asker": "as_kim", "on": True})
+    for _ in range(2):
+        o.commit("askers", "asker.peer", "as_kim", peer)
+        assert "as_kim" in G.fold(CH.verify(str(tmp_path))).suspended_askers
+    o.commit("askers", "asker.suspend", "suspend:as_kim", {"asker": "as_kim", "on": False})
+    assert "as_kim" not in G.fold(CH.verify(str(tmp_path))).suspended_askers
