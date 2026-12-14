@@ -11,6 +11,7 @@
     "time_range": "{start}–{end}",
     "list_sep": "; ",
     "item_sep": "; ",
+    "alt_sep": " или ",
     "state.free": "в основном свободно",
     "state.busy": "занято",
     "state.travel": "в отъезде",

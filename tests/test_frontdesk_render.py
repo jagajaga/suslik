@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""frontdesk/render.py, the template bodies the senders re-render byte for byte (docs/CIRCLES.md §6.3, §7.7), and the
+shared vectors frontdesk/vectors/render.json and sender-checks.json. Invented names and places only."""
+import copy
+import json
+import os
+import re
+
+import pytest
+
+import canonical as CN
+import chains as CH
+import proto as P
+import render as R
+import sender as S
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RV = json.load(open(os.path.join(ROOT, "frontdesk", "vectors", "render.json"), encoding="utf-8"))
+SV = json.load(open(os.path.join(ROOT, "frontdesk", "vectors", "sender-checks.json"), encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", RV["cases"], ids=[c["name"] for c in RV["cases"]])
+def test_render_vectors_byte_for_byte(case):
+    body, preview = R.render(case["parts"], RV["rows"], case["lang"], case["wording"], RV["owner_name"],
+                             RV["asker_tz"], case["owner_lang"], RV["person"])
+    assert (body, preview) == (case["body"], case["preview"])
+    assert CN.body_sha256(body) == case["body_sha256"]
+    # every template body is already in canonical form, as the senders require
+    assert CN.canonical(body, [case["lang"], case["owner_lang"]]) == body
+    assert CN.canonical(preview, [case["owner_lang"]]) == preview
+
+
+def test_refusal_and_holding_vectors():
+    r = RV["refusal"]
+    assert R.render_refusal(r["lang"], {}, RV["owner_name"], r["owner_lang"]) == (r["body"], r["preview"])
+    for lang, text in RV["holding"].items():
+        assert R.render_holding(lang, {}, RV["owner_name"]) == text
+
+
+def test_never_free_alone_and_never_the_topic():
+    """Templates say "mostly free", never "free", and hold nothing of the question."""
+    for case in RV["cases"]:
+        if case["lang"] == "en":
+            assert not re.search(r"(?<!mostly )\bfree\b", case["body"]), case["name"]
+    rows = RV["rows"]
+    part = {"n": 0, "intent": "availability", "range": {"from": "2027-01-11", "to": "2027-01-12"}, "slot": None,
+            "precision": "free_busy_day", "where": "none", "meeting": None, "quotes": [], "topic": [[0, 6]]}
+    body, _ = R.render([part], rows, "en", {}, "Alex", "UTC", "en", RV["person"])
+    assert "topic" not in body
+
+
+def test_missing_or_coarser_rows_make_no_body():
+    rows = copy.deepcopy(RV["rows"])
+    part = {"n": 0, "intent": "availability", "range": {"from": "2027-01-11", "to": "2027-01-30"}, "slot": None,
+            "precision": "free_busy_day", "where": "none", "meeting": None, "quotes": []}
+    with pytest.raises(R.RenderError):
+        R.render([part], rows, "en", {}, "Alex", "UTC", "en", RV["person"])        # past the rows
+    part["range"] = {"from": "2027-01-11", "to": "2027-01-12"}
+    rows["d:pe_dana:2027-01-11"]["precision"] = "free_busy_day"
+    part["precision"] = "segments"
+    with pytest.raises(R.RenderError):
+        R.render([part], rows, "en", {}, "Alex", "UTC", "en", RV["person"])
+    with pytest.raises(R.RenderError):
+        R.render([part], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_eve")     # another person's rows
+
+
+def test_times_only_with_whereabouts_and_travel_only_where_allowed():
+    rows = RV["rows"]
+    seg = {"n": 0, "intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"}, "slot": None,
+           "precision": "segments", "where": "none", "meeting": None, "quotes": []}
+    assert ":00" not in R.render([seg], rows, "en", {}, "Alex", "America/New_York", "en", "pe_dana")[0]
+    day = {**seg, "range": {"from": "2027-01-14", "to": "2027-01-14"}, "precision": "free_busy_day"}
+    assert "away" not in R.render([day], rows, "en", {}, "Alex", "UTC", "en", "pe_dana")[0]
+
+
+def test_an_override_with_an_unknown_placeholder_is_ignored():
+    part = {"n": 0, "intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-12"}, "slot": None,
+            "precision": "free_busy_day", "where": "none", "meeting": None, "quotes": []}
+    body, _ = R.render([part], RV["rows"], "en", {"en": {"avail.busy": "{owner} {secret}"}}, "Alex", "UTC", "en",
+                       "pe_dana")
+    assert body == "Alex is busy on Tue 12 Jan."
+
+
+def test_property_coarser_precision_tells_no_more():
+    """§16.1 Monotonic: at a coarser precision the body names no state, segment or time the finer one hides."""
+    rows = RV["rows"]
+    rng = {"from": "2027-01-11", "to": "2027-01-17"}
+    bodies = {}
+    for p in R.AVAIL[1:]:
+        part = {"n": 0, "intent": "availability", "range": rng, "slot": None, "precision": p, "where": "none",
+                "meeting": None, "quotes": []}
+        bodies[p] = R.render([part], rows, "en", {}, "Alex", "UTC", "en", "pe_dana")[0]
+    assert "away" not in bodies["free_busy_day"] and "away" in bodies["free_busy_travel_day"]
+    assert "morning" not in bodies["free_busy_day"] + bodies["free_busy_travel_day"]
+
+
+def test_sender_check_vectors(tmp_path):
+    """frontdesk/vectors/sender-checks.json replays from its genesis and gives every case's code."""
+    d = str(tmp_path)
+    CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(SV["genesis_hex"]))
+    for h in SV["records_hex"]:
+        rec = P.dcbor_decode(bytes.fromhex(h))
+        CH.write_atomic(CH.record_path(d, rec["chain"], rec["seq"]), bytes.fromhex(h))
+    st = CH.verify(d, published=lambda c: st_components.get(c, ""))
+    state = S.SenderState(rel=S.release_state(st), heads=SV["heads"], channel=SV["channel"], asks=SV["asks"])
+    for case in SV["cases"]:
+        got = S.check_outbound(case["item"], state, S.Ledger(**case["ledger"]), case["now"])
+        assert (got.ok, got.code, got.released_days) == (case["ok"], case["code"], case["released_days"]), \
+            case["name"]
+
+
+st_components: dict = {}

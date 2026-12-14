@@ -1,0 +1,405 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Template bodies (docs/CIRCLES.md §6.3, §7.1 step 9, §7.7; frontdesk/PROTOCOL.md §11).
+
+desk-core renders a card's body with this, and every sender (desk-gate, later fed-signer) renders it again from the
+signed rows and refuses any byte of difference, so neither desk-core nor desk-export can pass data off as a template
+answer. Federation ports it to Rust against frontdesk/vectors/render.json.
+
+    render(parts, rows, lang, wording, owner_name, asker_tz, owner_lang) -> (body, preview)
+
+- `parts`: the resolved parts, in order: {n, intent, range: {from, to} | None, slot: {start, minutes} | None,
+  precision, where, meeting: None | "accept" | "suggest", quotes: [row ids]}. `precision` is the part's (after the
+  person's policy and the owner's Adjust); `where` is the person's whereabouts precision, which decides whether trips
+  are named (plans) and whether the asker's clock times stand beside segments.
+- `rows`: the signed rows' objects (day, trip and quote rows of PROTOCOL.md §9), by id.
+- `lang`: the body's language (the asker's, when a pack exists, else the owner's); `owner_lang` the preview's.
+- `wording`: the owner's `wording.set` overrides, {lang: {key: text}}.
+
+The body never echoes the question or its topic spans, never says "free" alone, and never shows anything finer than
+a segment, titles, places of events or attendees: it is made only from the rows' states, dates, the owner-confirmed
+trips and the owner-confirmed quotes. A row that is missing, of another person or coarser than the part raises
+RenderError; the caller then has no draft (desk-core) or refuses (the sender).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import functools
+import json
+import os
+import re
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INTENTS = ("availability", "whereabouts", "plans", "recommendation", "preference", "status", "meeting_request",
+           "other")
+QUOTE_INTENTS = ("recommendation", "preference", "status")
+DAY_INTENTS = ("availability", "plans", "meeting_request")
+AVAIL = ("none", "free_busy_day", "free_busy_travel_day", "segments")     # coarsest first (§6.3)
+WHERE = ("none", "country", "city")
+QUOTE = ("none", "quotable")
+SEGMENTS = ("morning", "afternoon", "evening")
+STATES = ("free", "busy", "travel")
+LADDER = {**{i: AVAIL for i in DAY_INTENTS}, "whereabouts": WHERE, **{i: QUOTE for i in QUOTE_INTENTS},
+          "other": ("none",)}
+MAX_QUOTES = 3
+MAX_DAYS = 367
+_PH = re.compile(r"\{([a-z_]+)\}")
+
+
+class RenderError(ValueError):
+    """The inputs cannot make a body. Fail closed: no draft, or a refused send."""
+
+
+@functools.lru_cache(maxsize=32)
+def pack(lang: str) -> dict:
+    if not isinstance(lang, str) or not re.fullmatch(r"[a-z]{2,3}", lang):
+        raise RenderError("no language pack")
+    path = os.path.join(HERE, "lang", f"{lang}.json")
+    if not os.path.exists(path):
+        raise RenderError("no language pack")
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def has_pack(lang) -> bool:
+    try:
+        pack(lang)
+        return True
+    except RenderError:
+        return False
+
+
+def body_lang(asked: str | None, owner_lang: str) -> str:
+    """The asker's language when a pack has it (also its base, "pt" for "pt-BR"), else the owner's."""
+    for cand in (asked, (asked or "").split("-")[0]):
+        if cand and has_pack(cand):
+            return cand
+    return owner_lang
+
+
+def rank(intent: str, precision: str) -> int:
+    ladder = LADDER.get(intent)
+    if ladder is None or precision not in ladder:
+        raise RenderError("unknown intent or precision")
+    return ladder.index(precision)
+
+
+class _T:
+    """One language's templates with the owner's overrides. An override that names a placeholder the code does not
+    supply for that key is ignored (both sides ignore it the same way)."""
+
+    def __init__(self, lang: str, wording: dict | None):
+        self.lang = lang
+        self.p = pack(lang)
+        self.over = (wording or {}).get(lang) or {}
+
+    def __call__(self, key: str, **vals) -> str:
+        base = self.p["t"][key]
+        tpl = self.over.get(key)
+        if not isinstance(tpl, str) or any(m not in vals for m in _PH.findall(tpl)):
+            tpl = base
+        return _PH.sub(lambda m: str(vals[m.group(1)]) if m.group(1) in vals else m.group(0), tpl)
+
+    def date(self, d: dt.date, year: bool = False) -> str:
+        vals = {"weekday": self.p["weekdays"][d.weekday()], "day": d.day, "month": self.p["months"][d.month - 1]}
+        return self("date_year", year=d.year, **vals) if year else self("date", **vals)
+
+    def runs(self, dates: list[dt.date], year: bool) -> str:
+        """Consecutive dates joined into ranges: "Mon 12 Jan–Wed 14 Jan, Fri 16 Jan"."""
+        out, i = [], 0
+        while i < len(dates):
+            j = i
+            while j + 1 < len(dates) and dates[j + 1] - dates[j] == dt.timedelta(days=1):
+                j += 1
+            a = self.date(dates[i], year)
+            out.append(a if i == j else self("range", **{"from": a, "to": self.date(dates[j], year)}))
+            i = j + 1
+        return self("list_sep").join(out)
+
+
+def _date(s) -> dt.date:
+    if not isinstance(s, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        raise RenderError("not a date")
+    try:
+        return dt.date.fromisoformat(s)
+    except ValueError as e:
+        raise RenderError("not a date") from e
+
+
+def dates_of(rng: dict) -> list[dt.date]:
+    if not isinstance(rng, dict) or set(rng) != {"from", "to"}:
+        raise RenderError("a range is {from, to}")
+    a, b = _date(rng["from"]), _date(rng["to"])
+    if b < a or (b - a).days >= MAX_DAYS:
+        raise RenderError("a range runs forward, at most a year")
+    return [a + dt.timedelta(days=i) for i in range((b - a).days + 1)]
+
+
+def _tz(name):
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(name) if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", name) else None
+    except (ValueError, OSError, KeyError):
+        return None
+    except Exception:                                   # ZoneInfoNotFoundError and friends
+        return None
+
+
+def _hm(ms: int, tz) -> str:
+    t = dt.datetime.fromtimestamp(ms / 1000, tz)
+    return f"{t.hour:02d}:{t.minute:02d}"
+
+
+def day_row(rows: dict, person: str, d: dt.date) -> dict:
+    r = rows.get(f"d:{person}:{d.isoformat()}")
+    if not isinstance(r, dict) or r.get("k") != "day" or r.get("person") != person or r.get("date") != d.isoformat():
+        raise RenderError("a day row is missing")
+    return r
+
+
+def _coarse_state(row: dict, precision: str) -> str:
+    s = row.get("state")
+    if s not in STATES:
+        raise RenderError("a day row has no state")
+    if s == "travel" and rank("availability", precision) < rank("availability", "free_busy_travel_day"):
+        return "busy"
+    return s
+
+
+def _seg_states(row: dict) -> dict:
+    segs = row.get("segs")
+    if not isinstance(segs, dict) or set(segs) != set(SEGMENTS) or any(segs[s] not in STATES for s in SEGMENTS):
+        raise RenderError("a day row has no segments")
+    return segs
+
+
+def _availability(t: _T, part: dict, rows: dict, person: str, owner: str, asker_tz, preview: bool) -> list[str]:
+    p = part["precision"]
+    if rank("availability", p) == 0:
+        raise RenderError("availability is not allowed at this precision")
+    dates = dates_of(part["range"])
+    year = dates[0].year != dates[-1].year
+    rs = [day_row(rows, person, d) for d in dates]
+    for r in rs:
+        if rank("availability", r.get("precision", "none")) < rank("availability", p):
+            raise RenderError("a day row is coarser than the part")
+    if p != "segments":
+        by = {s: [d for d, r in zip(dates, rs) if _coarse_state(r, p) == s] for s in STATES}
+        return [t(f"avail.{s}", owner=owner, dates=t.runs(by[s], year)) for s in STATES if by[s]]
+    times_ok = rank("whereabouts", part.get("where", "none")) >= rank("whereabouts", "country") and asker_tz
+    out = []
+    for d, r in zip(dates, rs):
+        segs = _seg_states(r)
+        date = t.date(d, year)
+        if len(set(segs.values())) == 1:
+            out.append(t("seg.allday", date=date, state=t(f"state.{segs['morning']}")))
+            continue
+        items = []
+        for s in SEGMENTS:
+            label = t("seg.label", owner=owner, segment=t(f"seg.{s}"))
+            times = r.get("times") if times_ok else None
+            if isinstance(times, dict) and isinstance(times.get(s), list) and len(times[s]) == 2:
+                start, end = (_hm(int(x), asker_tz) for x in times[s])
+                local = (r.get("local") or {}).get(s)
+                if preview and isinstance(local, list) and len(local) == 2:
+                    label = t("seg.label_times_preview", owner=owner, segment=t(f"seg.{s}"), start=start, end=end,
+                              local_start=local[0], local_end=local[1])
+                else:
+                    label = t("seg.label_times", owner=owner, segment=t(f"seg.{s}"), start=start, end=end)
+            items.append(t("seg.item", label=label, state=t(f"state.{segs[s]}")))
+        out.append(t("seg.day", date=date, items=t("item_sep").join(items)))
+    return out
+
+
+def trips_in(rows: dict, person: str, rng: dict) -> list[dict]:
+    dates = dates_of(rng)
+    a, b = dates[0], dates[-1]
+    out = []
+    for r in rows.values():
+        if isinstance(r, dict) and r.get("k") == "trip" and r.get("person") == person:
+            f, to = _date(r.get("from")), _date(r.get("to"))
+            if f <= b and to >= a:
+                out.append(r)
+    return sorted(out, key=lambda r: (r["from"], r["to"], r["id"]))
+
+
+def _trips(t: _T, part: dict, rows: dict, person: str, owner: str, say_none: bool) -> list[str]:
+    where = part.get("where", "none") if part["intent"] == "plans" else part["precision"]
+    if rank("whereabouts", where) == 0:
+        return []
+    dates = dates_of(part["range"])
+    year = dates[0].year != dates[-1].year
+    out = []
+    for r in trips_in(rows, person, part["range"]):
+        if rank("whereabouts", r.get("precision", "none")) < rank("whereabouts", where):
+            raise RenderError("a trip row is coarser than the part")
+        if not isinstance(r.get("country"), str) or not r["country"]:
+            raise RenderError("a trip row has no country")
+        vals = {"owner": owner, "country": r["country"], "from": t.date(_date(r["from"]), year),
+                "to": t.date(_date(r["to"]), year)}
+        if where == "city" and isinstance(r.get("city"), str) and r["city"]:
+            out.append(t("trip.city", city=r["city"], **vals))
+        else:
+            out.append(t("trip.country", **vals))
+    if not out and say_none:
+        out.append(t("trip.none", owner=owner, **{"from": t.date(dates[0], year), "to": t.date(dates[-1], year)}))
+    return out
+
+
+def _quotes(t: _T, part: dict, rows: dict, person: str, owner: str) -> list[str]:
+    if rank(part["intent"], part["precision"]) == 0:
+        raise RenderError("quotes are not allowed")
+    ids = part.get("quotes") or []
+    if not 1 <= len(ids) <= MAX_QUOTES or len(set(ids)) != len(ids):
+        raise RenderError("one to three quotes")
+    out = []
+    for qid in ids:
+        r = rows.get(qid)
+        if not isinstance(r, dict) or r.get("k") != "quote" or r.get("person") != person \
+                or r.get("kind") not in ("statement", "fact") or not isinstance(r.get("text"), str):
+            raise RenderError("a quote row is missing")
+        out.append(t(f"quote.{r['kind']}", owner=owner, text=r["text"]))
+    return out
+
+
+def _slot(part: dict):
+    s = part.get("slot")
+    if not isinstance(s, dict) or set(s) != {"start", "minutes"} or not isinstance(s["minutes"], int) \
+            or not 5 <= s["minutes"] <= 24 * 60 or not isinstance(s["start"], str) \
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", s["start"]):
+        raise RenderError("a meeting has a slot")
+    try:
+        return dt.datetime.fromisoformat(s["start"]), s["minutes"]
+    except ValueError as e:
+        raise RenderError("a meeting has a slot") from e
+
+
+def week_of(slot_start: str) -> dict:
+    """The ISO week (Monday to Sunday) of the slot's day: the range "Suggest another time" looks in."""
+    d = dt.date.fromisoformat(slot_start[:10])
+    mon = d - dt.timedelta(days=d.weekday())
+    return {"from": mon.isoformat(), "to": (mon + dt.timedelta(days=6)).isoformat()}
+
+
+def _meeting(t: _T, part: dict, rows: dict, person: str, owner: str, asker_tz, preview: bool) -> list[str]:
+    start, minutes = _slot(part)
+    end = start + dt.timedelta(minutes=minutes)
+    year = False
+    slot_text = t("meet.slot", date=t.date(start.date(), year), start=f"{start.hour:02d}:{start.minute:02d}",
+                  end=f"{end.hour:02d}:{end.minute:02d}")
+    mode = part.get("meeting")
+    if mode == "accept":
+        if rank("availability", part["precision"]) == 0:
+            raise RenderError("availability is not allowed")
+        return [t("meet.accept", slot=slot_text)]
+    if mode != "suggest":
+        return _availability(t, part, rows, person, owner, asker_tz, preview)
+    p = part["precision"]
+    if rank("availability", p) == 0:
+        raise RenderError("availability is not allowed")
+    dates = dates_of(part["range"])
+    if part["range"] != _clip(week_of(part["slot"]["start"]), dates[0]):
+        raise RenderError("a suggestion looks in the slot's week")
+    rs = {d: day_row(rows, person, d) for d in dates}
+    times_ok = p == "segments" and rank("whereabouts", part.get("where", "none")) >= 1 and asker_tz
+    if times_ok:
+        found = []
+        for d in dates:
+            r = rs[d]
+            segs, times = _seg_states(r), r.get("times")
+            if not isinstance(times, dict):
+                continue
+            for i, s in enumerate(SEGMENTS):
+                if segs[s] != "free" or not isinstance(times.get(s), list):
+                    continue
+                a = int(times[s][0])
+                need = a + minutes * 60_000
+                j, ok = i, False
+                while j < len(SEGMENTS) and segs[SEGMENTS[j]] == "free" and isinstance(times.get(SEGMENTS[j]), list):
+                    if int(times[SEGMENTS[j]][1]) >= need:
+                        ok = True
+                        break
+                    j += 1
+                if not ok:
+                    continue
+                st = dt.datetime.fromtimestamp(a / 1000, asker_tz).replace(tzinfo=None)
+                if st == start:
+                    continue
+                en = st + dt.timedelta(minutes=minutes)
+                found.append((a, t("meet.slot", date=t.date(st.date()), start=f"{st.hour:02d}:{st.minute:02d}",
+                                   end=f"{en.hour:02d}:{en.minute:02d}")))
+        found = sorted(set(found))
+        if not found:
+            return [t("meet.suggest_none", owner=owner)]
+        return [t("meet.suggest", owner=owner, slots=t("alt_sep").join(x for _, x in found[:3]))]
+    days = [d for d in dates if d != start.date() and _coarse_state(rs[d], p) == "free"
+            and (p != "segments" or all(v == "free" for v in _seg_states(rs[d]).values()))][:3]
+    if not days:
+        return [t("meet.suggest_none", owner=owner)]
+    return [t("meet.suggest_days", owner=owner, time=f"{start.hour:02d}:{start.minute:02d}",
+              dates=t("list_sep").join(t.date(d) for d in days))]
+
+
+def _clip(rng: dict, first: dt.date) -> dict:
+    """A week clipped to start no earlier than `first` (no past days)."""
+    a = max(_date(rng["from"]), first)
+    return {"from": a.isoformat(), "to": rng["to"]}
+
+
+def _part(t: _T, part: dict, rows: dict, person: str, owner: str, asker_tz, preview: bool) -> list[str]:
+    intent = part.get("intent")
+    if intent not in INTENTS or intent == "other":
+        raise RenderError("no template answers this intent")
+    rank(intent, part.get("precision"))
+    if intent == "availability":
+        return _availability(t, part, rows, person, owner, asker_tz, preview)
+    if intent == "whereabouts":
+        if rank("whereabouts", part["precision"]) == 0:
+            raise RenderError("whereabouts is not allowed")
+        return _trips(t, part, rows, person, owner, say_none=True)
+    if intent == "plans":
+        return _trips(t, part, rows, person, owner, say_none=False) + \
+            _availability(t, part, rows, person, owner, asker_tz, preview)
+    if intent == "meeting_request":
+        return _meeting(t, part, rows, person, owner, asker_tz, preview)
+    return _quotes(t, part, rows, person, owner)
+
+
+def render_one(parts: list, rows: dict, lang: str, wording: dict | None, owner_name: str, person: str,
+               asker_tz: str | None, preview: bool = False) -> str:
+    if not isinstance(owner_name, str) or not owner_name:
+        raise RenderError("the owner has no display name")
+    if not isinstance(parts, list) or not parts:
+        raise RenderError("no parts")
+    t = _T(lang, wording)
+    tz = _tz(asker_tz)
+    lines: list[str] = []
+    for part in parts:
+        lines.extend(_part(t, part, rows, person, owner_name, tz, preview))
+    return "\n".join(lines)
+
+
+def render(parts: list, rows: dict, lang: str, wording: dict | None, owner_name: str, asker_tz: str | None,
+           owner_lang: str, person: str) -> tuple[str, str]:
+    """(body in `lang`, preview in `owner_lang`), both from the same parts and rows."""
+    body = render_one(parts, rows, lang, wording, owner_name, person, asker_tz)
+    preview = render_one(parts, rows, owner_lang, wording, owner_name, person, asker_tz, preview=True)
+    return body, preview
+
+
+def render_refusal(lang: str, wording: dict | None, owner_name: str, owner_lang: str) -> tuple[str, str]:
+    """The polite no: a fixed sentence with no data in it."""
+    if not owner_name:
+        raise RenderError("the owner has no display name")
+    return _T(lang, wording)("refusal", owner=owner_name), _T(owner_lang, wording)("refusal", owner=owner_name)
+
+
+def render_holding(lang: str, wording: dict | None, owner_name: str) -> str:
+    """The holding reply: "I'll check with <owner>", from the signed wording and display name."""
+    if not owner_name:
+        raise RenderError("the owner has no display name")
+    return _T(lang, wording)("holding", owner=owner_name)
+
+
+def with_sentence(body: str, sentence: str) -> str:
+    """"Add a sentence": the template body, a blank line, then the owner's own canonical sentence."""
+    return f"{body}\n\n{sentence}"

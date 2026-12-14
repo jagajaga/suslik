@@ -1,8 +1,8 @@
 {
- "about": "frontdesk/canonical.py: in -> out, or refused with a code naming the character. Unicode 14.0.0 (frontdesk/unicode/), form version 1. body_sha256 = hex(sha256(UTF-8)). The scripts allowed are Latin plus each language pack's `scripts`.",
+ "about": "frontdesk/canonical.py: in -> out, or refused with a code naming the character. Unicode 14.0.0 (frontdesk/unicode/), form version 1. body_sha256 = dhash({text: out}) (PROTOCOL.md \u00a71, \u00a710). The scripts allowed are Latin plus each language pack's `scripts`.",
  "passes": [
   {
-   "body_sha256": "315f5bdb76d078c43b8ac0064e4a0164612b1fce77c869345bfc94c75894edd3",
+   "body_sha256": "e41a0f2eddb63f7521023b3e9110e6a1e8a094c8bc05d27105b383ac959e67c0",
    "in": "  Hello,\tworld!  ",
    "langs": [
     "en"
@@ -11,7 +11,7 @@
    "why": "whitespace runs collapse to one space; ends trimmed"
   },
   {
-   "body_sha256": "eb49412bd2c93027bb105ce4a93e70468790f1a457b8f56336a6c12cd3759702",
+   "body_sha256": "7a1af8d58702a66f54f6b955be5e3808b0318e521124a7f7513c4c6bec0f8ac8",
    "in": "Line one\r\n\r\nLine two\nthree",
    "langs": [
     "en"
@@ -20,7 +20,7 @@
    "why": "two line breaks make a blank line, one a line break"
   },
   {
-   "body_sha256": "771fdc18f06a1747a99e127dabac0b656c1c985e336f850b4a23cf454db57cab",
+   "body_sha256": "bc19e1314534d8555379caa168cd87f63902df3156f0ec76e29b55cfad8afed7",
    "in": "Cafe\u0301 at 9",
    "langs": [
     "en"
@@ -29,7 +29,7 @@
    "why": "NFC composes"
   },
   {
-   "body_sha256": "0e9f64031fcb2bc708b531c2a20441580425d151a38503f38592a7dd36019d3b",
+   "body_sha256": "d9aa2dc031bbe8cbddb28527222db720b04de9b10e0fe3dd53fa369b24b7d725",
    "in": "a\u00a0b\u2003c",
    "langs": [
     "en"
@@ -38,7 +38,7 @@
    "why": "every White_Space character is a space"
   },
   {
-   "body_sha256": "e3b9d9587c1af43e09b3870a5130230ee3b252199ddc67f1e24ff58d38577d05",
+   "body_sha256": "635e13cd36ebe721738a5ea013309671bf965225eda0854d6930a924dc243745",
    "in": "Family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 time",
    "langs": [
     "en"
@@ -47,7 +47,7 @@
    "why": "a ZWJ emoji sequence passes whole"
   },
   {
-   "body_sha256": "10373c144270901bdbef7d8d55666c42fe75d2098cec58f284a7ec9b87be688f",
+   "body_sha256": "902b69d1f4ac94415b5eb2c7d09ba0288fca8142a2f84558fc7a31362a5db81c",
    "in": "Flag \ud83c\uddf5\ud83c\uddf9 and \u2764\ufe0f",
    "langs": [
     "en"
@@ -56,7 +56,7 @@
    "why": "a flag and an emoji presentation sequence"
   },
   {
-   "body_sha256": "43eaa396acc7e3e59a9ae24aa41aa5163f52265f4ae4c74fdd00a13f6255b2ce",
+   "body_sha256": "c9ef60e2662c1e2c69361d074691c8ef28191c9098228d373e4e2681a54531f7",
    "in": "Keycap 1\ufe0f\u20e3 and \ud83d\udc4d\ud83c\udffd",
    "langs": [
     "en"
@@ -65,7 +65,7 @@
    "why": "a keycap and a skin-tone modifier sequence"
   },
   {
-   "body_sha256": "c94781ea4b53699242c238111fff670e026fe40bc55fdaa4a5c5dd72f8f55ad2",
+   "body_sha256": "90cc712e1e092a916932f2dc6e5e0f0fc2273e5a76ef604c190f46825a3fad48",
    "in": "\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc73\udb40\udc63\udb40\udc74\udb40\udc7f",
    "langs": [
     "en"
@@ -74,7 +74,7 @@
    "why": "a tag sequence passes whole"
   },
   {
-   "body_sha256": "c49dc074c26aa6b4358ee921199e6568333242fbfa600af99c4cc601bdd1bf53",
+   "body_sha256": "57384773590d212368449720cd4c757f712ad81713482a172f8e6f218ed86c43",
    "in": "\u041f\u0440\u0438\u0432\u0435\u0442, Dana",
    "langs": [
     "ru",
@@ -84,7 +84,7 @@
    "why": "the asker's script plus Latin"
   },
   {
-   "body_sha256": "5b3554d68c2581e648af65b1d671c4e7bfffe4f0ade3482d72d84fcabf3d3556",
+   "body_sha256": "1f5b056eeb4910ccfee1d6328cd9c5909b3258c2524e31c7b961712cb17cacd5",
    "in": "e.g. 3.5 km at 09:30, i.e. soon",
    "langs": [
     "en"
@@ -93,7 +93,7 @@
    "why": "abbreviations and decimals are not host names"
   },
   {
-   "body_sha256": "ef0c68efb9d968ac64e7ea46340fe7b285e2c04a837a51af9f9d1666074f852f",
+   "body_sha256": "f918e16f64e310d4836f73b91939c46e20101153e5547e156808faf93518c2cf",
    "in": "Price \u20ac20, \u00bd off \u21165",
    "langs": [
     "en"
@@ -102,7 +102,7 @@
    "why": "currency, fractions and symbols are Common"
   },
   {
-   "body_sha256": "b80f91f73e9eb8928beafa46d2d0551bbb20b204407358b6b572ba1ab1bf5dc8",
+   "body_sha256": "da7ceb63b92f1c8b4f3c3d5b57709681e9fcc443a225279e48acb3dc530105f8",
    "in": "\ud83e\udee0 melting",
    "langs": [
     "en"
@@ -111,7 +111,7 @@
    "why": "an emoji of Unicode 14.0"
   },
   {
-   "body_sha256": "cb0b5f5266619aa07f097bfb585ed554d934d819b5589996ad568d393aedd702",
+   "body_sha256": "368637879eda8e4f95a2f3f099f1e6daebd256fa6ae39e450a551f3654f12faf",
    "in": "S\u00ed, ma\u00f1ana",
    "langs": [
     "en"

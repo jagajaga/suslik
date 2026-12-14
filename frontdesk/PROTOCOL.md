@@ -154,6 +154,26 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 - `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 
+**How readers fold the release chain** (`sender.release_state`; the bodies of every op are in suslik/docs/API.md,
+"Circles: asks, approval, circles, askers", section "Ops"):
+
+- The newest record of an `obj` replaces the one before. A body not of the documented shape is skipped, which only
+  ever releases less.
+- `policy.set`'s `intents` map each intent to a precision: `availability`, `plans` and `meeting_request` on `none`,
+  `free_busy_day`, `free_busy_travel_day`, `segments`; `whereabouts` on `none`, `country`, `city`; the quote intents
+  on `none`, `quotable`. A missing intent is `none`. A contour not in the newest `contours.set`, deleted or
+  `never_out` is never allowed.
+- `circle.members` is the whole list. A person in two circles is in none. A `policy.widen` signed before the person's
+  last move into a circle is void, as is one naming a contour whose version changed, or that was deleted, merged or
+  split, after it was signed. `once` widenings count only for `from_ask`.
+- Receivers of a mark count a circle only for members who joined before the mark was signed: adding a member is a
+  widening until the owner confirms the mark again. A trip is released to a person whose policy allows all its
+  contours and whose whereabouts precision is not `none`.
+- `budgets.set`'s scope is its `obj`: `budgets:default`, then `budgets:<circle>`, then `budgets:<person>`, over the
+  defaults. Senders use `days_ask`, `days_month` and `gate_share`.
+- A `stop.all` holds until a `lift.stop` names its hash; `asks.undo` takes an ask back for good; `heads.min` raises
+  the oldest heads a sender accepts.
+
 ## 5. Component signatures
 
 ```
@@ -225,23 +245,30 @@ release objects:
 
 **The objects**:
 
-- **Day row**: `{v, k: "day", id: "d:<person>:<YYYY-MM-DD>", person, precision, date, state, segs, export_seq,
-  heads, not_after}`.
+- **Day row**: `{v, k: "day", id: "d:<person>:<YYYY-MM-DD>", person, precision, date, state, segs, times, local,
+  export_seq, heads, not_after}`.
   - `precision` is the person's availability precision.
   - `state` is `free | busy | travel`, with `travel` only at `free_busy_travel_day` or finer and only where this
     person may receive the trip. At `segments`, `state` is the day's coarsest state.
   - `segs` is `{morning, afternoon, evening}` at `segments`, otherwise `null`.
+  - `times` is `{segment: [start_ms, end_ms]}` only when this person's whereabouts precision is `country` or finer
+    (the asker's clock times reveal the owner's zone), otherwise `null`; `local` is `{segment: ["HH:MM", "HH:MM"]}` in
+    the owner's home zone, for the preview, with the same rule.
 - **Trip row**: `{v, k: "trip", id: "t:<person>:<trip id>", person, precision, trip, from, to, country, city,
   record, export_seq, heads, not_after}`.
   - `city` is non-null only at whereabouts `city`.
   - `record` is the hash of the owner's `trip.confirm` record.
 - **Quote row**: `{v, k: "quote", id: "q:<person>:<statement or fact id>", person, kind: "statement" | "fact", text,
-  sha256, mark, export_seq, heads, not_after}`.
+  sha256, salt, mark, export_seq, heads, not_after}`.
   - `mark` is the hash of the `statement.mark` or `quote.mark` record that confirmed it for this person.
   - `sha256` is the hash that mark binds: the salted content hash for a statement, or hex(H(UTF-8 text)) for a fact.
+  - `salt` is the statement's content salt (`null` for a fact), so a sender recomputes the salted hash from `text`.
 - **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, trips, quotes, quote_stats}`.
   - `from` and `to` bound the days this person has rows for.
   - `trips` and `quotes` list ids; a left-out row shows.
+  - Each signer signs a manifest of its own rows: the day signer's carries `from`, `to` and `trips` (with `quotes: []`,
+    `quote_stats: {}`), desk-export's carries `quotes` and `quote_stats` (with `from` and `to` null, `trips: []`).
+    Senders take only the day signer's; desk-core ranks quotes with desk-export's.
 - **Flag statement**: `{v, k: "flags", person, from, to, flag: bool, export_seq, heads, not_after}`.
   - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the next run answers.
   - `flag: false` is an explicit "no flag".
@@ -312,25 +339,76 @@ release objects:
   asker, person, members: [peer root fingerprints, sorted]}`. The page and sender leaves carry the same `to`, and
   every sender (desk-gate, fed-signer) refuses a decision whose two `to`s differ or whose `channel` is not its own.
 
-**The sender's checks** (desk-gate now, fed-signer in phase 4) are in frontdesk/sender.py (to come), with
+**The sender's checks** (desk-gate now, fed-signer in phase 4) are in `frontdesk/sender.py`, with
 `vectors/sender-checks.json` (§7.1 step 9). The outbound item from desk-core:
 
 ```
-{ type: "answer", ask, decision: {C, env, page: {leaf, index, path}, sender: {leaf, index, path}, sig},
+{ type: "answer", ask, decision: {C, env, page: {leaf, index, path}, sender: {leaf, index, path}, sig,
+                                  substitute?: {leaf, index, path}},
   rows: [{obj, sig, by}], manifest: {obj, sig, by}, flag: {obj, sig, by} | null, parse: {obj, sig, by} | null,
-  verdict: {obj, sig, by} | null, slot_at }
+  verdict: {obj, sig, by} | null, quotes: {"<n>": [quote row ids]}, slot_at }
 ```
+
+- **One card's decision** puts its page leaf at index 0 and its sender leaf at index 1. A decision that brings a
+  change leaf (a `policy.widen` of Remember, or `substitute`, the owner's `parse.substitute` when "No AI reads this")
+  must sit there, and the sender refuses a second decision under the same envelope (its ledger keeps `C`).
+- **Parts.** `n` is the part's index in the parse's `asks`. The sender leaf's `parts` (Adjust) is
+  `[{n, precision?, range?, meeting?: "accept" | "suggest"}]`: only those parts are sent, each only narrower than the
+  person's policy now and the parse's range (clamped to the day manifest's `from` and 366 days on). A
+  `meeting_request` part answers with availability on the slot's day, `accept` ("That works"), or `suggest` (the slot's
+  ISO week from tomorrow). `sender.resolve_parts` is the one resolution desk-core drafts with and senders recompute.
+- **`quotes`** is desk-core's ranked choice per quote part; the body hash binds it, and every quote must be marked for
+  this person.
+- **Flags.** A body telling days needs a day-signer flag statement with `flag: false` over all of them, or the sender
+  leaf's `flagged: true` on one card's decision (the owner saw the flag line and signed that card alone).
+- **The released-days budget** counts every distinct day a part tells and every day of a named trip inside it, against
+  `days_per_ask`, and against the channel's share of `days_per_month` over 30 days in the sender's own ledger.
+- **Refusal codes** (never the body, the question or a name): `stopped`, `unknown_ask`, `no_envelope`, `wrong_op`,
+  `unknown_head`, `key_not_valid`, `decision_expired`, `bad_signature`, `bad_leaf`, `page_leaf_mismatch`, `wrong_ask`,
+  `replay`, `change_in_batch`, `wrong_channel`, `wrong_recipient`, `asker_revoked`, `no_owner_name`, `wrong_parse`,
+  `bad_parse`, `no_parse`, `no_template`, `no_range`, `past`, `bad_adjust`, `widens_policy`, `widens_range`,
+  `policy_intent`, `policy_contour`, `not_a_receiver`, `row_precision`, `wrong_row`, `wrong_signer`,
+  `unknown_signer`, `bad_component_signature`, `signed_shape`, `stale`, `older_than_head`, `below_heads_min`,
+  `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
+  `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
+  `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`.
+- On success the sender records the receipt (§9) in its ledger, and only then delivers.
 
 The asker page receives `{C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body}`, plus the approver
 chain from `GET /v1/approvers`.
 
 ## 11. Bodies: the canonical form and the templates
 
-- **The canonical form** (§8.2) is frontdesk/canonical.py (to come), with `vectors/canonical.json`, which also lists the
-  refusals.
-- **Templates** live in frontdesk/lang/<lang>.json (to come). The owner's wording is in `wording.set` records in `release`.
-- **Rendering** is frontdesk/render.py (to come), `render(parts, values, lang, wording, owner_name, asker_tz, owner_tz)`, which
-  returns the body and the owner-language preview. Its vectors are `vectors/render.json`, byte for byte.
+- **The canonical form** (§8.2) is `frontdesk/canonical.py`, `canonical(text, langs)`, with `vectors/canonical.json`
+  (passes, and refusals with their code and character). In order:
+  1. refuse lone surrogates and code points unassigned in Unicode 14.0, the pinned data in
+     `frontdesk/unicode/ucd-14.0.0.json` (made by `frontdesk/make_unicode.py` from Unicode's own files, pinned by
+     SHA-256). 14.0 is what the oldest supported Python carries, so NFC is the same on every runtime;
+  2. NFC;
+  3. a run of White_Space becomes one space, one line break if it holds one, a blank line if it holds two or more;
+     lines and the whole are trimmed;
+  4. outside standard emoji sequences (Unicode's emoji-sequences, emoji-zwj-sequences and emoji-variation-sequences,
+     matched longest first), refuse controls (`control`), bidi controls (`bidi`), tag characters (`tag`), other
+     format characters (`format`), private use (`private_use`), variation selectors (`variation_selector`), other
+     default-ignorable code points (`default_ignorable`), and regional indicators that are not a flag
+     (`emoji_sequence`);
+  5. allow a character whose Script_Extensions meet the allowed scripts (Latin, plus each language pack's `scripts`
+     for the owner's and the asker's languages), or which is Common or Inherited and not a letter (`script`);
+  6. per word (a run of letters, marks and digits): the UTS #39 resolved script set over augmented
+     Script_Extensions is not empty (`mixed_script`); digits of one numbering system (`mixed_digits`); at most four
+     combining marks in a row, none twice (`marks`);
+  7. refuse URLs (`url`): a scheme and `//`, `www.`, a dot between a letter or digit and two letters, a dotted IPv4
+     address;
+  8. refuse an empty text (`empty`) and one over 2,000 code points (`too_long`).
+- **Templates** live in `frontdesk/lang/<lang>.json`: `scripts`, `months`, `weekdays`, and the templates `t`, whose
+  `{placeholders}` the code fills. The owner's wording is in `wording.set` records in `release`; an override naming a
+  placeholder the code does not supply for that key is ignored, everywhere alike.
+- **Rendering** is `frontdesk/render.py`, `render(parts, rows, lang, wording, owner_name, asker_tz, owner_lang,
+  person)`, which returns the body (in `lang`: the asker's language when a pack has it, else the owner's) and the
+  owner-language preview, from the resolved parts and the rows' objects. Also `render_refusal` (the polite no),
+  `render_holding` (the holding reply) and `with_sentence` ("Add a sentence": the template body, a blank line, the
+  owner's canonical sentence, which needs its own verdict). Its vectors are `vectors/render.json`, byte for byte.
+- Every body that leaves is in canonical form, template bodies included.
 
 ## 12. Services and their APIs
 

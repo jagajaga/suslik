@@ -86,7 +86,7 @@ def canonical_vectors() -> dict:
             continue
         raise SystemExit(f"canonical passed {text[:20]!r}, which must be refused")
     return {"about": "frontdesk/canonical.py: in -> out, or refused with a code naming the character. Unicode "
-                     f"{CN.UNICODE} (frontdesk/unicode/), form version {CN.VERSION}. body_sha256 = hex(sha256(UTF-8)). "
+                     f"{CN.UNICODE} (frontdesk/unicode/), form version {CN.VERSION}. body_sha256 = dhash({{text: out}}) (PROTOCOL.md §1, §10). "
                      "The scripts allowed are Latin plus each language pack's `scripts`.",
             "unicode": CN.UNICODE, "version": CN.VERSION, "passes": passes, "refusals": refusals}
 

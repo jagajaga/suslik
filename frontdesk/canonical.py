@@ -28,7 +28,6 @@ from __future__ import annotations
 
 import bisect
 import functools
-import hashlib
 import json
 import os
 import re
@@ -284,5 +283,6 @@ def is_canonical(text: str, langs=()) -> bool:
 
 
 def body_sha256(text: str) -> str:
-    """hex(sha256(UTF-8 of the body)): what `body_sha256` and `preview_sha256` bind."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    """dhash({"text": T}): what a decision's `body_sha256` and `preview_sha256` bind (PROTOCOL.md §10)."""
+    import proto
+    return proto.dhash({"text": text})

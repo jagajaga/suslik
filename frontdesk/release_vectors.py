@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The render and sender-check vectors (frontdesk/vectors/render.json, sender-checks.json), made by
+frontdesk/make_release_vectors.py. Invented owner ("Alex"), asker ("Dana"), places and texts."""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import os
+import tempfile
+
+import canonical as CN
+import chains as CH
+import proto as P
+import render as R
+import sender as S
+from release_world import HOUR, NOW, World
+
+PERSON, ASKER, CIRCLE = "pe_dana", "as_dana", "tc_friends"
+TODAY = "2027-01-11"
+
+
+def _utc(d: dt.date, h: int) -> int:
+    return int(dt.datetime(d.year, d.month, d.day, h, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+def day_objs(person=PERSON, first=dt.date(2027, 1, 11), n=14) -> dict:
+    """Unsigned day rows: a week of mixed states, segments with times (owner zone UTC, 08-13-18-23)."""
+    pattern = ["free", "busy", "mixed", "travel", "travel", "free", "free"]
+    out = {}
+    for i in range(n):
+        d = first + dt.timedelta(days=i)
+        p = pattern[i % 7]
+        segs = {"morning": "busy", "afternoon": "free", "evening": "free"} if p == "mixed" else \
+            {s: p for s in R.SEGMENTS}
+        state = "busy" if p == "mixed" else p
+        out[f"d:{person}:{d.isoformat()}"] = {
+            "v": 1, "k": "day", "id": f"d:{person}:{d.isoformat()}", "person": person, "precision": "segments",
+            "date": d.isoformat(), "state": state, "segs": segs,
+            "times": {s: [_utc(d, h), _utc(d, h + 5)] for s, h in zip(R.SEGMENTS, (8, 13, 18))},
+            "local": {s: [f"{h:02d}:00", f"{h + 5:02d}:00"] for s, h in zip(R.SEGMENTS, (8, 13, 18))}}
+    return out
+
+
+def render_rows() -> dict:
+    rows = day_objs()
+    rows[f"t:{PERSON}:tr_1"] = {"v": 1, "k": "trip", "id": f"t:{PERSON}:tr_1", "person": PERSON, "precision": "city",
+                                "trip": "tr_1", "from": "2027-01-14", "to": "2027-01-15", "country": "Freedonia",
+                                "city": "Fredville", "record": "ab" * 32}
+    rows[f"q:{PERSON}:st_1"] = {"v": 1, "k": "quote", "id": f"q:{PERSON}:st_1", "person": PERSON,
+                                "kind": "statement", "text": "I mostly cycle to work.", "sha256": "cd" * 32,
+                                "salt": "c2FsdA", "mark": "ef" * 32}
+    rows[f"q:{PERSON}:fa_1"] = {"v": 1, "k": "quote", "id": f"q:{PERSON}:fa_1", "person": PERSON, "kind": "fact",
+                                "text": "Alex plays the cello.", "sha256": "12" * 32, "salt": None,
+                                "mark": "34" * 32}
+    return rows
+
+
+def part(n, intent, precision, rng=None, where="none", slot=None, meeting=None, quotes=()):
+    return {"n": n, "intent": intent, "range": rng, "slot": slot, "precision": precision, "where": where,
+            "meeting": meeting, "quotes": list(quotes)}
+
+
+WEEK = {"from": "2027-01-11", "to": "2027-01-17"}
+RENDER_CASES = [
+    ("availability by day", [part(0, "availability", "free_busy_day", WEEK)], "en", {}),
+    ("availability with travel", [part(0, "availability", "free_busy_travel_day", WEEK)], "en", {}),
+    ("segments without times (no whereabouts)", [part(0, "availability", "segments",
+                                                       {"from": "2027-01-12", "to": "2027-01-13"})], "en", {}),
+    ("segments with the asker's times", [part(0, "availability", "segments",
+                                               {"from": "2027-01-12", "to": "2027-01-13"}, where="country")], "en",
+     {}),
+    ("whereabouts by country", [part(0, "whereabouts", "country", WEEK)], "en", {}),
+    ("whereabouts by city", [part(0, "whereabouts", "city", WEEK)], "en", {}),
+    ("whereabouts, no trips", [part(0, "whereabouts", "country", {"from": "2027-01-18", "to": "2027-01-19"})],
+     "en", {}),
+    ("plans with trips", [part(0, "plans", "free_busy_day", WEEK, where="country")], "en", {}),
+    ("plans without whereabouts", [part(0, "plans", "free_busy_day", WEEK)], "en", {}),
+    ("quotes", [part(0, "status", "quotable", quotes=[f"q:{PERSON}:st_1", f"q:{PERSON}:fa_1"])], "en", {}),
+    ("meeting, availability around the slot", [part(0, "meeting_request", "segments",
+                                                    {"from": "2027-01-13", "to": "2027-01-13"}, where="country",
+                                                    slot={"start": "2027-01-13T10:00", "minutes": 60})], "en", {}),
+    ("meeting accepted", [part(0, "meeting_request", "segments", {"from": "2027-01-13", "to": "2027-01-13"},
+                               slot={"start": "2027-01-13T10:00", "minutes": 90}, meeting="accept")], "en", {}),
+    ("meeting, another time by segment", [part(0, "meeting_request", "segments",
+                                               {"from": "2027-01-12", "to": "2027-01-17"}, where="country",
+                                               slot={"start": "2027-01-13T10:00", "minutes": 60},
+                                               meeting="suggest")], "en", {}),
+    ("meeting, another day", [part(0, "meeting_request", "free_busy_day", {"from": "2027-01-12", "to": "2027-01-17"},
+                                   slot={"start": "2027-01-13T10:00", "minutes": 60}, meeting="suggest")], "en", {}),
+    ("two parts", [part(0, "availability", "free_busy_day", {"from": "2027-01-11", "to": "2027-01-13"}),
+                   part(1, "whereabouts", "country", WEEK)], "en", {}),
+    ("in Russian, preview in English", [part(0, "availability", "free_busy_travel_day", WEEK),
+                                        part(1, "whereabouts", "city", WEEK)], "ru", {}),
+    ("the owner's wording", [part(0, "availability", "free_busy_day", WEEK)], "en",
+     {"en": {"avail.free": "{owner} has room on {dates}.", "avail.busy": "{owner} is booked {nope}."}}),
+]
+
+
+def render_vectors() -> dict:
+    rows = render_rows()
+    cases = []
+    for name, parts, lang, wording in RENDER_CASES:
+        body, preview = R.render(parts, rows, lang, wording, "Alex", "America/New_York", "en", PERSON)
+        cases.append({"name": name, "parts": parts, "lang": lang, "owner_lang": "en", "wording": wording,
+                      "body": body, "preview": preview, "body_sha256": CN.body_sha256(body),
+                      "preview_sha256": CN.body_sha256(preview)})
+    refusal = R.render_refusal("ru", {}, "Alex", "en")
+    return {"about": "frontdesk/render.py: render(parts, rows, lang, wording, owner_name='Alex', "
+                     "asker_tz='America/New_York', owner_lang, person='pe_dana') -> (body, preview), byte for byte. "
+                     "Rows are the signed rows' objects; an override naming a placeholder the code does not supply "
+                     "is ignored.",
+            "owner_name": "Alex", "asker_tz": "America/New_York", "person": PERSON, "rows": rows, "cases": cases,
+            "refusal": {"lang": "ru", "owner_lang": "en", "body": refusal[0], "preview": refusal[1]},
+            "holding": {"en": R.render_holding("en", {}, "Alex"), "ru": R.render_holding("ru", {}, "Alex")}}
+
+
+# ------------------------------------------------------------------------------------------------ sender checks
+
+ASK = {"text": "Are you around next week?", "owner_only": False, "lang": "en", "tz": "America/New_York"}
+
+
+def sender_vectors() -> dict:
+    with tempfile.TemporaryDirectory() as tmp:
+        d = os.path.join(tmp, "circles")
+        w = World(d, label="sv")
+        w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+        w.commit("release", "contours.set", "contours", {"contours": [
+            {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
+             "deleted": False}]})
+        w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, "intents": {"availability": "segments", "whereabouts": "country",
+                                                               "status": "quotable"},
+                                                   "contours": ["ct_open"], "trip_lead_days": 3})
+        w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
+        w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
+                                                     "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
+        trip = w.commit("release", "trip.confirm", "trip:tr_1", {"trip": "tr_1", "sha": "ab" * 32,
+                                                                "contours": ["ct_open"], "deleted": False})
+        ask_sha = P.ask_sha256(ASK)
+        days = day_objs(n=7)
+        rows = [w.signed("day-signer", "row", {**o, **w.fresh()}) for o in days.values()]
+        rows.append(w.trip_row(PERSON, "tr_1", "2027-01-14", "2027-01-15", "Freedonia", None, trip.hash))
+        manifest = w.manifest(PERSON, TODAY, "2027-03-11", [f"t:{PERSON}:tr_1"])
+        flag = w.flags(PERSON, TODAY, "2027-03-11")
+        asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+                 "topic": None}]
+        parse = w.parse(ask_sha, asks)
+        rel = S.release_state(w.state())
+        parts = S.resolve_parts(parse["obj"]["parse"], None, rel.policy_for(PERSON), {}, TODAY)
+        body, preview = R.render(parts, {r["obj"]["id"]: r["obj"] for r in rows}, "en", {}, "Alex", ASK["tz"], "en",
+                                 PERSON)
+        to = {"channel": "link", "asker": ASKER, "person": PERSON}
+
+        def item(dec, **kw):
+            dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
+            base = {"type": "answer", "ask": "ak_1", "decision": dec, "rows": rows, "manifest": manifest,
+                    "flag": flag, "parse": parse, "verdict": None, "slot_at": NOW, "quotes": {}}
+            base.update(kw)
+            return base
+
+        cases = []
+        good = item(w.decision("ak_1", ask_sha, to, "template", body, preview))
+        cases.append(("a template answer", good, {}, NOW))
+        cases.append(("a body desk-core changed", item(w.decision("ak_1", ask_sha, to, "template",
+                                                                  "Alex is mostly free.", preview)), {}, NOW))
+        cases.append(("a preview that differs", item(w.decision("ak_1", ask_sha, to, "template", body, "Other.")),
+                      {}, NOW))
+        cases.append(("a decision moved to another asker",
+                      item(w.decision("ak_1", ask_sha, {**to, "asker": "as_eve"}, "template", body, preview)), {},
+                      NOW))
+        cases.append(("another channel", item(w.decision("ak_1", ask_sha, {**to, "channel": "group"}, "template",
+                                                         body, preview)), {}, NOW))
+        forged = copy.deepcopy(good)
+        forged["decision"]["sig"] = forged["decision"]["sig"][:-4] + "AAAA"
+        cases.append(("a forged signature", forged, {}, NOW))
+        cases.append(("a slice past not_after", good, {}, NOW + 3 * HOUR))
+        cases.append(("a decision older than a day", item(w.decision("ak_1", ask_sha, to, "template", body, preview,
+                                                                     ts=NOW - 25 * HOUR)), {}, NOW))
+        cases.append(("no verified no-flag statement", {**good, "flag": None}, {}, NOW))
+        cases.append(("a left-out trip row", {**good, "rows": rows[:-1]}, {}, NOW))
+        cases.append(("over the month's released days", good,
+                      {"released": [{"person": PERSON, "days": 179, "at": NOW - 24 * HOUR}]}, NOW))
+        cases.append(("a replayed decision", good, {"asks": {"ak_1": NOW - HOUR}}, NOW))
+        text = "Happy to, let's talk Friday!"
+        v = w.verdict(CN.body_sha256(text))
+        cases.append(("an owner body with its verdict",
+                      item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
+                                      check=P.dhash(v["obj"])), verdict=v), {}, NOW))
+        held = w.verdict(CN.body_sha256(text), cls="held")
+        cases.append(("an owner body held, without the second step",
+                      item(w.decision("ak_1", ask_sha, to, "owner", text, text, body={"text": text},
+                                      check=P.dhash(held["obj"])), verdict=held), {}, NOW))
+        hidden = "Happy to​, Friday!"
+        hv = w.verdict(CN.body_sha256(hidden))
+        cases.append(("an owner body not in canonical form",
+                      item(w.decision("ak_1", ask_sha, to, "owner", hidden, hidden, body={"text": hidden},
+                                      check=P.dhash(hv["obj"])), verdict=hv), {}, NOW))
+        no = R.render_refusal("en", {}, "Alex", "en")
+        cases.append(("the polite no", item(w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1])), {}, NOW))
+        heads = {"day-signer": w.head("day-signer"), "desk-export": w.head("desk-export")}
+        st = w.state()
+        records = []
+        for chain in P.CHAINS:
+            for r in st.records[chain]:
+                records.append(open(CH.record_path(d, chain, r.seq), "rb").read().hex())
+        state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link",
+                              asks={"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR}})
+        out = []
+        for name, it, ledger, now in cases:
+            got = S.check_outbound(it, state, S.Ledger(**ledger), now)
+            out.append({"name": name, "item": it, "ledger": ledger, "now": now, "ok": got.ok, "code": got.code,
+                        "released_days": got.released_days})
+        return {"about": "frontdesk/sender.py check_outbound(item, state, ledger, now): replay the records from the "
+                         "genesis (chains.verify), fold them (release_state), take `heads` as the newest signed heads "
+                         "seen and `asks` as the gate's own record of who sent each ask, then each case must give "
+                         "`code` ('ok' or the refusal).",
+                "genesis_hex": w.genesis_raw.hex(), "records_hex": records, "heads": heads, "channel": "link",
+                "asks": state.asks, "cases": out}
+
+
+def vectors() -> dict:
+    return {"render.json": render_vectors(), "sender-checks.json": sender_vectors()}
