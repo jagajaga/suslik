@@ -66,6 +66,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("graph-tools/contours.py", "tally.per"): "the JSON field names of the per-contour counts",
     ("graph-tools/contour_label.py", "PROPOSE_SCHEMA"): "a JSON schema: its keywords and the answer's field names",
     ("graph-tools/contour_seal.py", "Sealer._pass.stats"): "the JSON field names of a sealing pass's counts",
+    ("graph-tools/sealed_copy.py", "run_pass.stats"): "the pass's report counters: names its JSON output defines, not "
+                                                      "words matched against text",
     ("suslik/src/task-profiles.js", "PROFILES"): "the protocol ids of the task lines (docs/CIRCLES.md §12b), never shown",
     ("suslik/src/task-profiles.js", "WORDS"): "interface text: the words of the task-profile screen, by key",
     ("frontdesk/proto.py", "CHAINS"): "protocol ids: the names of the four signed chains (frontdesk/PROTOCOL.md)",
