@@ -63,7 +63,8 @@ import http.server, socketserver, sys, threading
 class H(http.server.BaseHTTPRequestHandler):
     def _go(self):
         body = b"<script>document.title='pwned'</script>"
-        self.send_response(200)
+        # desk-gate's own routes answer a caller without a session 404 (frontdesk/gate.py); anything else, 200
+        self.send_response(404 if self.path in ("/v1/approvers", "/v1/session", "/v1/asks") else 200)
         self.send_header("Content-Type", "text/html")
         self.send_header("Service-Worker-Allowed", "/")
         self.send_header("Server", "stand-in")
@@ -307,14 +308,27 @@ def test_no_front_desk_container_resolves_an_outside_name(stack):
 
 
 # ── the asker host: /v1/* always carries the forced headers, whatever desk-gate sends ──
+def fetch(url: str) -> tuple[int, object]:
+    """(status, headers) of a GET, an error status included (urlopen raises on one)."""
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(url), timeout=10)
+        return r.status, r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers
+
+
 def test_the_edge_forces_its_headers_on_v1_whatever_desk_gate_sends(stack):
+    """The stand-in desk-gate answers HTML with a hostile Server and Service-Worker-Allowed: 404 on desk-gate's own
+    routes, as desk-gate answers a caller without a session, and 200 elsewhere. The edge's headers hold on both."""
     url = f"http://127.0.0.1:{stack['port']}"
-    for path in ("/v1/approvers", "/v1/session", "/v1/asks"):
-        r = urllib.request.urlopen(urllib.request.Request(url + path), timeout=10)
-        h = r.headers
-        assert h["Content-Type"] == "application/json", path
-        assert h["X-Content-Type-Options"] == "nosniff" and h["Content-Security-Policy"] == "sandbox; default-src 'none'"
-        assert h["Cache-Control"] == "no-store" and "Service-Worker-Allowed" not in h and "Server" not in h, dict(h)
+    for path, status in (("/v1/approvers", 404), ("/v1/session", 404), ("/v1/asks", 404), ("/v1/elsewhere", 200)):
+        code, h = fetch(url + path)
+        assert code == status, (path, code)
+        forced = {k: h[k] for k in ("Content-Type", "X-Content-Type-Options", "Content-Security-Policy",
+                                    "Cache-Control")}
+        assert forced == {"Content-Type": "application/json", "X-Content-Type-Options": "nosniff",
+                          "Content-Security-Policy": "sandbox; default-src 'none'", "Cache-Control": "no-store"}, path
+        assert "Service-Worker-Allowed" not in h and "Server" not in h, (path, dict(h))
     page = urllib.request.urlopen(url + "/", timeout=10)
     assert "script-src 'self'" in page.headers["Content-Security-Policy"]
     # desk-gate gone, the edge still up: a JSON 503, never desk-gate's words
