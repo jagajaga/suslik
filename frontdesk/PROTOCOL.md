@@ -150,7 +150,9 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     whole asker and every device the chain has named for it; a later `asker.invite` of that asker lets her ask again
     with new devices only. A device named while she is revoked, and one desk-gate registered before the revoke's
     signed time, stay cut off. `asker.confirm` confirms a device only after an `asker.nonce` for it and that asker.
-    `asker.suspend` holds the asker (§7.2) without revoking her, and an invite does not lift it.
+    `asker.suspend` holds the asker (§7.2) without revoking her, and an invite does not lift it. Only an asker's
+    newest `asker.invite` token opens anything: a re-invite, an `asker.peer` and a whole-asker revoke each cut off
+    every earlier link of hers, used or not, as every reader keeps one token per asker.
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;

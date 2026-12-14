@@ -216,6 +216,40 @@ def test_a_link_from_before_a_revoke_stays_dead_after_a_re_invite(w):
     assert w.gate.invite(P.b64u(new))["asker"] == "as_eli"
 
 
+def test_the_old_link_after_a_re_invite_opens_nothing_and_the_new_one_does(w):
+    """A re-invite ("Send again", say after a copied passkey) cuts off every earlier link of that asker, unused and
+    unexpired as it is: only her newest asker.invite's token opens anything, as core_fold keeps one token per asker.
+    Her devices so far and her suspension stay as they were."""
+    auth, sess, cookie = w.register()                           # as_dana, through w.token
+    w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": True})
+    old = w.invite(asker="as_eli", person="pe_eli")
+    w.owner.now_ms += 60_000
+    new = w.invite(asker="as_eli", person="pe_eli")
+    w.owner.now_ms += 60_000
+    again = w.invite(asker="as_dana", person="pe_dana")         # as_dana re-invited: her device and hold kept
+    for tok in (old, w.token):
+        assert w.gate.invite(P.b64u(tok)) is None
+        with pytest.raises(G.Refuse, match="link"):
+            w.register(token=tok)
+    assert w.gate.invite(P.b64u(new))["asker"] == "as_eli"
+    assert w.gate.invite(P.b64u(again))["asker"] == "as_dana"
+    v = w.gate.view()
+    assert "as_dana" in v.suspended_askers and sess["cred"] not in v.revoked_creds
+    assert w.gate.session(cookie)["asker"] == "as_dana"         # her device from before still reads
+    assert w.register(token=new)[1]["asker"] == "as_eli"
+
+
+def test_an_asker_peer_cuts_off_her_earlier_links(w):
+    """A peer asker never signs in here: an asker.peer of someone invited before leaves no link of hers open."""
+    old = w.invite(asker="as_kim", person="pe_kim")
+    assert w.gate.invite(P.b64u(old))["asker"] == "as_kim"
+    w.owner.commit("askers", "asker.peer", "as_kim", {"person": "pe_kim", "root": "ab" * 32})
+    assert w.gate.invite(P.b64u(old)) is None
+    with pytest.raises(G.Refuse, match="link"):
+        w.register(token=old)
+    assert w.gate.invite(P.b64u(w.token))["asker"] == "as_dana"   # another asker's link still opens
+
+
 # ---------------------------------------------------------------------------------------------------- delivery
 
 def _delivered(w, sess, ask_id):

@@ -679,9 +679,9 @@ def test_a_re_invite_signed_after_a_direct_path_revoke_lets_the_asker_back(w):
 def test_a_re_invite_signed_before_the_revoke_lifts_nothing(w):
     """The order is the owner's signed one: an invite he signed before the revoke never undoes it (and is not used
     up trying), and a narrowing kept by a store from before the gate kept its time is never lifted."""
+    _, _, cookie = w.register()                                    # before the re-invite: it cuts off w.token
     tok = w.invite(asker="as_dana", person="pe_dana")              # signed at now_ms
     w.owner.now_ms += 60_000
-    _, _, cookie = w.register()
     w.gate.narrow(w.narrow("asker.revoke", {"asker": "as_dana"}, chain="askers", obj="as_dana"))
     w.clock.t += 60
     with pytest.raises(G.Refuse) as e:

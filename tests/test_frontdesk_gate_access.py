@@ -389,8 +389,8 @@ def test_revoking_a_device_deletes_its_push_subscription(tmp_path):
     """C §14.2: on the askers chain and on the narrowing path alike; another device's stays."""
     w = World(tmp_path)
     devices = []
-    for tok in (w.token, w.invite(asker="as_dana", person="pe_dana"), w.invite(asker="as_dana", person="pe_dana")):
-        auth, sess, _ = w.register(token=tok)
+    for i in range(3):                  # each device through its own link: a re-invite cuts off the one before
+        auth, sess, _ = w.register(token=w.token if i == 0 else w.invite(asker="as_dana", person="pe_dana"))
         c = w.gate.challenge("push", session=sess["id"])
         sub = {"endpoint": f"https://fcm.push.example.test/{sess['cred'][:8]}", "p256dh": "BPk", "auth": "QQ"}
         a = auth.assert_(P.webauthn_challenge(c["nonce"], c["ts"], P.dhash(sub)))
@@ -408,7 +408,8 @@ def test_revoking_a_device_deletes_its_push_subscription(tmp_path):
 def test_a_code_ready_notice_goes_only_to_the_device_whose_code_it_is(tmp_path):
     w = World(tmp_path)
     creds = []
-    for tok in (w.token, w.invite(asker="as_dana", person="pe_dana")):
+    for i in range(2):
+        tok = w.token if i == 0 else w.invite(asker="as_dana", person="pe_dana")
         _, sess, _ = w.register(token=tok)
         w.gate.store.q("INSERT INTO push(cred, asker, sub, at) VALUES(?,?,?,?)",
                        (sess["cred"], "as_dana", json.dumps({"endpoint": f"https://a.push.example.test/{tok.hex()}"}),
@@ -425,9 +426,8 @@ def test_an_answer_notice_goes_only_to_the_devices_that_can_read_it(tmp_path):
     asker's confirmed devices, never to her other unconfirmed ones (which do not see the ask, C §14.2)."""
     w = World(tmp_path)
     devices = {}
-    for name, tok in (("sender", w.token), ("confirmed", w.invite(asker="as_dana", person="pe_dana")),
-                      ("unconfirmed", w.invite(asker="as_dana", person="pe_dana"))):
-        auth, sess, _ = w.register(token=tok)
+    for name in ("sender", "confirmed", "unconfirmed"):
+        auth, sess, _ = w.register(token=w.token if name == "sender" else w.invite(asker="as_dana", person="pe_dana"))
         w.gate.store.q("INSERT INTO push(cred, asker, sub, at) VALUES(?,?,?,?)",
                        (sess["cred"], "as_dana", json.dumps({"endpoint": f"https://a.push.example.test/{name}"}), 0))
         devices[name] = (auth, sess)

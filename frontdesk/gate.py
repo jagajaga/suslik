@@ -257,6 +257,13 @@ class View:
     sig: tuple = ()
 
 
+def _drop_invites(v: View, asker: str) -> None:
+    """Every invite of this asker so far: only her newest asker.invite's token opens anything, as in every reader."""
+    for tok, inv in list(v.invites.items()):
+        if inv["asker"] == asker:
+            del v.invites[tok]
+
+
 def fold(st: CH.State) -> View:
     v = View(state=st)
     creds_of: dict = {}                                 # asker -> the creds the chain has named for it
@@ -278,6 +285,7 @@ def fold(st: CH.State) -> View:
         if op == "asker.invite":
             if rec.leaf.get("obj") != asker:
                 continue                                # malformed: the senders key an invite by its obj (§4)
+            _drop_invites(v, asker)                     # a re-invite cuts off her earlier links (CIRCLES.md §7.1)
             tok = b.get("token_sha256")
             if isinstance(tok, str) and len(tok) == 64:
                 exp = b.get("expires_at")
@@ -294,6 +302,7 @@ def fold(st: CH.State) -> View:
             # still revoked and her suspension kept. She never signs in here (no invite token)
             if isinstance(b.get("person"), str):
                 v.persons[asker] = b["person"]
+            _drop_invites(v, asker)                     # and no link of hers from before opens anything
             v.revoked_askers.discard(asker)
             peers.add(asker)
             continue
@@ -327,9 +336,7 @@ def fold(st: CH.State) -> View:
                 v.revoked_askers.add(asker)
                 v.revoked_creds |= creds_of.get(asker, set())
                 v.revoked_at[asker] = max(v.revoked_at.get(asker, 0), rec.env["ts"])
-                for tok, inv in list(v.invites.items()):
-                    if inv["asker"] == asker:
-                        del v.invites[tok]
+                _drop_invites(v, asker)
         elif op == "asker.suspend":
             # a registry merge or split, a reset, a quiet thief: the asker is held, never shown it (§7.2). The page
             # keeps working and the asks read as any unanswered ask does; nothing goes out until it is lifted.
