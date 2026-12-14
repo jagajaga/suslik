@@ -63,6 +63,34 @@ its own `RUNNER_TEMP`, never in the shared home; `tests/test_workflows.py` and
 `tests/test_ci_containers.py` fail when a workflow does otherwise. The install test pulls Docker
 Hub images through a pull-through mirror kept in the job's cache.
 
+The box has 20 cores and other tenants (another project's runners, long proofs), and one busy hour of
+this repository alone once asked for 150 to 200 runnable threads (a load of 100 to 180; 14 Dec 2026),
+so the jobs share it by these rules:
+
+- **Slices.** The runners run in `ghr.slice`; a browser (Playwright) in `ghr-browsers.slice`, the
+  Android runners in `ghr-android.slice`, every other container a job starts in `ghr-jobs.slice`
+  (`docker run --cgroup-parent ...`), each container with a cap on its cores (`--cpus`). Docker's
+  default place, `system.slice`, is outside all of these. The one exception is a job's buildx
+  builder: buildx sets a cgroup parent only on a cgroupfs daemon, so the builder stays in
+  `system.slice`, held to 6 cores by a CPU quota (`driver-opts`). A browser draws with Mesa's
+  software GL, which starts a thread per core of the box unless `LP_NUM_THREADS` says otherwise.
+- **Slots** (`scripts/ci-slot.sh`): two browser runs at a time (`setup-browsers`: a setup suite or
+  the setup page's e2e harness), three heavy builds (`build`: the go tools, the install test, each
+  image build), three Android emulators. A waiter of a lower rank goes first: main's and a release's
+  builds (rank 3) before pull requests' (5), the nightly ones (7) last.
+- **The box's own settings**, made by hand on the box (systemd units in `/etc/systemd/system`):
+
+  | Unit | Setting | Why |
+  |---|---|---|
+  | `ghr.slice` | `CPUWeight=400`, `MemoryMax=52G` | this project's CI before the box's other tenants (`system.slice`, `user.slice`: 100 each) |
+  | `ghr-browsers.slice` | `CPUWeight=2000` | screenshots and the harness have time limits |
+  | `ghr-android.slice` | `CPUWeight=2000` | the emulators' boots have time limits |
+  | `ghr-jobs.slice` | `CPUWeight=1000` | the job containers do the job's work; each is capped by `--cpus` |
+  | `ghr-*-suslik-N.service` | `Slice=ghr.slice`, `Nice=0` | the runners |
+
+  A container may name a slice that has no unit file: systemd then makes it with default
+  settings (`CPUWeight=100`), so a new slice gets its unit file here and on the box together.
+
 ### Tests
 
 `pytest` runs against an invented installation (`tests/fixtures/instance.env`, "Alex
