@@ -61,7 +61,26 @@ export async function pageWithAuthenticator(browser, width) {
 }
 
 export async function shot(page, name) {
+  await evenCards(page, name);
   await page.screenshot({ path: join(SHOTS, `${name}-${page.viewportSize().width}.png`), fullPage: true });
+}
+
+// Every card shown has as much room above what it shows as below it: no hidden or empty element's margin left
+// standing at its top or bottom. Checked at each width on every screen a test shoots.
+export async function evenCards(page, name) {
+  const uneven = await page.evaluate(() => [...document.querySelectorAll(".card")].flatMap((card) => {
+    if (!card.getClientRects().length) return [];
+    const box = card.getBoundingClientRect();
+    const cs = getComputedStyle(card);
+    const shown = [...card.querySelectorAll("*")].map((e) => e.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0);
+    if (!shown.length) return [];
+    const above = Math.min(...shown.map((r) => r.top)) - box.top - parseFloat(cs.borderTopWidth);
+    const below = box.bottom - parseFloat(cs.borderBottomWidth) - Math.max(...shown.map((r) => r.bottom));
+    return Math.abs(above - below) > 0.5 ? [`#${card.id || card.className}: ${above.toFixed(1)} above, ` +
+                                            `${below.toFixed(1)} below`] : [];
+  }));
+  assert.deepEqual(uneven, [], `${name} at ${page.viewportSize().width}: a card's padding is uneven`);
 }
 
 // The same screen at every width, back to the first afterwards.
