@@ -132,7 +132,8 @@ MUTANTS = [
     ("a revoked device gets the answer", "sender.py",
      '    _need(a["creds"].get(asked.get("cred")) != "revoked", "device_revoked")', "    pass", SND),
     ("a change leaf from a batch takes effect", "sender.py",
-     '        if rec.env["op"] == P.DECIDE_BATCH:\n            continue', "        if False:\n            continue", SND),
+     '        if rec.in_batch:\n            continue                     # a change leaf rides',
+     "        if False:\n            continue                     # a change leaf rides", SND),
     ("a quote survives a contour merge", "sender.py",
      '    _need(rel.marks_hold(m["contours"], m["seq"]), "contour_changed")', "    pass", SND),
     ("a trip survives a contour merge (sender)", "sender.py",
@@ -241,10 +242,7 @@ MUTANTS = [
     # ---- review of #130: canonical form
     ("look-alike dots slip past the URL check", "canonical.py", "    folded, idx = _url_folded(s)",
      "    folded, idx = s, list(range(len(s)))", CAN),
-    ("file: and data: URLs pass", "canonical.py",
-     '|(?<![^\\W_])file:/"\n               r"|(?<![^\\W_])data:[a-z]+/"', '"\n               r"|(?!x)x"', CAN),
     ("mailto: and javascript: pass", "canonical.py", "(?:mailto|javascript|vbscript):", "(?:vbscript):", CAN),
-    ("tel: passes", "canonical.py", "|(?<![^\\W_])tel:(?!\\s)|", "|", CAN),
     ("a precomposed letter's own marks are not counted", "canonical.py",
      '            marks = list(unicodedata.normalize("NFD", ch)[1:])', "            marks = []", CAN),
     ("a mark repeated apart passes", "canonical.py", "            if ch in marks or",
@@ -377,6 +375,37 @@ MUTANTS = [
      PRO),
     ("a seen version forgets its labels", "daysign.py",
      "        by_label = rel is not None and hidden_by_label(ref, labels, rel)", "        by_label = False", DAY),
+    # review #130, lows
+    ("a Remember for another person or ask passes", "sender.py",
+     '        _need(single and len(widens) == 1 and snd.get("widen") == widens[0]["leaf"]       # person and its ask\n'
+     '              and widens[0]["person"] == person and widens[0]["from_ask"] == ask_id, "wrong_widen")',
+     "        pass", SND),
+    ("a one-card widen naming no ask applies", "sender.py",
+     "                    if not b.get(\"from_ask\"):\n                        continue\n", "", SND),
+    ("an asker change in a batch folds", "sender.py",
+     "        b, op = rec.body, rec.op\n        if rec.in_batch:\n            continue\n        try:\n"
+     "            if op in (\"asker.invite\"", "        b, op = rec.body, rec.op\n        try:\n"
+     "            if op in (\"asker.invite\"", SND),
+    ("an approver key added in a batch counts", "chains.py",
+     '            if chain == "approvers" and not rec.in_batch:', '            if chain == "approvers":', SND),
+    ("a heads.accept in a batch counts", "chains.py",
+     "        if rec.in_batch:\n            continue                                  # signed in a batch of decisions: "
+     "no reader applies it\n", "", SND),
+    ("a calendar class in a batch counts", "daysign.py",
+     "        if rec.in_batch:\n            continue                                  # signed in a batch of decisions: "
+     "no reader applies it (§2)\n", "", DAY),
+    ("registered schemes pass", "canonical.py", '        return frozenset(json.load(f)["schemes"])',
+     "        return frozenset()", CAN),
+    ("a registered scheme before a space is refused", "canonical.py",
+     '(?=([A-Za-z][A-Za-z0-9+.\\-]*):(?!\\s))', '(?=([A-Za-z][A-Za-z0-9+.\\-]*):)', CAN),
+    ("the polite no outside canonical form passes", "sender.py",
+     "        _canonical(body, lang, owner, asked)\n        _need(CN.body_sha256(body) == snd[\"body_sha256\"] and",
+     "        _need(CN.body_sha256(body) == snd[\"body_sha256\"] and", SND),
+    ("a trip row at country precision names its city", "sender.py",
+     '            _need(obj.get("city") is None or obj.get("precision") == "city", "row_precision")', "            pass",
+     SND),
+    ("a manifest with no from passes", "sender.py", '    _need(isinstance(manifest.get("from"), str), "wrong_manifest")\n',
+     "", SND),
 ]
 
 

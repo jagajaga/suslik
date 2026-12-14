@@ -24,7 +24,7 @@
 "tests/test_extension_registry.py": 4.5,
 "tests/test_extension_standard.py": 5.9,
 "tests/test_feeder_lanes.py": 4.4,
-"tests/test_frontdesk_release_mutants.py": 430.0,
+"tests/test_frontdesk_release_mutants.py": 460.0,
 "tests/test_garmin.py": 20.7,
 "tests/test_garmin_migrate.py": 2.3,
 "tests/test_google_oauth.py": 5.3,
