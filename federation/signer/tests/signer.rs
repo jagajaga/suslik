@@ -5,6 +5,8 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use fed_signer::{Config, Signer};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 use suslik_fedproto::approval::{leaf_hash, testsign, CHAINS};
 use suslik_fedproto::chains::testchains::Writer;
 use suslik_fedproto::crypto::{b64, ed25519_verify, h, root_fingerprint, testkeys, unb64};
@@ -21,6 +23,8 @@ struct Kit {
     peer_root: SigningKey,
     peer_fp: String,
     draft_check: p256::ecdsa::SigningKey,
+    /// when set, the signer reads the time from here (unix ms), also after `edit_ledger` restarts it
+    clock: Option<Arc<AtomicI64>>,
 }
 
 fn kit() -> Kit {
@@ -33,7 +37,7 @@ fn kit() -> Kit {
     w.append("askers", "root.pin", &s.fp(), json!({}));
     w.append("askers", "asker.peer", "as_dana", json!({"person": "pr_dana", "root": peer_fp}));
     first_run(&dir.join("circles"), &mut w, "fed-signer");
-    Kit { dir, w, s, peer_root, peer_fp, draft_check }
+    Kit { dir, w, s, peer_root, peer_fp, draft_check, clock: None }
 }
 
 /// A first start: the reader finds no marks, then the owner's app accepts the heads.
@@ -372,10 +376,34 @@ fn approval_at(k: &Kit, op: &str, body: Value, ts: i64, id: Option<&str>) -> Val
 /// Change fed-signer's ledger on its volume, then start it again.
 fn edit_ledger(k: &mut Kit, f: impl FnOnce(&mut Value)) {
     let p = k.dir.join("key/ledger.json");
-    let mut l: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    let mut l: Value = match std::fs::read(&p) {
+        Ok(b) => serde_json::from_slice(&b).unwrap(),
+        Err(_) => json!({"groups": {}, "used": {}, "bound": {}}),
+    };
     f(&mut l);
     std::fs::write(&p, serde_json::to_vec(&l).unwrap()).unwrap();
-    k.s = Signer::open(cfg(&k.dir)).unwrap();
+    restart(k);
+}
+
+/// Start fed-signer again on the same volume, on the kit's clock if it has one.
+fn restart(k: &mut Kit) {
+    let s = Signer::open(cfg(&k.dir)).unwrap();
+    k.s = match &k.clock {
+        Some(c) => {
+            let c = c.clone();
+            s.with_clock(move || c.load(Ordering::SeqCst))
+        }
+        None => s,
+    };
+}
+
+/// A kit whose signer's clock stands still at the real time now (unix ms), until the test moves it.
+fn clocked_kit() -> (Kit, Arc<AtomicI64>) {
+    let mut k = kit();
+    let c = Arc::new(AtomicI64::new(now_ms()));
+    k.clock = Some(c.clone());
+    restart(&mut k);
+    (k, c)
 }
 
 fn nonce_key(a: &Value) -> String {
@@ -701,4 +729,114 @@ fn the_socket_answers_line_by_line_and_bounds_requests() {
     r.read_line(&mut out).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["error"], json!("request too large"));
     t.join().unwrap();
+}
+
+// Each window at its exact edge, on a clock the test holds still: the limit itself, 1 ms (or 1 s) inside and outside.
+
+#[test]
+fn an_approval_counts_from_exactly_five_minutes_ahead_to_exactly_a_day_old() {
+    let (mut k, clock) = clocked_kit();
+    let t = clock.load(Ordering::SeqCst);
+    for (n, (ts, ok)) in [(t - 24 * HOUR_MS, true), (t - 24 * HOUR_MS + 1, true), (t - 24 * HOUR_MS - 1, false),
+                          (t + 5 * 60_000, true), (t + 5 * 60_000 - 1, true), (t + 5 * 60_000 + 1, false)].into_iter().enumerate() {
+        let a = approval_at(&k, "peer.invite", json!({}), ts, None);
+        let r = k.s.handle(&leaf_req(&[n as u8 + 1; 32], a));
+        if ok {
+            r.unwrap();
+        } else {
+            assert!(refused(r).contains("expired or from the future"), "ts {}", ts - t);
+        }
+    }
+}
+
+#[test]
+fn a_used_nonce_is_kept_for_exactly_forty_eight_hours() {
+    let (mut k, clock) = clocked_kit();
+    let t = clock.load(Ordering::SeqCst);
+    let keep = 48 * HOUR_MS;
+    for (n, (age, remembered)) in [(keep - 1, true), (keep, false), (keep + 1, false)].into_iter().enumerate() {
+        let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+        edit_ledger(&mut k, |l| l["used"][nonce_key(&a)] = json!(t - age));
+        let r = k.s.handle(&leaf_req(&[n as u8 + 1; 32], a));
+        if remembered {
+            assert!(refused(r).contains("already used"), "used {age} ms ago");
+        } else {
+            r.unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_renewal_comes_exactly_seven_days_after_the_last_certificate() {
+    let (mut k, clock) = clocked_kit();
+    let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    k.s.handle(&leaf_req(&[1; 32], a)).unwrap();
+    let g = b64(&[1; 32]);
+    let now = clock.load(Ordering::SeqCst) as u64 / 1000;
+    for (since, ok) in [(7 * DAY_S - 1, false), (7 * DAY_S, true), (7 * DAY_S + 1, true)] {
+        edit_ledger(&mut k, |l| l["groups"][&g]["issued"] = json!([now - since]));
+        let r = k.s.handle(&leaf_req(&[1; 32], Value::Null));
+        if ok {
+            r.unwrap();
+        } else {
+            assert!(refused(r).contains("7 days"), "{since} s after");
+        }
+    }
+}
+
+#[test]
+fn a_leaf_certificate_ends_after_now_and_at_most_exactly_thirty_days_on() {
+    let (mut k, clock) = clocked_kit();
+    let now = clock.load(Ordering::SeqCst) as u64 / 1000;
+    for (n, (not_after, ok)) in [(now, false), (now + 1, true), (now + 30 * DAY_S - 1, true), (now + 30 * DAY_S, true),
+                                 (now + 30 * DAY_S + 1, false)].into_iter().enumerate() {
+        let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+        let mut req = leaf_req(&[n as u8 + 1; 32], a);
+        req["not_after"] = json!(not_after);
+        let r = k.s.handle(&req);
+        if ok {
+            r.unwrap();
+        } else {
+            assert!(refused(r).contains("30 days"), "not_after now+{}", not_after - now);
+        }
+    }
+}
+
+#[test]
+fn a_rejoin_statement_follows_its_certificate_within_exactly_ten_minutes() {
+    let (mut k, clock) = clocked_kit();
+    let g = b64(&[1; 32]);
+    let now = clock.load(Ordering::SeqCst) as u64 / 1000;
+    for (n, (since, ok)) in [(599, true), (600, true), (601, false)].into_iter().enumerate() {
+        let r = k.w.approval("changes", "peer.rejoin", "pr_dana", json!({"group": g}));
+        k.s.handle(&leaf_req(&[1; 32], r)).unwrap();
+        edit_ledger(&mut k, |l| l["groups"][&g]["rejoin_at"] = json!(now - since));
+        let mut body = statement_body(&g, &format!("n{n}"));
+        body["ts"] = json!(clock.load(Ordering::SeqCst));
+        let r = k.s.handle(&json!({"op": "statement", "kind": "rejoin", "body": body}));
+        if ok {
+            r.unwrap();
+        } else {
+            assert!(refused(r).contains("no approved rejoin"), "{since} s after");
+        }
+    }
+}
+
+#[test]
+fn a_statement_is_within_exactly_ten_minutes_of_now() {
+    let (mut k, clock) = clocked_kit();
+    let g = b64(&[1; 32]);
+    let t = clock.load(Ordering::SeqCst);
+    let edge = 10 * 60_000;
+    for (n, (ts, ok)) in [(t - edge, true), (t - edge + 1, true), (t - edge - 1, false),
+                          (t + edge, true), (t + edge - 1, true), (t + edge + 1, false)].into_iter().enumerate() {
+        let a = k.w.approval("changes", "peer.add", "pr_dana", json!({"group": g}));
+        let body = json!({"group": g, "ts": ts, "nonce": format!("n{n}")});
+        let r = k.s.handle(&json!({"op": "statement", "kind": "welcome", "approval": a, "body": body}));
+        if ok {
+            r.unwrap();
+        } else {
+            assert!(refused(r).contains("fresh ts"), "ts {}", ts - t);
+        }
+    }
 }
