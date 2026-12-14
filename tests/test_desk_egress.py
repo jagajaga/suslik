@@ -4,6 +4,7 @@ clients, each with its own bearer and host list; every address check of the run 
 the resolver and connector swapped as in tests/test_cxegress.py. Invented hosts only."""
 import asyncio
 import base64
+import json
 import importlib.util
 import os
 import ssl
@@ -164,3 +165,56 @@ def test_the_static_mode_has_no_control_socket_and_starts_from_its_flags(tmp_pat
     assert args.static and args.control is None
     r = subprocess.run([sys.executable, PROXY_PY, "--static"], capture_output=True, text=True)
     assert r.returncode != 0 and "--stack-net" in r.stderr
+
+
+def test_nothing_on_a_control_socket_can_grant_widen_cut_or_read_a_static_client():
+    p = cx.StaticProxy(CLIENTS, STACK_NET, psl=PSL)
+    for msg in ({"op": "grant", "token": GATE_B, "domains": ["evil.example.org"], "ttl": 600},
+                {"op": "revoke", "token": GATE_B}, {"op": "log", "token": GATE_B},
+                {"op": "grant", "token": "x" * 43, "domains": ["evil.example.org"], "ttl": 600}):
+        assert p.command(json.dumps(msg).encode()) == {"error": "unknown token"}
+    assert p._grants["desk-gate"].domains == ["*.push.example.net"] and set(p._grants) == set(CLIENTS)
+    assert p.control_sock == ""
+
+
+def test_no_client_is_named_run_and_no_two_share_a_bearer():
+    with pytest.raises(ValueError):
+        cx.StaticProxy({"run": (GATE_B, ["a.example.net"])}, STACK_NET, psl=PSL)
+    with pytest.raises(ValueError):
+        cx.StaticProxy({"desk-gate": (GATE_B, ["a.example.net"]), "federation": (GATE_B, ["*"])}, STACK_NET, psl=PSL)
+
+
+def test_each_client_has_its_own_tunnel_cap():
+    p = cx.StaticProxy(CLIENTS, STACK_NET, psl=PSL, max_tunnels={"federation": 200})
+    assert p._grants["federation"].max_tunnels == 200 and p._grants["desk-gate"].max_tunnels == cx.MAX_TUNNELS
+    for bad in ({"nobody": 3}, {"federation": 0}, {"federation": 10 ** 6}):
+        with pytest.raises(ValueError):
+            cx.StaticProxy(CLIENTS, STACK_NET, psl=PSL, max_tunnels=bad)
+
+    async def go():
+        w = World()
+        w.proxy = cx.StaticProxy(CLIENTS, STACK_NET, resolve=w.resolve, connect=w.connect, psl=PSL,
+                                 max_tunnels={"desk-gate": 1})
+        async with w:
+            r, wr = await asyncio.open_connection("127.0.0.1", w.proxy.port)       # one open tunnel, held
+            auth = base64.b64encode(f"desk-gate:{GATE_B}".encode()).decode()
+            wr.write(f"CONNECT fcm.push.example.net:443 HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n".encode())
+            await wr.drain()
+            assert b" 200 " in await asyncio.wait_for(r.readline(), 5)
+            assert await w.via("fcm.push.example.net") == 403                       # the second is over the cap
+            assert await w.via("peer.example.org", "federation", FED_B) == 200       # another client's own cap
+            wr.close()
+    run(go())
+
+
+def test_the_stand_in_resolver_is_reachable_from_tests_only():
+    """A test may hand the proxy a resolver and a connector (federation's two-stack test reaches a peer on a private
+    CI network that way); nothing outside the process can: no flag, no environment variable."""
+    r = subprocess.run([sys.executable, PROXY_PY, "--help"], capture_output=True, text=True)
+    assert r.returncode == 0
+    import re
+    assert set(re.findall(r"(--[a-z-]+)", r.stdout)) == {
+        "--help", "--listen", "--control", "--stack-net", "--refuse", "--heartbeat", "--check", "--static", "--bearer",
+        "--allow", "--max-tunnels"}
+    src = open(PROXY_PY, encoding="utf-8").read()
+    assert "os.environ" not in src and "getenv" not in src

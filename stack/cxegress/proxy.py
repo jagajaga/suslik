@@ -296,6 +296,7 @@ class Refused(Exception):
 class Grant:
     def __init__(self, domains: list[str], expires: float):
         self.domains, self.expires = domains, expires
+        self.max_tunnels = MAX_TUNNELS
         self.log: list[dict] = []
         self.active = 0
         self.tunnels: dict[asyncio.StreamWriter, tuple[str, asyncio.StreamWriter]] = {}
@@ -575,7 +576,7 @@ class Proxy:
             refuse(403, "not approved")
         if self._closing:
             refuse(503, "shutting down")
-        if grant.active >= MAX_TUNNELS:
+        if grant.active >= grant.max_tunnels:
             refuse(403, "too many connections")
         grant.active += 1
         try:
@@ -697,16 +698,27 @@ class StaticProxy(Proxy):
     pinned, and never a private, loopback, link-local, CGNAT, unique-local, IPv4-mapped, stack or refused address.
     There is no control socket."""
 
-    def __init__(self, clients: dict[str, tuple[str, list[str]]], stack_net: str, **kw):
+    def __init__(self, clients: dict[str, tuple[str, list[str]]], stack_net: str, max_tunnels=None, **kw):
         super().__init__("", stack_net, **kw)
         self._bearers: dict[str, str] = {}
         for name, (bearer, hosts) in clients.items():
-            if not CLIENT_RE.fullmatch(name) or not TOKEN_RE.fullmatch(bearer or ""):
-                raise ValueError(f"client {name!r}: a name of lowercase letters and a bearer of 32 or more "
-                                 "url-safe characters")
+            if not CLIENT_RE.fullmatch(name) or name == "run" or not TOKEN_RE.fullmatch(bearer or ""):
+                raise ValueError(f"client {name!r}: a name of lowercase letters (not `run`, the run mode's) and a "
+                                 "bearer of 32 or more url-safe characters")
+            if bearer in self._bearers.values():
+                raise ValueError(f"client {name!r}: two clients share a bearer")
             domains = [ANY_PUBLIC_HOST] if hosts == [ANY_PUBLIC_HOST] else [grant_domain(h, self.psl) for h in hosts]
             self._bearers[name] = bearer
             self._grants[name] = Grant(domains, float("inf"))
+        for name, n in (max_tunnels or {}).items():
+            if name not in self._grants or isinstance(n, bool) or not isinstance(n, int) or not 0 < n <= MAX_CLIENTS:
+                raise ValueError(f"--max-tunnels {name}: a client of this proxy and a number from 1 to {MAX_CLIENTS}")
+            self._grants[name].max_tunnels = n
+
+    def command(self, line: bytes):
+        """No control socket here, and nothing may grant, widen, cut or read a static client: every request is
+        answered as for a token this proxy does not know."""
+        return {"error": "unknown token"}
 
     def _auth(self, values: list[str]) -> str | None:
         if len(values) != 1:
@@ -785,6 +797,8 @@ def parse_args(argv):
                     help="static mode: a client's bearer file (repeatable)")
     ap.add_argument("--allow", nargs="+", action="append", default=[], metavar="CLIENT HOST",
                     help="static mode: the hosts a client may reach (repeatable; `*` is any public host)")
+    ap.add_argument("--max-tunnels", nargs=2, action="append", default=[], metavar=("CLIENT", "N"),
+                    help=f"static mode: a client's cap on open tunnels (default {MAX_TUNNELS})")
     ap.add_argument("--check", metavar="HEARTBEAT", help="exit 0 if this heartbeat file is fresh, else 1")
     args = ap.parse_args(argv)
     if args.check is None and args.static and not args.stack_net:
@@ -809,7 +823,13 @@ def check(path: str) -> int:
 async def serve(args) -> None:
     host, _, port = args.listen.rpartition(":")
     if args.static:
-        proxy = StaticProxy(static_clients(args.bearer, args.allow), args.stack_net, refuse=args.refuse)
+        caps = {}
+        for name, n in args.max_tunnels:
+            if not n.isdigit():
+                raise SystemExit(f"--max-tunnels {name}: N is a number")
+            caps[name] = int(n)
+        proxy = StaticProxy(static_clients(args.bearer, args.allow), args.stack_net, refuse=args.refuse,
+                            max_tunnels=caps)
         where = f"clients {', '.join(sorted(proxy._bearers)) or 'none'}"
     else:
         proxy = Proxy(args.control, args.stack_net, refuse=args.refuse)
