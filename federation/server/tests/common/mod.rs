@@ -169,7 +169,7 @@ pub fn ask_approval(n: &mut Node, peer: &str, body: &Value) -> Value {
 
 /// The owner's decision for an owner-written answer, as desk-core's outbound item carries it, with draft-check's
 /// verdict: the `decision` and `verdict` fields of a `send`.
-pub fn answer_decision(n: &mut Node, ask_frame: &Value, answer_body: &Value, peer: &str) -> (Value, Value) {
+pub fn answer_decision(n: &mut Node, ask_frame: &Value, answer_body: &Value, person: &str) -> (Value, Value) {
     use suslik_fedproto::crypto::{b64, h, testkeys};
     use suslik_fedproto::dcbor;
     let body_sha = hex::encode(h(&[&dcbor::encode(answer_body).unwrap()]));
@@ -179,7 +179,8 @@ pub fn answer_decision(n: &mut Node, ask_frame: &Value, answer_body: &Value, pee
     let mut vmsg = b"suslik-draft-check-verdict-v1".to_vec();
     vmsg.extend_from_slice(&h(&[&venc]));
     let verdict = json!({"obj": vobj, "sig": b64(&testkeys::sign(&testkeys::approver(50), &vmsg)), "by": "draft-check"});
-    let to = json!({"channel": "group", "asker": "as_x", "person": "pr_x", "members": [peer]});
+    // as desk-core's card names the recipient (feat/circles-core): the asker and person bound to the peer's root
+    let to = json!({"channel": "group", "asker": format!("as_{person}"), "person": person});
     let page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask_sha256": ask_sha, "body_sha256": body_sha,
                       "to": to, "heads_approvers": n.side.chains.heads["approvers"]});
     let sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
@@ -187,7 +188,9 @@ pub fn answer_decision(n: &mut Node, ask_frame: &Value, answer_body: &Value, pee
                         "preview_sha256": body_sha, "page_leaf": hex::encode(suslik_fedproto::approval::leaf_hash(&page).unwrap()),
                         "body": answer_body, "check": hex::encode(h(&[&venc]))});
     let w = n.side.chains.sign_leaves("asks.decide", &[sender, page]);
-    (json!({"env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]}), verdict)
+    // desk-core's outbound item also carries C, the envelope's commitment
+    let c = hex::encode(suslik_fedproto::approval::commitment(w["env"].as_object().unwrap()).unwrap());
+    (json!({"C": c, "env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]}), verdict)
 }
 
 pub fn inbox(n: &Node) -> Vec<Value> {
