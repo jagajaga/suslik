@@ -93,8 +93,13 @@ def make_ca(directory: str, host: str) -> None:
         os.chmod(os.path.join(directory, name), 0o644)      # read by the stand-in's uid; thrown away with the run
 
 
+# Docker's embedded DNS listens in every container on a user-defined network, on this address and a random port;
+# it is the daemon's, not the service's, so the socket table leaves it out.
+DOCKER_DNS = "127.0.0.11"
+
+
 def listening(proc_net: str) -> set[str]:
-    """`host:port` of every listening TCP socket in /proc/net/tcp (and tcp6) text."""
+    """`host:port` of every listening TCP socket in /proc/net/tcp (and tcp6) text, Docker's resolver aside."""
     out = set()
     for line in proc_net.splitlines():
         f = line.split()
@@ -106,7 +111,8 @@ def listening(proc_net: str) -> set[str]:
         else:
             words = [bytes.fromhex(addr[i:i + 8])[::-1] for i in range(0, 32, 8)]
             host = str(ipaddress.IPv6Address(b"".join(words)))
-        out.add(f"{host}:{int(port, 16)}")
+        if host != DOCKER_DNS:
+            out.add(f"{host}:{int(port, 16)}")
     return out
 
 
