@@ -357,7 +357,10 @@ def owner_router(desk: Desk) -> Router:
             st_inv = "revoked" if a.revoked else ("used" if any(s == "confirmed" for s in a.creds.values()) else
                                                    "awaiting_confirmation" if regs else
                                                    "expired" if a.expires_at <= now else "not_opened")
+            # "Joined on {date}", "Opened on {date}, …": the app fills {date} from opened_at, the first device's
+            # registration
             p["invites"].append({"asker": a.id, "state": st_inv, "expires_at": a.expires_at,
+                                 "opened_at": min((x["at"] for x in regs), default=None),
                                  "line": w[f"line.invite.{st_inv}"]})
             for x in regs:
                 s = a.creds.get(x["cred_sha"], "registered")

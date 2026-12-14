@@ -926,15 +926,20 @@ reads come from the cache).
   `review`, `noAi`, `checking`, `checkFailed`, `held`, `confirmHeld`, `noOverlap`, `touches`, `namesSomeone`,
   `willSendOnline`, `decideAgain`, `askChanged`, `expiresTomorrow`, `answerSeenOn` ("{person} sees 'No answer' on
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
-  `invite`, `inviteNew`, `canAsk`, `sendAgain`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
+  `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `sendAgain`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
   `reinviteAll`, `circle`, `noCircle`, `members`, `policy`, `whatTheyCanAsk`, `whereFrom`, `presets`, `urgent`,
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
-  `approvers`, `addDevice`, `removeDevice`, `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
+  `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `tripLeadDays`, `askerHost`,
   `autoSwitch`, `autoRecommended`, `learnedFrom`, `dailySummary`, `save`, `cancel`, `confirm`, `done`,
   `delete`, `newCircle`, `people`, `scan`, `recover`, `recoveryShown`, `recoveryTypeBack`, `devices`, `history`, `name`,
   `needsServer`, `offline`, `unverified`, `stopAll`, `liftStop`, `addTrip`, `tripFormat` (an example of the typed
-  trip line: dates, country, city). `{…}` placeholders are filled by the app from fields beside them.
+  trip line: dates, country, city), `label.inYourLanguage` (the card's preview: the same answer rendered in the
+  owner's language from the same values, never a translation), `label.machineTranslation` (desk-llm's translation of
+  a question in a language the owner does not read, shown only inside the "someone else's words" component),
+  `line.asks` ("{n} waiting for you"), `line.asks.none` (no questions yet) and `line.asks.allClear` (all answered).
+  `{…}` placeholders are filled by the app from fields beside them. Words are in sentence case; an app that
+  title-cases its buttons (macOS) does so itself, for English only.
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an
   `Idempotency-Key`, and are refused when stale and shown again (§15.4). Refused offline, with `words.needsServer`:
   `POST /api/v1/circles/people/:id/preview`, `POST /api/v1/askers/invites`, "Send at this precision once" and
@@ -1258,7 +1263,8 @@ GET  /api/v1/askers → {"title", "text", "empty", "words": Words, "host": "<ask
 Person = {"id": "pe_…", "circle": "tc_…" | null, "registry_id": null | "<id>", "names": {"person": "<hint>"},
   "widenings": [{"intent" | "contour", "precision", "made_from_ask": "ak_…" | null, "seq": 12}],
   "invites": [{"asker": "as_…", "state": "not_opened" | "used" | "awaiting_confirmation" | "expired" | "revoked",
-               "expires_at": 1795620000000, "line": "<one sentence>"}],
+               "expires_at": 1795620000000, "opened_at": 1795620000000 | null, "line": "<one sentence>"}],
+  // opened_at: when the first device registered from the link; a line's {date} is filled from it
   "devices": [{"asker": "as_…", "cred_sha256": "<hex>", "cred_pub": "<base64url SEC1>" | null,
                "state": "registered" | "pending" | "nonce_sent" | "confirmed" | "revoked" | "cannot_confirm",
                "registered_at": 1795620000000, "line": "<one sentence>"}],

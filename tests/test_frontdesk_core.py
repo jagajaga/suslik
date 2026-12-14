@@ -567,14 +567,31 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     import core_routes as R
     api = open(os.path.join(os.path.dirname(__file__), "..", "suslik", "docs", "API.md"), encoding="utf-8").read()
     block = api[api.index("- **`Words` keys** on the circles screens"):api.index("- **Offline.** Reads are ordinary")]
-    keys = set(re.findall(r"`([a-zA-Z]+)`", block)) - {"Words"}
-    assert {"send", "delete", "recoveryTypeBack", "needsServer"} <= keys
+    keys = set(re.findall(r"`([a-zA-Z][a-zA-Z.]*)`", block)) - {"Words"}
+    assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
+            "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
+            "namesSomeone", "touches", "confirmHeld", "checkFailed"} <= keys
     for lang in ("en", "ru"):
         w = R.words(lang)
         assert keys <= set(w), keys - set(w)
+    en, ru = R.words("en"), R.words("ru")
+    assert set(en) == set(ru), set(en) ^ set(ru)                   # every word in both languages
+    for k in en:                                                   # with the same placeholders
+        assert sorted(re.findall(r"{\w+}", en[k])) == sorted(re.findall(r"{\w+}", ru[k])), k
     kit.setup_person()
     s, out = kit.call("GET", "/v1/trust-circles")
     assert keys <= set(out["words"])
+
+
+def test_an_invite_says_when_it_was_opened_and_that_someone_joined(kit):
+    kit.setup_person()
+    s, out = kit.call("GET", "/v1/askers")
+    assert s == 200, out
+    (p,) = out["people"]
+    (inv,) = p["invites"]
+    assert inv["state"] == "used" and inv["line"] == out["words"]["line.invite.used"] == "Joined on {date}"
+    assert inv["opened_at"] == kit.desk.db.one("SELECT at FROM creds WHERE asker=?", kit.asker)["at"]
+    assert p["devices"][0]["state"] == "confirmed"
 
 
 def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit):
