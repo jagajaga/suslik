@@ -928,3 +928,43 @@ def test_two_records_differing_only_in_when_they_were_signed_differ_in_c_alone(k
                                {"key": P.key_id(P.pub_of(k)), "pub": P.pub_of(k), "kind": "hardware"}) for k in (k1, k2)]
     one, two = CH.append(kit.dir, kit.owner.sign("approver.add", leaves))
     assert two.prev == one.hash == CH.verify(kit.dir).records["approvers"][-2].hash
+
+
+def test_the_fingerprint_is_over_the_committed_genesis(kit):
+    """The genesis commits its time like every record: the fingerprint (every chain's first head, what the apps
+    show and an invite link and the page pin) is sha256 of the genesis with ts and salt replaced by C."""
+    import os
+
+    import chains as CH
+    import genesis as GN
+    import proto as P
+    with open(os.path.join(kit.dir, "anchor", "genesis.cbor"), "rb") as f:
+        raw = f.read()
+    g = P.dcbor_decode(raw)
+    c = P.genesis_committed(g)
+    assert set(c) == set(g) - {"ts", "salt"} | {"C"} and _times(c) == [], _times(c)
+    assert c["C"] == P.hx(P.dcbor({"salt": g["salt"], "ts": g["ts"]}))
+    fp = P.hx(P.dcbor(c))
+    assert P.fingerprint(raw) == fp != P.hx(raw)
+    st = CH.verify(kit.dir)
+    assert st.fingerprint == fp and all(st.heads[ch] == fp for ch in P.CHAINS if not st.records[ch])
+    assert GN._done(kit.dir)["fingerprint"] == fp
+    later = P.genesis_committed(dict(g, ts=g["ts"] + 1))                 # the time moves C and nothing else
+    assert {k for k in c if c[k] != later[k]} == {"C"}
+
+
+def test_one_shared_vector_gives_the_fingerprint_every_reader_shows_or_pins():
+    """frontdesk/vectors/chain.json: the apps' displayed fingerprint, an invite link's f= and the asker page's pin all
+    come from its genesis, and this code gives the same committed bytes, fingerprint and short form."""
+    import os
+
+    import proto as P
+    with open(os.path.join(os.path.dirname(P.__file__), "vectors", "chain.json"), encoding="utf-8") as f:
+        v = json.load(f)
+    raw = bytes.fromhex(v["genesis_hex"])
+    assert P.dcbor(P.genesis_committed(P.dcbor_decode(raw))).hex() == v["genesis_committed_hex"]
+    assert P.fingerprint(raw) == P.hx(bytes.fromhex(v["genesis_committed_hex"])) == v["fingerprint"]
+    assert P.short_fingerprint(v["fingerprint"]) == v["short_fingerprint"]
+    assert v["fingerprint"] != P.hx(raw)
+    assert v["records"][0]["committed_hex"] and P.dcbor_decode(bytes.fromhex(v["records"][0]["committed_hex"]))[
+        "prev"] == v["fingerprint"]

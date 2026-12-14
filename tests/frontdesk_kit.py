@@ -28,7 +28,7 @@ class Owner:
                             "kind": "recovery"}],
              "audit_pub": P.xwing_pub(self.audit_seed), "recovery_pub": P.xwing_pub(self.recovery_seed),
              "components": {c: P.pub_of(k) for c, k in self.comp_keys.items()},
-             "blob_sha256": "00" * 32, "ts": self.now_ms, "hmac": ""}
+             "blob_sha256": "00" * 32, "ts": self.now_ms, "salt": P.salt(), "hmac": ""}
         g["hmac"] = P.genesis_mac(self.secret, g)
         self.genesis = g
         CH.write_atomic(os.path.join(circles_dir, "anchor", "genesis.cbor"), P.dcbor(g))

@@ -50,7 +50,7 @@ class World:
                             "kind": "recovery"}],
              "audit_pub": P.xwing_pub(det(f"{label}:audit")), "recovery_pub": P.xwing_pub(det(f"{label}:rseed")),
              "components": {c: P.pub_of(k) for c, k in self.comp.items()},
-             "blob_sha256": "e5" * 32, "ts": now - 30 * 24 * HOUR, "hmac": ""}
+             "blob_sha256": "e5" * 32, "ts": now - 30 * 24 * HOUR, "salt": P.b64u(det(f"{label}:gsalt", 16)), "hmac": ""}
         g["hmac"] = P.genesis_mac(det(f"{label}:enrol", 16), g)
         self.genesis_raw = P.dcbor(g)
         CH.write_atomic(os.path.join(circles_dir, "anchor", "genesis.cbor"), self.genesis_raw)

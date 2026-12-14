@@ -99,14 +99,19 @@ Under `DATA_DIR/circles/`, each directory has one writer (the circles design §4
 | `marks/<reader>/<chain>.json` | `{seq, head}`, the reader's high-water mark (not backed up) | each reader |
 
 **The genesis bundle**: `{v, approvers: [{key, pub, kind}], audit_pub, recovery_pub, components: {name: pub},
-blob_sha256, ts, hmac}`.
+blob_sha256, ts, salt, hmac}`.
 
 - `approvers` holds exactly one `kind: "recovery"` key and at least one `"hardware"` key.
 - `audit_pub` and `recovery_pub` are X-Wing public keys (§6).
 - `components` maps component names (`proto.COMPONENTS`) to their keys.
 - `hmac` is base64url of HMAC-SHA256(enrolment secret, `"suslik-genesis-v1" ‖ dCBOR(bundle without hmac)`).
-- **The fingerprint** is hex(H(genesis.cbor)), which the terminal and the app compare as `short_fingerprint`: 20
-  digits in groups of 5. An invite link pins the full fingerprint.
+- `salt` is 128 random bits (base64url) that commit `ts`. **The committed genesis** is the bundle with `ts` and
+  `salt` replaced by `C` = hex(H(dCBOR(`{salt, ts}`))). It is all the asker page is given, so it does not learn when
+  circles was set up; the file keeps `ts` and `salt` as the opening.
+- **The fingerprint** is hex(H(dCBOR(committed genesis))), never H of the file. The terminal and the app compare it as
+  `short_fingerprint` (20 digits in groups of 5), an invite link and the asker page pin the full fingerprint, and it
+  is every chain's first head. `vectors/chain.json` carries `genesis_hex`, `genesis_committed_hex` and the
+  fingerprint every reader must give.
 - **The enrolment secret and the recovery code** are each 128 bits, shown as 26 base32 characters (`typed_code`).
 
 **A record**: `{v: 1, chain, seq, prev, env, leaf, index, path, sig}`. The file keeps the whole envelope: it is the

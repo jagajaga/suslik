@@ -181,6 +181,8 @@ def check_genesis(g: dict) -> None:
     for k in ("audit_pub", "recovery_pub"):
         if len(P.unb64u(g[k])) != 1216:
             raise ChainError(f"{k} is not an X-Wing public key")
+    if not isinstance(g["ts"], int) or not isinstance(g["salt"], str) or len(P.unb64u(g["salt"])) != 16:
+        raise ChainError("the genesis commits its time with a 128-bit salt")
 
 
 def published_pub(circles_dir: str, component: str) -> str:
@@ -251,7 +253,7 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
     """Replay the chains from the genesis. `published(component)` gives a component's own published key (default:
     pub/<component>/key.pub); a component.add that differs from it is refused (§8.2)."""
     g, graw = load_genesis(circles_dir)
-    gh = P.hx(graw)
+    gh = P.fingerprint(graw)
     st = State(genesis=g, fingerprint=gh, recovery_pub=g["recovery_pub"], audit_pub=g["audit_pub"])
     for a in g["approvers"]:
         st.approvers[a["key"]] = Approver(a["key"], a["pub"], a["kind"], (0,))

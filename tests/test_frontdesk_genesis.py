@@ -32,7 +32,7 @@ def bundle_for(comps, secret, ts=1_800_000_000_000, extra_approver=False):
         apps.append({"key": P.key_id(P.pub_of(r2)), "pub": P.pub_of(r2), "kind": "recovery"})
     g = {"v": 1, "approvers": apps, "audit_pub": P.xwing_pub(os.urandom(32)),
          "recovery_pub": P.xwing_pub(os.urandom(32)), "components": dict(comps), "blob_sha256": P.hx(blob),
-         "ts": ts, "hmac": ""}
+         "ts": ts, "salt": P.salt(), "hmac": ""}
     g["hmac"] = P.genesis_mac(secret, g)
     return g, P.b64u(blob)
 
