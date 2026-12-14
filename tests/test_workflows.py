@@ -1114,3 +1114,31 @@ def test_no_two_jobs_of_one_run_upload_an_artifact_of_the_same_name():
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import pins
     assert "reused" not in {i["name"] for i in pins.build_matrix(ROOT)}
+
+
+# `make go` (12 minutes) ran on every change to CI's own files, and passed 20 minutes on a busy box for a pull request
+# that changed no Go (#128). It runs once per set of inputs: main keeps a mark per key, any run finds it and skips; the
+# key covers everything `make go` reads, and the nightly run always runs it.
+def test_the_go_check_runs_once_for_the_same_inputs():
+    steps = _load("test.yml")["jobs"]["go"]["steps"]
+    key = next(s for s in steps if s.get("id") == "key")["run"]
+    for read in ("git rev-parse HEAD:telegram-backup/tools", "sed -n '/^cmd_go() {$/,/^}$/p' scripts/dev",
+                 "grep -E '^GO_IMAGE=' scripts/dev", "grep -E '^go:' Makefile",
+                 "grep -E '^FROM --platform=.BUILDPLATFORM golang:' telegram-backup/Dockerfile"):
+        assert read in key, read
+    checked = next(s for s in steps if s.get("id") == "checked")
+    assert checked["uses"].startswith("actions/cache/restore@") and checked["if"] == "github.event_name != 'schedule'"
+    assert checked["with"] == {"path": "${{ runner.temp }}/go-checked", "key": "${{ steps.key.outputs.key }}", "lookup-only": True}
+    run = next(s for s in steps if s.get("run") == "make go")
+    assert run["if"] == "steps.checked.outputs.cache-hit != 'true'"
+    save = next(s for s in steps if str(s.get("uses", "")).startswith("actions/cache/save@"))
+    assert save["with"] == {"path": "${{ runner.temp }}/go-checked", "key": "${{ steps.key.outputs.key }}"}
+    assert save["if"].startswith("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'")
+    assert steps.index(run) < steps.index(save)          # only after `make go` passed in this job
+    # the function the key reads is the whole of cmd_go: it begins and ends where the sed range says
+    with open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8") as f:
+        dev = f.read()
+    body = re.search(r"^cmd_go\(\) \{$\n(.*?)^\}$", dev, re.S | re.M)
+    assert body and "release-build.sh" in body.group(1) and "\n}\n" not in body.group(1)
+    with open(os.path.join(ROOT, "telegram-backup", "tools", "release-build.sh"), encoding="utf-8") as f:
+        assert "$HERE/../Dockerfile" in f.read()          # the golang image it builds with: in the key above

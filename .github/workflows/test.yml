@@ -393,8 +393,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # `make go` takes 12 minutes (four tools, two architectures, built twice from a cold cache) and ran for every change
+      # to CI's own files (scripts/dev, test.yml): over 20 minutes on a busy box for a pull request with no Go change. It
+      # is skipped when main already passed it for exactly these inputs: the tools' tree (their sources, go.sum and
+      # release-build.sh), `make go` itself (cmd_go and GO_IMAGE in scripts/dev, the Makefile line) and the golang image
+      # the Dockerfile pins. The nightly run always runs it.
+      - name: What the Go check reads
+        id: key
+        run: |
+          set -euo pipefail
+          sum="$({
+            git rev-parse HEAD:telegram-backup/tools
+            sed -n '/^cmd_go() {$/,/^}$/p' scripts/dev
+            grep -E '^GO_IMAGE=' scripts/dev
+            grep -E '^go:' Makefile
+            grep -E '^FROM --platform=.BUILDPLATFORM golang:' telegram-backup/Dockerfile
+          } | sha256sum | cut -c1-40)"
+          echo "key=go-checked-$sum" >> "$GITHUB_OUTPUT"
+      - name: Main passed it for these inputs before
+        id: checked
+        if: github.event_name != 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-checked
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
       - name: make go
+        if: steps.checked.outputs.cache-hit != 'true'
         run: make go
+      - name: Say that it was checked before
+        if: steps.checked.outputs.cache-hit == 'true'
+        env:
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          echo "Go tools unchanged since main passed \`make go\` for them (\`$KEY\`), so it is not run again." >> "$GITHUB_STEP_SUMMARY"
+      - name: Remember that main passed it
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.checked.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/go-checked"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/go-checked/commit"
+      - name: Keep the mark
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.checked.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-checked
+          key: ${{ steps.key.outputs.key }}
 
   pins-moved:
     name: pinned tags still resolve to their digests
