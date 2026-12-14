@@ -473,8 +473,17 @@ leaves:
 vectors (`type: "auto"` cases):
 
 ```
-{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, slot_at, bind, cosig }
+{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, slot_at, approved, bind,
+  cosig }
 ```
+
+`approved` is the first-answer proof, `{C, env, sender: {leaf, index, path}, sig}`: an answer item's `decision`
+without its page leaf. desk-core picks the newest owner-signed `asks.decide` or `asks.decide1` it holds whose sender
+leaf has `do: "send"`, a kind other than `refusal`, and `to.person` equal to this answer's person, and that carries
+no owner words in clear: a template send without an added sentence (an owner body never outlives its ask, §7.6). It
+keeps that one beside the open asks (`desk-open/approved/<person>.json`, never backed up). With none, there is no
+automatic answer: the ask stays a card, counted under `fell_back` as `no_approval`. `approved` is
+not part of the bind.
 
 The sender sends one only when all of these hold:
 

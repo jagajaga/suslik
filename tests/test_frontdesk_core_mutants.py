@@ -68,7 +68,8 @@ MUTANTS = [
     ("a re-issue ignores what the owner signed", "core_decide.py",
      '        if body_sha256(text) != sl["body_sha256"] or body_sha256(prev) != sl["preview_sha256"]:\n'
      '            return None', "        pass", CORE, "body_would_differ"),
-    ("re-issues never stop", "core_decide.py", "code in FRESHNESS and n < MAX_REISSUES and", "code in FRESHNESS and",
+    ("re-issues never stop", "core_decide.py", "code == SUSPENDED) and n < MAX_REISSUES and",
+     "code == SUSPENDED) and",
      CORE, "reissues"),
     # the review's findings (tests/test_frontdesk_core_review.py)
     ("the same range is answered twice in a week", "core_desk.py", "        return bool(key and self.db.one(",
@@ -121,7 +122,8 @@ MUTANTS = [
      "state != 'preview'", CORE, "together"),
     ("a lifted hold leaves the ask unparsed", "core_decide.py", "        desk.ensure_parsed(a)\n", "", CORE, "lifted"),
     ("a held ask without parts reads owner_only", "core_desk.py",
-     '        if held in ("hold", "over_budget"):\n            return held', "", CORE, "over_budget or lifted"),
+     '        if held in ("hold", "over_budget", "suspended"):\n            return held', "", CORE,
+     "over_budget or lifted"),
     ("the audit seals the card's draft, not what is sent", "core_decide.py",
      "        sent_text = text                 # as adjusted", '        sent_text = card["body"]["text"]  # as adjusted',
      REVIEW, "ledger_records"),
@@ -205,6 +207,21 @@ MUTANTS = [
     ("a suspend without on suspends or lifts", "core_fold.py",
      'elif op == "asker.suspend" and isinstance(b.get("on"), bool):', 'elif op == "asker.suspend":', REVIEW,
      "suspension_lasts"),
+    # the first-answer proof: the owner's newest signed send to this person, never a refusal, never another's
+    ("a refusal kept as the proof", "core_decide.py", "    if not group and kind != \"refusal\":\n        keep_approval",
+     "    if not group:\n        keep_approval", REVIEW, "newest_send"),
+    ("an older send kept as the proof", "core_decide.py",
+     '    if old is not None and old["env"]["ts"] > approved["env"]["ts"]:', "    if old is not None:", REVIEW,
+     "newest_send"),
+    ("a proof addressed to another person", "core_decide.py", ' or (sl.get("to") or {}).get("person") != person', "",
+     REVIEW, "no_proof"),
+    ("the owner's own words kept as the proof", "core_decide.py",
+     '    if dec["sender"]["leaf"].get("body") is not None:\n        return\n', "", REVIEW, "phase_3_day"),
+    ("an automatic answer without a proof", "core_sched.py",
+     '        if approved is None:\n            fell.append({"ask": r["id"], "person": r["person"], "reason": "no_approval"})'
+     '\n            continue\n', "", REVIEW, "no_proof"),
+    ("the proof left off the item", "core_sched.py", '        item["approved"] = approved\n', "", REVIEW,
+     "newest_send"),
     # a suspension holds new answers and nothing else
     ("a decision for a suspended asker", "core_decide.py",
      '    if desk.suspended(r):\n        return res("refused", SUSPENDED)', "    pass", REVIEW, "suspension_holds"),

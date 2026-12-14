@@ -135,6 +135,11 @@ def auto_release(desk: Desk, release_at: int) -> list:
         # "no flag" row and the proxy's parse; the sender renders the body itself, so no card goes with it
         item = {"type": "auto", "ask": r["id"], "switches": switches, "rows": list(mat["rows"].values()),
                 "manifest": mat["manifest"], "flag": mat["flag"], "parse": card["parse"], "slot_at": release_at}
+        approved = D.load_approval(desk, r["person"])     # the owner's own newest send to them (§10): none, no auto
+        if approved is None:
+            fell.append({"ask": r["id"], "person": r["person"], "reason": "no_approval"})
+            continue
+        item["approved"] = approved
         bind = sign_bind(desk, r, card, mat, release_at)
         if bind is None:
             fell.append({"ask": r["id"], "person": r["person"], "reason": "changed"})

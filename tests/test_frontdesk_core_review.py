@@ -185,7 +185,10 @@ def test_answer_items_and_the_daily_summary_never_sit_in_circles_db(kit):
     import compkey
     import chains as CH
     import proto as P
-    a = ready_ask(kit)
+    proof = ready_ask(kit)                                    # a template send: the proof automatic answers carry
+    (s, out), _ = kit.decide(kit.decision_leaves(proof))
+    assert out["results"][0]["state"] == "queued", out
+    a = another_day(kit)
     canon = "Sorry, I am away with Jordan Placeholder then."
     sha = P.dhash({"text": canon})
     kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
@@ -201,7 +204,8 @@ def test_answer_items_and_the_daily_summary_never_sit_in_circles_db(kit):
     assert it["decision"]["sender"]["leaf"]["kind"] == "owner"
     raw = _raw_db(kit)
     assert canon.encode() not in raw and b"Jordan" not in raw
-    second = another_day(kit)
+    kit.days(kit.person, "2027-01-20", 5)
+    second = another_day(kit, day="2027-01-23", text="And on the 23rd?")
     auto_on(kit)
     sent = S.auto_release(kit.desk, NOW + 3600_000)
     assert [x["ask"] for x in sent] == [second]
@@ -222,8 +226,11 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     import compkey
     import chains as CH
     import proto as P
-    q1, q2 = "Is Alex free for the Quillfeather picnic?", "And the Brindlemoor fair on the 22nd?"
-    a = ready_ask(kit, text=q1)
+    q1, q2 = "And for the Quillfeather picnic on the 22nd?", "And the Brindlemoor fair on the 23rd?"
+    proof = ready_ask(kit)                                    # a template send: the proof automatic answers carry
+    (s, out), _ = kit.decide(kit.decision_leaves(proof))
+    assert out["results"][0]["state"] == "queued", out
+    a = another_day(kit, text=q1)
     canon = "Sorry, I am away with Jordan Placeholder then."
     sha = P.dhash({"text": canon})
     kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
@@ -234,7 +241,8 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon,
                                                  extra={"body": {"text": canon}, "check": P.dhash(verdict)}))
     assert out["results"][0]["state"] == "queued", out
-    second = another_day(kit, text=q2)
+    kit.days(kit.person, "2027-01-20", 5)
+    second = another_day(kit, day="2027-01-23", text=q2)
     auto_on(kit)
     release_at = NOW + 3600_000
     (sent,) = S.auto_release(kit.desk, release_at)
@@ -247,7 +255,7 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     assert opened_summary(kit)["sent"] == [{"ask": second, "person": kit.person, "intent": "availability",
                                             "body": sent["body"]}]
     _poll(kit, _poll(kit, 0)["cursor"])                       # desk-gate has handled both
-    for x in (a, second):                                     # and sent them
+    for x in (proof, a, second):                              # and sent them
         s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": x}, router=kit.gate)
         assert r["state"] == "sent", r
     kit.clock.t = max(out["results"][0]["slot_at"], release_at) + D.REISSUE_WINDOW_MS
@@ -382,7 +390,7 @@ def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
     assert not P.component_verify(pub, "desk-core", "card", got["bind"]["obj"], got["bind"]["sig"])
     signed_card = kit.desk.load_card(a)
     assert not P.component_verify(pub, "desk-core", "bind", signed_card[0], signed_card[1])
-    assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at"}
+    assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at", "approved"}
 
 
 def test_the_bind_hashes_the_body_the_asker_reads_not_the_owners_preview(kit):
@@ -1118,3 +1126,64 @@ def test_a_sender_finding_the_asker_suspended_holds_the_answer_until_the_lift(ki
     assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "queued"
     after = answers(kit, a)
     assert after and after[-1]["decision"] == before["decision"]       # the same owner-signed decision, again
+
+
+# -- the first-answer proof an automatic answer carries (`approved`, PROTOCOL.md §10)
+
+def _approved_of(dec):
+    return {k: dec[k] for k in ("C", "env", "sender", "sig")}
+
+
+@pytest.mark.parametrize("newer", ["send", "refusal"])
+def test_an_automatic_answer_carries_the_newest_send_the_owner_signed_to_that_person(kit, newer):
+    """`approved` is item.decision without its page leaf: the owner's newest signed send to this person, never a
+    refusal however new, the same object in check-in/auto and in what desk-gate gets, and never inside the bind."""
+    import os
+    first, second = first_then_another(kit)
+    (older,) = answers(kit, first)
+    kit.clock.t = NOW + 60_000
+    if newer == "send":
+        (s, out), _ = kit.decide(kit.decision_leaves(second))
+    else:
+        rb = kit.desk.refusal_body(kit.desk.db.one("SELECT * FROM asks WHERE id=?", second))
+        (s, out), _ = kit.decide(kit.decision_leaves(second, kind="refusal", body_text=rb["text"],
+                                                     preview_text=rb["preview"]))
+    assert out["results"][0]["state"] == "queued", out
+    (newest,) = answers(kit, second)
+    kit.clock.t = NOW
+    kit.days(kit.person, "2027-01-20", 5)
+    b = another_day(kit, day="2027-01-23", text="And on the 23rd?")
+    auto_on(kit)
+    assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [b]
+    with open(os.path.join(kit.dir, "check-in", "auto", f"{b}.json"), encoding="utf-8") as f:
+        got = json.load(f)
+    want = newest if newer == "send" else older
+    assert got["item"]["approved"] == _approved_of(want["decision"])
+    assert "approved" not in got["bind"]["obj"]
+    kit.cosign()
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    (it,) = [i["item"] for i in ob["items"] if i["item"].get("ask") == b]
+    assert it["approved"] == got["item"]["approved"]
+    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at", "approved", "bind",
+                       "cosig"}
+
+
+def test_no_proof_for_this_person_means_no_automatic_answer(kit):
+    """Another person's decision is never the proof, and with none for this person the answer is a card."""
+    import os
+
+    import core_decide as DD
+    first, a = first_then_another(kit)
+    path = DD._approval_path(kit.desk, kit.person)
+    mine = DD.load_approval(kit.desk, kit.person)
+    assert mine is not None and mine["sender"]["leaf"]["to"]["person"] == kit.person
+    os.rename(path, DD._approval_path(kit.desk, "pe_BBBBBBBB"))       # someone else's proof
+    assert DD.load_approval(kit.desk, "pe_BBBBBBBB") is None
+    with open(DD._approval_path(kit.desk, kit.person), "w", encoding="utf-8") as f:
+        json.dump(mine | {"sender": dict(mine["sender"], leaf=dict(
+            mine["sender"]["leaf"], to=dict(mine["sender"]["leaf"]["to"], person="pe_BBBBBBBB")))}, f)
+    assert DD.load_approval(kit.desk, kit.person) is None              # a proof addressed to another person
+    auto_on(kit)
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"))

@@ -20,7 +20,7 @@ from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_M
 from fdhttp import HttpError
 
 OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes", "slot_at",
-                 "switches", "signed", "asker", "nonce", "bind", "cosig"}
+                 "switches", "signed", "asker", "nonce", "bind", "cosig", "approved"}
 
 
 def body_sha256(text: str) -> str:
@@ -243,6 +243,8 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
             db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                  "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], intent, "[]", json.dumps(ids), json.dumps(values),
                  item["slot_at"])
+    if not group and kind != "refusal":
+        keep_approval(desk, r["person"], item["decision"])
     texts = {"do": kind, "body": sent_text}
     desk.audit.append("owner.decided", r["person"], ask_id, texts, now_ms=desk.clock())
     if group:
@@ -463,6 +465,37 @@ def _told(desk: Desk, kind: str, card: dict, rows_obj: dict, adjust) -> list:
             ids.append(i)
         out.append((p["intent"], ids, desk._values({i: {"obj": rows_obj[i]} for i in ids if i in rows_obj})))
     return out
+
+
+def _approval_path(desk: Desk, person: str) -> str:
+    return os.path.join(desk.open_dir, "approved", f"{person}.json")
+
+
+def keep_approval(desk: Desk, person: str, dec: dict) -> None:
+    """The person's newest owner-signed decision that sent them an answer (not a refusal): the first-answer proof
+    an automatic answer carries (PROTOCOL.md §10, `approved`). One whose sender leaf carries the owner's own words
+    (`body`) is never kept: no word of his outlives its ask in clear (§7.6), so it is never the proof."""
+    if dec["sender"]["leaf"].get("body") is not None:
+        return
+    approved = {"C": dec["C"], "env": dec["env"], "sender": dec["sender"], "sig": dec["sig"]}
+    old = load_approval(desk, person)
+    if old is not None and old["env"]["ts"] > approved["env"]["ts"]:
+        return
+    CH.write_atomic(_approval_path(desk, person), json.dumps(approved, ensure_ascii=False).encode(), mode=0o600)
+
+
+def load_approval(desk: Desk, person: str) -> dict | None:
+    """The approval kept for this person, only if its sender leaf sent them (do "send", kind not refusal)."""
+    try:
+        with open(_approval_path(desk, person), encoding="utf-8") as f:
+            a = json.load(f)
+    except (OSError, ValueError):
+        return None
+    sl = (a.get("sender") or {}).get("leaf") or {}
+    if sl.get("do") != "send" or sl.get("kind") != "template" or sl.get("body") is not None \
+            or (sl.get("to") or {}).get("person") != person or a.get("env", {}).get("op") not in P.DECIDE_OPS:
+        return None
+    return a
 
 
 def _answer_item(desk, env, s, page, signed, card, o, slot, checked, pending=None) -> dict:
