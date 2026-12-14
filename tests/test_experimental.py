@@ -211,7 +211,8 @@ def test_docker_id_is_empty_when_docker_does_not_answer(monkeypatch):
 
 
 # ── after each load: the sealed items out of the copy, before graph-tools serves it (graph-tools/sealed_copy.py) ──
-RO = [{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH, "RW": False}, {"Destination": "/var/lib/memgraph", "RW": True}]
+TMPFS = {"Type": "tmpfs", "Destination": exp.TEXT_INDICES_IN_MEMGRAPH, "RW": True}
+RO = [{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH, "RW": False}, {"Destination": "/var/lib/memgraph", "RW": True}, TMPFS]
 
 
 class _Stack:
@@ -230,11 +231,20 @@ def test_graph_tools_starts_only_after_the_pass_over_the_sealed_items():
     assert st.calls == [("run", "--rm", "--no-deps", "contour-seal", "--prune"), ("up", "-d", "--no-deps", "graph-tools")]
 
 
-@pytest.mark.parametrize("mounts", [[{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH, "RW": True}], [],
-                                    [{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH}], RO + RO[:1]])
+@pytest.mark.parametrize("mounts", [[{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH, "RW": True}, TMPFS], [],
+                                    [{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH}, TMPFS], RO + RO[:1]])
 def test_a_snapshot_directory_that_is_not_read_only_stops_it_before_anything_runs(mounts):
     st = _Stack()
     assert exp.serve_after_load(runner=st, mounts=mounts) is not None
+    assert st.calls == []
+
+
+@pytest.mark.parametrize("mounts", [RO[:2], RO[:2] + [{**TMPFS, "Type": "bind"}], RO + [TMPFS]])
+def test_text_indexes_that_are_not_in_memory_stop_it_before_anything_runs(mounts):
+    """They hold every text of the copy as loaded, sealed ones included: on disk, a deleted one stays in the files."""
+    st = _Stack()
+    why = exp.serve_after_load(runner=st, mounts=mounts)
+    assert why is not None and "text_indices" in why
     assert st.calls == []
 
 

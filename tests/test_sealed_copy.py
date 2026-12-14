@@ -12,7 +12,9 @@ import contour_seal
 import sealed_copy as SC
 import sealed_store as S
 
-EPHEMERAL = {"storage_wal_enabled": "false", "storage_snapshot_interval_sec": "0", "storage_snapshot_on_exit": "false"}
+EPHEMERAL = {"storage_wal_enabled": "false", "storage_snapshot_interval_sec": "0", "storage_snapshot_interval": "",
+             "storage_snapshot_on_exit": "false"}
+LABELS = ("Entity", "Saga", "Community")
 
 
 class Rows(list):
@@ -66,10 +68,13 @@ class Graph:
                 return Rows([Rec(ks=[k for k in kw["keys"] if k in self.items[kind]])])
             if q == SC.TOUCHED[kind]:          # entities are not modelled here (tests/test_sealed_copy_routes.py)
                 return Rows([Rec(ids=[])])
-        for name in ("DROP", "BLANK", "BLANK_ALL", "NOT_BLANK", "NOT_BLANK_ALL", "STILL_THERE"):
-            if q == getattr(SC, name):
-                self.calls.append(name)
-                return Rows([Rec(ids=[])]) if name == "DROP" else Rows([Rec(n=0)])
+        named = {SC.DROP: "DROP", SC.STILL_THERE: "STILL_THERE", SC.SAGAS: "SAGAS", SC.COMMUNITIES: "COMMUNITIES"}
+        for label in LABELS:
+            named.update({SC.blank_query(label): f"BLANK {label}", SC.blank_query(label, every=True): f"BLANK_ALL {label}",
+                          SC.loud_query(label): f"LOUD {label}", SC.loud_query(label, every=True): f"LOUD_ALL {label}"})
+        if q in named:
+            self.calls.append(named[q])
+            return Rows([Rec(ids=[])]) if "ids" in q.rsplit("AS", 1)[-1] else Rows([Rec(n=0)])
         if q.startswith(f"MATCH (m:{SC.MARK}) DELETE"):
             self.marks = []
             return Rows()
@@ -100,14 +105,14 @@ def test_the_pass_deletes_every_sealed_item_checks_and_marks_the_copy(sealed):
     got = SC.run_pass(sealed, g)
     assert got == {"edge": 1, "episode": 1, "items": 2, "blanked": 0, "dropped": 0, "unknown": 0}
     assert g.items == {"edge": {"f-open"}, "episode": {"ep-open"}}
-    assert "BLANK_ALL" not in g.calls
+    assert not [c for c in g.calls if c.startswith("BLANK_ALL")]
     doc = json.loads(open(os.path.join(sealed, SC.PASS_FILE)).read())
     assert g.marks == [doc["id"]] and doc["keys"] == SC.digest({("edge", "f-lock"), ("episode", "ep-lock")})
     assert SC.Gate(sealed, g).check() == doc["id"]
 
 
 @pytest.mark.parametrize("setting, value", [("storage_wal_enabled", "true"), ("storage_snapshot_interval_sec", "300"),
-                                            ("storage_snapshot_on_exit", "true")])
+                                            ("storage_snapshot_interval", "300"), ("storage_snapshot_on_exit", "true")])
 def test_the_pass_refuses_a_memgraph_that_could_write_a_deletion_to_disk(sealed, setting, value):
     g = _loaded()
     g.config[setting] = value
@@ -119,6 +124,7 @@ def test_the_pass_refuses_a_memgraph_that_could_write_a_deletion_to_disk(sealed,
 def test_a_failed_pass_leaves_no_mark_from_before(sealed):
     g = _loaded()
     SC.run_pass(sealed, g)
+    _seal(sealed, "f-new")                           # (with nothing new the pass has nothing to do: see below)
     g.config["storage_wal_enabled"] = "true"
     with pytest.raises(SC.NotClean):
         SC.run_pass(sealed, g)
@@ -132,18 +138,48 @@ def test_a_sealed_item_the_copy_lacks_blanks_every_entity(sealed):
     instance already lost it): every entity is blanked, and checked."""
     g = Graph(edges={"f-open"}, episodes={"ep-lock", "ep-open"})
     got = SC.run_pass(sealed, g)
-    assert got["unknown"] == 1 and "BLANK_ALL" in g.calls and "NOT_BLANK_ALL" in g.calls
+    assert got["unknown"] == 1
+    assert {f"BLANK_ALL {x}" for x in LABELS} | {f"LOUD_ALL {x}" for x in LABELS} <= set(g.calls)
 
 
 def test_a_second_pass_over_the_same_load_knows_what_the_first_removed(sealed):
-    """`seal` runs the pass again on a copy its reload's pass already cleaned: those keys are accounted for, so the
-    entities are not all blanked; after a reload (the mark is gone) the same missing keys are unknown again."""
+    """`seal` runs the pass again on a copy its reload's pass already cleaned, after sealing more: those keys are
+    accounted for, so not everything is blanked; after a reload (the mark is gone) the same missing keys are unknown
+    again."""
     g = _loaded()
     SC.run_pass(sealed, g)
+    g.items["edge"].add("f-new")
+    _seal(sealed, "f-new")
     g.calls.clear()
-    assert SC.run_pass(sealed, g)["unknown"] == 0 and "BLANK_ALL" not in g.calls
+    assert SC.run_pass(sealed, g)["unknown"] == 0 and not [c for c in g.calls if c.startswith("BLANK_ALL")]
     g.marks = []                                    # a reload brings no mark (and here, no sealed item either)
-    assert SC.run_pass(sealed, g)["unknown"] == 2 and "BLANK_ALL" in g.calls
+    assert SC.run_pass(sealed, g)["unknown"] == 3 and "BLANK_ALL Entity" in g.calls
+
+
+def test_a_pass_with_nothing_new_to_do_leaves_the_copy_and_its_mark_alone(sealed):
+    """`seal` runs every ten minutes: when nothing was sealed since, the copy still holds the last pass's mark and none
+    of the keys is in it, the pass changes nothing, so graph-tools sees the same pass and keeps its caches."""
+    g = _loaded()
+    first = SC.run_pass(sealed, g)
+    doc = open(os.path.join(sealed, SC.PASS_FILE)).read()
+    marks = list(g.marks)
+    g.calls.clear()
+    assert SC.run_pass(sealed, g) == {"skipped": json.loads(doc)["id"], "items": first["items"]}
+    assert g.marks == marks and open(os.path.join(sealed, SC.PASS_FILE)).read() == doc and g.calls == []
+    g.items["edge"].add("f-lock")                    # a sealed item back in the copy: the pass runs again
+    assert "skipped" not in SC.run_pass(sealed, g) and g.marks != marks
+    marks = list(g.marks)
+    g.marks = []                                     # a reload
+    assert "skipped" not in SC.run_pass(sealed, g) and g.marks
+    marks = list(g.marks)
+    _seal(sealed, "f-new")                           # something newly sealed
+    assert "skipped" not in SC.run_pass(sealed, g) and g.marks != marks
+
+
+def _seal(sealed, key):
+    w = S.Writer(sealed)
+    w.put("edge", key, "a", "b", ["ct_lock"], {}, b"{}", "sealed", 2)
+    w.publish()
 
 
 def test_the_pass_checks_that_nothing_sealed_is_left(sealed):
@@ -206,6 +242,10 @@ def test_a_new_pass_drops_what_was_cached_from_the_last(sealed):
     SC.run_pass(sealed, g)
     gate.check()
     gate.check()
+    SC.run_pass(sealed, g)                           # nothing new: the same pass, the caches stay
+    gate.check()
+    assert calls == [1]
+    _seal(sealed, "f-new")
     SC.run_pass(sealed, g)
     gate.check()
     assert calls == [1, 1]

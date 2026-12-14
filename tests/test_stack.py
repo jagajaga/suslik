@@ -1217,6 +1217,9 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     for name in EXPERIMENTAL_RUNS:
         svc = svcs[name]
         for volume in svc.get("volumes", []):
+            if isinstance(volume, dict):                            # memory only (below)
+                assert volume["type"] == "tmpfs" and set(volume) == {"type", "target", "tmpfs"}, volume
+                continue
             # the main instance's directories are read-only; what is written is this instance's own DATA_DIR
             if "EXPERIMENTAL_OF_" in volume:
                 assert volume.endswith(":ro"), volume
@@ -1233,8 +1236,15 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     for flag in ("--storage-wal-enabled=false", "--storage-snapshot-interval-sec=0", "--storage-snapshot-on-exit=false",
                  "--data-recovery-on-startup=true"):
         assert flag in flags, flag
-    assert svcs["memgraph"]["volumes"] == ["${EXPERIMENTAL_OF_DATA_DIR:?}/memgraph/data/snapshots:/var/lib/memgraph/snapshots:ro"]
+    # and its text indexes, which hold the copy's texts as loaded (sealed ones too), are in memory: a tmpfs, the
+    # long form so that `docker inspect` lists it among the Mounts scripts/experimental.py checks
+    assert svcs["memgraph"]["volumes"] == [
+        "${EXPERIMENTAL_OF_DATA_DIR:?}/memgraph/data/snapshots:/var/lib/memgraph/snapshots:ro",
+        {"type": "tmpfs", "target": "/var/lib/memgraph/text_indices",
+         "tmpfs": {"size": "${MEMGRAPH_TEXT_INDEX_TMPFS_BYTES:-1073741824}"}}]
     assert svcs["suslik-gateway"]["environment"]["SUSLIK_APP_CHANNEL"] == "experimental"
+    # the gateway keeps no memory view of a copy, in memory or on disk (suslik/src/graphs.js)
+    assert svcs["suslik-gateway"]["environment"]["GRAPH_READ_ONLY_COPY"] == "1"
     # the copy's gate (graph-tools/sealed_copy.py) and its pass: nothing is served until the sealed items are gone
     assert svcs["graph-tools"]["environment"]["GRAPH_READ_ONLY_COPY"] == "1"
     assert svcs["contour-seal"]["environment"]["GRAPH_READ_ONLY_COPY"] == "1"

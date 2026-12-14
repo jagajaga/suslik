@@ -15,8 +15,9 @@ x-off: &off
 services:
   # The main instance's graph, loaded from its newest snapshot: the snapshot directory is mounted read-only, and
   # this Memgraph writes no durability file at all (no write-ahead log, no periodic snapshot, none on exit), so its
-  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes are
-  # rebuilt in its own data directory.
+  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes, rebuilt
+  # at each start, hold every text of the copy as loaded, sealed ones included, so they are kept in memory too (a
+  # tmpfs, counted in mem_limit): an index on disk keeps a deleted text in its files until it merges them.
   memgraph:
     command:
       - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-4608}
@@ -33,6 +34,10 @@ services:
       - --query-execution-timeout-sec=600
     volumes:
       - ${EXPERIMENTAL_OF_DATA_DIR:?}/memgraph/data/snapshots:/var/lib/memgraph/snapshots:ro
+      - type: tmpfs
+        target: /var/lib/memgraph/text_indices
+        tmpfs:
+          size: ${MEMGRAPH_TEXT_INDEX_TMPFS_BYTES:-1073741824}
     # no swap: the machine's belongs to the main instance; the kernel picks this one first if memory runs out
     mem_limit: ${MEMGRAPH_MEM_LIMIT:-5g}
     memswap_limit: ${MEMGRAPH_MEM_LIMIT:-5g}
@@ -60,6 +65,8 @@ services:
       # the experimental apps' builds only (suslik/src/app-releases.js)
       SUSLIK_APP_CHANNEL: experimental
       SUSLIK_TELEGRAM_MIRROR: "0"
+      # graph-tools serves a read-only copy: no memory view is cached or kept on disk here (suslik/src/graphs.js)
+      GRAPH_READ_ONLY_COPY: "1"
     ports:
       - "127.0.0.1:${EXPERIMENTAL_GATEWAY_PORT:?}:8000"
     memswap_limit: 512m

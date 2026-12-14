@@ -23,9 +23,11 @@
         on the machine (cron, right after each label pass): one pass of contour-seal (graph-tools/contour_seal.py,
         docs/CIRCLES.md §11, §18 step 6) where circles and the keyring are on (SUSLIK_KEYRING=on): items of the
         owner's separately kept contours are sealed into this instance's own DATA_DIR/circles/sealed through its own
-        keyring, and graph-tools masks them. Never `--delete`: this instance's graph is the main one's snapshot, read
-        only, so nothing is ever deleted or re-encrypted in it (GRAPH_READ_ONLY_COPY, which the job also checks).
-        Resumable, and quiet when nothing changed. The same guards as label. Exit 0: ran; 2: skipped; 1: failed.
+        keyring. Never `--delete`: this instance's graph is the main one's snapshot, so nothing is deleted from that
+        snapshot or re-encrypted in it (GRAPH_READ_ONLY_COPY, which the job also checks); instead the pass ends by
+        deleting every sealed item from this Memgraph's copy, in memory only (contour-seal --prune,
+        graph-tools/sealed_copy.py), and graph-tools serves nothing until that copy is clean. Resumable, and quiet
+        when nothing changed. The same guards as label. Exit 0: ran; 2: skipped; 1: failed.
     experimental.py horizon [--dry-run]
         on the machine (cron, hourly, after the main instance's calendar export), where circles is on: this instance
         has no scheduler and no Google token, so it turns what the main instance already exports
@@ -321,15 +323,21 @@ def refresh_graph(until: str | None, dry_run: bool) -> int:
 
 
 SNAPSHOTS_IN_MEMGRAPH = "/var/lib/memgraph/snapshots"
+TEXT_INDICES_IN_MEMGRAPH = "/var/lib/memgraph/text_indices"
 
 
 def snapshot_mount_problem(mounts: list) -> str | None:
-    """`docker inspect`'s Mounts of this Memgraph: its snapshot directory must be the main instance's, read-only."""
+    """`docker inspect`'s Mounts of this Memgraph: its snapshot directory must be the main instance's, read-only, and
+    its text indexes in memory (a tmpfs): they hold every text of the copy as loaded, sealed ones included, and an
+    index on disk keeps a deleted text in its files until it merges them."""
     got = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == SNAPSHOTS_IN_MEMGRAPH]
     if len(got) != 1:
         return f"{SNAPSHOTS_IN_MEMGRAPH} is not mounted on its own in this Memgraph"
     if got[0].get("RW") is not False:
         return f"{SNAPSHOTS_IN_MEMGRAPH} is mounted writable in this Memgraph"
+    text = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == TEXT_INDICES_IN_MEMGRAPH]
+    if len(text) != 1 or text[0].get("Type") != "tmpfs":
+        return f"{TEXT_INDICES_IN_MEMGRAPH} is not a tmpfs in this Memgraph"
     return None
 
 

@@ -753,3 +753,115 @@ def test_health_counts_recent_writes_per_namespace_as_the_rows_did():
     a, b = (GA.health_from(rows, r, set(), now, {}, {}, None, None, modules={"gmail"}) for r in (each, summed))
     pick = lambda h: next((s["written7d"], s["written24h"]) for s in h["sources"] if s["id"] == "email")  # noqa: E731
     assert pick(a) == pick(b) == (2, 1)
+
+
+# ── a read-only copy (graph-tools/sealed_copy.py): its pass id is the epoch; a pass replaces the graph ──────────────
+def _copy_graphs(monkeypatch, passes):
+    gr, clock = _swr(monkeypatch, background=False)
+    gr.epoch = lambda: passes[0]
+    return gr, clock
+
+
+def test_a_value_built_while_a_pass_ran_is_not_kept(monkeypatch):
+    """A build that started on the graph before a pass reads that graph: it answers its own caller, never a later one."""
+    passes = ["p1"]
+    gr, _ = _copy_graphs(monkeypatch, passes)
+
+    def build():
+        passes[0] = "p2"                             # the pass lands while the old graph is read,
+        assert gr._cached("pulse", 600, lambda: "new") == "new"   # and another request already caches after it
+        return "old graph"
+    assert gr._cached("health", 600, build) == "old graph"
+    assert gr._cached("health", 600, lambda: "new graph") == "new graph"
+    assert gr._cache["health"][1] == "new graph" and gr._cache["_epoch"] == "p2"
+
+
+def test_a_build_from_before_a_pass_is_not_joined_after_it(monkeypatch):
+    import threading
+    passes = ["p1"]
+    gr, _ = _copy_graphs(monkeypatch, passes)
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(5)
+        return "old graph"
+    out = []
+    first = threading.Thread(target=lambda: out.append(gr._cached("health", 600, slow)))
+    first.start()
+    assert started.wait(5)
+    passes[0] = "p2"
+    assert gr._cached("health", 600, lambda: "new graph") == "new graph"   # its own build, not the old one's
+    release.set()
+    first.join(5)
+    assert out == ["old graph"] and gr._cache["health"][1] == "new graph"
+
+
+def test_an_answer_names_its_pass_and_one_across_a_pass_is_refused(monkeypatch):
+    passes = ["p1"]
+    gr, _ = _copy_graphs(monkeypatch, passes)
+    gr.health = lambda: gr._cached("health", 600, lambda: {"view": "health"})
+    assert gr.handle("health", {}).get("copyPass") == "p1"
+
+    def across():
+        passes[0] = "p2"
+        return {"view": "health"}
+    gr.health = lambda: gr._cached("health-2", 600, across)
+    with pytest.raises(GA.ApiError) as e:
+        gr.handle("health", {})
+    assert e.value.status == 503 and e.value.extra == {"not_ready": "copy"}
+    gr.epoch = lambda: (_ for _ in ()).throw(RuntimeError("no pass"))
+    with pytest.raises(GA.ApiError) as e:            # a gate that refuses is "not ready", not a failed query
+        gr.handle("health", {})
+    assert e.value.status == 503 and e.value.extra == {"not_ready": "copy"}
+
+
+def test_the_main_instance_s_answers_name_no_pass(monkeypatch):
+    gr, _ = _swr(monkeypatch, background=False)
+    gr.health = lambda: gr._cached("health", 600, lambda: {"view": "health"})
+    assert "copyPass" not in gr.handle("health", {})
+
+
+def test_the_network_built_while_a_pass_ran_is_not_kept():
+    """engine._network, the people network most views and tools read: a pass (server.py _new_pass ->
+    forget_network) while it is built means it was built from the graph before; it is not kept for the next."""
+    import engine as E
+
+    class Rows(list):
+        pass
+
+    class People:
+        def not_people(self):
+            return frozenset()
+
+        def owner(self):
+            return None
+
+        def owner_of_namespace(self, ns):
+            return None
+
+    eng = E.Engine.__new__(E.Engine)
+    eng.people, eng._people_factory = People(), None
+    reads = []
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def run(self, q, **kw):
+            if q == E.Engine._NET_FACTS:
+                reads.append(1)
+                if len(reads) == 1:
+                    eng.forget_network()             # the pass lands while the first build reads
+            return Rows()
+
+    eng.driver = type("D", (), {"session": lambda _self: Session()})()
+    first = eng._network()
+    assert first is not None and eng.__dict__.get("_net") is None
+    second = eng._network()
+    assert eng._net is second and second is not first and len(reads) == 2
+    eng.forget_network()
+    assert eng._net is None

@@ -487,6 +487,11 @@ start, then while the apps ask for them) and answers at once with its last build
 its `builtAt` is the answer's age. Every answer carries `cachedAt` (ISO: when it was built, never later than now) and
 `stale` (older than the view's life above: an app shows it and says it is updating). Errors are `{ error, … }`: 400 bad parameter, 404 unknown person, 409 ambiguous
 name (`candidates: [{id, name, hint}]`), 502 graph query failed, 503 graph unreachable.
+On a read-only copy of the graph (the experimental instance: a pass deletes his sealed items from it) graph-tools
+refuses until that pass has run: `503 { error, not_ready: "copy" }`, passed on as it is, and every cached view is
+dropped (memory and file). Each of the copy's answers names the pass it was built after (`copyPass`); an answer from a
+new pass drops those of the others. With `GRAPH_READ_ONLY_COPY=1` the gateway caches nothing at all (no file, no
+`stale` answer, every request asks graph-tools) and refuses an answer without `copyPass` the same way.
 
 | Endpoint | Parameters | Answer |
 |---|---|---|

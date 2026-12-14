@@ -28,8 +28,8 @@ import sealed_copy as _sealed_copy
 
 
 def _new_pass():
-    """Another clean graph: no answer cached from the last one is served."""
-    ENG.__dict__["_net"] = None
+    """Another clean graph: no answer cached from the last one is served (graphs_api drops its own on the new id)."""
+    ENG.forget_network()
 
 
 _COPY_GATE = (_sealed_copy.Gate(os.path.join(os.environ.get("CIRCLES_DIR", "/circles"), "sealed"), ENG.driver,
@@ -415,24 +415,40 @@ def context_pointers(text: str) -> str:
 _GRAPHS = _graphs_api.Graphs(ENG, _VAULT_DIR)
 if _COPY_GATE is not None:
     _GRAPHS.epoch = _COPY_GATE.check
+    _GRAPHS.not_ready = COPY_REFUSAL
 # Built at start and kept warm while the apps look; a request is served the last answer at once (graphs_api).
 if os.environ.get("GRAPHS_BACKGROUND", "1") != "0":
     _GRAPHS.start_background()
 
 
 def _served(handler):
-    """Every plain route: on a read-only copy, nothing until the copy's gate passes (sealed_copy.py)."""
+    """Every plain route: who may ask is checked first (a caller without the right bearer learns nothing, not even
+    whether the copy is ready); then, on a read-only copy, nothing until the copy's gate passes (sealed_copy.py)."""
     import functools
+    refuse = _circles_refused if handler.__name__.startswith("circles_") else _plain_refused
 
     @functools.wraps(handler)
     async def wrapper(request):
         import anyio
         from starlette.responses import JSONResponse
+        if (refused := refuse(request)) is not None:
+            return refused
         if await anyio.to_thread.run_sync(_copy_refusal) is not None:
             return JSONResponse({"error": COPY_REFUSAL, "not_ready": "copy"}, status_code=503)
         return await handler(request)
     wrapper.copy_gated = True
     return wrapper
+
+
+def _circles_refused(request):
+    """The circles routes answer the gateway only (its bearer); with circles off, like an unknown path."""
+    from starlette.responses import JSONResponse
+    token = _circles_api.bearer()
+    if not token:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if not _circles_api.authorised(request.headers.get("authorization", ""), token):
+        return JSONResponse({"error": "not allowed"}, status_code=401)
+    return None
 
 
 def _plain_refused(request):
@@ -520,11 +536,8 @@ _CIRCLES = _circles_api.CirclesApi(os.environ.get("CIRCLES_DIR", "/circles"), _c
 async def _circles(request, fn):
     import anyio
     from starlette.responses import JSONResponse
-    token = _circles_api.bearer()
-    if not token:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    if not _circles_api.authorised(request.headers.get("authorization", ""), token):
-        return JSONResponse({"error": "not allowed"}, status_code=401)
+    if (refused := _circles_refused(request)) is not None:
+        return refused
     try:
         body = await request.json() if request.method == "POST" else {}
     except Exception:

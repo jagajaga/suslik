@@ -1268,17 +1268,33 @@ def _shared_pin_conflicts(locks) -> list:
     return out
 
 
+def _locks_installed_together(text) -> set:
+    """The lock files each `pip install` of a workflow's text installs in one call, when it is more than one: its
+    `-r`/`--requirement` arguments, also on the lines a trailing backslash continues it onto."""
+    out = set()
+    for line in re.sub(r"\\\n\s*", " ", text).splitlines():
+        if "pip install" in line:
+            locks = re.findall(r"(?:^|\s)(?:-r|--requirement)(?:\s+|=)(\S+)", line.split("pip install", 1)[1])
+            if len(locks) > 1:
+                out.add(tuple(locks))
+    return out
+
+
 def test_the_locks_installed_together_agree_on_every_shared_package():
     """A job that installs several locks in one pip call (`-r a -r b`) fails when two pin a package differently
     (a dev lock that pulled a newer idna than the scheduler's did)."""
     together = set()
     for name in sorted(os.listdir(os.path.join(ROOT, ".github", "workflows"))):
-        for line in _text(name).splitlines():
-            if "pip install" in line and line.count(" -r ") > 1:
-                together.add(tuple(re.findall(r" -r (\S+)", line)))
+        together |= _locks_installed_together(_text(name))
     assert ("requirements-dev.txt", "stack/scheduler/requirements.txt") in together
     for locks in sorted(together):
         assert _shared_pin_conflicts(list(locks)) == [], locks
+
+
+def test_a_pip_install_is_read_across_its_continuation_lines():
+    text = ("      - run: |\n          pip install --require-hashes \\\n            -r requirements-dev.txt \\\n"
+            "            --requirement=stack/scheduler/requirements.txt\n          pip install -r one.txt\n")
+    assert _locks_installed_together(text) == {("requirements-dev.txt", "stack/scheduler/requirements.txt")}
 
 
 def test_a_shared_package_pinned_twice_is_found(tmp_path, monkeypatch):

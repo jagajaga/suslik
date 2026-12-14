@@ -12,15 +12,19 @@ items are absent, from every route, tool, count and text index alike.
 **The pass** (`run_pass`, contour-seal `--prune`, run by `scripts/experimental.py refresh-graph` after each reload and
 before graph-tools starts, and after each seal pass):
 
-1. its previous mark (`sealed/copy-pass.json`) is removed first, so graph-tools refuses while it runs;
+0. if nothing was sealed since the last pass, the copy still holds that pass's mark node (no reload since) and none
+   of the sealed keys is in it, there is nothing to do: the pass ends there, and graph-tools keeps its caches;
+1. otherwise its previous mark (`sealed/copy-pass.json`) is removed first, so graph-tools refuses while it runs;
 2. Memgraph must be ephemeral (above), or nothing happens;
 3. every key in the sealed store (`sealed/sealed.db`; all of them, whatever their state) is deleted from the copy, in
    one transaction with what it says about people and things (docs/CIRCLES.md §11): an entity a sealed item touched
    (an end of a sealed fact, or one a sealed conversation mentions) loses its summary and its name embedding, which
-   the graph wrote from those facts and may restate; one that only sealed items touched is deleted. A sealed key the
-   copy does not hold means the pass cannot tell what it touched, and then every entity is blanked;
-4. **the check**: none of them is left, by uuid, as a fact or a conversation, no entity it blanked has a summary or
-   an embedding, and none it deleted is there;
+   the graph wrote from those facts and may restate; one that only sealed items touched is deleted. So does the
+   summary of a saga holding a sealed conversation and of a community with a touched member. A sealed key the copy
+   does not hold means the pass cannot tell what it touched, and then every entity, saga and community is blanked;
+   embeddings are cleared before a node or fact is deleted, so no vector index keeps them;
+4. **the check**: none of them is left, by uuid, as a fact or a conversation, nothing it blanked has a summary or
+   an embedding, and no entity it deleted is there;
 5. a mark node (`:SuslikSealedPass {id}`) goes into the copy and the same id, with a digest of the keys, into
    `copy-pass.json`.
 
@@ -45,10 +49,12 @@ MARK = "SuslikSealedPass"
 BATCH = 500
 # Memgraph's own settings (SHOW CONFIG) that keep a deletion in memory: no write-ahead log, no periodic snapshot,
 # none on exit. Its snapshot directory, mounted read-only, is checked by scripts/experimental.py (docker inspect).
-EPHEMERAL = {"storage_wal_enabled": "false", "storage_snapshot_interval_sec": "0", "storage_snapshot_on_exit": "false"}
+EPHEMERAL = {"storage_wal_enabled": "false", "storage_snapshot_interval_sec": "0", "storage_snapshot_interval": "",
+             "storage_snapshot_on_exit": "false"}
 
 DELETE = {
-    "edge": "UNWIND $keys AS k MATCH ()-[r:RELATES_TO {uuid: k}]->() DELETE r RETURN count(*) AS n",
+    "edge": "UNWIND $keys AS k MATCH ()-[r:RELATES_TO {uuid: k}]->() SET r.fact_embedding = null DELETE r "
+            "RETURN count(*) AS n",
     "episode": "UNWIND $keys AS k MATCH (e:Episodic {uuid: k}) DETACH DELETE e RETURN count(*) AS n",
 }
 LEFT = {
@@ -66,14 +72,26 @@ TOUCHED = {
     "episode": "UNWIND $keys AS k MATCH (:Episodic {uuid: k})-[:MENTIONS]->(n:Entity) RETURN collect(DISTINCT n.uuid) AS ids",
 }
 # After the delete: a touched entity with no fact and no mention left was seen only in sealed items.
+# (its name embedding is taken out of the vector index first: a deleted node's vector stays there for a while)
 DROP = ("UNWIND $ids AS u MATCH (n:Entity {uuid: u}) WHERE NOT (n)-[:RELATES_TO]-() AND NOT ()-[:MENTIONS]->(n) "
-        "WITH n, n.uuid AS gone DETACH DELETE n RETURN collect(gone) AS ids")
-BLANK = "UNWIND $ids AS u MATCH (n:Entity {uuid: u}) SET n.summary = '', n.name_embedding = null RETURN count(n) AS n"
-BLANK_ALL = "MATCH (n:Entity) SET n.summary = '', n.name_embedding = null RETURN count(n) AS n"
-NOT_BLANK = ("UNWIND $ids AS u MATCH (n:Entity {uuid: u}) WHERE n.summary <> '' OR n.name_embedding IS NOT NULL "
-             "RETURN count(n) AS n")
-NOT_BLANK_ALL = "MATCH (n:Entity) WHERE n.summary <> '' OR n.name_embedding IS NOT NULL RETURN count(n) AS n"
+        "WITH n, n.uuid AS gone SET n.name_embedding = null DETACH DELETE n RETURN collect(gone) AS ids")
 STILL_THERE = "UNWIND $ids AS u MATCH (n:Entity {uuid: u}) RETURN count(n) AS n"
+# The summaries the graph writes over many items: a saga's over its conversations, a community's over its members.
+SAGAS = "UNWIND $keys AS k MATCH (s:Saga)-[:HAS_EPISODE]->(:Episodic {uuid: k}) RETURN collect(DISTINCT s.uuid) AS ids"
+COMMUNITIES = ("UNWIND $ids AS u MATCH (c:Community)-[:HAS_MEMBER]->(:Entity {uuid: u}) "
+               "RETURN collect(DISTINCT c.uuid) AS ids")
+
+
+def blank_query(label: str, every: bool = False) -> str:
+    """Blanks the summary and name embedding of the `label` nodes in $ids (`every`: of all of them)."""
+    match = f"MATCH (n:{label})" if every else f"UNWIND $ids AS u MATCH (n:{label} {{uuid: u}})"
+    return f"{match} SET n.summary = '', n.name_embedding = null RETURN count(n) AS n"
+
+
+def loud_query(label: str, every: bool = False) -> str:
+    """Counts the `label` nodes in $ids (`every`: of all) that still have a summary or a name embedding."""
+    match = f"MATCH (n:{label})" if every else f"UNWIND $ids AS u MATCH (n:{label} {{uuid: u}})"
+    return f"{match} WHERE n.summary <> '' OR n.name_embedding IS NOT NULL RETURN count(n) AS n"
 
 
 class NotClean(Exception):
@@ -121,6 +139,17 @@ def _mark_path(sealed_dir: str) -> str:
     return os.path.join(sealed_dir, PASS_FILE)
 
 
+def _still_holds(before, keys, driver) -> bool:
+    """The last pass's mark is for exactly these keys, the copy still holds its node (no reload since), and not one
+    of the keys is in it."""
+    if not isinstance(before, dict) or not before.get("id") or before.get("keys") != digest(keys):
+        return False
+    with driver.session() as s:
+        if [r["id"] for r in s.run(f"MATCH (m:{MARK}) RETURN m.id AS id")] != [before["id"]]:
+            return False
+        return count_left(s, keys) == 0
+
+
 def run_pass(sealed_dir: str, driver, *, require_ephemeral: bool = True, clock=time.time) -> dict:
     """Deletes every sealed item from the copy, checks that none is left, and marks the copy. Raises NotClean."""
     try:
@@ -128,17 +157,27 @@ def run_pass(sealed_dir: str, driver, *, require_ephemeral: bool = True, clock=t
             before = json.load(f)
     except (OSError, ValueError):
         before = None
+    skip = False
     try:
-        os.unlink(_mark_path(sealed_dir))
-    except FileNotFoundError:
-        pass
+        keys = sealed_keys(sealed_dir)
+        # nothing was sealed since and the copy is the one that pass cleaned: graph-tools keeps serving, caches and all
+        skip = _still_holds(before, keys, driver)
+    finally:
+        if not skip:
+            try:
+                os.unlink(_mark_path(sealed_dir))
+            except FileNotFoundError:
+                pass
+    if skip:
+        return {"skipped": before["id"], "items": len(keys)}
     if require_ephemeral:
         problems = ephemeral_problems(driver)
         if problems:
             raise NotClean("this Memgraph could write a deletion to disk: " + "; ".join(problems))
-    keys = sealed_keys(sealed_dir)
     stats = {"edge": 0, "episode": 0, "blanked": 0, "dropped": 0, "unknown": 0}
     touched, dropped = set(), set()
+    # what else they wrote summaries into: the sagas of sealed conversations, the communities of touched entities
+    wider = {"Saga": set(), "Community": set()}
 
     def batches(kind):
         ks = sorted(key for k, key in keys if k == kind)
@@ -157,19 +196,29 @@ def run_pass(sealed_dir: str, driver, *, require_ephemeral: bool = True, clock=t
                 here = set(tx.run(PRESENT[kind], keys=ks).single()["ks"])
                 stats["unknown"] += sum(1 for k in ks if k not in here and (kind, k) not in done)
                 touched.update(tx.run(TOUCHED[kind], keys=ks).single()["ids"])
+                if kind == "episode":
+                    wider["Saga"].update(tx.run(SAGAS, keys=ks).single()["ids"])
+        ids = sorted(touched)
+        for i in range(0, len(ids), BATCH):
+            wider["Community"].update(tx.run(COMMUNITIES, ids=ids[i:i + BATCH]).single()["ids"])
         for kind in ("edge", "episode"):
             for ks in batches(kind):
                 stats[kind] += int(tx.run(DELETE[kind], keys=ks).single()["n"])
-        ids = sorted(touched)
         for i in range(0, len(ids), BATCH):
             dropped.update(tx.run(DROP, ids=ids[i:i + BATCH]).single()["ids"])
         stats["dropped"] = len(dropped)
-        stats["blanked"] = blank(tx, sorted(touched - dropped))
+        stats["blanked"] = sum(blank(tx, label, sorted(ids)) for label, ids in to_blank().items())
 
-    def blank(tx, ids):
-        if stats["unknown"]:                         # cannot tell what a missing item touched: every entity
-            return int(tx.run(BLANK_ALL).single()["n"])
-        return sum(int(tx.run(BLANK, ids=ids[i:i + BATCH]).single()["n"]) for i in range(0, len(ids), BATCH))
+    def to_blank():
+        return {"Entity": touched - dropped, **wider}
+
+    def by_batch(session, query, ids):
+        return sum(int(session.run(query, ids=ids[i:i + BATCH]).single()["n"]) for i in range(0, len(ids), BATCH))
+
+    def blank(tx, label, ids):
+        if stats["unknown"]:                         # cannot tell what a missing item touched: every summary
+            return int(tx.run(blank_query(label, every=True)).single()["n"])
+        return by_batch(tx, blank_query(label), ids)
 
     with driver.session() as s:
         s.execute_write(delete)                      # one transaction: committed together, or not at all
@@ -177,16 +226,14 @@ def run_pass(sealed_dir: str, driver, *, require_ephemeral: bool = True, clock=t
         left = count_left(s, keys)
         if left:
             raise NotClean(f"{left} sealed item(s) are still in the copy")
-        kept = sorted(touched - dropped)
         if stats["unknown"]:
-            loud = int(s.run(NOT_BLANK_ALL).single()["n"])
+            loud = sum(int(s.run(loud_query(label, every=True)).single()["n"]) for label in to_blank())
         else:
-            loud = sum(int(s.run(NOT_BLANK, ids=kept[i:i + BATCH]).single()["n"]) for i in range(0, len(kept), BATCH))
-        gone = sorted(dropped)
-        back = sum(int(s.run(STILL_THERE, ids=gone[i:i + BATCH]).single()["n"]) for i in range(0, len(gone), BATCH))
+            loud = sum(by_batch(s, loud_query(label), sorted(ids)) for label, ids in to_blank().items())
+        back = by_batch(s, STILL_THERE, sorted(dropped))
         if loud or back:
-            raise NotClean(f"{loud} entit(ies) a sealed item touched still have a summary or an embedding, "
-                           f"{back} seen only in sealed items are still in the copy")
+            raise NotClean(f"{loud} entit(ies), saga(s) or communit(ies) a sealed item touched still have a summary "
+                           f"or an embedding, {back} entit(ies) seen only in sealed items are still in the copy")
         mark = secrets.token_hex(16)
         s.run(f"CREATE (:{MARK} {{id: $id}})", id=mark).consume()
     doc = {"id": mark, "keys": digest(keys), "items": len(keys), "at": int(clock()),

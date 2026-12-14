@@ -261,9 +261,12 @@ def main(argv=None) -> int:
         except Exception as e:  # noqa: BLE001 - any failure leaves the copy unmarked: graph-tools serves nothing
             log(f"prune failed: {type(e).__name__}: {e}")
             return 1
+        if "skipped" in got:
+            log(f"the copy is as the last pass left it ({got['items']} sealed items, none new): nothing to do")
+            return 0
         log(f"pruned the copy: {got['items']} sealed items, {got['edge']} facts and {got['episode']} conversations "
-            f"deleted; {got['blanked']} entities blanked, {got['dropped']} deleted"
-            + (f"; {got['unknown']} sealed items not in the copy, so every entity was blanked" if got["unknown"] else ""))
+            f"deleted; {got['blanked']} summaries blanked, {got['dropped']} entities deleted"
+            + (f"; {got['unknown']} sealed items not in the copy, so every summary was blanked" if got["unknown"] else ""))
         return 0
     import keyring_client as KC
     kr = KC.Client()

@@ -152,8 +152,13 @@ fails). The pass deletes every sealed fact and conversation, checks that none is
 graph-tools serves nothing, on any route or tool, until that mark is there and no sealed item is, and answers "being
 prepared" instead. Sealed items are read only through the keyring, by what holds a grant. The people and things they
 are about stay, by name, where open items still mention them, but lose the summary and name embedding the graph wrote
-from their facts; one that only sealed items mention is deleted too, and when the pass cannot tell what a sealed item
-touched (the copy no longer holds it) every entity loses its summary and embedding. The
+from their facts, and so do the sagas holding a sealed conversation and the communities with such a member; one that
+only sealed items mention is deleted too, and when the pass cannot tell what a sealed item touched (the copy no longer
+holds it) every entity, saga and community loses its summary and embedding. Embeddings are cleared before anything is
+deleted, so no vector index keeps them, and this Memgraph keeps its text indexes on a tmpfs, so no deleted text stays
+in their files. A `seal` with nothing new to seal, on a copy still holding the last pass's mark, leaves it as it is.
+graph-tools drops what it cached from the graph before each new pass, and the gateway caches no memory view of a copy
+at all (`GRAPH_READ_ONLY_COPY` on it too). The
 sealed store survives the nightly refresh, since it is keyed by the graph's own ids and the hashes of the texts; a
 pass after the refresh finds every item already sealed. The master key is escrowed to the owner's recovery key once
 the genesis exists (phase 2); this instance has no backup at all. Where an instance is backed up, the keyring's

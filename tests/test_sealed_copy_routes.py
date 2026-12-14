@@ -41,36 +41,68 @@ TEXT = {("edge", F_OPEN): "Owner planned the quorblet trip", ("episode", E_OPEN)
 LOCKED = ("zanthrix test", "Mirvale")       # what no answer may hold once the copy is served
 OPEN_TEXT = "quorblet trip"
 BEARER = "invented-bearer"
-VOLATILE = {"generatedAt", "builtAt", "ms"}  # when and how fast an answer was made, not what it says
+VOLATILE = {"generatedAt", "builtAt", "ms", "copyPass"}  # when, how fast and after which pass, not what it says
 TIMING = re.compile(r"_\(ask: [0-9.]+s\)_")
 
 # Entities: Owner is in the open fact and the sealed one (so his summary, which the graph writes from his facts,
-# restates the sealed one); Harbour Office only in open items; Mirvale Clinic only in sealed ones.
-NODES = """CREATE (o:Entity {uuid:'ent-owner', name:'Owner', group_id:$g, summary:'the owner', name_embedding:[0.1, 0.2],
+# restates the sealed one); Harbour Office only in open items; Mirvale Clinic only in sealed ones. Pier Ferry is
+# mentioned by the open conversation and the sealed one, Mirvale Nurse by the sealed one only: neither is in a fact.
+# The saga holds both conversations; the community has Owner and Harbour Office as members. Each summary over them
+# restates the sealed items once they are loaded.
+NODES = """CREATE (o:Entity {uuid:'ent-owner', name:'Owner', group_id:$g, summary:'the owner', name_embedding:[0.5, 0.25],
                              created_at: localdatetime('2026-01-02T10:00:00')}),
-       (c:Entity {uuid:'ent-place', name:'Harbour Office', group_id:$g, summary:'a place', name_embedding:[0.3, 0.4],
+       (c:Entity {uuid:'ent-place', name:'Harbour Office', group_id:$g, summary:'a place', name_embedding:[0.25, 0.75],
                   created_at: localdatetime('2026-01-02T10:00:00')}),
-       (o)-[:RELATES_TO {uuid:$fo, fact:$tfo, name:'PLANNED', group_id:$g, episodes:[$eo],
+       (f:Entity {uuid:'ent-ferry', name:'Pier Ferry', group_id:$g, summary:'a ferry', name_embedding:[0.75, 0.5],
+                  created_at: localdatetime('2026-01-02T10:00:00')}),
+       (o)-[:RELATES_TO {uuid:$fo, fact:$tfo, name:'PLANNED', group_id:$g, episodes:[$eo], fact_embedding:[0.25, 0.125],
                          created_at: localdatetime('2026-01-02T10:00:00'), valid_at: localdatetime('2026-01-02T10:00:00')}]->(c),
        (e:Episodic {uuid:$eo, name:'chat one', group_id:$g, content:$teo, source:'message', source_description:'chat',
                     created_at: localdatetime('2026-01-02T10:00:00'), valid_at: localdatetime('2026-01-02T10:00:00')}),
-       (e)-[:MENTIONS {uuid:'mention-1', group_id:$g}]->(o)"""
-LOCKED_ITEMS = """MATCH (o:Entity {uuid:'ent-owner'})
-  SET o.summary = 'the owner, who had the zanthrix test'
+       (e)-[:MENTIONS {uuid:'mention-1', group_id:$g}]->(o),
+       (e)-[:MENTIONS {uuid:'mention-4', group_id:$g}]->(f),
+       (s:Saga {uuid:'saga-1', name:'chats', group_id:$g, summary:'chats about the trip',
+                created_at: localdatetime('2026-01-02T10:00:00')}),
+       (s)-[:HAS_EPISODE {uuid:'has-episode-1', group_id:$g}]->(e),
+       (m:Community {uuid:'community-1', name:'Harbour circle', group_id:$g, summary:'the owner and the harbour office',
+                     name_embedding:[1.0, 0.125], created_at: localdatetime('2026-01-02T10:00:00')}),
+       (m)-[:HAS_MEMBER {uuid:'has-member-1', group_id:$g}]->(o),
+       (m)-[:HAS_MEMBER {uuid:'has-member-2', group_id:$g}]->(c)"""
+LOCKED_ITEMS = """MATCH (o:Entity {uuid:'ent-owner'}), (f:Entity {uuid:'ent-ferry'}), (s:Saga {uuid:'saga-1'}),
+        (m:Community {uuid:'community-1'})
+  SET o.summary = 'the owner, who had the zanthrix test', f.summary = 'the ferry to the zanthrix test',
+      s.summary = 'chats about the trip and the zanthrix test',
+      m.summary = 'the owner, who had the zanthrix test, and the harbour office'
   CREATE (k:Entity {uuid:'ent-clinic', name:'Mirvale Clinic', group_id:$g, summary:'where the zanthrix test was done',
-                    name_embedding:[0.5, 0.6], created_at: localdatetime('2026-01-03T10:00:00')}),
-         (o)-[:RELATES_TO {uuid:$fl, fact:$tfl, name:'HAD', group_id:$g, episodes:[$el],
+                    name_embedding:[0.5, 0.75], created_at: localdatetime('2026-01-03T10:00:00')}),
+         (n:Entity {uuid:'ent-nurse', name:'Mirvale Nurse', group_id:$g, summary:'who did the zanthrix test',
+                    name_embedding:[0.75, 0.25], created_at: localdatetime('2026-01-03T10:00:00')}),
+         (o)-[:RELATES_TO {uuid:$fl, fact:$tfl, name:'HAD', group_id:$g, episodes:[$el], fact_embedding:[0.875, 0.375],
                            created_at: localdatetime('2026-01-03T10:00:00'), valid_at: localdatetime('2026-01-03T10:00:00')}]->(k),
          (e:Episodic {uuid:$el, name:'chat two', group_id:$g, content:$tel, source:'message', source_description:'chat',
                       created_at: localdatetime('2026-01-03T10:00:00'), valid_at: localdatetime('2026-01-03T10:00:00')}),
          (e)-[:MENTIONS {uuid:'mention-2', group_id:$g}]->(o),
-         (e)-[:MENTIONS {uuid:'mention-3', group_id:$g}]->(k)"""
+         (e)-[:MENTIONS {uuid:'mention-3', group_id:$g}]->(k),
+         (e)-[:MENTIONS {uuid:'mention-5', group_id:$g}]->(f),
+         (e)-[:MENTIONS {uuid:'mention-6', group_id:$g}]->(n),
+         (s)-[:HAS_EPISODE {uuid:'has-episode-2', group_id:$g}]->(e)"""
 # The main instance once its sealed items are deleted, as the copy must show it (docs/CIRCLES.md §11): an entity a
-# sealed item touched has no summary and no name embedding; one that only sealed items touched is not there.
-MAIN_AFTER = "MATCH (o:Entity {uuid:'ent-owner'}) SET o.summary = '', o.name_embedding = null"
+# sealed item touched has no summary and no name embedding, and neither have the sagas and communities over them; one
+# that only sealed items touched is not there.
+MAIN_AFTER = ("MATCH (o:Entity {uuid:'ent-owner'}), (f:Entity {uuid:'ent-ferry'}), (s:Saga {uuid:'saga-1'}), "
+              "(m:Community {uuid:'community-1'}) "
+              "SET o.summary = '', o.name_embedding = null, f.summary = '', f.name_embedding = null, "
+              "s.summary = '', m.summary = '', m.name_embedding = null")
+# The indexes the graph has in production (graphiti/memgraph/graphiti_memgraph/driver.py ddl), vectors of 2 here,
+# stored as f16 as there (so the test's vectors are exact in f16).
+VECTOR = '{"dimension": 2, "capacity": 64, "metric": "cos", "scalar_kind": "f16"}'
 INDEXES = ["CREATE INDEX ON :Entity(uuid)", "CREATE INDEX ON :Episodic(uuid)", "CREATE EDGE INDEX ON :RELATES_TO(uuid)",
+           "CREATE INDEX ON :Saga(uuid)", "CREATE EDGE INDEX ON :HAS_EPISODE(uuid)",
+           "CREATE EDGE INDEX ON :HAS_MEMBER(uuid)",
            "CREATE TEXT EDGE INDEX edge_name_and_fact ON :RELATES_TO(group_id, name, fact)",
-           "CREATE TEXT INDEX episode_content ON :Episodic(group_id, content, source, source_description)"]
+           "CREATE TEXT INDEX episode_content ON :Episodic(group_id, content, source, source_description)",
+           f"CREATE VECTOR INDEX entity_name_embedding ON :Entity(name_embedding) WITH CONFIG {VECTOR}",
+           f"CREATE VECTOR EDGE INDEX edge_fact_embedding ON :RELATES_TO(fact_embedding) WITH CONFIG {VECTOR}"]
 
 # Every plain route of graph-tools's app, with the requests that exercise it. True: the open item's text must be in the
 # answer (where the route shows texts at all); "counts": the health view counts the open fact and conversation, and
@@ -155,7 +187,7 @@ class Copy:
     def load(self, locked=True):
         """The copy as a (re)load leaves it: the main snapshot's items, in clear, and no mark (Memgraph keeps none)."""
         def tx(t):
-            t.run("MATCH (n) DETACH DELETE n").consume()
+            _clear(t)
             t.run(NODES, g=G, fo=F_OPEN, tfo=TEXT[("edge", F_OPEN)], eo=E_OPEN, teo=TEXT[("episode", E_OPEN)]).consume()
             if locked:
                 self._locked(t)
@@ -183,7 +215,8 @@ class Copy:
     def serve(self):
         """refresh-graph's last step (scripts/experimental.py serve_after_load), with the snapshot mount read-only."""
         return self.exp.serve_after_load(runner=self._stack, mounts=[
-            {"Destination": self.exp.SNAPSHOTS_IN_MEMGRAPH, "RW": False}])
+            {"Destination": self.exp.SNAPSHOTS_IN_MEMGRAPH, "RW": False},
+            {"Type": "tmpfs", "Destination": self.exp.TEXT_INDICES_IN_MEMGRAPH, "RW": True}])
 
     def call(self, req):
         method, url, body, _ = req
@@ -205,6 +238,14 @@ class Copy:
             eps = [r[0] for r in s.run('CALL text_search.search("episode_content", $q) YIELD node RETURN node.uuid',
                                        q=f"data.content:{word}")]
         return facts + eps
+
+
+def _clear(t):
+    """Everything out of the scratch graph, the vectors out of their indexes first (as the pass does: a deleted
+    node's vector is still found there for a while)."""
+    t.run("MATCH ()-[r:RELATES_TO]->() SET r.fact_embedding = null").consume()
+    t.run("MATCH (n) SET n.name_embedding = null").consume()
+    t.run("MATCH (n) DETACH DELETE n").consume()
 
 
 def _key(req) -> str:
@@ -306,7 +347,12 @@ def copy(tmp_path_factory):
     profiles.copy_gate = None
     sys.modules.pop("server", None)
     with driver.session() as s:
-        s.run("MATCH (n) DETACH DELETE n").consume()
+        s.execute_write(_clear)
+        for name in ("entity_name_embedding", "edge_fact_embedding"):
+            try:
+                s.run(f"DROP VECTOR INDEX {name}").consume()
+            except Exception:  # noqa: BLE001 - not there
+                pass
     driver.close()
     mp.undo()
 
@@ -383,36 +429,146 @@ def test_the_text_index_has_no_sealed_word_after_the_pass(copy):
     assert copy.text_search("quorblet") == [F_OPEN, E_OPEN]
 
 
-def _entities(copy) -> dict:
+def _entities(copy, label="Entity") -> dict:
     with copy.driver.session() as s:
-        return {r["u"]: (r["s"], r["e"]) for r in s.run("MATCH (n:Entity) RETURN n.uuid AS u, n.summary AS s, "
+        return {r["u"]: (r["s"], r["e"]) for r in s.run(f"MATCH (n:{label}) RETURN n.uuid AS u, n.summary AS s, "
                                                          "n.name_embedding AS e")}
 
 
 def test_an_entity_with_a_sealed_fact_loses_its_summary_and_name_embedding(copy):
     copy.load()
-    assert _entities(copy)["ent-owner"] == ("the owner, who had the zanthrix test", [0.1, 0.2])
+    assert _entities(copy)["ent-owner"] == ("the owner, who had the zanthrix test", [0.5, 0.25])
     assert copy.serve() is None
     got = _entities(copy)
     assert got["ent-owner"] == ("", None)                       # it stays, with its name: open facts are about it
-    assert got["ent-place"] == ("a place", [0.3, 0.4])          # no sealed item touched it
+    assert got["ent-place"] == ("a place", [0.25, 0.75])          # no sealed item touched it
+
+
+def test_an_entity_a_sealed_conversation_mentions_loses_its_summary_and_name_embedding(copy):
+    """Pier Ferry is in no fact: only the conversations' mentions say what touched it."""
+    copy.load()
+    assert _entities(copy)["ent-ferry"] == ("the ferry to the zanthrix test", [0.75, 0.5])
+    assert copy.serve() is None
+    assert _entities(copy)["ent-ferry"] == ("", None)           # the open conversation still mentions it
 
 
 def test_an_entity_seen_only_in_sealed_items_is_dropped(copy):
     copy.load()
-    assert "ent-clinic" in _entities(copy)
+    assert {"ent-clinic", "ent-nurse"} <= set(_entities(copy))
     assert copy.serve() is None
-    assert "ent-clinic" not in _entities(copy)
+    got = _entities(copy)
+    assert "ent-clinic" not in got                              # the end of a sealed fact
+    assert "ent-nurse" not in got                               # mentioned by a sealed conversation only
+
+
+def test_a_saga_and_a_community_over_a_sealed_item_lose_their_summaries(copy):
+    copy.load()
+    assert copy.serve() is None
+    assert _entities(copy, "Saga") == {"saga-1": ("", None)}             # it holds the sealed conversation
+    assert _entities(copy, "Community") == {"community-1": ("", None)}   # a member is in the sealed fact
 
 
 def test_when_the_pass_cannot_tell_what_a_sealed_item_touched_every_entity_is_blanked(copy):
     """A sealed conversation the loaded copy does not hold (the main instance lost it since): what it said about
-    people and things cannot be known, so no entity keeps a summary or an embedding."""
+    people and things cannot be known, so no entity, saga or community keeps a summary or an embedding."""
     copy.load()
     with copy.driver.session() as s:
         s.run("MATCH (e:Episodic {uuid: $u}) DETACH DELETE e", u=E_LOCK).consume()
+        s.run("MATCH (n:Entity {uuid: 'ent-nurse'}) SET n.name_embedding = null DETACH DELETE n").consume()  # all it said
     assert copy.serve() is None
     assert set(_entities(copy).values()) == {("", None)}
+    assert set(_entities(copy, "Saga").values()) == {("", None)}
+    assert set(_entities(copy, "Community").values()) == {("", None)}
+
+
+NEAR_ENTITY = 'CALL vector_search.search("entity_name_embedding", 10, $v) YIELD node RETURN node.uuid AS u'
+NEAR_FACT = 'CALL vector_search.search_edges("edge_fact_embedding", 10, $v) YIELD edge RETURN edge.uuid AS u'
+
+
+STALE = "a deleted item"
+
+
+def _nearest(copy, query, vectors) -> set:
+    """What a vector index finds near the given vectors (the searches Graphiti runs, graphiti_memgraph/search.py).
+    An index that still holds a deleted node's or fact's vector hands it out, and Memgraph refuses to read it: that
+    is STALE here, a vector the pass left in the index."""
+    from neo4j.exceptions import ClientError
+    try:
+        with copy.driver.session() as s:
+            return {r["u"] for v in vectors for r in s.run(query, v=v)}
+    except ClientError as e:
+        if "deleted object" not in str(e):
+            raise
+        return {STALE}
+
+
+def test_the_vector_indexes_find_nothing_sealed_after_the_pass(copy):
+    copy.load()
+    sealed_vectors = [[0.5, 0.75], [0.75, 0.25], [0.5, 0.25], [0.75, 0.5]]
+    assert {"ent-clinic", "ent-nurse", "ent-owner", "ent-ferry"} <= _nearest(copy, NEAR_ENTITY, sealed_vectors)
+    assert F_LOCK in _nearest(copy, NEAR_FACT, [[0.875, 0.375]])
+    assert copy.serve() is None
+    assert _nearest(copy, NEAR_ENTITY, sealed_vectors) == {"ent-place"}   # the only entity that keeps its embedding
+    assert _nearest(copy, NEAR_FACT, [[0.875, 0.375]]) == {F_OPEN}
+
+
+def test_a_caller_without_the_bearer_learns_nothing_not_even_whether_the_copy_is_ready(copy, monkeypatch):
+    """Who may ask is checked before the gate: before the pass, a caller without the gateway's bearer is refused as
+    after it (401), never told that the copy is being prepared (503)."""
+    copy.load()
+    monkeypatch.setenv("SUSLIK_TASK_PROFILES", "on")             # the plain routes answer the gateway only
+    for path, reqs in sorted(ROUTES.items()):
+        method, url, body, _ = reqs[0]
+        for headers in ({}, {"authorization": "Bearer not-the-bearer"}):
+            r = copy.client.request(method, url, headers=headers, **({"json": body} if body is not None else {}))
+            assert r.status_code == 401, f"{path} {headers}: {r.status_code}"
+    assert _refused_route(copy.call(ROUTES["/circles/summary"][0]))   # with it: not ready yet
+
+
+F_LATE = "f-late-0001"
+TEXT_LATE = "Owner booked the quorblet ferry"
+
+
+def test_a_new_pass_drops_every_answer_cached_from_the_copy_before(copy):
+    """An item sealed after the copy was served: graph-tools's caches (graphs_api's views, the engine's people
+    network) hold it from before; the next seal pass deletes it from the copy, and no answer cached before is served."""
+    import shutil
+    import time
+
+    import contour_seal
+    copy.load()
+    with copy.driver.session() as s:                # an open fact, not labelled yet
+        s.run("MATCH (o:Entity {uuid:'ent-owner'}), (c:Entity {uuid:'ent-place'}) "
+              "CREATE (o)-[:RELATES_TO {uuid:$u, fact:$t, name:'BOOKED', group_id:$g, episodes:[$e], "
+              "created_at: localdatetime('2026-01-04T10:00:00'), valid_at: localdatetime('2026-01-04T10:00:00')}]->(c)",
+              u=F_LATE, t=TEXT_LATE, g=G, e=E_OPEN).consume()
+    assert copy.serve() is None
+    health = ("GET", "/graphs/health", None, "counts")
+    status, body = copy.call(health)
+    assert status == 200 and body["totals"]["facts"] == 2      # the late fact, cached
+    eng = copy.server.ENG
+    eng.__dict__["_net"] = {"stale": True, "at": time.monotonic(), "not_people": frozenset()}
+    saved = copy.cdir / "saved-before-late"
+    for d in ("sealed", "labels"):
+        shutil.copytree(copy.cdir / d, saved / d)
+    try:
+        con = sqlite3.connect(copy.cdir / "labels" / "labels.db")
+        con.execute("INSERT INTO label VALUES ('edge', ?, ?, ?, 'model', 0.5, ?, 1, 0, 0, 'tg_', ?, 0, 1)",
+                    (F_LATE, C.sha256(TEXT_LATE), json.dumps([[LOCK, 0.5]]), json.dumps({OPEN: 1, LOCK: 1}),
+                     json.dumps([E_OPEN])))
+        con.commit()
+        con.close()
+        stats = contour_seal.Sealer(str(copy.cdir), contour_seal.Graph(copy.driver), Keyring()).run()
+        assert ("edge", F_LATE) in SC.sealed_keys(str(copy.cdir / "sealed")), stats
+        status, body = copy.call(health)
+        assert status == 200 and body["totals"]["facts"] == 1, body.get("totals")   # not the cached answer
+        assert eng.__dict__.get("_net") is None, "the engine's network from before the pass is kept"
+        assert "quorblet ferry" not in json.dumps(copy.call(("GET", "/graphs/issues", None, False)))
+    finally:
+        for d in ("sealed", "labels"):
+            shutil.rmtree(copy.cdir / d)
+            shutil.copytree(saved / d, copy.cdir / d)
+        shutil.rmtree(saved)
 
 
 def test_graph_tools_is_started_only_after_the_pass(copy):
