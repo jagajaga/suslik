@@ -68,14 +68,19 @@ def test_automatic_answers_of_one_digest_all_leave_at_the_same_moment(w):
     assert {r[0] for r in w.gate.store.q("SELECT deliver_at FROM asks")} == {at / 1000}
 
 
-@pytest.mark.parametrize("why", ["off in the chain", "off on the direct path", "unknown", "not a switch",
-                                 "an older switch", "two circles", "none", "not a list"])
+@pytest.mark.parametrize("why", ["off in the chain", "the off record itself", "on, but not exactly true",
+                                 "off on the direct path", "unknown",
+                                 "not a switch", "an older switch", "two circles", "none", "not a list"])
 def test_without_the_owners_switch_on_nothing_leaves(w, why):
     sw = w.switch()
     sess, ask_id, ask = _asked(w)
     switches = [sw]
     if why == "off in the chain":
         w.switch(on=False)
+    elif why == "the off record itself":
+        switches = [w.switch(on=False)]
+    elif why == "on, but not exactly true":
+        switches = [w.switch(on="yes")]
     elif why == "off on the direct path":
         assert w.gate.narrow(w.narrow("auto_switch.set", {"circle": "ci_friends", "intent": "availability",
                                                           "on": False})) == 1
@@ -213,8 +218,9 @@ def test_minimum_heads_hold_for_automatic_answers(w):
     assert e.value.why == "heads.min"
 
 
-def test_the_module_sender_gets_the_asking_device(tmp_path, monkeypatch):
-    """check_auto needs the device the ask came from, to answer only a confirmed one (frontdesk/sender.py)."""
+def test_the_module_sender_gets_the_asking_device_and_the_gates_own_chains(tmp_path, monkeypatch):
+    """check_auto needs the device the ask came from, to answer only a confirmed one, and the senders' freshness checks
+    the chains this reader verified (frontdesk/sender.py)."""
     got = {}
 
     class Stub:
@@ -242,6 +248,7 @@ def test_the_module_sender_gets_the_asking_device(tmp_path, monkeypatch):
     with pytest.raises(G.Refuse):
         w.gate.accept_auto(w.auto(ask_id, [sw], w.moment()))
     assert got["asks"][ask_id]["cred"] == sess["cred"] and got["channel"] == "link"
+    assert got["chains"] == G.GATE_CHAINS                   # never `changes`, which the gate does not mount
 
 
 def test_a_refused_automatic_answer_looks_like_every_no(tmp_path):

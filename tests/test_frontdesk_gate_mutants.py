@@ -88,6 +88,8 @@ AUTO = "test_frontdesk_gate_auto.py"
 MUTANTS += [(what, file, text, repl, AUTO) for what, file, text, repl in [
     ("a decision the sender calls automatic", "gate.py", '        if _field(res, "auto") is True:', "        if False:"),
     ("the module sender without the device", "gate.py", '"cred": cred, ', ""),
+    ("the senders' check over every chain", "gate.py", "asks=asks,\n                                   chains=GATE_CHAINS)",
+     "asks=asks)"),
     ("an automatic answer at a slot", "gate.py", "self._deliver(item, v, asker, now, moment, answer,",
      "self._deliver(item, v, asker, now, self.slot_after(now), answer,"),
     ("a switch off in the chain", "gate.py", "            if newest.get(key) is not rec or key in off:",

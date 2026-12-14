@@ -929,7 +929,9 @@ class Gate:
                 "SELECT id, asker, cred, ask, received FROM asks WHERE id=?", (item.get("ask"),)):
             asks[ask_id] = {"asker": asker, "cred": cred, "ask": json.loads(ask) if ask else None,
                             "received_at": int(received * 1000)}
-        state = SENDER.SenderState(rel=SENDER.release_state(st), heads=self.signed_heads(), channel="link", asks=asks)
+        # only the chains this reader verified can be compared (it never mounts `changes`)
+        state = SENDER.SenderState(rel=SENDER.release_state(st), heads=self.signed_heads(), channel="link", asks=asks,
+                                   chains=GATE_CHAINS)
         ledger = SENDER.Ledger.from_json(self.store.kv("sender_ledger", "{}")) if self.store.kv("sender_ledger") \
             else SENDER.Ledger()
         out = SENDER.check_outbound(item, state, ledger, now_ms)
