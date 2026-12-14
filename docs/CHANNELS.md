@@ -121,6 +121,18 @@ away from the main instance's backup and snapshot times, and skips (keeping yest
 After the start it checks that the graph recovered (it has nodes) and that the container holds no file of the
 snapshot directory open, and logs one line either way.
 
+### Circles: the labelling run
+
+Contours (circles phase 1) keep nothing in this Memgraph: the owner's definitions, his own labels and statements
+live in this instance's `DATA_DIR/circles`, and the labels made by contour-label (`graph-tools/contour_label.py`) in
+`DATA_DIR/circles/labels`, keyed by each fact's and conversation's own id and the hash of its text. A snapshot
+reload keeps those ids and texts, so the labels survive the nightly refresh. There is no scheduler here, so
+`scripts/experimental.py label` runs one pass of contour-label: only where circles is on (`SUSLIK_CIRCLES_DIR`),
+never during a live call on the main instance, only with a loaded graph, and only while the disk floors and the
+memory left to the main instance hold. Each pass is capped (`CONTOUR_LABEL_RUN_USD`, `CONTOUR_LABEL_DAY_USD`) and is
+quiet when nothing changed. Run it from cron right after `refresh-graph`, and every 10 minutes during the day, so
+that "Suggest my contours" in the apps gets its answer within minutes.
+
 ### Deploying it
 
 The machine never builds an image. The deploy runs from the operator's computer: it reads the `exp-N` release's

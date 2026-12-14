@@ -100,3 +100,54 @@ def test_the_release_s_files_are_checked_against_its_sums():
 def test_scripts_stack_checks_the_settings_of_an_experimental_instance():
     text = open(os.path.join(ROOT, "scripts", "stack"), encoding="utf-8").read()
     assert 'if [ -n "${EXPERIMENTAL_OF_DATA_DIR:-}" ]' in text and "experimental.py\" check-settings" in text
+
+
+class _Ran:
+    def __init__(self, code=0, out="RESULT 12 item\n"):
+        self.calls, self.code, self.out = [], code, out
+
+    def __call__(self, *args, check=True, capture=False):
+        self.calls.append(args)
+        return subprocess.CompletedProcess(args, self.code, self.out, "")
+
+
+@pytest.fixture
+def labelling(monkeypatch, tmp_path):
+    vals = {**GOOD, "DATA_DIR": str(tmp_path), "SUSLIK_CIRCLES_DIR": "/circles"}
+    monkeypatch.setattr(exp, "get", lambda k, d="": vals.get(k, d))
+    monkeypatch.setattr(exp, "current_settings", lambda: dict(vals))
+    monkeypatch.setattr(exp, "settings_problems", lambda s, v="": [])
+    monkeypatch.setattr(exp, "live_call", lambda p: False)
+    monkeypatch.setattr(exp, "graph_nodes", lambda: 1000)
+    monkeypatch.setattr(exp, "free_disk", lambda d: (100 * GB, 100 * GB))
+    monkeypatch.setattr(exp, "mem_available", lambda t: 30 * GB)
+    monkeypatch.setattr(exp, "disk_problem", lambda *a: None)
+    monkeypatch.setattr(exp, "memory_problem", lambda *a: None)
+    monkeypatch.setattr(exp, "log", lambda m: None)
+    return vals
+
+
+def test_label_runs_contour_label_once_with_its_budget(labelling):
+    ran = _Ran()
+    assert exp.label(0.25, False, runner=ran) == 0
+    assert ran.calls == [("run", "--rm", "--no-deps", "contour-label", "run", "--max-usd", "0.25")]
+
+
+@pytest.mark.parametrize("why", ["circles off", "live call", "no graph", "disk", "memory"])
+def test_label_skips_rather_than_risk_the_main_instance(labelling, monkeypatch, why):
+    if why == "circles off":
+        labelling["SUSLIK_CIRCLES_DIR"] = ""
+    if why == "live call":
+        monkeypatch.setattr(exp, "live_call", lambda p: True)
+    if why == "no graph":
+        monkeypatch.setattr(exp, "graph_nodes", lambda: None)
+    if why == "disk":
+        monkeypatch.setattr(exp, "disk_problem", lambda *a: "free disk would fall")
+    if why == "memory":
+        monkeypatch.setattr(exp, "memory_problem", lambda *a: "too little memory left")
+    ran = _Ran()
+    assert exp.label(None, False, runner=ran) == 2 and ran.calls == []
+
+
+def test_a_failed_pass_is_a_failure(labelling):
+    assert exp.label(None, False, runner=_Ran(code=1)) == 1

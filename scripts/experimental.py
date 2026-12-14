@@ -11,6 +11,14 @@
         Skips, and says why, during a live call (tried again every 20 minutes until --until), while the newest
         snapshot is still changing, when free disk would fall below its floor, or when the memory left would be
         too little for the main instance. Exit 0: refreshed; 2: skipped; 1: failed.
+    experimental.py label [--max-usd X] [--dry-run]
+        on the machine (cron, every 10 minutes in the day and right after refresh-graph): one pass of contour-label
+        (graph-tools/contour_label.py, docs/CIRCLES.md §5) where circles is on (SUSLIK_CIRCLES_DIR): it proposes the
+        owner's starter set when he asks and labels his memory into this instance's own DATA_DIR/circles/labels,
+        never the graph. Quiet when nothing changed; capped per run (--max-usd, else CONTOUR_LABEL_RUN_USD) and per
+        day (CONTOUR_LABEL_DAY_USD). Skips, and says why, during a live call, without a loaded graph, when free disk
+        would fall below its floors or when the memory left would be too little for the main instance.
+        Exit 0: ran (or nothing to do); 2: skipped; 1: failed.
     experimental.py ship --target HOST --target-dir DIR [--release exp-N] [--repo OWNER/NAME] [--dry-run]
         from the operator's computer: the release's images.lock (checked against SHA256SUMS), each image the
         instance runs pulled here by digest and streamed to the machine (docker save | ssh docker load), the
@@ -294,6 +302,60 @@ def refresh_graph(until: str | None, dry_run: bool) -> int:
     return 0
 
 
+LABEL_DISK = 512 * 1024 ** 2   # labels.db and the job's own state, with room to spare
+LABEL_MEMORY = "1g"            # contour-label's mem_limit (stack/compose.yml)
+
+
+def free_disk(data: str) -> tuple[int, int]:
+    """Free bytes where this instance writes, and where Docker keeps its data."""
+    docker_root = subprocess.run(["docker", "info", "-f", "{{.DockerRootDir}}"], capture_output=True, text=True).stdout.strip()
+    return shutil.disk_usage(data).free, shutil.disk_usage(docker_root or "/").free
+
+
+def label(max_usd: float | None, dry_run: bool, runner=None) -> int:
+    """One contour-label pass, behind the live-call, graph, disk and memory guards."""
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"label refused: {p}")
+        return 1
+    if not get("SUSLIK_CIRCLES_DIR"):
+        log("label skipped: circles is off on this instance")
+        return 2
+    if live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        log("label skipped: a live call is on in the main instance")
+        return 2
+    free_here, free_docker = free_disk(get("DATA_DIR"))
+    why = disk_problem(free_here, LABEL_DISK, free_docker,
+                       int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB),
+                       int(float(get("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")) * GB))
+    if why:
+        log(f"label skipped: {why}")
+        return 2
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        why = memory_problem(mem_available(f.read()), mem_bytes(LABEL_MEMORY),
+                             int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
+    if why:
+        log(f"label skipped: {why}")
+        return 2
+    if not graph_nodes():
+        log("label skipped: this instance's graph is not loaded")
+        return 2
+    if dry_run:
+        log("dry run: would run contour-label; guards fine")
+        return 0
+    args = ["run", "--rm", "--no-deps", "contour-label", "run"]
+    if max_usd is not None:
+        args += ["--max-usd", f"{max_usd:.2f}"]
+    r = (runner or stack)(*args, check=False, capture=True)
+    result = [ln for ln in (r.stdout or "").splitlines() if ln.startswith("RESULT ")]
+    if r.returncode != 0:
+        log(f"label failed (exit {r.returncode}); see docker logs of the run")
+        return 1
+    log(f"labelled: {result[-1][7:] if result else 'nothing new'}")
+    return 0
+
+
 # ----------------------------------------------------------------------------- ship
 
 def lock_lines(text: str) -> dict[str, str]:
@@ -409,6 +471,9 @@ def main(argv: list[str]) -> int:
     r = sub.add_parser("refresh-graph")
     r.add_argument("--until", default=None, help="HH:MM: keep retrying a live call until then")
     r.add_argument("--dry-run", action="store_true")
+    lb = sub.add_parser("label")
+    lb.add_argument("--max-usd", type=float, default=None, help="this pass's budget (default CONTOUR_LABEL_RUN_USD)")
+    lb.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("ship")
     s.add_argument("--target", required=True)
     s.add_argument("--target-dir", required=True)
@@ -423,6 +488,8 @@ def main(argv: list[str]) -> int:
         return 1 if problems else 0
     if a.cmd == "refresh-graph":
         return refresh_graph(a.until, a.dry_run)
+    if a.cmd == "label":
+        return label(a.max_usd, a.dry_run)
     return ship(a.target, a.target_dir, a.release, a.repo, a.dry_run)
 
 
