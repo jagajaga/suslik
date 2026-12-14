@@ -282,7 +282,7 @@ class _Refresh:
     def stack(self, *args, check=True, capture=False):
         self.calls.append((args, self.index.exists()))
         if args[:1] == ("up",):                      # the load builds its text indexes again
-            self.index.mkdir(parents=True)
+            self.index.mkdir(parents=True, exist_ok=True)
             (self.index / "segment").write_text("every text of this load")
         return subprocess.CompletedProcess(list(args), 0, "", "")
 
