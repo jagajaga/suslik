@@ -169,6 +169,11 @@ jobs:
           path: ${{ runner.temp }}/telegram-tools/
           if-no-files-found: error
           retention-days: 1
+      # release-build.sh names its container by this job: a job killed at its time limit leaves it running otherwise
+      - name: Remove the tools' build container however the job ended
+        if: always()
+        timeout-minutes: 4
+        run: scripts/ci-containers.sh remove-own "go-build-tools-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   # The gate of the setup page (setup/gate), beside the images: as setup.yml's gate job builds it, only the
   # toolchains cached, never .lake, so every proof is checked. An upstream build reuses gate.wasm and connect-src.txt

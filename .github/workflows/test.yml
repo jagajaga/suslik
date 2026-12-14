@@ -439,6 +439,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/go-checked
           key: ${{ steps.key.outputs.key }}
+      # `make go` names its containers by this job (scripts/dev, cmd_go): a job killed at its time limit kills only the
+      # docker client, and the build ran on, on every core, after the job had ended (14 Dec)
+      - name: Remove the Go check's container however the job ended
+        if: always()
+        timeout-minutes: 4
+        run: scripts/ci-containers.sh remove-own "go-check-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Remove the Go build's container however the job ended
+        if: always()
+        timeout-minutes: 4
+        run: scripts/ci-containers.sh remove-own "go-build-go-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   pins-moved:
     name: pinned tags still resolve to their digests
