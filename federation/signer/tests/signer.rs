@@ -223,7 +223,7 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
 
     // a body desk-core changed after the owner signed
     let d5 = answer_decision(&mut k, &ask, &answer, "proceed");
-    let changed = Frame { body: json!({"text": "Skiing in Chamonix, 3-17 Jan."}), ..answer.clone() };
+    let changed = Frame { body: json!({"text": "Skiing in the mountains, 3-17 Jan."}), ..answer.clone() };
     assert!(refused(k.s.handle(&answer_req(&k, &group, &changed, d5, &ask))).contains("not the one the owner signed"));
 }
 
