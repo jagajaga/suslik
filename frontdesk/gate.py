@@ -342,7 +342,7 @@ class Gate:
         self.cfg = cfg
         self.clock = clock
         self.rand = rand or random.SystemRandom()
-        self.sender = sender if sender is not None else (SENDER.check_outbound if SENDER else None)
+        self.sender = sender if sender is not None else (self.module_sender if SENDER else None)
         self.store = Store(os.path.join(cfg.queue_dir, "gate.db"))
         self.key = load_or_make_key(cfg.key_dir)
         self.vapid = load_or_make_key(cfg.key_dir, "vapid.pem")
@@ -817,6 +817,43 @@ class Gate:
         k = int(t // SLOT_S)
         at = k * SLOT_S + self.rand.uniform(0, SLOT_S)
         return at if at >= t else (k + 1) * SLOT_S + self.rand.uniform(0, SLOT_S)
+
+    def module_sender(self, item: dict, st: CH.State, ledger_rows: list, now_ms: int):
+        """frontdesk/sender.py's check_outbound with the state it wants: the fold of the chains this reader verified,
+        the newest signed heads of the two signers (days-head/ and release-head/), this channel, and the asks as the
+        gate received them. Its own ledger is kept beside the gate's, and records an outcome only when it passed."""
+        asks = {}
+        for ask_id, asker, ask, received in self.store.q("SELECT id, asker, ask, received FROM asks WHERE id=?",
+                                                         (item.get("ask"),)):
+            asks[ask_id] = {"asker": asker, "ask": json.loads(ask) if ask else None, "received_at": int(received * 1000)}
+        state = SENDER.SenderState(rel=SENDER.release_state(st), heads=self.signed_heads(), channel="link", asks=asks)
+        ledger = SENDER.Ledger.from_json(self.store.kv("sender_ledger", "{}")) if self.store.kv("sender_ledger") \
+            else SENDER.Ledger()
+        out = SENDER.check_outbound(item, state, ledger, now_ms)
+        if getattr(out, "ok", False) is True:
+            ledger.record(out, now_ms)
+            self.store.set_kv("sender_ledger", ledger.to_json())
+        return out
+
+    def signed_heads(self) -> dict:
+        """{signer: {obj, sig, by}}: the heads the day signer and desk-export publish (dCBOR or JSON files)."""
+        out = {}
+        for signer, sub in (("day-signer", "days-head"), ("desk-export", "release-head")):
+            d = os.path.join(self.cfg.circles_dir, sub)
+            try:
+                names = sorted(n for n in os.listdir(d) if not n.startswith("."))
+            except OSError:
+                continue
+            for n in names:
+                try:
+                    with open(os.path.join(d, n), "rb") as f:
+                        raw = f.read(1 << 20)
+                    doc = P.dcbor_decode(raw) if n.endswith(".cbor") else json.loads(raw)
+                except (OSError, ValueError, P.ProtoError):
+                    continue
+                if isinstance(doc, dict) and doc.get("by") == signer:
+                    out[signer] = doc
+        return out
 
     # ── the clock's work: deliveries' notices, closes, pruning ──
     def tick(self) -> None:
