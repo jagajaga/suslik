@@ -447,12 +447,14 @@ jobs:
         timeout-minutes: 4
         run: scripts/ci-containers.sh remove-own "go-check-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
-  # The Go tools' full proof, nightly: both architectures, built twice offline from a cold cache, the same bytes
-  # (release-build.sh, which builds a release's tools). Its tools are kept under the key and path the release's tools
-  # job reads (release-draft.yml), so a release reuses tonight's proof while the tools' sources are unchanged.
+  # The Go tools' full proof, nightly and by hand: both architectures, built twice offline from a cold cache, the same
+  # bytes (release-build.sh, which builds a release's tools). Its tools are kept under the key and path the release's
+  # tools job reads (release-draft.yml), so a release reuses tonight's proof while the tools' sources are unchanged.
+  # No release waits on this schedule (GitHub fired none on 14 Dec): every release's tools job runs the proof itself
+  # unless one is kept for exactly its inputs, and publishes nothing without it (tests/test_workflows.py).
   go-proof:
     name: go tools, the full proof (both architectures, built twice offline)
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name == 'schedule'
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.base == ''))
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 45
     steps:

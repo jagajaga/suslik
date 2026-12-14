@@ -1123,6 +1123,53 @@ def test_no_two_jobs_of_one_run_upload_an_artifact_of_the_same_name():
 # proof (both architectures, built twice offline from a cold cache: 8 minutes quiet, past the go job's 20 on a busy box,
 # 14 Dec) runs nightly and for a release only, and the nightly one keeps its tools where the release's tools job finds
 # them for the same sources. It must not quietly leave the nightly run, nor come back to pull requests.
+# GitHub fires this repository's schedules hours late or not at all (none on 14 Dec 2026), so no release may rest on the
+# nightly proof having run. A release publishes the Go tools only from its own tools job, and that job either runs the
+# full proof (release-build.sh: both architectures, built twice, the same bytes or it fails) or reuses tools kept under
+# a key of exactly the proof's inputs, and they are kept only by a step after the proof passed in the same job.
+def test_a_release_publishes_only_go_tools_proven_for_their_inputs():
+    wf = _load("release-draft.yml")
+    jobs = wf["jobs"]
+    assets = jobs["assets"]
+    assert "tools" in assets["needs"] and "needs.tools.result == 'success'" in assets["if"]
+    steps = jobs["tools"]["steps"]
+    key = next(st for st in steps if st.get("id") == "key")["run"]
+    # the key is what release-build.sh reads: the tools' tree (their sources and the script) and the golang image
+    assert "$(git rev-parse HEAD:telegram-backup/tools)" in key and "^FROM --platform=.BUILDPLATFORM golang:" in key
+    with open(os.path.join(ROOT, "telegram-backup", "tools", "release-build.sh"), encoding="utf-8") as f:
+        rb = f.read()
+    assert "set -euo pipefail" in rb and '"$HERE/../Dockerfile"' in rb
+    assert 'cmp /tmp/1.sum /tmp/2.sum || { echo "release-build.sh: two builds gave different bytes" >&2; exit 1; }' in rb
+    restore = next(st for st in steps if st.get("id") == "cache")
+    build = next(st for st in steps if "release-build.sh" in st.get("run", ""))
+    assert build["if"] == "steps.cache.outputs.cache-hit != 'true'" and "continue-on-error" not in build
+    reused = next(st for st in steps if st.get("if") == "steps.cache.outputs.cache-hit == 'true'" and "run" in st)
+    assert "sha256sum -c SHA256SUMS" in reused["run"]
+    hand = next(st for st in steps if str(st.get("uses", "")).startswith("actions/upload-artifact@"))
+    assert hand["with"]["name"] == "release-telegram-tools" and "if" not in hand
+    # the artifact holds only what the build step wrote or the checked reuse copied: nothing else writes there
+    writers = [st.get("name") for st in steps if "telegram-tools" in st.get("run", "") and "$RUNNER_TEMP" in st.get("run", "")]
+    assert set(writers) == {build["name"], reused["name"]}, writers
+    # every keeper of these tools, in any workflow, saves them after release-build.sh passed in its job, under the key
+    # this release restores
+    keepers = []
+    for name in sorted(os.listdir(WF)):
+        if not name.endswith(".yml"):
+            continue
+        for job, spec in _load(name)["jobs"].items():
+            st = spec.get("steps", [])
+            for i, s in enumerate(st):
+                if str(s.get("uses", "")).startswith("actions/cache/save@") and s["with"]["path"] == restore["with"]["path"]:
+                    keepers.append((name, job))
+                    before = [b for b in st[:i] if "release-build.sh" in b.get("run", "")]
+                    assert before and "always()" not in str(s.get("if", "")) and "continue-on-error" not in s, (name, job)
+                    assert all("continue-on-error" not in b for b in before), (name, job)
+                    assert s["with"]["key"] == restore["with"]["key"], (name, job)
+                    keyrun = next(b for b in st if b.get("id") == "key")["run"]
+                    assert keyrun == key, (name, job)
+    assert sorted(keepers) == [("release-draft.yml", "tools"), ("test.yml", "go-proof")], keepers
+
+
 def test_the_full_go_proof_runs_nightly_and_for_a_release_and_not_on_pull_requests():
     with open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8") as f:
         dev = f.read()
@@ -1142,7 +1189,7 @@ def test_the_full_go_proof_runs_nightly_and_for_a_release_and_not_on_pull_reques
     assert runs == {("test.yml", "go-proof"), ("release-draft.yml", "tools")}, runs
     jobs = _load("test.yml")["jobs"]
     nightly = jobs["go-proof"]
-    assert nightly["if"] == GUARD + " && github.event_name == 'schedule'"
+    assert nightly["if"] == GUARD + " && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.base == ''))"
     assert nightly["timeout-minutes"] >= 30 and "go-proof" in jobs["verdict"]["needs"]
     assert "\n  schedule:\n" in _text("test.yml")
     steps = nightly["steps"]
