@@ -119,6 +119,8 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
         return res("refused", "decided" if r["state"] in ("decided", "sent") else "expired")
     if r["expires_at"] <= desk.clock():
         return res("refused", "expired")
+    if desk.suspended(r):
+        return res("refused", SUSPENDED)          # a suspension holds new answers (CIRCLES.md §9.1)
     if sl["ask_sha256"] != r["ask_sha256"]:
         return res("refused", "bad_leaf")
     group = channel_of(r) == "group"
@@ -255,6 +257,7 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
 # ------------------------------------------------------------------------------------------------ re-issue
 
 FRESHNESS = frozenset({"older_than_head", "stale", "below_heads_min", "no_head", "unknown_head"})
+SUSPENDED = "asker_suspended"   # one code: desk-core's refusal, and the senders' for an item queued before it, a hold
 MAX_REISSUES = 3
 REISSUE_WINDOW_MS = 15 * 60_000
 _CODE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
@@ -276,9 +279,13 @@ def refused(desk: Desk, b: dict) -> dict:
     n = int(payload.get("reissued") or 0)
     prev = outbound_item(desk, payload.get("cursor")) if isinstance(payload.get("cursor"), int) else None
     lc = desk.load_card(ask_id)
+    if code == SUSPENDED and prev is not None and desk.suspended(r):
+        # held, not voided: the same signed item goes again once the owner lifts the suspension (resume_suspended)
+        desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", ask_id)
+        return {"ok": True, "state": "held"}
     item = None
-    if code in FRESHNESS and n < MAX_REISSUES and prev is not None and lc is not None:
-        item = _rematerialise(desk, r, lc[0], prev)
+    if (code in FRESHNESS or code == SUSPENDED) and n < MAX_REISSUES and prev is not None and lc is not None:
+        item = _rematerialise(desk, r, lc[0], prev)       # (suspended, but lifted since: it can go now)
     if item is None:
         _back_to_owner(desk, r)
         return {"ok": True, "state": "changed"}
@@ -288,6 +295,26 @@ def refused(desk: Desk, b: dict) -> dict:
              ask_id)
     desk.audit.append("message.sent", r["person"], ask_id, {"reissue": n + 1, "code": code}, now_ms=desk.clock())
     return {"ok": True, "state": "reissued"}
+
+
+def resume_suspended(desk: Desk, asker: str) -> None:
+    """A lifted suspension: each decision the senders held for it is fetched again and re-queued, or, if what the
+    owner signed no longer comes out, put back in front of him."""
+    for d in desk.db.q("SELECT * FROM decisions WHERE state='suspended'"):
+        r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='decided'", d["ask"])
+        if r is None or r["asker"] != asker:
+            continue
+        payload = json.loads(d["payload"] or "{}")
+        prev = outbound_item(desk, payload.get("cursor")) if isinstance(payload.get("cursor"), int) else None
+        lc = desk.load_card(d["ask"])
+        item = _rematerialise(desk, r, lc[0], prev) if prev is not None and lc is not None else None
+        if item is None:
+            _back_to_owner(desk, r)
+            continue
+        with desk.db.tx() as db:
+            cur = put_outbound(desk, db, item)
+            db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?", json.dumps({**payload, "cursor": cur}),
+                 d["ask"])
 
 
 def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:

@@ -364,7 +364,11 @@ release objects:
 
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
-  `about_other`, `other`, `owner_only`.
+  `about_other`, `other`, `owner_only`, `suspended`.
+- **A suspended asker** (`asker.suspend` with `on: true`; one without a boolean `on` changes nothing, and a re-invite
+  keeps a suspension) still asks: the ask is parsed and drafted, its devices stay confirmed. Only its answers wait: the
+  card is held with `ready_reason: "suspended"` and no body, a decision is refused with `asker_suspended`, and no
+  automatic answer goes. Lifting it (`on: false`) drafts that person's open asks again.
 - **The flag.** A card whose told days have no flag statement yet has `flag: null` and `ready_reason: "checking"`;
   desk-core redrafts it as soon as the day signer writes the statement it asked for. At decision time the item's
   flag (like its rows and manifest) is read from the store again; if what it says (`flag`, `auto`, `from`, `to`)
@@ -572,7 +576,9 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     with no new signature, while the body still renders to the signed `body_sha256` and `preview_sha256` (for an
     automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
     other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
-    owner gets the event `changed`. It answers `{ok, state: "reissued" | "changed" | "unknown"}`;
+    owner gets the event `changed`. The code `asker_suspended` is a hold, not a void: desk-core keeps the decision
+    (state `suspended`) and queues the same item again once the owner lifts the suspension, while its copy is kept.
+    It answers `{ok, state: "reissued" | "held" | "changed" | "unknown"}`;
   - `POST /v1/inbound {type: "sent", ask}` once desk-gate has delivered an answer: desk-core drops its question, card
     and queued copy at once. It answers `{ok, state: "sent" | "unknown"}`;
   - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`. desk-gate

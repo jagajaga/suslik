@@ -278,6 +278,11 @@ class Desk:
             elif r.op in ("policy.set", "circle.members", "circle.delete", "policy.widen", "contours.set",
                           "hold.lift", "budgets.set"):
                 self.redraft(person=r.body.get("person"))
+            elif r.op == "asker.suspend" and r.body.get("asker") in v.askers:
+                self.redraft(person=v.askers[r.body["asker"]].person)        # held, or drafted again on a lift
+                if r.body.get("on") is False:
+                    import core_decide as D
+                    D.resume_suspended(self, r.body["asker"])
 
     def marks(self) -> list:
         """Every reader's signed mark (marks/<reader>/mark.cbor, PROTOCOL.md §9), passed on unread."""
@@ -594,10 +599,18 @@ class Desk:
         return None
 
     def held_now(self, r) -> str | None:
-        """"hold" while the person is under a probe hold, "over_budget" for a collapsed ask, else None."""
+        """"hold" while the person is under a probe hold, "suspended" while the owner has suspended the asker (the
+        ask is parsed and drafted, only its answer waits), "over_budget" for a collapsed ask, else None."""
         if self.db.one("SELECT 1 FROM holds WHERE person=?", r["person"]):
             return "hold"
+        if self.suspended(r):
+            return "suspended"
         return "over_budget" if r["collapsed"] else None
+
+    def suspended(self, r) -> bool:
+        """The ask's asker is suspended on the askers chain (CIRCLES.md §9.1): new answers wait, nothing else."""
+        a = self.view().askers.get(r["asker"])
+        return bool(a is not None and a.suspended)
 
     def _over_release_budget(self, r, parts: list, v: F.View) -> bool:
         """§7.6's release budgets, at drafting: released days per ask and per 30 days, quotes per week, and the same
@@ -975,8 +988,8 @@ class Desk:
     @staticmethod
     def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
-        if held in ("hold", "over_budget"):
-            return held                          # held asks are not parsed, so they have no parts to say so
+        if held in ("hold", "over_budget", "suspended"):
+            return held                          # held asks are not parsed (a suspended one is), no parts say so
         if not parts:
             return "owner_only"
         for p in parts:

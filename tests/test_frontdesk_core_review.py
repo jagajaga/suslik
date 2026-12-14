@@ -1062,3 +1062,59 @@ def test_after_a_reset_no_device_of_the_old_genesis_counts(kit):
     assert s == 200, out
     kit.desk.process_pending()
     assert "unconfirmed_device" in [x["code"] for x in kit.card(a)[0]["risk"]]
+
+
+def _suspend(kit, on):
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("askers", "asker.suspend", kit.asker, {"asker": kit.asker, "on": on})]))
+    assert s == 200, out
+
+
+def test_a_suspension_holds_the_answer_and_nothing_else(kit):
+    """§9.1: the ask still arrives and is parsed and drafted; its card is held ("suspended"), the owner's decision is
+    refused, and lifting the suspension drafts it again so it can go."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    _suspend(kit, True)
+    a, s, out = kit.ask()
+    assert s == 200, out
+    kit.desk.process_pending()
+    card, _ = kit.card(a)
+    assert card["parse"] is not None and card["ready_reason"] == "suspended"
+    assert kit.desk.view().device_state(kit.asker, kit.desk.db.one("SELECT cred_sha FROM asks WHERE id=?", a)[
+        "cred_sha"]) == "confirmed"                                    # the device stays confirmed
+    assert card["body"] is None                                        # held: no draft to send
+    held = kit.decision_leaves(a, body_text="Alex is busy on Wed 20 Jan.", preview_text="Alex is busy on Wed 20 Jan.")
+    assert kit.decide(held)[0][1]["results"][0]["code"] == D.SUSPENDED == "asker_suspended"
+    assert answers(kit, a) == []
+    _suspend(kit, False)
+    assert kit.card(a)[0]["ready_reason"] != "suspended"               # drafted again on the lift
+    assert kit.decide(kit.decision_leaves(a))[0][1]["results"][0]["state"] == "queued"
+
+
+def test_no_automatic_answer_goes_to_a_suspended_asker(kit):
+    import os
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    _suspend(kit, True)
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"))
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+
+
+def test_a_sender_finding_the_asker_suspended_holds_the_answer_until_the_lift(kit):
+    """The race: queued, then suspended before the senders took it. Their asker_suspended is a hold, not a void:
+    the owner's signed decision waits and goes once he lifts the suspension."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    (before,) = answers(kit, a)
+    _suspend(kit, True)
+    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": D.SUSPENDED}, router=kit.gate)
+    assert (s, out["state"]) == (200, "held"), out
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "suspended"
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "decided"
+    _suspend(kit, False)
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "queued"
+    after = answers(kit, a)
+    assert after and after[-1]["decision"] == before["decision"]       # the same owner-signed decision, again
