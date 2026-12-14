@@ -315,9 +315,11 @@ def sender_vectors() -> dict:
 
 def askers_view(view) -> dict:
     """What every fold of the askers chain must agree on: per asker its person, whether it is revoked or suspended,
-    and each device's state (pending, nonce_sent, confirmed, revoked). Read from desk-core's fold (core_fold), the
-    writer's own; the senders and desk-gate replay the file through theirs."""
-    return {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": dict(v.creds)}
+    each device's state (pending, nonce_sent, confirmed, revoked), and the hash of the one invite token that opens
+    its link now (`token_sha256`: the newest asker.invite's; null for a peer asker, and after asker.peer). Read from
+    desk-core's fold (core_fold), the writer's own; the senders and desk-gate replay the file through theirs."""
+    return {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": dict(v.creds),
+                "token_sha256": v.token_sha256 if v.channel != "peer" and v.token_sha256 else None}
             for a, v in sorted(view.askers.items())}
 
 
@@ -465,6 +467,10 @@ def askers_fold_vectors() -> dict:
         ("the asker invited again", invite(max_, "pe_max", "a9")),
         ("a revoke whose cred is not a string revokes the whole asker", ("asker.revoke", None,
                                                                          {"asker": max_, "cred_sha256": 7})),
+        # the one invite token that opens an asker's link: the newest invite's, none for a peer
+        ("a re-invite replaces the token: the link of every earlier invite opens nothing", invite(max_, "pe_max",
+                                                                                                    "b1")),
+        ("asker.peer for the same asker clears its token: no invite link opens it", peer(max_, "pe_max")),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         d = os.path.join(tmp, "circles")
@@ -492,7 +498,10 @@ def askers_fold_vectors() -> dict:
                          "the whole peer (PROTOCOL.md §4). A device is named only by a `cred_sha256` of exactly 64 "
                          "lowercase hex (proto.cred_ok): an `asker.pending`, `asker.nonce` or `asker.confirm` with "
                          "any other value changes nothing, and an `asker.revoke` carrying one revokes the whole "
-                         "asker.",
+                         "asker. `token_sha256` is the hash of the one invite token that opens the asker's link: the "
+                         "newest `asker.invite`'s (a re-invite replaces it, so no earlier link opens anything), and "
+                         "null for a peer asker, also once `asker.peer` names a link asker. A reader that keeps no "
+                         "token (it opens no link) says so in its replay rather than skip the field.",
                 "genesis_hex": w.genesis_raw.hex(), "steps": out}
 
 

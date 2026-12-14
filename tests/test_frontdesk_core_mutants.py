@@ -481,6 +481,10 @@ MUTANTS = [
     ("a revoke with no key hash taken as one device's", "core_fold.py",
      'if P.cred_ok(cred) and a.channel != "peer":', 'if cred and a.channel != "peer":', REVIEW, "names_no_device"),
     # the shared askers-fold vector (frontdesk/vectors/askers-fold.json) catches each fold rule on its own
+    ("the shared fold: a re-invite keeps the old invite token", "core_fold.py",
+     "            a.creds, a.nonces = old.creds, old.nonces",
+     "            a.creds, a.nonces, a.token_sha256 = old.creds, old.nonces, old.token_sha256", REVIEW,
+     "shared_vector"),
     ("the shared fold: a re-invite lifts a suspension", "core_fold.py", "            a.suspended = old.suspended",
      "            pass", REVIEW, "shared_vector"),
     ("the shared fold: a suspend without on counts", "core_fold.py",

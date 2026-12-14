@@ -1042,12 +1042,13 @@ def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     assert suspended() is False
 
 
-ASKERS_FOLD_SHA256 = "94983e91fbb75ab647022b932d62187ca8ed993bd5b9c5623b3b16cb038e218d"
+ASKERS_FOLD_SHA256 = "4516cafd32a14314396a7cb35a7523eaa9c64014e683792569d2e74743c54176"
 
 
 def test_the_askers_fold_is_the_shared_vector(tmp_path):
     """frontdesk/vectors/askers-fold.json, the same file the senders and desk-gate replay: desk-core's own fold
-    (core_fold) gives each asker's person, revoked, suspended and device states the vector names after every step."""
+    (core_fold) gives each asker's person, revoked, suspended and device states, and the one invite token that opens
+    its link, the vector names after every step."""
     import hashlib
     import os
     import chains as CH
@@ -1065,7 +1066,8 @@ def test_the_askers_fold_is_the_shared_vector(tmp_path):
         assert rec["chain"] == "askers"
         CH.write_atomic(CH.record_path(d, rec["chain"], rec["seq"]), bytes.fromhex(step["record_hex"]))
         got = F.fold(CH.verify(d)).askers
-        assert {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": v.creds}
+        assert {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": v.creds,
+                    "token_sha256": v.token_sha256 if v.channel != "peer" and v.token_sha256 else None}
                 for a, v in got.items()} == step["askers"], step["what"]
 
 
