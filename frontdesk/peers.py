@@ -40,10 +40,10 @@ import proto as P
 try:                                                      # desk-core's error type, when mounted there
     from fdhttp import HttpError
 except ImportError:                                       # standalone (this module's own tests)
-    class HttpError(Exception):
-        def __init__(self, status: int, code: str, detail: str = "", **extra):
-            super().__init__(f"{status} {code}: {detail}")
-            self.status, self.code, self.detail, self.extra = status, code, detail, extra
+    class HttpError(Exception):                           # fdhttp.HttpError's shape: the words are `error`
+        def __init__(self, status: int, code: str, error: str = "", **extra):
+            super().__init__(error or code)
+            self.status, self.code, self.error, self.extra = status, code, error or code, extra
 
 FP_RE = re.compile(r"[0-9a-f]{64}")
 ID_RE = re.compile(r"[0-9a-f]{32}")
@@ -298,7 +298,7 @@ def remove(ctx, body):
         out = fed().call("POST", "/v1/remove", {"approval": signed}, timeout=60)
     except FedError as e:
         e2 = _fed_error(e)                                # the binding is gone either way; federation catches up
-        return 202, {"removed": True, "federation": {"error": e2.code, "detail": e2.detail}}
+        return 202, {"removed": True, "federation": {"error": e2.code, "detail": e2.error}}
     return 200, {"removed": True, **out}
 
 
