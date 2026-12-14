@@ -191,9 +191,12 @@ fn xwing_len(v: &Value) -> bool {
 
 pub fn check_genesis(g: &Value) -> Result<(), ChainError> {
     let o = g.as_object().ok_or(ChainError::Bad("genesis".into()))?;
-    const KEYS: [&str; 8] = ["v", "approvers", "audit_pub", "recovery_pub", "components", "blob_sha256", "ts", "hmac"];
+    const KEYS: [&str; 9] = ["v", "approvers", "audit_pub", "recovery_pub", "components", "blob_sha256", "ts", "salt", "hmac"];
     if o.len() != KEYS.len() || !KEYS.iter().all(|k| o.contains_key(*k)) || o["v"] != json!(1) {
         return bad("the genesis has the wrong fields");
+    }
+    if !o["ts"].is_i64() || o["salt"].as_str().and_then(unb64).map(|b| b.len()) != Some(16) {
+        return bad("the genesis commits its time with a 128-bit salt");
     }
     let apps = o["approvers"].as_array().filter(|a| !a.is_empty()).ok_or(ChainError::Bad("the genesis names no approver".into()))?;
     let kinds: Vec<&str> = apps.iter().filter_map(|a| a.get("kind").and_then(Value::as_str)).collect();
@@ -220,6 +223,40 @@ pub fn check_genesis(g: &Value) -> Result<(), ChainError> {
         return bad("audit_pub and recovery_pub are X-Wing public keys");
     }
     Ok(())
+}
+
+/// The genesis as a reader without its opening sees it: `ts` and `salt` replaced by
+/// C = hex(H(dCBOR({salt, ts}))), so it does not say when circles was set up (PROTOCOL.md §4).
+pub fn genesis_committed(g: &Value) -> Result<Value, ChainError> {
+    let mut o = g.as_object().ok_or(ChainError::Bad("genesis".into()))?.clone();
+    let opening = json!({"salt": o.remove("salt"), "ts": o.remove("ts")});
+    o.insert("C".into(), json!(hex::encode(h(&[&enc(&opening)?]))));
+    Ok(Value::Object(o))
+}
+
+/// What the apps show and an invite link pins, and every chain's first head: H(dCBOR(the committed genesis)), never
+/// H of the file, which keeps the time as its opening.
+pub fn genesis_fingerprint(g: &Value) -> Result<String, ChainError> {
+    Ok(hex::encode(h(&[&enc(&genesis_committed(g)?)?])))
+}
+
+/// A record as a reader without its opening sees it, and what its hash covers (PROTOCOL.md §4): `env` replaced by
+/// its commitment C beside the key, the op and the approvers head, so when the owner signed stays inside C.
+pub fn committed(r: &Value) -> Result<Value, ChainError> {
+    let env = r["env"].as_object().ok_or(ChainError::Bad("env".into()))?;
+    let c = commitment(env).map_err(|e| ChainError::Bad(format!("env: {e}")))?;
+    Ok(json!({"v": r["v"], "chain": r["chain"], "seq": r["seq"], "prev": r["prev"], "C": hex::encode(c), "key": env["key"],
+              "op": env["op"], "heads_approvers": env["heads"]["approvers"], "leaf": r["leaf"], "index": r["index"],
+              "path": r["path"], "sig": r["sig"]}))
+}
+
+/// The head a record makes: H(dCBOR(its committed form)).
+pub fn record_hash(r: &Value) -> Result<String, ChainError> {
+    Ok(hex::encode(h(&[&enc(&committed(r)?)?])))
+}
+
+fn enc(v: &Value) -> Result<Vec<u8>, ChainError> {
+    dcbor::encode(v).map_err(|e| ChainError::Bad(format!("not in the dCBOR subset: {e}")))
 }
 
 pub fn published_pub(circles_dir: &Path, component: &str) -> String {
@@ -264,7 +301,7 @@ pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, C
         .map_err(|_| ChainError::Bad("no genesis: circles is not set up".into()))?;
     let g = dcbor::decode(&graw).map_err(|e| ChainError::Bad(format!("the genesis is not well formed: {e}")))?;
     check_genesis(&g)?;
-    let gh = hex::encode(h(&[&graw]));
+    let gh = genesis_fingerprint(&g)?;
     let mut st = State {
         fingerprint: gh.clone(),
         approvers: BTreeMap::new(),
@@ -345,7 +382,7 @@ pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, C
                 return bad(format!("{chain} #{i} is stale (base_version)"));
             }
             versions.insert(vk, sl.leaf["base_version"].as_i64().unwrap() + 1);
-            let hash = hex::encode(h(&[&raw]));
+            let hash = record_hash(&r)?;
             let rec = Record { chain: chain.into(), seq: i, hash: hash.clone(), env, leaf: sl.leaf };
             if chain == "approvers" {
                 apply_approver(&mut st, &rec, circles_dir)?;
@@ -609,11 +646,11 @@ pub mod testchains {
                     {"key": p256_key_id(&s1), "pub": b64(&s1), "kind": "hardware"},
                     {"key": p256_key_id(&s9), "pub": b64(&s9), "kind": "recovery"}],
                 "audit_pub": b64(&[5u8; XWING_PUB_LEN]), "recovery_pub": Self::recovery_pub(), "components": components,
-                "blob_sha256": "00".repeat(32), "ts": 1, "hmac": b64(&[0; 32])});
+                "blob_sha256": "00".repeat(32), "ts": 1, "salt": b64(&[3; 16]), "hmac": b64(&[0; 32])});
             let gb = dcbor::encode(&g).unwrap();
             std::fs::create_dir_all(dir.join("anchor")).unwrap();
             std::fs::write(dir.join("anchor/genesis.cbor"), &gb).unwrap();
-            let gh = hex::encode(h(&[&gb]));
+            let gh = genesis_fingerprint(&g).unwrap();
             Self {
                 dir: dir.to_owned(),
                 approver: k,
@@ -665,7 +702,7 @@ pub mod testchains {
             let d = self.dir.join("log").join(chain);
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join(format!("{seq:010}.cbor")), &bytes).unwrap();
-            self.heads.insert(chain.into(), hex::encode(h(&[&bytes])));
+            self.heads.insert(chain.into(), record_hash(&rec).unwrap());
             self.seqs.insert(chain.into(), seq);
             *self.versions.entry((chain.into(), obj.into())).or_default() += 1;
             w
@@ -701,6 +738,8 @@ mod tests {
             std::fs::write(d.join("log").join(&chain).join(format!("{:010}.cbor", seq)), raw).unwrap();
         }
         let st = verify(&d).unwrap();
+        let g = dcbor::decode(&hex::decode(v["genesis_hex"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(hex::encode(dcbor::encode(&genesis_committed(&g).unwrap()).unwrap()), v["genesis_committed_hex"].as_str().unwrap());
         assert_eq!(st.fingerprint, v["fingerprint"].as_str().unwrap());
         for (c, hd) in v["heads"].as_object().unwrap() {
             assert_eq!(st.heads[c], hd.as_str().unwrap(), "{c}");
@@ -724,6 +763,43 @@ mod tests {
         assert_eq!(st.peer_by_fp("fp-dana").unwrap().person, "pr_1");
         w.append("askers", "asker.revoke", "as_1", json!({}));
         assert!(verify(&d).unwrap().peer_by_fp("fp-dana").is_none());
+    }
+
+    /// desk-core's askers fold, replayed record by record: every peer asker binds with the person, `revoked` and
+    /// `suspended` the vector gives at that step, and no other asker binds.
+    #[test]
+    fn the_askers_fold_vector_binds_each_peer_as_desk_core_folds_it() {
+        use std::collections::BTreeSet;
+        let v: Value = serde_json::from_str(include_str!("../../../frontdesk/vectors/askers-fold.json")).unwrap();
+        let d = tmp();
+        std::fs::create_dir_all(d.join("anchor")).unwrap();
+        std::fs::create_dir_all(d.join("log/askers")).unwrap();
+        std::fs::write(d.join("anchor/genesis.cbor"), hex::decode(v["genesis_hex"].as_str().unwrap()).unwrap()).unwrap();
+        let mut peer_ids: BTreeSet<String> = BTreeSet::new();
+        let (mut held, mut revoked, mut back_held) = (0, 0, 0);
+        for (i, s) in v["steps"].as_array().unwrap().iter().enumerate() {
+            let what = s["what"].as_str().unwrap();
+            std::fs::write(d.join("log/askers").join(format!("{:010}.cbor", i + 1)), hex::decode(s["record_hex"].as_str().unwrap()).unwrap())
+                .unwrap();
+            let st = verify(&d).unwrap_or_else(|e| panic!("step {i} ({what}): {e}"));
+            let last = st.records["askers"].last().unwrap();
+            assert_eq!(last.op(), s["op"].as_str().unwrap(), "step {i}");
+            if last.op() == "asker.peer" && s["askers"][last.obj()].is_object() {
+                peer_ids.insert(last.obj().to_owned());
+            }
+            let bound: BTreeSet<String> = st.peers.keys().cloned().collect();
+            assert_eq!(bound, peer_ids, "step {i} ({what}): the bound peers");
+            for id in &peer_ids {
+                let (p, a) = (&st.peers[id], &s["askers"][id]);
+                assert_eq!(p.person, a["person"].as_str().unwrap(), "step {i} ({what}): {id}'s person");
+                assert_eq!(p.revoked, a["revoked"].as_bool().unwrap(), "step {i} ({what}): {id} revoked");
+                assert_eq!(p.suspended, a["suspended"].as_bool().unwrap(), "step {i} ({what}): {id} suspended");
+                held += p.suspended as usize;
+                revoked += p.revoked as usize;
+                back_held += (last.op() == "asker.peer" && p.suspended) as usize;
+            }
+        }
+        assert!(!peer_ids.is_empty() && held > 0 && revoked > 0 && back_held > 0, "the vector no longer covers a peer's suspension");
     }
 
     #[test]
@@ -872,7 +948,7 @@ mod tests {
         let d = w.dir.join("log").join(chain);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(format!("{seq:010}.cbor")), &bytes).unwrap();
-        w.heads.insert(chain.into(), hex::encode(h(&[&bytes])));
+        w.heads.insert(chain.into(), record_hash(&rec).unwrap());
         w.seqs.insert(chain.into(), seq);
     }
 
@@ -1107,7 +1183,7 @@ mod tests {
                 {"key": p256_key_id(&s1), "pub": b64(&s1), "kind": "hardware"},
                 {"key": p256_key_id(&s9), "pub": b64(&s9), "kind": "recovery"}],
             "audit_pub": b64(&[5u8; XWING_PUB_LEN]), "recovery_pub": b64(&[6u8; XWING_PUB_LEN]),
-            "components": {"draft-check": b64(&sc)}, "blob_sha256": "00".repeat(32), "ts": 1, "hmac": b64(&[0; 32])})
+            "components": {"draft-check": b64(&sc)}, "blob_sha256": "00".repeat(32), "ts": 1, "salt": b64(&[3; 16]), "hmac": b64(&[0; 32])})
     }
 
     #[test]
@@ -1124,7 +1200,11 @@ mod tests {
         };
         let mut bad: Vec<(&str, Value)> = vec![
             ("v 2", json!({"v": 2})),
-            ("a ninth field", json!({"extra": 1})),
+            ("a tenth field", json!({"extra": 1})),
+            ("a salt of 15 bytes", json!({"salt": b64(&[3; 15])})),
+            ("a salt of 17 bytes", json!({"salt": b64(&[3; 17])})),
+            ("a salt not in base64url", json!({"salt": "AwMDAwMDAwMDAwMDAwMDAw=="})),
+            ("a time that is not an integer", json!({"ts": "1"})),
             ("no approvers", json!({"approvers": []})),
             ("no device", json!({"approvers": [genesis()["approvers"][1]]})),
             ("a short audit_pub", json!({"audit_pub": b64(&[5u8; XWING_PUB_LEN - 1])})),
