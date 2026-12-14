@@ -393,7 +393,8 @@ def test_only_the_shard_holding_the_graph_tests_starts_the_scratch_graph():
     names = [s.get("name") for s in unit["steps"]]
     decide = next(s for s in unit["steps"] if s.get("id") == "graph")
     assert names.index(decide["name"]) < names.index("Start a scratch Memgraph")
-    assert next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")["if"] == "steps.graph.outputs.need == 'true'"
+    assert next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")["if"] == \
+        "steps.passed.outputs.cache-hit != 'true' && (steps.graph.outputs.need == 'true')"
     script = decide["run"].split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit("PY", 1)[0]
     for total in (3, 4):
         said = []
@@ -1320,3 +1321,28 @@ def test_a_push_to_a_pull_request_runs_the_fast_tier_and_a_merge_waits_for_the_f
 STUB = pathlib.Path(tempfile.mkdtemp())
 (STUB / "gh").write_text(f'#!/bin/sh\necho "$*" >> {STUB}/calls\n')
 (STUB / "gh").chmod(0o755)
+
+
+# Skip what already passed: a unit shard that a push run of main or experimental passed for exactly this tree, Python,
+# shard and test list is not run again (a mark in actions/cache, written only by a push run after a pass).
+def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
+    unit = _load("test.yml")["jobs"]["unit"]
+    steps = unit["steps"]
+    names = [s.get("name", s.get("uses", "")) for s in steps]
+    key = steps[names.index("What this shard checks")]
+    assert "git rev-parse 'HEAD^{tree}'" in key["run"]
+    assert key["env"]["SPEC"] == "${{ matrix.python }} ${{ matrix.shard }} ${{ needs.changes.outputs.pytests }}"
+    look = steps[names.index("Passed before for exactly this")]
+    assert look["with"]["lookup-only"] is True and look["if"] == "github.event_name != 'schedule'"
+    first = names.index("Passed before for exactly this")
+    for step in steps[first + 1:]:
+        cond = str(step.get("if", ""))
+        if step.get("name") in ("Say that it passed before",):
+            assert cond == "steps.passed.outputs.cache-hit == 'true'"
+        elif step.get("name") in ("Remember that it passed", "Keep the mark"):
+            assert "github.event_name != 'pull_request'" in cond
+        elif cond != "always()":                                     # the cleanups: no-ops when nothing started
+            assert cond.startswith("steps.passed.outputs.cache-hit != 'true'"), step.get("name")
+    mark = steps[names.index("Remember that it passed")]
+    assert mark["if"].startswith("success() && steps.passed.outputs.cache-hit != 'true'") and "== 'push'" in mark["if"]
+    assert steps[names.index("Keep the mark")]["with"]["key"] == "${{ steps.passed-key.outputs.key }}"
