@@ -737,7 +737,7 @@ CIRCLES_DIRS = (
     ("calendar", 0o700, False), ("registry", 0o755, False),              # calendar-horizon; the registry snapshot
     ("queue", 0o700, False),                             # desk-gate
     ("llm-proxy", 0o700, False),                         # desk-llm-proxy: hashes of the texts it served, not kept
-    ("keys", 0o755, False), ("pub", 0o755, True), ("marks", 0o755, False),
+    ("keys", 0o700, False), ("pub", 0o755, True), ("marks", 0o755, False),
 )
 # One key directory (700) and one public-key directory per component that signs; one mark directory per reader.
 CIRCLES_COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")

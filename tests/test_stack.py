@@ -2666,6 +2666,25 @@ def test_an_experimental_edge_serves_the_same_asker_routes():
     assert "auto_https off" in edge and ":8080 {" in edge and "import asker_page" in edge
 
 
+def test_keys_is_the_installation_user_s_alone_with_circles_on_or_off(tmp_path, monkeypatch):
+    """keys/ is 0700 whether the front desk is on (make_desk_dirs after make_circles_dirs) or off (phase 1's and 5's
+    alone): the two never disagree. That locks no service out: every one that mounts a directory under it runs as the
+    installation's user, its owner, and desk-llm (nobody) mounts only its two bearer files, which the runtime binds
+    as root, so it never walks keys/."""
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: None)
+    mode = lambda p: oct(os.stat(p).st_mode & 0o777)  # noqa: E731
+    init.make_circles_dirs(str(tmp_path / "off"), 1000, 1001)
+    assert mode(tmp_path / "off" / "circles" / "keys") == "0o700"
+    init.make_circles_dirs(str(tmp_path / "on"), 1000, 1001)
+    init.make_desk_dirs(str(tmp_path / "on"), 1000, 1001)
+    assert mode(tmp_path / "on" / "circles" / "keys") == "0o700"
+    dirs = {n: [m.split(":")[0] for m in _mounts(n) if "/circles/keys/" in m.split(":")[0]] for n in SERVICES}
+    owner = "${PUID:-1000}:${PGID:-1000}"
+    assert {n for n, ms in dirs.items() if ms and SERVICES[n].get("user") != owner} == {"desk-llm"}
+    assert all(m.endswith("/bearer") for m in dirs["desk-llm"]), dirs["desk-llm"]
+
+
 def test_the_front_desk_directories_keys_and_bearers(tmp_path, monkeypatch):
     owners = {}
     monkeypatch.setattr(init.os, "getuid", lambda: 0)
