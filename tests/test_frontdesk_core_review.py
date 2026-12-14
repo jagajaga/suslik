@@ -1338,9 +1338,16 @@ def test_the_card_and_digest_words_read_as_agreed():
     assert [core[lang][k] for lang in ("en", "ru") for k in ("asker.intro", "asker.intro_note")] == [
         "Ask {owner} a question", "{owner} sees it and decides what to answer.",
         "Задайте вопрос", "{owner} увидит его и решит, что ответить."]
+    # the dead-link and unreachable-desk headings and the line under each; neither names anyone (§9.1: the page has
+    # only the name written in the link there, which anyone could forge)
+    assert [core[lang][k] for lang in ("en", "ru") for k in ("asker.link_dead", "asker.link_dead_note", "asker.down",
+                                                             "asker.down_note")] == [
+        "This link no longer works", "Ask for a new one.", "This Suslik can't be reached", "Try again later.",
+        "Эта ссылка больше не работает", "Попросите новую.", "Этот Суслик сейчас недоступен", "Попробуйте позже."]
     # a heading ends without a full stop
     for lang in ("en", "ru"):
-        for k in ("asker.intro", *(k for k in core[lang] if k.startswith("asker.heading"))):
+        for k in ("asker.intro", "asker.link_dead", "asker.down",
+                  *(k for k in core[lang] if k.startswith("asker.heading"))):
             assert not core[lang][k].rstrip().endswith("."), f"{lang} {k}: a heading ends without a full stop"
     # the approving devices' rows (GET /v1/approvers `state`); {date} is the app's, from provisional_until and the
     # pending revocation's effective_at

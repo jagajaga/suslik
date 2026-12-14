@@ -83,6 +83,11 @@ MUTANTS = [
     ("a heading ends with a full stop", "core_words.json",
      '"asker.heading_signin": "Sign in to ask questions"', '"asker.heading_signin": "Sign in to ask questions."',
      REVIEW, "as_agreed"),
+    ("a dead link's heading ends with a full stop", "core_words.json",
+     '"asker.link_dead": "Эта ссылка больше не работает"', '"asker.link_dead": "Эта ссылка больше не работает."',
+     REVIEW, "as_agreed"),
+    ("the unreachable desk's note is missing in English", "core_words.json",
+     '  "asker.down_note": "Try again later.",\n', "", REVIEW, "as_agreed"),
     ("the clock refusal's behind word is missing in Russian", "vectors/words.json",
      '   "clock.behind": "Часы этого устройства отстают на {minutes} мин. Включите автоматическое время и подпишите '
      'ещё раз.",\n', "", REVIEW, "as_agreed"),
