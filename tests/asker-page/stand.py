@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import urllib.parse
@@ -29,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path[:0] = [os.path.join(ROOT, "frontdesk"), os.path.join(ROOT, "tests")]
 
+import chains as CH  # noqa: E402
 import gate as G  # noqa: E402
 import proto as P  # noqa: E402
 from gate_kit import AutoYes, Clock, World, Yes  # noqa: E402
@@ -68,6 +70,8 @@ class Stand(G.Handler):
     # what a compromised gate serves instead: {"session_asker": str, "asks": {id: changes, or None to leave it out},
     # "extra": [asks]}
     forged: dict = {}
+    # a compromised gate serving another approvers chain to a signed-in page: {genesis, records} in place of its own
+    approvers_served: dict = {}
 
     def _static(self, path: str) -> None:
         name = "index.html" if path in ("/", "") else path.lstrip("/")
@@ -121,6 +125,9 @@ class Stand(G.Handler):
                 return self._rate()
             if self.serve_html_under_v1:
                 return self._evil_html()
+            if path == "/v1/approvers" and self.approvers_served and self.gate.session(self._cookie()):
+                return self._send(200, {**self.gate.approvers_doc(),
+                                        **{k: v for k, v in self.approvers_served.items() if k != "head"}})
             sess = self.gate.session(self._cookie()) if self.forged else None
             if sess and path == "/v1/session" and "session_asker" in self.forged:
                 return self._send(200, {"asker": self.forged["session_asker"], "cred": sess["cred"],
@@ -234,6 +241,16 @@ class Stand(G.Handler):
         elif what == "invite":                           # a fresh invite for another asker: its link's fragment
             tok = w.invite(body["asker"], body["person"])
             out = {"fragment": f"#i={body['asker']}&t={P.b64u(tok)}&f={w.owner.state().fingerprint}"}
+        elif what == "approver_add":                     # the owner adds a device: the approvers head moves on
+            key = P.new_key()
+            kid = P.key_id(P.pub_of(key))
+            w.owner.commit("approvers", "approver.add", f"approver:{kid}",
+                           {"key": kid, "pub": P.pub_of(key), "kind": "hardware"})
+            out = {"head": w.owner.state().heads["approvers"]}
+        elif what == "approvers_fork":
+            # a gate serving a fork as long as the real chain: its last approvers record left out, another in its place
+            type(self).approvers_served = self._fork() if body.get("on") else {}
+            out = {"head": type(self).approvers_served.get("head")}
         elif what == "owner_name":                       # the owner signs another display name
             w.owner.commit("release", "owner.name", "owner.name", {"name": body["name"], "lang": "en"})
         elif what == "words":
@@ -343,6 +360,35 @@ class Stand(G.Handler):
             pf = G.page_form(d["env"], d["page"]["leaf"], d["page"]["index"], d["page"]["path"], d["sig"])
             return {"text": text, "asks": {oid: None, ask_id: {**shown, "answer": {**pf, "body": {"text": text}}}}}
         raise ValueError(case)
+
+    def _fork(self) -> dict:
+        """The approvers chain with its last record replaced by another approver.add, committed in a copy of the
+        owner's directory: {genesis, records, head} as GET /v1/approvers serves a chain."""
+        o = self.world.owner
+        st = o.state()
+        n = st.seq("approvers")
+        assert n >= 1, "a fork needs a record to leave out"
+        copy = tempfile.mkdtemp(prefix="asker-fork-")
+        shutil.copytree(o.dir, copy, dirs_exist_ok=True)
+        os.unlink(CH.record_path(copy, "approvers", n))
+        real_dir = o.dir
+        try:
+            o.dir = copy
+            key = P.new_key()
+            kid = P.key_id(P.pub_of(key))
+            o.commit("approvers", "approver.add", f"approver:{kid}",
+                     {"key": kid, "pub": P.pub_of(key), "kind": "hardware"})
+            fork = o.state()
+            records = []
+            for rec in fork.records["approvers"]:
+                with open(CH.record_path(copy, "approvers", rec.seq), "rb") as f:
+                    records.append(P.b64u(P.dcbor(CH.committed(P.dcbor_decode(f.read())))))
+            assert len(records) == n and fork.heads["approvers"] != st.heads["approvers"]
+            return {"genesis": P.b64u(P.dcbor(P.genesis_committed(fork.genesis))), "records": records,
+                    "head": fork.heads["approvers"]}
+        finally:
+            o.dir = real_dir
+            shutil.rmtree(copy, ignore_errors=True)
 
     def _cosig(self, case: str) -> tuple[str, dict]:
         """The real day signer's automatic answer to the newest ask of as_dana's (cosig_world.RealDay), passed by the
