@@ -246,7 +246,6 @@ def for_push(p: dict, pushed: list[str] | None) -> dict:
 FAST_ALL = {"tests/conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg"} | PYTHON_FILES
 FAST_FILES_PER_SHARD = 12      # the 24 files every run takes (the tree-wide tests) ran 3.4 min in one job
 FAST_SHARDS = 4
-FAST_QUICK = ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install")
 
 
 def fast_tests(changed: list[str], root: str = None) -> list[str] | None:
@@ -267,7 +266,9 @@ def fast_tests(changed: list[str], root: str = None) -> list[str] | None:
 
 def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     """A fast-tier run's plan from the full one: the unit tests of the changed paths, nothing long."""
-    out = {**p, **{k: False for k in FAST_QUICK}, "images": [], "pythons": PYTHONS[-1:]}
+    # every job the plan turns on or off (the suites of suslik/, compose, Go, the setup page, its harness, the landing
+    # page, the install): off; and no images
+    out = {**p, **{k: False for k, v in p.items() if isinstance(v, bool)}, "images": [], "pythons": PYTHONS[-1:]}
     if not p["shards"]:
         return out                                          # no Python test reads what changed
     tests = None if changed is None else fast_tests(changed, root)
