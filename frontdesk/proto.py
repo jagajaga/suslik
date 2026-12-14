@@ -34,7 +34,7 @@ LABEL_CHANGE = b"suslik-change-v1"
 DECIDE_BATCH = "asks.decide"         # a batch of cards' decisions: decision leaves only
 DECIDE_ONE = "asks.decide1"          # one card's decision, alone under its envelope, with its change leaves if any
 DECIDE_OPS = frozenset({DECIDE_BATCH, DECIDE_ONE})
-LEAF_TYPES = frozenset({"change", "decision.page", "decision.sender"})
+LEAF_TYPES = frozenset({"change", "decision.page", "decision.sender", "text"})
 COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check",
               "contour-label", "graph-tools", "calendar-horizon", "federation", "fed-signer", "keyring")
 

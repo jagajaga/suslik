@@ -19,6 +19,14 @@
         day (CONTOUR_LABEL_DAY_USD). Skips, and says why, during a live call, without a loaded graph, when free disk
         would fall below its floors or when the memory left would be too little for the main instance.
         Exit 0: ran (or nothing to do); 2: skipped; 1: failed.
+    experimental.py horizon [--dry-run]
+        on the machine (cron, hourly, after the main instance's calendar export), where circles is on: this instance
+        has no scheduler and no Google token, so it turns what the main instance already exports
+        (EXPERIMENTAL_OF_CALENDAR, its data/calendar-upcoming.jsonl, read-only) into this instance's own
+        DATA_DIR/circles/calendar/ for the day signer (frontdesk/daysign.py). Conservatively: fields the main export
+        lacks read as "not organised by the owner", "made by the assistant" and "shown as busy", so every event
+        counts only once the owner has seen it and any overlap is busy; the horizon is that export's 7 days. Exit 0:
+        written; 2: skipped; 1: refused.
     experimental.py ship --target HOST --target-dir DIR [--release exp-N] [--repo OWNER/NAME] [--dry-run]
         from the operator's computer: the release's images.lock (checked against SHA256SUMS), each image the
         instance runs pulled here by digest and streamed to the machine (docker save | ssh docker load), the
@@ -34,6 +42,7 @@ SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
     EXPERIMENTAL_MIN_FREE_GB        free disk kept where this instance writes (8)
     EXPERIMENTAL_MIN_DOCKER_FREE_GB free disk kept where Docker keeps its data (5)
     EXPERIMENTAL_MIN_MEMORY_LEFT_GB memory left to the machine once this Memgraph is at its cap (4)
+    EXPERIMENTAL_OF_CALENDAR        the main instance's data/calendar-upcoming.jsonl (read-only; horizon)
 """
 from __future__ import annotations
 
@@ -356,6 +365,75 @@ def label(max_usd: float | None, dry_run: bool, runner=None) -> int:
     return 0
 
 
+# ----------------------------------------------------------------------------- horizon
+
+def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[dict]]:
+    """calendars.json and events.jsonl (scripts/calendar-export.py --horizon's shape) from the main instance's
+    calendar-upcoming.jsonl records. What that export lacks is filled in the strict direction."""
+    cals: dict = {}
+    events = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or not r.get("id") or not r.get("start") or not r.get("end"):
+            continue
+        cal_id = f"{r.get('account', '')}/{r.get('calendar', '')}"
+        cals.setdefault(cal_id, {"account": r.get("account", ""), "id": cal_id, "name": r.get("calendar", ""),
+                                 "access_role": "", "primary": False, "generated": False})
+        me = r.get("self_email") or ""
+        attendees = [a for a in r.get("attendees") or [] if isinstance(a, str)]
+        events.append({
+            "account": r.get("account", ""), "calendar_id": cal_id, "id": str(r["id"]), "uid": r.get("uid", ""),
+            "recurring_id": "", "start": r["start"], "end": r["end"], "all_day": bool(r.get("all_day")),
+            "status": "confirmed", "organizer_self": bool(me) and r.get("organizer") == me,
+            "organizer": r.get("organizer", ""), "event_type": "", "transparency": "opaque",
+            "self_response": r.get("self_response", ""),
+            # no `updated` in that export: any change to the record is a new version, unseen until the owner looks
+            "updated": hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest()[:16],
+            "assistant": True, "others": len([a for a in attendees if a != me]),
+            "summary": r.get("summary", ""), "location": r.get("location", ""), "time_zone": r.get("time_zone", "")})
+    until = time.strftime("%Y-%m-%d", time.gmtime(mtime_ms / 1000 + 7 * 86400))
+    return {"calendars": sorted(cals.values(), key=lambda c: c["id"]), "fetched_at": mtime_ms, "until": until}, events
+
+
+def horizon(dry_run: bool) -> int:
+    problems = settings_problems(current_settings())
+    if problems:
+        for p in problems:
+            log(f"horizon refused: {p}")
+        return 1
+    circles = get("SUSLIK_CIRCLES_DIR")
+    src = _real(get("EXPERIMENTAL_OF_CALENDAR"))
+    if not circles:
+        log("horizon skipped: circles is off on this instance")
+        return 2
+    out = os.path.join(_real(get("DATA_DIR")), "circles", "calendar")
+    main_data = _real(get("EXPERIMENTAL_OF_DATA_DIR"))
+    if not _inside(out, _real(get("DATA_DIR"))) or _inside(out, main_data):
+        log("horizon refused: the output is not under this instance's own DATA_DIR")
+        return 1
+    if not src or not os.path.isfile(src):
+        log("horizon skipped: EXPERIMENTAL_OF_CALENDAR names no file")
+        return 2
+    with open(src, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    meta, events = horizon_from_upcoming(lines, int(os.stat(src).st_mtime * 1000))
+    if dry_run:
+        log(f"dry run: would write {len(meta['calendars'])} calendars and {len(events)} events")
+        return 0
+    os.makedirs(out, exist_ok=True)
+    for name, text in (("events.jsonl", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events)),
+                       ("calendars.json", json.dumps(meta, ensure_ascii=False, indent=1) + "\n")):
+        fd, tmp = tempfile.mkstemp(dir=out, prefix=".tmp-")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, os.path.join(out, name))
+    log(f"horizon: {len(meta['calendars'])} calendars, {len(events)} events")
+    return 0
+
+
 # ----------------------------------------------------------------------------- ship
 
 def lock_lines(text: str) -> dict[str, str]:
@@ -474,6 +552,8 @@ def main(argv: list[str]) -> int:
     lb = sub.add_parser("label")
     lb.add_argument("--max-usd", type=float, default=None, help="this pass's budget (default CONTOUR_LABEL_RUN_USD)")
     lb.add_argument("--dry-run", action="store_true")
+    hz = sub.add_parser("horizon")
+    hz.add_argument("--dry-run", action="store_true")
     s = sub.add_parser("ship")
     s.add_argument("--target", required=True)
     s.add_argument("--target-dir", required=True)
@@ -490,6 +570,8 @@ def main(argv: list[str]) -> int:
         return refresh_graph(a.until, a.dry_run)
     if a.cmd == "label":
         return label(a.max_usd, a.dry_run)
+    if a.cmd == "horizon":
+        return horizon(a.dry_run)
     return ship(a.target, a.target_dir, a.release, a.repo, a.dry_run)
 
 

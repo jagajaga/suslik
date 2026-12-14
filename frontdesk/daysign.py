@@ -1,0 +1,665 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The day signer (docs/CIRCLES.md §7.4 points 2-3, §7.6): the only component that turns the owner's calendar into
+released busy/free states. No graph, no network. It reads `calendar/` (the scheduler's raw horizon fetch),
+`labels/`, `log/`, `anchor/` and desk-core's flag requests in `check-in/flags/`, verifies the chains itself, and
+writes, signed with its own key (PROTOCOL.md §9):
+
+  days/<person>/<YYYY-MM-DD>.json      a day row at that person's precision
+  days/<person>/trips/<trip>.json      a trip row, only where the person may receive the trip
+  days/<person>/manifest.json          the days and trips this person has rows for (a left-out row shows)
+  days/flags/<person>_<from>_<to>.json a flag statement, for each range desk-core asked about
+  days/head.json                       the signed head every sender checks freshness against, also written
+                                       byte for byte to days-head/head.json (the only part desk-gate mounts)
+  digest/horizon/<id>.cbor             calendar questions, sealed to the owner's audit key, and their head
+
+The rules, each fail-closed:
+
+- **Nothing before the owner has looked.** No rows until at least one calendar is classified and one "Seen all" was
+  signed. Day states come from the owner-seen snapshot: an event counts in the version the owner last saw; an
+  addition he has not seen does not count, and an unseen change or deletion keeps the state he saw. A segment whose
+  state now would differ from the seen one makes its day a blocking flag (§7.4).
+- **Which events count** (§7.4 point 2): none from "not mine" calendars; plain busy from unclassified ones (and then
+  every range is flagged); on shared calendars only events the owner organised or answered; on his own, events he
+  organised, accepted, answered "tentative" or has not answered, but an invitation from someone else, an event made
+  from mail and an event the assistant made only once seen; declined events never; a timed event shown as free
+  never; an all-day event always; out-of-office always.
+- **Busy.** A segment is busy when the owner's own events cover at least half of it, or when any event he did not
+  organise overlaps it at all (so an invitation of tuned length measures nothing). An all-day event makes its day
+  busy. Every counted event is busy whatever its contour. A day is busy when two of its three segments are.
+- **Smoothing.** A weekday segment (or a day of the month) busy from hidden events (never_out, unsorted, about someone
+  else) in three or more weeks of the ±8-week window around a day shows busy in every week of that window.
+- **Trips** are the owner's `trip.confirm` records only, released to a person whose policy allows every contour of the
+  trip and some whereabouts, not under way or inside the circle's lead time, and not overlapping a never_out or
+  unsorted event; otherwise their days are plain busy. Travel shows only at `free_busy_travel_day` or finer.
+- **Blocking flags** fire on a run of three or more fully busy days caused by hidden or unseen events, on an
+  unseen change, and while any calendar is unclassified.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+from zoneinfo import ZoneInfo
+
+import chains as CH
+import compkey
+import proto as P
+import reader as RD
+import render as R
+import sender as S
+
+NAME = "day-signer"
+HORIZON_DAYS = R.HORIZON_DAYS      # one constant with the senders' clamp: today .. today + 365
+NOT_AFTER_MS = 2 * 3600 * 1000
+DEFAULT_SEGMENTS = [[8, 13], [13, 18], [18, 23]]
+SMOOTH_WEEKS = 8
+SMOOTH_MIN = 3
+RUN_DAYS = 3
+SURE = 0.7
+_SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+
+
+# ------------------------------------------------------------------------------------------------ the owner's settings
+
+def changes_state(st: CH.State, circles_dir: str) -> dict:
+    """What the day signer takes from the `changes` chain: the home zone and segments, calendar classes, the seen
+    snapshot (event id -> {updated: sha}), and accepted meeting slots."""
+    out = {"home": None, "classes": {}, "seen": {}, "slots": [], "seen_any": False}
+    for rec in st.records["changes"]:
+        b, op = rec.body, rec.op
+        try:
+            if op == "home.set":
+                text = CH.load_content(circles_dir, b["sha"])
+                out["home"] = json.loads(text) if text else None
+            elif op == "calendar.classify" and b["class"] in ("mine", "shared", "not_mine"):
+                out["classes"][str(b["calendar"])] = b["class"]
+            elif op == "calendar.seen":
+                for eid, updated, sha in b["items"]:
+                    if not sha:                          # a deletion the owner has seen: forget the event
+                        out["seen"][str(eid)] = {}
+                    else:
+                        out["seen"].setdefault(str(eid), {})[str(updated)] = str(sha)
+                out["seen_any"] = True
+            elif op == "slot.accept":
+                text = CH.load_content(circles_dir, b["sha"])
+                if text:
+                    out["slots"].append(json.loads(text))
+        except (KeyError, TypeError, ValueError, CH.ChainError):
+            continue
+    return out
+
+
+def home_of(ch: dict) -> tuple[ZoneInfo, dict]:
+    """The owner's home zone (never a device's or a calendar's) and his segments per weekday."""
+    h = ch.get("home") or {}
+    try:
+        tz = ZoneInfo(h["tz"])
+    except Exception as e:                        # no home zone set: no rows (KeyError, ZoneInfoNotFoundError)
+        raise RD.NotReady("the owner has not set his home time zone") from e
+    days = h.get("days") or []                    # seven entries, Monday first: [[from, to] × 3], hours or "HH:MM"
+    segs = {}
+    for i in range(7):
+        s = (days[i] if isinstance(days, list) and len(days) == 7 else None) or DEFAULT_SEGMENTS
+        try:
+            hours = [[_hour(a), _hour(b)] for a, b in s]
+        except (TypeError, ValueError):
+            hours = DEFAULT_SEGMENTS
+        if len(hours) != 3 or any(not 0 <= a < b <= 24 for a, b in hours) or hours[0][1] > hours[1][0] \
+                or hours[1][1] > hours[2][0]:
+            hours = DEFAULT_SEGMENTS
+        segs[i] = hours
+    return tz, segs
+
+
+def _hour(x) -> float:
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        return float(x)
+    hh, mm = str(x).split(":")
+    return int(hh) + int(mm) / 60
+
+
+# ------------------------------------------------------------------------------------------------ events
+
+def event_sha(e: dict) -> str:
+    """The content hash "Seen all" signs: what decides an event's busy time, and nothing else."""
+    return P.dhash({k: e.get(k) for k in ("start", "end", "all_day", "status", "transparency", "self_response",
+                                          "organizer_self", "event_type", "calendar_id")})
+
+
+FETCH_MAX_AGE_MS = 3 * 3600 * 1000
+
+
+def load_calendar(cal_dir: str, now: int | None = None) -> tuple[list, list, dict]:
+    """calendar/calendars.json ({calendars, until, fetched_at}) and calendar/events.jsonl, as
+    scripts/calendar-export.py --horizon writes them. A fetch older than three hours is not used: an event added
+    since would not show as unseen."""
+    try:
+        with open(os.path.join(cal_dir, "calendars.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+        cals = meta["calendars"]
+        if now is not None and not now - FETCH_MAX_AGE_MS <= int(meta["fetched_at"]) <= now + 600_000:
+            raise RD.NotReady("the calendar fetch is not fresh")
+        events = []
+        with open(os.path.join(cal_dir, "events.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    events.append(json.loads(line))
+    except (FileNotFoundError, ValueError, KeyError, TypeError) as e:
+        raise RD.NotReady("no calendar fetch") from e
+    return cals, events, meta
+
+
+def _ms(s: str, all_day: bool, tz: ZoneInfo) -> int:
+    if all_day:
+        d = dt.date.fromisoformat(s[:10])
+        return int(dt.datetime(d.year, d.month, d.day, tzinfo=tz).timestamp() * 1000)
+    t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=tz)
+    return int(t.timestamp() * 1000)
+
+
+def calendar_hash(cal_id: str) -> str:
+    return hashlib.sha256(cal_id.encode("utf-8")).hexdigest()
+
+
+def counts(e: dict, cls: str | None, seen: bool) -> bool:
+    """Does this copy of an event count as busy time (§7.4 point 2)?"""
+    if cls == "not_mine" or e.get("status") == "cancelled":
+        return False
+    resp = e.get("self_response") or ""
+    if resp == "declined":
+        return False
+    if not e.get("all_day") and e.get("transparency") == "transparent" and e.get("event_type") != "outOfOffice":
+        return False
+    if cls is None:
+        return True                                          # unclassified: plain busy, start and end only
+    own = e.get("organizer_self") is True and e.get("event_type") != "fromGmail"
+    if cls == "shared":
+        return own or resp in ("accepted", "tentative")
+    if e.get("assistant") or e.get("event_type") == "fromGmail" or (not own and resp in ("", "needsAction")):
+        return seen                                          # the assistant's, from mail, or an open invitation
+    return True
+
+
+def hidden_by_label(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
+    """never_out, unsorted (no sure label of a live contour) or about someone else."""
+    lab = labels.get(e.get("id"))
+    return lab is None or bool(lab.get("mentions_others")) or blocks_trip(e, labels, rel)
+
+
+def blocks_trip(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
+    """What holds a trip back (§7.4): a never_out, unsorted or still-labelling event. Other people on it, or a shared
+    calendar, do not: the trip is the owner's own confirmed record."""
+    lab = labels.get(e.get("id"))
+    if lab is None:
+        return True                                          # not labelled yet
+    cs = lab.get("contours") or []
+    if not cs or (lab.get("conf") is not None and lab["conf"] < SURE):
+        return True
+    for c in cs:
+        d = rel.contours.get(c)
+        if d is None or d.get("deleted") or d.get("never_out"):
+            return True
+    return False
+
+
+def model_labelled(e: dict, labels: dict, rel: S.ReleaseState) -> bool:
+    """Unsorted, or labelled by the floor or the model rather than by the owner himself: a pattern of these blocks
+    automatic sending until he marks the series "may show" (§7.6, phase 3; no such mark exists yet, so it blocks)."""
+    lab = labels.get(e.get("id"))
+    return lab is None or lab.get("by") != "owner" or blocks_trip(e, labels, rel)
+
+
+def load_labels(labels_dir: str) -> dict:
+    """labels/labels.db rows of kind `event`, by event id (contour-label's snapshot, opened read-only)."""
+    path = os.path.join(labels_dir, "labels.db")
+    if not os.path.exists(path):
+        return {}
+    out = {}
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
+        db.execute("PRAGMA trusted_schema=OFF")
+        for key, contours, conf, mo, by in db.execute(
+                "SELECT key, contours, conf, mentions_others, by FROM label WHERE kind='event'"):
+            try:
+                cs = json.loads(contours or "[]")
+            except ValueError:
+                cs = []
+            out[key] = {"contours": cs, "conf": conf, "mentions_others": bool(mo), "by": by}
+        db.close()
+    except sqlite3.Error:
+        return {}
+    return out
+
+
+class Interval:
+    __slots__ = ("a", "b", "own", "hidden", "all_day", "unseen", "trip_block", "model")
+
+    def __init__(self, a, b, own, hidden, all_day, unseen=False, trip_block=False, model=False):
+        self.a, self.b, self.own, self.hidden, self.all_day, self.unseen = a, b, own, hidden, all_day, unseen
+        self.trip_block, self.model = trip_block, model
+
+
+def intervals(cals: list, events: list, ch: dict, labels: dict, rel: S.ReleaseState, tz: ZoneInfo,
+              use_seen: bool) -> list[Interval]:
+    """The counted busy intervals, one per event (an event counts if any copy counts; it is about someone else if
+    any copy is on a shared calendar or it has other attendees). With use_seen, each event in the version the owner
+    last saw; without, as the calendar is now (to find unseen changes)."""
+    cls_of = {c["id"]: ch["classes"].get(calendar_hash(c["id"])) for c in cals}
+    by_id: dict = {}
+    for e in events:
+        by_id.setdefault(str(e.get("id")), []).append(e)
+    out = []
+    for eid, copies in by_id.items():
+        seen_versions = ch["seen"].get(eid, {})
+        cur_seen = any(seen_versions.get(str(c.get("updated"))) == event_sha(c) for c in copies)
+        if use_seen and not cur_seen:
+            continue                     # an unseen addition or change: the seen version (if any) is added below
+        cnt = [c for c in copies if counts(c, cls_of.get(c.get("calendar_id")), cur_seen or not use_seen)]
+        if not cnt:
+            continue
+        e = cnt[0]
+        try:
+            a, b = _ms(e["start"], bool(e.get("all_day")), tz), _ms(e["end"], bool(e.get("all_day")), tz)
+        except (KeyError, ValueError):
+            continue
+        shared = any(cls_of.get(c.get("calendar_id")) in ("shared", None) for c in copies)
+        own = all(c.get("organizer_self") is True and c.get("event_type") != "fromGmail" for c in cnt) \
+            and not (e.get("others") or 0) and not shared
+        hidden = not own or hidden_by_label(e, labels, rel)
+        out.append(Interval(a, b, own, hidden, bool(e.get("all_day")), unseen=not cur_seen,
+                            trip_block=blocks_trip(e, labels, rel), model=model_labelled(e, labels, rel)))
+    if use_seen:
+        out += _seen_only(events, ch, tz, labels, rel)
+    for s in ch["slots"]:
+        try:
+            start = dt.datetime.fromisoformat(s["start"]).replace(tzinfo=ZoneInfo(s.get("tz") or str(tz)))
+            a = int(start.timestamp() * 1000)
+            out.append(Interval(a, a + int(s["minutes"]) * 60_000, True, False, False))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _seen_only(events: list, ch: dict, tz: ZoneInfo, labels: dict | None = None,
+               rel: S.ReleaseState | None = None) -> list[Interval]:
+    """Events whose current version the owner has not seen, kept in the newest version he saw: the day signer keeps
+    the versions it showed (calendar.seen binds their hashes), in its private `versions` store, read by run(). The
+    event's labels still apply there (a never_out event that moved keeps blocking), and a calendar he has since
+    marked "not mine" no longer counts."""
+    out = []
+    labels = labels or {}
+    cur = {str(e.get("id")): e for e in events}
+    for eid, versions in ch["seen"].items():
+        e = cur.get(eid)
+        if e is not None and versions.get(str(e.get("updated"))) == event_sha(e):
+            continue
+        if not versions:
+            continue
+        v = ch.get("versions", {}).get(versions[max(versions)])          # only the newest version he saw
+        if not v or not v.get("counted") or ch["classes"].get(v.get("cal")) == "not_mine":
+            continue
+        try:
+            a, b = _ms(v["start"], bool(v.get("all_day")), tz), _ms(v["end"], bool(v.get("all_day")), tz)
+        except (KeyError, ValueError):
+            continue
+        ref = {"id": eid}
+        by_label = rel is not None and hidden_by_label(ref, labels, rel)
+        out.append(Interval(a, b, bool(v.get("own")), not v.get("own") or by_label or rel is None,
+                            bool(v.get("all_day")), trip_block=rel is None or blocks_trip(ref, labels, rel),
+                            model=rel is None or model_labelled(ref, labels, rel)))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ the day table
+
+def seg_bounds(d: dt.date, tz: ZoneInfo, segs: dict) -> list[tuple[int, int]]:
+    out = []
+    for a, b in segs[d.weekday()]:
+        base = dt.datetime(d.year, d.month, d.day, tzinfo=tz)
+        out.append((int((base + dt.timedelta(hours=a)).timestamp() * 1000),
+                    int((base + dt.timedelta(hours=b)).timestamp() * 1000)))
+    return out
+
+
+def table(ivs: list[Interval], days: list[dt.date], tz: ZoneInfo, segs: dict) -> dict:
+    """date -> [(busy, hidden) per segment]."""
+    out = {}
+    ivs = sorted(ivs, key=lambda i: i.a)
+    for d in days:
+        bounds = seg_bounds(d, tz, segs)
+        day_a, day_b = bounds[0][0], bounds[-1][1]
+        rel = [i for i in ivs if i.a < day_b and i.b > day_a] if ivs else []
+        allday = [i for i in rel if i.all_day]
+        row = []
+        for a, b in bounds:
+            if allday:
+                row.append((True, any(i.hidden for i in allday)))
+                continue
+            over = [i for i in rel if i.a < b and i.b > a]
+            foreign = [i for i in over if not i.own]
+            own_cover = _cover([(max(i.a, a), min(i.b, b)) for i in over if i.own])
+            busy = bool(foreign) or own_cover * 2 >= (b - a)
+            row.append((busy, busy and (bool(foreign) or any(i.hidden for i in over))))
+        out[d] = row
+    return out
+
+
+def _cover(spans: list) -> int:
+    total, end = 0, None
+    for a, b in sorted(spans):
+        if end is None or a > end:
+            total += b - a
+            end = b
+        elif b > end:
+            total += b - end
+            end = b
+    return total
+
+
+def smooth(tab: dict) -> dict:
+    """§7.6: a hidden pattern (by weekday and segment, or by day of the month) seen in three or more of the ±8 weeks
+    around a day shows busy on that day too. Only ever adds busy."""
+    days = sorted(tab)
+    out = {d: list(r) for d, r in tab.items()}
+    for d in days:
+        for s in range(3):
+            if out[d][s][0]:
+                continue
+            weekly = sum(1 for k in range(-SMOOTH_WEEKS, SMOOTH_WEEKS + 1) if k and
+                         _hidden(tab, d + dt.timedelta(weeks=k), s))
+            monthly = sum(1 for k in (-2, -1, 1, 2) if _hidden(tab, _month_shift(d, k), s))
+            if weekly >= SMOOTH_MIN or monthly >= SMOOTH_MIN:
+                out[d][s] = (True, True)
+    return out
+
+
+def _hidden(tab: dict, d, s: int) -> bool:
+    r = tab.get(d)
+    return bool(r and r[s][0] and r[s][1])
+
+
+def _month_shift(d: dt.date, k: int):
+    m = d.month - 1 + k
+    y, m = d.year + m // 12, m % 12 + 1
+    try:
+        return dt.date(y, m, d.day)
+    except ValueError:
+        return None
+
+
+def blocking_days(tab: dict, unseen_days: set) -> set:
+    """Days in a run of three or more fully busy days that hidden events cause, plus days an unseen change touches."""
+    out = set(unseen_days)
+    run: list = []
+    for d in sorted(tab) + [None]:
+        r = tab.get(d) if d else None
+        if r and all(b for b, _ in r) and any(h for _, h in r) and (not run or run[-1] + dt.timedelta(days=1) == d):
+            run.append(d)
+            continue
+        if len(run) >= RUN_DAYS:
+            out.update(run)
+        run = [d] if r and all(b for b, _ in r) and any(h for _, h in r) else []
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ trips
+
+def trips_for(rel: S.ReleaseState, circles_dir: str, ivs: list[Interval], tz: ZoneInfo) -> list[dict]:
+    """The owner's confirmed trips, with content, and whether a never_out or unsorted event overlaps them."""
+    out = []
+    for h, t in rel.trips.items():
+        text = CH.load_content(circles_dir, t["sha"]) if t.get("sha") else None
+        if not text:
+            continue
+        try:
+            c = json.loads(text)
+            a, b = dt.date.fromisoformat(c["from"]), dt.date.fromisoformat(c["to"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if b < a or not c.get("country"):
+            continue
+        lo = int(dt.datetime(a.year, a.month, a.day, tzinfo=tz).timestamp() * 1000)
+        hi = int((dt.datetime(b.year, b.month, b.day, tzinfo=tz) + dt.timedelta(days=1)).timestamp() * 1000)
+        blocked = any(i.trip_block and i.a < hi and i.b > lo for i in ivs)
+        out.append({"record": h, "trip": t["trip"], "from": a, "to": b, "country": str(c["country"]),
+                    "city": str(c.get("city") or "") or None, "contours": t["contours"], "receivers": t["receivers"],
+                    "seq": t["seq"], "blocked": blocked})
+    return out
+
+
+def midnight_after(now: int, tz) -> int:
+    """The next midnight in the home zone after `now`, in ms."""
+    d = dt.datetime.fromtimestamp(now / 1000, tz).date() + dt.timedelta(days=1)
+    return int(dt.datetime(d.year, d.month, d.day, tzinfo=tz).timestamp() * 1000)
+
+
+def trip_allowed(trip: dict, person: str, pol: dict, rel: S.ReleaseState, today: dt.date) -> bool:
+    lead = pol.get("trip_lead_days")
+    lead = 3 if lead is None else int(lead)
+    return (not trip["blocked"] and R.rank("whereabouts", pol["where"]) > 0 and trip["contours"]
+            and all(c in pol["contours"] and rel.contour_ok(c) for c in trip["contours"])
+            and rel.marks_hold(trip["contours"], trip["seq"])
+            and rel.receives(person, trip["receivers"], trip["seq"])
+            and trip["from"] >= today + dt.timedelta(days=lead))
+
+
+# ------------------------------------------------------------------------------------------------ the run
+
+def people(rel: S.ReleaseState) -> dict:
+    """Everyone in exactly one circle whose policy lets some day or trip out: person -> policy."""
+    out = {}
+    for circle, ppl in rel.members.items():
+        for p in ppl:
+            pol = rel.policy_for(p)
+            day = max((pol["intents"].get(i, "none") for i in R.DAY_INTENTS), key=lambda x: R.rank("availability", x))
+            if (R.rank("availability", day) > 0 or R.rank("whereabouts", pol["where"]) > 0) and _SAFE.match(p):
+                out[p] = {**pol, "day": day}
+    return out
+
+
+def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: dict, now: int,
+            versions: dict | None = None, until: str | None = None) -> dict:
+    """Everything this run signs, as plain objects: {person: {days: [obj], trips: [obj], manifest}}, the blocking
+    days per person, and the digest questions' inputs."""
+    rel = S.release_state(st)
+    ch = changes_state(st, circles_dir)
+    ch["versions"] = versions or {}
+    tz, segs = home_of(ch)
+    if not ch["classes"] or not ch["seen_any"]:
+        raise RD.NotReady("the owner has not classified a calendar and looked at his events yet")
+    today = dt.datetime.fromtimestamp(now / 1000, tz).date()
+    last = today + dt.timedelta(days=HORIZON_DAYS - 1)
+    if until:
+        last = min(last, dt.date.fromisoformat(until))
+    if last < today:
+        raise RD.NotReady("the calendar fetch ends before today")
+    days = [today + dt.timedelta(days=i) for i in range((last - today).days + 1)]
+    ext = [today + dt.timedelta(days=i) for i in range(-7 * SMOOTH_WEEKS, 0)] + days
+    ivs_seen = intervals(cals, events, ch, labels, rel, tz, use_seen=True)
+    ivs_now = intervals(cals, events, ch, labels, rel, tz, use_seen=False)
+    tab = smooth(table(ivs_seen, ext, tz, segs))
+    tab_now = table(ivs_now, days, tz, segs)
+    unseen = {d for d in days if [b for b, _ in tab_now[d]] != [b for b, _ in table(ivs_seen, [d], tz, segs)[d]]}
+    unclassified = any(ch["classes"].get(calendar_hash(c["id"])) is None for c in cals)
+    trips = trips_for(rel, circles_dir, ivs_seen + ivs_now, tz)     # where he saw it, and where it is now
+    full_block = blocking_days(tab, unseen)                          # a run may have started before today
+    tab_model = smooth(table([Interval(i.a, i.b, False, True, i.all_day) for i in ivs_seen + ivs_now if i.model],
+                             ext, tz, segs))
+    auto_block = {d for d in days if any(b for b, _ in tab_model[d])}
+    out = {"people": {}, "tz": tz, "today": today, "last": last, "unclassified": unclassified}
+    for person, pol in people(rel).items():
+        my_trips = [t for t in trips if trip_allowed(t, person, pol, rel, today)]
+        travel = {t["from"] + dt.timedelta(days=i) for t in my_trips for i in range((t["to"] - t["from"]).days + 1)}
+        withheld = {t["from"] + dt.timedelta(days=i) for t in trips if t not in my_trips
+                    for i in range((t["to"] - t["from"]).days + 1)}
+        block = (full_block & set(days)) | (withheld & set(days))
+        rows = []
+        for d in days:
+            rows.append(_day_obj(person, d, tab[d], pol, d in travel, d in withheld, tz, segs))
+        trip_objs = [_trip_obj(person, t, pol) for t in my_trips if t["to"] >= today and t["from"] <= last] \
+            if R.rank("whereabouts", pol["where"]) > 0 else []
+        out["people"][person] = {"days": rows, "trips": trip_objs, "block": block, "pol": pol,
+                                 "auto_block": auto_block}
+    return out
+
+
+def _day_obj(person, d, row, pol, travel, withheld, tz, segs) -> dict:
+    precision = pol["day"]
+    if R.rank("availability", precision) == 0:
+        precision = "free_busy_day"          # trips only: the day table still bounds what plans may say
+    travel_ok = travel and R.rank("availability", precision) >= R.rank("availability", "free_busy_travel_day")
+    if travel or withheld:
+        states = ["travel" if travel_ok else "busy"] * 3
+    else:
+        states = ["busy" if b else "free" for b, _ in row]
+    state = "travel" if travel_ok else ("busy" if sum(s != "free" for s in states) >= 2 else "free")
+    seg_on = precision == "segments"
+    times = local = None
+    if seg_on and R.rank("whereabouts", pol["where"]) >= 1:
+        bounds = seg_bounds(d, tz, segs)
+        times = {s: [a, b] for s, (a, b) in zip(R.SEGMENTS, bounds)}
+        local = {s: [_hm(a), _hm(b)] for s, (a, b) in zip(R.SEGMENTS, segs[d.weekday()])}
+    return {"v": 1, "k": "day", "id": f"d:{person}:{d.isoformat()}", "person": person, "precision": precision,
+            "date": d.isoformat(), "state": state, "segs": dict(zip(R.SEGMENTS, states)) if seg_on else None,
+            "times": times, "local": local}
+
+
+def _hm(h: float) -> str:
+    m = int(round(h * 60))
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def _trip_obj(person, t, pol) -> dict:
+    return {"v": 1, "k": "trip", "id": f"t:{person}:{t['trip']}", "person": person, "precision": pol["where"],
+            "trip": t["trip"], "from": t["from"].isoformat(), "to": t["to"].isoformat(), "country": t["country"],
+            "city": t["city"] if pol["where"] == "city" else None, "record": t["record"]}
+
+
+def flag_requests(circles_dir: str) -> list[tuple[str, str, str]]:
+    d = os.path.join(circles_dir, "check-in", "flags")
+    out = []
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        m = re.fullmatch(r"([A-Za-z0-9_.:-]{1,80})_(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})", n)
+        if m and m.group(2) <= m.group(3):
+            out.append(m.groups())
+    return out
+
+
+def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, labels_dir: str | None = None,
+        state_dir: str | None = None) -> dict:
+    """One run: verify, compute, sign, write. Returns counts (no names, no dates)."""
+    import desk_digest as DG
+    now = now or RD.now_ms()
+    cal_dir = cal_dir or os.path.join(circles_dir, "calendar")
+    labels_dir = labels_dir or os.path.join(circles_dir, "labels")
+    state_dir = state_dir or os.path.join(circles_dir, "day-signer")
+    priv = compkey.load_or_make(circles_dir, NAME)
+    st = RD.open_logs(circles_dir, NAME, now)
+    if st.components.get(NAME) != P.pub_of(priv):
+        raise RD.NotReady("the day signer's key is not enrolled")
+    cals, events, meta = load_calendar(cal_dir, now)
+    versions = _load_versions(state_dir)
+    ch = changes_state(st, circles_dir)
+    _remember_versions(state_dir, versions, cals, events, ch)
+    ch["versions"] = versions
+    out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"))
+    seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
+    not_after = min(now + NOT_AFTER_MS, midnight_after(now, out["tz"]))   # "today" never outlives the day
+    fresh = {"export_seq": seq, "heads": dict(st.heads), "not_after": not_after}
+    days_dir = os.path.join(circles_dir, "days")
+    keep: set = set()
+
+    def put(rel_path: str, kind: str, obj: dict) -> None:
+        path = os.path.join(days_dir, rel_path)
+        RD.write_json(path, compkey.sign_obj(priv, NAME, kind, {**obj, **fresh}))
+        keep.add(path)
+
+    for person, p in out["people"].items():
+        for o in p["days"]:
+            put(os.path.join(person, f"{o['date']}.json"), "row", o)
+        for o in p["trips"]:
+            put(os.path.join(person, "trips", f"{o['trip']}.json"), "row", o)
+        put(os.path.join(person, "manifest.json"), "manifest", {
+            "v": 1, "k": "manifest", "person": person, "from": out["today"].isoformat(),
+            "to": out["last"].isoformat(), "trips": [o["id"] for o in p["trips"]],
+            "quotes": [], "quote_stats": {}})
+    flags = 0
+    for person, a, b in flag_requests(circles_dir):
+        p = out["people"].get(person)
+        if p is None:
+            continue
+        lo, hi = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+        flag = out["unclassified"] or any(lo <= d <= hi for d in p["block"])
+        auto = not flag and not any(lo <= d <= hi for d in p["auto_block"])
+        put(os.path.join("flags", f"{person}_{a}_{b}.json"), "flags",
+            {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag), "auto": auto})
+        flags += 1
+    RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")})
+    publish_head(circles_dir, compkey.sign_obj(priv, NAME, "head", {
+        "v": 1, "k": "head", "signer": NAME, "export_seq": seq, "heads": dict(st.heads), "at": now,
+        "not_after": not_after}))
+    asked = DG.horizon_questions(st, circles_dir, cals, events, ch, priv, state_dir, now)
+    RD.sign_mark(circles_dir, NAME, priv, st, now)
+    return {"people": len(out["people"]), "flags": flags, "questions": asked, "export_seq": seq}
+
+
+def publish_head(circles_dir: str, head: dict) -> None:
+    """One signed head, the same bytes in two places: `days/head.json` first, then `days-head/head.json`, each
+    written atomically. desk-gate mounts only `days-head/` (it never sees the rows' directory), so a head written to
+    `days/` alone would leave every answer refused with `no_head`."""
+    raw = json.dumps(head, sort_keys=True, separators=(",", ":")).encode()
+    for sub in ("days", "days-head"):
+        CH.write_atomic(os.path.join(circles_dir, sub, "head.json"), raw)
+
+
+def _load_versions(state_dir: str) -> dict:
+    try:
+        with open(os.path.join(state_dir, "versions.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _remember_versions(state_dir: str, versions: dict, cals: list, events: list, ch: dict) -> None:
+    """Keep the busy-relevant fields of every version this signer has shown, by its sha, so an unseen change or
+    deletion keeps the state the owner saw. Private to the day signer (never in days/): times only, no titles."""
+    cls_of = {c["id"]: ch["classes"].get(calendar_hash(c["id"])) for c in cals}
+    changed = False
+    for e in events:
+        sha = event_sha(e)
+        if sha in versions:
+            continue
+        cls = cls_of.get(e.get("calendar_id"))
+        versions[sha] = {"start": e.get("start"), "end": e.get("end"), "all_day": bool(e.get("all_day")),
+                         "counted": counts(e, cls, True), "cal": calendar_hash(str(e.get("calendar_id"))),
+                         "own": e.get("organizer_self") is True and e.get("event_type") != "fromGmail"
+                         and not (e.get("others") or 0) and cls == "mine"}
+        changed = True
+    if changed:
+        CH.write_atomic(os.path.join(state_dir, "versions.json"), json.dumps(versions, sort_keys=True).encode(),
+                        mode=0o600)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="daysign", description="The day signer: sign the day table, trips and flags.")
+    ap.add_argument("--circles", default=os.environ.get("CIRCLES_DIR", "/circles"))
+    a = ap.parse_args(argv)
+    try:
+        r = run(a.circles)
+    except RD.NotReady as e:
+        print(f"day-signer: nothing signed: {e}")
+        return 0
+    print(f"day-signer: {r['people']} people, {r['flags']} flag statements, {r['questions']} questions, "
+          f"run {r['export_seq']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

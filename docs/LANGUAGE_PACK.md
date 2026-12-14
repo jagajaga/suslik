@@ -76,6 +76,12 @@ other UI language. What Cyrillic remains is the owner's language, not the interf
 
 Its tests (`suslik/test/`, `suslik/meetings/server/tests/`) are treated like `tests/` below.
 
+## The front desk's answer templates
+
+`frontdesk/lang/ru.json` is a language pack: the Russian templates the circles front desk renders an answer from
+(dates, day states, trips, the polite no), beside the English pack. A body goes out in the asker's language
+when there is a pack for it, with a preview in the owner's.
+
 ## Tests
 
 Files under `tests/` use an invented Russian- and English-speaking cast (the owner is "Alex
