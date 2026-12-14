@@ -215,8 +215,7 @@ class Copy:
     def serve(self):
         """refresh-graph's last step (scripts/experimental.py serve_after_load), with the snapshot mount read-only."""
         return self.exp.serve_after_load(runner=self._stack, mounts=[
-            {"Destination": self.exp.SNAPSHOTS_IN_MEMGRAPH, "RW": False},
-            {"Type": "tmpfs", "Destination": self.exp.TEXT_INDICES_IN_MEMGRAPH, "RW": True}])
+            {"Destination": self.exp.SNAPSHOTS_IN_MEMGRAPH, "RW": False}])
 
     def call(self, req):
         method, url, body, _ = req

@@ -305,39 +305,52 @@ def refresh_graph(until: str | None, dry_run: bool) -> int:
     if why:
         log(f"skipped, and this graph stays stopped until the next refresh: {why}")
         return 2
-    shutil.rmtree(os.path.join(data, "memgraph", "data", "text_indices"), ignore_errors=True)
+    discard_text_indexes(data)                   # rebuilt from this snapshot alone: none from an older one is kept
     started = time.time()
     stack("up", "-d", "--no-deps", "memgraph")
     if not wait_healthy("memgraph", 3600):
         log("failed: this Memgraph did not become healthy (docker logs " + container("memgraph") + ")")
-        return 1
+        return failed_load(data)
     nodes, held = graph_nodes(), snapshot_files_open()
     if not nodes or held:
         log(f"failed: loaded {newest[0]}, nodes {nodes}, snapshot files still open: {held or 'none'}")
-        return 1
+        return failed_load(data)
     if (why := serve_after_load()) is not None:
         log(f"failed, and graph-tools stays stopped: {why}")
-        return 1
+        return failed_load(data)
     log(f"refreshed: {newest[0]} ({newest[2] / GB:.1f} GB), {nodes} nodes, in {int(time.time() - started)} s")
     return 0
 
 
 SNAPSHOTS_IN_MEMGRAPH = "/var/lib/memgraph/snapshots"
-TEXT_INDICES_IN_MEMGRAPH = "/var/lib/memgraph/text_indices"
+
+
+def text_indexes(data: str) -> str:
+    """This Memgraph's text indexes, in this instance's own DATA_DIR (its data directory, stack/compose.yml)."""
+    return os.path.join(data, "memgraph", "data", "text_indices")
+
+
+def discard_text_indexes(data: str) -> None:
+    """They hold every text of the copy as loaded, sealed ones included (an index keeps a deleted text in its files
+    until it merges them): deleted before every load, and after a failed one, so they never hold more than the main
+    snapshot they were built from, which is on this machine anyway."""
+    shutil.rmtree(text_indexes(data), ignore_errors=True)
+
+
+def failed_load(data: str) -> int:
+    """A load that failed: this Memgraph is stopped and its text indexes deleted. graph-tools stays stopped."""
+    stack("stop", "graph-tools", "memgraph", check=False)
+    discard_text_indexes(data)
+    return 1
 
 
 def snapshot_mount_problem(mounts: list) -> str | None:
-    """`docker inspect`'s Mounts of this Memgraph: its snapshot directory must be the main instance's, read-only, and
-    its text indexes in memory (a tmpfs): they hold every text of the copy as loaded, sealed ones included, and an
-    index on disk keeps a deleted text in its files until it merges them."""
+    """`docker inspect`'s Mounts of this Memgraph: its snapshot directory must be the main instance's, read-only."""
     got = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == SNAPSHOTS_IN_MEMGRAPH]
     if len(got) != 1:
         return f"{SNAPSHOTS_IN_MEMGRAPH} is not mounted on its own in this Memgraph"
     if got[0].get("RW") is not False:
         return f"{SNAPSHOTS_IN_MEMGRAPH} is mounted writable in this Memgraph"
-    text = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == TEXT_INDICES_IN_MEMGRAPH]
-    if len(text) != 1 or text[0].get("Type") != "tmpfs":
-        return f"{TEXT_INDICES_IN_MEMGRAPH} is not a tmpfs in this Memgraph"
     return None
 
 

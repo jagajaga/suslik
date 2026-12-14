@@ -15,9 +15,10 @@ x-off: &off
 services:
   # The main instance's graph, loaded from its newest snapshot: the snapshot directory is mounted read-only, and
   # this Memgraph writes no durability file at all (no write-ahead log, no periodic snapshot, none on exit), so its
-  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes, rebuilt
-  # at each start, hold every text of the copy as loaded, sealed ones included, so they are kept in memory too (a
-  # tmpfs, counted in mem_limit): an index on disk keeps a deleted text in its files until it merges them.
+  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes are rebuilt
+  # at each start in its own data directory, from the snapshot alone: refresh-graph deletes them before every load
+  # and after a failed one, and nothing backs this instance up. An index keeps a deleted text in its files until it
+  # merges them, so they may hold what the pass deleted: never more than the main snapshot beside them holds.
   memgraph:
     command:
       - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-4608}
@@ -34,10 +35,6 @@ services:
       - --query-execution-timeout-sec=600
     volumes:
       - ${EXPERIMENTAL_OF_DATA_DIR:?}/memgraph/data/snapshots:/var/lib/memgraph/snapshots:ro
-      - type: tmpfs
-        target: /var/lib/memgraph/text_indices
-        tmpfs:
-          size: ${MEMGRAPH_TEXT_INDEX_TMPFS_BYTES:-1073741824}
     # no swap: the machine's belongs to the main instance; the kernel picks this one first if memory runs out
     mem_limit: ${MEMGRAPH_MEM_LIMIT:-5g}
     memswap_limit: ${MEMGRAPH_MEM_LIMIT:-5g}

@@ -155,8 +155,11 @@ are about stay, by name, where open items still mention them, but lose the summa
 from their facts, and so do the sagas holding a sealed conversation and the communities with such a member; one that
 only sealed items mention is deleted too, and when the pass cannot tell what a sealed item touched (the copy no longer
 holds it) every entity, saga and community loses its summary and embedding. Embeddings are cleared before anything is
-deleted, so no vector index keeps them, and this Memgraph keeps its text indexes on a tmpfs, so no deleted text stays
-in their files. A `seal` with nothing new to seal, on a copy still holding the last pass's mark, leaves it as it is.
+deleted, so no vector index keeps them. Its text indexes are on this instance's disk and may keep a deleted text in
+their files until they merge them, so `refresh-graph` deletes them before every load and after a failed one: they are
+rebuilt from the current main snapshot alone and never hold more than that snapshot, on the same machine, holds in
+clear. Nothing backs them up (this instance has no backup; the graph's backup elsewhere copies a snapshot, never these
+files). A `seal` with nothing new to seal, on a copy still holding the last pass's mark, leaves it as it is.
 graph-tools drops what it cached from the graph before each new pass, and the gateway caches no memory view of a copy
 at all (`GRAPH_READ_ONLY_COPY` on it too). The
 sealed store survives the nightly refresh, since it is keyed by the graph's own ids and the hashes of the texts; a
