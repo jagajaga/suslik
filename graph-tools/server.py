@@ -84,6 +84,27 @@ _VERIFY_FOOTER = (
     "number, a date borrowed from a different thread, two separate matters merged into one. State a "
     "specific only if it appears verbatim above or ground_check confirms it."
 )
+# Least privilege for the owner's own agent (profiles.py; docs/CIRCLES.md §12b): every tool below is wrapped. With
+# SUSLIK_TASK_PROFILES=on a call must have been claimed by the gateway for a task, and its answer is cut to what that
+# task may see; without it nothing changes, except that items of the owner's sealed contours are never shown in clear.
+import profiles as _profiles
+
+
+def _ask_fallback(args):
+    """ask() for a restricted task: no raw passages, only the graph's facts the task may see."""
+    terms = list(args.get("terms") or []) or [str(args.get("question") or "")]
+    return ENG.recall(terms, limit=25)
+
+
+def _sealed_section(terms) -> str:
+    """The owner's sealed contours that this call's task holds keys for (the keyring decides, per task)."""
+    prof = _profiles.current.get()
+    if prof is None:
+        return ""
+    lines = _profiles.sealed_lines(terms, prof, _profiles.View())
+    return ("\n\n── From your separately kept contours ──\n" + "\n".join(lines)) if lines else ""
+
+
 mcp = FastMCP("graph-tools", host="0.0.0.0", port=int(os.environ.get("PORT", "8000")))
 
 # Shared gazetteer — built once from the roster file at startup (same file Engine uses).
@@ -99,6 +120,7 @@ except Exception as _cr_exc:
 
 
 @mcp.tool()
+@_profiles.guard("ask", _profiles.DENY, fallback=_ask_fallback)
 def ask(question: str, terms: list[str] | None = None) -> str:
     """START HERE for any question about the user's own life: a person (who is X, what do I know
     about X, X's email/phone, when did I last talk to X), a meeting (what did we decide with X), a trip or
@@ -120,10 +142,11 @@ def ask(question: str, terms: list[str] | None = None) -> str:
     read them first and answer from them, naming the source in plain words ("your chat with X on 3 May 2022").
     If the answer is not there, call ask again with other `terms` before saying you don't know; use
     about/vault_search/trajectory only to dig further."""
-    return _ASKER.ask(question, terms=terms)
+    return _ASKER.ask(question, terms=terms) + _sealed_section(list(terms or []) or [question])
 
 
 @mcp.tool()
+@_profiles.guard("people_for", _profiles.FILTER)
 def people_for(terms: list[str], limit: int = 15) -> str:
     """Find the user's REAL CONTACTS connected to a place or topic, ranked, each with evidence facts.
     Noise (Ferraris, channels, one-off mentions) is auto-filtered by grounding against the user's roster.
@@ -135,6 +158,7 @@ def people_for(terms: list[str], limit: int = 15) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("relationship", _profiles.FILTER)
 def relationship(a: str, b: str, limit: int = 25) -> str:
     """How two people/entities relate — facts mentioning BOTH, grouped by WHOSE chat they came from
     (the perspective). Use for 'what is X to Y?', 'what does X think about Y?', 'how do X and Y know each
@@ -147,6 +171,7 @@ def relationship(a: str, b: str, limit: int = 25) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("about", _profiles.FILTER)
 def about(person: str, limit: int = 30) -> str:
     """A contact's profile from the graph: summary + facts from THEIR OWN chat, plus how OTHER chats
     refer to them, with current facts separated from superseded ones. Use for 'what do you know about
@@ -158,6 +183,7 @@ def about(person: str, limit: int = 30) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("verify", _profiles.VERIFY)
 def verify(refs: list[str], group_id: str | None = None) -> dict:
     """Verify fact ids before citing them.
 
@@ -171,6 +197,7 @@ def verify(refs: list[str], group_id: str | None = None) -> dict:
 
 
 @mcp.tool()
+@_profiles.guard("recall", _profiles.FILTER)
 def recall(terms: list[str], limit: int = 25) -> str:
     """General fact recall about a topic, each labelled with whose chat — and the user's OWN facts pulled
     out separately. Use to GROUND a task (an incoming email, a plan) in what the graph already knows about
@@ -181,7 +208,7 @@ def recall(terms: list[str], limit: int = 25) -> str:
     "Raw notes" heading — details the entity graph never extracted (addresses, order/ticket
     confirmations, one-off brand names). Treat those raw lines as real evidence and FOLLOW their
     LEADS (a raw hit naming a new brand/place → search it again with vault_search)."""
-    out = ENG.recall(terms, limit=limit)
+    out = ENG.recall(terms, limit=limit) + _sealed_section(terms)
     raw = _vault_search.search(_VAULT_DIR, terms)
     if raw:
         out += "\n\n── Raw notes (full-text; specifics the graph didn't extract — verify & follow leads) ──\n" + raw
@@ -197,6 +224,7 @@ def recall(terms: list[str], limit: int = 25) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("vault_search", _profiles.DENY)
 def vault_search(terms: list[str], limit: int = 8) -> str:
     """Raw full-text search across ALL the user's notes (emails, Telegram, WhatsApp, own notes) — the
     exact-string layer the entity graph lacks. Use whenever recall/about/people_for come back thin or
@@ -214,6 +242,7 @@ def vault_search(terms: list[str], limit: int = 8) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("bridge", _profiles.DENY)
 def bridge(literal: str, df_gate: int = 5) -> str:
     """Find which OTHER sources share a RARE literal — the cross-source join the graph cannot make.
 
@@ -232,6 +261,7 @@ def bridge(literal: str, df_gate: int = 5) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("ground_check", _profiles.DENY)
 def ground_check(claims: list[str]) -> str:
     """Verify — BEFORE stating them — that concrete specifics are literally in the vault. Pass EVERY
     specific your answer will assert: a phone, email, street address, building/room, appointment
@@ -244,6 +274,7 @@ def ground_check(claims: list[str]) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("trajectory", _profiles.FILTER)
 def trajectory(person: str, kind: str | None = None) -> str:
     """Temporal progression of facts for a known contact — ordered oldest to newest.
 
@@ -260,6 +291,7 @@ def trajectory(person: str, kind: str | None = None) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("staleness", _profiles.FILTER)
 def staleness(days: int = 90) -> str:
     """List roster contacts whose newest graph fact is older than `days` days.
 
@@ -272,6 +304,7 @@ def staleness(days: int = 90) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("connection", _profiles.FILTER)
 def connection(person: str, source: str | None = None, limit: int = 5) -> str:
     """How the user is connected to `person` (or how `source` is): the chats/emails/groups/meetings
     where they meet, mutual contacts, and if there is no direct tie the shortest chain of people —
@@ -281,6 +314,7 @@ def connection(person: str, source: str | None = None, limit: int = 5) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("circles", _profiles.FILTER)
 def circles(person: str | None = None, limit: int = 8) -> str:
     """The user's social circles: groups of people linked to EACH OTHER (work, school, a group chat
     crowd), with where they meet and the people bridging circles. With `person`: their circle and
@@ -289,6 +323,7 @@ def circles(person: str | None = None, limit: int = 8) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("key_people", _profiles.FILTER)
 def key_people(scope: str | None = None, limit: int = 15) -> str:
     """Who matters. No scope: the most-linked people and the bridges in the user's whole network.
     scope = a group chat's name, a namespace id or 'meetings': the people with the most facts there,
@@ -297,6 +332,7 @@ def key_people(scope: str | None = None, limit: int = 15) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("related_meetings", _profiles.FILTER)
 def related_meetings(meeting: str, limit: int = 5) -> str:
     """Recorded meetings that share the most people and topics with one meeting, picked by words of
     its title and/or its date (YYYY-MM-DD; the latest if several match). Use for 'what else did we
@@ -305,6 +341,7 @@ def related_meetings(meeting: str, limit: int = 5) -> str:
 
 
 @mcp.tool()
+@_profiles.guard("graph_view", _profiles.DENY)
 def graph_view(mode: str = "person", subject: str | None = None, source: str | None = None,
                limit: int = 40, lang: str = "en") -> dict:
     """A PICTURE of part of the user's network, as an interactive widget for the Suslik chat. Use when
@@ -323,6 +360,7 @@ def graph_view(mode: str = "person", subject: str | None = None, source: str | N
 
 
 @mcp.tool()
+@_profiles.guard("context_pointers", _profiles.DENY)
 def context_pointers(text: str) -> str:
     """Call at the start of a turn with the user's message to surface known contacts you should pull
     profiles for before answering.  Returns an advisory block listing roster contacts found in the

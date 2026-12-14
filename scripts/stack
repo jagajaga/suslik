@@ -98,6 +98,8 @@ if [ -n "${SUSLIK_PUBLIC_NAME:-}" ] && instance_list MODULES | grep -qx suslik; 
 # The graph's embedder: always, unless the machine is too small for it (the installer then turns the
 # graph off with GRAPH_STATE=off-small-machine and says so).
 if [ "${GRAPH_STATE:-on}" != off-small-machine ]; then profiles+=(--profile embedder); fi
+# The keyring (docs/CIRCLES.md §11): per-contour keys for the owner's separately kept contours; off unless set.
+if [ "${SUSLIK_KEYRING:-}" = on ]; then profiles+=(--profile keyring); fi
 
 # The compose fragments of the service extensions that are on (the connectors' registry lists them in
 # STATE_DIR/extensions.compose.yml, one "- path" line each): each is a catalog extension's own

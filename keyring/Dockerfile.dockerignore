@@ -1,0 +1,6 @@
+# The keyring's build context is the repository root, cut down to what keyring/Dockerfile copies.
+*
+!keyring/requirements.txt
+!keyring/*.py
+!frontdesk/proto.py
+!frontdesk/chains.py

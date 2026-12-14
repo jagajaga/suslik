@@ -1,0 +1,263 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""contour-seal: moves items of the owner's `separate_storage` contours out of the main graph (docs/CIRCLES.md §11,
+§18 step 6). A run-on-demand job, like contour-label: Bolt on `graph`, the keyring through its own socket, with a
+**wrap-only** grant, so it can seal and check what it sealed but never read anything back.
+
+One pass:
+
+1. **Select.** From `labels/labels.db` and the owner's definitions: every fact or conversation whose contours (its own
+   labels down to the low floor 0.2, its source's floor, the owner's own labels, and for a fact its conversations')
+   include a separate contour. Strictest wins: an unsure label to a separate contour counts. An item with no label at
+   all is not selected (W1: labelling comes first).
+2. **Copy.** Its text, embedding and the rest of its properties, as one JSON document, sealed by the keyring under
+   every separate contour it carries. Items already sealed with the same text and contours are skipped, so a pass
+   resumes where the last stopped.
+3. **Check.** The keyring confirms each envelope holds exactly what was sent (by hash, without returning it). A count
+   that does not match stops the pass before anything is deleted.
+4. **Delete** (only with --delete, and never on an instance whose graph is a read-only copy: GRAPH_READ_ONLY_COPY=1,
+   the experimental instance): the checked items are deleted from the main graph. Until this step, `--undo` drops the
+   sealed copies and nothing else changed. There graph-tools masks every sealed item instead (sealed_store.Reader).
+
+`--rewrap` (after `krcli rotate`): every envelope re-wrapped to its contours' current keys; then `krcli retire`.
+
+Writes `sealed/sealed.db` (renamed into place) and `sealed/status.json`: counts, and the key generations still in use,
+which `krcli retire` reads. Never a text in a log.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import time
+
+import contours as C
+import sealed_store as S
+
+BATCH = 200
+
+EDGE_Q = ("UNWIND $keys AS k MATCH (a:Entity)-[r:RELATES_TO {uuid: k}]->(b:Entity) RETURN r.uuid AS key, "
+          "r.fact AS text, r.fact_embedding AS embedding, r.name AS name, r.group_id AS g, r.episodes AS episodes, "
+          "toString(r.valid_at) AS valid_at, toString(r.invalid_at) AS invalid_at, toString(r.created_at) AS created_at, "
+          "a.uuid AS src, b.uuid AS dst")
+EPISODE_Q = ("UNWIND $keys AS k MATCH (e:Episodic {uuid: k}) RETURN e.uuid AS key, e.content AS text, e.name AS name, "
+             "e.group_id AS g, e.source_description AS source_description, e.source AS source, "
+             "toString(e.valid_at) AS valid_at, toString(e.created_at) AS created_at")
+DELETE_EDGE = "UNWIND $keys AS k MATCH ()-[r:RELATES_TO {uuid: k}]->() DELETE r RETURN count(*) AS n"
+DELETE_EPISODE = "UNWIND $keys AS k MATCH (e:Episodic {uuid: k}) DETACH DELETE e RETURN count(*) AS n"
+
+
+class SealError(Exception):
+    pass
+
+
+def log(msg: str) -> None:
+    print(f"contour-seal: {msg}", file=sys.stderr, flush=True)
+
+
+def separate_of(rows: dict, defs: C.Defs) -> dict:
+    """{(kind, key): frozenset of separate contours} for every labelled item that carries any. rows: (kind, key) -> Row."""
+    sep = {c.id for c in defs.live() if c.separate_storage}
+    if not sep:
+        return {}
+    own = {k: C.own(r, defs).contours for k, r in rows.items()}
+    out = {}
+    for (kind, key), row in rows.items():
+        cs = set(own[(kind, key)])
+        if kind == "edge":
+            for u in row.episodes:
+                cs |= own.get(("episode", u), frozenset())
+        hit = frozenset(cs & sep)
+        if hit:
+            out[(kind, key)] = hit
+    return out
+
+
+def plaintext(kind: str, rec: dict) -> bytes:
+    doc = {k: v for k, v in rec.items() if v is not None}
+    doc["kind"] = kind
+    return json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+class Graph:
+    def __init__(self, driver=None):
+        if driver is None:
+            from neo4j import GraphDatabase
+            driver = GraphDatabase.driver(os.environ.get("NEO4J_URI", "bolt://memgraph:7687"),
+                                          auth=(os.environ.get("NEO4J_USER", ""), os.environ.get("NEO4J_PASSWORD", "")))
+        self.driver = driver
+
+    def fetch(self, kind: str, keys: list) -> dict:
+        out = {}
+        q = EDGE_Q if kind == "edge" else EPISODE_Q
+        with self.driver.session() as s:
+            for i in range(0, len(keys), BATCH):
+                for r in s.run(q, keys=keys[i:i + BATCH]):
+                    rec = dict(r)
+                    if rec.get("embedding") is not None:
+                        rec["embedding"] = [float(x) for x in rec["embedding"]]
+                    out[rec["key"]] = rec
+        return out
+
+    def delete(self, kind: str, keys: list) -> int:
+        n = 0
+        q = DELETE_EDGE if kind == "edge" else DELETE_EPISODE
+        with self.driver.session() as s:
+            for i in range(0, len(keys), BATCH):
+                n += int(s.run(q, keys=keys[i:i + BATCH]).single()["n"])
+        return n
+
+
+def read_only_copy() -> bool:
+    return os.environ.get("GRAPH_READ_ONLY_COPY", "") in ("1", "true", "yes")
+
+
+class Sealer:
+    def __init__(self, circles_dir: str, graph, keyring, clock=time.time):
+        self.dir = circles_dir
+        self.graph, self.kr, self.clock = graph, keyring, clock
+
+    def _labels(self) -> dict:
+        con = C.open_snapshot(os.path.join(self.dir, "labels", "labels.db"))
+        if con is None:
+            return {}
+        try:
+            return {(r["kind"], r["key"]): C.row_from(r) for r in con.execute("SELECT * FROM label")}
+        finally:
+            con.close()
+
+    def run(self, delete: bool = False, undo: bool = False, rewrap: bool = False) -> dict:
+        if delete and read_only_copy():
+            raise SealError("this instance's graph is a read-only copy: nothing is deleted from it")
+        defs = C.load_defs(os.path.join(self.dir, "defs", "defs.json"))
+        store = S.Writer(os.path.join(self.dir, "sealed"))
+        try:
+            stats = self._pass(store, defs, delete, undo, rewrap)
+            store.publish()
+        except BaseException:
+            store.abandon()
+            raise
+        self._status(stats)
+        return stats
+
+    def _pass(self, store, defs, delete, undo, rewrap) -> dict:
+        have = store.rows()
+        stats = {"selected": 0, "sealed": 0, "checked": 0, "kept": 0, "deleted": 0, "undone": 0, "rewrapped": 0,
+                 "gone": 0}
+        if undo:
+            for (kind, key), r in have.items():
+                if r["state"] == "sealed":
+                    store.drop(kind, key)
+                    stats["undone"] += 1
+            return stats
+        if rewrap:
+            items = [(S.ref(k, key), r["envelope"]) for (k, key), r in have.items()]
+            for i in range(0, len(items), BATCH):
+                got = self.kr.rewrap(items[i:i + BATCH])
+                for refx, env in got.items():
+                    kind, _, key = refx.partition(":")
+                    r = have[(kind, key)]
+                    store.put(kind, key, r["sha256"], r["psha"], r["contours"], gens_of(env), env, r["state"], int(self.clock()))
+                    stats["rewrapped"] += 1
+            if stats["rewrapped"] != len(items):
+                raise SealError(f"only {stats['rewrapped']} of {len(items)} envelopes were re-wrapped")
+            return stats
+        rows = self._labels()
+        want = separate_of(rows, defs)
+        stats["selected"] = len(want)
+        fresh = []
+        for kind in ("edge", "episode"):
+            keys = sorted(k for (kd, k) in want if kd == kind)
+            texts = self.graph.fetch(kind, keys)
+            for key in keys:
+                rec = texts.get(key)
+                prior = have.get((kind, key))
+                if rec is None:
+                    if prior is None:
+                        stats["gone"] += 1      # labelled, but no longer in the graph: nothing to seal
+                    continue
+                sha = C.sha256(rec.get("text") or "")
+                cs = sorted(want[(kind, key)])
+                if prior is not None and prior["sha256"] == sha and prior["contours"] == cs:
+                    stats["kept"] += 1
+                    continue
+                if sha != rows[(kind, key)].sha256:
+                    continue                    # the text changed since it was labelled: wait for the labeller
+                plain = plaintext(kind, rec)
+                env = self.kr.seal(S.ref(kind, key), cs, plain)
+                psha = hashlib.sha256(plain).hexdigest()
+                store.put(kind, key, sha, psha, cs, gens_of(env), env, "sealed", int(self.clock()))
+                fresh.append((kind, key, env, psha))
+                stats["sealed"] += 1
+        # check everything just sealed, by hash only
+        for i in range(0, len(fresh), BATCH):
+            part = fresh[i:i + BATCH]
+            ok = self.kr.check([(S.ref(k, key), env, psha) for k, key, env, psha in part])
+            stats["checked"] += sum(1 for k, key, _, _ in part if ok.get(S.ref(k, key)))
+        if stats["checked"] != stats["sealed"]:
+            raise SealError(f"only {stats['checked']} of {stats['sealed']} sealed items check out: nothing is deleted")
+        if delete:
+            now = store.rows()
+            for kind in ("edge", "episode"):
+                # "deleted" too: a graph restored from an older backup has them in clear again
+                keys = sorted(key for (k, key), r in now.items() if k == kind and r["state"] in ("sealed", "deleted"))
+                if not keys:
+                    continue
+                present = set(self.graph.fetch(kind, keys))
+                n = self.graph.delete(kind, sorted(present))
+                if n != len(present):
+                    raise SealError(f"{kind}: deleted {n} of {len(present)}")
+                for key in keys:
+                    store.set_state(kind, key, "deleted")
+                stats["deleted"] += n
+        return stats
+
+    def _status(self, stats: dict) -> None:
+        rows = S.Reader(os.path.join(self.dir, "sealed")).rows()
+        gens: dict = {}
+        for r in rows.values():
+            for c, g in gens_of(r["envelope"]).items():
+                gens.setdefault(c, set()).add(g)
+        status = {"updated": int(self.clock()), "run": stats, "items": len(rows),
+                  "deleted": sum(1 for r in rows.values() if r["state"] == "deleted"),
+                  "generations": {c: sorted(g) for c, g in sorted(gens.items())},
+                  "read_only_copy": read_only_copy()}
+        path = os.path.join(self.dir, "sealed", "status.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(status, f)
+        os.replace(path + ".tmp", path)
+
+
+def gens_of(envelope: bytes) -> dict:
+    """{contour: generation} of an envelope's layers (its header is in clear; no key is needed)."""
+    try:
+        d = json.loads(envelope)
+        return {str(c): int(g) for c, g in d.get("layers") or []}
+    except (ValueError, TypeError):
+        return {}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="contour-seal")
+    ap.add_argument("--delete", action="store_true", help="also delete the checked items from the main graph")
+    ap.add_argument("--undo", action="store_true", help="drop sealed copies not yet deleted from the graph")
+    ap.add_argument("--rewrap", action="store_true", help="re-wrap every envelope to the current keys")
+    a = ap.parse_args(argv)
+    circles = os.environ.get("CIRCLES_DIR", "/circles")
+    import keyring_client as KC
+    kr = KC.Client()
+    if not kr.available:
+        log("no keyring socket: nothing to do")
+        return 0
+    try:
+        stats = Sealer(circles, Graph(), kr).run(delete=a.delete, undo=a.undo, rewrap=a.rewrap)
+    except (SealError, KC.Unavailable) as e:
+        log(str(e))
+        return 1
+    log(" ".join(f"{k} {v}" for k, v in stats.items()))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

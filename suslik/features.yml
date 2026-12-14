@@ -1426,6 +1426,9 @@ gateway_internal:
   - "GET /.well-known/assetlinks.json"  # Android's app links verification, read by the system
   - "GET /pair"  # the setup link opened in a browser (pair-page.js), not by the apps
   - "* /internal/*"  # loopback admin API and the bot listener: never reachable from the apps
+  - "GET /api/v1/task-profiles"  # circles phase 5, no app screen yet (suslik-android#39, suslik-mac#68): the defaults hold (a task reading outside content gets every contour not Locked away)
+  - "PUT /api/v1/task-profiles/:id"  # the same screen, not built yet (suslik-android#39, suslik-mac#68)
+  - "PUT /api/v1/task-profiles/automations/:job"  # the same screen, not built yet (suslik-android#39, suslik-mac#68)
   - "GET /api/v1/connect/google/callback"  # the browser's redirect after Google's consent
   - "GET /api/v1/connect/google/from-setup"  # the setup page's one-time "Sign in with Google" link, opened in a browser
   - "GET /api/v1/connect/oauth/callback"  # the browser's redirect after an add-on's OAuth consent
