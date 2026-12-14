@@ -511,6 +511,16 @@ def test_the_fast_tier_takes_the_tests_of_the_changed_paths_and_nothing_long(tmp
     assert cc.for_fast(full, many + more, str(tmp_path))["shards"] == cc.SHARD_SPECS   # past FAST_SHARDS jobs: all
     site = cc.plan(["site/index.html"], IMAGES, IMAGES)
     assert site["shards"] == [] and cc.for_fast(site, ["site/index.html"], str(tmp_path))["shards"] == []
+    # test.yml puts a fast run's unit jobs on the quick runners when its pytests are set, on the pool otherwise:
+    # set means at most FAST_SHARDS jobs, unset with jobs means the whole suite
+    docs = cc.plan(["docs/DEVELOPMENT.md"], IMAGES, IMAGES)
+    for base, changed in ((full, ["scripts/tool.py"]), (full, ["tests/conftest.py"]), (full, many), (full, many + more),
+                          (site, ["site/index.html"]), (docs, ["docs/DEVELOPMENT.md"])):
+        fast = cc.for_fast(base, changed, str(tmp_path))
+        if fast["pytests"]:
+            assert 1 <= len(fast["shards"]) <= cc.FAST_SHARDS, changed
+        else:
+            assert fast["shards"] in ([], cc.SHARD_SPECS), changed
 
 
 def test_the_fast_tier_takes_what_this_push_changed(tmp_path, monkeypatch):

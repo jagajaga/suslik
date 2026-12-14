@@ -31,8 +31,9 @@ GROUP = ("test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly
 # pool's long jobs); nothing else runs there
 QUICK = ["self-hosted", "suslik-quick"]
 QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict")}
-# the unit tests: the fast tier's on the quick runners, the full tier's on the pool
-TIERED = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+# the unit tests: the fast tier's chosen files (pytests set, at most four shards) on the quick runners, all eight
+# shards on the pool (tests/test_ci_changes.py pins that a fast plan without pytests is the whole suite)
+TIERED = "${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 
 

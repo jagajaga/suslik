@@ -286,8 +286,10 @@ jobs:
   unit:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
     needs: changes
-    # the fast tier's on the quick runners, the full tier's on the pool
-    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
+    # the fast tier's chosen test files (at most four shards, scripts/ci-changes.py) on the quick runners; all eight
+    # shards (a fast run that changed conftest.py or the locks, and the full tier) on the pool, or one run would hold
+    # every quick runner and the next pull request's plan would queue behind it
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:
