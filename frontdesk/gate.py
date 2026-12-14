@@ -83,6 +83,36 @@ TZ_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}")
 ID_RE = re.compile(r"[A-Za-z0-9_\-:.]{1,80}")
 # The asker host (ASKER_PUBLIC_NAME): a bare DNS name of two labels or more, lowercase. No scheme, port, path or
 # trailing dot: it is the passkeys' RP ID exactly, and the origin is https:// and it, nothing else.
+LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def dns_name(raw: str) -> str | None:
+    """A plain DNS name, lowercase, without its one trailing dot; None for anything else. IP literals in any spelling
+    are refused because every top-level domain starts with a letter (stack/cxegress/proxy.py's host_name)."""
+    host = raw.lower()
+    if host.endswith("."):
+        host = host[:-1]
+    labels = host.split(".")
+    if not host or len(host) > 253 or not all(LABEL_RE.fullmatch(x) for x in labels) or not labels[-1][0].isalpha():
+        return None
+    return host
+
+
+def push_hosts_of(raw: str) -> list[str]:
+    """DESK_PUSH_HOSTS: host names, or `*.` over one, separated by spaces (as desk-egress takes them on its command
+    line). ValueError on a comma or on anything else, so desk-gate and desk-egress never read the setting apart."""
+    if "," in raw:
+        raise ValueError("DESK_PUSH_HOSTS separates its hosts with spaces, not commas")
+    out = []
+    for h in raw.split():
+        wild = h.startswith("*.")
+        name = dns_name(h[2:] if wild else h)
+        if name is None:
+            raise ValueError(f"DESK_PUSH_HOSTS: {h!r} is not a host name or *. over one")
+        out.append("*." + name if wild else name)
+    return out
+
+
 HOST_RE = re.compile(r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z")
 
 
@@ -120,14 +150,18 @@ class Config:
             except OSError:
                 return ""
         host = env.get("DESK_ASKER_HOST", "").strip()
-        host = host if HOST_RE.match(host) else ""
+        host = host if not asker_host_problem(env) else ""
+        try:
+            push_hosts = push_hosts_of(env.get("DESK_PUSH_HOSTS", ""))
+        except ValueError:
+            push_hosts = None                          # main() does not start on it (push_hosts_problem)
         return cls(circles_dir=env.get("CIRCLES_DIR", "/circles"),
                    queue_dir=env.get("DESK_QUEUE_DIR", "/circles/queue"),
                    key_dir=env.get("DESK_KEY_DIR", "/circles/keys/desk-gate"),
                    rp_id=host, origin=f"https://{host}" if host else "",
                    core_url=env.get("DESK_CORE_URL", ""), core_bearer=read(env.get("DESK_CORE_BEARER_FILE", "")),
                    egress=env.get("DESK_EGRESS", ""), egress_bearer=read(env.get("DESK_EGRESS_BEARER_FILE", "")),
-                   push_hosts=[h for h in env.get("DESK_PUSH_HOSTS", "").replace(",", " ").split() if h],
+                   push_hosts=push_hosts or [],
                    ask_ttl_s=int(float(env.get("DESK_ASK_TTL_DAYS", "7")) * 86400),
                    listen=env.get("DESK_GATE_LISTEN", "0.0.0.0:8790"))
 
@@ -141,13 +175,16 @@ def new_ask_id() -> str:
 
 
 def host_matches(host: str, patterns: list[str]) -> bool:
-    """A push endpoint's host against the setting: exact, or one or more labels under a `*.` entry."""
+    """A push endpoint's host against the setting: exact, or exactly one label under a `*.` entry, as desk-egress
+    allows it (connectors/engine/definition.py's host_allowed), so a notice the gate sends is one the egress passes."""
     host = host.lower().rstrip(".")
     for p in patterns:
         p = p.lower().rstrip(".")
-        if p.startswith("*.") and host.endswith(p[1:]) and len(host) > len(p) - 1:
-            return True
-        if host == p:
+        if p.startswith("*."):
+            label, dot, rest = host.partition(".")
+            if dot and label and rest == p[2:]:
+                return True
+        elif host == p:
             return True
     return False
 
@@ -1587,15 +1624,23 @@ def asker_host_problem(env=os.environ) -> str:
     host = env.get("DESK_ASKER_HOST", "").strip()
     if not host:
         return "no asker host set (ASKER_PUBLIC_NAME): desk-gate does not start without one"
-    if not HOST_RE.match(host):
+    if not HOST_RE.match(host) or dns_name(host) != host:
         return ("the asker host (ASKER_PUBLIC_NAME) is not a bare host name (lowercase letters, digits, dots and "
-                "hyphens; no scheme, port or path): desk-gate does not start")
+                "hyphens, ending in a name, never an IP address; no scheme, port or path): desk-gate does not start")
+    return ""
+
+
+def push_hosts_problem(env=os.environ) -> str:
+    try:
+        push_hosts_of(env.get("DESK_PUSH_HOSTS", ""))
+    except ValueError as e:
+        return f"{e}: desk-gate does not start"
     return ""
 
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    problem = asker_host_problem()
+    problem = asker_host_problem() or push_hosts_problem()
     if problem:                                        # the healthcheck (--check) fails the same way
         log(problem)
         return 2

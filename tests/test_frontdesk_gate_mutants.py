@@ -216,6 +216,23 @@ MUTANTS += [(what, file, text, repl, OUTBOUND) for what, file, text, repl in [
     ("the cursor left short of desk-core's", "gate.py", '            self.store.set_kv("outbound_cursor", str(new_cursor))',
      "            pass"),
 ]]
+PUSH = "test_frontdesk_gate_push_hosts.py"
+MUTANTS += [(what, file, text, repl, PUSH) for what, file, text, repl in [
+    ("a wildcard over any depth", "gate.py", "            if dot and label and rest == p[2:]:",
+     "            if host.endswith(p[1:]):"),
+    ("a wildcard without its dot", "gate.py", "            if dot and label and rest == p[2:]:",
+     "            if host.endswith(p[2:]) and host != p[2:]:"),
+    ("a wildcard over the apex", "gate.py", "            if dot and label and rest == p[2:]:",
+     "            if (dot and label and rest == p[2:]) or host == p[2:]:"),
+    ("a comma read as a separator", "gate.py",
+     '    if "," in raw:\n        raise ValueError("DESK_PUSH_HOSTS separates its hosts with spaces, not commas")',
+     '    raw = raw.replace(",", " ")'),
+    ("an IP address as a host name", "gate.py", " or not labels[-1][0].isalpha():", ":"),
+    ("an IP address as the asker host", "gate.py", "    if not HOST_RE.match(host) or dns_name(host) != host:",
+     "    if not HOST_RE.match(host):"),
+    ("desk-gate starting on a malformed push list", "gate.py",
+     "    problem = asker_host_problem() or push_hosts_problem()", "    problem = asker_host_problem()"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
@@ -225,8 +242,12 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
+    (tmp_path / "connectors" / "engine").mkdir(parents=True)             # desk-egress's host rule, for PUSH
+    for f in ("__init__.py", "schema.json", "engine/__init__.py", "engine/definition.py", "engine/template.py",
+              "engine/wordlike.py"):
+        shutil.copy(ROOT / "connectors" / f, tmp_path / "connectors" / f)
 
 
 def run_copy(tmp_path, tests=TESTS):
@@ -236,7 +257,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

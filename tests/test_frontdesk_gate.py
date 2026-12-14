@@ -534,7 +534,8 @@ def test_push_subscriptions_are_signed_by_the_passkey_and_only_to_named_hosts(w)
         w.gate.subscribe(sess, sub("https://fcm.push.example.test/a",
                                    sign_other={"endpoint": "https://fcm.push.example.test/b", "p256dh": "BPk",
                                                "auth": "QQ"}))
-    assert G.host_matches("a.b.push.example.test", ["*.push.example.test"])
+    assert G.host_matches("a.push.example.test", ["*.push.example.test"])
+    assert not G.host_matches("a.b.push.example.test", ["*.push.example.test"])     # one label, as desk-egress
     assert not G.host_matches("push.example.test", ["*.push.example.test"])
     assert not G.host_matches("xpush.example.test", ["*.push.example.test"])
 
