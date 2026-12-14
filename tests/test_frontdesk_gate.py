@@ -263,6 +263,29 @@ def test_a_verified_answer_is_delivered_at_a_slot_with_a_signed_receipt_and_one_
         w.gate.accept_answer(w.answer(ask_id, ask))
 
 
+def test_outbound_items_come_in_desk_cores_shape_and_the_cursor_moves_on(w):
+    """GET /v1/outbound answers {items: [{cursor, item}], cursor} (PROTOCOL.md §12): each item handled once, in order,
+    the integer cursor kept, and anything else refused without stopping the queue."""
+    auth, sess, ask_id, ask = _asked(w)
+    w.core.items += [w.answer(ask_id, ask), {"type": "close", "ask": ask_id}]
+    assert w.gate.poll_outbound(wait_s=0) == 2
+    assert w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 1
+    assert w.gate.store.kv("outbound_cursor") == "2"
+    assert len(w.sender.calls) == 1
+    assert w.gate.poll_outbound(wait_s=0) == 0 and len(w.sender.calls) == 1        # after the cursor: nothing again
+    # a bare item (not desk-core's {cursor, item}) is refused, and the queue goes on past it
+    d2, ask2 = w.ask(auth, sess, text="And on Saturday?")
+    d3, ask3 = w.ask(auth, sess, text="And on Sunday?")
+    real = w.core.outbound
+    w.core.outbound = lambda cursor, wait_s: ([w.answer(d2["ask"], ask2),
+                                               {"cursor": 4, "item": w.answer(d3["ask"], ask3)}], 4)
+    w.gate.poll_outbound(wait_s=0)
+    w.core.outbound = real
+    delivered = dict(w.gate.store.q("SELECT id, delivered FROM asks"))
+    assert delivered[d2["ask"]] == 0 and delivered[d3["ask"]] == 1
+    assert w.gate.store.kv("outbound_cursor") == "4"
+
+
 def test_slots_fall_every_thirty_minutes_at_a_random_offset(w):
     ts = [w.gate.slot_after(1_000_000.0 + i * 7) for i in range(200)]
     assert all(t >= 1_000_000.0 + i * 7 for i, t in enumerate(ts))

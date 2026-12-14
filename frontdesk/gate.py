@@ -608,15 +608,19 @@ class Gate:
         if got is None:
             return 0
         items, new_cursor = got
-        for item in items:
+        for entry in items:
             try:
+                # desk-core's long poll: {items: [{cursor, item}], cursor} (PROTOCOL.md §12)
+                item = entry.get("item") if isinstance(entry, dict) and set(entry) == {"cursor", "item"} else None
+                if not isinstance(item, dict):
+                    raise Refuse("unknown item")
                 self.handle_outbound(item)
             except Refuse as r:
                 log(f"outbound refused: {r.why}")
             except Exception as e:                       # one bad item never stops the queue
                 log(f"outbound item failed: {type(e).__name__}")
-        if isinstance(new_cursor, str):
-            self.store.set_kv("outbound_cursor", new_cursor)
+        if isinstance(new_cursor, int) and not isinstance(new_cursor, bool) and new_cursor >= 0:
+            self.store.set_kv("outbound_cursor", str(new_cursor))
         return len(items)
 
     def handle_outbound(self, item: dict) -> None:

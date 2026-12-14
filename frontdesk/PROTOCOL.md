@@ -538,7 +538,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     and 16 characters of upper-case base32 (80 random bits), the only form desk-core takes for a link ask;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`: `cred` is the credential id (base64url), the one each
     assertion's `cred` names; `cred_pub` the SEC1 key, whose hash (§7) desk-core computes itself;
-  - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`.
+  - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce` and `narrow`:
+    `{items: [{cursor, item}], cursor}`, cursors being integers; the gate keeps the last one and asks after it.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker

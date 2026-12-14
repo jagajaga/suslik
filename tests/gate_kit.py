@@ -43,8 +43,8 @@ class FakeCore:
     def outbound(self, cursor: str, wait_s: float):
         if not self.up:
             return None
-        n = int(cursor or 0)
-        return self.items[n:], str(len(self.items))
+        n = int(cursor or 0)                # desk-core's shape: {items: [{cursor, item}], cursor}, cursors integers
+        return [{"cursor": i + 1, "item": it} for i, it in enumerate(self.items) if i >= n], len(self.items)
 
 
 class FakePush:
