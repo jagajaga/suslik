@@ -481,6 +481,9 @@ MUTANTS = [
     ("a revoke with no key hash taken as one device's", "core_fold.py",
      'if P.cred_ok(cred) and a.channel != "peer":', 'if cred and a.channel != "peer":', REVIEW, "names_no_device"),
     # the shared askers-fold vector (frontdesk/vectors/askers-fold.json) catches each fold rule on its own
+    ("a person gets a second live link asker", "core_routes.py",
+     '            if live.setdefault(body.get("person"), body.get("asker")) != body.get("asker"):',
+     "            if False:", REVIEW, "one_live_link_asker"),
     ("the shared fold: a re-invite keeps the old invite token", "core_fold.py",
      "            a.creds, a.nonces = old.creds, old.nonces",
      "            a.creds, a.nonces, a.token_sha256 = old.creds, old.nonces, old.token_sha256", REVIEW,

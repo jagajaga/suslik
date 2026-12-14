@@ -391,10 +391,15 @@ def owner_router(desk: Desk) -> Router:
         b = _body(req)
         checked = desk.verify_envelope(b, frozenset({"asker.invite"}))
         st = desk.state()
+        # one live link asker per person (circles design §9.1): a re-invite names the person's asker id again; a new
+        # id is refused while the person's link asker is not revoked as a whole. A peer asker is another channel.
+        live = {a.person: a.id for a in desk.view().askers.values() if a.channel == "link" and not a.revoked}
         for i in checked["changes"]:
             body = i["leaf"]["body"]
             if body.get("fingerprint") != st.fingerprint or not isinstance(body.get("expires_at"), int):
                 raise HttpError(422, "bad_invite", "the invite pins another genesis")
+            if live.setdefault(body.get("person"), body.get("asker")) != body.get("asker"):
+                raise HttpError(422, "person_has_asker", words(_lang(desk))["invite.refused.person_has_asker"])
         out = desk.apply(b, checked)
         first = checked["changes"][0]["leaf"]["body"]
         return 200, {"asker": first["asker"], "host": desk.host, "fingerprint": st.fingerprint,

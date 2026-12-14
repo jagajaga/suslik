@@ -285,6 +285,10 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
 - **The confirmation code** is the first 8 bytes of H(credential SEC1 ‖ asker id (UTF-8) ‖ the owner's 64-bit
   nonce), read big-endian, mod 10^6, as six digits.
 
+- **One live link asker per person.** desk-core refuses an `asker.invite` that names a new asker id for a person
+  whose link asker is not revoked as a whole (422 `person_has_asker`). A re-invite names the same asker id, and its
+  token replaces the old one in every reader (§4). A peer asker for the same person is not counted.
+
 Vectors: `vectors/asker.json`.
 
 ## 8. Chain vectors

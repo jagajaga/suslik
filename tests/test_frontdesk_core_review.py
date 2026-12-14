@@ -1023,6 +1023,49 @@ def _reinvite(kit):
     assert s == 200, out
 
 
+def _invite(kit, asker, person=None, envelope_of=None):
+    import os
+
+    import proto as P
+    leaf = ("askers", "asker.invite", asker, {"asker": asker, "person": person or kit.person,
+                                               "token_sha256": P.hx(os.urandom(16)), "expires_at": NOW + 7 * 86400_000,
+                                               "fingerprint": kit.owner.state().fingerprint})
+    return kit.call("POST", "/v1/askers/invites", kit.signed([leaf, *(envelope_of or [])]))
+
+
+def test_a_person_has_one_live_link_asker(kit):
+    """circles design §9.1: a new asker id for a person whose link asker is live is refused (422 person_has_asker,
+    with the server's words) and nothing is applied; the same id re-invites; once the first is revoked as a whole a
+    new id goes; a peer asker for the same person is another channel and is not counted."""
+    import core_routes as RT
+    kit.setup_person()
+    second = "as_" + "B" * 8
+    s, out = _invite(kit, second)
+    assert (s, out["code"], out["error"]) == (422, "person_has_asker",
+                                              RT.words("en")["invite.refused.person_has_asker"]), out
+    assert second not in kit.desk.view().askers
+    # two new ids for one person in one envelope: refused too
+    third = "as_" + "C" * 8
+    s, out = _invite(kit, second, person="pe_" + "Z" * 8, envelope_of=[
+        ("askers", "asker.invite", third, {"asker": third, "person": "pe_" + "Z" * 8, "token_sha256": "ab" * 32,
+                                           "expires_at": NOW + 86400_000, "fingerprint": kit.owner.state().fingerprint})])
+    assert (s, out["code"]) == (422, "person_has_asker"), out
+    _reinvite(kit)                                                     # the same id: a re-invite
+    s, out = _invite(kit, kit.asker)
+    assert s == 200, out
+    # a peer asker for the same person is not counted, either way round
+    kit.owner.commit("askers", "asker.peer", "as_" + "P" * 8, {"person": kit.person, "root": "ab" * 32})
+    s, out = _invite(kit, kit.asker)
+    assert s == 200, out
+    # revoked as a whole: a new id may be invited
+    s, out = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker})]))
+    assert s == 200, out
+    s, out = _invite(kit, second)
+    assert s == 200, out
+    assert kit.desk.view().askers[second].person == kit.person
+
+
 def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     """The askers fold every reader shares (fd-release's askers-fold vectors): asker.suspend without `on` is
     malformed and changes nothing; a re-invite keeps a suspension; only `on: false` lifts it."""

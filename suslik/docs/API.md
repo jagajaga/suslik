@@ -970,7 +970,7 @@ reads come from the cache).
   `revoke`, `review`, `noAi`, `checking`, `checkFailed`, `held`, `confirmHeld`, `noOverlap`, `touches`, `namesSomeone`,
   `willSendOnline`, `decideAgain`, `askChanged`, `expiresTomorrow`, `answerSeenOn` ("{person} sees 'No answer' on
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
-  `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `sendAgain`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
+  `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
   `reinviteAll`, `circle`, `noCircle`, `members`, `policy`, `whatTheyCanAsk`, `whereFrom`, `presets`, `urgent`,
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
@@ -1366,8 +1366,11 @@ https://<host>/#i=<asker id>&t=<token, base64url>&f=<genesis fingerprint, hex>
 
 shown as a link and a QR, for the owner to pass on by a channel he trusts. The fragment never reaches a server.
 `can_invite: false` with `invite_refused` when no asker host is set (or the main name is the owner's own and none is
-set, or a home address may change). "Send again" re-shows the same link while the invite is unused (the app kept the
-token); otherwise it makes a new invite.
+set, or a home address may change). A person has one live link asker: "Re-invite" signs `asker.invite` for the
+same asker id with a new token, and every earlier link of it stops opening (only the newest invite's token opens it).
+An invite that names a new asker id for a person whose link asker is not revoked as a whole is refused: 422
+`{"error": "<server words: invite.refused.person_has_asker>", "code": "person_has_asker"}`, and nothing is applied.
+A peer asker for the same person is another channel and is not counted.
 
 **Confirming a device, commit before reveal** (§9.1 point 5): a new passkey shows on the person as a device with
 `state: "registered"`, its `cred_sha256` and `cred_pub` (the app checks that sha256 of `cred_pub` is `cred_sha256`).
