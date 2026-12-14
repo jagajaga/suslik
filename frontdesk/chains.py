@@ -360,18 +360,36 @@ def settle_rotations(st: State, now_ms: int) -> None:
 
 # ------------------------------------------------------------------------------------------------ marks
 
-def check_marks(circles_dir: str, reader: str, st: State, write: bool = True) -> dict:
-    """Refuse any chain behind this reader's mark; then move the mark up. Returns {chain: "ok" | "missing"}: a missing
-    mark (after a restore) means nothing is released until an approver signs the current heads."""
+def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, now_ms: int | None = None) -> dict:
+    """Refuse any chain behind this reader's mark; then move the mark up. Returns {chain: "ok" | "missing"}.
+
+    A missing mark (after a restore) means nothing is released until an approver signs the current heads: the reader
+    notes when it first found its marks missing (restored.json; a first start is treated the same: the app signs the
+    heads once at first run), and accepts the chains only through a `heads.accept`
+    in `release` signed after that moment whose heads are all in the chains (PROTOCOL.md §4). Until then every chain
+    without a mark stays "missing" and no mark is written."""
+    import time
     out = {}
     d = os.path.join(circles_dir, "marks", reader)
+    restored = os.path.join(d, "restored.json")
+    if any(not os.path.exists(os.path.join(d, f"{c}.json")) for c in P.CHAINS):
+        if not os.path.exists(restored):
+            at = now_ms if now_ms is not None else int(time.time() * 1000)
+            if write:
+                write_atomic(restored, json.dumps({"at": at}).encode())
+        else:
+            with open(restored, encoding="utf-8") as f:
+                at = int(json.load(f)["at"])
+        accepted = _accepted_since(st, at)
+    else:
+        accepted = True
     for chain in P.CHAINS:
         path = os.path.join(d, f"{chain}.json")
         try:
             with open(path, encoding="utf-8") as f:
                 m = json.load(f)
         except FileNotFoundError:
-            out[chain] = "missing"
+            out[chain] = "ok" if accepted else "missing"
             m = None
         except (OSError, ValueError) as e:
             raise ChainError(f"{reader}'s mark for {chain} is unreadable") from e
@@ -379,13 +397,29 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True) ->
             seq, head = int(m["seq"]), str(m["head"])
             if st.seq(chain) < seq:
                 raise ChainError(f"{chain} is behind {reader}'s mark")
-            at = st.records[chain][seq - 1].hash if seq else st.fingerprint
-            if at != head:
+            here = st.records[chain][seq - 1].hash if seq else st.fingerprint
+            if here != head:
                 raise ChainError(f"{chain} was rewritten below {reader}'s mark")
             out[chain] = "ok"
-        if write:
-            write_atomic(path, json.dumps({"seq": st.seq(chain), "head": st.heads[chain]}).encode())
+    if write and all(v == "ok" for v in out.values()):
+        for chain in P.CHAINS:
+            write_atomic(os.path.join(d, f"{chain}.json"),
+                         json.dumps({"seq": st.seq(chain), "head": st.heads[chain]}).encode())
+        try:
+            os.unlink(restored)
+        except FileNotFoundError:
+            pass
     return out
+
+
+def _accepted_since(st: State, at_ms: int) -> bool:
+    """A heads.accept signed after the reader found its marks missing, naming heads every chain has."""
+    for rec in reversed(st.records["release"]):
+        if rec.op != "heads.accept" or rec.env["ts"] <= at_ms:
+            continue
+        heads = rec.body.get("heads") or {}
+        return all(isinstance(heads.get(c), str) and heads[c] in st.positions[c] for c in P.CHAINS)
+    return False
 
 
 # ------------------------------------------------------------------------------------------------ writing (desk-core)
