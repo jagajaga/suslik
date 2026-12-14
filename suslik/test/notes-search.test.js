@@ -66,7 +66,7 @@ test('search: every word must match, title hits first, one page at a time', asyn
  * The words are drawn once into a 2 MB text and each note is a slice of it: drawing 40 MB a word at a
  * time took 4 s of CPU on its own, and under CI load (six test files at once) ran this test past its
  * 30 s timeout before a search was even timed. */
-function bigVault () {
+function bigVault ({ megabytes = true } = {}) {
   const syl = ['ka', 'lo', 'mi', 'ne', 'ru', 'sa', 'to', 'vi', 'ze', 'po'];
   let seed = 7;
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
@@ -80,7 +80,7 @@ function bigVault () {
   };
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-search-big-'));
   for (let i = 0; i < 400; i++) {
-    const body = slice((i < 40 ? 1000 : 4) * 1024) + (i % 100 === 0 ? ' lighthousekeeper' : '');
+    const body = slice((i < 40 && megabytes ? 1000 : 4) * 1024) + (i % 100 === 0 ? ' lighthousekeeper' : '');
     fs.mkdirSync(path.join(root, `d${i % 10}`), { recursive: true });
     fs.writeFileSync(path.join(root, `d${i % 10}`, `n${i}.md`), `# Note ${i}\n\n${body}\n`);
   }
@@ -137,8 +137,12 @@ function rankedOnly (sql) {
 // to make excerpts. A clock failed on a busy CI box (14 Dec: 358 ms against 1.5 ms of ranking, the box at load 170
 // on 20 cores), however it was compared. Times are printed; the fixed budgets (300 ms, 100 ms) are for a quiet
 // machine: SUSLIK_PERF_BUDGETS=1.
-test('search: a common word over megabyte notes ranks ids only and reads one page of rows, not an excerpt of every match; a rare one too', async (t) => {
-  const root = bigVault();
+test('search: a common word in every note ranks ids only and reads one page of rows, not an excerpt of every match; a rare one too', async (t) => {
+  // The megabyte notes matter only to the clock (SUSLIK_PERF_BUDGETS=1): what the search asks of the index is the same
+  // for 4 KB notes, and building and indexing 40 MB took this test past node's 30 s limit on a busy CI box (main,
+  // 14 Dec, run 49265603346: 1.4 s on a quiet machine).
+  const budgets = process.env.SUSLIK_PERF_BUDGETS === '1';
+  const root = bigVault({ megabytes: budgets });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const v = new Vault({ root });
   await v.reindex();
@@ -159,7 +163,7 @@ test('search: a common word over megabyte notes ranks ids only and reads one pag
   assert.ok(rareAsked.rows <= 4 + 4 + 4, `rows read for a word four notes have: ${rareAsked.rows}`);
   const once = (fn) => { const t0 = process.hrtime.bigint(); fn(); return Number(process.hrtime.bigint() - t0) / 1e6; };
   t.diagnostic(`common word: ${once(() => v.search('meeting')).toFixed(1)} ms, rare word: ${once(() => v.search('lighthousekeeper')).toFixed(1)} ms`);
-  if (process.env.SUSLIK_PERF_BUDGETS === '1') {
+  if (budgets) {
     const c = fastest(() => v.search('meeting'));
     const r = fastest(() => v.search('lighthousekeeper'));
     assert.ok(c.ms < 300, `common word: ${c.ms.toFixed(1)} ms`);
