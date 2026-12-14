@@ -12,12 +12,13 @@ import {
 } from '@simplewebauthn/server';
 import { AuthError, OWNER_ID } from './auth.js';
 import { PairError } from './pairing.js';
-import { pairPage, assetLinks } from './pair-page.js';
+import { pairPage, peerPage, assetLinks } from './pair-page.js';
 import { BridgeError } from './bridge.js';
 import { mergeDuplicateReplies } from './reply-dupes.js';
 import { FolderError } from './folders.js';
 import { TidyError } from './tidy.js';
 import { NewThreadError } from './new-thread.js';
+import { startAddonChat } from './addon-chat.js';
 import { DossierError } from './dossier.js';
 import { LINK_CSP, LINK_PERMISSIONS } from './widgets.js';
 import { nowSec } from './db.js';
@@ -370,6 +371,20 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
       experimental: config.appReleases.channel === 'experimental', basePath: config.basePath });
     return reply
       .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
+      .header('Referrer-Policy', 'no-referrer')
+      .header('Cache-Control', 'no-store')
+      .header('Vary', 'User-Agent')
+      .header('X-Content-Type-Options', 'nosniff')
+      .type('text/html; charset=utf-8')
+      .send(html);
+  });
+
+  // A Suslik-to-Suslik invite's landing page (docs/CIRCLES.md §10.4): the code is in the fragment, never sent here.
+  app.get('/peer', async (req, reply) => {
+    const { html, styleHash, scriptHash } = peerPage({ userAgent: req.headers['user-agent'],
+      experimental: config.appReleases.channel === 'experimental' });
+    return reply
+      .header('Content-Security-Policy', `default-src 'none'; style-src 'sha256-${styleHash}'; script-src 'sha256-${scriptHash}'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`)
       .header('Referrer-Policy', 'no-referrer')
       .header('Cache-Control', 'no-store')
       .header('Vary', 'User-Agent')
@@ -800,6 +815,12 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.post('/api/v1/chats/:id/continue/automations', async (req) => {
       const b = req.body || {};
       return needNewThread().moveAutomations(req.device.user_id, req.params.id, b.chatId, b.jobIds);
+    });
+    // Add-ons → "Add your add-on": a new chat whose first message asks what to make; his answer goes to the bot as an
+    // add-on request (src/addon-chat.js). Add-ons are the owner's, like connections.
+    api.post('/api/v1/addons/chat', async (req) => {
+      if (req.device.user_id !== 1) throw new BridgeError(403, 'Add-ons are only available to the owner');
+      return startAddonChat(bridge, store, req.device.user_id);
     });
     // Meetings → "Discuss": a Suslik chat bound to the recordings (see Bridge.discussMeetings).
     api.post('/api/v1/discussions', async (req) => {

@@ -292,6 +292,10 @@ async fn l_cards(State(l): State<Local>, h: HeaderMap) -> Response {
     l.fed.cards().map(ok).unwrap_or_else(err)
 }
 
+async fn l_dismiss(State(l): State<Local>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    guard!(l, h);
+    l.fed.dismiss_card(&id).map(|_| ok(json!({}))).unwrap_or_else(err)
+}
 async fn l_status(State(l): State<Local>, h: HeaderMap) -> Response {
     guard!(l, h);
     l.fed.status().map(ok).unwrap_or_else(err)
@@ -310,6 +314,7 @@ pub fn local(fed: Arc<Fed>, bearer: Vec<u8>) -> Router {
         .route("/v1/ack", post(l_ack))
         .route("/v1/remove", post(l_remove))
         .route("/v1/cards", get(l_cards))
+        .route("/v1/cards/{id}/dismiss", post(l_dismiss))
         .route("/v1/rejoin", post(l_rejoin))
         .route("/v1/rejoin/accept", post(l_accept_rejoin))
         .route("/v1/status", get(l_status))

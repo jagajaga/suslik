@@ -10,10 +10,11 @@
 # that read its docs, in one job), the suslik/ suites (suslik.yml), federation/ (federation.yml), `make compose`, `make go`, the landing page
 # (site), the setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and
 # scan of each changed image.
-# A push to main runs all of it but the images and the setup page's full set of screenshots: it pictures the
-# screens its own diff draws, so main never holds the box's one browsers slot for half an hour while pull requests
-# wait. The nightly run pictures every screen, and stops and starts again whenever a pull request's run waits for
-# the slot (setup.yml). images.yml builds and scans the images on main, nightly and on tags, for both architectures.
+# A push to main runs all of it but the images and the setup page, which it runs only when its own diff changed the
+# page's inputs (and then pictures the screens that diff draws): the browsers suite is the longest job, and the box
+# runs two at a time. The nightly run runs the page whole, pictures every screen, and stops and starts again
+# whenever a pull request's run waits for a slot (setup.yml). images.yml builds and scans the images on main,
+# nightly and on tags, for both architectures.
 #
 # Runners: while the repository is private, no GitHub-hosted ones. Every job of every workflow here
 # runs on the project's CI build server (label suslik-linux; a pool of runners, memory-capped). Its

@@ -356,7 +356,7 @@ def test_only_the_two_proxies_publish_ports():
         assert port.startswith("${EDGE_BIND:-127.0.0.1}:"), port
     pub = SERVICES["public-edge"]
     assert pub["ports"] == ["${PUBLIC_HTTP_BIND:-80}:80", "${PUBLIC_HTTPS_BIND:-443}:443"]
-    assert pub["profiles"] == ["public"] and pub["networks"] == ["public"]
+    assert pub["profiles"] == ["public"] and pub["networks"] == ["public", "desk-public"]
     assert pub["image"] == SERVICES["edge"]["image"] and pub["cap_drop"] == ["ALL"] and pub["cap_add"] == ["NET_BIND_SERVICE"]
     assert pub["restart"] == "unless-stopped"
     assert STACK["networks"]["public"].get("internal") is not True
@@ -689,7 +689,7 @@ def test_networks_are_split():
     nets = STACK["networks"]
     assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik",
                                                                               "connect", "cx-sandbox", "modules", "contacts",
-                                                                              "addonmail"}
+                                                                              "addonmail", "desk", "desk-public"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
     assert members("gateway") == {"openclaw-gateway", "edge"}             # the proxy and nothing else
@@ -1702,3 +1702,129 @@ def test_circles_one_writer_per_directory_and_the_assistant_sees_none_of_it():
     lab = SERVICES["contour-label"]
     assert set(lab["networks"]) == {"graph", "egress"} and lab["profiles"] == ["feeder"]
     assert lab["read_only"] is True and lab["cap_drop"] == ["ALL"] and "ports" not in lab
+
+
+# ── federation (docs/CIRCLES.md §10, §13; module federation) ──────────────────────────────────────────────────────
+def test_fed_signer_has_no_network_its_own_uid_and_its_key_on_its_own_volume():
+    sig = SERVICES["fed-signer"]
+    assert sig["profiles"] == ["federation"] and sig["network_mode"] == "none" and "networks" not in sig
+    assert sig["user"].startswith("64011:") and sig["read_only"] is True and sig["cap_drop"] == ["ALL"]
+    assert "ports" not in sig and "env_file" not in sig
+    assert "fed_signer_key:/var/lib/fed-signer" in sig["volumes"]
+    # the chains read-only, nothing of DATA_DIR writable
+    for v in sig["volumes"]:
+        if v.startswith("${DATA_DIR}"):
+            assert v.endswith(":ro"), v
+    # the plain root key never reaches a backup: a named volume, not DATA_DIR
+    assert "fed_signer_key" in STACK["volumes"]
+
+
+def test_federation_is_on_desk_and_desk_public_only_and_binds_each_listener_to_its_own_address():
+    fed = SERVICES["federation"]
+    nets = STACK["networks"]
+    assert fed["profiles"] == ["federation"] and set(fed["networks"]) == {"desk", "desk-public"}
+    assert "egress" not in fed["networks"] and "ports" not in fed and fed["read_only"] and fed["cap_drop"] == ["ALL"]
+    env = fed["environment"]
+    assert env["FED_LOCAL_LISTEN"] == fed["networks"]["desk"]["ipv4_address"] + ":8461"
+    assert env["FED_PUBLIC_LISTEN"] == fed["networks"]["desk-public"]["ipv4_address"] + ":8460"
+    assert fed["networks"]["desk"]["ipv4_address"] == "${STACK_NET:-10.213.7}.228"
+    assert nets["desk"]["ipam"]["config"][0]["subnet"] == "${STACK_NET:-10.213.7}.224/29"
+    assert nets["desk-public"]["ipam"]["config"][0]["subnet"] == "${STACK_NET:-10.213.7}.232/29"
+    assert nets["desk"]["internal"] and nets["desk-public"]["internal"]
+    # its only way out is desk-egress, with its own bearer
+    assert env["DESK_EGRESS_URL"] == "http://desk-egress:3128" and "FED_EXTRA_CA_FILE" not in env
+    # the two MLS files in two directories; the chains read-only; the plain root key not here at all
+    vols = fed["volumes"]
+    assert "${DATA_DIR}/federation/mls-durable:/mls-durable" in vols and "${DATA_DIR}/federation/mls-secrets:/mls-secrets" in vols
+    assert not any("fed_signer_key" in v for v in vols)
+    for v in vols:
+        if "/circles/" in v and "keys" not in v:
+            assert v.endswith(":ro"), v
+
+
+def test_desk_egress_is_the_only_new_service_on_egress_and_serves_federation_only_with_its_bearer():
+    egr = SERVICES["desk-egress"]
+    assert egr["profiles"] == ["circles"] and set(egr["networks"]) == {"desk-public", "egress"}
+    cmd = egr["command"][-1]
+    assert "--static" in cmd and "--control" not in cmd
+    assert "if [ -s /keys/desk-egress-federation/bearer ]; then" in cmd and "--allow federation \"*\"" in cmd
+    for name in ("federation", "fed-signer"):
+        assert "egress" not in SERVICES[name].get("networks", [])
+
+
+def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_path):
+    """The compose command, run by sh up to its exec, gives argv the merged proxy takes: federation with its bearer,
+    any public host, and a tunnel cap of its own; with no bearer file, no federation client at all."""
+    import subprocess
+    import sys
+    cmd = SERVICES["desk-egress"]["command"][-1].replace("$$", "$")
+    cmd = cmd.replace("/keys/desk-egress-federation", str(tmp_path / "keys"))
+    cmd = cmd.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
+    cmd = cmd.replace("${STACK_NET:-10.213.7}", "10.213.7")
+    sys.path.insert(0, os.path.join(ROOT, "stack", "cxegress"))
+    proxy = _load("cxegress_for_compose", "stack/cxegress/proxy.py")
+
+    def argv():
+        out = subprocess.run(["sh", "-c", cmd, "sh"], capture_output=True, text=True, check=True,
+                             env={"PATH": os.environ["PATH"], "CX_EGRESS_REFUSE": ""}).stdout
+        return proxy.parse_args(out.splitlines())
+
+    assert argv().bearer == [] and argv().max_tunnels == []
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "bearer").write_text("b" * 48)
+    args = argv()
+    assert args.static and args.control is None
+    caps = {name: int(n) for name, n in args.max_tunnels}
+    assert set(caps) == {"federation"}
+    p = proxy.StaticProxy(proxy.static_clients(args.bearer, args.allow), args.stack_net, max_tunnels=caps)
+    assert set(p._bearers) == {"federation"} and p._grants["federation"].max_tunnels == caps["federation"]
+
+
+def test_federation_dirs_and_bearers_are_made_once_with_the_module_on(tmp_path, monkeypatch):
+    """docs/CIRCLES.md §10.10: the two MLS directories apart (the secrets one never backed up), the tip and marks
+    private; desk-core's and desk-egress's bearers made once and kept."""
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: None)
+    made = [os.path.relpath(d, tmp_path) for d in init.make_federation_dirs(str(tmp_path), 1000, 1000)]
+    assert {"federation/mls-durable", "federation/mls-secrets", "federation/tip", "federation/marks"} <= set(made)
+    for d in ("mls-durable", "mls-secrets", "tip", "marks"):
+        assert oct(os.stat(tmp_path / "federation" / d).st_mode & 0o777) == "0o700"
+    tokens = {n: (tmp_path / "circles" / "keys" / n / "bearer").read_text() for n in ("federation-local", "desk-egress-federation")}
+    assert all(len(t) >= 32 and all(c.isalnum() or c in "-_" for c in t) for t in tokens.values())
+    assert tokens["federation-local"] != tokens["desk-egress-federation"]
+    init.make_federation_dirs(str(tmp_path), 1000, 1000)
+    assert {n: (tmp_path / "circles" / "keys" / n / "bearer").read_text() for n in tokens} == tokens
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    main = src[src.index("def main("):]
+    assert 'if "federation" in modules:\n        make_federation_dirs(' in main
+
+
+def test_federation_gets_its_own_name_or_a_path_and_only_json_without_script():
+    """docs/CIRCLES.md §13: FEDERATION_PUBLIC_NAME (the owner's own, per instance) gets a site serving only
+    /federation/v1/*; without one, the path goes to federation before the gateway's catch-all. Forced headers either
+    way; nothing without the module, nothing in setup mode."""
+    def render(modules, **kw):
+        values = {"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io", "SUSLIK_FALLBACK_NAME": "", "PUBLIC_EDGE_MODE": "full",
+                  "SUSLIK_TLS": "acme", **kw}
+        return init.public_caddyfile(values, modules)
+    assert "federation" not in render(set()) and "8460" not in render(set())
+    site = render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="fed.alex.example")
+    assert "fed.alex.example {" in site.splitlines() and "{{" not in site
+    own = site[site.index("fed.alex.example {"):]
+    assert "reverse_proxy 10.213.7.236:8460" in own and "respond 404" in own and "suslik-gateway" not in own
+    main = site[:site.index("fed.alex.example {")]
+    assert "handle /federation/v1/*" not in main
+    path = render({"suslik", "federation"})
+    assert path.index("handle /federation/v1/*") < path.index("reverse_proxy suslik-gateway:8000")
+    for text in (site, path):
+        block = text[text.index("handle /federation/v1/*"):]
+        block = block[:block.index("reverse_proxy")]
+        for want in ("Content-Type application/json", "X-Content-Type-Options nosniff",
+                     "Content-Security-Policy \"sandbox; default-src 'none'\"", "-Service-Worker-Allowed", "max_size 64KB"):
+            assert want in block, want
+    assert "federation" not in render({"suslik", "federation"}, PUBLIC_EDGE_MODE="setup")
+    assert "10.77.3.236:8460" in render({"suslik", "federation"}, STACK_NET="10.77.3")
+    with pytest.raises(ValueError):
+        render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="fed.example/../x")
+    # the setup page's own render passes no modules
+    assert "public_caddyfile(values)" in open(os.path.join(ROOT, "scripts", "setup_boot.py"), encoding="utf-8").read()

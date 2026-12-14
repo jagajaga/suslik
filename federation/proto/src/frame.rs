@@ -239,7 +239,7 @@ impl Frame {
         };
         let to = match o.get("to") {
             None => None,
-            Some(t) => Some(t.as_str().filter(|s| s.len() == 52).ok_or(FrameError::Malformed("to"))?.to_owned()),
+            Some(t) => Some(t.as_str().filter(|s| crate::crypto::is_fingerprint(s)).ok_or(FrameError::Malformed("to"))?.to_owned()),
         };
         let at = o.get("at").and_then(Value::as_i64).filter(|a| *a > 0).ok_or(FrameError::Malformed("at"))?;
         let body = o.get("body").cloned().ok_or(FrameError::Malformed("body"))?;
@@ -374,21 +374,21 @@ mod tests {
     #[test]
     fn cosig_input_binds_every_field() {
         let f = ask("x");
-        let base = f.cosig_input(b"g", &["b".repeat(52)]);
-        assert_ne!(base, f.cosig_input(b"h", &["b".repeat(52)]));
-        assert_ne!(base, f.cosig_input(b"g", &["c".repeat(52)]));
+        let base = f.cosig_input(b"g", &["b".repeat(64)]);
+        assert_ne!(base, f.cosig_input(b"h", &["b".repeat(64)]));
+        assert_ne!(base, f.cosig_input(b"g", &["c".repeat(64)]));
         let mut g = f.clone();
         g.re = Some(new_id());
-        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(52)]));
+        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(64)]));
         let mut g = f.clone();
         g.at += 1;
-        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(52)]));
+        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(64)]));
         let mut g = f.clone();
         g.body["text"] = json!("y");
-        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(52)]));
+        assert_ne!(base, g.cosig_input(b"g", &["b".repeat(64)]));
         // the co-signature itself is not part of what it signs
         let mut g = f.clone();
         g.cosig = Some(vec![9; 64]);
-        assert_eq!(base, g.cosig_input(b"g", &["b".repeat(52)]));
+        assert_eq!(base, g.cosig_input(b"g", &["b".repeat(64)]));
     }
 }

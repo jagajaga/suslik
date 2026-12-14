@@ -29,10 +29,11 @@ every pull request.
 
 Anything that is not a pull request (a push to main, the schedule, a manual run) or a pull
 request whose base cannot be read runs everything but the images, which images.yml builds and
-scans on main, nightly and on tags. One exception, so that main never holds the box's one browsers slot
-for half an hour while pull requests wait (scripts/ci-slot.sh): a push to main pictures the setup page's
-smoke screens and those its own diff (`--push-base`, the commit before the push) draws, never every screen.
-Its pull request already pictured those; the nightly run (test.yml's schedule) pictures every screen.
+scans on main, nightly and on tags. One exception, so that a push never holds a browsers slot while
+pull requests wait (scripts/ci-slot.sh): a push runs the setup page (setup.yml, its browsers suite) only when the
+push itself (`--push-base`, the commit before the push) changed what the page is built from or tested with, and
+then pictures the smoke screens and those its diff draws, never every screen. Its pull request already ran it; the
+nightly run (test.yml's schedule) runs it whole and pictures every screen.
 
 A manual run given a base (`--base`, the `base` input of test.yml) is planned like a pull request: dependabot-licences.yml starts one for the commit it
 adds to a Dependabot branch, which its own push cannot trigger.
@@ -55,7 +56,8 @@ The federation job runs for federation/, the wire vectors it is held to (frontde
 test owner its end-to-end driver signs with, its own scripts (tests/federation_kat.sh, tests/federation-e2e/) and its
 workflow.
 
-The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check),
+The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check), and
+for nothing else: a change to CI alone does not run the page's browsers (setup.yml is itself a setup file),
 under tests/setup-e2e/ (its page job drives
 the page with that harness), and for the server's files the page
 is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
@@ -231,6 +233,15 @@ def push_visual(changed: list[str] | None) -> str:
     return " ".join(sorted(VISUAL_SMOKE)) if v == "all" else v
 
 
+def for_push(p: dict, pushed: list[str] | None) -> dict:
+    """A push's plan from the everything-plan: the screens its own diff draws, and the page (setup.yml) only when that
+    diff touched it (its pull request ran it already). `pushed` is None when the push's base cannot be read: all."""
+    p = {**p, "visual": push_visual(pushed)}
+    if pushed is not None:
+        p["setup"] = any(x.startswith(SETUP_PREFIXES) for x in pushed)
+    return p
+
+
 def plan(changed: list[str] | None, head_images: list[dict], base_images: list[dict] | None = None) -> dict:
     """What to run. `changed` is None when everything runs (not a pull request, or no base)."""
     if changed is None:
@@ -256,7 +267,8 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "meetings": ci or "meetings" in areas,
         "compose": ci or any(p.startswith(COMPOSE_PREFIXES) for p in built),
         "go": ci or "go" in areas,
-        "setup": ci or any(p.startswith(SETUP_PREFIXES) for p in changed),
+        # the browsers suite is the run's longest job: only for what the page is built from or tested with
+        "setup": any(p.startswith(SETUP_PREFIXES) for p in changed),
         "harness": ci or any(p.startswith(HARNESS_PREFIXES) for p in changed),
         "site": ci or "site" in areas,
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
@@ -318,7 +330,7 @@ def main(argv: list[str]) -> int:
                 pushed = changed_files(a.push_base, a.head)
             except subprocess.CalledProcessError as e:
                 print(f"ci-changes: cannot read the push's base {a.push_base} ({e.stderr.strip()})", file=sys.stderr)
-        p["visual"] = push_visual(pushed)
+        p = for_push(p, pushed)
     for key, value in p.items():
         print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests') else str(value).lower()}")
     if a.summary:

@@ -29,7 +29,7 @@ copyright notices are part of each component (the package's metadata, the module
   `telegram-backup/tools/tdl`), and run as a separate program. `wa-crypt-tools`
   is a dependency of `wabdd`, which the WhatsApp importer imports: in the importer's
   container they run as one program, which the GPL allows under this project's AGPL.
-- **Programs you install yourself** (`pass-cli`, `bw`, GPL-3.0, for module `logins`): not
+- **Programs you install yourself** (`pass-cli`, GPL-3.0, for module `logins`): not
   shipped, pinned or linked; the host runs them as separate programs. Listed below.
 - **Business Source License 1.1** (Memgraph Community, the graph database): source-available,
   not open source. Its grant allows production use for your own internal purposes only, not
@@ -72,7 +72,6 @@ against the publisher's SHA-256, and run by the host as separate programs.
 
 | Program | Licence | Use | Source |
 |---|---|---|---|
-| `bw` | GPL-3.0 | Bitwarden CLI, run by the host for module logins (LOGINS_PROVIDER=bitwarden); install-cli takes the open-source build (bw-oss), the other builds also contain code under the Bitwarden License v1.0 | https://github.com/bitwarden/clients |
 | `pass-cli` | GPL-3.0 | Proton Pass CLI, run by the host for module logins (LOGINS_PROVIDER=protonpass) | https://github.com/protonpass/pass-cli |
 
 ## Debian packages added by the Dockerfiles
@@ -330,7 +329,6 @@ platform's crates; only those for Linux are compiled.
 | `ctutils` | 0.4.9 | Apache-2.0 OR MIT | federation |
 | `curve25519-dalek` | 4.1.3, 5.1.0 | BSD-3-Clause | federation |
 | `curve25519-dalek-derive` | 0.1.1 | MIT OR Apache-2.0 | federation |
-| `data-encoding` | 2.11.1 | MIT | federation |
 | `der` | 0.7.10, 0.8.3 | Apache-2.0 OR MIT | federation |
 | `deranged` | 0.5.9 | MIT OR Apache-2.0 | federation |
 | `digest` | 0.10.7, 0.11.3 | MIT OR Apache-2.0 | federation |

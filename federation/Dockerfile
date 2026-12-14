@@ -12,10 +12,15 @@ ARG BUILD_JOBS
 # --locked: exactly the crates Cargo.lock names (openmls =0.9.2 and its release's crates, see Cargo.toml)
 RUN cargo build --release --locked ${BUILD_JOBS:+--jobs "$BUILD_JOBS"} --bin federation --bin fed-signer \
  && install -D -m 0755 target/release/federation /out/federation \
- && install -D -m 0755 target/release/fed-signer /out/fed-signer
+ && install -D -m 0755 target/release/fed-signer /out/fed-signer \
+ && install -d -o 64011 -g 0 -m 0700 /dirs/var/lib/fed-signer \
+ && install -d -o 64011 -g 0 -m 0711 /dirs/run/fed-signer
 
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY --from=build /out/ /usr/local/bin/
+# fed-signer's volumes take these owners when Docker first creates them: its key directory is its own (0700), and
+# its socket directory lets federation through to the socket (0660, the stack's group)
+COPY --from=build /dirs/ /
 USER 65532:65532
 EXPOSE 8460 8461
 ENTRYPOINT ["/usr/local/bin/federation"]

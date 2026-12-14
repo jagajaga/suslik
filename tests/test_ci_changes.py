@@ -247,7 +247,11 @@ def test_the_install_surface_runs_the_install():
 def test_ci_plumbing_runs_every_cheap_job():
     for f in (".github/workflows/test.yml", ".github/workflows/setup.yml", "scripts/ci-changes.py", "scripts/dev",
               "scripts/ci-tmpfs.sh"):
-        assert {"gateway", "meetings", "compose", "go", "setup"} <= ran(plan(f)), f
+        assert {"gateway", "meetings", "compose", "go"} <= ran(plan(f)), f
+    # but the page's browsers only for its own plumbing: the run's longest job, one CI change is no reason for it
+    assert "setup" in ran(plan(".github/workflows/setup.yml"))
+    for f in (".github/workflows/test.yml", "scripts/ci-changes.py", "scripts/dev", "scripts/ci-tmpfs.sh"):
+        assert "setup" not in ran(plan(f)), f
 
 
 def test_setup_change_runs_setup_only():
@@ -383,10 +387,20 @@ def test_a_push_to_main_never_pictures_every_screen_the_nightly_run_does():
         out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push",
                               "--push-base", "0" * 40], capture_output=True, text=True, check=True).stdout
         p = dict(line.split("=", 1) for line in out.splitlines())
-        assert p["visual"] == "done hero" and p["setup"] == "true" and p["shards"] != "[]"
+        assert p["visual"] == "done hero" and p["setup"] == "true" and p["shards"] != "[]"   # no readable base: all
         out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "schedule"],
                              capture_output=True, text=True, check=True).stdout
         assert "visual=all" in out.splitlines()
+
+
+def test_a_push_runs_the_page_only_when_its_own_diff_touched_it():
+    everything = cc.plan(None, IMAGES)
+    assert everything["setup"] is True
+    assert cc.for_push(everything, ["graph-tools/server.py", ".github/workflows/test.yml"])["setup"] is False
+    assert cc.for_push(everything, ["setup/src/mac.js"])["setup"] is True
+    assert cc.for_push(everything, [".github/workflows/setup.yml"])["setup"] is True
+    assert cc.for_push(everything, None)["setup"] is True          # the push's base cannot be read: everything
+    assert cc.for_push(everything, ["README.md"])["visual"] == "done hero"
 
 
 def test_the_look_the_layout_the_suite_and_main_picture_every_screen():

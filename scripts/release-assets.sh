@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Build the release assets: the server tarball, setup.sh and SHA256SUMS (contract §6).
 #
-#   SETUP_PAGE_URL=https://…/page (or SETUP_PAGE_ORIGIN=https://host) [REPO=owner/name] [IMAGES_LOCK=FILE] [TELEGRAM_TOOLS=DIR] scripts/release-assets.sh VERSION OUTDIR
+#   SETUP_PAGE_URL=https://…/page (or SETUP_PAGE_ORIGIN=https://host) [REPO=owner/name] [IMAGES_LOCK=FILE [IMAGES_INPUTS=FILE]] [TELEGRAM_TOOLS=DIR] scripts/release-assets.sh VERSION OUTDIR
 #
 # TELEGRAM_TOOLS (release-draft.yml: telegram-backup/tools/release-build.sh's output) holds the Telegram
 # backup's Go programs, <tool>-linux-<arch> for amd64 and arm64. Each becomes an asset listed in SHA256SUMS,
@@ -12,6 +12,8 @@
 # IMAGES_LOCK (a full release: the digests release-draft.yml pushed) goes into the tarball as
 # images.lock, so a server pulls the stack's own images by digest (scripts/images_lock.py), and
 # beside it as an asset listed in SHA256SUMS. Without it a server builds them, as before.
+# IMAGES_INPUTS (with IMAGES_LOCK: what each of its images is built from, scripts/image_reuse.py) is an asset
+# listed in SHA256SUMS, not in the tarball: the next upstream build reads it to reuse an unchanged image.
 # VERSION has no leading v. The tarball holds the public tree (scripts/publish-export.sh, with its
 # gitleaks scan) under suslik-VERSION/, sorted, owner 0:0, mtime = this commit's time, gzip -n, so
 # a rebuild gives the same bytes. Prints only file names and hashes.
@@ -20,7 +22,7 @@ ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 die() { echo "release-assets: $*" >&2; exit 1; }
 
 VERSION="${1:-}"; OUT="${2:-}"
-[ -n "$VERSION" ] && [ -n "$OUT" ] || { sed -n '3,17p' "$0"; exit 2; }
+[ -n "$VERSION" ] && [ -n "$OUT" ] || { sed -n '3,19p' "$0"; exit 2; }
 [[ "$VERSION" =~ ^[0-9][0-9A-Za-z.+_-]*$ ]] || die "VERSION must look like 1.2.3 (no leading v)"
 # setup.sh lets the page's origin (and no other) read a new server's setup status: SETUP_PAGE_URL's
 # scheme and host, or SETUP_PAGE_ORIGIN as given.
@@ -63,6 +65,10 @@ if [ -n "${IMAGES_LOCK:-}" ]; then
   # exactly the images this tree builds, each by digest, all in one registry and namespace
   python3 "$tree/scripts/images_lock.py" check "$IMAGES_LOCK" --root "$tree" >&2 || die "IMAGES_LOCK is not a lock for this tree"
   install -m 0644 "$IMAGES_LOCK" "$tree/images.lock"
+fi
+if [ -n "${IMAGES_INPUTS:-}" ]; then
+  [ -n "${IMAGES_LOCK:-}" ] || die "IMAGES_INPUTS needs IMAGES_LOCK"
+  python3 "$ROOT/scripts/image_reuse.py" check "$IMAGES_INPUTS" "$IMAGES_LOCK" >&2 || die "IMAGES_INPUTS does not go with IMAGES_LOCK"
 fi
 
 mkdir -p "$tmp/out"
@@ -108,6 +114,7 @@ PY
 chmod 755 "$tmp/out/setup.sh"
 assets=("suslik-$VERSION.tar.gz" setup.sh)
 if [ -f "$tree/images.lock" ]; then cp "$tree/images.lock" "$tmp/out/images.lock"; assets+=(images.lock); fi
+if [ -n "${IMAGES_INPUTS:-}" ]; then install -m 0644 "$IMAGES_INPUTS" "$tmp/out/images.inputs"; assets+=(images.inputs); fi
 [ -z "${TELEGRAM_TOOLS:-}" ] || assets+=("${TG_TOOLS[@]}")
 (cd "$tmp/out" && sha256sum "${assets[@]}" > SHA256SUMS)
 

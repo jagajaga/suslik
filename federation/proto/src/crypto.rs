@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Small primitives: SHA-256, base64url, base32 fingerprints, P-256 approver keys (raw r||s), Ed25519 roots.
+//! Small primitives: SHA-256, base64url, hex fingerprints, P-256 approver keys (raw r||s), Ed25519 roots.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -36,9 +36,15 @@ pub fn unhex32(s: &str) -> Option<[u8; 32]> {
     unhex(s)?.try_into().ok()
 }
 
-/// A Suslik's id: the SHA-256 of its Ed25519 root public key, in lowercase base32 without padding (52 chars).
+/// A Suslik's id: the SHA-256 of its Ed25519 root public key, in lowercase hex (64 chars), as `root.pin`'s obj
+/// (frontdesk/PROTOCOL.md: hashes are lowercase hex).
 pub fn root_fingerprint(root_pub: &[u8; 32]) -> String {
-    data_encoding::BASE32_NOPAD.encode(&h(&[root_pub])).to_ascii_lowercase()
+    hex::encode(h(&[root_pub]))
+}
+
+/// The shape of a root fingerprint: 64 lowercase hex digits.
+pub fn is_fingerprint(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 /// Approver and component keys: P-256, 65-byte SEC1 uncompressed; key id = hex(H(SEC1))[:32].
@@ -107,7 +113,7 @@ mod tests {
     #[test]
     fn fingerprint_shape() {
         let fp = root_fingerprint(&[7u8; 32]);
-        assert_eq!(fp.len(), 52);
-        assert!(fp.bytes().all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c)));
+        assert!(is_fingerprint(&fp));
+        assert!(!is_fingerprint(&fp.to_ascii_uppercase()) && !is_fingerprint(&fp[1..]));
     }
 }

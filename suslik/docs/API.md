@@ -76,6 +76,7 @@ works as well.
 | `GET /app/mac/appcast.xml`, `GET /app/mac/<zip>` | the Mac app's Sparkle feed and zips, from its GitHub releases (EdDSA signature checked against the pinned key) |
 | `GET /.well-known/assetlinks.json` | Digital Asset Links: link handling for `me.jagajaga.suslik` with the release certificate (`SUSLIK_ANDROID_CERT_SHA256` overrides it) and passkeys (`SUSLIK_APP_CERT_SHA256`) |
 | `GET /pair?code=` | public landing page for the setup QR code: static HTML, no script, CSP `default-src 'none'` plus one hashed style, `no-referrer`, `no-store`. Never checks or spends the code; its query is never logged. Offers Android's `intent://` link, `suslik://pair` for the iPhone and Mac apps, and each app's download (the iPhone's TestFlight link, or an ask-for-an-invite line while it has no public link) |
+| `GET /peer#<code>` | public landing page for a Suslik-to-Suslik invite (docs/CIRCLES.md §10.4): the same page for every invite, since the code stays in the fragment, which no browser sends. One hashed inline script copies the fragment into the buttons: Android's `intent://peer?c=<code>` and `suslik://peer#<code>` for the iPhone and Mac apps (`suslik-exp` and the `.exp` package on the experimental instance). CSP `default-src 'none'` plus that script and one hashed style, `no-referrer`, `no-store`. A missing or malformed fragment shows "This link is incomplete" |
 | `POST /api/v1/auth/login` | `{ username, password, totp, deviceName }` → `{ token, owner: {name}, bot: {name} }` |
 | `POST /api/v1/pair` | `{ code, device_name, platform: "android"\|"mac"\|"ios", device_id }` → `{ token, server_url, owner: {name}, bot: {name} }`; `401 { code: "pair_invalid" }`, `429 { code: "pair_rate_limited" }` with `Retry-After` (seconds) |
 | `POST /api/v1/auth/passkey/options` | → `{ requestId, options }` (WebAuthn request options) |
@@ -1403,6 +1404,22 @@ given to the app, not to the assistant.
 service; every minute this server takes them (`POST /v1/connectors/addon-messages` on the connector, once each) and puts
 each in the Inbox as "From your add-on <title>" (`kind: "addon"`, target Settings ▸ Connections). Links whose host is
 not one of the add-on's own are replaced by "[link removed]" before they get here. They never go into a chat.
+
+### Add your add-on (a chat that makes one)
+
+"Add your add-on" on the Add-ons screen opens a new chat in which the owner describes what he wants and the bot makes
+it (src/addon-chat.js).
+
+| Route | Body | Answer |
+|---|---|---|
+| `POST /api/v1/addons/chat` | none | `Chat` (as `POST /api/v1/chats` answers) with `chatId` (the same number as `id`). Owner only (403 for anyone else). Each call makes a new chat; send `Idempotency-Key` so a retried tap gets the same one |
+
+The chat is named "New add-on" (his own name replaces it) and starts with one Suslik message, already read:
+"Hey! Describe what you want, and I'll make it an add-on: maybe a new connection, maybe a new function." It is in
+`GET /api/v1/chats` at once and a `chat` event goes to his devices. Open it by `chatId` and let him write; the apps never
+hold the greeting text themselves. With his first message the bot is told, unseen, that the chat came from "Add your
+add-on" and that his message is an add-on request: it uses the `addons` skill (a function that runs on its own) or the
+`connectors` skill (a new connection), and the result is the usual proposal he approves in the app (above).
 
 ### Extensions (every service in one shape)
 

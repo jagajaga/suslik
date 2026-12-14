@@ -275,6 +275,13 @@ features:
     ios: done
     gateway: "GET /api/v1/connect/proposals/:id, POST /api/v1/connect/proposals, DELETE /api/v1/connect/proposals/:id"
     ios_notes: "the shared approval sheet"
+  - id: addons.create_chat
+    title: "Add your add-on: a new chat where Suslik asks what to make, and the bot builds the add-on there"
+    android: done
+    mac: done
+    ios: done
+    gateway: "POST /api/v1/addons/chat"
+    notes: "gateway src/addon-chat.js: the chat \"New add-on\" opens with Suslik's greeting (the apps never hold its text); open the answer's chatId"
   - id: chat.stream
     title: "Live streamed replies; catch-up of replies missed while away; open-chat recheck"
     android: done
@@ -1425,6 +1432,7 @@ gateway_internal:
   - "GET /healthz"  # health check for deploys and monitors
   - "GET /.well-known/assetlinks.json"  # Android's app links verification, read by the system
   - "GET /pair"  # the setup link opened in a browser (pair-page.js), not by the apps
+  - "GET /peer"  # a Suslik-to-Suslik invite link opened in a browser (pair-page.js peerPage), not by the apps
   - "* /internal/*"  # loopback admin API and the bot listener: never reachable from the apps
   - "GET /api/v1/connect/google/callback"  # the browser's redirect after Google's consent
   - "GET /api/v1/connect/google/from-setup"  # the setup page's one-time "Sign in with Google" link, opened in a browser
