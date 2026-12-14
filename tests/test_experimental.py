@@ -188,3 +188,65 @@ def test_horizon_writes_only_this_instances_circles_calendar(labelling, tmp_path
     assert exp.horizon(False) == 1
     labelling["SUSLIK_CIRCLES_DIR"] = ""
     assert exp.horizon(False) == 2
+
+
+# -- asker-block: the machine's own Caddy in front of desk-edge (docs/modules/circles.md) ---------------------------
+
+def _docs_block():
+    import re
+    doc = open(os.path.join(ROOT, "docs", "modules", "circles.md"), encoding="utf-8").read()
+    blocks = re.findall(r"```caddyfile\n(.*?)```", doc, re.S)
+    assert len(blocks) == 1
+    return doc, blocks[0]
+
+
+def _asker_blocks(monkeypatch, capsys):
+    """(where, block text, port) for the docs and for `experimental.py asker-block` on invented settings."""
+    doc, block = _docs_block()
+    out = [("docs", block, exp.ASKER_PORT_DEFAULT)]
+    for port in ("18999", ""):
+        monkeypatch.setenv("ASKER_PUBLIC_NAME", "ask.example.net")
+        monkeypatch.setenv("EXPERIMENTAL_ASKER_PORT", port)
+        assert exp.main(["asker-block"]) == 0
+        printed = capsys.readouterr().out
+        assert printed.startswith(f"# {exp.ASKER_TMPFILES}, then: sudo systemd-tmpfiles --create {exp.ASKER_TMPFILES}\n"
+                                  f"{exp.asker_tmpfiles_line()}\n")
+        out.append((f"printed, port {port or 'default'}", printed.split("# the machine's Caddyfile\n", 1)[1],
+                    port or exp.ASKER_PORT_DEFAULT))
+    return doc, out
+
+
+def test_the_host_block_for_the_asker_trusts_no_header_proxies_to_the_setting_and_keeps_the_log_by_time(
+        monkeypatch, capsys):
+    """The machine's Caddy block, as the docs show it and as `experimental.py asker-block` prints it: it sets and
+    trusts no forwarded header (desk-edge trusts this hop, so the edge's rate limit counts each asker), proxies to
+    EXPERIMENTAL_ASKER_PORT on the loopback, filters the log as public-edge does and keeps it by time, at most 7 days,
+    on /run (a tmpfs) whose directory systemd-tmpfiles makes after each boot."""
+    import re
+    doc, blocks = _asker_blocks(monkeypatch, capsys)
+    assert blocks[0][1] == exp.asker_host_block("ask.example.org", exp.ASKER_PORT_DEFAULT)
+    overlay = open(os.path.join(ROOT, "stack", "optional", "suslik", "EXPERIMENTAL_OF_DATA_DIR.yml"),
+                   encoding="utf-8").read()
+    assert f'"127.0.0.1:${{EXPERIMENTAL_ASKER_PORT:-{exp.ASKER_PORT_DEFAULT}}}:8080"' in overlay
+    public = open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8").read()
+    for where, block, port in blocks:
+        lines = [l.strip() for l in block.splitlines()]
+        assert not any("trusted_proxies" in l or l.startswith("header_up") or "X-Forwarded" in l for l in lines), where
+        assert [l for l in lines if l.startswith("reverse_proxy")] == [f"reverse_proxy 127.0.0.1:{port}"], where
+        for keep in ('request>uri regexp [?#].*$ ""', "request>headers>Cookie delete",
+                     "request>headers>Referer delete", "request>headers>Authorization delete",
+                     "resp_headers>Set-Cookie delete"):
+            assert keep in lines, (where, keep)
+        # kept by time, exactly as public-edge keeps its own (tests/test_stack.py proves those lines keep <= 7 days)
+        roll = [l for l in lines if l.startswith("roll_")]
+        assert roll and all(f"\t\t\t{l}\n" in public for l in roll), (where, roll)
+        assert {l.split()[0] for l in roll} >= {"roll_at", "roll_interval", "roll_keep_for", "roll_keep", "roll_size"}
+        path = re.findall(r"^output file (\S+) \{$", "\n".join(lines), re.M)
+        assert len(path) == 1 and path[0].startswith("/run/") and "/var/log" not in block, where
+        assert os.path.dirname(path[0]) == exp.ASKER_LOG_DIR, where
+    assert exp.asker_tmpfiles_line() == f"d {exp.ASKER_LOG_DIR} 0750 caddy caddy -"
+    assert f"`{exp.asker_tmpfiles_line()}` in `{exp.ASKER_TMPFILES}`" in doc
+    assert f"`sudo systemd-tmpfiles --create {exp.ASKER_TMPFILES}`" in doc
+    # no name, no block
+    monkeypatch.setenv("ASKER_PUBLIC_NAME", "")
+    assert exp.main(["asker-block"]) == 1 and "ASKER_PUBLIC_NAME" in capsys.readouterr().err

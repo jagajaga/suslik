@@ -31,6 +31,45 @@ desk-gate sees only the signed head in `days-head/`). The run-on-demand jobs des
 the open asks' clear text, the marks and the component keys (`connectors/platform/circles`), and keep the day
 signer's own state (`day-signer/`: the automatic answers' ledger).
 
+## On an experimental instance
+
+There public-edge is off: the machine's own Caddy terminates TLS for the asker name and proxies it to desk-edge on the
+loopback, port `EXPERIMENTAL_ASKER_PORT` (default 18794). `scripts/experimental.py asker-block` prints this
+block with the instance's own name and port; with `ask.example.org` and the default port it is:
+
+```caddyfile
+ask.example.org {
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy 127.0.0.1:18794
+	log {
+		output file /run/caddy-asker/asker-access.log {
+			roll_at 00:00
+			roll_interval 24h
+			roll_keep_for 120h
+			roll_keep 7
+			roll_size 6MiB
+		}
+		format filter {
+			request>uri regexp [?#].*$ ""
+			request>headers>Cookie delete
+			request>headers>Referer delete
+			request>headers>Authorization delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+}
+```
+
+- It passes the client's address on as Caddy does by default and never sets or trusts X-Forwarded-For itself:
+  desk-edge believes that header from this one hop only, so the edge's rate limit counts each asker.
+- The access log is kept by time, as public-edge keeps its own: a new file every midnight, rolled files deleted after
+  120 hours, so no entry is older than 7 days. Never a query string, a fragment, a cookie, a referrer or a credential.
+- It lives on `/run`, a tmpfs, so it never reaches a disk or a backup. Make its directory exist after every boot:
+  put `d /run/caddy-asker 0750 caddy caddy -` in `/etc/tmpfiles.d/caddy-asker.conf`, then run
+  `sudo systemd-tmpfiles --create /etc/tmpfiles.d/caddy-asker.conf`.
+
 **State: experimental.** Checked by the tests: passkeys and the page in Chromium with a virtual authenticator, the
 gate's checks against stand-ins for desk-core and the senders, the holding reply's timing, and the compose wiring.
 Not checked: a real asker on a real phone, a live model, and Web Push to a real browser.

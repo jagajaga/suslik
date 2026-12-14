@@ -10,6 +10,8 @@ beside it that is not the trusted hop.
     other is still served.
   - X-Forwarded-For is read right to left (trusted_proxies_strict): a forged left part does not make a new asker.
   - From anywhere but the trusted hop the header is ignored: a forged one does not escape the limit.
+  - The machine's own Caddy block for the asker on an experimental instance is valid, checked with the stock Caddy
+    the stack pins.
 
 Needs Docker and the image: EDGE_IMAGE=<tag> (CI's image job sets it to the image it has just built; skipped without).
 Run alone as `EDGE_IMAGE=<tag> python3 tests/test_public_edge_live.py`. Invented names and documentation addresses
@@ -191,6 +193,27 @@ def test_desk_edge_limits_each_asker():
     with Edge(text, 8080, net, env={"EDGE_UPSTREAM": init.edge_upstream(net)}) as edge:
         check_limit(edge, limit_of(text))
 
+
+
+def stock_caddy() -> str:
+    """The stock Caddy the stack pins (compose's `edge` service): what an operator's own Caddy is checked against."""
+    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
+        found = re.findall(r"^  edge:\n(?:    .*\n)*?    image: (caddy:\S+@sha256:[0-9a-f]{64})$", f.read(), re.M)
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_the_host_block_for_the_asker_is_valid_caddy():
+    """`scripts/experimental.py asker-block`'s site, as docs/modules/circles.md shows it, is a configuration Caddy
+    accepts (tests/test_experimental.py pins what it says)."""
+    spec = importlib.util.spec_from_file_location("experimental_live", os.path.join(ROOT, "scripts", "experimental.py"))
+    exp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(exp)
+    block = exp.asker_host_block(ASKER, exp.ASKER_PORT_DEFAULT)
+    out = docker("run", "--rm", "-i", "--network", "none", "--entrypoint", "sh", stock_caddy(), "-c",
+                 f"mkdir -p {exp.ASKER_LOG_DIR} && cat > /tmp/Caddyfile && "
+                 "caddy validate --config /tmp/Caddyfile --adapter caddyfile 2>&1", inp=block)
+    assert "Valid configuration" in out, out[-2000:]
 
 if __name__ == "__main__":
     if not IMAGE:
