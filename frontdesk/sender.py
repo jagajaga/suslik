@@ -617,12 +617,17 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
         if p["intent"] in R.QUOTE_INTENTS:
             for q in p["quotes"]:
                 _need(q in rows, "quote_not_sent")
-    days = released_days(parts, rows, person)
+    days = _within_budget(released_days(parts, rows, person), person, rel, ledger, now)
+    return _ok(base, body, days, now)
+
+
+def _within_budget(days: int, person: str, rel: ReleaseState, ledger: Ledger, now: int) -> int:
+    """The released days fit `days_ask`, and this channel's share of `days_month` over 30 days in its own ledger."""
     b = rel.budget(person)
     _need(days <= int(b["days_ask"]), "over_budget")
     share = int(b["gate_share"])
     _need(ledger.days_since(person, now - MONTH_MS) + days <= int(b["days_month"]) * share // 100, "over_budget")
-    return _ok(base, body, days, now)
+    return days
 
 
 def _canonical(body: str, lang: str, owner: dict, asked: dict) -> None:
@@ -805,11 +810,7 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
     body, _preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
                               person)
     _canonical(body, lang, owner, asked)
-    days = released_days(parts, rows, person)
-    b = rel.budget(person)
-    _need(days <= int(b["days_ask"]), "over_budget")
-    _need(ledger.days_since(person, now - MONTH_MS) + days <= int(b["days_month"]) * int(b["gate_share"]) // 100,
-          "over_budget")
+    days = _within_budget(released_days(parts, rows, person), person, rel, ledger, now)
     out = _ok({"ask": item["ask"], "person": person, "asker": asked["asker"], "nonce": "", "ctr_key": "",
                "c_hex": ""}, body, days, now, auto=True)
     out.intents = sorted({part["intent"] for part in parts})
