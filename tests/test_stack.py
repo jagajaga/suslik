@@ -2292,10 +2292,14 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     excludes = _circles_excludes()
     assert sorted(excludes) == topmost and len(excludes) == len(set(excludes))
     assert P.OPEN_DIR == init.OPEN_DIR == "desk-open" and P.OPEN_DIR in excludes
-    assert {"queue", "keys", "marks", "check-in", "days", "release", "calendar", "llm-proxy"} <= set(excludes)
-    # what the design keeps: the logs, the policy store, the anchor, the published keys
+    # and that list is §4's "no" column, written out here rather than read back from the code it checks (plus phase 1's
+    # bearer/, a token the gateway makes again): digest/ covers digest/export/ and digest/horizon/
+    assert set(excludes) == {"desk-open", "check-in", "check-out", "release", "release-head", "days", "days-head",
+                             "llm-proxy", "calendar", "registry", "queue", "digest", "log/names", "keys", "marks",
+                             "bearer"}
+    # what the design keeps: the logs, the policy store, the anchor, the published keys, the two signers' own state
     kept = {d for d, b in dirs if b}
-    assert {"anchor", "log", "log/content", "desk", "pub", "labels", "day-signer", "desk-export"} <= kept \
+    assert {"anchor", "log", "log/content", "core", "desk", "pub", "labels", "day-signer", "desk-export"} <= kept \
         and not kept & set(excludes)
     # desk-core writes its open asks under that very name, and no other service mounts it
     assert f"${{DATA_DIR}}/circles/{P.OPEN_DIR}:/circles/{P.OPEN_DIR}" in _mounts("desk-core")
