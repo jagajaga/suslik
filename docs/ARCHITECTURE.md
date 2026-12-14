@@ -269,6 +269,7 @@ Every workflow, generated from its header comment and triggers:
 <!-- generated:workflows -->
 | Workflow | Triggers | What |
 |---|---|---|
+| `cancel-closed-full.yml` | pull_request | The same for the full tier's group of test.yml ("-full": a label or ready for review; see test.yml's concurrency): a workflow is in one group, so each tier's group has its own cancelling run … |
 | `cancel-closed.yml` | pull_request | A pull request that is merged or closed stops its CI at once. |
 | `cla.yml` | issue_comment, pull_request_target | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
