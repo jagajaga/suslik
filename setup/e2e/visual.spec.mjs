@@ -57,20 +57,25 @@ async function ready(page, mocks) {
 // supports (flow.spec), and costs next to nothing: one page at 1920 took 3.4 cores moving, 3.2 with only
 // coaurora's frames held, 0.2 with its CSS animations paused too (2026-12-14). The pictures show a
 // frame of the moving background, as users see it, drawn by the same code as every other frame.
-// Held means both what moves the page: the frames coaurora asks for, and the CSS animations (look.css drifts
-// a layer under the glass panes for ever, and each of its frames has software GL blur every pane again).
-// The CSS ones are paused by a style sheet adopted by the document, so no element is added to the page.
+// Held means both what moves the page for ever: the frames coaurora asks for, and the endless animations
+// (look.css drifts a layer under the glass panes, and each of its frames has software GL blur every pane
+// again). Only endless ones are paused, through the page's own animations (getAnimations), looked for
+// every 100 ms so one that starts later is held too. A finite one (a fade, a slide) runs, and a step
+// finishes it, so no picture shows one half way.
 async function holdMotion(page) {
   await page.addInitScript(() => {
     const raf = window.requestAnimationFrame.bind(window);
-    const paused = new CSSStyleSheet();
-    paused.replaceSync('*, *::before, *::after { animation-play-state: paused !important; }');
-    const css = (hold) => {
-      const others = document.adoptedStyleSheets.filter((s) => s !== paused);
-      document.adoptedStyleSheets = hold ? [...others, paused] : others;
+    const endless = (a) => a.effect?.getComputedTiming().iterations === Infinity;
+    const ours = new Set();   // the endless animations the hold paused (the page's own pauses are left alone)
+    const holdEndless = () => {
+      for (const a of document.getAnimations()) if (endless(a) && a.playState === 'running') { a.pause(); ours.add(a); }
+    };
+    const playEndless = () => { for (const a of ours) a.play(); ours.clear(); };
+    const finishFinite = () => {
+      for (const a of document.getAnimations()) if (!endless(a) && a.playState === 'running') try { a.finish(); } catch {}
     };
     let held = [];
-    css(true);
+    setInterval(() => { if (held !== null) holdEndless(); }, 100);
     window.requestAnimationFrame = (cb) => {
       if (held === null) return raf(cb);
       held.push(cb);
@@ -82,14 +87,15 @@ async function holdMotion(page) {
     window.__stepMotion = (frames, ms) => new Promise((resolve) => {
       const queued = held ?? [];
       held = null;
-      css(false);
+      playEndless();
       for (const cb of queued) raf(cb);
       const until = performance.now() + ms;
       let left = frames;
       const tick = (now) => {
         if (--left > 0 || now < until) return raf(tick);
         held = [];
-        css(true);
+        holdEndless();
+        finishFinite();
         raf(() => raf(() => resolve()));
       };
       raf(tick);
@@ -981,6 +987,28 @@ whole('card glass has no banding', async ({ browser, browserName }) => {
     expect.soft(meanFlatRun(img.rgba, img.width, img.height, region), `mean flat run in the card at ${width}`).toBeLessThan(CARD_MEAN_LIMIT[width]);
     await context.close();
   }
+});
+
+// The hold pauses only what moves for ever. A finite animation, as a fade-in on a new screen would be, is
+// whole in the picture (paused with everything else, it was caught half way, here at the start of a
+// minute's fade); an endless one stays paused while the page is held, and so costs nothing.
+test('held motion: a finite fade-in is whole in the picture, an endless animation holds', async ({ page }) => {
+  await page.setViewportSize(viewport(1280));
+  await holdMotion(page);
+  await ready(page);
+  await page.evaluate(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('@keyframes e2e-fade { from { opacity: 0 } } @keyframes e2e-spin { to { transform: rotate(360deg) } }'
+      + ' .e2e-fade { animation: e2e-fade 60s linear } .e2e-spin { animation: e2e-spin 60s linear infinite }');
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    document.querySelector('h1').classList.add('e2e-fade');
+    document.querySelector('footer').classList.add('e2e-spin');
+  });
+  const state = (selector) => page.evaluate((s) => document.querySelector(s).getAnimations().map((a) => a.playState).join(), selector);
+  await expect.poll(() => state('footer'), { message: 'the endless animation is paused while held' }).toBe('paused');
+  await stepMotion(page, 1);
+  expect(await page.evaluate(() => getComputedStyle(document.querySelector('h1')).opacity), 'the fade-in is whole').toBe('1');
+  expect(await state('footer'), 'the endless animation is held again after the step').toBe('paused');
 });
 
 test('the claim about the keys is stated verbatim and links the proof', async ({ page }) => {
