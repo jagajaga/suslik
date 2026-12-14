@@ -1137,9 +1137,11 @@ class Gate:
             self._ack_outbound()
             if pin is not None:
                 self.store.q("INSERT OR IGNORE INTO moments(at) VALUES(?)", (pin,))
-            self.store.q("UPDATE asks SET delivered=1, deliver_at=?, answer=?, visible_until=?, ask=NULL, "
-                         "assertion=NULL WHERE id=? AND delivered=0",
-                         (deliver_at, json.dumps(answer), deliver_at + VISIBLE_S, ask_id))
+            # one answer per ask: a second fetch of it that passed _open_ask at the same time stores nothing
+            if not self.store.q("UPDATE asks SET delivered=1, deliver_at=?, answer=?, visible_until=?, ask=NULL, "
+                                "assertion=NULL WHERE id=? AND delivered=0 RETURNING id",
+                                (deliver_at, json.dumps(answer), deliver_at + VISIBLE_S, ask_id)):
+                raise Refuse("answered")
             self.store.q("INSERT INTO ledger(ask, person, asker, dates, released_days, at, receipt) "
                          "VALUES(?,?,?,?,?,?,?)", (ask_id, receipt["person"], asker, json.dumps(dates), len(dates),
                                                     now, json.dumps(signed_receipt)))

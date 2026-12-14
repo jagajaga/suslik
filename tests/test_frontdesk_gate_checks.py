@@ -296,3 +296,30 @@ def test_the_holding_reply_adds_its_random_part(w, monkeypatch, f):
     assert st == 200
     (wait,) = waits
     assert G.HOLD_S + G.JITTER_S * f - 0.5 < wait <= G.HOLD_S + G.JITTER_S * f
+
+
+def test_an_invite_of_a_revoked_asker_opens_nothing_whatever_the_view_holds(w, monkeypatch):
+    """invite() on its own, with a view built by hand that still holds an invite for an asker it marks revoked (the
+    fold never makes one: it drops her invites as it marks her). The token opens nothing until the mark is gone."""
+    tok = os.urandom(16)
+    h = hashlib.sha256(tok).hexdigest()
+    v = G.View(state=w.gate.view().state, invites={h: {"asker": "as_eli", "person": "pe_eli",
+                                                       "expires_ms": int(w.clock() * 1000) + 3_600_000, "rec": "r"}},
+               revoked_askers={"as_eli"})
+    monkeypatch.setattr(w.gate, "view", lambda: v)
+    assert w.gate.invite(P.b64u(tok)) is None
+    v.revoked_askers.clear()
+    assert w.gate.invite(P.b64u(tok))["asker"] == "as_eli"
+
+
+def test_a_second_answer_for_one_ask_is_refused_and_the_first_stays(w):
+    """_deliver on its own, twice for one ask (two fetches past _open_ask at once): the second is refused as answered,
+    and the first answer, its slot and its one ledger row stay as they were."""
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    before = w.gate.store.one("SELECT deliver_at, answer FROM asks WHERE id=?", (ask_id,))
+    with pytest.raises(G.Refuse, match="answered"):
+        w.gate._deliver({"ask": ask_id, "rows": []}, w.gate.view(), "as_dana", w.clock(), before[0] + 60,
+                        {"body": {"text": "Busy all week."}})
+    assert w.gate.store.one("SELECT deliver_at, answer FROM asks WHERE id=?", (ask_id,)) == before
+    assert len(w.gate.store.q("SELECT * FROM ledger")) == 1
