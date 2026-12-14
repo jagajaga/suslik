@@ -567,18 +567,35 @@ jobs:
               raise SystemExit(f"not passed: {', '.join(sorted(set(bad)))}")
           PY
 
+  # The images of the upstream build below, built while the tests run: only those whose inputs changed since the newest
+  # release are built, scanned and pushed by digest (images.yml with `cached`, scripts/image_reuse.py); the rest keep
+  # their digests. Nothing names them until the upstream job releases them after a green verdict; a red push leaves
+  # digests no release names. Not a part of the verdict: a pull request's image job already built and scanned them.
+  upstream-images:
+    name: upstream images
+    if: github.repository_owner == 'jagajaga' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+      packages: write        # push the images by digest (images.yml's build job)
+      id-token: write        # sign their attestations
+      attestations: write
+    with:
+      release: v${{ vars.UPSTREAM_SERIES || '1.0' }}.${{ github.run_number }}
+      cached: true
+
   # Upstream (docs/UPDATES.md "Channels"): every push to main that CI passed is released at once as an upstream build,
   # a GitHub pre-release that never becomes "latest" (release-draft.yml, upstream=true): the same assets a full release
   # has (images by digest, images.lock, setup.sh, the page). Its version is 1.0.<this run's number>, so two pushes
   # never take the same one. promote.yml later makes one of them stable without building it again.
   upstream:
     name: upstream build
-    needs: verdict
+    needs: [verdict, upstream-images]
     # always(): GitHub skips a job whose needs chain holds a skipped job (every run skips some), so without it this
     # never ran; the verdict's own result is what decides. A newer green push cancels an older build still running:
-    # the newest main is the one that matters, and builds never pile up on the CI box. Its images come from the
-    # build cache (images.yml `cached`), so an unchanged image costs next to nothing.
-    if: always() && github.repository_owner == 'jagajaga' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verdict.result == 'success'
+    # the newest main is the one that matters, and builds never pile up on the CI box. Its images are the ones
+    # upstream-images pushed while the tests ran (prebuilt), so after the verdict only the release itself is made.
+    if: always() && github.repository_owner == 'jagajaga' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verdict.result == 'success' && needs.upstream-images.result == 'success'
     concurrency:
       group: upstream-release
       cancel-in-progress: true
@@ -591,3 +608,4 @@ jobs:
     with:
       version: ${{ vars.UPSTREAM_SERIES || '1.0' }}.${{ github.run_number }}
       upstream: true
+      prebuilt: true

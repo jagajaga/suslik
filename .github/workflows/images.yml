@@ -1,7 +1,8 @@
 # Build every image the stack builds, for linux/amd64 and linux/arm64, scan it, and — only
-# for a full release — publish it. Runs on pushes to main that touch an image, nightly, on release
-# tags, by hand, and called by release-draft.yml. A pull request builds and scans only the images
-# it changes, amd64 only, in the `image` job of test.yml (the same scan, scripts/ci-image-scan.sh).
+# for a full release — publish it. Runs nightly, on release tags, by hand, and called by release-draft.yml,
+# experimental.yml and test.yml (`upstream-images`: on every push to main, the changed images of its upstream
+# build, while the tests run). A pull request builds and scans only the images it changes, amd64 only, in the
+# `image` job of test.yml (the same scan, scripts/ci-image-scan.sh).
 #
 # Publishing happens in ONE place: release-draft.yml calls this workflow with `release: vX.Y.Z`
 # for a full release (never for a pre-release). Then, after the scan, each image is pushed to
@@ -33,22 +34,6 @@ name: images
 on:
   push:
     tags: ["v*"]
-    branches: [main]
-    paths:
-      - "**/Dockerfile"
-      - "**/requirements.txt"
-      - "stack/**"
-      - "graph-tools/**"
-      - "graph-ui/**"
-      - "embedder/**"
-      - "media-proxy/**"
-      - "secrets-panel/**"
-      - "telegram-backup/**"
-      - "whatsapp-importer/**"
-      - "scripts/pins.py"
-      - "scripts/ci-scan-gate.py"
-      - "scripts/ci-image-scan.sh"
-      - ".github/workflows/images.yml"
   # Nightly: every image, both architectures, against the day's vulnerability database.
   schedule:
     - cron: "23 3 * * *"
