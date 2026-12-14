@@ -13,6 +13,41 @@ healthcheck, `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `
 - `openclaw/skills/people-registry/people_names.py` copied in, with `PEOPLE_REGISTRY_CODE` pointing at it.
 - `graph-tools/lexicon.py` copied in beside `frontdesk/` (draft-check's `CorpusStats`).
 
+## desk-gate (`python gate.py`)
+
+A long-running service of the `circles` profile: the askers' and approvers' API behind public-edge (or an
+experimental instance's desk-edge), the only front-desk service a browser's request reaches. It holds no policy and
+no clear text beyond what it relays; desk-core decides.
+
+| | |
+|---|---|
+| networks | `desk-public` (`<STACK_NET>.235`, internal: the edge and desk-egress) and `desk-core` (`<STACK_NET>.242`, internal); never `egress`, `graph` or `suslik` |
+| env | `CIRCLES_DIR=/circles`, `DESK_QUEUE_DIR`, `DESK_KEY_DIR`, `DESK_ASKER_HOST` (`ASKER_PUBLIC_NAME`: the passkeys' RP ID; empty or not a bare host name, it does not start), `DESK_GATE_LISTEN` (`.235:8790`), `DESK_CORE_URL` (`.243:8792`), `DESK_CORE_BEARER_FILE`, `DESK_EGRESS` (`.236:3128`), `DESK_EGRESS_BEARER_FILE`, `DESK_PUSH_HOSTS` (the Web Push hosts; empty: no notices), `DESK_ASK_TTL_DAYS` |
+| read-only | `C/anchor`, `C/log/approvers`, `C/log/askers`, `C/log/release`, `C/release-head`, `C/days-head`, `C/pub` |
+| read-write | `C/pub/desk-gate`, `C/keys/desk-gate`, `C/marks/desk-gate`, `C/queue` (its database and heartbeat) |
+| bearers | `C/keys/desk-gate-desk-core/bearer` (to desk-core) and `C/keys/desk-gate-desk-egress/bearer` (to desk-egress, used only when `DESK_PUSH_HOSTS` is set), both 0600 in 0700 directories, read-only |
+| health | `gate.py --check`: the queue's heartbeat is under 60 s old (and the same asker-host and push-host checks as at start) |
+| limits | 256 MB, 0.5 CPU, 256 processes; `read_only`, `/tmp` an 8 MB `noexec` tmpfs, `cap_drop: [ALL]`, user `${PUID}:${PGID}` |
+| cost | no money; CPU in proportion to askers' requests (a passkey signature check per signed request); `C/queue/gate.db` holds answers in transit until each ask closes (`DESK_ASK_TTL_DAYS` plus a random offset within a slot), push subscriptions and its released-dates ledger |
+
+## desk-egress (`python3 stack/cxegress/proxy.py --static`)
+
+A long-running service of the `circles` profile: the front desk's only way out. Compose's own command is
+`python3 stack/cxegress/proxy.py` (the shared proxy of cx-egress and federation, which reads no environment), in
+static mode: desk-llm-proxy may reach `api.anthropic.com` only, desk-gate only the `DESK_PUSH_HOSTS` (and nothing when
+that is empty). `tests/e2e/circles_egress.py`, the e2e run's resolver for its stand-in provider, is test-only: no
+compose file, overlay or image carries it (`tests/test_circles_e2e_egress.py`).
+
+| | |
+|---|---|
+| networks | `desk-public` (`<STACK_NET>.236`, for desk-gate), `desk-llm` (`<STACK_NET>.253`, for desk-llm-proxy), `egress` (out); it listens on its two stack addresses only (`:3128`), never on `egress` |
+| env | `CX_EGRESS_REFUSE` (extra refused networks, passed as `--refuse`), `DESK_PUSH_HOSTS` (desk-gate's `--allow` list), `PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE`; the proxy itself reads none of them, the shell in compose's command turns them into arguments |
+| read-only | the code from the checkout: `stack/cxegress/proxy.py`, `selfadmin/domains.py`, `connectors/engine`, `connectors/schema.json` (image: the scheduler's) |
+| bearers | `C/keys/desk-llm-proxy-desk-egress` at `/bearers/desk-llm-proxy` and `C/keys/desk-gate-desk-egress` at `/bearers/desk-gate`, read-only; a client without its bearer (`Proxy-Authorization`) is refused with 407 |
+| health | `proxy.py --check /tmp/heartbeat`: the heartbeat (touched every 30 s) is under 90 s old |
+| limits | 128 MB, 0.5 CPU, 64 processes; `read_only`, `/tmp` a 1 MB `noexec` tmpfs, `cap_drop: [ALL]`, user `${PUID}:${PGID}` |
+| cost | no money of its own (the provider's bill is desk-llm-proxy's calls); one tunnel per call |
+
 ## day-signer (`python daysign.py --serve --heartbeat /tmp/heartbeat`)
 
 A long-running service of the `circles` profile (`experimental-circles` on an experimental instance), not a job: the
