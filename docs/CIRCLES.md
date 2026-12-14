@@ -218,6 +218,7 @@ never modified afterwards. Readers open it immutable, check the path's inode, an
 | `check-out/` | draft-check | no |
 | `release/`, `release-head/` | desk-export | no (rebuilt) |
 | `days/`, `days-head/` | the day signer; in phase 3 `days/auto/` holds its signatures on automatic answers | no (rebuilt) |
+| `day-signer/` | the day signer's own state: the automatic-answer ledger (budgets and replay), the versions it has seen, and its export sequence, which must never go backwards | yes |
 | `labels/` | contour-label: a snapshot published after each run | yes |
 | `calendar/` | the scheduler's raw calendar fetch (`calendar-horizon`), read only by the day signer, contour-label and draft-check | no |
 | `registry/` | a new run-on-demand service in the `jobs` profile, run as a step of `link-people`, with the registry mounted: merges, splits and folded names. Not graph-tools, which the assistant reaches | no |
