@@ -54,12 +54,24 @@ async function ready(page, mocks) {
 // waited out its 2 minutes for a form that never came (main, 2026-12-01); with the background left
 // running for the pictures, page.setViewportSize waited out the 2 minutes behind its frames at 1920
 // (18 tests, CI run 49265711988, 2026-12-14). Held, the page runs as in a background tab, which it
-// supports (flow.spec). The pictures show a frame of the moving background, as users see it: a frame
-// some way into the motion, drawn by the same code as every other frame.
+// supports (flow.spec), and costs next to nothing: one page at 1920 took 3.4 cores moving, 3.2 with only
+// coaurora's frames held, 0.2 with its CSS animations paused too (2026-12-14). The pictures show a
+// frame of the moving background, as users see it: a frame some way into the motion, drawn by the same
+// code as every other frame.
+// Held means both what moves the page: the frames coaurora asks for, and the CSS animations (look.css drifts
+// a layer under the glass panes for ever, and each of its frames has software GL blur every pane again).
+// The CSS ones are paused by a style sheet adopted by the document, so no element is added to the page.
 async function holdMotion(page) {
   await page.addInitScript(() => {
     const raf = window.requestAnimationFrame.bind(window);
+    const paused = new CSSStyleSheet();
+    paused.replaceSync('*, *::before, *::after { animation-play-state: paused !important; }');
+    const css = (hold) => {
+      const others = document.adoptedStyleSheets.filter((s) => s !== paused);
+      document.adoptedStyleSheets = hold ? [...others, paused] : others;
+    };
     let held = [];
+    css(true);
     window.requestAnimationFrame = (cb) => {
       if (held === null) return raf(cb);
       held.push(cb);
@@ -71,12 +83,14 @@ async function holdMotion(page) {
     window.__stepMotion = (frames, ms) => new Promise((resolve) => {
       const queued = held ?? [];
       held = null;
+      css(false);
       for (const cb of queued) raf(cb);
       const until = performance.now() + ms;
       let left = frames;
       const tick = (now) => {
         if (--left > 0 || now < until) return raf(tick);
         held = [];
+        css(true);
         raf(() => raf(() => resolve()));
       };
       raf(tick);
@@ -84,11 +98,11 @@ async function holdMotion(page) {
   });
 }
 
-// coaurora draws at most 30 frames a second: 8 frames and 250 ms let it draw several, so the picture
-// is a frame of the motion, not the first one. Called again after each change of the viewport's size,
-// which clears the canvas (coaurora's resize sets its width and height).
+// coaurora draws at most 30 frames a second: 4 frames and 150 ms let it draw a few, so the picture is a
+// frame of the motion, not the first one. Called again after the picture's viewport has grown, which
+// clears the canvas (coaurora's resize sets its width and height).
 async function stepMotion(page) {
-  await page.evaluate(() => window.__stepMotion?.(8, 250));
+  await page.evaluate(() => window.__stepMotion?.(4, 150));
 }
 
 // Step 1 with an Anthropic key, then step 2 with a name (steps.js). fillAi stops on step 2;
@@ -498,8 +512,10 @@ async function shoot(page, name) {
     const tall = await page.evaluate(() => document.documentElement.scrollHeight);
     if (tall <= page.viewportSize().height) break;
     await page.setViewportSize({ width: size.width, height: tall });
-    await stepMotion(page);
+    await page.waitForTimeout(500);
   }
+  // the resize cleared the background's canvas: a few frames at the picture's size
+  if (page.viewportSize().height !== size.height) await stepMotion(page);
   // From the top: a field filled at the short viewport scrolled the page, and the page can still
   // be a few pixels taller than the grown viewport (its padding is in vh), so that scroll stayed
   // and cut the top of the picture (the mascot's head at y = 2 on the cloud form at 360).
