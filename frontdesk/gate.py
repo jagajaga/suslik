@@ -468,7 +468,8 @@ class Gate:
             # consumed only now that the passkey exists (§9.1 point 4)
             self.store.q("INSERT INTO invites_used(token_sha256, asker, at) VALUES(?,?,?)",
                          (inv["token_sha256"], inv["asker"], self.clock()))
-            self.enqueue("register", {"type": "register", "asker": inv["asker"], "cred": cred,
+            # `cred` is the credential id, the one every assertion names; desk-core hashes cred_pub itself
+            self.enqueue("register", {"type": "register", "asker": inv["asker"], "cred": cid,
                                       "cred_pub": P.b64u(sec1), "invite": inv["rec"]})
         return self.new_session(inv["asker"], cid), inv["asker"]
 

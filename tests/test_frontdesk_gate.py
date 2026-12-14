@@ -89,11 +89,16 @@ def test_the_invite_is_consumed_only_once_the_passkey_exists_and_only_once(w):
     with pytest.raises(G.Refuse) as e:
         w.register()
     assert e.value.why == "link"
-    # desk-core learns the new device, with its key hash
-    reg = [i for i in w.core.got if i.get("type") == "register"] or []
+    # desk-core learns the new device: the credential id its assertions will name, and its public key (desk-core
+    # computes the key hash the askers chain binds from that itself)
     w.gate.push_inbound()
     reg = [i for i in w.core.got if i["type"] == "register"]
-    assert reg and reg[0]["asker"] == "as_dana" and reg[0]["cred"] == W.cred_sha256(auth.sec1)
+    assert reg and reg[0]["asker"] == "as_dana" and reg[0]["cred"] == sess["cred_id"]
+    assert W.cred_sha256(P.unb64u(reg[0]["cred_pub"])) == sess["cred"] == W.cred_sha256(auth.sec1)
+    _, ask = w.ask(auth, sess)
+    w.gate.push_inbound()
+    (sent,) = [i for i in w.core.got if i["type"] == "ask"]
+    assert sent["assertion"]["cred"] == reg[0]["cred"]
 
 
 def test_expired_revoked_and_unknown_invites_get_the_same_answer(w):
