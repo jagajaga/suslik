@@ -63,10 +63,11 @@ def override(compose: dict, *, net: str, subnet: str, provider_host: str, stand_
         "volumes": [f"{work}/e2e/circles_egress.py:{ENTRY}:ro"],
         "networks": {NETWORK: {}},
     })
-    out["desk-llm-proxy"].update({
-        "environment": {"SSL_CERT_FILE": f"{CA_DIR}/ca.pem"},
-        "volumes": [f"{work}/ca/ca.pem:{CA_DIR}/ca.pem:ro"],
-    })
+    if "desk-llm-proxy" in out:                 # with #140's entry point
+        out["desk-llm-proxy"].update({
+            "environment": {"SSL_CERT_FILE": f"{CA_DIR}/ca.pem"},
+            "volumes": [f"{work}/ca/ca.pem:{CA_DIR}/ca.pem:ro"],
+        })
     out[STAND_IN] = {
         **run, "image": stand_in_image, "profiles": ["circles"], "read_only": True, "user": "65534:65534",
         "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"], "mem_limit": "64m", "memswap_limit": "64m",

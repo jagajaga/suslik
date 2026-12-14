@@ -50,6 +50,7 @@ alone runs no unit test, only its own tests and a look at it in Chromium at thre
 | `setup-e2e.yml` | the setup page for real, in a dedicated cloud test project (`tests/setup-e2e/`) | on a schedule and by hand, from `main`, in the `setup-e2e` environment |
 | `setup-e2e-sweep.yml` | deletes whatever a killed `setup-e2e` run left in the test project | every 2 h |
 | `dependabot-licences.yml` | regenerates `THIRD_PARTY_LICENSES.md` on a Dependabot pull request | Dependabot pull requests |
+| `circles-e2e.yml` | the circles front desk end to end on the CI server: real images, a recording stand-in for the model provider behind desk-egress, the listening-socket table (`tests/e2e/circles_run.py`); not a required check until the front desk's pull requests are merged | pushes to the scratch branch `e2e/circles-p2-scratch`, and by hand |
 | `cla.yml` | the contributor licence check (dormant until switched on) | pull requests |
 
 ### Runners

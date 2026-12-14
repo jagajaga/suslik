@@ -275,6 +275,7 @@ Every workflow, generated from its header comment and triggers:
 | Workflow | Triggers | What |
 |---|---|---|
 | `cancel-closed.yml` | pull_request | A pull request that is merged or closed stops its CI at once. |
+| `circles-e2e.yml` | push, workflow_dispatch | The circles front desk end to end, on the CI server (tests/e2e/circles_run.py): the real images from this checkout, compose's own front-desk services with the run's override … |
 | `cla.yml` | issue_comment, pull_request_target | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
 | `dependabot-licences.yml` | pull_request | THIRD_PARTY_LICENSES.md records the version of every pinned component, so a Dependabot bump fails tests/test_third_party_licenses.py until the file is regenerated. |
 | `experimental.yml` | workflow_run, schedule, workflow_dispatch | The experimental channel (docs/CHANNELS.md): the branch `experimental` is main plus the features under trial. |
