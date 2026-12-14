@@ -7,68 +7,17 @@
 // Uses the setup harness's Playwright (tests/setup-e2e: npm ci there first). In CI it runs with the setup-e2e
 // harness job's Chromium (.github/workflows/test.yml). Locally: node --test tests/asker-page/page.test.mjs
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { SHOTS, WIDTHS, chromium, pageWithAuthenticator as withAuth, shot, skip, startStand } from "./kit.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(HERE, "..", "..");
-let chromium;
-try {
-  ({ chromium } = createRequire(join(ROOT, "tests", "setup-e2e", "package.json"))("@playwright/test"));
-} catch {
-  chromium = null;
-}
-const REQUIRE = process.env.E2E_REQUIRE_BROWSER === "1";
-const SHOTS = process.env.ASKER_SHOTS || join(HERE, "shots");
-const PY = process.env.ASKER_PYTHON || "python3";
-const WIDTHS = [390, 1280];
-
-let browser, stand, base, fragment;
-
-async function startStand() {
-  const p = spawn(PY, [join(HERE, "stand.py"), "--port", "0"], { stdio: ["ignore", "pipe", "pipe"] });
-  let err = "";
-  p.stderr.on("data", (d) => (err += d));
-  const line = await new Promise((resolve, reject) => {
-    let buf = "";
-    p.stdout.on("data", (d) => {
-      buf += d;
-      if (buf.includes("\n")) resolve(buf.split("\n")[0]);
-    });
-    p.on("exit", (c) => reject(new Error(`stand exited ${c}: ${err.slice(-2000)}`)));
-  });
-  return { p, ...JSON.parse(line) };
-}
-
-async function control(what, body = {}) {
-  const r = await fetch(`${base}/__stand/${what}`, { method: "POST", body: JSON.stringify(body) });
-  assert.equal(r.status, 200, what);
-  return r.json();
-}
-
-async function pageWithAuthenticator(width) {
-  const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2,
-                                          locale: "en-GB", timezoneId: "Europe/Lisbon" });
-  const page = await ctx.newPage();
-  const cdp = await ctx.newCDPSession(page);
-  await cdp.send("WebAuthn.enable");
-  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
-    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true,
-    isUserVerified: true, automaticPresenceSimulation: true } });
-  return { ctx, page, cdp, authenticatorId };
-}
-
-const skip = !chromium && !REQUIRE ? "Playwright is not installed (npm ci in tests/setup-e2e)" : false;
+let browser, stand, base, fragment, control;
+const pageWithAuthenticator = (width) => withAuth(browser, width);
 
 before(async () => {
   if (skip) return;
   stand = await startStand();
-  base = `http://localhost:${stand.port}`;
-  fragment = stand.fragment;
+  ({ base, fragment, control } = stand);
   browser = await chromium.launch();
   mkdirSync(SHOTS, { recursive: true });
 });
@@ -77,10 +26,6 @@ after(async () => {
   await browser?.close();
   stand?.p.kill();
 });
-
-async function shot(page, name) {
-  await page.screenshot({ path: join(SHOTS, `${name}-${page.viewportSize().width}.png`), fullPage: true });
-}
 
 test("invite, passkey, code, ask, holding reply, a verified answer", { skip }, async () => {
   const { ctx, page } = await pageWithAuthenticator(WIDTHS[0]);

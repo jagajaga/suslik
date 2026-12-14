@@ -248,7 +248,15 @@ async function send() {
   }
 }
 
+// A dead link and a front desk that can't be reached end the page: their words alone, with no owner name (§9.1).
+const FINAL = new Set(["link_dead", "down"]);
+// The page's panels, each shown by the state it belongs to.
+const PANELS = ["signin", "ask", "device", "history", "nopasskey", "reset", "newdevice", "notify-box"];
 function fail(key) {
+  if (FINAL.has(key)) {
+    for (const id of PANELS) $(id).hidden = true;
+    document.querySelector("h1").hidden = true;
+  }
   show("message", say(key));
 }
 
@@ -373,8 +381,7 @@ function words() {
 
 async function start() {
   words();
-  for (const id of ["signin", "ask", "device", "history", "nopasskey", "reset", "newdevice", "notify-box"])
-    $(id).hidden = true;
+  for (const id of PANELS) $(id).hidden = true;
   if (pinState === "reset") {
     $("reset").hidden = false;
     return;

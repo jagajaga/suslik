@@ -105,6 +105,11 @@ export function pickLang(langs) {
   return "en";
 }
 
+// A value that opens a sentence starts with a capital ("the owner" at the start of a sentence is "The owner").
 export function fill(text, vars) {
-  return text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+  return text.replace(/\{(\w+)\}/g, (m, k, at, all) => {
+    if (!(k in vars)) return m;
+    const v = String(vars[k]);
+    return at === 0 || /[.!?]\s+$/.test(all.slice(0, at)) ? v.charAt(0).toLocaleUpperCase() + v.slice(1) : v;
+  });
 }

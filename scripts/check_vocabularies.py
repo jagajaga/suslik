@@ -491,7 +491,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/gate.py", "Gate.signed_heads"): "the signers' component names and the head directories they write (circles design §4)",
     ("frontdesk/gate.py", "ERRORS"): "the gate API's error codes and their HTTP statuses (frontdesk/PROTOCOL.md)",
     ("stack/public/asker/app.js", "fmtDate"): "Intl.DateTimeFormat's own option names and values",
-    ("stack/public/asker/app.js", "start"): "the page's own element ids",
+    ("stack/public/asker/app.js", "PANELS"): "the page's own element ids",
     ("stack/public/asker/sw.js", "TEXT"): "interface text shown to the user (i18n output): the notification's title",
     ("stack/public/asker/words.js", "WORDS"): "interface text shown to the user (i18n output): the asker page's words",
 }

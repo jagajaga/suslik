@@ -83,3 +83,13 @@ test("the invite fragment", () => {
   assert.equal(L.parseInvite(`#i=as_dana&t=AAAAAAAAAAAAAAAAAAAAAA&f=XYZ`), null);
   assert.equal(L.parseInvite(""), null);
 });
+
+test("a name that opens a sentence starts with a capital, and nowhere else", async () => {
+  const { WORDS, fill } = await import("../../stack/public/asker/words.js");
+  const owner = WORDS.en.owner_fallback;
+  assert.equal(fill(WORDS.en.intro, { owner }), "Ask the owner a question. The owner sees it and decides what to answer.");
+  assert.equal(fill(WORDS.en.intro, { owner: "Alex" }), "Ask Alex a question. Alex sees it and decides what to answer.");
+  assert.equal(fill(WORDS.ru.intro, { owner: WORDS.ru.owner_fallback }), "Задайте вопрос: владелец увидит его и решит, что ответить.");
+  assert.equal(fill("{owner} waits.", { owner: "the owner" }), "The owner waits.");
+  assert.equal(fill("{missing} stays", {}), "{missing} stays");
+});
