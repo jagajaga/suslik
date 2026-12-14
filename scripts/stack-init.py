@@ -131,10 +131,12 @@ def render_template(text: str, values: dict[str, str], modules: set[str]) -> str
     return re.sub(r"\{\{([A-Z][A-Z0-9_]*)\}\}", sub, text)
 
 
-def public_caddyfile(values: dict[str, str]) -> str:
+def public_caddyfile(values: dict[str, str], modules: set[str] = frozenset()) -> str:
     """The public name's proxy config. PUBLIC_EDGE_MODE: full (the Suslik server and /setup/*) or
     setup (only /setup/*; the rest answers 503). SUSLIK_TLS=external: plain HTTP behind a TLS
-    terminator, no certificate requests, and no second name."""
+    terminator, no certificate requests, and no second name. `modules` (passed by main() only, never by the setup
+    mode): with federation on, /federation/v1/* goes to federation, under FEDERATION_PUBLIC_NAME when the instance
+    has one (a site of its own), else on the main name before the catch-all (docs/CIRCLES.md §13)."""
     name, fallback = values["SUSLIK_PUBLIC_NAME"], values.get("SUSLIK_FALLBACK_NAME", "")
     mode = values.get("PUBLIC_EDGE_MODE") or "full"
     if mode not in ("full", "setup"):
@@ -143,10 +145,20 @@ def public_caddyfile(values: dict[str, str]) -> str:
         sites = f"http://{name}"
     else:
         sites = f"{name}, {fallback}" if fallback else name
+    fed, fed_name = "", values.get("FEDERATION_PUBLIC_NAME", "")
+    if "federation" in modules and mode == "full":
+        if fed_name and not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", fed_name):
+            raise ValueError(f"FEDERATION_PUBLIC_NAME is not a host name (got {fed_name!r})")
+        fed = "site" if fed_name else "path"
+    fed_site = (f"http://{fed_name}" if values.get("SUSLIK_TLS") == "external" else fed_name) if fed == "site" else ""
+    net = values.get("STACK_NET", "") or "10.213.7"
     with open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8") as f:
         return render_template(f.read(), {"SITE_ADDRESSES": sites, "PUBLIC_EDGE_MODE": mode,
                                           "SUSLIK_TLS": values.get("SUSLIK_TLS", ""),
-                                          "EDGE_UPSTREAM": edge_upstream(values.get("STACK_NET", ""))}, set())
+                                          "EDGE_UPSTREAM": edge_upstream(values.get("STACK_NET", "")),
+                                          "FEDERATION": fed, "FEDERATION_SITE": fed_site,
+                                          # federation's public listener: its pinned address on desk-public
+                                          "FED_UPSTREAM": f"{net}.236:8460"}, set())
 
 
 def edge_upstream(stack_net: str) -> str:
@@ -694,6 +706,39 @@ def make_circles_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     return out
 
 
+def make_federation_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
+    """Module federation (docs/CIRCLES.md §10.10, §13): federation's own directories, and its two bearers, each made
+    once. `<DATA_DIR>/federation/mls-durable` is backed up, `mls-secrets`, `tip` and `marks` never are
+    (connectors/platform/federation). In `<DATA_DIR>/circles/keys/`: `federation-local` (desk-core's bearer for
+    federation's local interface) and `desk-egress-federation` (federation's bearer at desk-egress, whose client for
+    federation exists only while this file does). fed-signer's key lives on its own Docker volume, not here."""
+    out = []
+    for sub, mode in (("federation", 0o750), ("federation/mls-durable", 0o700), ("federation/mls-secrets", 0o700),
+                      ("federation/tip", 0o700), ("federation/marks", 0o700),
+                      ("circles/anchor", 0o755), ("circles/log", 0o755), ("circles/pub", 0o755),
+                      ("circles/keys", 0o750), ("circles/keys/federation-local", 0o750),
+                      ("circles/keys/desk-egress-federation", 0o750)):
+        path = os.path.join(data_dir, sub)
+        made = not os.path.isdir(path)
+        os.makedirs(path, mode=mode, exist_ok=True)
+        if made or sub.startswith("federation"):
+            os.chmod(path, mode)
+        if os.getuid() == 0 and (made or os.stat(path).st_uid == 0):
+            os.chown(path, uid, gid)
+        out.append(path)
+    for name in ("federation-local", "desk-egress-federation"):
+        token = os.path.join(data_dir, "circles", "keys", name, "bearer")
+        try:
+            with open(token, encoding="utf-8") as f:
+                has = bool(f.read().strip())
+        except FileNotFoundError:
+            has = False
+        if not has:
+            # url-safe and long enough for desk-egress's bearer rule (32+ characters of [A-Za-z0-9_-])
+            write_private(token, pysecrets.token_urlsafe(36), mode=0o640)
+    return out
+
+
 def own_private_dir(d: str, uid: int, gid: int) -> str:
     """`d` made (700) for the installation's user: as root, a directory root owns (Docker makes a missing bind source as
     root) is handed to uid:gid. As that user, a directory someone else owns is left as it is and the reason returned,
@@ -932,6 +977,9 @@ def main(argv: list[str]) -> int:
                         int(get("PUID") or 1000), int(get("PGID") or 1000), home=os.path.join(get("DATA_DIR"), "home"))
     # circles: the gateway's store and definitions, the labelling job's labels, graph-tools's bearer (make_circles_dirs)
     make_circles_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
+    # federation: its MLS directories and its bearers, only with the module on (make_federation_dirs)
+    if "federation" in modules:
+        make_federation_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
     moved = make_roster_dir(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
                             int(get("PUID") or 1000), int(get("PGID") or 1000), ROOT)
     if moved:
@@ -1000,7 +1048,7 @@ def main(argv: list[str]) -> int:
         write_private(os.path.join(state, "public", "Caddyfile"), public_caddyfile({
             "SUSLIK_PUBLIC_NAME": get("SUSLIK_PUBLIC_NAME"), "SUSLIK_FALLBACK_NAME": get("SUSLIK_FALLBACK_NAME"),
             "SUSLIK_TLS": get("SUSLIK_TLS", "acme"), "PUBLIC_EDGE_MODE": get("PUBLIC_EDGE_MODE", "full"),
-            "STACK_NET": get("STACK_NET", "")}), 0o644)
+            "STACK_NET": get("STACK_NET", ""), "FEDERATION_PUBLIC_NAME": get("FEDERATION_PUBLIC_NAME", "")}, modules), 0o644)
         print("suslik: rendered the public name's proxy config")
 
     if "sync" in modules:

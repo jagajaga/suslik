@@ -32,6 +32,24 @@
 	}
 #endif
 #if PUBLIC_EDGE_MODE=full
+#if FEDERATION=path
+
+	# federation's public routes (docs/CIRCLES.md §10.12, §13): its listener on desk-public. JSON only, no script on
+	# this origin: a compromised federation cannot serve a page here.
+	handle /federation/v1/* {
+		request_body {
+			max_size 64KB
+		}
+		header {
+			Content-Type application/json
+			X-Content-Type-Options nosniff
+			Content-Security-Policy "sandbox; default-src 'none'"
+			-Service-Worker-Allowed
+			defer
+		}
+		reverse_proxy {{FED_UPSTREAM}}
+	}
+#endif
 
 	handle {
 		reverse_proxy suslik-gateway:8000 {
@@ -44,3 +62,29 @@
 	}
 #endif
 }
+#if FEDERATION=site
+
+# Module federation under the owner's own name for it (FEDERATION_PUBLIC_NAME, set per instance, never in the
+# repository): /federation/v1/* and nothing else.
+{{FEDERATION_SITE}} {
+	# federation's public routes (docs/CIRCLES.md §10.12, §13): its listener on desk-public. JSON only, no script on
+	# this origin: a compromised federation cannot serve a page here.
+	handle /federation/v1/* {
+		request_body {
+			max_size 64KB
+		}
+		header {
+			Content-Type application/json
+			X-Content-Type-Options nosniff
+			Content-Security-Policy "sandbox; default-src 'none'"
+			-Service-Worker-Allowed
+			defer
+		}
+		reverse_proxy {{FED_UPSTREAM}}
+	}
+
+	handle {
+		respond 404
+	}
+}
+#endif

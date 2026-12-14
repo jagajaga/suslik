@@ -33,6 +33,9 @@
   "/srv/bot/.claude",
   "/srv/bot/bot-data/backups/restore-test",
   "/srv/bot/bot-data/backups/restic-cache",
+  "/srv/bot/data/federation/mls-secrets",
+  "/srv/bot/data/federation/tip",
+  "/srv/bot/data/federation/marks",
   "/srv/bot/data/memgraph",
   "*.lock",
   ".~lock.*"
@@ -76,7 +79,8 @@
   "/home/example/meetings/data",
   "/srv/bot/telegram-backup",
   "/srv/bot/whatsapp-importer-data",
-  "/srv/bot/bot-data"
+  "/srv/bot/bot-data",
+  "/srv/bot/data/federation"
  ],
  "writer_jobs": [
   "telegram-incremental",
