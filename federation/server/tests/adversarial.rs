@@ -47,6 +47,22 @@ async fn a_replayed_message_is_processed_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_flushes_at_once_send_a_message_once() {
+    // the timer's flush and the one after a send overlap whenever the network is slow: each message still goes once
+    let (net, a, mut b, _) = two().await;
+    let body = json!({"text": "Lunch on Friday?", "owner_only": false});
+    let ap = ask_approval(&mut b, &a.side.fp.clone(), &body);
+    b.fed.send(&json!({"peer": a.side.fp, "frame": {"type": "ask", "body": body}, "approval": ap})).unwrap();
+    let to_a = |net: &Net| net.sent.lock().unwrap().iter().filter(|(ep, p, _, _)| ep == &a.side.endpoint && p == "/deliver").count();
+    let before = to_a(&net);
+    net.latency_ms.store(300, std::sync::atomic::Ordering::SeqCst);
+    tokio::join!(b.fed.flush(), b.fed.flush());
+    assert_eq!(to_a(&net) - before, 1);
+    assert_eq!(kinds(&a), ["ask"]);
+    assert_eq!(counter(&a, "mls.failed"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delivery_needs_the_token_the_receiver_issued() {
     let (net, a, mut b, _) = two().await;
     ask(&mut b, &a, "Coffee on Friday?").await;

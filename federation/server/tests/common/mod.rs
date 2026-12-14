@@ -82,6 +82,8 @@ pub struct Net {
     pub log: Mutex<Vec<(String, String, u16, usize)>>,
     /// every request as sent: (endpoint, path, bearer, body)
     pub sent: Mutex<Vec<Sent>>,
+    /// how long each request takes on the wire, in milliseconds (0: no time at all)
+    pub latency_ms: std::sync::atomic::AtomicU64,
 }
 
 impl Transport for Net {
@@ -91,6 +93,10 @@ impl Transport for Net {
                 return Err(Error::Net("down".into()));
             }
             self.sent.lock().unwrap().push((req.endpoint.clone(), req.path.clone(), req.bearer.clone(), req.body.clone()));
+            let latency = self.latency_ms.load(std::sync::atomic::Ordering::SeqCst);
+            if latency > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(latency)).await;
+            }
             let r = self.routers.read().unwrap().get(&req.endpoint).cloned().ok_or_else(|| Error::Net("no such host".into()))?;
             let base = req.endpoint.strip_prefix("https://").unwrap();
             let host_path = base.split_once('/').map(|(_, p)| format!("/{p}")).unwrap();

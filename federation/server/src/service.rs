@@ -71,6 +71,9 @@ pub struct Fed {
     pub inbox: tokio::sync::Notify,
     /// /epoch nonces seen in the last 10 minutes
     oob_nonces: Mutex<std::collections::HashMap<String, u64>>,
+    /// One flush at a time (the timer's and the one after a send or a join): two at once would both read a due row
+    /// and send it twice, and the receiver's MLS refuses the second copy as a reused generation.
+    flushing: tokio::sync::Mutex<()>,
 }
 
 fn sha_hex(b: &[u8]) -> String {
@@ -104,6 +107,7 @@ impl Fed {
             root,
             inbox: tokio::sync::Notify::new(),
             oob_nonces: Mutex::new(Default::default()),
+            flushing: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -552,6 +556,7 @@ impl Fed {
 
     /// Send what is due in the outbox; retry with backoff for 7 days, then give up and say so.
     pub async fn flush(self: &Arc<Self>) {
+        let _one = self.flushing.lock().await;
         if let Err(e) = self.with_db(|db| self.seal_due(db)) {
             tracing::warn!("seal: {e}");
         }
