@@ -8,6 +8,7 @@ import os
 
 import pytest
 
+import canonical as CN
 import chains as CH
 import daysign as DS
 import desk_digest as DG
@@ -622,3 +623,237 @@ def test_a_calendar_class_signed_in_a_batch_never_counts(cal):
     assert h not in DS.changes_state(w.state(), cal.dir)["classes"]
     cal.classify(MINE, "mine")
     assert DS.changes_state(w.state(), cal.dir)["classes"][h] == "mine"
+
+
+# ------------------------------------------------------------------------------------------------ automatic answers
+
+ASKER, CRED = "as_kim", "c1" * 32
+ASK = {"text": "Is Alex around this week?", "owner_only": False, "lang": "en", "tz": "UTC"}
+TO = {"channel": "link", "asker": ASKER, "person": PERSON}
+RANGE = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+          "topic": None}]
+
+
+def _auto(cal):
+    """A circle with automatic availability answers on, a confirmed device of Kim (Dana's asker), the owner's
+    earlier answer to Dana, a run of the day signer and its flag statement over the asked range."""
+    w = cal.w
+    cal.ready()
+    cal.seen_all()
+    cal.write_calendar()
+    w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
+                                               "expires_at": NOW + 24 * HOUR, "fingerprint": "bb" * 32})
+    w.device(ASKER, CRED)
+    w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
+             {"circle": CIRCLE, "intent": "availability", "on": True})
+    _accept(cal)
+    os.makedirs(os.path.join(cal.dir, "check-in", "flags"), exist_ok=True)
+    open(os.path.join(cal.dir, "check-in", "flags", f"{PERSON}_2027-01-12_2027-01-14"), "w").close()
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+
+
+def _days(cal, *parts):
+    with open(os.path.join(cal.dir, "days", *parts), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _entry(cal, item_over=None, obj_over=None, parse_kw=None, body=None):
+    """desk-core's `check-in/auto/<ask>.json`: the item, built from the day signer's own files, and its bind."""
+    w = cal.w
+    rel = S.release_state(w.state())
+    item = {"type": "auto", "ask": "ak_1",
+            "switches": [r.hash for r in w.state().records["release"] if r.op == "auto_switch.set"],
+            "rows": [_days(cal, PERSON, f"2027-01-1{d}.json") for d in (2, 3, 4)],
+            "manifest": _days(cal, PERSON, "manifest.json"),
+            "flag": _days(cal, "flags", f"{PERSON}_2027-01-12_2027-01-14.json"),
+            "parse": w.parse(P.ask_sha256(ASK), RANGE, **{"asker": ASKER, "cred_sha256": CRED, "ask_lang": "en",
+                                                          "ask_tz": "UTC", **(parse_kw or {})}),
+            "slot_at": NOW + HOUR, "approved": w.approved(TO)}
+    item.update(item_over or {})
+    if body is None:
+        head = S._signed(_days(cal, "head.json"), "head", rel, "day-signer")
+        body = S.auto_body(item, rel, PERSON, item["parse"]["obj"], "en", "UTC", head, None, S.Ledger(), NOW)[0]
+    obj = {"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": P.ask_sha256(ASK), "to": TO,
+           "body_sha256": CN.body_sha256(body), "at": NOW, **(obj_over or {})}
+    return {"item": item, "bind": w.signed("desk-core", "bind", obj)}
+
+
+def _put(cal, entry, name="ak_1"):
+    d = os.path.join(cal.dir, "check-in", "auto")
+    os.makedirs(d, exist_ok=True)
+    RD.write_json(os.path.join(d, f"{name}.json"), entry)
+
+
+def _out(cal, name="ak_1"):
+    p = os.path.join(cal.dir, "days", "auto", f"{name}.json")
+    return _days(cal, "auto", f"{name}.json") if os.path.exists(p) else None
+
+
+def test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take(cal):
+    """PROTOCOL.md §10, §12: the day signer renders the answer itself and signs desk-core's bind obj with kind
+    `bind`; the senders take the item with both signatures. A full run never prunes the co-signature."""
+    _auto(cal)
+    entry = _entry(cal)
+    _put(cal, entry)
+    assert DS.cosign(cal.dir, NOW, state_dir=cal.state_dir) == {"signed": 1, "refused": {}, "expired": 0}
+    cos = _out(cal)
+    assert cos["obj"] == entry["bind"]["obj"] and cos["by"] == "day-signer"
+    rel = S.release_state(cal.w.state())
+    assert S._signed(cos, "bind", rel, "day-signer") == entry["bind"]["obj"]
+    item = {**entry["item"], "bind": entry["bind"], "cosig": {"sig": cos["sig"], "by": "day-signer"}}
+    state = S.SenderState(rel=rel, heads={"day-signer": _days(cal, "head.json"),
+                                          "desk-export": cal.w.head("desk-export")}, channel="link",
+                          asks={"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - HOUR, "cred": CRED}})
+    out = S.check_outbound(item, state, S.Ledger(), NOW + HOUR)
+    assert out.ok and out.auto and out.bind == entry["bind"]["obj"], out.code
+    DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)               # a full run keeps days/auto/
+    assert _out(cal) == cos
+    led = json.load(open(os.path.join(cal.state_dir, "auto-ledger.json"), encoding="utf-8"))
+    assert led["binds"]["ak_1"]["h"] == DS.bind_hash(entry["bind"]["obj"])
+    assert led["ledger"]["released"] == [{"person": PERSON, "days": 3, "at": NOW}]
+    assert os.stat(os.path.join(cal.state_dir, "auto-ledger.json")).st_mode & 0o077 == 0
+
+
+def test_the_same_bind_read_again_is_signed_once_and_another_bind_for_the_ask_is_a_replay(cal):
+    _auto(cal)
+    entry = _entry(cal)
+    _put(cal, entry)
+    DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
+    os.unlink(os.path.join(cal.dir, "days", "auto", "ak_1.json"))
+    assert DS.cosign(cal.dir, NOW + 1000, state_dir=cal.state_dir) == {"signed": 0, "refused": {}, "expired": 0}
+    assert _out(cal)["obj"] == entry["bind"]["obj"]                       # written again, counted once
+    led = json.load(open(os.path.join(cal.state_dir, "auto-ledger.json"), encoding="utf-8"))
+    assert len(led["ledger"]["released"]) == 1
+    _put(cal, _entry(cal, obj_over={"at": NOW + 1}))
+    assert DS.cosign(cal.dir, NOW + 2000, state_dir=cal.state_dir)["refused"] == {"replay": 1}
+    assert _out(cal)["obj"] == entry["bind"]["obj"]
+
+
+def test_a_co_signature_goes_a_day_after_its_release_moment(cal):
+    _auto(cal)
+    _put(cal, _entry(cal))
+    DS.cosign(cal.dir, NOW, state_dir=cal.state_dir)
+    os.unlink(os.path.join(cal.dir, "check-in", "auto", "ak_1.json"))
+    stray = os.path.join(cal.dir, "days", "auto", "ak_x.json")
+    RD.write_json(stray, {"obj": {}, "sig": "", "by": "day-signer"})     # nothing in the ledger signed it
+    later = NOW + HOUR + 24 * HOUR
+    assert DS.cosign(cal.dir, later, state_dir=cal.state_dir)["expired"] == 1 and _out(cal) is not None
+    assert not os.path.exists(stray)
+    assert DS.cosign(cal.dir, later + 1, state_dir=cal.state_dir)["expired"] == 1 and _out(cal) is None
+
+
+def _revoked(cal):
+    cal.w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": None})
+
+
+def _flip(entry, path, value):
+    e = json.loads(json.dumps(entry))
+    o = e
+    for k in path[:-1]:
+        o = o[k]
+    o[path[-1]] = value
+    return e
+
+
+REFUSALS = ["extra_field", "another_ask_name", "card_kind", "bind_by_day_signer", "obj_extra_field", "obj_other_ask",
+            "parse_other_ask", "parse_other_asker", "to_other_person", "to_other_channel", "unconfirmed_cred",
+            "no_ask_lang", "no_approved", "row_by_another", "other_body", "at_after_slot", "at_in_the_future",
+            "slot_far_off", "stale_rows", "not_json", "asker_revoked"]     # the last one changes the chains
+
+
+def _refusal(cal, good, case):
+    w = cal.w
+    obj = good["bind"]["obj"]
+    now, code = NOW, "auto_bind"
+    if case == "extra_field":
+        e = {**good, "note": 1}
+    elif case == "another_ask_name":
+        e = _flip(good, ("item", "ask"), "ak_2")
+    elif case == "card_kind":
+        e, code = {**good, "bind": w.signed("desk-core", "card", obj)}, "bad_component_signature"
+    elif case == "bind_by_day_signer":
+        e, code = {**good, "bind": w.signed("day-signer", "bind", obj)}, "wrong_signer"
+    elif case == "obj_extra_field":
+        e = {**good, "bind": w.signed("desk-core", "bind", {**obj, "note": 1})}
+    elif case == "obj_other_ask":
+        e = {**good, "bind": w.signed("desk-core", "bind", {**obj, "ask": "ak_2"})}
+    elif case == "parse_other_ask":
+        e = _entry(cal, item_over={"parse": w.parse("ab" * 32, RANGE, asker=ASKER, cred_sha256=CRED,
+                                                    ask_lang="en", ask_tz="UTC")})
+    elif case == "parse_other_asker":
+        e = _entry(cal, parse_kw={"asker": "as_lee"})
+    elif case == "to_other_person":
+        e = _entry(cal, obj_over={"to": {**TO, "person": OTHER}})
+    elif case == "to_other_channel":
+        e = _entry(cal, obj_over={"to": {**TO, "channel": "group"}})
+    elif case == "unconfirmed_cred":
+        e, code = _entry(cal, parse_kw={"cred_sha256": "c9" * 32}), "unconfirmed"
+    elif case == "no_ask_lang":
+        e = _entry(cal, parse_kw={"ask_lang": None})
+    elif case == "no_approved":
+        e, code = _entry(cal, item_over={"approved": None}), "first_ask"
+    elif case == "row_by_another":
+        rows = [dict(r) for r in good["item"]["rows"]]
+        rows[0] = w.signed("desk-export", "row", rows[0]["obj"])
+        e, code = _flip(good, ("item", "rows"), rows), "wrong_signer"
+    elif case == "other_body":
+        e = _entry(cal, body="Alex is free all week.")
+    elif case == "at_after_slot":
+        e = _entry(cal, item_over={"slot_at": NOW + 60_000}, obj_over={"at": NOW + 120_000})   # within the skew
+    elif case == "at_in_the_future":
+        e = _entry(cal, item_over={"slot_at": NOW + 2 * HOUR}, obj_over={"at": NOW + 6 * 60 * 1000})
+    elif case == "slot_far_off":
+        e = _entry(cal, item_over={"slot_at": NOW + 25 * HOUR})
+    elif case == "stale_rows":
+        e, code, now = good, "stale", NOW + 3 * HOUR
+    elif case == "not_json":
+        e, code = None, "malformed"
+    else:
+        e, code = good, "asker_revoked"
+        _revoked(cal)
+    return e, code, now
+
+
+def test_the_day_signer_writes_nothing_for_an_answer_it_refuses(cal):
+    """One refusal per thing it checks (PROTOCOL.md §10 "The day signer's co-signature"); none spends a budget."""
+    _auto(cal)
+    good = _entry(cal)
+    path = os.path.join(cal.dir, "check-in", "auto", "ak_1.json")
+    for case in REFUSALS:
+        e, code, now = _refusal(cal, good, case)
+        if e is None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write("{not json")
+        else:
+            _put(cal, e)
+        got = DS.cosign(cal.dir, now, state_dir=cal.state_dir)
+        assert got == {"signed": 0, "refused": {code: 1}, "expired": 0}, case
+        assert _out(cal) is None and not os.path.exists(os.path.join(cal.state_dir, "auto-ledger.json")), case
+
+
+def test_the_service_beats_co_signs_and_recomputes_on_a_change(cal, tmp_path, monkeypatch):
+    """`--serve`: a pass co-signs and touches the heartbeat; a full run comes first, again after RECOMPUTE_S, and at
+    once when log/ changes. `--check` passes only while the heartbeat is younger than HEARTBEAT_MAX_S."""
+    _auto(cal)
+    _put(cal, _entry(cal))
+    runs, passes = [], []
+    monkeypatch.setattr(DS, "run", lambda d, *a, **k: runs.append(1) or
+                        {"people": 0, "flags": 0, "questions": 0, "export_seq": 0})
+    monkeypatch.setattr(DS, "cosign", lambda d, *a, **k: passes.append(1) or
+                        {"signed": 0, "refused": {}, "expired": 0})
+    t = [0.0]
+    beat = str(tmp_path / "heartbeat")
+    script = {2: lambda: cal.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "de"})}
+
+    def sleep(s):
+        t[0] += s
+        script.get(len(passes), lambda: None)()
+    DS.serve(cal.dir, beat, stop=lambda: len(passes) >= 7 or t[0] > 100, sleep=sleep, clock=lambda: t[0],
+             poll_s=5, recompute_s=20)
+    assert len(passes) == 7
+    assert len(runs) == 3              # the start, the change after pass 2, and 20 s after that (t=30)
+    assert DS.heartbeat_ok(beat) and DS.main(["--check", beat]) == 0
+    old = os.stat(beat).st_mtime - DS.HEARTBEAT_MAX_S - 1
+    os.utime(beat, (old, old))
+    assert not DS.heartbeat_ok(beat) and DS.main(["--check", beat]) == 1
+    assert DS.main(["--check", str(tmp_path / "none")]) == 1
