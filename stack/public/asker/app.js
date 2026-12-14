@@ -32,6 +32,7 @@ let chain = null;
 let revoked = new Set();
 let session = null;
 let pinState = "ok";            // ok | none (never saw a fragment) | reset (a link with another fingerprint)
+let otherLink = false;          // this load's link is a fresh invite for another asker than the pinned one
 
 function owner() {
   return ownerName || W.owner_fallback;
@@ -118,6 +119,7 @@ function takeFragment() {
     store.invite = inv.token;
     if (inv.asker !== store.asker) store.inviteAsker = inv.asker;
     else delete store.inviteAsker;
+    otherLink = inv.asker !== store.asker;
     if (inv.name) store.inviteName = inv.name;           // the link's word only: shown as such, until a session
     else delete store.inviteName;
   }
@@ -212,6 +214,20 @@ async function register() {
   await start();
 }
 
+function otherInvite() {
+  return otherLink && !!store.inviteAsker;
+}
+
+// Sign out (DELETE /v1/session), offered only beside a fresh invite for another asker, where the session's chain and
+// signed words were never loaded: the gate ends the session, and the page starts again without one, where that invite
+// offers its passkey.
+async function signOut() {
+  const r = await api("DELETE", "/v1/session");
+  if (r.status !== 200) return fail(why(r.status, "error"));
+  session = null;
+  await start();
+}
+
 async function signIn() {
   const opt = await api("POST", "/v1/webauthn/login/options", { x: 1 });
   if (opt.status !== 200) return fail(why(opt.status, "link_dead"));
@@ -282,7 +298,7 @@ async function send() {
 // A dead link and a front desk that can't be reached end the page: their words alone, with no owner name (§9.1).
 const FINAL = new Set(["link_dead", "down"]);
 // The page's panels, each shown by the state it belongs to.
-const PANELS = ["signin", "ask", "device", "history", "nopasskey", "reset", "newdevice", "notify-box"];
+const PANELS = ["signin", "ask", "device", "history", "nopasskey", "reset", "other", "newdevice", "notify-box"];
 // The line for a failed request: the front desk unreachable, or a rate limit, the edge's and desk-gate's alike (both
 // answer 429 {"error":"rate"}, and the page shows one line for both, §9.1); otherwise the caller's own.
 function why(status, otherwise) {
@@ -463,6 +479,13 @@ async function start() {
     linkName(store.invite ? store.inviteName : null);
     return;
   }
+  // signed in, and this load's link a fresh invite for another asker: this browser is signed in to another invite.
+  // It shows that line and Sign out, and nothing of the session's own: no form to ask in the other asker's name, no
+  // status, no notices. It neither re-pins nor registers until signed out. A load without the link is as usual.
+  if (otherInvite()) {
+    $("other").hidden = false;
+    return;
+  }
   // signed in: the owner's name is now only the one he signed, never the link's beside it
   linkName(null);
   if ("inviteName" in store) {
@@ -491,10 +514,11 @@ async function main() {
   $("create").addEventListener("click", register);
   $("login").addEventListener("click", signIn);
   $("reset-go").addEventListener("click", register);
+  $("sign-out").addEventListener("click", signOut);
   $("notify").addEventListener("click", notifyOptIn);
   count();
   await start();
-  setInterval(() => session && refresh(), 30000);
+  setInterval(() => session && !otherInvite() && refresh(), 30000);
 }
 
 main();

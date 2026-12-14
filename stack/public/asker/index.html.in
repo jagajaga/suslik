@@ -25,6 +25,11 @@
     <button id="reset-go" type="button" data-w="reset_go"></button>
   </section>
 
+  <section id="other" class="card notice" hidden>
+    <p data-w="other_signed_in"></p>
+    <button id="sign-out" type="button" data-w="sign_out"></button>
+  </section>
+
   <section id="newdevice" class="card notice" hidden><p data-w="new_device"></p></section>
 
   <section id="nopasskey" class="card notice" hidden>

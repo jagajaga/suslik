@@ -48,9 +48,9 @@ export async function startStand(env = {}) {
   return { p, port, fragment, base, control, log: () => err };
 }
 
-export async function pageWithAuthenticator(browser, width) {
+export async function pageWithAuthenticator(browser, width, locale = "en-GB") {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2,
-                                          locale: "en-GB", timezoneId: "Europe/Lisbon" });
+                                          locale, timezoneId: "Europe/Lisbon" });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
