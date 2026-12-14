@@ -151,6 +151,7 @@ const EVENT_TITLES = {
   urgent: 'An urgent ask is waiting',
   device: 'A new device to confirm',
   check: 'The check of your answer is done',
+  changed: 'An answer you approved needs another look',
   security: 'Asks were held: something looks like probing',
 };
 

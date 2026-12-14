@@ -51,6 +51,23 @@ MUTANTS = [
      'rows_obj = item["_rows_obj"]', CORE, "bits_out"),
     ("an automatic answer ignores the day signer's hold", "core_sched.py",
      'if card["flag"]["obj"].get("auto") is not True:', "if False:", CORE, "day_signer_holds"),
+    # a signer runs between draft, approval and delivery
+    ("a card approved before its flag arrived is queued", "core_decide.py",
+     '(card.get("flag") is None or flag_content(desk.fresh_flag(card)) != flag_content(card["flag"])):',
+     "False:", CORE, "waits_for_its_flag"),
+    ("a flag arriving leaves the open card as it was", "core_desk.py",
+     "            if self.fresh_flag(lc[0], store) is not None:", "            if False:", CORE, "waits_for_its_flag"),
+    ("the item carries the card's flag, not the store's", "core_decide.py",
+     '"flag": mat["flag"] if mat else desk.fresh_flag(card), "parse"', '"flag": card.get("flag"), "parse"', CORE,
+     "changes_nothing_between"),
+    ("a re-issue sends the superseded slices again", "core_decide.py",
+     '        return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],\n'
+     '                "quotes": mat["quotes"]}', "        return dict(item)", CORE, "reissues"),
+    ("a re-issue ignores what the owner signed", "core_decide.py",
+     '        if body_sha256(text) != sl["body_sha256"] or body_sha256(prev) != sl["preview_sha256"]:\n'
+     '            return None', "        pass", CORE, "body_would_differ"),
+    ("re-issues never stop", "core_decide.py", "code in FRESHNESS and n < MAX_REISSUES and", "code in FRESHNESS and",
+     CORE, "reissues"),
     # desk-core's own checks
     ("a replayed assertion is taken", "core_desk.py", 'if db.one("SELECT 1 FROM replay WHERE key=?", rkey):',
      "if False:", CORE, None),

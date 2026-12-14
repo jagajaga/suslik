@@ -304,6 +304,9 @@ class Desk:
             return self._register(body)
         if body.get("type") == "ask":
             return self._ask(body)
+        if body.get("type") == "refused":
+            import core_decide as D
+            return D.refused(self, body)
         raise HttpError(400, "bad_type")
 
     def _register(self, b: dict) -> dict:
@@ -666,14 +669,11 @@ class Desk:
             parts.append(self._part(n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day,
                                     prior, o, rows_used, quotes_by_n, stale))
         flag = None
-        told = sorted({d for p in parts if p["status"] == "draft" and p["range"] and p["intent"] != "whereabouts"
-                       and p["intent"] not in F.QUOTE_INTENTS for d in R.dates_of(p["range"])})
-        told = [d.isoformat() for d in told]
-        if told:
-            rng = {"from": told[0], "to": told[-1]}
+        rng = self.told_range(parts)
+        if rng:
             flag = store.flag(person, rng)
             if flag is None:
-                store.request_flag(person, rng)
+                store.request_flag(person, rng)        # refresh_flags redrafts the card when the day signer answers
         if r["owner_only"] and sub is None:
             risk.append({"code": "no_ai", "dates": [], "blocking": False})
         if flag and flag["obj"].get("flag"):
@@ -701,7 +701,7 @@ class Desk:
         body = None
         if parts and all(p["status"] == "draft" for p in parts):
             body = self.render_body(parse, None, policy, quotes_by_n, first_day, rows_used, rel, r)
-        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale)
+        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None)
         widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
@@ -714,6 +714,35 @@ class Desk:
                 "widen": widen, "risk": risk, "ready": reason == "ready", "ready_reason": reason,
                 "state": "open", "received_at": r["received_at"], "expires_at": r["expires_at"],
                 "heads": dict(st.heads), "export_seq": export_seq}
+
+    @staticmethod
+    def told_range(parts: list) -> dict | None:
+        """The days a card's drafted parts tell (not whereabouts, not quotes): the range its flag must cover."""
+        told = sorted({d for p in parts if p["status"] == "draft" and p.get("range") and p["intent"] != "whereabouts"
+                       and p["intent"] not in F.QUOTE_INTENTS for d in R.dates_of(p["range"])})
+        return {"from": told[0].isoformat(), "to": told[-1].isoformat()} if told else None
+
+    def fresh_flag(self, card: dict, store=None):
+        """The day signer's flag statement for the card's told days as the store holds it now, or None."""
+        rng = self.told_range(card["parts"])
+        if rng is None:
+            return None
+        store = store or ReleaseStore(self.dir, self.state().components, self.clock())
+        return store.flag(card["person"], rng)
+
+    def refresh_flags(self) -> int:
+        """Open cards still waiting for the flag statement desk-core asked for are redrafted as soon as the day signer
+        writes it, so the owner approves a complete card."""
+        store, n = None, 0
+        for x in self.db.q("SELECT id FROM asks WHERE state='open'"):
+            lc = self.load_card(x["id"])
+            if lc is None or lc[0].get("flag") is not None or self.told_range(lc[0]["parts"]) is None:
+                continue
+            store = store or ReleaseStore(self.dir, self.state().components, self.clock())
+            if self.fresh_flag(lc[0], store) is not None:
+                self.draft_and_sign(x["id"])
+                n += 1
+        return n
 
     def render_body(self, parse, adjust, policy, quotes_by_n, first_day, rows_used, rel, r) -> dict | None:
         """The body and preview the sender will render byte for byte, or None (no draft)."""
@@ -852,7 +881,7 @@ class Desk:
         return [q for _, _, q in scored[:3]]
 
     @staticmethod
-    def _ready_reason(parts, body, flag, first, dev, v, circle, stale) -> str:
+    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if not parts:
             return "owner_only"
@@ -865,6 +894,8 @@ class Desk:
             return "stale"
         if any(p["status"] != "draft" for p in parts) or body is None:
             return "no_draft"
+        if flag is None and told:
+            return "checking"                    # the day signer has not answered the flag request yet
         if flag is None or flag["obj"].get("flag"):
             return "blocking"
         if first:

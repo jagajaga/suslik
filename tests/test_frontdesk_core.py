@@ -10,6 +10,7 @@ import assertion as AS
 import chains as CH
 import compkey
 import core_decide as D
+import core_sched as S
 import proto as P
 from frontdesk_core_kit import HOST, NOW, Kit
 
@@ -149,12 +150,116 @@ def test_a_decision_queues_an_answer_and_forgets_the_question(kit):
     assert s == 200, out
     (res,) = out["results"]
     assert res["state"] == "queued" and res["slot_at"] >= NOW + 10 * 60_000
-    assert kit.desk.read_open(ask_id) is None
+    # the question stays (sealed in desk-open/) only until the slot has passed by the re-issue window
+    S.drop_sent(kit.desk, res["slot_at"] + D.REISSUE_WINDOW_MS - 1)
+    assert kit.desk.read_open(ask_id) is not None
+    S.drop_sent(kit.desk, res["slot_at"] + D.REISSUE_WINDOW_MS)
+    assert kit.desk.read_open(ask_id) is None and kit.desk.load_card(ask_id) is None
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "answer"]
     assert it["ask"] == ask_id and it["decision"]["C"] == P.commitment(signed["env"]).hex()
     assert len(it["rows"]) == 3 and all(r["by"] == "day-signer" for r in it["rows"])
     assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released WHERE ask_id=?", ask_id)["n"] == 1
+
+
+# ------------------------------------------------------------------------------------------------ a signer runs between
+
+def answers(kit, ask_id):
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    return [i["item"] for i in ob["items"] if i["item"].get("ask") == ask_id and i["item"]["type"] == "answer"]
+
+
+def test_a_card_waits_for_its_flag_and_is_redrafted_when_it_arrives(kit):
+    """No flag statement yet: the card is not ready ("checking"), approving it gives "changed" and never a queued
+    item; once the day signer answers, the open card is redrafted with the flag."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    ask_id, s, out = kit.ask()
+    kit.desk.process_pending()
+    card, _ = kit.card(ask_id)
+    assert card["flag"] is None and card["ready_reason"] == "checking"
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})     # the day signer answers before he approves
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "changed")
+    assert answers(kit, ask_id) == []
+    # a second ask waiting for its flag is redrafted as soon as the flag is written
+    second, s, out = kit.ask(text="And the 23rd?")
+    kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": "2027-01-23", "to": "2027-01-23"})])
+    kit.days(kit.person, "2027-01-23", 1)
+    kit.desk.process_pending()
+    assert kit.card(second)[0]["flag"] is None
+    kit.flag(kit.person, {"from": "2027-01-23", "to": "2027-01-23"})
+    assert kit.desk.refresh_flags() >= 1
+    card, _ = kit.card(second)
+    assert card["flag"]["obj"]["from"] == "2027-01-23" and card["ready_reason"] != "checking"
+
+
+def test_a_signer_run_that_changes_nothing_between_draft_and_approval_still_delivers(kit):
+    import sender as SND
+    ask_id = ready_ask(kit)
+    kit.release_run()                                     # a new export_seq; the same days, the same flag
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+    (it,) = answers(kit, ask_id)
+    res = SND.check_outbound(it, sender_state(kit, ask_id), SND.Ledger(), NOW)
+    assert res.ok, res.code
+
+
+def test_a_refusal_after_a_signer_run_reissues_the_same_decision(kit):
+    """The senders refuse an item whose slices a newer run superseded; desk-core fetches them again and re-queues
+    the owner's signed decision unchanged, a bounded number of times, and logs each."""
+    import sender as SND
+    ask_id = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    (old,) = answers(kit, ask_id)
+    kit.release_run()
+    state = sender_state(kit, ask_id)
+    code = SND.check_outbound(old, state, SND.Ledger(), NOW).code
+    assert code in D.FRESHNESS, code
+    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+    assert s == 200 and out["state"] == "reissued", out
+    new = answers(kit, ask_id)[-1]
+    assert new["decision"] == old["decision"] and new["rows"] != old["rows"]
+    res = SND.check_outbound(new, state, SND.Ledger(), NOW)
+    assert res.ok, res.code
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM audit WHERE ask_id=? AND kind='message.sent'", ask_id)["n"] == 1
+    for _ in range(D.MAX_REISSUES - 1):
+        s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+        assert out["state"] == "reissued"
+    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+    assert out["state"] == "changed"                       # the cap: the owner looks again instead
+    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": "ak_" + "A" * 16, "code": code},
+                      router=kit.gate)
+    assert out["state"] == "unknown"
+
+
+def test_a_signer_run_that_changes_the_days_puts_the_card_back_and_never_sends(kit):
+    ask_id = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    n = len(answers(kit, ask_id))
+    kit.days(kit.person, "2027-01-20", 3, state="free", at=NOW + 60_000)
+    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": "older_than_head"},
+                      router=kit.gate)
+    assert out["state"] == "changed", out
+    assert len(answers(kit, ask_id)) == n
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask_id)["state"] == "changed"
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released WHERE ask_id=?", ask_id)["n"] == 0
+    assert any(e["kind"] == "changed" for e in kit.desk.events_after(0))
+
+
+def test_a_reissue_whose_body_would_differ_goes_back_to_the_owner(kit):
+    """Same days, same flag, but the body would no longer be the one the owner signed (here his name changed)."""
+    ask_id = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    n = len(answers(kit, ask_id))
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "owner.name", "owner.name", {"name": "Alexander", "lang": "en"})]))
+    assert s == 200, out
+    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": "older_than_head"},
+                      router=kit.gate)
+    assert out["state"] == "changed", out
+    assert len(answers(kit, ask_id)) == n
 
 
 def sender_state(kit, ask_id):
@@ -482,7 +587,8 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     bad = json.loads(json.dumps(it))
     bad["rows"][0]["obj"]["state"] = "free"
     assert not SND.check_outbound(bad, state, ledger, NOW).ok
-    assert kit.desk.load_card(second) is None                 # decided: its open text is gone
+    S.drop_sent(kit.desk, NOW + 3600_000 + D.REISSUE_WINDOW_MS)
+    assert kit.desk.load_card(second) is None                 # decided and past the slot: its open text is gone
 
 
 def test_an_automatic_answer_falls_back_when_the_day_signer_holds_it(kit):

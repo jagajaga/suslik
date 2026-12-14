@@ -346,6 +346,11 @@ release objects:
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
   `about_other`, `other`, `owner_only`.
+- **The flag.** A card whose told days have no flag statement yet has `flag: null` and `ready_reason: "checking"`;
+  desk-core redrafts it as soon as the day signer writes the statement it asked for. At decision time the item's
+  flag (like its rows and manifest) is read from the store again; if what it says (`flag`, `auto`, `from`, `to`)
+  differs from the card's, or there is none, the decision answers `changed`. A decided link ask's text and card
+  stay in `desk-open/` until 15 minutes after its slot (for an undo or a re-issue), then go.
 - **Card words.** Risk lines and `ready_reason` are codes. The words for them, and for intents and precisions, are
   the app's (§15.2), from `vectors/words.json`.
 - **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.*`.
@@ -517,6 +522,13 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
 - **desk-core ← desk-gate** on `desk-core`:
   - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`;
+  - `POST /v1/inbound {type: "refused", ask, code}` when the senders' check refused a queued item. On a
+    freshness code (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core fetches the
+    rows, manifest and flag again and queues the same owner-signed decision (or automatic answer) at a new cursor,
+    with no new signature, while the body still renders to the signed `body_sha256` and `preview_sha256` (for an
+    automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
+    other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
+    owner gets the event `changed`. It answers `{ok, state: "reissued" | "changed" | "unknown"}`;
   - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.

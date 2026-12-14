@@ -22,6 +22,8 @@ def tick(desk: Desk) -> None:
         return
     now = desk.clock()
     _expire(desk, now)
+    desk.refresh_flags()
+    drop_sent(desk, now)
     v = desk.view()
     today = desk.today(desk.home_tz())
     for m in D.digest_moments(desk, today, v):
@@ -41,6 +43,14 @@ def tick(desk: Desk) -> None:
         desk.audit.sign_head(now)
         desk.db.set_meta(day_key, True)
         _prune(desk, now)
+
+
+def drop_sent(desk: Desk, now: int) -> None:
+    """A decided ask's clear text and card go once its slot has passed by the re-issue window (§7.6)."""
+    for r in desk.db.q("SELECT a.id FROM asks a JOIN decisions d ON d.ask = a.id WHERE a.state='decided' "
+                       "AND d.slot_at <= ? AND d.slot_at > ?", now - D.REISSUE_WINDOW_MS,
+                       now - D.REISSUE_WINDOW_MS - 2 * DAY_MS):
+        desk.drop_open(r["id"])
 
 
 def _expire(desk: Desk, now: int) -> None:
@@ -107,21 +117,20 @@ def auto_release(desk: Desk, release_at: int) -> list:
         rel = SND.release_state(st)
         switches = sorted({(rel.auto_on(circle, i) or {}).get("hash") for i in intents} - {None})
         mat = D.material(desk, None, desk.read_open(r["id"]), card)
-        if mat is None or len(switches) != len(set(intents)):
+        if mat is None or len(switches) != len(set(intents)) or D.flag_content(mat["flag"]) != D.flag_content(card["flag"]):
             fell.append({"ask": r["id"], "person": r["person"], "reason": "changed"})
             continue
         # sender.check_auto's item: the switches it relies on, the rows the body renders from, the manifest, the
         # "no flag" row and the proxy's parse; the sender renders the body itself, so no card goes with it
         item = {"type": "auto", "ask": r["id"], "switches": switches, "rows": list(mat["rows"].values()),
-                "manifest": mat["manifest"], "flag": card["flag"], "parse": card["parse"], "slot_at": release_at}
+                "manifest": mat["manifest"], "flag": mat["flag"], "parse": card["parse"], "slot_at": release_at}
         with desk.db.tx() as db:
-            db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
+            cur = db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
             db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), r["id"])
             db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
-                 "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", r["id"], "auto", "{}", "queued", release_at, desk.clock(),
-                 "auto", r["person"], json.dumps(sorted(set(intents))), 0)
+                 "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", r["id"], "auto", json.dumps({"cursor": cur}), "queued",
+                 release_at, desk.clock(), "auto", r["person"], json.dumps(sorted(set(intents))), 0)
         desk.audit.append("message.sent", r["person"], r["id"], {"auto": card["body"]["text"]}, now_ms=desk.clock())
-        desk.drop_open(r["id"])
         sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"]})
     day = desk.today(desk.home_tz()).isoformat()
     prev = desk.db.meta(f"auto_summary:{day}") or {"day": day, "sent": [], "fell_back": []}

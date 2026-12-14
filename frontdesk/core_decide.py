@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import unicodedata
 
 import chains as CH
@@ -168,6 +169,12 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
             desk.draft_and_sign(ask_id)
             desk.db.x("UPDATE asks SET state='open' WHERE id=?", ask_id)
             return res("changed", "changed")
+    # the day signer's flag statement as the store holds it now: its content (never the signed object, which every
+    # signer run re-signs at a new export_seq) must be the card's, and a card still waiting for one is never sent
+    if desk.told_range(card["parts"]) is not None and \
+            (card.get("flag") is None or flag_content(desk.fresh_flag(card)) != flag_content(card["flag"])):
+        desk.draft_and_sign(ask_id)
+        return res("changed", "changed")
     if v.askers.get(r["asker"]) is None or v.askers[r["asker"]].revoked:
         return res("refused", "recipient")
     slot = next_slot(desk, r["received_at"])
@@ -195,10 +202,107 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
                      json.dumps(values), item["slot_at"])
     texts = {"do": kind, "body": (sl.get("body") or {}).get("text") or (card.get("body") or {}).get("text")}
     desk.audit.append("owner.decided", r["person"], ask_id, texts, now_ms=desk.clock())
-    desk.drop_open(ask_id)
+    if group:
+        desk.drop_open(ask_id)
+    # a link answer's card stays until its slot has passed by REISSUE_WINDOW_MS (core_sched.drop_sent): an undo, or
+    # desk-gate's refusal of a stale slice, needs it
     with desk._wake:
         desk._wake.notify_all()
     return res("queued", None, item["slot_at"])
+
+
+# ------------------------------------------------------------------------------------------------ re-issue
+
+FRESHNESS = frozenset({"older_than_head", "stale", "below_heads_min", "no_head", "unknown_head"})
+MAX_REISSUES = 3
+REISSUE_WINDOW_MS = 15 * 60_000
+_CODE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
+
+
+def refused(desk: Desk, b: dict) -> dict:
+    """desk-gate's {type: "refused", ask, code}: the senders' check refused a queued item. A stale slice (a signer ran
+    since) is fetched again and the same owner-signed decision re-queued, only while the body still renders to what
+    he signed; anything else, or more than MAX_REISSUES times, puts the card back in front of him as "changed"."""
+    ask_id, code = b.get("ask"), b.get("code")
+    if not isinstance(ask_id, str) or not re.match(r"^ak_[A-Z2-7]{16}$", ask_id) or not isinstance(code, str) \
+            or not _CODE.match(code):
+        raise HttpError(400, "bad_refusal")
+    r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='decided'", ask_id)
+    d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state='queued'", ask_id)
+    if r is None or d is None or channel_of(r) != "link":
+        return {"ok": True, "state": "unknown"}
+    payload = json.loads(d["payload"] or "{}")
+    n = int(payload.get("reissued") or 0)
+    row = desk.db.one("SELECT item FROM outbound WHERE cursor=?", payload.get("cursor")) \
+        if isinstance(payload.get("cursor"), int) else None
+    lc = desk.load_card(ask_id)
+    item = None
+    if code in FRESHNESS and n < MAX_REISSUES and row is not None and lc is not None:
+        item = _rematerialise(desk, r, lc[0], json.loads(row["item"]))
+    if item is None:
+        _back_to_owner(desk, r)
+        return {"ok": True, "state": "changed"}
+    with desk.db.tx() as db:
+        cur = db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
+        db.x("UPDATE decisions SET payload=? WHERE ask=?", json.dumps({**payload, "cursor": cur, "reissued": n + 1}),
+             ask_id)
+    desk.audit.append("message.sent", r["person"], ask_id, {"reissue": n + 1, "code": code}, now_ms=desk.clock())
+    return {"ok": True, "state": "reissued"}
+
+
+def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
+    """The refused item with its rows, manifest and flag fetched again, or None if what the owner signed (the body
+    and preview hashes; for an automatic answer, the switches and the body) would no longer come out of them."""
+    fresh = desk.fresh_flag(card)
+    if desk.told_range(card["parts"]) is not None and \
+            (fresh is None or flag_content(fresh) != flag_content(card.get("flag"))):
+        return None
+    if item.get("type") == "answer":
+        sl = item["decision"]["sender"]["leaf"]
+        if sl["kind"] != "template":
+            return {**item, "flag": fresh}
+        mat = material(desk, r, None, card)
+        if mat is None:
+            return None
+        b = desk.render_body(mat["parse"], sl.get("parts"), mat["policy"], mat["quotes"], mat["first_day"],
+                             mat["rows"], mat["rel"], r)
+        if b is None:
+            return None
+        text, prev = b["text"], b["preview"]
+        if sl.get("body") is not None:
+            text, prev = R.with_sentence(text, sl["body"]["text"]), R.with_sentence(prev, sl["body"]["text"])
+        if body_sha256(text) != sl["body_sha256"] or body_sha256(prev) != sl["preview_sha256"]:
+            return None
+        return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],
+                "quotes": mat["quotes"]}
+    if item.get("type") == "auto":
+        mat = material(desk, r, None, card)
+        if mat is None or (mat["flag"] or {}).get("obj", {}).get("auto") is not True:
+            return None
+        circle = desk.view().circle_of(card["person"])
+        switches = sorted({(mat["rel"].auto_on(circle, p["intent"]) or {}).get("hash") for p in card["parts"]}
+                          - {None})
+        b = desk.render_body(mat["parse"], None, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
+                             mat["rel"], r)
+        if switches != item["switches"] or b is None or b["text"] != (card.get("body") or {}).get("text"):
+            return None
+        return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"]}
+    return None
+
+
+def _back_to_owner(desk: Desk, r) -> None:
+    """The decision is void: the ask is open again with a fresh card, and the owner is told to look again."""
+    with desk.db.tx() as db:
+        db.x("UPDATE decisions SET state='changed' WHERE ask=?", r["id"])
+        db.x("DELETE FROM released WHERE ask_id=?", r["id"])
+        db.x("UPDATE asks SET state='open', decided_at=NULL WHERE id=?", r["id"])
+    desk.draft_and_sign(r["id"])
+    desk.event("changed", f"changed:{r['id']}:{desk.clock()}", through_quiet=False)
+
+
+def flag_content(f) -> tuple | None:
+    """What a flag statement says (flag, auto, from, to), whatever run signed it."""
+    return None if f is None else tuple(f["obj"].get(k) for k in ("flag", "auto", "from", "to"))
 
 
 def material(desk: Desk, r, o, card: dict) -> dict | None:
@@ -235,7 +339,8 @@ def material(desk: Desk, r, o, card: dict) -> dict | None:
             return None
         rows[tid] = t
     return {"parse": parse, "policy": rel.policy_for(card["person"], card["ask"]), "quotes": quotes,
-            "first_day": manifest["obj"]["from"], "rows": rows, "manifest": manifest, "rel": rel}
+            "first_day": manifest["obj"]["from"], "rows": rows, "manifest": manifest, "rel": rel,
+            "flag": desk.fresh_flag(card, store)}
 
 
 def _answer_item(desk, env, s, page, signed, card, o, slot, checked) -> dict:
@@ -250,7 +355,7 @@ def _answer_item(desk, env, s, page, signed, card, o, slot, checked) -> dict:
     with_verdict = s["leaf"]["kind"] == "owner" or s["leaf"].get("body") is not None
     return {"type": "answer", "ask": card["ask"], "decision": dec,
             "rows": list(mat["rows"].values()) if mat else [], "manifest": mat["manifest"] if mat else None,
-            "flag": card.get("flag"), "parse": card.get("parse"),
+            "flag": mat["flag"] if mat else desk.fresh_flag(card), "parse": card.get("parse"),
             "verdict": json.loads(chk["verdict"]) if chk and chk["verdict"] and with_verdict else None,
             "quotes": mat["quotes"] if mat else {}, "slot_at": slot,
             "_rows_obj": {k: x["obj"] for k, x in (mat["rows"] if mat else {}).items()}}
