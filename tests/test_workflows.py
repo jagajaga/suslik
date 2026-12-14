@@ -85,7 +85,9 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                        # contents: write only to turn an upstream pre-release into the stable (latest) release
                        "promote.yml": {"promote": {"contents"}},
                        # the upstream build of a green main: what release-draft.yml, which it calls, needs
-                       "test.yml": {"upstream": {"contents", "packages", "id-token", "attestations"}},
+                       "test.yml": {"upstream": {"contents", "packages", "id-token", "attestations"},
+                                    # the upstream build's images, pushed by digest while the tests run
+                                    "upstream-images": {"packages", "id-token", "attestations"}},
                        # the experimental channel (docs/CHANNELS.md): the scratch merge branch, the tests on it and an
                        # issue when main conflicts; the fast forward of experimental; images.yml's build (its images by
                        # digest); the pre-release exp-N
@@ -238,7 +240,10 @@ def test_a_full_release_pins_its_images_and_a_pre_release_does_not():
     assets = wf["jobs"]["assets"]
     # the images, the Telegram tools and the gate are built side by side; the assets job waits for all three
     assert assets["needs"] == ["images", "tools", "gate"]
-    assert "(needs.images.result == 'success' || (needs.images.result == 'skipped' && inputs.prerelease))" in assets["if"]
+    assert ("(needs.images.result == 'success' || (needs.images.result == 'skipped' && (inputs.prerelease || inputs.prebuilt)))"
+            in assets["if"])
+    # test.yml's upstream build had its images built in the same run (upstream-images): they are not built again
+    assert "!inputs.prebuilt" in images["if"] and wf["on"]["workflow_call"]["inputs"]["prebuilt"]["default"] is False
     assert assets["if"].endswith("&& needs.tools.result == 'success' && needs.gate.result == 'success'")
     assert "needs" not in wf["jobs"]["tools"] and "needs" not in wf["jobs"]["gate"]
     steps = {s.get("name"): s for s in assets["steps"]}
@@ -261,7 +266,7 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
             # release-draft.yml grants it only to the job that calls images.yml; test.yml only to the job that
             # calls release-draft.yml (the upstream build of a green main)
             jobs = {j for j, spec in _load(name)["jobs"].items() if "packages" in spec.get("permissions", {})}
-            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream"},
+            assert jobs == {"release-draft.yml": {"images"}, "test.yml": {"upstream", "upstream-images"},
                             "experimental.yml": {"images"}}.get(name, set()), name
     assert _load("test.yml")["jobs"]["upstream"]["uses"] == "./.github/workflows/release-draft.yml"
     exp = _load("experimental.yml")["jobs"]["images"]
@@ -455,10 +460,15 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     jobs = wf["jobs"]
     verdict = jobs["verdict"]
     assert verdict["name"] == "CI verdict" and verdict["if"] == GUARD + " && always()"
-    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream"}
-    # the upstream build: only after a green verdict of a push to main, one at a time, never for a pull request
-    up = jobs["upstream"]
-    assert up["needs"] == "verdict" and "needs.verdict.result == 'success'" in up["if"]
+    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream", "upstream-images"}
+    # the upstream build: only after a green verdict of a push to main, one at a time, never for a pull request; its
+    # images were built and pushed by digest while the tests ran (upstream-images), for the same version
+    up, ui = jobs["upstream"], jobs["upstream-images"]
+    assert up["needs"] == ["verdict", "upstream-images"] and "needs.verdict.result == 'success'" in up["if"]
+    assert up["if"].endswith("&& needs.upstream-images.result == 'success'") and up["with"]["prebuilt"] is True
+    assert ui["uses"] == "./.github/workflows/images.yml" and "needs" not in ui
+    assert ui["if"] == "github.repository_owner == 'jagajaga' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert ui["with"] == {"release": "v" + up["with"]["version"], "cached": True}
     assert "github.event_name == 'push'" in up["if"] and "refs/heads/main" in up["if"]
     # a newer green push cancels an older upstream build; always(), or a skipped job anywhere in the chain skips it
     assert up["with"]["upstream"] is True and up["concurrency"]["cancel-in-progress"] is True
@@ -742,13 +752,15 @@ def test_the_sweep_is_the_backstop_every_2_h_without_the_enable_switch():
 def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads_nothing():
     wf, text = _load("release-draft.yml"), _text("release-draft.yml")
     assert set(wf["on"]) == {"workflow_dispatch", "workflow_call"}      # no push, no pull_request
-    assert set(wf["on"]["workflow_dispatch"]["inputs"]) == set(wf["on"]["workflow_call"]["inputs"]) == {"version", "prerelease", "upstream"}
+    assert set(wf["on"]["workflow_dispatch"]["inputs"]) == {"version", "prerelease", "upstream"}
+    # only test.yml, whose upstream-images job pushed the images in the same run, says they are prebuilt; by hand never
+    assert set(wf["on"]["workflow_call"]["inputs"]) == {"version", "prerelease", "upstream", "prebuilt"}
     assert wf["on"]["workflow_dispatch"]["inputs"]["upstream"]["default"] is False
     assert wf["on"]["workflow_dispatch"]["inputs"]["prerelease"]["default"] is False
     # the only artifacts: the tools and the gate, handed to the assets job of the same run for a day; the release's
     # own files never pass through one (the assets job builds them, checks them and uploads them to the draft)
     uploads = [(j, s["with"]) for j, s in _steps(wf) if "upload-artifact" in s.get("uses", "")]
-    assert uploads == [("tools", {"name": "release-telegram-tools", "path": "${{ runner.temp }}/telegram-tools/",
+    assert uploads == [("tools", {"name": "release-telegram-tools", "path": "${{ runner.temp }}/telegram-tools-cache/",
                                   "if-no-files-found": "error", "retention-days": 1}),
                        ("gate", {"name": "release-gate", "path": "${{ runner.temp }}/gate/",
                                  "if-no-files-found": "error", "retention-days": 1})]
@@ -787,7 +799,6 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     # the Telegram backup's Go tools: built once by the script CI's go job runs, given to release-assets.sh, attached
     tools = _step(wf, "Build the Telegram backup's Go tools (both architectures, reproducibly)")["run"]
     assert 'telegram-backup/tools/release-build.sh "$RUNNER_TEMP/telegram-tools"' in tools
-    assert _step(wf, "The Telegram tools")["with"] == {"name": "release-telegram-tools", "path": "${{ runner.temp }}/telegram-tools"}
     assert _step(wf, "Build setup.sh, the tarball and SHA256SUMS")["env"] == {"TELEGRAM_TOOLS": "${{ runner.temp }}/telegram-tools"}
     assert '[ -d "${TELEGRAM_TOOLS:-}" ] || {' in build
     assert "files=(dist/SHA256SUMS dist/*-linux-amd64 dist/*-linux-arm64)" in upload
@@ -812,7 +823,7 @@ def test_the_release_draft_builds_the_assets_once_by_hand_and_publishing_uploads
     assert made["id"] == "draft" and made["run"].index('echo "made=true" >> "$GITHUB_OUTPUT"') < made["run"].index("gh release create")
     assert 'gh release delete "v$VERSION" --yes' in drop["run"] and "--cleanup-tag" not in drop["run"]
     names = [s.get("name", s.get("uses", "")) for s in job["steps"]]
-    order = ["The images' digests", "The images' inputs", "images.lock", "The Telegram tools",
+    order = ["The images' digests", "The images' inputs", "images.lock", "The Telegram tools are the bytes that were built",
              "Build setup.sh, the tarball and SHA256SUMS", "The gate", "Notes", "Verify SHA256SUMS of the tarball and setup.sh",
              "Create the release as a draft, with the tarball and setup.sh", "Build the page", "Verify SHA256SUMS",
              "Upload the page, the Telegram tools and SHA256SUMS to the draft", "The draft holds exactly what SHA256SUMS lists",
@@ -903,18 +914,32 @@ def test_the_telegram_tools_are_reused_only_from_the_same_sources():
     key = next(s for s in steps if s.get("id") == "key")["run"]
     assert "$(git rev-parse HEAD:telegram-backup/tools)" in key
     assert "grep -E '^FROM --platform=.BUILDPLATFORM golang:' telegram-backup/Dockerfile" in key
+    # the tools job only asks whether they are there; the assets job restores them itself (117 MB through an artifact
+    # cost a minute and a half)
     restore = next(s for s in steps if s.get("id") == "cache")
     assert restore["uses"].startswith("actions/cache/restore@") and restore["if"] == "inputs.upstream"
-    assert restore["with"] == {"path": "${{ runner.temp }}/telegram-tools-cache", "key": "${{ steps.key.outputs.key }}"}
+    where = {"path": "${{ runner.temp }}/telegram-tools-cache", "key": "${{ steps.key.outputs.key }}"}
+    assert restore["with"] == {**where, "lookup-only": True}
     build = _step(wf, "Build the Telegram backup's Go tools (both architectures, reproducibly)")
     assert build["if"] == "steps.cache.outputs.cache-hit != 'true'"
     assert "sha256sum -- *-linux-* > SHA256SUMS" in build["run"]
     save = next(s for s in steps if str(s.get("uses", "")).startswith("actions/cache/save@"))
-    assert save["if"] == build["if"] and save["with"] == restore["with"]
-    reused = _step(wf, "The reused tools are the bytes that were built")
-    assert reused["if"] == "steps.cache.outputs.cache-hit == 'true'" and "sha256sum -c SHA256SUMS" in reused["run"]
-    names = [s.get("name") for s in steps]
-    assert names.index(reused["name"]) < names.index("Hand the tools to the assets job")
+    hand = _step(wf, "Hand the tools to the assets job")
+    assert save["if"] == hand["if"] == build["if"] and save["with"] == where
+    assert hand["with"]["path"] == "${{ runner.temp }}/telegram-tools-cache/"          # the tools and their sums
+    outputs = wf["jobs"]["tools"]["outputs"]
+    assert outputs == {"key": "${{ steps.key.outputs.key }}", "reused": "${{ steps.cache.outputs.cache-hit == 'true' }}"}
+    # the assets job: the cached tools when they were reused (a miss fails the run), else this run's, then the sums
+    assets = wf["jobs"]["assets"]["steps"]
+    cached = _step(wf, "The Telegram tools of an earlier build")
+    assert cached["if"] == "needs.tools.outputs.reused == 'true'" and cached["with"] == {
+        "path": "${{ runner.temp }}/telegram-tools-cache", "key": "${{ needs.tools.outputs.key }}", "fail-on-cache-miss": True}
+    built = _step(wf, "The Telegram tools built in this run")
+    assert built["if"] == "needs.tools.outputs.reused != 'true'" and built["with"]["name"] == "release-telegram-tools"
+    check = _step(wf, "The Telegram tools are the bytes that were built")
+    assert "sha256sum -c SHA256SUMS" in check["run"] and "if" not in check
+    assert assets.index(cached) < assets.index(check) and assets.index(built) < assets.index(check)
+    assert assets.index(check) < assets.index(_step(wf, "Build setup.sh, the tarball and SHA256SUMS"))
 
 
 def test_release_yml_never_touches_assets_or_the_state_of_an_existing_release():
@@ -1066,16 +1091,18 @@ def test_a_pull_requests_full_browsers_run_never_stands_aside():
 # own `gate`; release-draft.yml, called by the upstream job, once uploaded one of the same name and would have failed).
 def test_no_two_jobs_of_one_run_upload_an_artifact_of_the_same_name():
     def tree(name):
-        out = [name]
+        # each workflow once: test.yml calls images.yml twice (upstream-images, and release-draft.yml's images job, which
+        # its upstream build skips: prebuilt), and only one of the two calls runs it
+        out = {name}
         for job in _load(name)["jobs"].values():
             uses = job.get("uses", "")
             if uses.startswith("./.github/workflows/"):
-                out += tree(os.path.basename(uses))
+                out |= tree(os.path.basename(uses))
         return out
 
     for top in NAMES:
         names = []
-        for wf in tree(top):
+        for wf in sorted(tree(top)):
             for _job, step in _steps(_load(wf)):
                 if "actions/upload-artifact@" in step.get("uses", ""):
                     # a name with an expression counts by its fixed prefix (digest-<image>, scan-<image>)

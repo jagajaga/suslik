@@ -43,7 +43,7 @@ alone runs no unit test, only its own tests and a look at it in Chromium at thre
 | | every screen of the setup page, at every width; `scripts/pins.py verify` (did a pinned tag move upstream?) | nightly |
 | `install.yml` | `make e2e` | from `test.yml` (above) |
 | | `make e2e-full` | nightly, and on a release tag |
-| `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | pushes to `main` that touch an image, nightly, release tags |
+| `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | called by `test.yml` on every push to `main` (the changed images of its upstream build, while the tests run), nightly, release tags |
 | `release-draft.yml` | builds every asset of a release once (the gate, the setup page, the server tarball, `setup.sh`, `SHA256SUMS`) and publishes a pre-release or leaves a draft | by hand |
 | `release.yml` | the release notes from the commit subjects; never touches assets | a tag `vX.Y.Z` |
 | `setup-e2e.yml` | the setup page for real, in a dedicated cloud test project (`tests/setup-e2e/`) | on a schedule and by hand, from `main`, in the `setup-e2e` environment |
@@ -157,7 +157,8 @@ and the recipe (`images.yml`, the scan and its gate). Each release that publishe
 `images.inputs` beside `images.lock`, one `<name> <hash> <built>` line per image. The next build
 reuses the digest of the newest published release of its kind when the hash is the same, the digest
 is less than a week old and the registry still serves it, and builds, scans and pushes the rest in
-parallel. A release by hand reuses nothing and builds every image from scratch. In the same way an
+parallel. For an upstream build this happens while the tests run (`test.yml`'s `upstream-images`
+job); after a green verdict only the release itself is made. A release by hand reuses nothing and builds every image from scratch. In the same way an
 upstream build reuses the Telegram tools and the setup page's gate (`gate.wasm`,
 `connect-src.txt`) that an earlier build made from the same `telegram-backup/tools` and
 `setup/gate` trees (the Actions cache). The tarball, `setup.sh` and the page are built for every
