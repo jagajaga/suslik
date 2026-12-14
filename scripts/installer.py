@@ -774,6 +774,14 @@ MODULES: dict[str, dict] = {
                 "(install-cli, ./install module login logins, scripts/logins check); ./install doctor logins checks "
                 "it. Read docs/modules/logins.md before scripts/logins enable",
     },
+    "federation": {
+        "what": "Suslik to Suslik: connected Susliks ask yours and get the answers you approve, end to end "
+                "encrypted (MLS); your root key stays in fed-signer, which has no network",
+        "secrets": [], "requires": ["circles"],
+        "next": "Pair from the app: Connected Susliks, then the other owner scans your code or you both compare the "
+                "safety number. FEDERATION_PUBLIC_NAME gives it a host name of its own; empty, peers reach "
+                "/federation/v1/ on SUSLIK_PUBLIC_NAME. Read docs/modules/federation.md first",
+    },
 }
 
 
@@ -829,6 +837,9 @@ STATES: dict[str, tuple[str, str]] = {
     "logins": ("experimental", "never run by the test: proven on the first host only, with fake password managers "
                                "and a test site. Filling logins needs the older layout for now: here the module "
                                "sets the password manager up and checks it, and scripts/logins enable refuses"),
+    "federation": ("experimental", "never run by the test between two real hosts: two Susliks end to end, MLS's "
+                                   "RFC 9420 vectors and the adversarial cases run in CI (the federation workflow); "
+                                   "pair one test Suslik before anyone real"),
 }
 
 
