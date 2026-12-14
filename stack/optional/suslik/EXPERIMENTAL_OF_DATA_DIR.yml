@@ -40,6 +40,10 @@ services:
     cpus: 2
 
   graph-tools:
+    environment:
+      # The copy's gate (graph-tools/sealed_copy.py): nothing is read from this graph until a pass has deleted the
+      # sealed items from it (in memory) and marked it, after every load (scripts/experimental.py refresh-graph).
+      GRAPH_READ_ONLY_COPY: "1"
     volumes:
       - ${EXPERIMENTAL_OF_DATA_DIR:?}/home/.local/state/suslik/roster:/roster:ro
       - ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry:/people-db:ro
@@ -67,8 +71,9 @@ services:
   keyring:
     oom_score_adj: 1000
 
-  # contour-seal (scripts/experimental.py seal): copy and check only. The graph here is the main instance's snapshot,
-  # read-only: nothing is ever deleted or re-encrypted in it, and graph-tools masks the sealed items instead.
+  # contour-seal (scripts/experimental.py seal, and --prune after each load): seals and checks, and never --delete.
+  # The graph here is the main instance's snapshot, in this Memgraph's memory only: each pass then deletes every sealed
+  # item from that copy (graph-tools/sealed_copy.py), so it answers as the main instance does.
   contour-seal:
     environment:
       GRAPH_READ_ONLY_COPY: "1"

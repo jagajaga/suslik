@@ -1235,6 +1235,9 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
         assert flag in flags, flag
     assert svcs["memgraph"]["volumes"] == ["${EXPERIMENTAL_OF_DATA_DIR:?}/memgraph/data/snapshots:/var/lib/memgraph/snapshots:ro"]
     assert svcs["suslik-gateway"]["environment"]["SUSLIK_APP_CHANNEL"] == "experimental"
+    # the copy's gate (graph-tools/sealed_copy.py) and its pass: nothing is served until the sealed items are gone
+    assert svcs["graph-tools"]["environment"]["GRAPH_READ_ONLY_COPY"] == "1"
+    assert svcs["contour-seal"]["environment"]["GRAPH_READ_ONLY_COPY"] == "1"
     assert set(piece) == {"services", "x-off"} and f"`{EXPERIMENTAL}`" in SUSLIK_DOC and _example_value(EXPERIMENTAL) == ""
 
 

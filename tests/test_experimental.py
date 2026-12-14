@@ -208,3 +208,47 @@ def test_ship_copies_images_only_to_another_docker(monkeypatch):
 def test_docker_id_is_empty_when_docker_does_not_answer(monkeypatch):
     monkeypatch.setattr(exp.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, "", "no"))
     assert exp.docker_id(None) == "" and exp.docker_id("host") == ""
+
+
+# ── after each load: the sealed items out of the copy, before graph-tools serves it (graph-tools/sealed_copy.py) ──
+RO = [{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH, "RW": False}, {"Destination": "/var/lib/memgraph", "RW": True}]
+
+
+class _Stack:
+    def __init__(self, prune_rc=0):
+        self.calls, self.prune_rc = [], prune_rc
+
+    def __call__(self, *args, check=True, capture=False):
+        self.calls.append(args)
+        rc = self.prune_rc if "--prune" in args else 0
+        return subprocess.CompletedProcess(list(args), rc, "", "")
+
+
+def test_graph_tools_starts_only_after_the_pass_over_the_sealed_items():
+    st = _Stack()
+    assert exp.serve_after_load(runner=st, mounts=RO) is None
+    assert st.calls == [("run", "--rm", "--no-deps", "contour-seal", "--prune"), ("up", "-d", "--no-deps", "graph-tools")]
+
+
+@pytest.mark.parametrize("mounts", [[{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH, "RW": True}], [],
+                                    [{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH}], RO + RO[:1]])
+def test_a_snapshot_directory_that_is_not_read_only_stops_it_before_anything_runs(mounts):
+    st = _Stack()
+    assert exp.serve_after_load(runner=st, mounts=mounts) is not None
+    assert st.calls == []
+
+
+def test_a_failed_pass_leaves_graph_tools_stopped():
+    st = _Stack(prune_rc=1)
+    assert "failed" in exp.serve_after_load(runner=st, mounts=RO)
+    assert st.calls == [("run", "--rm", "--no-deps", "contour-seal", "--prune")]
+
+
+def test_every_reload_goes_through_the_pass():
+    """refresh-graph starts graph-tools only through serve_after_load, after Memgraph has loaded the snapshot."""
+    import inspect
+    src = inspect.getsource(exp.refresh_graph)
+    assert "serve_after_load()" in src and '"graph-tools"' not in src.split("serve_after_load()")[1]
+    assert src.index('stack("up", "-d", "--no-deps", "memgraph")') < src.index("serve_after_load()")
+    whole = open(os.path.join(ROOT, "scripts", "experimental.py"), encoding="utf-8").read()
+    assert whole.count('"up", "-d", "--no-deps", "graph-tools"') == 1

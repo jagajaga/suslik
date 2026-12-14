@@ -16,7 +16,9 @@ One pass:
    that does not match stops the pass before anything is deleted.
 4. **Delete** (only with --delete, and never on an instance whose graph is a read-only copy: GRAPH_READ_ONLY_COPY=1,
    the experimental instance): the checked items are deleted from the main graph. Until this step, `--undo` drops the
-   sealed copies and nothing else changed. There graph-tools masks every sealed item instead (sealed_store.Reader).
+   sealed copies and nothing else changed. On a read-only copy every pass ends instead with sealed_copy.run_pass,
+   which deletes every sealed item from the copy, in that Memgraph's memory only, and blanks or deletes the entities
+   they touched (sealed_copy.py); `--prune` runs that alone (scripts/experimental.py refresh-graph, after each reload).
 
 `--rewrap` (after `krcli rotate`): every envelope re-wrapped to its contours' current keys; then `krcli retire`.
 
@@ -33,6 +35,7 @@ import sys
 import time
 
 import contours as C
+import sealed_copy as SC
 import sealed_store as S
 
 BATCH = 200
@@ -139,6 +142,8 @@ class Sealer:
             store.abandon()
             raise
         self._status(stats)
+        if read_only_copy():
+            stats["pruned"] = SC.run_pass(os.path.join(self.dir, "sealed"), self.graph.driver)["items"]
         return stats
 
     def _pass(self, store, defs, delete, undo, rewrap) -> dict:
@@ -243,8 +248,23 @@ def main(argv=None) -> int:
     ap.add_argument("--delete", action="store_true", help="also delete the checked items from the main graph")
     ap.add_argument("--undo", action="store_true", help="drop sealed copies not yet deleted from the graph")
     ap.add_argument("--rewrap", action="store_true", help="re-wrap every envelope to the current keys")
+    ap.add_argument("--prune", action="store_true",
+                    help="on a read-only copy only: delete every sealed item from it (in memory) and mark it clean")
     a = ap.parse_args(argv)
     circles = os.environ.get("CIRCLES_DIR", "/circles")
+    if a.prune:
+        if not read_only_copy():
+            log("--prune is for a read-only copy only; the main graph's items are deleted by --delete")
+            return 2
+        try:
+            got = SC.run_pass(os.path.join(circles, "sealed"), Graph().driver)
+        except Exception as e:  # noqa: BLE001 - any failure leaves the copy unmarked: graph-tools serves nothing
+            log(f"prune failed: {type(e).__name__}: {e}")
+            return 1
+        log(f"pruned the copy: {got['items']} sealed items, {got['edge']} facts and {got['episode']} conversations "
+            f"deleted; {got['blanked']} entities blanked, {got['dropped']} deleted"
+            + (f"; {got['unknown']} sealed items not in the copy, so every entity was blanked" if got["unknown"] else ""))
+        return 0
     import keyring_client as KC
     kr = KC.Client()
     if not kr.available:
@@ -252,7 +272,7 @@ def main(argv=None) -> int:
         return 0
     try:
         stats = Sealer(circles, Graph(), kr).run(delete=a.delete, undo=a.undo, rewrap=a.rewrap)
-    except (SealError, KC.Unavailable) as e:
+    except (SealError, KC.Unavailable, SC.NotClean) as e:
         log(str(e))
         return 1
     log(" ".join(f"{k} {v}" for k, v in stats.items()))

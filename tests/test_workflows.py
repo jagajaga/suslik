@@ -379,17 +379,28 @@ def test_only_the_shard_holding_the_graph_tests_starts_the_scratch_graph():
     assert names.index(decide["name"]) < names.index("Start a scratch Memgraph")
     assert next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")["if"] == "steps.graph.outputs.need == 'true'"
     script = decide["run"].split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit("PY", 1)[0]
-    for total in (3, 4):
+    spec = importlib.util.spec_from_file_location("conftest_for_workflows", os.path.join(ROOT, "tests", "conftest.py"))
+    conftest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest)
+    # the test files that read the scratch graph's address (test_people_graph.py, the read-only copy's route tests
+    # and their mutants): their shards, and only theirs, start one
+    readers = []
+    for name in sorted(os.listdir(os.path.join(ROOT, "tests"))):
+        if name.startswith("test_") and name.endswith(".py"):
+            with open(os.path.join(ROOT, "tests", name), encoding="utf-8") as f:
+                if re.search(r'^\w+ = os\.environ\.get\("PEOPLE_GRAPH_TEST_BOLT"\)', f.read(), re.M):
+                    readers.append(f"tests/{name}")
+    assert "tests/test_people_graph.py" in readers and "tests/test_sealed_copy_routes.py" in readers
+    for total in (3, 4, 8):
         said = []
         for index in range(1, total + 1):
             r = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True,
                                env={**os.environ, "PYTEST_SHARD": f"{index}/{total}"})
             said.append(r.stdout.strip())
-        assert said.count("need=true") == 1 and said.count("need=false") == total - 1, said
-        spec = importlib.util.spec_from_file_location("conftest_for_workflows", os.path.join(ROOT, "tests", "conftest.py"))
-        conftest = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(conftest)
-        assert said[conftest.shard_of("tests/test_people_graph.py", total) - 1] == "need=true", said
+        holding = {conftest.shard_of(f, total) for f in readers}
+        assert said == ["need=true" if i in holding else "need=false" for i in range(1, total + 1)], (said, holding)
+        if total > len(readers):                            # a shard without the graph tests starts none
+            assert "need=false" in said, said
 
 
 def test_dependabot_covers_every_place_a_pin_lives():

@@ -227,6 +227,9 @@ def sealed_lines(terms, profile: Profile, view: View, keyring=None, limit: int =
 
 # ── the tools ────────────────────────────────────────────────────────────────────────────────────────────────────
 FILTER, DENY, VERIFY = "filter", "deny", "verify"
+# server.py on a read-only copy: sealed_copy.Gate.check, raising while the copy may not be read
+copy_gate = None
+COPY_REFUSAL = "Your memory is being prepared after its nightly reload. Try again in a few minutes."
 REFUSAL = ("This tool is not available in this task: Suslik limits what your memory tools show while a task reads "
            "outside content (mail, web pages, forwarded messages). The owner can widen it in Settings.")
 
@@ -242,6 +245,12 @@ def guard(name: str, mode: str, view_factory=View, take_fn=None, fallback=None):
         @functools.wraps(fn)
         def wrapper(*a, **kw):
             args = dict(sig.bind(*a, **kw).arguments)
+            if copy_gate is not None:
+                try:
+                    copy_gate()
+                except Exception as e:  # noqa: BLE001 - not clean, or cannot tell: nothing is read
+                    print(f"profiles: {name}: the copy is not ready ({type(e).__name__})", file=sys.stderr)
+                    return {"ok": False, "error": COPY_REFUSAL} if returns_dict else COPY_REFUSAL
             view = view_factory()
             if enforced():
                 try:

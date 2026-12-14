@@ -35,7 +35,11 @@
   "/srv/bot/bot-data/backups/restic-cache",
   "/srv/bot/data/memgraph",
   "*.lock",
-  ".~lock.*"
+  ".~lock.*",
+  "/srv/bot/data/circles/keyring/master.key*",
+  "/srv/bot/data/circles/keyring-sock",
+  "/srv/bot/data/circles/keys/keyring",
+  "/srv/bot/data/circles/marks/keyring"
  ],
  "samples": [
   [
@@ -76,7 +80,9 @@
   "/home/example/meetings/data",
   "/srv/bot/telegram-backup",
   "/srv/bot/whatsapp-importer-data",
-  "/srv/bot/bot-data"
+  "/srv/bot/bot-data",
+  "/srv/bot/data/circles/keyring",
+  "/srv/bot/data/circles/sealed"
  ],
  "writer_jobs": [
   "telegram-incremental",

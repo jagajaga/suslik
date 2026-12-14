@@ -635,6 +635,9 @@ class Graphs:
         self._queued: set = set()
         self._asked: dict = {}                  # (view, query) -> when the apps last asked (monotonic)
         self._tl = threading.local()
+        # () -> what changes when the graph under these caches is replaced, raising while it may not be read
+        # (server.py: sealed_copy.Gate.check on a read-only copy). Every cached answer is dropped when it changes.
+        self.epoch = None
 
     # ── who actually shares a place with whom (evidence.py) ───────────────────────────────────────
     def contexts(self) -> _ev.Contexts:
@@ -892,12 +895,16 @@ class Graphs:
         """`build()`'s value, kept for `ttl` seconds. Past that, with the background worker on (start_background), a
         request gets the old value at once and the worker builds a new one; without it (tests, tools), or for a value
         never built, the caller builds it. One build per key at a time: concurrent callers wait for the same build."""
+        epoch = self.epoch() if self.__dict__.get("epoch") is not None else None   # raises: nothing is read
         gone = self._not_people()
         tl = self.__dict__.setdefault("_tl", threading.local())
         flights = self.__dict__.setdefault("_flights", {})
         with self._lock:
+            if self._cache.get("_epoch") != epoch:         # another graph: nothing cached from the last one is kept
+                self._meeting_ids, self._names, self._totals = None, {}, {}
+                self._cache = {"_not_people": gone, "_epoch": epoch}
             if self._cache.get("_not_people") != gone:   # the owner marked or unmarked a "person": every view changes
-                self._cache = {"_not_people": gone}
+                self._cache = {"_not_people": gone, "_epoch": epoch}
             hit = self._cache.get(key)
             if hit and time.monotonic() - hit[0] < ttl:
                 tl.built = hit[0]               # the outermost call returns last: its time is the answer's

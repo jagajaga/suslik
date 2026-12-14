@@ -310,12 +310,51 @@ def refresh_graph(until: str | None, dry_run: bool) -> int:
         log("failed: this Memgraph did not become healthy (docker logs " + container("memgraph") + ")")
         return 1
     nodes, held = graph_nodes(), snapshot_files_open()
-    stack("up", "-d", "--no-deps", "graph-tools")
     if not nodes or held:
         log(f"failed: loaded {newest[0]}, nodes {nodes}, snapshot files still open: {held or 'none'}")
         return 1
+    if (why := serve_after_load()) is not None:
+        log(f"failed, and graph-tools stays stopped: {why}")
+        return 1
     log(f"refreshed: {newest[0]} ({newest[2] / GB:.1f} GB), {nodes} nodes, in {int(time.time() - started)} s")
     return 0
+
+
+SNAPSHOTS_IN_MEMGRAPH = "/var/lib/memgraph/snapshots"
+
+
+def snapshot_mount_problem(mounts: list) -> str | None:
+    """`docker inspect`'s Mounts of this Memgraph: its snapshot directory must be the main instance's, read-only."""
+    got = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == SNAPSHOTS_IN_MEMGRAPH]
+    if len(got) != 1:
+        return f"{SNAPSHOTS_IN_MEMGRAPH} is not mounted on its own in this Memgraph"
+    if got[0].get("RW") is not False:
+        return f"{SNAPSHOTS_IN_MEMGRAPH} is mounted writable in this Memgraph"
+    return None
+
+
+def memgraph_mounts() -> list:
+    r = subprocess.run(["docker", "inspect", "-f", "{{json .Mounts}}", container("memgraph")], capture_output=True,
+                       text=True, timeout=60)
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 else []
+    except ValueError:
+        return []
+
+
+def serve_after_load(runner=None, mounts=None) -> str | None:
+    """After this instance's Memgraph has loaded the main snapshot, and before graph-tools serves it: the sealed items
+    of the owner's separately kept contours are deleted from this copy (contour-seal --prune; graph-tools/sealed_copy.py),
+    in memory only. The snapshot directory must be read-only (here) and Memgraph must keep no log or snapshot (the job
+    checks). Any failure: graph-tools is not started, and its gate would refuse anyway. None when graph-tools is up."""
+    run = runner or stack
+    if (why := snapshot_mount_problem(memgraph_mounts() if mounts is None else mounts)) is not None:
+        return why
+    r = run("run", "--rm", "--no-deps", "contour-seal", "--prune", check=False, capture=True)
+    if r.returncode != 0:
+        return f"the pass over the sealed items failed (exit {r.returncode}); see the job's output"
+    run("up", "-d", "--no-deps", "graph-tools")
+    return None
 
 
 LABEL_DISK = 512 * 1024 ** 2   # labels.db and the job's own state, with room to spare

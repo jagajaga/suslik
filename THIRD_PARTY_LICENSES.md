@@ -110,16 +110,16 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | Package | Version | Licence | Where |
 |---|---|---|---|
 | `annotated-doc` | 0.0.4, 0.0.7 | MIT | embedder, telegram-backup |
-| `annotated-types` | 0.7.0, 0.8.0 | MIT | embedder, graph-tools, telegram-backup |
+| `annotated-types` | 0.7.0, 0.8.0 | MIT | development, embedder, graph-tools, telegram-backup |
 | `anthropic` | 1.12.1, <1, ==0.84.0 | MIT | graphiti-feeder, graphiti/memgraph, suslik/meetings/server |
 | `anyascii` | 0.3.3, ==0.3.3 | ISC | development, graph-tools, graph-ui, graphiti/memgraph, stack/gateway, stack/scheduler, suslik/meetings/server |
-| `anyio` | 4.16.0 | MIT | embedder, graph-tools, telegram-backup |
+| `anyio` | 4.16.0 | MIT | development, embedder, graph-tools, telegram-backup |
 | `attrs` | 26.1.0 | MIT | development, graph-tools |
 | `babel` | 2.19.0, ==2.19.0 | BSD-3-Clause | development, graph-tools, graphiti/memgraph, stack/scheduler |
 | `bleach` | 6.4.0 | Apache-2.0 | whatsapp-importer |
 | `blessed` | 1.50.0 | MIT | whatsapp-importer |
 | `boolean-py` | 5.0 | BSD-2-Clause | development |
-| `certifi` | 2026.10.18, 2026.11.20 | MPL-2.0 | graph-tools, stack/scheduler, whatsapp-importer |
+| `certifi` | 2026.10.18, 2026.11.20 | MPL-2.0 | development, graph-tools, stack/scheduler, whatsapp-importer |
 | `cffi` | 2.1.1 | MIT-0 | development, graph-tools, keyring, stack/scheduler |
 | `charset-normalizer` | 3.5.2, 3.5.3 | MIT | stack/scheduler, whatsapp-importer |
 | `click` | 8.4.1, 8.5.0, 8.5.1 | BSD-3-Clause | development, embedder, graph-tools, telegram-backup, whatsapp-importer |
@@ -132,29 +132,29 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `fsspec` | 2026.9.0 | BSD-3-Clause | embedder |
 | `garminconnect` | 0.3.21 | MIT | stack/scheduler |
 | `gpsoauth` | 2.0.0 | MIT | whatsapp-importer |
-| `h11` | 0.16.0 | MIT | embedder, graph-tools, telegram-backup |
+| `h11` | 0.16.0 | MIT | development, embedder, graph-tools, telegram-backup |
 | `hf-xet` | 1.8.0 | Apache-2.0 | embedder |
-| `httpcore` | 1.0.9 | BSD-3-Clause | graph-tools |
+| `httpcore` | 1.0.9 | BSD-3-Clause | development, graph-tools |
 | `httpcore2` | 2.16.2 | BSD-3-Clause | embedder |
 | `httptools` | 0.8.0 | MIT | telegram-backup |
-| `httpx` | 0.28.1 | BSD-3-Clause | graph-tools, suslik/meetings/server |
-| `httpx-sse` | 0.4.3 | MIT | graph-tools |
+| `httpx` | 0.28.1, 0.29.0 | BSD-3-Clause | development, graph-tools, suslik/meetings/server |
+| `httpx-sse` | 0.4.3 | MIT | development, graph-tools |
 | `httpx2` | 2.16.2 | BSD-3-Clause | embedder |
 | `huggingface-hub` | 2.4.0 | Apache-2.0 | embedder |
-| `idna` | 3.17, 3.20 | BSD-3-Clause | embedder, graph-tools, stack/scheduler, telegram-backup, whatsapp-importer |
+| `idna` | 3.17, 3.20, 3.22 | BSD-3-Clause | development, embedder, graph-tools, stack/scheduler, telegram-backup, whatsapp-importer |
 | `iniconfig` | 2.3.1 | MIT | development |
 | `inquirer` | 3.4.1 | MIT | whatsapp-importer |
 | `javaobj-py3` | 0.6.1 | Apache-2.0 | whatsapp-importer |
 | `jinja2` | 3.1.6 | BSD-3-Clause | development, embedder, whatsapp-importer |
 | `jinxed` | 2.1.0 | MPL-2.0 | whatsapp-importer |
 | `joblib` | 1.6.0 | BSD-3-Clause | embedder |
-| `jsonschema` | 4.26.0 | MIT | graph-tools |
-| `jsonschema-specifications` | 2025.9.1 | MIT | graph-tools |
+| `jsonschema` | 4.26.0 | MIT | development, graph-tools |
+| `jsonschema-specifications` | 2025.9.1 | MIT | development, graph-tools |
 | `kernels` | 0.19.1 | Apache-2.0 | embedder |
 | `license-expression` | 30.4.4 | Apache-2.0 | development |
 | `markdown-it-py` | 4.2.0, 4.3.0 | MIT | embedder, whatsapp-importer |
 | `markupsafe` | 3.0.4 | BSD-3-Clause | development, embedder, whatsapp-importer |
-| `mcp` | 1.30.0 | MIT | graph-tools |
+| `mcp` | 1.30.0 | MIT | development, graph-tools |
 | `mdurl` | 0.1.2 | MIT | embedder, whatsapp-importer |
 | `mpmath` | 1.3.0 | BSD-3-Clause | embedder |
 | `narwhals` | 2.29.0 | MIT | embedder |
@@ -171,25 +171,25 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `pycparser` | 3.11, 3.12 | BSD-3-Clause | development, graph-tools, keyring, stack/scheduler |
 | `pycryptodome` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
 | `pycryptodomex` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
-| `pydantic` | 2.13.4, 2.14.0, 2.14.4 | MIT | embedder, graph-tools, telegram-backup |
-| `pydantic-core` | 2.46.4, 2.50.0, 2.50.5 | MIT | embedder, graph-tools, telegram-backup |
-| `pydantic-settings` | 2.15.0 | MIT | graph-tools |
+| `pydantic` | 2.13.4, 2.14.0, 2.14.4 | MIT | development, embedder, graph-tools, telegram-backup |
+| `pydantic-core` | 2.46.4, 2.50.0, 2.50.5 | MIT | development, embedder, graph-tools, telegram-backup |
+| `pydantic-settings` | 2.15.0, 2.16.4 | MIT | development, graph-tools |
 | `pygments` | 2.21.0 | BSD-2-Clause | development, embedder, whatsapp-importer |
-| `pyjwt` | 2.15.1 | MIT | graph-tools |
+| `pyjwt` | 2.15.1 | MIT | development, graph-tools |
 | `pytest` | 9.1.1, 9.2.0 | MIT | development, suslik/meetings/server |
 | `python-debian` | 1.1.1 | GPL-2.0-or-later | development |
-| `python-dotenv` | 1.2.2, 1.2.4 | BSD-3-Clause | graph-tools, telegram-backup |
+| `python-dotenv` | 1.2.2, 1.2.4 | BSD-3-Clause | development, graph-tools, telegram-backup |
 | `python-magic` | 0.4.27 | MIT | development |
-| `python-multipart` | 0.0.34 | Apache-2.0 | graph-tools, telegram-backup |
+| `python-multipart` | 0.0.34 | Apache-2.0 | development, graph-tools, telegram-backup |
 | `pytz` | 2026.5 | MIT | development, graph-tools, graph-ui |
 | `pyyaml` | 6.0.4 | MIT | development, embedder, telegram-backup |
 | `readchar` | 4.2.2 | MIT | whatsapp-importer |
-| `referencing` | 0.37.0 | MIT | graph-tools |
+| `referencing` | 0.37.0 | MIT | development, graph-tools |
 | `regex` | 2026.11.23 | Apache-2.0 AND CNRI-Python | embedder |
 | `requests` | 2.34.2 | Apache-2.0 | stack/scheduler, whatsapp-importer |
 | `reuse` | 6.3.0 | Apache-2.0 AND CC0-1.0 AND CC-BY-SA-4.0 AND GPL-3.0-or-later | development |
 | `rich` | 15.0.0 | MIT | embedder, whatsapp-importer |
-| `rpds-py` | 2026.9.1 | MIT | graph-tools |
+| `rpds-py` | 2026.9.1 | MIT | development, graph-tools |
 | `ruff` | 0.17.6 | MIT | development |
 | `runs` | 1.3.0 | MIT | whatsapp-importer |
 | `safetensors` | 0.8.0 | Apache-2.0 | embedder |
@@ -199,8 +199,8 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `setuptools` | 84.2.1 | MIT | embedder |
 | `shellingham` | 1.5.4 | ISC | embedder |
 | `sherpa-onnx` | 1.13.8 | Apache-2.0 | suslik/meetings/server |
-| `sse-starlette` | 3.5.0 | BSD-3-Clause | graph-tools |
-| `starlette` | 1.10.0, 1.7.0 | BSD-3-Clause | graph-tools, telegram-backup |
+| `sse-starlette` | 3.5.0, 3.8.0 | BSD-3-Clause | development, graph-tools |
+| `starlette` | 1.10.0, 1.7.0 | BSD-3-Clause | development, graph-tools, telegram-backup |
 | `sympy` | 1.14.0 | BSD-3-Clause | embedder |
 | `threadpoolctl` | 3.8.0 | BSD-3-Clause | embedder |
 | `timezonefinder` | 9.0.0 | MIT | suslik/meetings/server |
@@ -213,11 +213,11 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `tree-sitter-javascript` | 0.25.0 | MIT | development |
 | `truststore` | 0.10.5 | MIT | embedder |
 | `typer` | 0.29.2 | MIT | embedder |
-| `typing-extensions` | 4.16.0 | PSF-2.0 | embedder, graph-tools, telegram-backup |
-| `typing-inspection` | 0.4.2, 0.4.4, 0.4.5 | MIT | embedder, graph-tools, telegram-backup |
+| `typing-extensions` | 4.16.0 | PSF-2.0 | development, embedder, graph-tools, telegram-backup |
+| `typing-inspection` | 0.4.2, 0.4.4, 0.4.5 | MIT | development, embedder, graph-tools, telegram-backup |
 | `ua-generator` | 2.1.9 | Apache-2.0 | stack/scheduler |
 | `urllib3` | 2.8.0 | MIT | stack/scheduler, whatsapp-importer |
-| `uvicorn` | 0.54.0, 0.55.0 | BSD-3-Clause | graph-tools, suslik/meetings/server, telegram-backup |
+| `uvicorn` | 0.54.0, 0.55.0, 0.57.0 | BSD-3-Clause | development, graph-tools, suslik/meetings/server, telegram-backup |
 | `uvloop` | 0.22.1 | MIT OR Apache-2.0 | telegram-backup |
 | `wa-crypt-tools` | 0.1.0 | GPL-3.0-or-later | whatsapp-importer |
 | `wabdd` | 0.1.7 | Apache-2.0 | whatsapp-importer |

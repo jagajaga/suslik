@@ -27,7 +27,11 @@
   "/srv/bot/data/backups/repo",
   "/srv/bot/data/memgraph",
   "*.lock",
-  ".~lock.*"
+  ".~lock.*",
+  "/srv/bot/data/circles/keyring/master.key*",
+  "/srv/bot/data/circles/keyring-sock",
+  "/srv/bot/data/circles/keys/keyring",
+  "/srv/bot/data/circles/marks/keyring"
  ],
  "samples": [
   [
