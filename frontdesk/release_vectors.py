@@ -448,9 +448,11 @@ def askers_fold_vectors() -> dict:
         ("a device record whose cred is not a string changes nothing", dev("asker.pending", max_, 7)),
         ("a device record with no cred changes nothing", dev("asker.pending", max_, None)),
         ("a well-formed device registers", dev("asker.pending", max_, d1)),
-        ("its nonce naming it in uppercase changes nothing", dev("asker.nonce", max_, d1.upper())),
+        ("the same malformed cred named under another asker changes nothing for either (a well-formed one would "
+         "be revoked under both)", dev("asker.pending", lee, "x")),
         ("its nonce", dev("asker.nonce", max_, d1)),
-        ("its confirm naming it with a trailing newline changes nothing", dev("asker.confirm", max_, d1 + "\n")),
+        ("the uppercase cred named under another asker changes nothing for either", dev("asker.pending", kim,
+                                                                                         d1.upper())),
         ("a revoke whose cred is not hex revokes the whole asker", ("asker.revoke", None,
                                                                     {"asker": max_, "cred_sha256": "x"})),
         ("the asker invited again: back, its device of before stays revoked", invite(max_, "pe_max", "a7")),
@@ -503,7 +505,7 @@ def writer_verdict(st: CH.State, signed: dict, now_ms: int) -> str:
     env, leaf = signed["env"], signed["leaves"][0]["leaf"]
     k = env["key"]
     ap = st.approvers_seq_of(env["heads"]["approvers"])
-    narrow = leaf["chain"] != "approvers" and leaf["op"] in CH.SUSPENDED_MAY
+    narrow = CH.narrows(leaf["chain"], leaf["op"], leaf["body"])
     if k not in st.approvers or not st.key_valid(k, narrowing=True) or not st.key_valid(k, ap, narrowing=True):
         return "not_approver"
     if not narrow and (st.suspended(k) or st.suspended(k, ap)):
@@ -539,6 +541,18 @@ def approvers_view(st: CH.State, now_ms: int, names: dict) -> dict:
         "recovery_pub": st.effective_recovery_pub(now_ms)}
 
 
+class _Labelled(dict):
+    """A key (or its id) per invented label, made the first time a step names it."""
+
+    def __init__(self, make, **given):
+        super().__init__(given)
+        self.make = make
+
+    def __missing__(self, label):
+        self[label] = self.make(label)
+        return self[label]
+
+
 def approvers_fold_vectors() -> dict:
     """The approvers chain's 72-hour rules (docs/CIRCLES.md §8.2; PROTOCOL.md §4; chains.approver_rule) as one
     sequence of signed changes every chain reader replays (desk-core, desk-gate, fed-signer, federation, the apps).
@@ -547,12 +561,8 @@ def approvers_fold_vectors() -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         d = os.path.join(tmp, "circles")
         w = World(d, label="apf")
-        keys = {"phone": w.phone, "recovery": w.recovery}
-        for n in ("mac", "ipad", "mini", "air", "tab", "found", "found2", "found3", "young", "young2", "spare",
-                  "recovery0", "recovery2", "recovery3", "late", "fresh", "clockdev"):
-            keys[n] = key(f"apf:{n}")
-        kid = {n: P.key_id(P.pub_of(k)) for n, k in keys.items()}
-        names = {v: n for n, v in kid.items()}
+        keys = _Labelled(lambda n: key(f"apf:{n}"), phone=w.phone, recovery=w.recovery)   # each made on first use
+        kid = _Labelled(lambda n: P.key_id(P.pub_of(keys[n])))
         out = []
 
         def step(what, at, chain, op, by, body, obj=None, now=None, expect=None, float_seq=None):
@@ -593,6 +603,7 @@ def approvers_fold_vectors() -> dict:
                 raise SystemExit(f"approvers-fold: {what}: a writer takes it and the replay refuses it")
             after = w.state()
             CH.settle_rotations(after, now)
+            names = {kid[n]: n for n in list(keys)}
             out.append({"what": what, "chain": chain, "op": op, "by": by, "ts": at, "now_ms": now,
                         "verdict": verdict, "on_replay": on_replay, "record_hex": raw.hex(),
                         "state": approvers_view(after, now, names)})
@@ -621,8 +632,11 @@ def approvers_fold_vectors() -> dict:
         cancel("a cancel whose seq is the string \"1\": refused", t, "phone", "1", expect="bad_cancel")
         cancel("the phone cancels the rotation by its seq", t, "phone", rot0, expect="accepted")
         # devices enrolled by the phone at the start: past their 72 hours from t + 73 h on
-        for n in ("mac", "ipad", "mini", "air", "tab"):
-            add(f"the phone enrols the {n}", t + HOUR, "phone", n, expect="accepted")
+        add("the phone enrols the mac", t + HOUR, "phone", "mac", expect="accepted")
+        add("the phone enrols the ipad", t + HOUR, "phone", "ipad", expect="accepted")
+        add("the phone enrols the mini", t + HOUR, "phone", "mini", expect="accepted")
+        add("the phone enrols the air", t + HOUR, "phone", "air", expect="accepted")
+        add("the phone enrols the tab", t + HOUR, "phone", "tab", expect="accepted")
         # a device the recovery key adds is provisional for 72 hours, and so is any device it adds (no laundering)
         add("the recovery key adds a found device: provisional for 72 hours", t + 2 * HOUR, "recovery", "found",
             expect="accepted")
@@ -639,6 +653,8 @@ def approvers_fold_vectors() -> dict:
                expect="provisional")
         revoke("exactly 72 hours after: no longer provisional, taken at once", until, "found", "tab",
                expect="accepted")
+        add("signed an hour before the approvers record it follows: refused (the chain's time never goes back)",
+            until - HOUR, "phone", "backdated", expect="ts_order")
         # a recovery-key revocation of a seasoned device waits 72 hours and suspends it at once
         t1 = t + 80 * HOUR
         r_mac = revoke("the recovery key revokes a seasoned device: it waits 72 hours, the device suspended at once",
@@ -654,19 +670,26 @@ def approvers_fold_vectors() -> dict:
              {"asker": "as_apf"}, expect="accepted")
         step("the suspended device suspends an asker: a narrowing, taken", t1 + HOUR, "askers", "asker.suspend",
              "mac", {"asker": "as_apf", "on": True}, expect="accepted")
-        add("the suspended device enrols a device: refused", t1 + HOUR, "mac", "spare", expect="suspended")
-        cancel("the suspended device cancels its own revocation: refused", t1 + HOUR, "mac", r_mac,
+        step("the suspended device lifts the asker's suspension: a widening, refused", t1 + HOUR, "askers",
+             "asker.suspend", "mac", {"asker": "as_apf", "on": False}, expect="suspended")
+        add("the recovery key adds a device while the revocation is pending: provisional", t1 + HOUR, "recovery",
+            "found4", expect="accepted")
+        revoke("that provisional device revokes the suspended older device: refused, the pending revocation skips "
+               "no 72 hours", t1 + 2 * HOUR, "found4", "mac", expect="provisional")
+        add("the suspended device enrols a device: refused", t1 + 2 * HOUR, "mac", "spare", expect="suspended")
+        cancel("the suspended device cancels its own revocation: refused", t1 + 2 * HOUR, "mac", r_mac,
                expect="suspended")
-        revoke("the suspended device revokes another: refused", t1 + HOUR, "mac", "phone", expect="suspended")
-        revoke("the recovery key revokes it again while it is pending: refused", t1 + HOUR, "recovery", "mac",
+        revoke("the suspended device revokes another: refused", t1 + 2 * HOUR, "mac", "phone", expect="suspended")
+        revoke("the recovery key revokes it again while it is pending: refused", t1 + 2 * HOUR, "recovery", "mac",
                expect="pending")
-        revoke("the recovery key revokes itself: refused (replaced only by rotation)", t1 + HOUR, "recovery",
+        revoke("the recovery key revokes itself: refused (replaced only by rotation)", t1 + 2 * HOUR, "recovery",
                "recovery", expect="recovery_approver")
-        revoke("a revocation of a key never enrolled: refused", t1 + HOUR, "phone", "spare", expect="unknown_key")
+        revoke("a revocation of a key never enrolled: refused", t1 + 2 * HOUR, "phone", "spare",
+               expect="unknown_key")
         step("72 hours less 1 ms after the revocation: still suspended, a narrowing taken", t1 + W - 1, "release",
              "stop.all", "mac", {}, expect="accepted")
-        step("exactly 72 hours after: revoked, even a narrowing refused", t1 + W, "release", "stop.all", "mac", {},
-             expect="not_approver")
+        step("exactly 72 hours after: revoked at its due time, even a narrowing refused, on replay too", t1 + W,
+             "release", "stop.all", "mac", {}, expect="not_approver")
         add("the phone enrols a device: the revocation settles on the chain at this record", t1 + W + 1,
             "phone", "spare", expect="accepted")
         # a pending revocation is cancelled by a device enrolled more than 72 hours before, never by a young one
@@ -708,8 +731,9 @@ def approvers_fold_vectors() -> dict:
             expect="accepted")
         cancel("the provisional device cancels the rotation: refused", t5 + 2 * HOUR, "found3", rot,
                expect="provisional")
-        cancel("the recovery key cancels its own rotation: taken", t5 + 2 * HOUR, "recovery", rot,
-               expect="accepted")
+        cancel("the recovery key cancels its own rotation: refused (a leaked code would veto every rotation)",
+               t5 + 2 * HOUR, "recovery", rot, expect="bad_cancel")
+        cancel("a device cancels the rotation: taken", t5 + 2 * HOUR, "phone", rot, expect="accepted")
         rot2 = rotate("the recovery key rotates again", t5 + 3 * HOUR, "recovery", "recovery3", expect="accepted")
         add("a day less 1 ms after: the old recovery key still adds a device", t5 + 3 * HOUR + DAY - 1, "recovery",
             "late", expect="accepted")
@@ -723,10 +747,10 @@ def approvers_fold_vectors() -> dict:
                expect="accepted")
         # a writer refuses a change signed more than 10 minutes from its clock (the replay has no clock)
         t6 = t5 + 5 * HOUR + DAY
-        add("signed 10 minutes and 1 ms before the writer's clock: refused", t6 - SKEW - 1, "phone", "clockdev",
+        add("signed 10 minutes and 1 ms before the writer's clock: refused (a replay has no clock: it takes it)",
+            t6 - SKEW - 1, "phone", "clockdev", now=t6, expect="clock")
+        add("signed 10 minutes and 1 ms after it: refused (a replay takes it)", t6 + SKEW + 1, "phone", "clockdev",
             now=t6, expect="clock")
-        add("signed 10 minutes and 1 ms after it: refused", t6 + SKEW + 1, "phone", "clockdev", now=t6,
-            expect="clock")
         add("signed exactly 10 minutes before it: taken", t6 - SKEW, "phone", "clockdev", now=t6, expect="accepted")
         # shapes a typed reader and a dict lookup could read differently: all refused
         t7 = t6 + HOUR
@@ -745,12 +769,15 @@ def approvers_fold_vectors() -> dict:
                          "record is not dCBOR, here a float, so no writer can sign it and no reader decodes it). Replay the "
                          "genesis and the records of every accepted step before it (chains.verify), settle at "
                          "`now_ms` (chains.settle_rotations), then: a signer not valid at the head or at the "
-                         "approvers head it signed against is `not_approver`; a suspended signer of anything but "
-                         "stop.all, asker.revoke or asker.suspend (outside the approvers chain) is `suspended`; an "
-                         "approvers change then goes through approver_rule with the clock. A refused record never "
+                         "approvers head it signed against is `not_approver`; a suspended signer of anything but a "
+                         "narrowing (chains.narrows: stop.all, asker.revoke, or asker.suspend whose `on` is true, "
+                         "outside the approvers chain) is `suspended`; an approvers change then goes through "
+                         "approver_rule with the clock. A refused record never "
                          "reaches the chain: the next step's record follows the last accepted one. `on_replay` is "
-                         "whether chains.verify, which has no clock and settles only at each approvers record by its "
-                         "own env.ts, takes the record on that chain. `state` is the settled state after the step "
+                         "whether chains.verify, which has no clock, takes the record on that chain: it refuses an "
+                         "approvers record dated before the one it follows, and any record its signer signed at or "
+                         "after a waited revocation or rotation removing it fell due; it differs from the writer "
+                         "only where the writer's clock is the guard (`clock`). `state` is the settled state after the step "
                          "at `now_ms`: each approver (named, not by key id; `names` maps them) with its state "
                          "(revoked, suspended, provisional or valid, in that order), `added` (its approvers seq; 0 "
                          "the genesis), `added_ms`, `revoked_at`, `provisional_until`, `last_revoke_ms` and "
@@ -762,7 +789,7 @@ def approvers_fold_vectors() -> dict:
                          "effective_ms <= the clock, and then no cancel takes it; a writer refuses |ts - now_ms| > "
                          "10 minutes. Every seq a record names is a real integer: not a bool (true is not 1), a "
                          "string or a float; a key is a string.",
-                "genesis_hex": w.genesis_raw.hex(), "names": {n: kid[n] for n in sorted(kid)}, "steps": out}
+                "genesis_hex": w.genesis_raw.hex(), "names": {n: kid[n] for n in sorted(keys)}, "steps": out}
 
 
 def vectors() -> dict:

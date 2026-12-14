@@ -158,13 +158,13 @@ def test_another_seasoned_device_cancels_the_revocation_and_lifts_the_suspension
 
 def test_the_recovery_key_revokes_at_once_a_young_device_or_one_that_just_revoked_another(owner):
     t0 = owner.now_ms
+    mac = P.new_key()
+    add(owner, mac, ts=t0 + H)
     young = P.new_key()
     add(owner, young, ts=t0 + 4 * 24 * H)
     revoke(owner, young, by=owner.recovery, ts=t0 + 4 * 24 * H + H)
     assert owner.state().approvers[kid(young)].revoked_at is not None
     # the phone (enrolled at the genesis) revokes a device: a thief's first move; the recovery key then acts at once
-    mac = P.new_key()
-    add(owner, mac, ts=t0 + H)
     t = t0 + 5 * 24 * H
     revoke(owner, mac, ts=t)
     revoke(owner, owner.phone, by=owner.recovery, ts=t + WAIT - 1)
@@ -275,6 +275,53 @@ def test_desk_core_shows_and_enforces_the_rules_on_its_routes(tmp_path):
     assert {r["key"]: r["state"] for r in out["approvers"]}[kid(mac)] == "active" and out["revocations"] == []
 
 
+def test_desk_core_settles_by_its_clock_and_lets_a_suspended_device_only_narrow(tmp_path):
+    """desk-core settles a waited revocation by its clock on every request, with no chain write in between; the state
+    route names a suspended or provisional device as GET /v1/approvers does; a suspended device may suspend an asker
+    (`on: true`) but never lift a suspension (`on: false`, a widening)."""
+    from frontdesk_core_kit import Kit
+    kit = Kit(tmp_path)
+    mac, found = P.new_key(), P.new_key()
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([
+        ("approvers", "approver.add", f"approver:{kid(mac)}", {"key": kid(mac), "pub": P.pub_of(mac), "kind": "hardware"})]))
+    assert s == 200, out
+    kit.clock.t += 4 * 24 * H
+
+    def state_of(key):
+        s, out = kit.call("GET", "/v1/circles/state", headers={"x-approver-key": kid(key)})
+        assert s == 200, out
+        return out["approver"]
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([
+        ("approvers", "approver.add", f"approver:{kid(found)}", {"key": kid(found), "pub": P.pub_of(found), "kind": "hardware"})],
+        key=kit.owner.recovery))
+    assert s == 200, out
+    assert state_of(found) == "provisional" and state_of(kit.owner.phone) == "approver"
+    s, out = kit.call("DELETE", f"/v1/approvers/{kid(mac)}", kit.signed([
+        ("approvers", "approver.revoke", f"approver:{kid(mac)}", {"key": kid(mac)})], key=kit.owner.recovery))
+    assert s == 200, out
+    assert state_of(mac) == "suspended"
+    # the provisional device revokes no older device at once, whatever is pending (the blocker of the review)
+    s, out = kit.call("DELETE", f"/v1/approvers/{kid(mac)}", kit.signed([
+        ("approvers", "approver.revoke", f"approver:{kid(mac)}", {"key": kid(mac)})], key=found))
+    assert (s, out["code"]) == (422, "provisional"), out
+
+    def suspend(on):
+        return kit.call("POST", "/v1/circles/changes", kit.signed([
+            ("askers", "asker.suspend", "as_QQQQQQQQ", {"asker": "as_QQQQQQQQ", "on": on})], key=mac))
+    s, out = suspend(True)
+    assert s == 200, out
+    for on in (False, 1, "true"):
+        s, out = suspend(on)
+        assert (s, out["code"]) == (403, "suspended"), (on, out)
+    # 72 hours on, no record written since: desk-core's clock alone makes the revocation take effect
+    kit.clock.t += WAIT
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "stop.all", "stop", {})], key=mac))
+    assert (s, out["code"]) == (403, "not_approver"), out
+    assert state_of(mac) == "revoked"
+    s, out = kit.call("GET", "/v1/approvers")
+    assert {r["key"]: r["state"] for r in out["approvers"]}[kid(mac)] == "revoked" and out["revocations"] == []
+
+
 def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_seen_the_suspension(owner):
     """Signed against an approvers head from before the revocation and held back: refused as soon as that chain has
     acknowledged the head that suspends it, as a revoked key's stash is."""
@@ -288,7 +335,7 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "ab173845eb162c0fc798b8c31f554a2a413b7f1d5c7d6a246f2e210f3cca62ce"
+APPROVERS_FOLD_SHA256 = "794464a58d2a4186fc739ae62fd52ade76353c2172d8c1f57067f08f8175d816"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):
@@ -314,7 +361,8 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
     def verdict(st, rec, now):
         env, leaf, k = rec["env"], rec["leaf"], rec["env"]["key"]
         ap = st.approvers_seq_of(env["heads"]["approvers"])
-        narrow = leaf["chain"] != "approvers" and leaf["op"] in CH.SUSPENDED_MAY
+        narrow = leaf["chain"] != "approvers" and leaf["op"] in CH.SUSPENDED_MAY and \
+            (leaf["op"] != "asker.suspend" or leaf["body"].get("on") is True)      # lifting one widens
         if k not in st.approvers or not st.key_valid(k, narrowing=True) or not st.key_valid(k, ap, narrowing=True):
             return "not_approver"
         if not narrow and (st.suspended(k) or st.suspended(k, ap)):
@@ -410,3 +458,21 @@ def test_a_mark_whose_seq_is_not_an_integer_is_unreadable(owner):
             json.dump({**mark, "seq": bad}, f)
         with pytest.raises(CH.ChainError, match="unreadable"):
             CH.check_marks(owner.dir, "desk-gate", st)
+
+
+def test_the_approvers_chain_never_goes_back_in_time(owner):
+    """Each approvers record is signed at or after the one it follows (PROTOCOL.md §4): else one record dated ahead
+    settles every wait at once on replay. A component.add, which approver_rule does not judge, is held to it too."""
+    t0 = owner.now_ms
+    add(owner, P.new_key(), ts=t0 + H)
+    with pytest.raises(CH.ChainError, match="goes back"):
+        add(owner, P.new_key(), ts=t0 + H - 1)
+    gate = P.new_key()
+    owner.publish("desk-gate", gate)
+    with pytest.raises(CH.ChainError, match="goes back"):
+        owner.commit("approvers", "component.add", "desk-gate", {"name": "desk-gate", "pub": P.pub_of(gate)},
+                     ts=t0 + H - 1)
+    owner.commit("approvers", "component.add", "desk-gate", {"name": "desk-gate", "pub": P.pub_of(gate)}, ts=t0 + H)
+    with pytest.raises(CH.ApproverRefused) as e:                   # what desk-core answers before it takes one
+        CH.approver_rule(owner.state(), kid(owner.phone), "approver.add", {}, t0 + H - 1, t0 + H - 1)
+    assert e.value.code == "ts_order"

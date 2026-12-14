@@ -109,8 +109,10 @@ class Desk:
                     if "no genesis" in str(e):
                         raise HttpError(409, "no_genesis", "circles is not set up") from e
                     raise HttpError(503, "chains", "the signed logs do not verify") from e
-                CH.settle_rotations(st, self.clock())
                 self._st, self._st_key = st, k
+            # a waited revocation or a rotation takes effect at its due time: settled by the clock on every request,
+            # not only when a chain file changes
+            CH.settle_rotations(self._st, self.clock())
             return self._st
 
     def view(self) -> F.View:
@@ -152,10 +154,12 @@ class Desk:
             if env["heads"][c] not in st.positions[c]:
                 raise HttpError(409, "heads", "a head in the envelope is not in its chain")
         signer = st.approvers.get(env["key"])
-        # a device whose recovery-key revocation is pending only narrows (chains.SUSPENDED_MAY), and signs no send
+        # a device whose recovery-key revocation is pending only narrows (chains.narrows: asker.suspend only with
+        # on: true), and signs no send
         narrow = not decision and all(isinstance(it, dict) and isinstance(it.get("leaf"), dict)
-                                      and it["leaf"].get("t") == "change" and it["leaf"].get("chain") != "approvers"
-                                      and it["leaf"].get("op") in CH.SUSPENDED_MAY for it in leaves)
+                                      and it["leaf"].get("t") == "change"
+                                      and CH.narrows(it["leaf"].get("chain"), it["leaf"].get("op"),
+                                                     it["leaf"].get("body")) for it in leaves)
         ap = st.approvers_seq_of(env["heads"]["approvers"])
         if signer is None or not st.key_valid(env["key"], narrowing=True) \
                 or not st.key_valid(env["key"], ap, narrowing=True):

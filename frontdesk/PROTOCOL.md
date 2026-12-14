@@ -153,28 +153,33 @@ opening of the record's committed form.
 | `approver.revoke` | `{key}` | any approver, except that the recovery approver is replaced only by rotation; the recovery key's revocation of a device enrolled > 72 h ago waits 72 h |
 | `component.add` | `{name, pub}` | must equal what the component published in `pub/<name>/key.pub` |
 | `recovery.rotate` | `{new: {key, pub}, recovery_pub, audit_pub}` | signed by the old recovery key; takes effect 24 h after `env.ts` unless cancelled |
-| `recovery.cancel` | `{seq}` | cancels a pending rotation (a hardware approver or the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target) |
+| `recovery.cancel` | `{seq}` | cancels a pending rotation (a hardware approver, never the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target); `seq` is an integer, never a bool |
 
 **The 72-hour rules** (`chains.approver_rule(st, key, op, body, ts, now_ms=None)`; the circles design, §8.2). Every
-reader applies them on replay, judging each record at its own `env.ts`. desk-core and desk-gate's narrowing path call
-the same function with their own clock before they take a change, and refuse one signed more than 10 minutes from it.
+reader applies them on replay, judging each record at its own `env.ts`. desk-core calls the same function with its
+own clock before it takes an approvers change, and refuses one signed more than 10 minutes from it. The approvers
+chain's `env.ts` never goes back: a record signed before the one it follows is refused (`ts_order`).
 - A device added by the recovery key, or by a provisional device, is provisional until 72 h after the recovery key
-  added it. Until then it revokes no approver added before it, and cancels nothing.
+  added it. Until then it revokes no approver added before it, whatever revocation is pending, and cancels nothing.
 - The recovery key's `approver.revoke` of a hardware approver enrolled more than 72 h ago takes effect 72 h after its
   `env.ts`, unless the target revoked another approver within the 72 h before it (then at once). Its target is
   suspended from that record on: it signs nothing on the approvers chain, and on the others only `stop.all`,
-  `asker.revoke` and `asker.suspend` (`chains.SUSPENDED_MAY`). No decision it signs is valid
+  `asker.revoke` and an `asker.suspend` whose `on` is `true` (`chains.narrows`; lifting a suspension widens). No decision it signs is valid
   (`State.key_valid(key, pos)` is false for it unless asked about a narrowing). A hardware approver's own revocation of
   a suspended device takes effect at once.
 - `recovery.cancel {seq}` of that revocation is signed by another hardware approver enrolled more than 72 h ago. A
   device never cancels its own revocation, and a suspended device cancels nothing.
 - A `recovery.rotate` while another is pending (not cancelled, not yet in effect) is refused: the first in the chain
   wins.
-- When the wait is over, a reader replaying the chain revokes the target (or the old recovery key, and adds the new
-  one) at the first approvers record signed after it. `settle_rotations(st, now)` does the same for the current state.
+- The revocation (or a rotation) is in effect at its due time, `effective_ms`: a record on any chain signed at or
+  after it by the target (or the old recovery key) is refused (`State.removed_by`), whatever approvers record comes
+  after. A reader replaying the chain also marks the target revoked at the first approvers record signed after the
+  due time; `settle_rotations(st, now)` does the same for the current state, and desk-core settles by its clock on
+  every request.
 - `vectors/approvers-fold.json` holds these rules as signed steps that every chain reader replays (desk-core,
   desk-gate, fed-signer, federation, the apps). Each step gives the writer's verdict at the step's clock
-  (`now_ms`), whether the clock-less replay takes the record, and the whole settled state after it. Every rule
+  (`now_ms`), whether the clock-less replay takes the record, and the whole settled state after it. The two differ
+  only where the writer's clock is the guard (`clock`): a replay has no clock. Every rule
   has a step a writer takes and one it refuses, and each 72-hour boundary has a step 1 ms before it and one
   exactly on it.
 

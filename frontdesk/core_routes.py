@@ -76,8 +76,11 @@ def owner_router(desk: Desk) -> Router:
             out["fingerprint"], out["short_fingerprint"] = st.fingerprint, P.short_fingerprint(st.fingerprint)
             k = req["headers"].get("x-approver-key")
             if k:
-                out["approver"] = "approver" if st.key_valid(k) else (
-                    "revoked" if k in st.approvers else "not_approver")
+                # the same states as GET /v1/approvers: a suspended device is not yet revoked
+                a = st.approvers.get(k)
+                out["approver"] = "not_approver" if a is None else "revoked" if a.revoked_at is not None else \
+                    "suspended" if st.suspended(k) else "provisional" if st.provisional(k, desk.clock()) else \
+                    "approver" if st.key_valid(k) else "revoked"
         return 200, page(desk, "state", out)
     add("GET", "/v1/circles/state", state)
 

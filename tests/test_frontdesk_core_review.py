@@ -1042,7 +1042,7 @@ def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     assert suspended() is False
 
 
-ASKERS_FOLD_SHA256 = "4388dcb74c054f9724e8257eb32945a570d7c224928c4f4614e5c4235452246c"
+ASKERS_FOLD_SHA256 = "94983e91fbb75ab647022b932d62187ca8ed993bd5b9c5623b3b16cb038e218d"
 
 
 def test_the_askers_fold_is_the_shared_vector(tmp_path):
@@ -1116,6 +1116,25 @@ def test_a_cred_that_is_not_64_lowercase_hex_names_no_device():
         # the well-formed cred still names its device: one device revoked, the asker kept
         assert fold([*base, rec("asker.revoke", {"cred_sha256": good})]) == {"revoked": False,
                                                                             "creds": {good: "revoked"}}
+    # the same malformed cred named under two askers names no device under either: nothing is cut off (a
+    # well-formed one would be revoked under both)
+    other = "as_" + "N" * 8
+
+    def rec2(op, asker, body):
+        return SimpleNamespace(op=op, body={"asker": asker, **body}, leaf={"op": op, "obj": asker}, in_batch=False,
+                               seq=1)
+    for bad in BAD_CREDS:
+        recs = [invite, rec2("asker.invite", other, {"person": "pe_" + "N" * 8, "token_sha256": "ac" * 16}),
+                *(rec2(op, a, {"cred_sha256": bad}) for a in (aid, other)
+                  for op in ("asker.pending", "asker.nonce", "asker.confirm"))]
+        v = F.View()
+        for r in recs:
+            F._askers(v, r)
+        askers, named = {}, {}
+        for r in recs:
+            SD._fold_asker(askers, named, r)
+        assert {a: x.creds for a, x in v.askers.items()} == {aid: {}, other: {}}, bad
+        assert {a: x["creds"] for a, x in askers.items()} == {aid: {}, other: {}}, bad
 
 
 def test_a_device_named_under_a_second_asker_is_cut_off_for_both(kit):

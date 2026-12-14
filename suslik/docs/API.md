@@ -1129,15 +1129,20 @@ until then a later `component.add` is unpinned in the app.
 - The recovery key's `approver.revoke` of a hardware approver enrolled more than 72 hours ago waits 72 hours, and is
   listed in `revocations`. Its target is `suspended` at once: until the revocation is cancelled it signs nothing but
   `stop.all`, `asker.revoke` and `asker.suspend` (403 `suspended`), and no send. The wait is skipped when the target
-  revoked another approver within the last 72 hours.
+  revoked another approver within the last 72 hours. `asker.suspend` counts only when it suspends (`on: true`); lifting
+  a suspension widens. Once the 72 hours are over the target signs nothing at all.
 - Another hardware approver enrolled more than 72 hours ago cancels it with `recovery.cancel {seq}` (the revocation's
   `seq`). The target never cancels its own revocation, and a suspended device cancels nothing.
-- `recovery.cancel {seq}` of a rotation may be signed by any hardware approver that is not provisional, or by the
-  recovery key. A second `recovery.rotate` while one is pending is refused: the first in the chain wins.
+- `recovery.cancel {seq}` of a rotation is signed by a hardware approver that is not provisional, never by the
+  recovery key (a leaked code would veto every rotation away from it). A second `recovery.rotate` while one is
+  pending is refused: the first in the chain wins.
+- An approvers change is never signed before the approvers chain's last record: its `env.ts` does not go back.
 - An approvers change signed more than 10 minutes from desk-core's clock is refused: 422 `{"error": "signed more than
   10 minutes from the server's clock: check this device's time, then sign again", "code": "clock", "server_time":
   1795620000000}`, so the app can say how far off its clock is. The other refusals
-  answer 422 with `approver_rule`'s code: `unknown_key`, `recovery_approver`, `pending`, `provisional`,
+  answer 422 with `approver_rule`'s code: `ts_order` (signed before the chain's last approvers change), `bad_body`,
+  `not_approver` (the signer is gone, through a revocation or a rotation that took effect), `not_recovery` (a
+  rotation not signed by the recovery key), `unknown_key`, `recovery_approver`, `pending`, `provisional`,
   `rotation_pending`, `bad_cancel`, `not_seasoned`.
 
 `counters` is the highest `ctr` the chains hold per key: an app that lost its own counter (a reinstall keeps the key
