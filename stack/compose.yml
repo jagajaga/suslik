@@ -1506,8 +1506,9 @@ services:
 # Docker's automatic address pools. Change STACK_NET if that range is taken.
   # The keyring (keyring/; docs/CIRCLES.md §11): per-contour key-encryption keys under a master key only it mounts,
   # grants from the owner-signed release chain, envelopes for the sealed contours. No network at all: each caller has
-  # its own Unix socket directory under circles/keyring-sock/, and mounts only that one. Off unless SUSLIK_KEYRING=on
-  # (scripts/stack adds the profile).
+  # its own Unix socket directory under circles/keyring-sock/, and mounts only that one. Never started by a plain
+  # `up` (the run-only profile): started by name where the instance has SUSLIK_KEYRING=on
+  # (`scripts/stack up -d keyring`; scripts/experimental.py ship does that).
   keyring:
     <<: *hardening
     build:
@@ -1515,7 +1516,7 @@ services:
       dockerfile: keyring/Dockerfile
       labels: *image-labels
     image: ${IMAGE_PREFIX:-mybot}/keyring:${IMAGE_TAG:-latest}
-    profiles: ["keyring"]
+    profiles: ["feeder"]
     restart: unless-stopped
     network_mode: none
     user: "${PUID:-1000}:${PGID:-1000}"

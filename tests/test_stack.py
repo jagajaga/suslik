@@ -1694,7 +1694,7 @@ def test_the_keyring_has_no_network_and_each_caller_reaches_only_its_own_socket(
     caller mounts only its own socket directory, read-only; it is off unless SUSLIK_KEYRING=on."""
     kr = SERVICES["keyring"]
     assert kr["network_mode"] == "none" and "networks" not in kr and "ports" not in kr
-    assert kr["read_only"] is True and kr["cap_drop"] == ["ALL"] and kr["profiles"] == ["keyring"]
+    assert kr["read_only"] is True and kr["cap_drop"] == ["ALL"] and kr["profiles"] == ["feeder"]
     assert "no-new-privileges:true" in kr["security_opt"] and kr["mem_limit"]
     assert not [k for k in kr.get("environment", {}) if "KEY" in k and k.endswith("_FILE")]
     for name in SERVICES:
@@ -1708,8 +1708,8 @@ def test_the_keyring_has_no_network_and_each_caller_reaches_only_its_own_socket(
     assert not [m for m in _mounts("openclaw-gateway") if "keyring" in m]
     seal = SERVICES["contour-seal"]
     assert set(seal["networks"]) == {"graph"} and seal["profiles"] == ["feeder"] and seal["read_only"] is True
-    stack_sh = open(os.path.join(ROOT, "scripts", "stack"), encoding="utf-8").read()
-    assert 'if [ "${SUSLIK_KEYRING:-}" = on ]; then profiles+=(--profile keyring); fi' in stack_sh
+    exp = open(os.path.join(ROOT, "scripts", "experimental.py"), encoding="utf-8").read()
+    assert "scripts/stack up -d --no-build --no-deps keyring" in exp and "SUSLIK_KEYRING=on" in exp
 
 
 def test_task_profiles_are_one_setting_for_the_gateway_the_assistant_and_graph_tools():
