@@ -996,10 +996,13 @@ services:
       FEDERATION_ENDPOINT: https://${FEDERATION_PUBLIC_NAME:-federation-name-not-set.invalid}/federation/v1
       FED_SIGNER_SOCKET: /run/fed-signer/signer.sock
       FED_SIGNER_KEY_DIR: /var/lib/fed-signer
+      FED_SIGNER_SEALED_DIR: /sealed
       CIRCLES_DIR: /circles
     volumes:
       - fed_signer_key:/var/lib/fed-signer
       - fed_signer_sock:/run/fed-signer
+      # the root key sealed to the owner's recovery key: the one copy of it the backup takes
+      - ${DATA_DIR}/federation/root-sealed:/sealed
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log:/circles/log:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro

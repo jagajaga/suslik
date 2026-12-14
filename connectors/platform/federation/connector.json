@@ -3,7 +3,7 @@
   "blurb": "Who this Suslik is paired with: its MLS groups and verified peers, without their secrets.",
   "icon": {"sf": "link.circle", "material": "hub"},
   "stores": [
-    {"name": "federation", "what": "The MLS groups, their members and verified peers, and a metadata-only log", "at": "data:federation"}
+    {"name": "federation", "what": "The MLS groups, their members and verified peers, a metadata-only log, and the root key sealed to the recovery key", "at": "data:federation"}
   ],
   "backup": {"stores": ["federation"], "consistency": "sqlite", "schedule": "daily",
              "exclude": [{"store": "federation", "glob": "mls-secrets"},

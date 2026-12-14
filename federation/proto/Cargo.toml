@@ -18,6 +18,8 @@ p256 = { workspace = true }
 ed25519-dalek = { workspace = true }
 thiserror = { workspace = true }
 rand = { workspace = true }
+hpke-rs = { workspace = true }
+hpke-rs-crypto = { workspace = true }
 
 [features]
 # test helpers (deterministic keys, signed envelopes, a desk-core chain writer) for the other crates' tests

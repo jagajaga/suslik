@@ -44,6 +44,9 @@ pub struct Config {
     /// DATA_DIR/circles, read-only
     pub circles_dir: PathBuf,
     pub endpoint: String,
+    /// DATA_DIR/circles/keys/fed-signer, group-writable: the root key sealed to the owner's recovery key, which the
+    /// backup takes (CIRCLES.md §10.7). None: no backup of the root (tests).
+    pub sealed_dir: Option<PathBuf>,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -115,6 +118,36 @@ impl Signer {
             Err(_) => Ledger::default(),
         };
         Ok(Self { cfg, root, ledger })
+    }
+
+    /// Seal the root key to the newest effective recovery key in the approvers chain and write it where the backup
+    /// reads it (`root.sealed`), when that key changed. The plain key never leaves this volume. Returns whether it
+    /// wrote. Without marks (a restore not yet accepted) it does nothing: it never seals to chains it has not accepted.
+    pub fn backup_root(&self, now_ms: i64) -> std::io::Result<bool> {
+        let Some(dir) = &self.cfg.sealed_dir else { return Ok(false) };
+        let Ok(st) = chains::load_marked(&self.cfg.circles_dir, Some(&self.cfg.key_dir.join("marks")), "fed-signer") else {
+            return Ok(false);
+        };
+        if st.marks_missing() {
+            return Ok(false);
+        }
+        let recovery = st.effective_recovery_pub(now_ms).to_owned();
+        let tag = hex::encode(h(&[recovery.as_bytes()]));
+        let path = dir.join("root.sealed");
+        if let Ok(old) = std::fs::read(&path) {
+            if serde_json::from_slice::<Value>(&old).ok().and_then(|v| v["recovery_sha256"].as_str().map(|s| s == tag)) == Some(true) {
+                return Ok(false);
+            }
+        }
+        let sealed = suslik_fedproto::seal::seal(&recovery, "root", &self.root.to_bytes()).map_err(std::io::Error::other)?;
+        let out = json!({"v": 1, "fp": self.fp(), "root": b64(&self.root_pub()), "recovery_sha256": tag, "sealed": sealed,
+                         "at": now_ms});
+        std::fs::create_dir_all(dir)?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&out).map_err(std::io::Error::other)?)?;
+        std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o640))?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(true)
     }
 
     pub fn root_pub(&self) -> [u8; 32] {

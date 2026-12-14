@@ -1711,9 +1711,11 @@ def test_fed_signer_has_no_network_its_own_uid_and_its_key_on_its_own_volume():
     assert sig["user"].startswith("64011:") and sig["read_only"] is True and sig["cap_drop"] == ["ALL"]
     assert "ports" not in sig and "env_file" not in sig
     assert "fed_signer_key:/var/lib/fed-signer" in sig["volumes"]
-    # the chains read-only, nothing of DATA_DIR writable
+    # the chains read-only; the one writable DATA_DIR mount is where the sealed root goes for the backup
+    assert "${DATA_DIR}/federation/root-sealed:/sealed" in sig["volumes"]
+    assert sig["environment"]["FED_SIGNER_SEALED_DIR"] == "/sealed"
     for v in sig["volumes"]:
-        if v.startswith("${DATA_DIR}"):
+        if v.startswith("${DATA_DIR}") and v != "${DATA_DIR}/federation/root-sealed:/sealed":
             assert v.endswith(":ro"), v
     # the plain root key never reaches a backup: a named volume, not DATA_DIR
     assert "fed_signer_key" in STACK["volumes"]
@@ -1789,6 +1791,11 @@ def test_federation_dirs_and_bearers_are_made_once_with_the_module_on(tmp_path, 
     assert {"federation/mls-durable", "federation/mls-secrets", "federation/tip", "federation/marks"} <= set(made)
     for d in ("mls-durable", "mls-secrets", "tip", "marks"):
         assert oct(os.stat(tmp_path / "federation" / d).st_mode & 0o777) == "0o700"
+    # fed-signer (its own UID, the stack's group) writes the sealed root; nobody else may
+    assert oct(os.stat(tmp_path / "federation" / "root-sealed").st_mode & 0o777) == "0o770"
+    # and the backup takes it: the federation store excludes only the secrets, the tip and the marks
+    desc = json.load(open(os.path.join(ROOT, "connectors", "platform", "federation", "connector.json"), encoding="utf-8"))
+    assert {e["glob"] for e in desc["backup"]["exclude"]} == {"mls-secrets", "tip", "marks"}
     tokens = {n: (tmp_path / "circles" / "keys" / n / "bearer").read_text() for n in ("federation-local", "desk-egress-federation")}
     assert all(len(t) >= 32 and all(c.isalnum() or c in "-_" for c in t) for t in tokens.values())
     assert tokens["federation-local"] != tokens["desk-egress-federation"]

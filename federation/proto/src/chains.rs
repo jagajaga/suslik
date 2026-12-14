@@ -557,6 +557,18 @@ pub mod testchains {
     }
 
     impl Writer {
+        /// The recovery key of the test genesis: frontdesk/vectors/seal.json's, a real X-Wing key whose seed is known,
+        /// so a test can open what is sealed to it.
+        pub fn recovery_pub() -> String {
+            let v: Value = serde_json::from_str(include_str!("../../../frontdesk/vectors/seal.json")).unwrap();
+            v["pub"].as_str().unwrap().to_owned()
+        }
+
+        pub fn recovery_seed() -> [u8; 32] {
+            let v: Value = serde_json::from_str(include_str!("../../../frontdesk/vectors/seal.json")).unwrap();
+            hex::decode(v["seed_hex"].as_str().unwrap()).unwrap().try_into().unwrap()
+        }
+
         pub fn new(dir: &Path) -> Self {
             Self::new_with_components(dir, json!({}))
         }
@@ -569,7 +581,7 @@ pub mod testchains {
             let g = json!({"v": 1, "approvers": [
                     {"key": p256_key_id(&s1), "pub": b64(&s1), "kind": "hardware"},
                     {"key": p256_key_id(&s9), "pub": b64(&s9), "kind": "recovery"}],
-                "audit_pub": b64(&[5u8; XWING_PUB_LEN]), "recovery_pub": b64(&[6u8; XWING_PUB_LEN]), "components": components,
+                "audit_pub": b64(&[5u8; XWING_PUB_LEN]), "recovery_pub": Self::recovery_pub(), "components": components,
                 "blob_sha256": "00".repeat(32), "ts": 1, "hmac": b64(&[0; 32])});
             let gb = dcbor::encode(&g).unwrap();
             std::fs::create_dir_all(dir.join("anchor")).unwrap();

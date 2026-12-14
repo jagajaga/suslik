@@ -153,7 +153,7 @@ async fn a_forged_credential_or_another_groups_leaf_is_refused_at_join() {
     let token = unb64(r["payload"]["token"].as_str().unwrap()).unwrap();
     // a certificate that does not verify under the root it names
     let forger = Forger { real: LocalSigner(std::sync::Mutex::new(
-        fed_signer::Signer::open(fed_signer::Config { key_dir: b.side.dir.join("signer"), circles_dir: b.side.dir.join("circles"), endpoint: b.side.endpoint.clone() }).unwrap())) };
+        fed_signer::Signer::open(fed_signer::Config { key_dir: b.side.dir.join("signer"), circles_dir: b.side.dir.join("circles"), endpoint: b.side.endpoint.clone(), sealed_dir: None }).unwrap())) };
     let acc = b.side.chains.approval("changes", "peer.accept", "pr_a", json!({"group": b64(&gid), "fp": a.side.fp}));
     let kp = { let db = b.fed.db.lock().unwrap(); db.atomic(|db| mls::key_package(db, &forger, &gid, Some(&acc))).unwrap() };
     assert!(a.fed.join(&token, &kp).is_err());

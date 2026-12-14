@@ -711,10 +711,12 @@ def make_federation_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     once. `<DATA_DIR>/federation/mls-durable` is backed up, `mls-secrets`, `tip` and `marks` never are
     (connectors/platform/federation). In `<DATA_DIR>/circles/keys/`: `federation-local` (desk-core's bearer for
     federation's local interface) and `desk-egress-federation` (federation's bearer at desk-egress, whose client for
-    federation exists only while this file does). fed-signer's key lives on its own Docker volume, not here."""
+    federation exists only while this file does). fed-signer's plain key lives on its own Docker volume, not here; it
+    writes the key sealed to the owner's recovery key to `<DATA_DIR>/federation/root-sealed` (group-writable, backed
+    up), which is all a restore needs besides the recovery code."""
     out = []
     for sub, mode in (("federation", 0o750), ("federation/mls-durable", 0o700), ("federation/mls-secrets", 0o700),
-                      ("federation/tip", 0o700), ("federation/marks", 0o700),
+                      ("federation/tip", 0o700), ("federation/marks", 0o700), ("federation/root-sealed", 0o770),
                       ("circles/anchor", 0o755), ("circles/log", 0o755), ("circles/pub", 0o755),
                       ("circles/keys", 0o750), ("circles/keys/federation-local", 0o750),
                       ("circles/keys/desk-egress-federation", 0o750)):
