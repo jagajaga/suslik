@@ -2146,8 +2146,8 @@ re-invite gets the same 404 as an unknown path, on every route that reads the co
 session, nonce and asker. A suspension holds new answers and nothing else: the asker's devices stay confirmed,
 delivered answers stay visible, push keeps working, and the page looks as it does for any slow answer. Revoking a
 device deletes its push subscription, and a "code ready" notice goes only to the device whose code it is. "Re-invite"
-issues a new token, which replaces the old one in every reader, and leaves existing devices working. A test enumerates desk-gate's routes and checks each against
-every caller state.
+issues a new token, which replaces the old one in every reader, and leaves existing devices working.
+A test enumerates desk-gate's routes and checks each against every caller state.
 
 **desk-core, internal.**
 
