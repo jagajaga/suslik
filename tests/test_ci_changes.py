@@ -233,12 +233,57 @@ def test_the_edge_s_configurations_and_its_live_test_rebuild_and_test_the_edge_i
     assert os.path.exists(os.path.join(ROOT, "tests", "test_public_edge_live.py"))
     # the asker host's block that job validates: what renders it and the page that shows it, even a docs-only change
     assert {"scripts/experimental.py", "docs/modules/circles.md"} <= set(cc.IMAGE_ALSO["public-edge"])
+    # what the live test renders the edge's Caddyfile with, the compose file it takes the stock Caddy from, and the
+    # overlay that runs the edge as desk-edge
+    for f in ("scripts/stack-init.py", "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml"):
+        assert os.path.exists(os.path.join(ROOT, f)), f
+        assert "public-edge" in [i["name"] for i in cc.plan([f], images, images)["images"]], f
     docs_only = cc.plan(["docs/modules/circles.md"], images, images)
     assert [i["name"] for i in docs_only["images"]] == ["public-edge"], docs_only
     job = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "test.yml"), encoding="utf-8"))["jobs"]["image"]
     live = [s for s in job["steps"] if "test_public_edge_live.py" in s.get("run", "")]
     assert len(live) == 1 and live[0]["if"] == "matrix.image.name == 'public-edge'"
     assert live[0]["env"]["EDGE_IMAGE"] == "scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}"
+
+
+def test_the_front_desk_s_isolation_runs_live_when_what_it_is_built_from_changes():
+    """test.yml's isolation job runs tests/test_circles_isolation_live.py on the CI server: for a change to compose's
+    networks and services, the overlay's desk-edge, the edge, the front desk, stack-init or the test, and on main."""
+    for f in ("stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml", "scripts/stack-init.py",
+              "frontdesk/gate.py", "frontdesk/Dockerfile", "stack/public-edge/Dockerfile",
+              "stack/public/asker-edge.Caddyfile", "tests/test_circles_isolation_live.py", "scripts/ci-slot.sh",
+              ".github/workflows/test.yml", "scripts/ci-changes.py"):
+        assert plan(f)["isolation"], f
+    for f in ("frontdesk/COMPOSE-NOTES.md", "selfadmin/execute.py", "graph-tools/engine.py", "docs/INSTALL.md"):
+        assert not plan(f)["isolation"], f
+    assert cc.plan(None, IMAGES)["isolation"]
+    wf = yaml.safe_load(open(os.path.join(ROOT, ".github", "workflows", "test.yml"), encoding="utf-8"))
+    job = wf["jobs"]["isolation"]
+    assert wf["jobs"]["changes"]["outputs"]["isolation"] == "${{ steps.plan.outputs.isolation }}"
+    assert job["if"].endswith(" && needs.changes.outputs.isolation == 'true'") and "isolation" in wf["jobs"]["verdict"]["needs"]
+    steps = {s.get("name"): s for s in job["steps"]}
+    live = steps["The front desk's isolation, live"]
+    assert live["run"] == "python -m pytest -p no:cacheprovider -m docker tests/test_circles_isolation_live.py"
+    run = "${{ github.run_id }}-${{ github.run_attempt }}"
+    assert live["env"] == {"CIRCLES_LIVE": "1", "CIRCLES_LIVE_PROJECT": f"circles-iso-{run}",
+                           "CIRCLES_LIVE_EDGE_IMAGE": f"circles-iso/public-edge:ci-{run}",
+                           # the slot the browsers run in: what caps our containers beside the other runners'
+                           "CIRCLES_LIVE_CGROUP_PARENT": "ghr-browsers.slice"}
+    # one at a time on the box (fixed addresses), the slot given back and the image removed however the job ends
+    names = [s.get("name") for s in job["steps"]]
+    take = steps["Wait for the box's isolation slot"]
+    assert take["run"].startswith("scripts/ci-slot.sh take circles-isolation 1 ") and take["run"].endswith(' >> "$GITHUB_ENV"')
+    assert names.index("Wait for the box's isolation slot") < names.index("The front desk's isolation, live")
+    give, rm = steps["Give the isolation slot back"], steps["Remove this run's edge image"]
+    assert give["if"] == rm["if"] == "always()" and give["run"] == 'scripts/ci-slot.sh give "${CI_SLOT_PID:-}"'
+    assert rm["run"] == 'scripts/ci-images.sh remove "circles-iso/public-edge:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'
+    # the test itself caps, labels and places every container, and names the project and image as told
+    src = open(os.path.join(ROOT, "tests", "test_circles_isolation_live.py"), encoding="utf-8").read()
+    for needle in ('os.environ.get("CIRCLES_LIVE_PROJECT")', 'os.environ.get("CIRCLES_LIVE_EDGE_IMAGE")',
+                   'cap["cgroup_parent"] = CGROUP_PARENT', '"suslik.ci": os.environ["GITHUB_RUN_ID"]',
+                   '"labels": {"suslik.test": "circles-isolation", **CI_LABEL}', '"image": EDGE_IMAGE',
+                   '"labels": {**CI_LABEL}}', 'sh("docker", "image", "rm", EDGE_IMAGE'):
+        assert needle in src, needle
 
 
 def test_a_changed_build_arg_in_compose_rebuilds_that_image_only():
@@ -330,7 +375,7 @@ def test_the_cli_prints_every_output_on_a_real_diff():
                          capture_output=True, text=True, check=True).stdout
     keys = {line.split("=", 1)[0] for line in out.splitlines()}
     assert keys == {"pythons", "shards", "pytests", "gateway", "meetings", "compose", "go", "setup", "harness", "site",
-                    "install", "images", "visual"}
+                    "install", "isolation", "images", "visual"}
 
 
 def test_a_manual_run_given_a_base_is_planned_like_a_pull_request():

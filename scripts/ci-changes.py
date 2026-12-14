@@ -21,6 +21,7 @@ Prints `key=value` lines for $GITHUB_OUTPUT:
     visual     the setup page's screens the browsers job pictures (setup.yml): "all", or the screens a
                pull request's changes can move, plus the smoke screens (VISUAL_SMOKE); see VISUAL_SCREENS
     install    true/false   the from-scratch install test, quick profile (install.yml)
+    isolation  true/false   the front desk's isolation, live (tests/test_circles_isolation_live.py, test.yml's isolation job)
     images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
 
 The publish guards (`make guard`: gitleaks on the exported tree, pins, licences), gitleaks on the new commits and `make lint` are not decided here: they run on
@@ -197,9 +198,18 @@ IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scrip
 # Files outside an image's context that its image job also tests (test.yml, job image, tests/test_public_edge_live.py):
 # the edge's configurations and the live rate-limit test, on the image it has just built; and the asker host's block
 # for an experimental machine's own Caddy, which that job runs `caddy validate` on: scripts/experimental.py renders it
-# and docs/modules/circles.md shows it.
+# and docs/modules/circles.md shows it. The test also renders the edge's Caddyfile with scripts/stack-init.py and takes
+# the stock Caddy from stack/compose.yml; the experimental overlay is what runs the edge as desk-edge.
 IMAGE_ALSO = {"public-edge": ("stack/public/Caddyfile.tmpl", "stack/public/asker-edge.Caddyfile",
-                              "tests/test_public_edge_live.py", "scripts/experimental.py", "docs/modules/circles.md")}
+                              "tests/test_public_edge_live.py", "scripts/experimental.py", "docs/modules/circles.md",
+                              "scripts/stack-init.py", "stack/compose.yml",
+                              "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")}
+# What the front desk's live isolation test (test.yml's isolation job) builds its project from: compose's networks and
+# the front desk's services, the overlay's desk-edge, the edge's image and configuration, the front desk's base image
+# and code, the directories stack-init makes for them, and the test itself.
+ISOLATION_PREFIXES = ("frontdesk/", "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
+                      "scripts/stack-init.py", "stack/public-edge/", "stack/public/asker-edge.Caddyfile",
+                      "tests/test_circles_isolation_live.py", "scripts/ci-slot.sh")
 
 
 def area(path: str) -> str:
@@ -248,7 +258,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     if changed is None:
         return {"pythons": PYTHONS, "shards": SHARD_SPECS, "pytests": "", "gateway": True, "meetings": True,
                 "compose": True, "go": True, "setup": True, "harness": True, "site": True, "install": True,
-                "images": [], "visual": "all"}
+                "isolation": True, "images": [], "visual": "all"}
     areas = {area(p) for p in changed}
     ci = any(p in CI_FILES for p in changed)
     built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
@@ -274,6 +284,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "harness": ci or any(p.startswith(HARNESS_PREFIXES) for p in changed),
         "site": ci or "site" in areas,
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
+        "isolation": ci or any(p.startswith(ISOLATION_PREFIXES) for p in built),
         "images": images,
         "visual": visual(changed),
     }
@@ -349,7 +360,7 @@ def main(argv: list[str]) -> int:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, the {len(p['pytests'].split())} test files that read the changed docs |\n")
             else:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, {len(p['shards'])} shards each |\n")
-            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install"):
+            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install", "isolation"):
                 f.write(f"| {key} | {'yes' if p[key] else 'no'} |\n")
             f.write(f"| images | {', '.join(i['name'] for i in p['images']) or 'none'} |\n")
             if p["setup"]:

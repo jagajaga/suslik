@@ -75,6 +75,7 @@ jobs:
       setup: ${{ steps.plan.outputs.setup }}
       harness: ${{ steps.plan.outputs.harness }}
       install: ${{ steps.plan.outputs.install }}
+      isolation: ${{ steps.plan.outputs.isolation }}
       images: ${{ steps.plan.outputs.images }}
       visual: ${{ steps.plan.outputs.visual }}
     steps:
@@ -403,6 +404,59 @@ jobs:
       - name: make compose
         run: make compose
 
+  # The front desk's isolation against the box's Docker daemon (the circles design §16.2, "Live isolation"):
+  # stack/compose.yml's real networks and addresses, stand-ins inside, the real egress proxy and the edge's image built
+  # from this checkout. One at a time on the box (its networks have fixed addresses); every container capped by the
+  # test itself and put in the runners' capped slice, labelled with the run for the janitor.
+  isolation:
+    name: front desk isolation, live
+    needs: changes
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.isolation == 'true'
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A pip cache of this job
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: A virtualenv of this job (the toolcache's interpreter is shared)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the locked test requirements
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: Wait for the box's isolation slot
+        timeout-minutes: 32
+        env:
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-slot.sh take circles-isolation 1 1800 1500 >> "$GITHUB_ENV"
+      - name: The front desk's isolation, live
+        timeout-minutes: 20
+        env:
+          CIRCLES_LIVE: "1"
+          CIRCLES_LIVE_PROJECT: circles-iso-${{ github.run_id }}-${{ github.run_attempt }}
+          CIRCLES_LIVE_EDGE_IMAGE: circles-iso/public-edge:ci-${{ github.run_id }}-${{ github.run_attempt }}
+          CIRCLES_LIVE_CGROUP_PARENT: ghr-browsers.slice
+        run: python -m pytest -p no:cacheprovider -m docker tests/test_circles_isolation_live.py
+      - name: Give the isolation slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
+      - name: Remove this run's edge image
+        if: always()
+        timeout-minutes: 2
+        run: scripts/ci-images.sh remove "circles-iso/public-edge:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
   go:
     name: go tools (modules verify, offline reproducible build)
     needs: changes
@@ -574,7 +628,7 @@ jobs:
   verdict:
     name: CI verdict
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always()
-    needs: [changes, lint, guard, harness, history, unit, compose, go, site, suslik, setup, install, image]
+    needs: [changes, lint, guard, harness, history, unit, compose, isolation, go, site, suslik, setup, install, image]
     runs-on: [self-hosted, suslik-linux]
     timeout-minutes: 5
     steps:

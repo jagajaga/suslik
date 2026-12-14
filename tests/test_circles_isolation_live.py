@@ -13,7 +13,10 @@ except desk-egress, which runs the real proxy with its real command, and desk-ed
 
 Needs a Docker daemon on this machine (bind mounts of this checkout), Compose v2, and the internet for the egress
 checks. It brings up its own project (`circles-iso-<random>`, on STACK_NET 10.213.250 unless CIRCLES_LIVE_NET says
-otherwise), caps every container, and takes it all down again. Skipped otherwise, and by default (pytest.ini excludes
+otherwise), caps every container, and takes it all down again, the edge image it built included. On the CI server
+(test.yml's isolation job) CIRCLES_LIVE_PROJECT and CIRCLES_LIVE_EDGE_IMAGE name the project and that image after the
+run, CIRCLES_LIVE_CGROUP_PARENT puts every container in the runners' capped slice, and each container and the image
+carry the run's suslik.ci label for the box's janitor (scripts/ci-janitor.sh). Skipped otherwise, and by default (pytest.ini excludes
 the `docker` marker). desk-llm-proxy's own refusals (bearer, signatures, prompts) and the gateway's owner routes are
 desk-core's side and tested there."""
 import base64
@@ -51,6 +54,10 @@ for _tag in ("!override", "!reset"):
         else loader.construct_mapping(node) if isinstance(node, yaml.MappingNode) else loader.construct_scalar(node)))
 
 NET = os.environ.get("CIRCLES_LIVE_NET", "10.213.250")
+EDGE_IMAGE = os.environ.get("CIRCLES_LIVE_EDGE_IMAGE") or "circles-iso/public-edge:test"
+CGROUP_PARENT = os.environ.get("CIRCLES_LIVE_CGROUP_PARENT", "")
+# what the CI server's janitor removes when a killed job could not (scripts/ci-janitor.sh)
+CI_LABEL = {"suslik.ci": os.environ["GITHUB_RUN_ID"]} if os.environ.get("GITHUB_RUN_ID") else {}
 # the front desk's own base image (frontdesk/Dockerfile), and the edge's Caddy (the experimental overlay)
 BASE = re.search(r"^FROM (\S+)", open(os.path.join(ROOT, "frontdesk", "Dockerfile")).read(), re.M).group(1)
 FRONT = ("desk-gate", "desk-core", "desk-llm", "desk-llm-proxy")
@@ -126,7 +133,9 @@ def project(tmp: str, bearers: dict[str, str]) -> dict:
     services, used = {}, set()
     cap = {"mem_limit": "96m", "memswap_limit": "96m", "cpus": 0.25, "pids_limit": 64, "cap_drop": ["ALL"],
            "security_opt": ["no-new-privileges:true"], "read_only": True, "tmpfs": ["/tmp:size=4m"],
-           "user": "65534:65534", "labels": {"suslik.test": "circles-isolation"}}
+           "user": "65534:65534", "labels": {"suslik.test": "circles-isolation", **CI_LABEL}}
+    if CGROUP_PARENT:
+        cap["cgroup_parent"] = CGROUP_PARENT
     for name in FRONT + TARGETS:
         svc = real["services"][name]
         nets = svc["networks"]
@@ -144,8 +153,8 @@ def project(tmp: str, bearers: dict[str, str]) -> dict:
     edge = overlay["services"]["desk-edge"]
     used |= set(edge["networks"])
     # the edge's own image (stack/public-edge: Caddy with the rate limit), built here from the checkout
-    services["desk-edge"] = {**cap, "build": {"context": edge["build"]["context"]},
-                             "image": "circles-iso/public-edge:test", "networks": edge["networks"],
+    services["desk-edge"] = {**cap, "build": {"context": edge["build"]["context"], "labels": {**CI_LABEL}},
+                             "image": EDGE_IMAGE, "networks": edge["networks"],
                              "environment": edge["environment"], "volumes": edge["volumes"],
                              "ports": ["127.0.0.1::8080"], "mem_limit": "64m", "memswap_limit": "64m"}
     # a browser on the internet side of the edge
@@ -171,7 +180,7 @@ def stack(tmp_path_factory):
         with open(os.path.join(d, "bearer"), "w") as f:
             f.write(bearers[client])
         os.chmod(os.path.join(d, "bearer"), 0o644)
-    name = f"circles-iso-{secrets.token_hex(3)}"
+    name = os.environ.get("CIRCLES_LIVE_PROJECT") or f"circles-iso-{secrets.token_hex(3)}"
     path = os.path.join(tmp, "compose.yml")
     with open(path, "w") as f:
         yaml.safe_dump(project(tmp, bearers), f)
@@ -201,6 +210,7 @@ def stack(tmp_path_factory):
     finally:
         logs = sh(*base, "logs", "--no-color", env=env, check=False).stdout
         sh(*base, "down", "-v", "--remove-orphans", "-t", "2", env=env, check=False, timeout=300)
+        sh("docker", "image", "rm", EDGE_IMAGE, check=False, timeout=120)
         assert not any(b in logs for b in bearers.values()), "a bearer reached a container log"
 
 
