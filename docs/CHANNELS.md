@@ -137,7 +137,7 @@ that "Suggest my contours" in the apps gets its answer within minutes.
 
 ### Circles: the keyring and the sealed contours (phase 5)
 
-With `SUSLIK_KEYRING=on` the instance runs a fourth service, the keyring (`keyring/`, docs/CIRCLES.md §11): no
+With `SUSLIK_KEYRING=on` the instance runs a fourth service, the keyring (`keyring/`, the circles spec §11): no
 network at all, 128 MB, its own master key and sealed keys in this instance's `DATA_DIR/circles/keyring`, and one Unix
 socket per caller under `DATA_DIR/circles/keyring-sock`. `scripts/experimental.py seal`, run from cron right after
 `label`, copies the items of the contours the owner locked away (`separate_storage`) into this instance's own sealed

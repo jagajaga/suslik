@@ -376,7 +376,10 @@ def test_dependabot_covers_every_place_a_pin_lives():
     spec = importlib.util.spec_from_file_location("pins_for_dependabot", os.path.join(ROOT, "scripts", "pins.py"))
     pins = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pins)
-    built = {"/" + m["context"] for m in pins.build_matrix()}
+    # dependabot finds a Dockerfile in the directory it is given: the one holding it, which is not the build
+    # context when compose names another (the keyring's Dockerfile is in keyring/, its context the root)
+    built = {"/" + os.path.normpath(os.path.dirname(os.path.join(m["context"], m["dockerfile"])))
+             for m in pins.build_matrix()}
     assert set(by["docker"]["directories"]) == built
     import subprocess
     tracked = subprocess.run(["git", "-C", ROOT, "ls-files"], capture_output=True, text=True).stdout.split("\n")

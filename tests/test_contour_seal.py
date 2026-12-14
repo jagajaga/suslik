@@ -3,6 +3,7 @@
 (docs/CIRCLES.md §11, §18 step 6), with the real keyring over its sockets. Invented data only."""
 import json
 import os
+import pathlib
 import sqlite3
 
 import pytest
@@ -63,7 +64,7 @@ class Graph:
 
 
 @pytest.fixture
-def setup(tmp_path):
+def setup(tmp_path, socket_dir):
     cdir = tmp_path / "circles"
     (cdir / "defs").mkdir(parents=True)
     defs_json(cdir / "defs" / "defs.json")
@@ -74,7 +75,7 @@ def setup(tmp_path):
         kr.set_grant("component:contour-seal", c, False)
         kr.set_grant("component:desk-export", c, True)
     svc = krserver.Service(kr)
-    socks = tmp_path / "s"
+    socks = pathlib.Path(socket_dir)
     servers = [krserver.serve_caller(svc, str(socks), c) for c in ("contour-seal", "desk-export")]
     g = Graph()
     yield {"cdir": str(cdir), "kr": kr, "graph": g, "seal": KC.Client(str(socks / "contour-seal")),

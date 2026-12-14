@@ -111,7 +111,7 @@ class Graph:
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(tmp_path, monkeypatch, socket_dir):
     if NODE is None:
         pytest.skip("node is needed for the gateway's task profiles")
     cdir = str(tmp_path / "circles")
@@ -131,7 +131,7 @@ def world(tmp_path, monkeypatch):
             kr.set_grant("component:contour-seal", c, False)
             kr.set_grant("profile:direct", c, True)               # the owner's own chat (a signed grant in production)
         svc = krserver.Service(kr, relays=["graph-tools"], profile_pub=os.path.join(cdir, "defs", "profile.pub"))
-        socks = str(tmp_path / "sock")
+        socks = socket_dir
         servers = [krserver.serve_caller(svc, socks, c) for c in ("graph-tools", "contour-seal")]
         stats = Sealer(cdir, Graph(), KC.Client(os.path.join(socks, "contour-seal"))).run()
         assert stats["sealed"] == 3 and stats["checked"] == 3

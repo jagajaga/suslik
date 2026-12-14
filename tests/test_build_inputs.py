@@ -61,16 +61,24 @@ def test_an_unreadable_copy_counts_the_whole_context(tmp_path):
 
 
 def test_every_dockerfile_of_the_stack_is_read_exactly():
-    """The stack's own Dockerfiles name their COPY sources plainly, and each exists: no whole-context fallback."""
+    """The stack's own Dockerfiles name their COPY sources plainly, and each exists: no whole-context fallback.
+    A source is read from the build context compose names (the keyring's is the repository root), else from the
+    Dockerfile's own directory."""
+    pspec = importlib.util.spec_from_file_location("pins_for_build_inputs", os.path.join(ROOT, "scripts", "pins.py"))
+    pins = importlib.util.module_from_spec(pspec)
+    pspec.loader.exec_module(pins)
+    contexts = {os.path.normpath(os.path.join(ROOT, m["context"], m["dockerfile"])): os.path.join(ROOT, m["context"])
+                for m in pins.build_matrix()}
     for d, _, files in os.walk(ROOT):
         if "Dockerfile" in files and "/tests/" not in d + "/" and "/docs/" not in d + "/" and "node_modules" not in d:
             text = open(os.path.join(d, "Dockerfile"), encoding="utf-8").read()
             sources = bi.copy_sources(text)
             assert sources is not None, d
+            context = contexts.get(os.path.normpath(os.path.join(d, "Dockerfile")), d)
             for s in sources:
                 if os.path.relpath(d, ROOT) == "telegram-backup" and s.startswith("prebuilt"):
                     continue                                  # setup.sh puts the release's tools there
-                assert os.path.exists(os.path.join(d, s.rstrip("/"))), (d, s)
+                assert os.path.exists(os.path.join(context, s.rstrip("/"))), (d, s)
 
 
 class _Docker:

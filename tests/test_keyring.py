@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import pathlib
 import shutil
 import time
 
@@ -268,14 +269,14 @@ def _sign(priv, payload):
 
 
 @pytest.fixture
-def served(kr, tmp_path):
+def served(kr, tmp_path, socket_dir):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     priv = Ed25519PrivateKey.generate()
     pub = tmp_path / "profile.pub"
     pub.write_text(base64.b64encode(priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode())
     svc = krserver.Service(kr, relays=["graph-tools"], profile_pub=str(pub))
-    sockets = tmp_path / "s"
+    sockets = pathlib.Path(socket_dir)
     servers = [krserver.serve_caller(svc, str(sockets), c) for c in ("graph-tools", "contour-seal", "desk-export")]
     yield kr, priv, sockets
     for s in servers:

@@ -103,3 +103,17 @@ def pytest_collection_modifyitems(config, items):
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def socket_dir():
+    """A short directory for Unix sockets: a socket path is limited to 108 bytes, and a runner's tmp_path is
+    longer than that once a caller's directory and the socket's name are added."""
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp(prefix="sk-", dir="/tmp")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)

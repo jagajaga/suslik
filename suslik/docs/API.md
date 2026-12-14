@@ -794,13 +794,13 @@ contours; delete makes **every** item that carried A unsorted until it is sorted
 delete never weakens an item; adding a contour sorts every item again. Before a description change, merge, split,
 delete or add the app shows `preview`'s `text` and `narrows`, and asks with `confirm`.
 
-**Locked away** (`separate_storage`, circles phase 5, docs/CIRCLES.md §11): the contour's items are sealed under a key
+**Locked away** (`separate_storage`, circles phase 5, the circles spec §11): the contour's items are sealed under a key
 of its own in the keyring and leave the main graph; only what holds a grant for it can read them. A merge keeps it if
 either contour had it, and a split's parts keep it. The apps show it as one more entry of `flags`, with its `help`.
 
 ### Task profiles: what the owner's assistant may read (circles phase 5)
 
-docs/CIRCLES.md §12b; `src/task-profiles.js`. On only with circles and `SUSLIK_TASK_PROFILES=on`; otherwise every
+the circles spec §12b; `src/task-profiles.js`. On only with circles and `SUSLIK_TASK_PROFILES=on`; otherwise every
 route answers 404. Each OpenClaw session is one of four task lines, worked out from what the session is (its key and the
 requester OpenClaw proved), never from its text: `direct` (his own chats: everything), `inbound` (a hook started it,
 such as new mail), `automation` (a scheduled run, unless he moved that job) and `other` (anything else). A restricted
