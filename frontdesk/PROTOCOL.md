@@ -160,7 +160,10 @@ reader applies them on replay. desk-core calls the same function with its own cl
 change.
 - **Time on the approvers chain.** The chain takes no future `env.ts`: desk-core refuses an approvers change signed
   more than 2 s after its clock, or more than 10 minutes before it (`clock`). Both bounds are the writer's, at write
-  time: a replay never applies them, however late it runs. A record signed more than 5 s before
+  time: a replay never applies them, however late it runs. desk-core also judges every time rule below twice, at
+  the change's time and at its own clock, and refuses with `clock` when the two outcomes differ: a change signed
+  just before a due time or a 72-hour edge and sent after it is never taken as if the edge had not passed (the
+  app re-signs at the server's time). A record signed more than 5 s before
   the newest `env.ts` the chain has seen is refused by desk-core (`ts_order`) and by every replay. Each approvers
   record takes effect at that newest `env.ts`, its own included (`State.approvers_at`): every time rule below, its
   waits and its `added_ms` read that time, so a record signed a little earlier never un-settles a wait or cancels
@@ -198,6 +201,12 @@ change.
   - (b) `State.removed_by` judges a record on the other chains at the removed signer's own `env.ts`. A removed device
     can sign a narrowing after its due time, date it just before, and sign it against a head from before the
     revocation settled; a replay takes it. desk-core settles by its clock on every request and refuses it.
+  - (c) A replay judges every time rule at the record's own time (its newest approvers time), never at the time it
+    was written. A writer could sign a change just before an edge and post it after the edge had passed: a cancel
+    of a revocation or rotation that had fallen due, a provisional device's change, a device's cancel before it is
+    72 hours enrolled, the recovery key's revocation of a device as if it were younger or had revoked more
+    recently, a rotation while another is still pending. A replay takes the outcome at the signed time. desk-core
+    judges each rule at its clock too and refuses any change whose outcome differs (`clock`).
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.

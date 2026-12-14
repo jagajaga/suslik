@@ -992,9 +992,12 @@ reads come from the cache).
   `{…}` placeholders are filled by the app from fields beside them. Words are in sentence case; an app that
   title-cases its buttons (macOS) does so itself, for English only.
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an
-  `Idempotency-Key`, and are refused when stale and shown again (§15.4). Refused offline, with `words.needsServer`:
-  `POST /api/v1/circles/people/:id/preview`, `POST /api/v1/askers/invites`, "Send at this precision once" and
-  `POST /api/v1/asks/:id/check` (it waits: "checking when online").
+  `Idempotency-Key`, and are refused when stale and shown again (§15.4). Approver changes are the exception: they
+  are signed at send time and never queued. Refused offline, with `words.needsServer`:
+  `POST /api/v1/circles/people/:id/preview`, `POST /api/v1/askers/invites`, "Send at this precision once",
+  `POST /api/v1/asks/:id/check` (it waits: "checking when online"), and every approvers-chain route:
+  `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:key`, `POST /api/v1/approvers/recovery/rotate` and
+  `POST /api/v1/approvers/recovery/cancel`.
 - **Versions.** Cards, records and leaves carry `v: 1`. An app that meets a `v` it does not know shows "Update the
   app to decide this card" (`card.update`, app-local) and offers nothing but Deny.
 
@@ -1140,6 +1143,9 @@ until then a later `component.add` is unpinned in the app.
   clock, or more than 10 minutes before it, is refused: 422 `{"error": "This device's clock is wrong. Set its time
   automatically, then try again.", "code": "clock", "server_time": 1795620000000}`, so the app can say how far off
   its clock is. `error` is desk-core's words in the owner's language (`approvers.refused.clock`).
+- desk-core judges every time rule at the change's signed time and at its own clock. When the two outcomes differ
+  (for example, a cancel signed just before a revocation's due time and sent after it), it answers the same 422
+  `clock` with `server_time`: the app re-signs at the server's time.
 - An approvers change signed more than 5 seconds before the newest approvers record is refused: 422 `{"error":
   "This device's clock is behind. Set its time automatically, then try again.", "code": "ts_order", "server_time":
   1795620000000, "last_ts": 1795620004000}`, where `last_ts` is that record's `env.ts` and `error` is

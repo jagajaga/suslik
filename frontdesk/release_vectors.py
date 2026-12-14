@@ -851,7 +851,7 @@ def approvers_fold_vectors() -> dict:
         # a suspended device signing against the approvers head before its own revocation: the writer refuses it at
         # the head; a replay finds it valid at that head, and approver_rule's own check refuses it there
         before = dict(w.state().heads)
-        revoke("the recovery key revokes kept2: it waits, kept2 suspended at once", t11 + 3 * HOUR, "recovery3",
+        r_kept2 = revoke("the recovery key revokes kept2: it waits, kept2 suspended at once", t11 + 3 * HOUR, "recovery3",
                "kept2", expect="accepted")
         revoke("kept2 revokes the phone, signed against the approvers head before its own revocation: refused, on "
                "replay by approver_rule's own check for a suspended signer", t11 + 4 * HOUR, "kept2", "phone",
@@ -863,6 +863,77 @@ def approvers_fold_vectors() -> dict:
         step("kept2 widens a policy, signed against the approvers head before its suspension: refused, by the replay "
              "too (the release chain acknowledged the suspension)", t11 + 5 * HOUR, "release", "policy.set", "kept2",
              {"circle": "tc_apf", "intents": {"availability": "segments"}}, heads=before, expect="suspended")
+        # the writer judges every time rule at the change's time and at its own clock: signed just before an edge
+        # and sent after it, a change is refused (`clock`, re-sign at the server's time); signed and sent on the same
+        # side, it is taken. A replay judges at the change's time only (`on_replay`).
+        s0 = t11 + 6 * HOUR
+        add("the recovery key adds prov: provisional for 72 hours", s0, "recovery3", "prov", expect="accepted")
+        add("the phone enrols young3", s0 + HOUR, "phone", "young3", expect="accepted")
+        add("the phone enrols young4", s0 + HOUR, "phone", "young4", expect="accepted")
+        revoke("kept revokes early: kept revoked another just now", s0 + 2 * HOUR, "kept", "early", expect="accepted")
+        r_late2 = revoke("the recovery key revokes late2: it waits", s0 + 3 * HOUR, "recovery3", "late2",
+                         expect="accepted")
+        r_cd2 = revoke("the recovery key revokes clockdev2: it waits", s0 + 3 * HOUR, "recovery3", "clockdev2",
+                       expect="accepted")
+        # a cancel of a waited revocation: due at kept2's 72 hours
+        due2 = t11 + 3 * HOUR + W
+        cancel("a cancel of kept2's revocation signed 1 ms before its due time, sent exactly at it: refused (`clock`); "
+               "a replay takes it", due2 - 1, "phone", r_kept2, now=due2, expect="clock")
+        cancel("the same cancel sent 1 ms after its due time: refused (`clock`); a replay takes it", due2 - 1, "phone",
+               r_kept2, now=due2 + 1, expect="clock")
+        cancel("the same cancel signed and sent 1 ms before its due time: taken", due2 - 1, "phone", r_kept2,
+               now=due2 - 1, expect="accepted")
+        # a provisional device's 72 hours: what it adds, what it revokes, what it cancels
+        until2 = s0 + W
+        add("prov enrols pchild, signed 1 ms before its 72 hours end and sent 1 ms after: refused (`clock`); a replay "
+            "takes it, and pchild is provisional there", until2 - 1, "prov", "pchild", now=until2 + 1, expect="clock")
+        revoke("prov revokes the older clockdev, signed 1 ms before its 72 hours end and sent 1 ms after: refused "
+               "(`clock`); a replay refuses it (provisional)", until2 - 1, "prov", "clockdev", now=until2 + 1,
+               expect="clock")
+        cancel("prov cancels late2's revocation, signed 1 ms before its 72 hours end and sent 1 ms after: refused "
+               "(`clock`); a replay refuses it (provisional)", until2 - 1, "prov", r_late2, now=until2 + 1,
+               expect="clock")
+        add("prov enrols pchild, signed and sent 1 ms after its 72 hours: taken, pchild not provisional", until2 + 1,
+            "prov", "pchild", expect="accepted")
+        revoke("prov revokes the older clockdev, signed and sent 1 ms after: taken at once", until2 + 1, "prov",
+               "clockdev", expect="accepted")
+        cancel("prov cancels clockdev2's revocation, signed and sent 1 ms after: taken", until2 + 1, "prov", r_cd2,
+               expect="accepted")
+        # 72 hours enrolled: a device's cancel, and the recovery key's revocation of it
+        seasoned3 = s0 + HOUR + W
+        cancel("young3 cancels late2's revocation, signed exactly 72 hours after its enrolment and sent 1 ms later: "
+               "refused (`clock`); a replay refuses it (not seasoned)", seasoned3, "young3", r_late2,
+               now=seasoned3 + 1, expect="clock")
+        revoke("the recovery key revokes young4, signed exactly 72 hours after its enrolment and sent 1 ms later: "
+               "refused (`clock`); a replay takes it, at once", seasoned3, "recovery3", "young4", now=seasoned3 + 1,
+               expect="clock")
+        revoke("the same, signed and sent 1 ms later: taken, it waits 72 hours", seasoned3 + 1, "recovery3",
+               "young4", expect="accepted")
+        cancel("young3 cancels late2's revocation, signed and sent 1 ms later: taken", seasoned3 + 1, "young3",
+               r_late2, expect="accepted")
+        # 72 hours after a device revoked another, the recovery key's revocation of it waits again
+        quiet = s0 + 2 * HOUR + W
+        revoke("the recovery key revokes kept, signed 1 ms before 72 hours since kept revoked and sent at them: "
+               "refused (`clock`); a replay takes it, at once", quiet - 1, "recovery3", "kept", now=quiet,
+               expect="clock")
+        revoke("the same, signed and sent at 72 hours: taken, it waits", quiet, "recovery3", "kept",
+               expect="accepted")
+        # a rotation's day: its cancel, and a rotation while it is pending
+        r0 = s0 + 4 * HOUR + W
+        rot3 = rotate("the recovery key rotates to recovery4", r0, "recovery3", "recovery4", expect="accepted")
+        cancel("a cancel of the rotation signed 1 ms before its day ends, sent exactly at it: refused (`clock`); a "
+               "replay takes it", r0 + DAY - 1, "phone", rot3, now=r0 + DAY, expect="clock")
+        cancel("the same sent 1 ms after: refused (`clock`); a replay takes it", r0 + DAY - 1, "phone", rot3,
+               now=r0 + DAY + 1, expect="clock")
+        cancel("the same signed and sent 1 ms before its day ends: taken", r0 + DAY - 1, "phone", rot3,
+               now=r0 + DAY - 1, expect="accepted")
+        r1 = r0 + DAY
+        rotate("the recovery key rotates to recovery5", r1, "recovery3", "recovery5", expect="accepted")
+        rotate("recovery5 rotates on, signed 1 ms before that rotation's day ends and sent 1 ms after: refused "
+               "(`clock`); a replay refuses it (recovery5 is no approver yet)", r1 + DAY - 1, "recovery5",
+               "recovery6", now=r1 + DAY + 1, expect="clock")
+        rotate("the same, signed and sent 1 ms after: taken", r1 + DAY + 1, "recovery5", "recovery6",
+               expect="accepted")
         return {"about": "The approvers chain's rules every chain reader applies (docs/CIRCLES.md §8.2; PROTOCOL.md "
                          "§4; frontdesk/chains.py approver_rule). Each step is one signed change, `by` the named "
                          "key, signed at `ts` (its env.ts) and offered to a writer whose clock is `now_ms`. "
@@ -899,7 +970,10 @@ def approvers_fold_vectors() -> dict:
                          "rotation is in effect once effective_ms <= the clock, and then no cancel takes it; a "
                          "writer refuses ts > now_ms + 2 seconds and ts < now_ms - 10 minutes (`clock`; at write "
                          "time only: a replay never applies either bound, however late it runs), and ts more "
-                         "than 5 seconds before the newest approvers record (`ts_order`). Every seq a record names is "
+                         "than 5 seconds before the newest approvers record (`ts_order`). The writer judges every "
+                         "time rule twice, at the change's time and at `now_ms`, and refuses with `clock` when the "
+                         "two outcomes differ (a change signed just before a due time or a 72-hour edge and sent "
+                         "after it); a replay judges at the change's time only. Every seq a record names is "
                          "a real integer: not a bool (true is not 1), a string or a float; a key is a string.",
                 "genesis_hex": w.genesis_raw.hex(), "published": published,
                 "names": {n: kid[n] for n in sorted(keys)}, "steps": out}

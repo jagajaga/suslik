@@ -228,6 +228,34 @@ def test_a_writer_refuses_an_approvers_change_signed_far_from_its_clock(owner):
     assert CH.approver_rule(st, kid(owner.phone), "approver.add", body, owner.now_ms)["provisional_until"] == 0
 
 
+def test_desk_core_judges_a_late_cancel_at_its_clock_too(tmp_path):
+    """desk-core judges every time rule at the signed time and at its clock: a cancel signed 1 ms before a waited
+    revocation falls due and sent minutes after it is refused (422 `clock`, with desk-core's time and words), and the
+    revocation stays settled; a replay of the same record would take it (PROTOCOL.md §4, replay limit c)."""
+    import core_routes as RT
+    from frontdesk_core_kit import Kit
+    kit = Kit(tmp_path)
+    mac = P.new_key()
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([
+        ("approvers", "approver.add", f"approver:{kid(mac)}", {"key": kid(mac), "pub": P.pub_of(mac), "kind": "hardware"})]))
+    assert s == 200, out
+    kit.clock.t += 4 * 24 * H
+    s, out = kit.call("DELETE", f"/v1/approvers/{kid(mac)}", kit.signed([
+        ("approvers", "approver.revoke", f"approver:{kid(mac)}", {"key": kid(mac)})], key=kit.owner.recovery))
+    assert s == 200, out
+    s, out = kit.call("GET", "/v1/approvers")
+    seq, due = out["revocations"][0]["seq"], out["revocations"][0]["effective_at"]
+    kit.clock.t = due + 9 * 60_000
+    s, out = kit.call("GET", "/v1/approvers")
+    assert {r["key"]: r["state"] for r in out["approvers"]}[kid(mac)] == "revoked"
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+        ("approvers", "recovery.cancel", "recovery", {"seq": seq})], ts=due - 1))
+    assert (s, out) == (422, {"code": "clock", "server_time": kit.clock(),
+                              "error": RT.words("en")["approvers.refused.clock"]}), out
+    s, out = kit.call("GET", "/v1/approvers")
+    assert {r["key"]: r["state"] for r in out["approvers"]}[kid(mac)] == "revoked"
+
+
 def test_desk_core_shows_and_enforces_the_rules_on_its_routes(tmp_path):
     """desk-core: the suspended device is refused (403 `suspended`) everywhere but a narrowing, a change signed far
     from its clock is refused (422 `clock`), and GET /v1/approvers shows who is suspended or provisional and what
@@ -348,7 +376,7 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "21eb3955bb0418ede34a798568c25bc3e28a2cd6b9b629c28b11206f33a59178"
+APPROVERS_FOLD_SHA256 = "ce4ec09720a4622dcc359b073f60586b78ee84870db33ad59eb6d10ee93f9734"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):

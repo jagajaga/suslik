@@ -420,7 +420,10 @@ def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int
     Returns what the change does: {"at_once": bool, "effective_ms": int | None, "provisional_until": int,
     "cancels": "rotation" | "revocation" | None}. Raises ApproverRefused with a code:
     - `clock`, `bad_body`: signed more than 2 seconds after the writer's clock or more than 10 minutes before it, or
-      a body that is not a map;
+      a body that is not a map. With a clock the writer judges every time rule twice, at the change's time and at
+      its own clock (`_judge`), and refuses with `clock` when the two outcomes differ: a change signed just before
+      a due time or a 72-hour edge and sent after it is never taken as if the edge had not passed. A replay has no
+      clock and judges at the change's time only (PROTOCOL.md §4, the replay limits);
     - `ts_order`: signed more than APPROVER_BACK_MS before the newest approvers record (env.ts never goes back
       further);
     - `not_recovery`: a rotation not signed by the recovery key;
@@ -447,46 +450,73 @@ def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int
         no("bad_body", "a change body is a map")
     if st.approvers_ts is not None and ts < st.approvers_ts - APPROVER_BACK_MS:
         no("ts_order", "signed before the last approvers change: check this device's time, then sign again")
-    ts = st.approvers_at(ts)
+    at = st.approvers_at(ts)
+    try:
+        out, refused = _judge(st, key, op, body, at, at), None
+    except ApproverRefused as e:
+        out, refused = None, e
+    if now_ms is not None:            # the writer: every time rule again at its own clock, and the same outcome
+        try:
+            again, code = _judge(st, key, op, body, st.approvers_at(now_ms), at), None
+        except ApproverRefused as e:
+            again, code = None, e.code
+        if (refused.code if refused else None) != code or (out and again and _outcome(out) != _outcome(again)):
+            no("clock", "the server's clock gives this change another outcome than the time it was signed: sign "
+                        "again at the server's time")
+    if refused:
+        raise refused
+    return out
+
+
+def _outcome(out: dict) -> tuple:
+    """What a change does, apart from the times it records: at once or waiting, provisional or not, what it cancels."""
+    return out["at_once"], bool(out["provisional_until"]), out["cancels"]
+
+
+def _judge(st: State, key: str, op: str, body: dict, t: int, signed: int) -> dict:
+    """approver_rule's rules judged at the time `t`; the times the change records (a wait's due time, a provisional
+    device's end) count from `signed`, its own time (State.approvers_at). A replay judges at `signed` only."""
+    def no(code, msg):
+        raise ApproverRefused(code, msg)
     s = st.approvers.get(key)
-    if s is None or _removed(st, key, ts):
+    if s is None or _removed(st, key, t):
         no("not_approver", "the signer is not an approver")
     if st.suspended(key):
         no("suspended", "a device whose revocation is pending signs no approvers change")
     out = {"at_once": True, "effective_ms": None, "provisional_until": 0, "cancels": None}
     if op == "approver.add":
         if s.kind == "recovery":
-            out["provisional_until"] = ts + APPROVER_WAIT_MS
-        elif s.provisional_until > ts:
+            out["provisional_until"] = signed + APPROVER_WAIT_MS
+        elif s.provisional_until > t:
             out["provisional_until"] = s.provisional_until       # a provisional device's device stays provisional
         return out
     if op == "approver.revoke":
         k = body.get("key")
         x = st.approvers.get(k) if isinstance(k, str) else None      # an int, null or a list names no key
-        if x is None or _removed(st, x.key, ts):
+        if x is None or _removed(st, x.key, t):
             no("unknown_key", "revokes an unknown key")
         if x.kind == "recovery":
             no("recovery_approver", "the recovery approver is replaced only by recovery.rotate")
         # a device added through recovery revokes no older approver for 72 hours, whatever is pending: else the
         # recovery key revokes a device (it waits), adds its own, and that one revokes the device at once
-        if s.provisional_until > ts and x.added[0] < s.added[0]:
+        if s.provisional_until > t and x.added[0] < s.added[0]:
             no("provisional", "a device added through recovery revokes no older approver for 72 hours")
         if any(r["target"] == x.key and r["cancelled"] is None for r in st.pending_revocations):
             if s.kind == "recovery":
                 no("pending", "its revocation is already pending")
             return out                                            # a device revokes it at once
-        if s.kind == "recovery" and _seasoned(x, ts) \
-                and not (x.last_revoke_ms is not None and ts - x.last_revoke_ms < APPROVER_WAIT_MS):
-            out.update(at_once=False, effective_ms=ts + APPROVER_WAIT_MS)
+        if s.kind == "recovery" and _seasoned(x, t) \
+                and not (x.last_revoke_ms is not None and t - x.last_revoke_ms < APPROVER_WAIT_MS):
+            out.update(at_once=False, effective_ms=signed + APPROVER_WAIT_MS)
         return out
     if op == "recovery.rotate":
         if s.kind != "recovery":
             no("not_recovery", "a rotation is signed with the old recovery key")
-        if any(r["cancelled"] is None and r["effective_ms"] > ts for r in st.pending_rotations):
+        if any(r["cancelled"] is None and r["effective_ms"] > t for r in st.pending_rotations):
             no("rotation_pending", "another rotation is pending: the first in the chain wins")
         return out
     if op == "recovery.cancel":
-        if s.provisional_until > ts:
+        if s.provisional_until > t:
             no("provisional", "a device added through recovery cancels nothing for 72 hours")
         seq = body.get("seq")
         if not is_int(seq):                       # {seq: true} is no seq 1, nor is "1"
@@ -494,14 +524,14 @@ def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int
         rot = next((r for r in st.pending_rotations if r["seq"] == seq), None)
         rev = next((r for r in st.pending_revocations if r["seq"] == seq), None)
         live = rot or rev
-        if live is None or live["cancelled"] is not None or live["effective_ms"] <= ts:
+        if live is None or live["cancelled"] is not None or live["effective_ms"] <= t:
             no("bad_cancel", "nothing pending to cancel")
         if rot is not None:                       # a device, not provisional: never the recovery key, which would
             if s.kind != "hardware":              # veto every rotation away from a leaked code
                 no("bad_cancel", "a rotation is cancelled by a device, never by the recovery key")
             out["cancels"] = "rotation"
             return out
-        if not _seasoned(s, ts):            # (its own target is suspended, so it never gets here: see above)
+        if not _seasoned(s, t):            # (its own target is suspended, so it never gets here: see above)
             no("not_seasoned", "a revocation is cancelled by a device enrolled more than 72 hours ago")
         out["cancels"] = "revocation"
         return out
