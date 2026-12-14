@@ -413,4 +413,135 @@ mod tests {
         g.cosig = Some(vec![9; 64]);
         assert_eq!(base, g.cosig_input(b"g", &["b".repeat(64)]));
     }
+
+    const KINDS: [Kind; 11] = [Kind::Ask, Kind::AskHeld, Kind::Answer, Kind::AskClosed, Kind::Proposal, Kind::ProposalReply,
+                               Kind::KeypackageRequest, Kind::Keypackage, Kind::DeliveryToken, Kind::EndpointMoved, Kind::Cover];
+
+    #[test]
+    fn every_kind_parses_from_its_name() {
+        for k in KINDS {
+            assert_eq!(Kind::parse(k.as_str()), Some(k));
+        }
+        assert_eq!(Kind::parse("Ask"), None);
+    }
+
+    fn body_ok(kind: Kind, body: Value) -> bool {
+        check_body(kind, &body).is_ok()
+    }
+
+    #[test]
+    fn ask_lang_and_tz_are_bounded() {
+        let ask = |extra: Value| {
+            let mut b = json!({"text": "hi", "owner_only": true});
+            for (k, v) in extra.as_object().unwrap() {
+                b[k] = v.clone();
+            }
+            body_ok(Kind::Ask, b)
+        };
+        assert!(ask(json!({})));
+        assert!(ask(json!({"lang": "en-GB", "tz": "Europe/Berlin"})));
+        assert!(ask(json!({"lang": format!("x-{}", "a".repeat(33))})), "35 characters");
+        for bad in [json!(""), json!("a".repeat(36)), json!("en_GB"), json!("en GB"), json!(5)] {
+            assert!(!ask(json!({ "lang": bad })), "lang {bad}");
+        }
+        assert!(ask(json!({"tz": "a".repeat(64)})));
+        for bad in [json!(""), json!("a".repeat(65)), json!(5)] {
+            assert!(!ask(json!({ "tz": bad })), "tz {bad}");
+        }
+        assert!(!body_ok(Kind::Ask, json!({"text": "hi"})), "owner_only is required");
+        assert!(!body_ok(Kind::Ask, json!({"text": "hi", "owner_only": "no"})));
+        assert!(!body_ok(Kind::Ask, json!({"text": "", "owner_only": true})));
+    }
+
+    #[test]
+    fn slots_are_one_to_three_real_times() {
+        let p = |slots: Value| body_ok(Kind::Proposal, json!({ "slots": slots }));
+        let r = |slots: Value| body_ok(Kind::ProposalReply, json!({ "slots": slots }));
+        assert!(p(json!([[1, 30]])));
+        assert!(p(json!([[1, 1], [2, 1440], [3, 60]])));
+        assert!(!p(json!([[1, 1], [2, 1440], [3, 60], [4, 60]])), "four slots");
+        assert!(!r(json!([[1, 1], [2, 1440], [3, 60], [4, 60]])), "four slots in a reply");
+        assert!(!p(json!([])), "a proposal proposes something");
+        assert!(r(json!([])), "a reply may decline every slot");
+        assert!(r(json!([[5, 45]])));
+        for bad in [json!([0, 30]), json!([-1, 30]), json!([1, 0]), json!([1, 1441]), json!([1, 30, 9]), json!([1]), json!("x")] {
+            assert!(!p(json!([bad])), "slot {bad}");
+        }
+        assert!(!body_ok(Kind::Proposal, json!({})));
+    }
+
+    #[test]
+    fn keypackages_tokens_and_endpoints_are_bounded() {
+        let kp = |n: usize| body_ok(Kind::Keypackage, json!({"kp": b64(&vec![1; n])}));
+        assert!(kp(1) && kp(6000));
+        assert!(!kp(0) && !kp(6001));
+        let tok = |n: usize| body_ok(Kind::DeliveryToken, json!({"token": b64(&vec![1; n])}));
+        assert!(tok(32));
+        assert!(!tok(31) && !tok(33));
+        let ep = "https://fed.example.org/federation/v1";
+        let moved = |e: &str, n: usize| body_ok(Kind::EndpointMoved, json!({"endpoint": e, "statement": b64(&vec![1; n])}));
+        assert!(moved(ep, 64));
+        assert!(!moved("http://fed.example.org/federation/v1", 64));
+        assert!(!moved(ep, 63) && !moved(ep, 65));
+        for k in [Kind::AskHeld, Kind::AskClosed, Kind::Cover, Kind::KeypackageRequest] {
+            assert!(body_ok(k, json!({})));
+            assert!(!body_ok(k, json!({"x": 1})));
+        }
+        assert!(!body_ok(Kind::Answer, json!({"text": "a".repeat(ANSWER_MAX_CHARS + 1)})));
+    }
+
+    #[test]
+    fn ids_are_sixteen_bytes_of_hex_and_at_is_positive() {
+        let tok = Frame { kind: Kind::DeliveryToken, id: new_id(), re: None, to: None, at: 1, body: json!({"token": b64(&[3; 32])}), cosig: None };
+        Frame::from_value(&tok.to_value()).unwrap();
+        for (k, v) in [("id", json!("zz".repeat(16))), ("id", json!("ab".repeat(15))), ("id", json!("AB".repeat(16))),
+                       ("re", json!("ab".repeat(15))), ("to", json!("ab".repeat(31))), ("at", json!(0)), ("at", json!(-1)),
+                       ("v", json!(2)), ("cosig", json!(b64(&[1; 64])))] {
+            let mut v2 = tok.to_value();
+            v2[k] = v.clone();
+            assert!(Frame::from_value(&v2).is_err(), "{k}={v}");
+        }
+        let mut with_to = tok.to_value();
+        with_to["to"] = json!("ab".repeat(32));
+        assert_eq!(Frame::from_value(&with_to).unwrap().to.as_deref(), Some("ab".repeat(32).as_str()));
+    }
+
+    #[test]
+    fn padded_sizes_count_the_length_prefix() {
+        assert_eq!(padded_size(Kind::Ask, FRONT_DESK_SIZE - 4), Ok(FRONT_DESK_SIZE));
+        assert_eq!(padded_size(Kind::Ask, FRONT_DESK_SIZE - 3), Err(FrameError::TooLarge));
+        assert_eq!(padded_size(Kind::Keypackage, 508), Ok(512));
+        assert_eq!(padded_size(Kind::Keypackage, 509), Ok(2048));
+        assert_eq!(padded_size(Kind::Keypackage, 2044), Ok(2048));
+        assert_eq!(padded_size(Kind::Keypackage, 2045), Ok(4096));
+        assert_eq!(padded_size(Kind::Keypackage, 16 * 2048 - 4), Ok(16 * 2048));
+        assert_eq!(padded_size(Kind::Keypackage, 16 * 2048 - 3), Err(FrameError::TooLarge));
+    }
+
+    #[test]
+    fn unpad_refuses_short_and_overlong_prefixes() {
+        for n in 0..4 {
+            assert_eq!(unpad(&vec![0; n]), Err(FrameError::Padding), "{n} bytes");
+        }
+        // a zero length reaches the frame decoder, which finds nothing there
+        assert_eq!(unpad(&[0, 0, 0, 0]), Err(FrameError::Malformed("not dCBOR")));
+        let p = pad(&ask("hi")).unwrap();
+        for n in [p.len() - 3, p.len(), p.len() + 4, u32::MAX as usize] {
+            let mut q = p.clone();
+            q[..4].copy_from_slice(&(n as u32).to_be_bytes());
+            assert_eq!(unpad(&q), Err(FrameError::Padding), "length {n}");
+        }
+    }
+
+    #[test]
+    fn a_frame_that_fills_its_bucket_exactly_needs_no_zeros() {
+        let base = Frame { kind: Kind::Keypackage, id: new_id(), re: None, to: None, at: 1, body: json!({}), cosig: None };
+        let f = (1..400)
+            .flat_map(|n| [None, Some("ab".repeat(32))].map(|to| Frame { to, body: json!({"kp": b64(&vec![1; n])}), ..base.clone() }))
+            .find(|f| f.encode().len() == 508)
+            .expect("some keypackage frame encodes to 508 bytes");
+        let p = pad(&f).unwrap();
+        assert_eq!(p.len(), 512);
+        assert_eq!(unpad(&p).unwrap(), f);
+    }
 }
