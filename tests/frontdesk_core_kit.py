@@ -245,6 +245,25 @@ class Kit:
         self._calendar(busy, (d0 + dt.timedelta(days=n - 1)).isoformat(), at, labelled_by)
         self.release_run(at)
 
+    def quote(self, text, circle=None):
+        """A statement the owner marked for the circle, in an open contour its policy allows; desk-export exports it."""
+        circle = circle or self.circle
+        sha = self._content(text)
+        if "ct_open" not in SND.release_state(self.owner.state()).contours:
+            self.owner.commit("release", "contours.set", "contours", {"contours": [
+                {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+                 "deleted": False}]})
+        pol = SND.release_state(self.owner.state()).policies[circle]
+        if "ct_open" not in pol["contours"]:
+            self.owner.commit("release", "policy.set", f"policy:{circle}", {
+                "circle": circle, "contours": pol["contours"] + ["ct_open"], "intents": pol["intents"],
+                "trip_lead_days": pol["trip_lead_days"], "quotes_auto": pol["quotes_auto"]})
+        self.owner.commit("release", "statement.mark", f"statement:st_{sha[:8]}", {
+            "sha": sha, "contours": ["ct_open"], "receivers": {"circles": [circle], "people": []}})
+
+    def budget(self, scope, **limits):
+        self.owner.commit("release", "budgets.set", f"budgets:{scope}", {"scope": scope, **limits})
+
     def flag(self, person, rng, at=None):
         """desk-core's flag request for a range, and the day signer's next run answering it (`flag`, `auto`)."""
         CH.write_atomic(os.path.join(self.dir, "check-in", "flags", f"{person}_{rng['from']}_{rng['to']}"), b"")

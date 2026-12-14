@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FD = ROOT / "frontdesk"
 CORE, PEERS, GEN, LLM = ("test_frontdesk_core.py", "test_frontdesk_core_peers.py", "test_frontdesk_genesis.py",
                          "test_frontdesk_llm.py")
-KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py")
+REVIEW = "test_frontdesk_core_review.py"           # imports test_frontdesk_core's helpers: copied with the kits
+KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE)
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
 # and those that read the docs or the backup descriptions beside frontdesk/
 SELECT = {GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",
@@ -68,6 +69,23 @@ MUTANTS = [
      '            return None', "        pass", CORE, "body_would_differ"),
     ("re-issues never stop", "core_decide.py", "code in FRESHNESS and n < MAX_REISSUES and", "code in FRESHNESS and",
      CORE, "reissues"),
+    # the review's findings (tests/test_frontdesk_core_review.py)
+    ("the same range is answered twice in a week", "core_desk.py", "        return bool(key and self.db.one(",
+     "        return bool(False and self.db.one(", REVIEW, "same_range"),
+    ("released days per ask are unbounded", "core_desk.py",
+     '        if len(days) > b["days_ask"]:\n            return True', "        pass", REVIEW, "days_per_ask"),
+    ("released days per month are unbounded", "core_desk.py",
+     'if len(set(self.ledger_days(person, now - 30 * DAY_MS)) | days) > b["days_month"]:', "if False:", REVIEW,
+     "days_per_ask"),
+    ("quotes per week are unbounded", "core_desk.py", 'if sent + len(quotes) > b["quotes_week"]:', "if False:",
+     REVIEW, "quotes_per_week"),
+    ("a hold since the draft lets the owner's send go", "core_decide.py",
+     "fresh = desk.draft(r, o, held=desk.held_now(r))", "fresh = desk.draft(r, o)", REVIEW, "owners_send"),
+    ("a hold since the digest lets the automatic answer go", "core_sched.py",
+     "why = desk.held_now(r) or _auto_blocker(card, v, circle)", "why = _auto_blocker(card, v, circle)", REVIEW,
+     "stops_the_automatic"),
+    ("an automatic answer is not in the ledger", "core_sched.py", "json.dumps(values), release_at)",
+     "json.dumps(values), release_at) if False else None", REVIEW, "released_ledger"),
     # desk-core's own checks
     ("a replayed assertion is taken", "core_desk.py", 'if db.one("SELECT 1 FROM replay WHERE key=?", rkey):',
      "if False:", CORE, None),
@@ -104,7 +122,8 @@ def copy_tree(tmp_path):
 def run_copy(tmp_path, tests, k=None):
     shutil.copy(ROOT / "tests" / tests, tmp_path / "tests" / tests)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
-    env.update(PYTHONPATH=str(tmp_path / "frontdesk"), PYTHONDONTWRITEBYTECODE="1")
+    env.update(PYTHONPATH=str(tmp_path / "frontdesk"), PYTHONDONTWRITEBYTECODE="1",
+               PEOPLE_REGISTRY_CODE=str(ROOT / "openclaw" / "skills" / "people-registry"))   # desk-export's names
     sel = " and ".join(f"({x})" for x in (k, SELECT.get(tests)) if x)
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
                            str(tmp_path), "-c", os.devnull, *(["-k", sel] if sel else []),
@@ -112,7 +131,7 @@ def run_copy(tmp_path, tests, k=None):
                           timeout=900)
 
 
-@pytest.mark.parametrize("tests", [CORE, PEERS, GEN])
+@pytest.mark.parametrize("tests", [CORE, PEERS, GEN, REVIEW])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

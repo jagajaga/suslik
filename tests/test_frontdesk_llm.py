@@ -247,7 +247,7 @@ def test_ranges_are_clamped_and_the_past_is_never_answered(world):
     kit.days(kit.person, "2027-01-15", 366)          # the day signer's horizon: today and 365 more days
     for rng, want in (({"from": "2026-12-01", "to": "2026-12-31"}, "past"),
                       ({"from": "2026-12-30", "to": "2027-01-16"}, "today"),
-                      ({"from": "2027-01-20", "to": "2027-06-30"}, "ok")):
+                      ({"from": "2027-01-20", "to": "2027-03-31"}, "ok")):          # within days_ask (120)
         rec.answers = [json.dumps({**GOOD, "asks": [{**GOOD["asks"][0], "range": rng}]})]
         ask_id, _, _ = kit.ask(text=f"Free {rng['from']}?")
         kit.desk.process_pending()

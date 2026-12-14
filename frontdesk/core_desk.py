@@ -564,6 +564,36 @@ class Desk:
             return "hold"
         return None
 
+    def held_now(self, r) -> str | None:
+        """"hold" while the person is under a probe hold, "over_budget" for a collapsed ask, else None."""
+        if self.db.one("SELECT 1 FROM holds WHERE person=?", r["person"]):
+            return "hold"
+        return "over_budget" if r["collapsed"] else None
+
+    def _over_release_budget(self, r, parts: list, v: F.View) -> bool:
+        """§7.6's release budgets, at drafting: released days per ask and per 30 days, quotes per week, and the same
+        range answered at most once per repeat window. The senders re-check the day budgets; the rest is ours."""
+        person, now = r["person"], self.clock()
+        b = v.budgets_for(person)
+        drafted = [p for p in parts if p["status"] == "draft"]
+        days = {d.isoformat() for p in drafted if p.get("range") and p["intent"] not in F.QUOTE_INTENTS
+                for d in R.dates_of(p["range"])}
+        if len(days) > b["days_ask"]:
+            return True
+        if len(set(self.ledger_days(person, now - 30 * DAY_MS)) | days) > b["days_month"]:
+            return True
+        quotes = [q for p in drafted for q in p["quotes"]]
+        if quotes:
+            sent = sum(1 for x in self.db.q("SELECT row_ids FROM released WHERE person_id=? AND sent_at > ?",
+                                            person, now - 7 * DAY_MS)
+                       for i in json.loads(x["row_ids"] or "[]") if i.startswith("q:"))
+            if sent + len(quotes) > b["quotes_week"]:
+                return True
+        key = self._range_key({"parts": drafted})
+        return bool(key and self.db.one(
+            "SELECT 1 FROM asks WHERE person=? AND id != ? AND range_key=? AND state='decided' AND decided_at > ?",
+            person, r["id"], key, now - b["repeat_days"] * DAY_MS))
+
     def _probe(self, person: str, now: int, times: list) -> bool:
         hour = sum(1 for t in times if t > now - 3600_000) + 1
         week = [t for t in times if now - 7 * DAY_MS < t <= now - 3600_000]
@@ -613,10 +643,8 @@ class Desk:
         o = self.read_open(ask_id) if preview is None else preview["open"]
         if r is None or o is None:
             return None
-        if held is None and preview is None and self.db.one("SELECT 1 FROM holds WHERE person=?", r["person"]):
-            held = "hold"
-        if held is None and preview is None and r["collapsed"]:
-            held = "over_budget"
+        if held is None and preview is None:
+            held = self.held_now(r)
         card = self.draft(r, o, held=held, preview=preview is not None)
         signed = compkey.sign_obj(self.priv, "desk-core", "card", card)
         sha = P.dhash(card)
@@ -668,6 +696,12 @@ class Desk:
         for n, a in enumerate((parse or {}).get("asks") or []):
             parts.append(self._part(n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day,
                                     prior, o, rows_used, quotes_by_n, stale))
+        if not preview and self._over_release_budget(r, parts, v):
+            for p in parts:
+                if p["status"] == "draft":
+                    p.update(status="no_draft", reason="over_budget", rows=[], quotes=[])
+            rows_used.clear()
+            quotes_by_n.clear()
         flag = None
         rng = self.told_range(parts)
         if rng:

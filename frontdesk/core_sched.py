@@ -110,7 +110,7 @@ def auto_release(desk: Desk, release_at: int) -> list:
         intents = [p["intent"] for p in card["parts"]]
         if not circle or not intents or not all(v.auto.get((circle, i)) for i in intents):
             continue
-        why = _auto_blocker(card, v, circle)
+        why = desk.held_now(r) or _auto_blocker(card, v, circle)      # a hold raised since the digest's draft
         if why:
             fell.append({"ask": r["id"], "person": r["person"], "reason": why})
             continue
@@ -130,6 +130,11 @@ def auto_release(desk: Desk, release_at: int) -> list:
             db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
                  "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", r["id"], "auto", json.dumps({"cursor": cur}), "queued",
                  release_at, desk.clock(), "auto", r["person"], json.dumps(sorted(set(intents))), 0)
+            values = desk._values(mat["rows"])          # told, like an owner's send: told-changed, first ask, budgets
+            for p in card["parts"]:
+                db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
+                     "VALUES(?,?,?,?,?,?,?)", r["id"], r["person"], p["intent"], "[]", json.dumps(p["rows"] + p["quotes"]),
+                     json.dumps(values), release_at)
         desk.audit.append("message.sent", r["person"], r["id"], {"auto": card["body"]["text"]}, now_ms=desk.clock())
         sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"]})
     day = desk.today(desk.home_tz()).isoformat()

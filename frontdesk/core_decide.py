@@ -163,7 +163,7 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     # step 8: the rows, recipients and the person's state again, now
     v = desk.view()
     if o is not None and kind == "template":
-        fresh = desk.draft(r, o)
+        fresh = desk.draft(r, o, held=desk.held_now(r))          # a probe hold raised since the draft stops it
         if fresh["body"] != card["body"] or [p["rows"] for p in fresh["parts"]] != [p["rows"] for p in card["parts"]] \
                 or fresh["device"] != card["device"]:
             desk.draft_and_sign(ask_id)

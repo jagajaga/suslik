@@ -262,6 +262,17 @@ def test_a_reissue_whose_body_would_differ_goes_back_to_the_owner(kit):
     assert len(answers(kit, ask_id)) == n
 
 
+def another_day(kit, day="2027-01-22", text="And on the 22nd?"):
+    """A further ask about another range (the same range again would be a repeat, §7.6), with its flag answered."""
+    kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": day, "to": day})])
+    ask_id, s, out = kit.ask(text=text)
+    assert s == 200, out
+    kit.desk.process_pending()
+    kit.release_run()
+    kit.desk.refresh_flags()
+    return ask_id
+
+
 def sender_state(kit, ask_id):
     import sender as SND
     st = CH.verify(kit.dir)
@@ -563,9 +574,7 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     assert out["results"][0]["state"] == "queued", out
     kit.days(kit.person, "2027-01-20", 3)                 # the manifest starts today; the asked days are later
     # no switch: the second ask stays a card
-    second, s, out = kit.ask(text="And on the 22nd?")
-    assert s == 200, out
-    kit.desk.process_pending()
+    second = another_day(kit)
     assert S.auto_release(kit.desk, NOW + 3600_000) == []
     s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", kit.signed([
         ("release", "auto_switch.set", f"auto:{kit.circle}:availability",
@@ -597,8 +606,7 @@ def test_an_automatic_answer_falls_back_when_the_day_signer_holds_it(kit):
     (s, out), _ = kit.decide(kit.decision_leaves(ready_ask(kit)))
     assert out["results"][0]["state"] == "queued", out
     kit.days(kit.person, "2027-01-20", 3, labelled_by="model")
-    second, s, out = kit.ask(text="And on the 22nd?")
-    kit.desk.process_pending()
+    second = another_day(kit)
     card, _ = kit.card(second)
     assert card["flag"]["obj"]["flag"] is False and card["flag"]["obj"]["auto"] is False
     s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", kit.signed([
