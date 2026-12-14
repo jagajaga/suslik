@@ -509,28 +509,56 @@ def test_widenings_count_for_their_person_and_their_ask_only(scene):
     assert S.release_state(scene.w.state()).policy_for(PERSON)["where"] == "none"
 
 
-def auto_item(scene, asks=None, switches=None):
+TO = {"channel": "link", "asker": ASKER, "person": PERSON}
+
+
+def auto_parse(scene, asks, **kw):
+    """The proxy's parse of the ask, naming its asker, credential, language and zone (PROTOCOL.md §9)."""
+    return scene.w.parse(scene.ask_sha, asks, **{"asker": ASKER, "cred_sha256": "cd" * 32, "ask_lang": ASK["lang"],
+                                                 "ask_tz": ASK["tz"], **kw})
+
+
+def auto_body(scene, item) -> str:
+    """The body every checker renders for itself, or "" where the item cannot render."""
+    st = scene.state()
+    try:
+        return S.auto_body(item, st.rel, PERSON, item["parse"]["obj"], ASK["lang"], ASK["tz"],
+                           S._head(st, "day-signer"), S._head(st, "desk-export"), S.Ledger(), NOW)[0]
+    except S.Refusal:
+        return ""
+
+
+def bound(scene, item, body=None, **over) -> dict:
+    """The item with desk-core's bind and the day signer's co-signature over its ask, recipient and body."""
+    obj = {"v": 1, "k": "auto", "ask": item["ask"], "ask_sha256": scene.ask_sha, "to": TO,
+           "body_sha256": CN.body_sha256(auto_body(scene, item) if body is None else body), "at": NOW - HOUR, **over}
+    b, c = scene.w.bind(obj)
+    return {**item, "bind": b, "cosig": c}
+
+
+def auto_item(scene, asks=None, switches=None, parse_kw=None):
     asks = asks or [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
                      "topic": None}]
-    return {"type": "auto", "ask": "ak_1", "switches": switches if switches is not None else
-            [r.hash for r in scene.w.state().records["release"] if r.op == "auto_switch.set"],
-            "rows": scene.rows(), "manifest": scene.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"]),
-            "flag": scene.w.flags(PERSON, TODAY, "2027-03-11"), "parse": scene.w.parse(scene.ask_sha, asks),
-            "slot_at": NOW}
+    return bound(scene, {
+        "type": "auto", "ask": "ak_1", "switches": switches if switches is not None else
+        [r.hash for r in scene.w.state().records["release"] if r.op == "auto_switch.set"],
+        "rows": scene.rows(), "manifest": scene.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"]),
+        "flag": scene.w.flags(PERSON, TODAY, "2027-03-11"), "parse": auto_parse(scene, asks, **(parse_kw or {})),
+        "slot_at": NOW, "approved": scene.w.approved(TO)})
 
 
 def auto_scene(scene):
     scene.w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
                    {"circle": CIRCLE, "intent": "availability", "on": True})
     scene.asks["ak_1"]["cred"] = "cd" * 32
-    return S.Ledger(receipts={PERSON: 1})
+    return S.Ledger()
 
 
 def test_phase3_an_automatic_answer_passes_only_with_every_condition(scene):
     """§19 phase 3: a verified switch for that circle and template intent, the circle's own precision, a confirmed
     device, not a first ask, nothing about today, a verified no-flag, fresh slices."""
     item = auto_item(scene)
-    assert check(scene, item).code == "first_ask" or check(scene, item).code == "unconfirmed"
+    assert check(scene, item).code == "unconfirmed"
     ledger = auto_scene(scene)
     item = auto_item(scene)
     out = check(scene, item, ledger)
@@ -538,7 +566,7 @@ def test_phase3_an_automatic_answer_passes_only_with_every_condition(scene):
     ledger.record(out, NOW)
     assert S.auto_summary(ledger, NOW - 1000)["sent"][0]["released_days"] == 3
     assert check(scene, item, ledger).code == "replay"
-    ledger = S.Ledger(receipts={PERSON: 1})
+    ledger = S.Ledger()
     assert check(scene, {**item, "switches": []}, ledger).code == "auto_off"
     assert check(scene, {**item, "flag": None}, ledger).code == "flagged"
     assert check(scene, auto_item(scene, [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"},
@@ -548,7 +576,7 @@ def test_phase3_an_automatic_answer_passes_only_with_every_condition(scene):
     assert check(scene, auto_item(scene, [{"intent": "whereabouts", "range": {"from": "2027-01-12",
                                                                               "to": "2027-01-14"},
                                            "slot": None, "topic": None}]), ledger).code == "auto_off"
-    assert check(scene, item, S.Ledger()).code == "first_ask"
+    assert check(scene, {**item, "approved": None}, ledger).code == "first_ask"
     scene.asks["ak_1"]["cred"] = "ee" * 32
     assert check(scene, item, ledger).code == "unconfirmed"
 
@@ -1274,3 +1302,88 @@ def test_a_manifest_without_a_from_is_refused(scene):
         m = dict(item["manifest"]["obj"], **{"from": frm})
         assert check(scene, {**item, "manifest": scene.w.signed("day-signer", "manifest", m)}).code == \
             "wrong_manifest"
+
+
+def test_phase3_an_automatic_answer_needs_the_bind_and_its_co_signature(scene):
+    """PROTOCOL.md §12: desk-core's bind and the day signer's co-signature, both kind `bind`, over one obj of exactly
+    P.BIND_FIELDS naming this ask, its hash, this recipient and the sender's own rendering, signed between the ask's
+    arrival and its release moment; and the parse names the ask as the gate received it."""
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    assert check(scene, item, ledger).ok
+    obj, w = item["bind"]["obj"], scene.w
+
+    def with_obj(**over):
+        return bound(scene, item, **over)
+
+    def code(it):
+        return check(scene, it, ledger).code
+
+    assert code({**item, "bind": None}) == "auto_bind"
+    assert code({**item, "cosig": None}) == "auto_bind"
+    assert code({**item, "bind": {**item["bind"], "by": "desk-llm-proxy"}}) == "auto_bind"
+    assert code({**item, "cosig": {**item["cosig"], "by": "desk-core"}}) == "auto_bind"
+    for over in ({"v": 2}, {"k": "card"}):
+        assert code(with_obj(**over)) == "auto_bind"
+    extra = {**obj, "note": "x"}
+    assert code({**item, "bind": w.signed("desk-core", "bind", extra),
+                 "cosig": {"sig": w.signed("day-signer", "bind", extra)["sig"], "by": "day-signer"}}) == "auto_bind"
+    assert code({**item, "bind": {**item["bind"], "sig": w.signed("desk-core", "bind", {**obj, "at": 1})["sig"]}}) \
+        == "auto_bind"
+    assert code({**item, "bind": w.signed("desk-core", "card", obj)}) == "auto_bind"      # a card signature
+    assert code({**item, "cosig": {"sig": w.signed("desk-core", "bind", obj)["sig"], "by": "day-signer"}}) \
+        == "auto_bind"
+    assert code(with_obj(ask="ak_2")) == "auto_bind"
+    assert code(with_obj(ask_sha256="ab" * 32)) == "auto_bind"
+    for k, v in (("channel", "peer"), ("asker", "as_eve"), ("person", "pe_eve")):
+        assert code(with_obj(to={**TO, k: v})) == "auto_bind"
+    assert code(bound(scene, item, body="Alex is free all of next week.")) == "auto_bind"
+    assert code(with_obj(at=NOW - 3 * HOUR)) == "auto_bind"      # before the ask arrived
+    assert code(with_obj(at=NOW + 1)) == "auto_bind"             # after its release moment
+    for k, v in (("asker", "as_eve"), ("cred_sha256", "ee" * 32), ("ask_lang", "ru"), ("ask_tz", "UTC")):
+        assert code(auto_item(scene, parse_kw={k: v})) == "auto_bind"
+
+
+def test_phase3_a_day_manifest_signature_never_verifies_as_a_bind_nor_the_reverse(scene):
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    w = scene.w
+    as_manifest = w.signed("day-signer", "manifest", item["bind"]["obj"])["sig"]
+    assert check(scene, {**item, "cosig": {"sig": as_manifest, "by": "day-signer"}}, ledger).code == "auto_bind"
+    m = item["manifest"]["obj"]
+    assert check(scene, {**item, "manifest": {**item["manifest"], "sig": w.signed("day-signer", "bind", m)["sig"]}},
+                 ledger).code == "bad_component_signature"
+
+
+def test_phase3_the_first_answer_needs_an_answer_the_owner_approved_to_this_person(scene):
+    """CIRCLES.md §8.4: one sender leaf of a decision the owner signed, not a refusal, to this person, under a key
+    valid when it signed and still valid at the checker's approvers head; no age limit."""
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    w = scene.w
+
+    def code(ap):
+        return check(scene, {**item, "approved": ap}, ledger).code
+
+    assert code(w.approved(TO, ts=NOW - 400 * 24 * HOUR)) == "ok"            # approved once counts for good
+    assert code(w.approved(TO, first=False)) == "ok"                          # a batch counts too
+    assert code(None) == "first_ask"
+    assert code(w.approved(TO, kind="refusal")) == "first_ask"
+    assert code(w.approved(TO, do="hold")) == "first_ask"
+    assert code(w.approved({**TO, "person": "pe_eve"})) == "first_ask"
+    assert code(w.approved(TO, op="asks.narrow")) == "first_ask"
+    ap = w.approved(TO)
+    bad = copy.deepcopy(ap)
+    bad["sender"]["path"] = [P.b64u(b"\x00" * 32)] + bad["sender"]["path"][1:]
+    assert code(bad) == "first_ask"
+    assert code({**ap, "sender": {**ap["sender"], "index": 0}}) == "first_ask"
+    assert code({**ap, "C": "00" * 32}) == "first_ask"
+    tablet = key("w:tablet")
+    kid = P.key_id(P.pub_of(tablet))
+    w.commit("approvers", "approver.add", kid, {"key": kid, "pub": P.pub_of(tablet), "kind": "hardware"})
+    by_tablet = w.approved(TO, signer=tablet)
+    item = auto_item(scene)
+    assert code(by_tablet) == "ok"
+    w.commit("approvers", "approver.revoke", kid, {"key": kid})
+    item = auto_item(scene)
+    assert code(by_tablet) == "first_ask"                                     # revoked since it signed

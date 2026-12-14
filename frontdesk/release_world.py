@@ -148,10 +148,23 @@ class World:
         return self.signed(signer, "head", {"v": 1, "k": "head", "signer": signer, "export_seq": export_seq,
                                             "heads": f["heads"], "at": self.now, "not_after": f["not_after"]})
 
-    def parse(self, ask_sha256, asks, lang="en", about="owner"):
+    def parse(self, ask_sha256, asks, lang="en", about="owner", asker=None, cred_sha256=None, ask_lang=None,
+              ask_tz=None):
+        """desk-llm-proxy's parse; `asker`, `cred_sha256`, `ask_lang` and `ask_tz` name the ask it read (§9)."""
         return self.signed("desk-llm-proxy", "parse", {
-            "v": 1, "k": "parse", "ask_sha256": ask_sha256, "parse": {"asks": asks, "about": about, "lang": lang},
+            "v": 1, "k": "parse", "ask_sha256": ask_sha256, "asker": asker, "cred_sha256": cred_sha256,
+            "ask_lang": ask_lang, "ask_tz": ask_tz, "parse": {"asks": asks, "about": about, "lang": lang},
             "translations": [], "model": "stand-in", "at": self.now})
+
+    def bind(self, obj: dict) -> tuple[dict, dict]:
+        """desk-core's bind and the day signer's co-signature over one bound obj (PROTOCOL.md §12): (bind, cosig)."""
+        return self.signed("desk-core", "bind", obj), {"sig": self.signed("day-signer", "bind", obj)["sig"],
+                                                      "by": "day-signer"}
+
+    def approved(self, to: dict, kind: str = "template", **kw) -> dict:
+        """The owner's proof that he approved an answer to `to.person`: one decision's sender leaf (§10)."""
+        d = self.decision("ak_0", "ab" * 32, to, kind, "Yes, Tuesday works.", "Yes, Tuesday works.", **kw)
+        return {"C": d["C"], "env": d["env"], "sender": d["sender"], "sig": d["sig"]}
 
     def verdict(self, body_sha256, cls="proceed"):
         return self.signed("draft-check", "verdict", {"v": 1, "k": "verdict", "body_sha256": body_sha256,
