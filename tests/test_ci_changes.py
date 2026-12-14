@@ -500,7 +500,10 @@ def test_the_fast_tier_takes_the_tests_of_the_changed_paths_and_nothing_long(tmp
     fast = cc.for_fast(full, ["scripts/tool.py"], str(tmp_path))
     assert fast["images"] == [] and fast["pythons"] == cc.PYTHONS[-1:]
     switches = [k for k, v in full.items() if isinstance(v, bool)]
-    assert len(switches) >= 8 and not any(fast[k] for k in switches)
+    assert len(switches) >= 8 and not any(fast[k] for k in switches if k not in cc.FAST_KEEP)
+    assert cc.FAST_KEEP == {"compose"} and fast["compose"] == full["compose"]    # seconds long: kept when needed
+    with_compose = cc.plan(["stack/docker-compose.yml", "scripts/tool.py"], IMAGES, IMAGES)
+    assert with_compose["compose"] and cc.for_fast(with_compose, ["scripts/tool.py"], str(tmp_path))["compose"]
     assert fast["shards"] == ["1/1"] and fast["pytests"] == "tests/test_reads_tool.py tests/test_walks.py"
     assert cc.for_fast(full, ["tests/conftest.py"], str(tmp_path))["shards"] == cc.SHARD_SPECS   # all, as usual
     many = [f"tests/test_m{i}.py" for i in range(30)]
