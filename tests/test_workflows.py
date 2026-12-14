@@ -1020,8 +1020,9 @@ def test_the_setup_browsers_leave_no_root_owned_file_in_the_workspace():
     # root installs packages into the container only, then hands over to the runner's uid
     assert 'setpriv --reuid="$HOST_UID" --regid="$HOST_GID"' in script and "chown" not in script
     # the motion screenshots run alone, before the other browsers, whose results land apart
-    visual = script.index("npx playwright test --project=chromium-visual ")
-    rest = script.index("npx playwright test --project=chromium --project=firefox --project=webkit --output test-results/browsers")
+    # (each through run(), which judges it: tests/test_ci_quarantine.py)
+    visual = script.index("\nrun visual --project=chromium-visual ")
+    rest = script.index("\nrun browsers --project=chromium --project=firefox --project=webkit --output test-results/browsers")
     assert visual < rest
 
 

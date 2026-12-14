@@ -11,6 +11,8 @@ capture`` etc.
 import os
 import sys
 
+import pytest
+
 # Hermetic settings: tests never read the host's config/instance.env or its rule files. They
 # run against the fixture identity and rules below, set before any module under test is imported.
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,3 +95,21 @@ def pytest_collection_modifyitems(config, items):
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
+
+
+# Flaky tests (scripts/ci-quarantine.py): in CI a failed test runs again in the full tier (SUSLIK_TEST_RETRIES) and
+# one passing on its retry is reported as flaky; a test listed in tests/quarantine.yml still runs, and its failure
+# is reported, not failing the run. On a laptop neither: nothing is registered.
+def pytest_configure(config):
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location(
+        "ci_quarantine", os.path.join(os.path.dirname(here), "scripts", "ci-quarantine.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        plugin = module.pytest_plugin()
+    except module.ListError as e:
+        raise pytest.UsageError(f"tests/quarantine.yml: {e}") from None
+    if plugin is not None:
+        config.pluginmanager.register(plugin, "suslik-quarantine")
