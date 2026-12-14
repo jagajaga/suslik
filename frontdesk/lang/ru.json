@@ -1,9 +1,32 @@
 {
   "lang": "ru",
   "name": "Русский",
-  "scripts": ["Cyrillic"],
-  "months": ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"],
-  "weekdays": ["пн", "вт", "ср", "чт", "пт", "сб", "вс"],
+  "scripts": [
+    "Cyrillic"
+  ],
+  "months": [
+    "янв",
+    "фев",
+    "мар",
+    "апр",
+    "мая",
+    "июн",
+    "июл",
+    "авг",
+    "сен",
+    "окт",
+    "ноя",
+    "дек"
+  ],
+  "weekdays": [
+    "пн",
+    "вт",
+    "ср",
+    "чт",
+    "пт",
+    "сб",
+    "вс"
+  ],
   "t": {
     "date": "{weekday}, {day} {month}",
     "date_year": "{weekday}, {day} {month} {year}",
@@ -38,6 +61,18 @@
     "meet.suggest_days": "{owner}: этот день не подходит. В {time} можно в другой день: {dates}.",
     "meet.suggest_none": "{owner}: это время не подходит, и другого свободного времени на этой неделе нет.",
     "refusal": "{owner} не может ответить на этот вопрос.",
-    "holding": "Я спрошу, что ответит {owner}."
+    "holding": "Я спрошу, что ответит {owner}.",
+    "digest.calendar": "Это ваш календарь? {name}",
+    "digest.calendar_detail": "{account} · событий впереди: {events}",
+    "digest.mine": "Мой",
+    "digest.shared": "Общий (семья, партнёр)",
+    "digest.not_mine": "Не мой",
+    "digest.seen": "Изменения в календаре с прошлого просмотра: {count}",
+    "digest.seen_line": "{date} {when} · {title}",
+    "digest.allday": "весь день",
+    "digest.seen_all": "Всё просмотрено",
+    "digest.lapsed": "Цитата больше не совпадает с фактом и отключена: {key}",
+    "digest.lapsed_ok": "Понятно",
+    "digest.untitled": "(без названия)"
   }
 }

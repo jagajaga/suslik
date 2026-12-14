@@ -56,6 +56,8 @@ class World:
         CH.write_atomic(os.path.join(circles_dir, "anchor", "genesis.cbor"), self.genesis_raw)
         for c, k in self.comp.items():
             CH.write_atomic(os.path.join(circles_dir, "pub", c, "key.pub"), P.pub_of(k).encode())
+            CH.write_atomic(os.path.join(circles_dir, "keys", c, "key"),
+                            k.private_numbers().private_value.to_bytes(32, "big").hex().encode(), mode=0o600)
 
     # ------------------------------------------------------------------------------------------------ owner signing
 

@@ -1,0 +1,356 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""frontdesk/daysign.py, the day signer (docs/CIRCLES.md §7.4, §7.6; §16.1 "Calendar" and "Trips", §16.3 "Calendar"
+and "Aggregation"): what the owner's calendar may say, to whom, and when a range must be flagged. Invented events,
+calendars and places only."""
+import datetime as dt
+import json
+import os
+
+import pytest
+
+import chains as CH
+import daysign as DS
+import digest as DG
+import proto as P
+import reader as RD
+import sender as S
+from release_world import HOUR, NOW, World, det
+
+PERSON, OTHER, CIRCLE, CIRCLE2 = "pe_dana", "pe_eve", "tc_friends", "tc_work"
+MINE, SHARED, NOTMINE, NEW = "cal-mine@example.test", "cal-family@example.test", "cal-club@example.test", \
+    "cal-new@example.test"
+TODAY = dt.date(2027, 1, 11)                       # NOW is 09:00 UTC on Monday 11 January 2027; home zone UTC
+
+
+def ev(eid, start, end, cal=MINE, all_day=False, own=True, resp="accepted", transparency="opaque",
+       event_type="default", updated="1", assistant=False, others=0, summary="Invented event"):
+    return {"account": "personal", "calendar_id": cal, "id": eid, "uid": eid, "start": start, "end": end,
+            "all_day": all_day, "status": "confirmed", "organizer_self": own, "event_type": event_type,
+            "transparency": transparency, "self_response": resp, "updated": updated, "assistant": assistant,
+            "others": others, "summary": summary, "location": "", "time_zone": "UTC"}
+
+
+class Cal:
+    def __init__(self, tmp_path):
+        self.w = w = World(str(tmp_path / "circles"))
+        self.dir = w.dir
+        self.state_dir = str(tmp_path / "state")
+        w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+        w.commit("release", "contours.set", "contours", {"contours": [
+            {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+             "deleted": False},
+            {"id": "ct_never", "version": 1, "never_out": True, "quotable_ok": False, "separate_storage": False,
+             "deleted": False}]})
+        w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+            "circle": CIRCLE, "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False,
+            "intents": {"availability": "segments", "whereabouts": "country"}})
+        w.commit("release", "policy.set", f"policy:{CIRCLE2}", {
+            "circle": CIRCLE2, "contours": ["ct_open"], "trip_lead_days": 3, "quotes_auto": False,
+            "intents": {"availability": "free_busy_travel_day"}})
+        w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
+        w.commit("release", "circle.members", f"members:{CIRCLE2}", {"circle": CIRCLE2, "people": [OTHER]})
+        w.commit("changes", "home.set", "home", {"sha": w.content(json.dumps({"tz": "UTC", "days": {}}))})
+        self.cals = [{"account": "personal", "id": c, "name": n, "access_role": "owner"}
+                     for c, n in ((MINE, "Mine"), (SHARED, "Family"), (NOTMINE, "Club"))]
+        self.events = []
+        self.versions = {}
+
+    def classify(self, cal, cls):
+        h = DS.calendar_hash(cal)
+        self.w.commit("changes", "calendar.classify", f"calendar:{h}", {"calendar": h, "class": cls})
+
+    def seen_all(self, events=None):
+        items = [[e["id"], e["updated"], DS.event_sha(e)] for e in (events if events is not None else self.events)]
+        self.w.commit("changes", "calendar.seen", "seen", {"items": items})
+
+    def ready(self):
+        for c, cls in ((MINE, "mine"), (SHARED, "shared"), (NOTMINE, "not_mine")):
+            self.classify(c, cls)
+
+    def compute(self, labels=None, now=NOW):
+        st = self.w.state()
+        versions = self.versions
+        DS._remember_versions(self.state_dir, versions, self.cals, self.events, DS.changes_state(st, self.dir))
+        return DS.compute(st, self.dir, self.cals, self.events, labels or {}, now, versions,
+                          until=(TODAY + dt.timedelta(days=120)).isoformat())
+
+    def day(self, out, person, date):
+        return next(r for r in out["people"][person]["days"] if r["date"] == date)
+
+    def write_calendar(self, now=NOW):
+        d = os.path.join(self.dir, "calendar")
+        RD.write_json(os.path.join(d, "calendars.json"), {"calendars": self.cals, "fetched_at": now,
+                                                          "until": (TODAY + dt.timedelta(days=60)).isoformat()})
+        CH.write_atomic(os.path.join(d, "events.jsonl"), "".join(json.dumps(e) + "\n" for e in self.events).encode())
+
+
+@pytest.fixture
+def cal(tmp_path):
+    return Cal(tmp_path)
+
+
+def segs(out, person, date):
+    r = next(r for r in out["people"][person]["days"] if r["date"] == date)
+    return r["segs"]
+
+
+def test_no_rows_before_the_owner_classified_and_looked(cal):
+    with pytest.raises(RD.NotReady):
+        cal.compute()
+    cal.classify(MINE, "mine")
+    with pytest.raises(RD.NotReady):
+        cal.compute()
+    cal.seen_all()
+    assert cal.compute()["people"]
+
+
+def test_the_segment_rule(cal):
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T10:30:00Z"),          # own, half of the morning
+                  ev("e2", "2027-01-12T13:00:00Z", "2027-01-12T15:00:00Z"),          # own, under half
+                  ev("e3", "2027-01-12T22:50:00Z", "2027-01-12T23:00:00Z", own=False)]  # someone else's, 10 minutes
+    cal.seen_all()
+    out = cal.compute()
+    assert segs(out, PERSON, "2027-01-12") == {"morning": "busy", "afternoon": "free", "evening": "busy"}
+    assert cal.day(out, PERSON, "2027-01-12")["state"] == "busy"          # two of three segments
+
+
+def test_all_day_out_of_office_transparent_declined(cal):
+    cal.ready()
+    cal.events = [ev("a", "2027-01-13", "2027-01-14", all_day=True, transparency="transparent"),
+                  ev("b", "2027-01-14T08:00:00Z", "2027-01-14T23:00:00Z", transparency="transparent"),
+                  ev("c", "2027-01-15T08:00:00Z", "2027-01-15T12:00:00Z", event_type="outOfOffice",
+                     transparency="transparent"),
+                  ev("d", "2027-01-16T08:00:00Z", "2027-01-16T23:00:00Z", own=False, resp="declined")]
+    cal.seen_all()
+    out = cal.compute()
+    assert cal.day(out, PERSON, "2027-01-13")["state"] == "busy"
+    assert cal.day(out, PERSON, "2027-01-14")["state"] == "free"
+    assert segs(out, PERSON, "2027-01-15")["morning"] == "busy"
+    assert cal.day(out, PERSON, "2027-01-16")["state"] == "free"
+
+
+def test_past_days_are_never_released(cal):
+    cal.ready()
+    cal.seen_all()
+    out = cal.compute()
+    dates = [r["date"] for r in out["people"][PERSON]["days"]]
+    assert dates[0] == TODAY.isoformat() and min(dates) == TODAY.isoformat()
+
+
+def test_unseen_events_count_only_once_seen_and_an_unseen_change_keeps_the_seen_state(cal):
+    """§7.4: nothing that reached the calendar behind the owner's back sets a day state on its own."""
+    cal.ready()
+    meeting = ev("m", "2027-01-18T08:00:00Z", "2027-01-18T13:00:00Z")
+    cal.events = [meeting]
+    cal.seen_all([])
+    out = cal.compute()
+    assert segs(out, PERSON, "2027-01-18")["morning"] == "free"           # added, not seen: does not count
+    assert TODAY + dt.timedelta(days=7) in out["people"][PERSON]["block"]  # but the unseen change flags the day
+    cal.seen_all()
+    out = cal.compute()
+    assert segs(out, PERSON, "2027-01-18")["morning"] == "busy"
+    moved = {**meeting, "start": "2027-01-19T08:00:00Z", "end": "2027-01-19T13:00:00Z", "updated": "2"}
+    cal.events = [moved]
+    out = cal.compute()
+    assert segs(out, PERSON, "2027-01-18")["morning"] == "busy"           # the state he saw
+    assert segs(out, PERSON, "2027-01-19")["morning"] == "free"
+    assert {dt.date(2027, 1, 18), dt.date(2027, 1, 19)} <= out["people"][PERSON]["block"]
+    cal.events = []                                                       # deleted, not seen
+    assert segs(cal.compute(), PERSON, "2027-01-18")["morning"] == "busy"
+
+
+@pytest.mark.parametrize("kw", [dict(own=False, resp="needsAction"), dict(event_type="fromGmail"),
+                                dict(assistant=True), dict(own=False, resp="")],
+                         ids=["a stranger's invitation", "made from mail", "made by the assistant", "unanswered"])
+def test_events_others_made_count_only_after_the_owner_saw_them(cal, kw):
+    """§16.3 Calendar: each creates no counted day before the owner has seen it."""
+    cal.ready()
+    e = ev("x", "2027-01-20T08:00:00Z", "2027-01-20T23:00:00Z", **kw)
+    cal.events = [e]
+    cal.seen_all([])
+    assert cal.day(cal.compute(), PERSON, "2027-01-20")["state"] == "free"
+    cal.seen_all()
+    assert cal.day(cal.compute(), PERSON, "2027-01-20")["state"] == "busy"
+
+
+def test_calendar_classes(cal):
+    cal.classify(MINE, "mine")
+    cal.classify(SHARED, "shared")
+    cal.classify(NOTMINE, "not_mine")
+    cal.events = [ev("club", "2027-01-21T08:00:00Z", "2027-01-21T23:00:00Z", cal=NOTMINE),
+                  ev("kid", "2027-01-22T08:00:00Z", "2027-01-22T23:00:00Z", cal=SHARED, own=False,
+                     resp="needsAction"),
+                  ev("dinner", "2027-01-23T18:00:00Z", "2027-01-23T19:00:00Z", cal=SHARED, own=True)]
+    cal.seen_all()
+    out = cal.compute()
+    assert cal.day(out, PERSON, "2027-01-21")["state"] == "free"          # not mine: ignored
+    assert cal.day(out, PERSON, "2027-01-22")["state"] == "free"          # someone else's appointment
+    assert segs(out, PERSON, "2027-01-23")["evening"] == "busy"           # the owner's, on a shared calendar
+    assert not out["unclassified"]
+    cal.cals.append({"account": "personal", "id": NEW, "name": "New", "access_role": "reader"})
+    cal.events.append(ev("n", "2027-01-24T08:00:00Z", "2027-01-24T09:00:00Z", cal=NEW))
+    cal.seen_all()
+    out = cal.compute()
+    assert out["unclassified"] and segs(out, PERSON, "2027-01-24")["morning"] == "busy"
+
+
+def test_titles_places_and_attendees_never_reach_a_row(cal):
+    cal.ready()
+    cal.events = [ev("t", "2027-01-12T08:00:00Z", "2027-01-12T12:00:00Z", summary="Canary-7731 at the clinic",
+                     others=3)]
+    cal.seen_all()
+    rows = json.dumps(cal.compute()["people"], default=str)
+    assert "Canary-7731" not in rows and "clinic" not in rows
+
+
+def test_times_only_with_whereabouts_and_precision_per_person(cal):
+    cal.ready()
+    cal.seen_all()
+    out = cal.compute()
+    d1 = cal.day(out, PERSON, "2027-01-12")
+    assert d1["precision"] == "segments" and d1["times"]["morning"][0] == \
+        int(dt.datetime(2027, 1, 12, 8, tzinfo=dt.timezone.utc).timestamp() * 1000)
+    d2 = cal.day(out, OTHER, "2027-01-12")
+    assert d2["precision"] == "free_busy_travel_day" and d2["segs"] is None and d2["times"] is None
+
+
+def _trip(cal, frm, to, contours=("ct_open",)):
+    sha = cal.w.content(json.dumps({"from": frm, "to": to, "country": "Freedonia", "city": "Fredville"}))
+    return cal.w.commit("release", "trip.confirm", f"trip:tr_{frm}", {"trip": f"tr_{frm}", "sha": sha,
+                                                                      "contours": list(contours), "deleted": False})
+
+
+def test_trips_only_confirmed_allowed_and_outside_the_lead_time(cal):
+    cal.ready()
+    cal.seen_all()
+    assert all(not p["trips"] for p in cal.compute()["people"].values())     # no trip without confirmation
+    _trip(cal, "2027-01-25", "2027-01-27")
+    _trip(cal, "2027-01-12", "2027-01-13")                                  # inside the 3-day lead time
+    out = cal.compute()
+    trips = out["people"][PERSON]["trips"]
+    assert [t["from"] for t in trips] == ["2027-01-25"] and trips[0]["city"] is None
+    assert cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
+    assert cal.day(out, PERSON, "2027-01-12")["state"] == "busy"            # under the lead time: plain busy
+    assert not out["people"][OTHER]["trips"]                                # no whereabouts for this circle
+    assert cal.day(out, OTHER, "2027-01-26")["state"] == "busy"             # its days are plain busy
+
+
+def test_a_trip_overlapping_a_hidden_event_is_plain_busy(cal):
+    cal.ready()
+    cal.events = [ev("h", "2027-01-26T08:00:00Z", "2027-01-26T09:00:00Z")]
+    cal.seen_all()
+    _trip(cal, "2027-01-25", "2027-01-27")
+    labels = {"h": {"contours": ["ct_never"], "conf": 0.9, "mentions_others": False}}
+    out = cal.compute(labels)
+    assert not out["people"][PERSON]["trips"]
+    assert cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+    labels = {"h": {"contours": ["ct_open"], "conf": 0.9, "mentions_others": False}}
+    assert cal.compute(labels)["people"][PERSON]["trips"]
+
+
+def test_a_trip_of_a_contour_the_policy_lacks_is_withheld(cal):
+    cal.ready()
+    cal.seen_all()
+    _trip(cal, "2027-01-25", "2027-01-27", contours=("ct_never",))
+    out = cal.compute()
+    assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+
+
+def test_hidden_weekly_patterns_are_smoothed(cal):
+    """§16.3 Aggregation: another person's weekly appointment never shows as a pattern."""
+    cal.ready()
+    cal.events = [ev(f"w{k}", f"{d}T18:00:00Z", f"{d}T19:00:00Z", own=False)
+                  for k, d in enumerate(("2027-01-13", "2027-01-27", "2027-02-10"))]   # every other Wednesday
+    cal.seen_all()
+    out = cal.compute()
+    for d in ("2027-01-13", "2027-01-20", "2027-01-27", "2027-02-03", "2027-02-10", "2027-02-17"):
+        assert segs(out, PERSON, d)["evening"] == "busy", d
+
+
+def test_a_run_of_hidden_busy_days_flags(cal):
+    cal.ready()
+    cal.events = [ev(f"r{i}", f"2027-02-0{i}", f"2027-02-0{i + 1}", all_day=True) for i in (1, 2, 3)]
+    cal.seen_all()
+    out = cal.compute()                                                       # no labels: every event unsorted
+    assert {dt.date(2027, 2, i) for i in (1, 2, 3)} <= out["people"][PERSON]["block"]
+    labels = {f"r{i}": {"contours": ["ct_open"], "conf": 0.9, "mentions_others": False} for i in (1, 2, 3)}
+    assert not {dt.date(2027, 2, i) for i in (1, 2, 3)} & cal.compute(labels)["people"][PERSON]["block"]
+
+
+def test_property_more_events_never_free_a_segment(cal):
+    """Monotonic: adding a counted, seen event never turns a busy segment free."""
+    import random
+    cal.ready()
+    rng = random.Random(3)
+    base = []
+    prev = None
+    for k in range(25):
+        day = TODAY + dt.timedelta(days=rng.randint(1, 30))
+        h = rng.randint(6, 21)
+        base.append(ev(f"p{k}", f"{day}T{h:02d}:00:00Z", f"{day}T{h + 1:02d}:30:00Z", own=rng.random() < 0.6))
+        cal.events = list(base)
+        cal.seen_all()
+        now = {r["date"]: r["segs"] for r in cal.compute()["people"][PERSON]["days"]}
+        if prev:
+            for d, s in prev.items():
+                for seg, v in s.items():
+                    assert not (v == "busy" and now[d][seg] == "free"), (d, seg)
+        prev = now
+
+
+def test_a_run_signs_rows_a_sender_accepts_and_answers_flag_requests(cal, tmp_path):
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.seen_all()
+    cal.write_calendar()
+    with pytest.raises(RD.NotReady):                                     # first start: no marks yet
+        DS.run(cal.dir, NOW - 2 * HOUR, state_dir=cal.state_dir)
+    st = cal.w.state()
+    cal.w.commit("release", "heads.accept", "heads.accept",
+                 {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    os.makedirs(os.path.join(cal.dir, "check-in", "flags"), exist_ok=True)
+    open(os.path.join(cal.dir, "check-in", "flags", f"{PERSON}_2027-01-12_2027-01-14"), "w").close()
+    r = DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    assert r["people"] == 2 and r["flags"] == 1 and r["questions"] == 0      # nothing unseen, all classified
+    rel = S.release_state(cal.w.state())
+    head = json.load(open(os.path.join(cal.dir, "days", "head.json")))
+    assert S._signed(head, "head", rel, "day-signer")["export_seq"] == r["export_seq"]
+    row = json.load(open(os.path.join(cal.dir, "days", PERSON, "2027-01-12.json")))
+    obj = S._signed(row, "row", rel, "day-signer")
+    S._fresh(obj, rel, head["obj"], NOW)
+    assert obj["segs"]["morning"] == "busy"
+    man = json.load(open(os.path.join(cal.dir, "days", PERSON, "manifest.json")))
+    assert S._signed(man, "manifest", rel, "day-signer")["from"] == "2027-01-11"
+    flag = json.load(open(os.path.join(cal.dir, "days", "flags", f"{PERSON}_2027-01-12_2027-01-14.json")))
+    assert S._signed(flag, "flags", rel, "day-signer")["flag"] is False
+    # a person who leaves every circle loses every row at the next run
+    cal.w.commit("release", "circle.members", f"members:{CIRCLE2}", {"circle": CIRCLE2, "people": []})
+    DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)
+    assert not os.path.exists(os.path.join(cal.dir, "days", OTHER))
+
+
+def test_the_digest_question_is_signed_and_sealed_to_the_audit_key(cal):
+    cal.classify(MINE, "mine")
+    cal.events = [ev("q", "2027-01-12T08:00:00Z", "2027-01-12T09:00:00Z", summary="Invented dentist")]
+    cal.seen_all([])
+    ch = DS.changes_state(cal.w.state(), cal.dir)
+    n = DG.horizon_questions(cal.w.state(), cal.dir, cal.cals, cal.events, ch, cal.w.comp["day-signer"],
+                             cal.state_dir, NOW)
+    assert n == 3                                     # two unclassified calendars, and the unseen event
+    d = os.path.join(cal.dir, "digest", "horizon")
+    rel = S.release_state(cal.w.state())
+    kinds = []
+    for name in sorted(os.listdir(d)):
+        if name == "head.cbor":
+            continue
+        f = P.dcbor_decode(open(os.path.join(d, name), "rb").read())
+        obj = S._signed({k: f[k] for k in ("obj", "sig", "by")}, "digest", rel, "day-signer")
+        assert obj["sealed_sha256"] == P.hx(f["sealed"].encode()) and "dentist" not in json.dumps(f)
+        q = P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", f["sealed"]))
+        kinds.append(q["kind"])
+        if q["kind"] == "seen":
+            assert "Invented dentist" in q["detail"]
+            change = q["answers"][0]["change"]
+            assert change["op"] == "calendar.seen" and change["body"]["items"][0][2] == DS.event_sha(cal.events[0])
+    assert sorted(kinds) == ["calendar", "calendar", "seen"]

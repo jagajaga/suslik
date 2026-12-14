@@ -283,6 +283,24 @@ release objects:
 - **Receipt**: `{v, k: "receipt", ask, person, asker, released_days, at}`. This is the sender's own ledger entry. The
   app uses "a receipt exists for this person" as "not the first answered ask" (§15.2).
 - **Reader mark**: `{v, k: "mark", reader, seqs: {chain: n}, heads, at}`.
+- **Digest question** (kind `digest`, by `day-signer` in `digest/horizon/`, by `desk-export` in `digest/export/`):
+  `{v, k: "digest", id, kind, seq, sealed_sha256}`, where `kind` is `calendar | trip | event | seen | lapsed`, `seq`
+  goes up per signer, and `sealed_sha256` = hex(H(the sealed text's ASCII)). The file `<id>.cbor` is
+  dCBOR(`{obj, sig, by, sealed}`); `sealed` = `seal(audit_pub, "digest", dCBOR(plaintext))` to the newest effective
+  audit key, and `plaintext` = `{v, kind, text, detail, answers: [{id, label, change: {chain, op, obj, body}}]}`.
+  Every word is from the owner-language pack; each answer's `change` is exactly the change leaf content the app signs
+  when the owner taps it (`calendar.classify` with `calendar` = hex(H(calendar id)); "Seen all" is `calendar.seen`
+  over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
+  quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
+  is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
+  `event_sha` = `dhash({start, end, all_day, status, transparency, self_response, organizer_self, event_type,
+  calendar_id})` of the horizon record (`frontdesk/daysign.py`).
+- **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least
+  half of it, or any event he did not organise overlaps it; a day is busy when two of its three segments are, and
+  `travel` only where the trip is released to this person at `free_busy_travel_day` or finer. Rows run from today
+  (home zone) to the calendar fetch's `until`, at most 366 days. A flag statement's `flag` is true when the range
+  touches a run of three or more fully busy days caused by hidden or unseen events, an unseen change, a trip withheld
+  from this person, or while any calendar is unclassified.
 
 ## 10. The card and the decision
 

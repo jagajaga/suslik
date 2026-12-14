@@ -1,9 +1,32 @@
 {
   "lang": "en",
   "name": "English",
-  "scripts": ["Latin"],
-  "months": ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
-  "weekdays": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+  "scripts": [
+    "Latin"
+  ],
+  "months": [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec"
+  ],
+  "weekdays": [
+    "Mon",
+    "Tue",
+    "Wed",
+    "Thu",
+    "Fri",
+    "Sat",
+    "Sun"
+  ],
   "t": {
     "date": "{weekday} {day} {month}",
     "date_year": "{weekday} {day} {month} {year}",
@@ -38,6 +61,18 @@
     "meet.suggest_days": "{owner} can't make that day. Another day at {time} could work: {dates}.",
     "meet.suggest_none": "{owner} can't make that and has no other free time that week.",
     "refusal": "{owner} can't answer this one.",
-    "holding": "I'll check with {owner}."
+    "holding": "I'll check with {owner}.",
+    "digest.calendar": "Is this your calendar? {name}",
+    "digest.calendar_detail": "{account} · {events} upcoming events",
+    "digest.mine": "Mine",
+    "digest.shared": "Shared (family, partner)",
+    "digest.not_mine": "Not mine",
+    "digest.seen": "Calendar changes since you last looked: {count}",
+    "digest.seen_line": "{date} {when} · {title}",
+    "digest.allday": "all day",
+    "digest.seen_all": "Seen all",
+    "digest.lapsed": "A quote no longer matches its fact and stopped: {key}",
+    "digest.lapsed_ok": "OK",
+    "digest.untitled": "(no title)"
   }
 }
