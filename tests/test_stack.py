@@ -1755,6 +1755,21 @@ def test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk():
     assert not any("DESK_LLM_API_KEY" in keys for scope, keys in init.SCOPES.items() if scope != "desk-llm")
 
 
+
+def test_no_service_but_desk_llm_proxy_names_the_model_key_anywhere():
+    """The model key reaches desk-llm-proxy alone, through its own env file: no other service, in compose or any
+    optional overlay, may name DESK_LLM_API_KEY or that file anywhere (environment, env_file, command, labels,
+    healthcheck), nor may a top-level extension that services merge in."""
+    def named(obj) -> bool:
+        text = json.dumps(obj)
+        return "DESK_LLM_API_KEY" in text or "desk-llm.env" in text
+    places = [("stack/compose.yml", STACK)]
+    places += [(f"{m}/{n}", o) for m, files in OPTIONAL.items() for n, o in files.items()]
+    for where, doc in places:
+        for name, svc in (doc.get("services") or {}).items():
+            assert name == "desk-llm-proxy" or not named(svc), (where, name)
+        assert not named({k: v for k, v in doc.items() if k.startswith("x-")}), where
+
 def test_the_model_key_is_written_only_to_desk_llm_proxys_own_file(tmp_path):
     """DESK_LLM_API_KEY, set in the host's secrets.env (`./install secret`), lands in secrets/desk-llm.env alone, mode
     600 as every scope file, and in no other scope's file (docs/CIRCLES.md §13: read only by desk-llm-proxy)."""
