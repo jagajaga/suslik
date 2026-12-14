@@ -50,11 +50,11 @@ def tick(desk: Desk) -> None:
 
 
 def drop_sent(desk: Desk, now: int) -> None:
-    """A decided ask's clear text and card go when desk-gate says the answer went (core_decide.delivered), and at the
-    latest OUTBOUND_KEEP_MS after its slot: until then a late refusal puts the card back in front of the owner."""
-    keep = now - D.OUTBOUND_KEEP_MS
-    for r in desk.db.q("SELECT a.id FROM asks a JOIN decisions d ON d.ask = a.id WHERE a.state='decided' "
-                       "AND d.slot_at <= ? AND d.slot_at > ?", keep, keep - 2 * DAY_MS):
+    """A decided ask's clear text and card live as long as the ask: they go when desk-gate says the answer went
+    (core_decide.delivered), when the ask closes, or when its ask_ttl ends, whichever is first. Until then a late
+    refusal puts the card back in front of the owner."""
+    for r in desk.db.q("SELECT id FROM asks WHERE state='decided' AND expires_at <= ? AND expires_at > ?",
+                       now, now - 7 * DAY_MS):
         desk.drop_open(r["id"])
     D.drop_acked(desk, now)
 

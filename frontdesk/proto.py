@@ -501,3 +501,6 @@ def confirmation_code(cred_pub_b64u: str, asker_id: str, nonce_b64u: str) -> str
         raise ProtoError("the confirmation nonce is 64 bits")
     d = H(unb64u(cred_pub_b64u) + asker_id.encode("utf-8") + nonce)
     return f"{int.from_bytes(d[:8], 'big') % 1_000_000:06d}"
+
+
+OPEN_DIR = "desk-open"  # desk-core's open asks' clear text, never backed up (CIRCLES.md §4, §7.6)

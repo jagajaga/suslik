@@ -303,13 +303,37 @@ def test_a_refusal_after_the_copy_has_gone_puts_the_card_back(kit):
 def test_a_refusal_after_the_question_has_gone_closes_the_ask_and_says_so(kit):
     a = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a))
-    kit.clock.t = out["results"][0]["slot_at"] + D.OUTBOUND_KEEP_MS
+    kit.clock.t = kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", a)["expires_at"]       # ask_ttl passed
     S.tick(kit.desk)
     assert kit.desk.read_open(a) is None
     s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": "stale"}, router=kit.gate)
     assert r["state"] == "changed", r
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "closed"
     assert any(e["kind"] == "changed" for e in kit.desk.events_after(0))
+
+
+def test_revoking_the_asker_closes_an_answered_ask_and_drops_its_question(kit):
+    """The third end of a decided ask's clear text (§7.6): the ask closes when its asker is revoked."""
+    a = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    assert kit.desk.read_open(a) is not None
+    s, r = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker})]))
+    assert s == 200, r
+    assert kit.desk.read_open(a) is None and kit.desk.load_card(a) is None
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "closed"
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "closed"
+
+
+def test_the_backup_exclude_is_desk_cores_own_open_directory(kit):
+    """connector.json's exclude names the directory desk-core writes clear text to, so the two can never drift."""
+    import os
+    from proto import OPEN_DIR
+    root = os.path.join(os.path.dirname(__file__), "..")
+    with open(os.path.join(root, "connectors", "platform", "circles", "connector.json"), encoding="utf-8") as f:
+        excl = [x["glob"] for x in json.load(f)["backup"]["exclude"] if x["store"] == "circles"]
+    assert OPEN_DIR in excl and OPEN_DIR == "desk-open"
+    assert os.path.dirname(kit.desk.open_dir) == kit.dir and os.path.basename(kit.desk.open_dir) == OPEN_DIR
 
 
 def test_desk_gate_saying_an_answer_went_drops_its_question_card_and_copy(kit):

@@ -423,9 +423,11 @@ def owner_router(desk: Desk) -> Router:
             raise HttpError(400, "bad_leaf", "the leaf names another asker")
         out = desk.apply(b, checked)
         D.queue_signed_for_gate(desk, b)
-        # revoking closes their asks (§7.6); the ledger stays
-        for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state='open'", req["params"]["id"]):
+        # revoking closes their asks (§7.6), answered or not: desk-gate sends nothing more to them; the ledger stays
+        for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state IN ('open', 'new', 'decided')",
+                           req["params"]["id"]):
             desk.db.x("UPDATE asks SET state='closed' WHERE id=?", x["id"])
+            desk.db.x("UPDATE decisions SET state='closed' WHERE ask=? AND state='queued'", x["id"])
             desk.drop_open(x["id"])
         return 200, {"applied": out}
     add("DELETE", "/v1/askers/:id", revoke)

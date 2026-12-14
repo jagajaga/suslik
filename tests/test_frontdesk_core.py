@@ -150,10 +150,11 @@ def test_a_decision_queues_an_answer_and_forgets_the_question(kit):
     assert s == 200, out
     (res,) = out["results"]
     assert res["state"] == "queued" and res["slot_at"] >= NOW + 10 * 60_000
-    # the question stays in desk-open/ until desk-gate says it went, and never past OUTBOUND_KEEP_MS after the slot
-    S.drop_sent(kit.desk, res["slot_at"] + D.OUTBOUND_KEEP_MS - 1)
+    # the question stays in desk-open/ until the answer is delivered, the ask closes, or ask_ttl passes (§7.6)
+    expires = kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", ask_id)["expires_at"]
+    S.drop_sent(kit.desk, expires - 1)
     assert kit.desk.read_open(ask_id) is not None
-    S.drop_sent(kit.desk, res["slot_at"] + D.OUTBOUND_KEEP_MS)
+    S.drop_sent(kit.desk, expires)
     assert kit.desk.read_open(ask_id) is None and kit.desk.load_card(ask_id) is None
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "answer"]
@@ -688,8 +689,8 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     bad = json.loads(json.dumps(it))
     bad["rows"][0]["obj"]["state"] = "free"
     assert not SND.check_outbound(bad, state, ledger, NOW).ok
-    S.drop_sent(kit.desk, NOW + 3600_000 + D.OUTBOUND_KEEP_MS)
-    assert kit.desk.load_card(second) is None                 # decided and long past the slot: its open text is gone
+    S.drop_sent(kit.desk, kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", second)["expires_at"])
+    assert kit.desk.load_card(second) is None                 # decided and past its ask_ttl: its open text is gone
 
 
 def test_an_automatic_answer_falls_back_when_the_day_signer_holds_it(kit):

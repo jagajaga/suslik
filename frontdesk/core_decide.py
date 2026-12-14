@@ -239,7 +239,7 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
     desk.audit.append("owner.decided", r["person"], ask_id, texts, now_ms=desk.clock())
     if group:
         desk.drop_open(ask_id)
-    # a link answer's question and card stay until desk-gate says it went, or OUTBOUND_KEEP_MS after its slot
+    # a link answer's question and card stay until desk-gate says it went, the ask closes or its ask_ttl ends
     # (core_sched.drop_sent): an undo, a re-issue, or a late refusal that puts the card back in front of him needs them
     with desk._wake:
         desk._wake.notify_all()
@@ -326,7 +326,7 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
 
 def delivered(desk: Desk, b: dict) -> dict:
     """desk-gate's {type: "sent", ask}: the answer has gone, so nothing can refuse it any more and its question, card
-    and queued copy go now rather than OUTBOUND_KEEP_MS after the slot."""
+    and queued copy go now rather than at the end of the ask's ttl."""
     ask_id = b.get("ask")
     if not isinstance(ask_id, str) or not re.match(r"^ak_[A-Z2-7]{16}$", ask_id):
         raise HttpError(400, "bad_receipt")
@@ -349,7 +349,7 @@ def delivered(desk: Desk, b: dict) -> dict:
 
 def _back_to_owner(desk: Desk, r) -> None:
     """The decision is void: the ask is open again with a fresh card, and the owner is told to look again. A refusal
-    so late that the question has gone (OUTBOUND_KEEP_MS after the slot) closes the ask; he is told either way."""
+    so late that the question has gone (the ask's ttl has ended) closes the ask; he is told either way."""
     alive = desk.read_open(r["id"]) is not None
     with desk.db.tx() as db:
         db.x("UPDATE decisions SET state='changed' WHERE ask=?", r["id"])

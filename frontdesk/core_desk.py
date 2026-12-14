@@ -72,7 +72,7 @@ class Desk:
         self.ttl_ms, self.audit_days = ttl_ms, audit_days
         self.rng = rng or random.SystemRandom()
         self.db = DB(os.path.join(circles_dir, "desk", "circles.db"))
-        self.open_dir = os.path.join(circles_dir, "desk-open")
+        self.open_dir = os.path.join(circles_dir, P.OPEN_DIR)
         os.makedirs(self.open_dir, exist_ok=True)
         self.priv = compkey.load_or_make(circles_dir, "desk-core")
         self.audit = Audit(self.db, self._audit_pub, self.priv, os.path.join(circles_dir, "desk"))

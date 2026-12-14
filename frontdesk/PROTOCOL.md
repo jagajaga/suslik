@@ -350,9 +350,10 @@ release objects:
   desk-core redrafts it as soon as the day signer writes the statement it asked for. At decision time the item's
   flag (like its rows and manifest) is read from the store again; if what it says (`flag`, `auto`, `from`, `to`)
   differs from the card's, or there is none, the decision answers `changed`. A decided link ask's text and card
-  stay in `desk-open/` until desk-gate says the answer went (`{type: "sent", ask}`, §12), and at most two days after
-  its slot: a refusal that comes later than the queued copy (desk-gate down at the slot) still puts the card back in
-  front of the owner. A refusal after even the question has gone closes the ask, and he is told. desk-core's own summary
+  stay in `desk-open/` until the answer is delivered (desk-gate's receipt, `{type: "sent", ask}`, §12), the ask closes,
+  or `ask_ttl` passes, whichever comes first (circles design §7.6). A refusal that comes later than the queued
+  copy (desk-gate down at the slot) still puts the card back in front of the owner; one after even the question has
+  gone closes the ask, and he is told. desk-core's own summary
   of automatic answers (who got what, and what fell back) is never kept in clear: each release run's part,
   dCBOR(`{v, k: "auto_summary", day, sent: [{ask, person, intent, body}], fell_back: [{ask, person, reason}]}`), is
   sealed (§6, purpose `digest`) to the newest effective audit key, and kept for two days beside its counts.
