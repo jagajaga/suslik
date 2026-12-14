@@ -78,7 +78,7 @@ test("the approvers chain replays from the pinned genesis to the vector's head a
 test("the invite fragment", () => {
   const f = "a".repeat(64);
   assert.deepEqual(L.parseInvite(`#i=as_dana&t=AAAAAAAAAAAAAAAAAAAAAA&f=${f}`),
-                   { asker: "as_dana", token: "AAAAAAAAAAAAAAAAAAAAAA", fingerprint: f });
+                   { asker: "as_dana", token: "AAAAAAAAAAAAAAAAAAAAAA", fingerprint: f, name: null });
   assert.equal(L.parseInvite(`#i=as_dana&t=AAAA&f=${f}`), null);
   assert.equal(L.parseInvite(`#i=as_dana&t=AAAAAAAAAAAAAAAAAAAAAA&f=XYZ`), null);
   assert.equal(L.parseInvite(""), null);

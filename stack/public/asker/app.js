@@ -95,7 +95,11 @@ function takeFragment() {
   }
   store.fingerprint = inv.fingerprint;
   store.asker = inv.asker;
-  if (!store.usedTokens?.includes(inv.token)) store.invite = inv.token;
+  if (!store.usedTokens?.includes(inv.token)) {
+    store.invite = inv.token;
+    if (inv.name) store.inviteName = inv.name;           // the link's word only: shown as such, until a session
+    else delete store.inviteName;
+  }
   save(store);
 }
 
@@ -262,6 +266,19 @@ function fail(key) {
   show("message", say(key));
 }
 
+// The name an invite link carries (lib.js decodeInviteName cleaned it), as plain text in an isolated run, labelled as
+// the link's: anyone can forge a link, so it never stands for the owner's signed name.
+function linkName(name) {
+  const p = $("link-name");
+  p.replaceChildren();
+  p.hidden = !name;
+  if (!name) return;
+  const [before, after = ""] = W.name_from_link.split("{name}");
+  const b = document.createElement("bdi");
+  b.textContent = name;
+  p.append(before, b, after);
+}
+
 function count() {
   const n = $("question").value.length;
   $("counter").textContent = say("counter", { n });
@@ -414,7 +431,14 @@ async function start() {
     $("create").hidden = !store.invite;
     $("create-why").hidden = !store.invite;
     $("login").hidden = !!store.invite;
+    linkName(store.invite ? store.inviteName : null);
     return;
+  }
+  // signed in: the owner's name is now only the one he signed, never the link's beside it
+  linkName(null);
+  if ("inviteName" in store) {
+    delete store.inviteName;
+    save(store);
   }
   // the chain and the owner's signed words come with a session only (a stranger gets the gate's 404): until then the
   // page names him with its fixed fallback

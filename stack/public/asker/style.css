@@ -40,6 +40,7 @@ p { margin: 0 0 0.75rem; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.1rem;
         margin: 0 0 0.75rem; overflow-wrap: anywhere; }
 .muted { color: var(--muted); font-size: 0.92rem; }
+.link-name { font-weight: 600; }
 .notice { border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
 .notice p:last-child, .card p:last-child { margin-bottom: 0; }
 textarea { width: 100%; min-height: 7.5rem; resize: vertical; font: inherit; color: inherit; background: transparent;

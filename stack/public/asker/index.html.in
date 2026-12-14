@@ -34,6 +34,7 @@
   </section>
 
   <section id="signin" class="card" hidden>
+    <p id="link-name" class="link-name" hidden></p>
     <p id="create-why" class="muted" data-w="create_why"></p>
     <div class="row">
       <button id="create" type="button" data-w="create_passkey"></button>

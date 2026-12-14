@@ -501,5 +501,36 @@ export function parseInvite(fragment) {
   } catch {
     return null;
   }
-  return { asker: i, token: t, fingerprint: f };
+  return { asker: i, token: t, fingerprint: f, name: decodeInviteName(p.get("n")) };
+}
+
+// ── the invite link's owner name (PROTOCOL.md, "The invite link"; frontdesk/vectors/invite_name.json) ──
+// Anyone can forge a link, so the page cleans the name again itself and treats it as the link's word only.
+const NAME_DROP = /[\p{Cc}\p{Zl}\p{Zp}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+const NAME_TRIM = /^\p{White_Space}+|\p{White_Space}+$/gu;
+export const NAME_MAX_CLUSTERS = 64, NAME_MAX_BYTES = 512, NAME_MAX_CHARS = 4096;
+
+/** The clean rule, writer's and reader's alike: drop Cc, Zl, Zp and the Bidi_Control set; trim White_Space; keep at
+ *  most 64 extended grapheme clusters, then drop the last while the UTF-8 is over 512 bytes. null when nothing is
+ *  left, or when this browser cannot count grapheme clusters (it then shows no link name at all). */
+export function cleanInviteName(s) {
+  if (typeof s !== "string" || typeof Intl?.Segmenter !== "function") return null;
+  const t = s.replace(NAME_DROP, "").replace(NAME_TRIM, "");
+  const out = [];
+  for (const { segment } of new Intl.Segmenter("und", { granularity: "grapheme" }).segment(t)) {
+    if (out.length === NAME_MAX_CLUSTERS) break;
+    out.push(segment);
+  }
+  while (out.length && utf8(out.join("")).length > NAME_MAX_BYTES) out.pop();
+  return out.length ? out.join("") : null;
+}
+
+/** An `n` value from a link: base64url (no padding) of UTF-8, cleaned again here. null for anything else. */
+export function decodeInviteName(n) {
+  if (typeof n !== "string" || !n || n.length > NAME_MAX_CHARS) return null;
+  try {
+    return cleanInviteName(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(unb64u(n)));
+  } catch {
+    return null;
+  }
 }

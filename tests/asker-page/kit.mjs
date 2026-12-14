@@ -4,6 +4,8 @@
 // Uses the setup harness's Playwright (tests/setup-e2e: npm ci there first).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +18,7 @@ try {
 } catch {
   chromium = null;
 }
+export const PAGE = join(ROOT, "stack", "public", "asker");
 export const SHOTS = process.env.ASKER_SHOTS || join(HERE, "shots");
 export const WIDTHS = [390, 1280];          // a phone and a desktop
 export const skip = !chromium && process.env.E2E_REQUIRE_BROWSER !== "1"
@@ -41,7 +44,8 @@ export async function startStand(env = {}) {
     assert.equal(r.status, 200, what);
     return r.json();
   };
-  return { p, port, fragment, base, control };
+  // everything the stand (desk-gate's own log among it) wrote to stderr so far
+  return { p, port, fragment, base, control, log: () => err };
 }
 
 export async function pageWithAuthenticator(browser, width) {
@@ -68,4 +72,19 @@ export async function shots(page, name) {
     await shot(page, name);
   }
   await page.setViewportSize(first);
+}
+
+// A copy of the page in `dir` with one change to app.js (its text exactly once), re-pinned in index.html so the
+// browser runs it: serve it with startStand({ ASKER_PAGE_DIR: dir }). For the browser tests' mutants of app.js.
+const sri = (data) => `sha256-${createHash("sha256").update(data).digest("base64")}`;
+export function mutantPage(dir, what, text, repl) {
+  const app = readFileSync(join(PAGE, "app.js"), "utf8");
+  const html = readFileSync(join(PAGE, "index.html"), "utf8");
+  assert.equal(html.split(sri(app)).length, 2, "index.html pins app.js");
+  assert.equal(app.split(text).length, 2, `the mutant's text is in app.js once: ${what}`);
+  cpSync(PAGE, dir, { recursive: true });
+  const mutated = app.replace(text, repl);
+  writeFileSync(join(dir, "app.js"), mutated);
+  writeFileSync(join(dir, "index.html"), html.replace(sri(app), sri(mutated)));
+  return dir;
 }
