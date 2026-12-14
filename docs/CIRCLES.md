@@ -219,6 +219,7 @@ never modified afterwards. Readers open it immutable, check the path's inode, an
 | `release/`, `release-head/` | desk-export | no (rebuilt) |
 | `days/`, `days-head/` | the day signer; in phase 3 `days/auto/` holds its signatures on automatic answers | no (rebuilt) |
 | `day-signer/` | the day signer's own state: the automatic-answer ledger (budgets and replay), the versions it has seen, and its export sequence, which must never go backwards | yes |
+| `llm-proxy/` | desk-llm-proxy: hashes of the texts it has parsed, kept for `ask_ttl` and pruned after, so a replayed assertion is refused. When it starts with no record, as after a restore, it refuses every assertion older than its own start | no |
 | `labels/` | contour-label: a snapshot published after each run | yes |
 | `calendar/` | the scheduler's raw calendar fetch (`calendar-horizon`), read only by the day signer, contour-label and draft-check | no |
 | `registry/` | a new run-on-demand service in the `jobs` profile, run as a step of `link-people`, with the registry mounted: merges, splits and folded names. Not graph-tools, which the assistant reaches | no |
@@ -545,7 +546,8 @@ sequenceDiagram
      with the asker's times beside them ("Alex's morning, 09:00–14:00 your time"), from shared test vectors. desk-core
      keeps its own replay set, kept for `ask_ttl`, so asks that desk-gate queued while desk-core was down still pass. An
      assertion whose `ts` is older than `ask_ttl` is refused by desk-core, desk-llm-proxy and the app; the proxy keeps its
-     record of parsed texts on disk, so a restart does not reset it. The owner's app
+     record of parsed texts on disk, so a restart does not reset it, and it is not backed up: after a restore the
+     proxy refuses every assertion older than its own start. The owner's app
      checks it a third time before showing the question. Neither a compromised gate nor a compromised core can ask as
      Dana, strip `owner_only`, or reword her question.
    - **Peers** arrive as MLS messages co-signed by their own fed-signer (section 9.2). desk-core and the app verify the
