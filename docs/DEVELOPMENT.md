@@ -3,6 +3,36 @@
 Everything CI checks can be run on your own machine with the same commands. You need
 `docker`, `git`, `make` and `python3` (3.11 or newer).
 
+## Three tiers
+
+A change is checked three times, each tier slower and wider than the one before:
+
+1. **Before every push, on your machine: `scripts/ci-local`** (seconds to about two minutes).
+   It takes the files changed since the merge base with the pull request's base branch
+   (`origin/main` when there is none), uncommitted edits included, asks CI's planner
+   (`scripts/ci-changes.py`) what they touch, and runs only what can see them: ruff, the
+   vocabulary, pins, docs and workflows checks, gitleaks on the branch's commits, the pytest
+   files and node tests that name or import a changed file, and the tests that walk the whole
+   tree, within a time budget. It needs Python and node, never Docker. The first line is the
+   verdict, then each failing test with its first error lines; the full log is in
+   `.git/.../ci-local/last.log`. The pre-push hook runs it: `scripts/ci-local --install-hook`
+   once per clone (all its worktrees share the hook; the hook that was there keeps running
+   first). A failure stops the push. A failure your branch did not cause: push with
+   `CI_LOCAL_SKIP='<why>'` set; the reason is logged for the owner (`.git/ci-local-skips.log`).
+2. **On every push to a pull request: the fast tier, check "fast verdict"** (about five minutes,
+   on runners kept for it). Lint with shellcheck and actionlint, the publish guards, gitleaks on
+   the new commits, and the unit tests of the paths the push changed, on Python 3.12: at most four
+   shards, or all eight when a push changes what every test loads (`tests/conftest.py`, the locks).
+   Nothing that needs Docker, Lean or a browser.
+3. **The full tier, check "CI verdict"**: everything the change needs (every shard, Python 3.11
+   too when the locks change, compose, Go, the images, the setup page's gate build and browsers,
+   the landing page, the install). It runs when the pull request is given the label `full-ci` or
+   marked ready for review, and on every push to `main` and `experimental`. A push to the pull
+   request takes the label off again, so add it after your last push. A merge waits for a green
+   **CI verdict** of the head: `gh pr merge --squash --match-head-commit <sha>`.
+
+`scripts/ci-local --plan` prints what it would run, and `--json` the report as JSON.
+
 ## The checks
 
 ```
@@ -28,8 +58,8 @@ make e2e-full      # ... with the media, sync and Google modules and domain mode
 shellcheck and actionlint run from pinned images when they are not installed, so nothing but
 the Python packages above is installed on your machine.
 
-A pull request has one check to wait for: **CI verdict** (`test.yml`), which passes when every
-job that ran passed. `scripts/ci-changes.py` decides which jobs a pull request needs from the
+In CI (tiers 2 and 3 above) a merge waits for one check, **CI verdict** (`test.yml`), which passes
+when every job that ran passed. `scripts/ci-changes.py` decides which jobs a pull request needs from the
 files it changes and lists them in the run's summary; a change of docs runs the guards, lint and,
 in one job, only the unit tests that read the changed docs; a change of the landing page (`site/`)
 alone runs no unit test, only its own tests and a look at it in Chromium at three widths.
