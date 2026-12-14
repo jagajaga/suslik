@@ -225,8 +225,9 @@ PROGRAMS = {
     "golang": ("BSD-3-Clause", "https://github.com/golang/go", "build stage only; not in a final image"),
     "rust": ("MIT OR Apache-2.0", "https://github.com/rust-lang/docker-rust",
              "build stage of the federation image only; not in a final image"),
-    "gcr.io/distroless/cc-debian12": ("Apache-2.0", "https://github.com/GoogleContainerTools/distroless",
-                                      "base of the federation image (Debian's libc, libgcc and CA certificates underneath)"),
+    "debian": ("Apache-2.0", "https://github.com/debuerreotype/docker-debian-artifacts",
+               "base of the federation image (Debian 12's packages underneath, each under its own licence: "
+               "/usr/share/doc/*/copyright in the image)"),
     "docker": ("Apache-2.0", "https://github.com/docker/cli", "CLI and Compose plugin copied into the scheduler image"),
     "denoland/deno": ("MIT", "https://github.com/denoland/deno", "base of the LiveSync bridge image"),
     "rclone": ("MIT", "https://github.com/rclone/rclone", "binary in the telegram-backup image"),

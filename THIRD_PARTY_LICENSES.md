@@ -47,9 +47,9 @@ copyright notices are part of each component (the package's metadata, the module
 | `caddy` | 2.11.9 | Apache-2.0 | web front and internal proxies | https://github.com/caddyserver/caddy |
 | `coaurora` | 0.2.0 (00ef89a76960) | MIT | the setup page's aurora background, vendored unmodified in `setup/vendor/coaurora/` and inlined into the page | https://github.com/jagajaga/coaurora |
 | `couchdb` | 3.5.3 | Apache-2.0 | database of the sync module | https://github.com/apache/couchdb |
+| `debian` | 12.15-slim | Apache-2.0 | base of the federation image (Debian 12's packages underneath, each under its own licence: /usr/share/doc/*/copyright in the image) | https://github.com/debuerreotype/docker-debian-artifacts |
 | `denoland/deno` | 2.9.8 | MIT | base of the LiveSync bridge image | https://github.com/denoland/deno |
 | `docker` | 29.10.1-cli | Apache-2.0 | CLI and Compose plugin copied into the scheduler image | https://github.com/docker/cli |
-| `gcr.io/distroless/cc-debian12` | nonroot | Apache-2.0 | base of the federation image (Debian's libc, libgcc and CA certificates underneath) | https://github.com/GoogleContainerTools/distroless |
 | `ghcr.io/openclaw/openclaw` | 2026.11.4 | MIT | base of the gateway image | https://github.com/openclaw/openclaw |
 | `golang` | 1.27.4-bookworm | BSD-3-Clause | build stage only; not in a final image | https://github.com/golang/go |
 | `memgraph/memgraph` | 3.14.0 | BUSL-1.1 | graph database service (Community), over Bolt; see docs/LICENSING.md | https://github.com/memgraph/memgraph |
