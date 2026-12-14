@@ -20,12 +20,13 @@ owner-written body, a statement or a quote cannot carry anything the owner did n
    composed letter already carries (its NFD);
 7. refuses URLs, looked for in the text folded by NFKC (and the ideographic full stops as "."), so fullwidth and
    other look-alike dots, colons and slashes count: a scheme and "//", "www.", a dot between a letter or digit and two
-   letters (a host name), a dotted IPv4 address, and the schemes that need no "//" (`mailto:`, `tel:` with no
-   space after it, `javascript:`, `vbscript:`, `file:/`, `data:` with a media type);
+   letters (a host name), a dotted IPv4 address, `mailto:`, `javascript:` and `vbscript:` anywhere, and any
+   registered URI scheme (IANA's registry, frontdesk/unicode/uri-schemes.json) whose colon a non-space follows:
+   `tel:+1…`, `sms:…`, `geo:…`, `file:/…`, `data:text/…`;
 8. refuses an empty text and one longer than MAX_CHARS code points.
 
 A refusal raises Refused(code, char) and names the offending character ("U+200B ZERO WIDTH SPACE"). Every check is
-from Unicode's data or the text's own structure; no word or character list is typed here.
+from Unicode's data, IANA's scheme registry or the text's own structure; no word or character list is typed here.
 """
 from __future__ import annotations
 
@@ -173,9 +174,43 @@ _URL = (
     re.compile(r"(?<![^\W_])www\.", re.IGNORECASE),                 # www.
     re.compile(r"(?<=[^\W_])\.(?=[^\W\d_]{2})"),                    # a host name: x.ab
     re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])"),       # a dotted IPv4 address
-    re.compile(r"(?<![^\W_])(?:mailto|javascript|vbscript):|(?<![^\W_])tel:(?!\s)|(?<![^\W_])file:/"
-               r"|(?<![^\W_])data:[a-z]+/", re.IGNORECASE),           # schemes without "//"
+    re.compile(r"(?<![^\W_])(?:mailto|javascript|vbscript):", re.IGNORECASE),   # these even before a space
 )
+_SCHEME_AT = re.compile(r"(?<![^\W_])(?=([A-Za-z][A-Za-z0-9+.\-]*):(\S*))")   # every `name:` and what follows it
+_CLOSERS = ".,;:!?)]}>'\"\u00bb\u201d\u2019\u2026"     # sentence punctuation a scheme-specific part never ends with
+_LINK_MARK = re.compile(r"[/@+%=?#&~\\]")                     # a path, user, number, escape, query or fragment
+
+
+@functools.lru_cache(maxsize=1)
+def _scheme_data() -> dict:
+    with open(os.path.join(HERE, "unicode", "uri-schemes.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _schemes() -> frozenset:
+    """IANA's registered URI schemes and the few unregistered ones apps open (frontdesk/make_uri_schemes.py)."""
+    return frozenset(_scheme_data()["schemes"])
+
+
+def _opens() -> frozenset:
+    """The schemes apps open from `name:x` alone, with no `//` (the data file's `opens`, and `opens_source` there)."""
+    return frozenset(_scheme_data()["opens"])
+
+
+def _links(name: str, rest: str, names: frozenset) -> bool:
+    """`name:rest` (rest: the non-space run after the colon) is a link: some scheme-specific part is left once the
+    sentence punctuation it ends with is set aside, and the scheme is one apps open as it stands (`tel:`, `sms:`,
+    `geo:`, `tg:`), or it is registered and the part has a link's marks (`data:text/html`, `info:x/y`, `news:a@b`)."""
+    ssp = rest.rstrip(_CLOSERS)
+    return bool(ssp) and (name in _opens() or (name in names and _LINK_MARK.search(ssp) is not None))
+
+
+def _scheme_at(folded: str) -> int | None:
+    """Where a scheme that forms a link starts (`sms:+1…`, `geo:0,0`, `tg:…`, `data:text/plain,…`), or None. A word
+    and a colon is prose: "Tel: 555 0100", "Info:soon", "Session:2 is fine", "meet at:10", "Info:)"."""
+    names = _schemes()
+    return next((m.start() for m in _SCHEME_AT.finditer(folded) if _links(m.group(1).lower(), m.group(2), names)),
+                None)
 _DOTS = str.maketrans({"\u3002": ".", "\uFF61": ".", "\uFE12": "."})     # ideographic full stops NFKC keeps
 
 
@@ -228,6 +263,9 @@ def canonical(text: str, langs=()) -> str:
         m = rx.search(folded)
         if m:
             raise Refused("url", s[idx[m.start()]])
+    at = _scheme_at(folded)
+    if at is not None:
+        raise Refused("url", s[idx[at]])
     return s
 
 

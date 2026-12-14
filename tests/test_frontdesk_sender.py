@@ -1133,3 +1133,107 @@ def test_an_owner_body_must_be_the_text_the_page_and_verdict_name(scene):
     assert check(scene, owner_item(other, text, v, v)).code == "body_hash_mismatch"   # the page shows another text
     later = scene.w.signed("draft-check", "verdict", dict(v["obj"], at=NOW + 1))      # same text, not the one seen
     assert check(scene, owner_item(text, text, later, v)).code == "verdict_mismatch"
+
+
+# ------------------------------------------------------------------------------------------------ review #130, lows
+
+def sign_in_batch(w, chain, op, obj, body):
+    """A change leaf signed inside a batch of two decisions (asks.decide), appended to its chain."""
+    st = w.state()
+    env = w.envelope(P.DECIDE_BATCH, heads=dict(st.heads))
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+    leaves = []
+    for n in range(2):
+        page = {"t": "decision.page", "salt": w.b64("pg"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+                "to": to, "heads_approvers": st.heads["approvers"]}
+        leaves += [page, {"t": "decision.sender", "salt": w.b64("sd"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32,
+                          "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to,
+                          "body_sha256": "ab" * 32, "preview_sha256": "ab" * 32,
+                          "page_leaf": P.leaf_hash(page).hex()}]
+    leaves.insert(2, w.change(chain, op, obj, body, st))
+    return CH.append(w.dir, w.sign_leaves(env, leaves), st)
+
+
+def test_no_chain_applies_a_change_signed_in_a_batch(scene):
+    """PROTOCOL §2: a change leaf under asks.decide lands on its chain and no reader applies it: not an asker's
+    device, not an approver key, not a heads.accept."""
+    w = scene.w
+    sign_in_batch(w, "askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
+    assert "ef" * 32 not in S.release_state(w.state()).askers[ASKER]["creds"]
+    w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
+    assert S.release_state(w.state()).askers[ASKER]["creds"]["ef" * 32] == "confirmed"   # signed alone, it counts
+    tablet = key("test:tablet-batch")
+    kid = P.key_id(P.pub_of(tablet))
+    sign_in_batch(w, "approvers", "approver.add", kid, {"key": kid, "pub": P.pub_of(tablet), "kind": "hardware"})
+    assert kid not in w.state().approvers
+    at = NOW - 30 * 60 * 1000
+    st = w.state()
+    sign_in_batch(w, "release", "heads.accept", "heads.accept",
+                  {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    assert not CH._accepted_since(w.state(), at - HOUR)
+    w.commit("release", "heads.accept", "heads.accept", {"heads": dict(w.state().heads),
+                                                         "seqs": {c: w.state().seq(c) for c in P.CHAINS}})
+    assert CH._accepted_since(w.state(), at - HOUR)
+
+
+def test_a_remember_widens_only_for_its_own_cards_person_and_ask(scene):
+    """Under asks.decide1 the sender leaf names its widen leaf by hash; the widen must be for the card's person and
+    ask. A card whose widen is for another person or ask, that does not name it, or that carries a second one, is
+    refused. A widen under
+    asks.decide1 with no ask is no Remember, and no reader applies it. (The chain holds change leaves only, so a
+    reader of it cannot see the card's person; the owner's key signs the widen leaf either way.)"""
+    w = scene.w
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+
+    def remember(person=PERSON, from_ask="ak_1", name_it=True, widens=1):
+        st = w.state()
+        leaves = [w.change("release", "policy.widen", f"widen:{person}:{intent}:{w.n}", {
+            "person": person, "intent": intent, "contour": None, "precision": "city", "from_ask": from_ask,
+            "once": False, "void": False}, st) for intent in ("whereabouts", "plans")[:widens]]
+        widen = leaves[0]
+        item = scene.item()
+        body, preview = rendered(scene, item)
+        fields = {"widen": P.leaf_hash(widen).hex()} if name_it else {}
+        dec = w.decision("ak_1", scene.ask_sha, to, "template", body, preview, extra_leaves=leaves, **fields)
+        CH.append(w.dir, dec["_signed"], st)
+        heads = item["rows"][0]["obj"]["heads"]
+        state = scene.state({"day-signer": w.head("day-signer", heads=heads),
+                             "desk-export": w.head("desk-export", heads=heads)})
+        item = {**item, "decision": {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}}
+        return check(scene, item, state=state).code
+
+    assert remember(from_ask=None, name_it=False) == "ok"          # no ask named: not a Remember, not applied
+    assert S.release_state(w.state()).policy_for(PERSON)["where"] == "country"
+    assert remember(person="pe_eve") == "wrong_widen"
+    assert remember(from_ask="ak_9") == "wrong_widen"
+    assert remember(name_it=False) == "wrong_widen"
+    assert remember(widens=2) == "wrong_widen"                     # one card carries one widening: it names the first
+    assert remember() == "ok"
+    assert S.release_state(w.state()).policy_for(PERSON)["where"] == "city"
+
+
+def test_the_polite_no_with_a_hidden_character_in_the_owners_wording_is_refused(scene):
+    scene.w.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {
+        "refusal": "{owner} can​t answer this one."}})
+    rel = S.release_state(scene.w.state())
+    body, preview = R.render_refusal("en", rel.wording, "Alex", "en")
+    assert "​" in body
+    assert check(scene, scene.item(kind="refusal", body=body, preview=preview)).code == "canonical_format"
+
+
+def test_a_trip_row_names_a_city_only_at_city_precision(scene):
+    """A trip row at country precision that still carries the city is refused, whatever the policy allows."""
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, **scene.policy, "intents": {**scene.policy["intents"], "whereabouts": "city"}})
+    item = scene.item(body="x", preview="x")
+    o = dict(next(r for r in item["rows"] if r["obj"]["k"] == "trip")["obj"], precision="country", city="Springfield")
+    rows = [r for r in item["rows"] if r["obj"]["k"] != "trip"] + [scene.w.signed("day-signer", "row", o)]
+    assert check(scene, {**item, "rows": rows}).code == "row_precision"
+
+
+def test_a_manifest_without_a_from_is_refused(scene):
+    item = scene.item()
+    for frm in (None, 20270111):
+        m = dict(item["manifest"]["obj"], **{"from": frm})
+        assert check(scene, {**item, "manifest": scene.w.signed("day-signer", "manifest", m)}).code == \
+            "wrong_manifest"

@@ -72,6 +72,8 @@ def changes_state(st: CH.State, circles_dir: str) -> dict:
     out = {"home": None, "classes": {}, "seen": {}, "slots": [], "seen_any": False}
     for rec in st.records["changes"]:
         b, op = rec.body, rec.op
+        if rec.in_batch:
+            continue                                  # signed in a batch of decisions: no reader applies it (§2)
         try:
             if op == "home.set":
                 text = CH.load_content(circles_dir, b["sha"])

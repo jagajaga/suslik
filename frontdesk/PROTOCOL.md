@@ -74,7 +74,9 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   card's decision: its page leaf at index 0, its sender leaf at 1, then the `change` leaves that card brings (a
   Remember's `policy.widen`, a `parse.substitute`). The padding hides how many leaves an envelope has, so only the op
   tells a batch from one card: every reader (the fold, desk-export, the senders) applies a `change` leaf only from an
-  `asks.decide1` envelope or an ordinary change envelope, never from `asks.decide`.
+  `asks.decide1` envelope or an ordinary change envelope, never from `asks.decide`. This holds on every chain: an
+  `approver.add`, an `asker.confirm`, a `calendar.classify` or a `heads.accept` signed in a batch is on its chain and
+  counts for nothing (`chains.Record.in_batch`).
 
 **On the wire** (JSON): `{env, leaves: [{leaf, index, path}], sig}`. A party that must not see the envelope gets
 `{C, key, op, heads_approvers, leaf, index, path, sig}`.
@@ -364,7 +366,11 @@ leaves:
     confirmed a held verdict.
   - `parts` is the list of part numbers sent ("Send the parts I can answer"), and any Adjust as `[{n, precision?,
     range?}]`, which only narrows.
-  - `widen` is the hash of a `policy.widen` change leaf in the same envelope (`asks.decide1` only).
+  - `widen` is the hash of a `policy.widen` change leaf in the same envelope (`asks.decide1` only). That widen is for
+    the card's own person and names its ask as `from_ask`; a sender refuses a card whose envelope holds a widen it
+    does not name, or one for another person or ask (`wrong_widen`). A `policy.widen` under `asks.decide1` with no
+    `from_ask` is no Remember, and the fold skips it. The chain keeps change leaves only, so desk-export cannot see
+    the card's person: the sender's check is where a mismatched Remember stops.
 - `asks.undo`: `{ask}`, posted to desk-core and on the direct narrowing path.
 
 **Hashes the leaves bind:**
@@ -428,8 +434,8 @@ leaves:
   `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
-  `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`, and for
-  phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`, `auto_blocked`.
+  `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
+  `wrong_widen`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`, `auto_blocked`.
 - On success the sender records the receipt (§9) in its ledger, and only then delivers.
 
 **Automatic answers (phase 3)** are items no one signed per ask, checked by `sender.check_auto` with the same
@@ -482,8 +488,15 @@ chain from `GET /v1/approvers`.
      combining marks on a letter, none twice, counting the marks a composed letter carries in its NFD (`marks`);
   7. refuse URLs (`url`), looked for in the text with each character folded by NFKC (and U+3002, U+FF61, U+FE12 as
      "."), so look-alike dots, colons and slashes count; the code names the character as written: a scheme and `//`,
-     `www.`, a dot between a letter or digit and two letters, a dotted IPv4 address, and `mailto:`, `tel:` not
-     followed by a space, `javascript:`, `vbscript:`, `file:/` and `data:<type>/`;
+     `www.`, a dot between a letter or digit and two letters, a dotted IPv4 address, `mailto:`, `javascript:` and
+     `vbscript:` anywhere, and a scheme at a word's start that forms a link. Its part is the run of non-spaces
+     after the colon, less the sentence punctuation it ends with (`.,;:!?)]}>'"»”’…`); it forms a link when that
+     part is not empty and either the scheme is one apps open as it stands (`opens` in
+     `frontdesk/unicode/uri-schemes.json`: `tel`, `sms`, `callto`, `facetime`, `skype`, `geo`, `tg`, `bitcoin`, …,
+     with `opens_source` saying where they come from) or it is in that file's `schemes` (IANA's registry, pinned by
+     `frontdesk/make_uri_schemes.py`, plus `javascript`, `vbscript` and `tg`) and the
+     part holds one of `/ @ + % = ? # & ~ \` (`file:/…`, `data:text/…`, `news:a@b`). So `tel:+1…`, `geo:0,0` and
+     `tg:x` are refused, and "Tel: 555 0100", "Info:soon", "Session:2 is fine", "meet at:10" and "Info:)" are prose;
   8. refuse an empty text (`empty`) and one over 2,000 code points (`too_long`).
 - **Templates** live in `frontdesk/lang/<lang>.json`: `scripts`, `months`, `weekdays`, and the templates `t`, whose
   `{placeholders}` the code fills. The owner's wording is in `wording.set` records in `release`; an override naming a
