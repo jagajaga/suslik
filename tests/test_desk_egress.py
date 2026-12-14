@@ -135,9 +135,8 @@ def test_a_bearer_belongs_to_its_client_only():
 
 
 @pytest.mark.parametrize("host", ["rfc1918.example.org", "loop.example.org", "link.example.org", "cgnat.example.org",
-                                  "ula.example.org", "mapped.example.org", "stack.example.org", "own.example.org",
-                                  "split.example.org"])
-def test_no_client_reaches_a_private_stack_or_own_address_even_with_any_host(host):
+                                  "ula.example.org", "mapped.example.org", "stack.example.org", "split.example.org"])
+def test_no_client_reaches_a_private_or_stack_address_even_with_any_host(host):
     async def go():
         async with World() as w:
             assert await w.via(host, "federation", FED_B) == 403
@@ -406,3 +405,17 @@ def test_the_command_line_hands_each_name_to_the_proxy(monkeypatch, mode):
     with pytest.raises(Stop):
         asyncio.run(cx.serve(args))
     assert seen["refuse_names"] == ["own.example.net", "fallback.example.net"]
+
+
+def test_no_client_reaches_an_address_on_the_refuse_list_even_with_any_host(own_only):
+    """--refuse (CX_EGRESS_REFUSE): judged by the refused set alone, as its documentation address is reserved anyway;
+    another documentation address goes through, so the refusal is the list's."""
+    async def go():
+        w = World()
+        w.proxy = cx.StaticProxy(CLIENTS, STACK_NET, refuse=["198.51.100.7/32"], resolve=Names(**NAMES), connect=w.connect,
+                                 psl=PSL)
+        async with w:
+            assert await w.via("own.example.org", "federation", FED_B) == 403
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 200
+            assert w.connects == [(OWN_V4, 443)]
+    run(go())
