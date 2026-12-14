@@ -120,6 +120,8 @@ def test_rotation_rewrap_and_retire(kr):
     assert e.value.status == 410
     raw = open(os.path.join(kr.dir, "keyring.db"), "rb").read()
     assert [k for k in kr.keys() if k["gen"] == 1][0]["retired"]
+    # erased, not only marked: the sealed key itself is gone from the database
+    assert kr.db.execute("SELECT sealed FROM kek WHERE contour = ? AND gen = 1", (H,)).fetchone()[0] is None
     kr.retire(H, 2, shred=True)                            # a crypto-shred of the whole contour
     with pytest.raises(KeyringError):
         kr.open("component:desk-export", "edge:r", rewrapped)
@@ -313,3 +315,33 @@ def test_the_service_refuses_a_wrong_token(served):
     (sockets / "desk-export" / "token").write_text("not-it")
     with pytest.raises(KC.Unavailable):
         KC.Client(str(sockets / "desk-export")).status()
+
+
+def test_the_host_restores_from_the_owners_recovery_code(kr, tmp_path, monkeypatch):
+    """PROTOCOL.md §6: the code with the recovery blob's salt gives the recovery seed; the escrow opens with it."""
+    import io
+
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    kr.set_grant("component:contour-seal", H, False)
+    kr.set_grant("component:desk-export", H, True)
+    env = kr.seal("component:contour-seal", "edge:rc", [H], CANARY)
+    secret, salt = os.urandom(16), os.urandom(16)
+    code = P.typed_code(secret)
+    seed = Argon2id(salt=salt, length=64, iterations=3, lanes=1, memory_cost=262144).derive(secret)[:32]
+    cdir = tmp_path / "circles"
+    (cdir / "anchor").mkdir(parents=True)
+    (cdir / "anchor" / "recovery-blob.cbor").write_bytes(P.dcbor({"v": 1, "salt": P.b64u(salt), "nonce": "", "ct": ""}))
+    escrow = kr.escrow(P.xwing_pub(seed))
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    shutil.copy(os.path.join(kr.dir, "keyring.db"), restored / "keyring.db")
+    (restored / "escrow.json").write_bytes(escrow)
+    monkeypatch.setenv("KEYRING_DIR", str(restored))
+    monkeypatch.setenv("CIRCLES_DIR", str(cdir))
+    monkeypatch.setattr("sys.stdin", io.StringIO(P.typed_code(os.urandom(16)) + "\n"))
+    assert krcli.main(["restore"]) == 1                     # another code
+    monkeypatch.setattr("sys.stdin", io.StringIO(code + "\n"))
+    assert krcli.main(["restore"]) == 0
+    k2 = Keyring(str(restored), defs_path=kr.defs_path)
+    k2.set_grant("component:desk-export", H, True)
+    assert k2.open("component:desk-export", "edge:rc", env) == CANARY

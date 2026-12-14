@@ -10,8 +10,11 @@ need no signature; what they may do is still narrow:
                                             one too, so nothing of the contour ever opens again
     escrow                                  (re)write escrow.json: the master key sealed to the newest effective
                                             recovery public key of the approvers chain
-    restore --seed-file F                   take the master key back from escrow.json into a restored keyring, with
-                                            the recovery key's 32-byte seed (hex)
+    restore                                 take the master key back from escrow.json into a restored keyring: the
+                                            owner types his recovery code (stdin; never an argument, so never in a
+                                            shell history), which with anchor/recovery-blob.cbor's salt gives the
+                                            recovery seed (frontdesk/PROTOCOL.md §6)
+    restore --seed-file F                   the same with the recovery seed itself (hex), for tests and dev
     dev-recovery --out F                    a throwaway recovery seed, for tests and dev instances without a genesis
                                             only: a real instance escrows to the recovery key its genesis made
 
@@ -72,6 +75,18 @@ def write_escrow(kr: Keyring, pub: str) -> str:
     return path
 
 
+def recovery_seed(code: str) -> bytes:
+    """The recovery X-Wing seed from the owner's recovery code (frontdesk/PROTOCOL.md §6): Argon2id over the code's 16
+    bytes with the salt of anchor/recovery-blob.cbor, t = 3, m = 256 MiB, p = 1, 64 bytes; the first 32 are the seed."""
+    import proto as P
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    with open(os.path.join(circles_dir(), "anchor", "recovery-blob.cbor"), "rb") as f:
+        blob = P.dcbor_decode(f.read())
+    salt = P.unb64u(blob["salt"]) if isinstance(blob.get("salt"), str) else bytes(blob["salt"])
+    out = Argon2id(salt=salt, length=64, iterations=3, lanes=1, memory_cost=262144).derive(P.untyped_code(code.strip()))
+    return out[:32]
+
+
 def in_use() -> dict:
     """{contour: [gens]} the sealed store still uses, from contour-seal's status (contour_seal.py)."""
     path = os.environ.get("KEYRING_SEALED_STATUS", "/sealed/status.json")
@@ -102,7 +117,7 @@ def main(argv=None) -> int:
     rt.add_argument("--force", action="store_true", help="retire even if the sealed store's status says it is in use")
     sub.add_parser("escrow")
     rs = sub.add_parser("restore")
-    rs.add_argument("--seed-file", required=True)
+    rs.add_argument("--seed-file", default=None)
     dv = sub.add_parser("dev-recovery")
     dv.add_argument("--out", required=True)
     a = ap.parse_args(argv)
@@ -137,8 +152,11 @@ def main(argv=None) -> int:
                 return 2
             print(write_escrow(kr, pub))
         elif a.cmd == "restore":
-            with open(a.seed_file, encoding="utf-8") as f:
-                seed = bytes.fromhex(f.read().strip())
+            if a.seed_file:
+                with open(a.seed_file, encoding="utf-8") as f:
+                    seed = bytes.fromhex(f.read().strip())
+            else:
+                seed = recovery_seed(sys.stdin.readline())
             with open(escrow_path(), "rb") as f:
                 kr.restore(f.read(), seed)
             print("restored")
@@ -154,6 +172,9 @@ def main(argv=None) -> int:
             print(P.xwing_pub(seed))
     except KeyringError as e:
         print(e.message, file=sys.stderr)
+        return 1
+    except (ValueError, OSError) as e:          # a mistyped code, a missing blob or escrow: one line, no traceback
+        print(f"{type(e).__name__}: {e}", file=sys.stderr)
         return 1
     return 0
 

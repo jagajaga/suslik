@@ -1522,8 +1522,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777,noexec
-    mem_limit: 128m
-    memswap_limit: 128m
+    # room for the one Argon2id (256 MiB) of a restore from the recovery code; idle it uses a few tens of MB
+    mem_limit: 384m
+    memswap_limit: 384m
     pids_limit: 64
     cpus: 0.5
     cap_drop:
