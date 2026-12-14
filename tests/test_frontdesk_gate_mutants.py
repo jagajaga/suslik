@@ -346,6 +346,12 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
      '            self._send(429, {"error": "slow down"})'),
 ]]
 LEDGER = "test_frontdesk_gate_ledger.py"
+MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
+    ("an answer stored for a slot after its ask closes", "gate.py",
+     '        if deliver_at >= self.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]:',
+     "        if False:"),
+    ("an answer released at a slot after its ask closed", "gate.py", "        if now >= close_at:", "        if False:"),
+]]
 MUTANTS += [(what, file, text, repl, LEDGER) for what, file, text, repl in [
     ("an undo leaves the senders' record of the answer", "gate.py",
      "                        self._take_back(ask_id, json.loads(ctx) if ctx else {})",

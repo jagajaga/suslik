@@ -631,7 +631,9 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     own checks and the senders' check again, against the chains as they are then and the slot's time. The day
     signer's heads, the ask and the senders' ledger stay as they were at the fetch, and the item's own ledger row
     is left out. So Stop all, a revoked asker, device or approver key, a narrowed circle, a switch turned off, or
-    rows past their `not_after` (home midnight) all hold it back. One that fails is taken back in one transaction:
+    rows past their `not_after` (home midnight) all hold it back. So does the ask's close: an ask closes on the
+    gate's clock unless an answer went first, so an item whose slot (or moment) falls at or after `close_at` is
+    refused at the fetch, and one whose slot's check runs only after it is refused there (`gate_closed`). One that fails is taken back in one transaction:
     its stored answer, its ledger row and the senders' record of it. Then this notice goes. If the chains cannot be
     read at the slot, it waits for them and nothing is refused;
   - desk-gate sends these in order and stops at the first failure (desk-core down, 5xx, 408 or 429), and drops an

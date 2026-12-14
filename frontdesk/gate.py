@@ -1070,6 +1070,10 @@ class Gate:
         """Store the answer for its slot, with what its re-check there needs (release_due): the item, the senders'
         inputs and record at this fetch, and the ask's own lang and tz (its text is gone by then)."""
         ask_id = item["ask"]
+        # an ask closes on the gate's clock unless a verified answer went first (§7.1 step 11): one whose slot or
+        # moment falls at or after its close would show "answered" after the page already showed "closed"
+        if deliver_at >= self.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]:
+            raise Refuse("closed")
         ctx = dict(getattr(self._snd, "fetched", None) or {})
         self._snd.fetched = None
         if meta is not None:
@@ -1128,10 +1132,12 @@ class Gate:
         return n
 
     def _recheck(self, kind: str, item: dict, ctx: dict, now: float, v: View) -> None:
-        row = self.store.one("SELECT asker, cred, ask_sha256 FROM asks WHERE id=?", (item.get("ask"),))
+        row = self.store.one("SELECT asker, cred, ask_sha256, close_at FROM asks WHERE id=?", (item.get("ask"),))
         if row is None:
             raise Refuse("unknown ask")
-        asker, cred, ask_h = row
+        asker, cred, ask_h, close_at = row
+        if now >= close_at:                      # a slot run late: the page has shown "closed" since close_at
+            raise Refuse("closed")
         if kind == "auto":
             self.check_narrowed(item, v, asker, cred)
             self.auto_switches(item, v)

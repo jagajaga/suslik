@@ -256,6 +256,38 @@ def test_the_take_back_uncounts_the_answer_from_the_senders_ledger_too(tmp_path)
     assert json.loads(w.gate.store.kv("sender_ledger")) == {"released": [], "asks": {"ak_LATER": 2}, "receipts": {}}
 
 
+def test_no_answer_shows_after_its_ask_closed(tmp_path):
+    """An ask closes on the gate's clock unless a verified answer went first (§7.1 step 11). An answer fetched just
+    before the close, whose slot falls after it, is refused at the fetch (gate_closed); one whose slot comes only
+    after the close (the gate was down) is refused there. Either way the page goes from waiting to closed, never to
+    answered after it."""
+    w = World(tmp_path)
+    auth, sess, _ = w.register()
+    doc, ask = w.ask(auth, sess)
+    ask_id = doc["ask"]
+    close_at = w.gate.store.one("SELECT close_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.clock.t = close_at - 1
+    w.gate.rand = type("Late", (), {"uniform": staticmethod(lambda a, b: b - 1)})()
+    with pytest.raises(G.Refuse) as e:
+        w.gate.accept_answer(w.answer(ask_id, ask))
+    assert G.notice_code(e.value) == "gate_closed"
+    assert w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,)) == (0,)
+    w.clock.t = close_at + 3600
+    w.gate.tick()
+    assert _page(w, sess, ask_id)["state"] == "closed"
+
+    w2 = World(tmp_path / "late")
+    sess2, ask2, _, deliver_at = _fetched(w2)
+    close2 = w2.gate.store.one("SELECT close_at FROM asks WHERE id=?", (ask2,))[0]
+    assert deliver_at < close2
+    _at_slot(w2, close2)                              # the slot's tick comes only at the close
+    a = _page(w2, sess2, ask2)
+    assert a["state"] == "closed" and "answer" not in a
+    w2.gate.push_inbound()
+    assert [i for i in w2.core.got if i.get("type") == "refused"] == [
+        {"type": "refused", "ask": ask2, "code": "gate_closed"}]
+
+
 def test_two_clocks_at_one_slot_take_an_answer_back_once(tmp_path):
     """Each slot is checked once even when two ticks meet (a worker and a restart's first tick): one notice."""
     w = World(tmp_path)
