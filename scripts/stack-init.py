@@ -710,7 +710,7 @@ CIRCLES_BASE_DIRS = (("", 0o755, True), ("core", 0o700, True), ("defs", 0o755, T
                      ("bearer", 0o750, False))
 # circles' directories beyond phase 1's, and who writes each (the circles design, §4): (path, mode, backed up). Every
 # one belongs to the installation's user, as the services that write them run as PUID (desk-llm, which writes nothing,
-# runs as nobody and reads only its bearer's directory, which is world-readable for it). Reader-only directories are
+# runs as nobody with the installation's group and reads only its bearer's directory). Reader-only directories are
 # written by one service each; the rest of the stack mounts them read-only. "Backed up" is §4's column:
 # connectors/platform/circles/connector.json leaves out exactly the ones marked False (tests/test_stack.py pins it).
 CIRCLES_DIRS = (
@@ -735,7 +735,9 @@ CIRCLES_READERS = ("desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "
 # The bearers, keys/<client>-<server>/bearer; the gateway's copy of its own also goes to DATA_DIR/suslik/keys.
 CIRCLES_BEARERS = ("gateway-desk-core", "desk-gate-desk-core", "desk-llm-desk-llm-proxy", "desk-gate-desk-egress",
                    "desk-llm-proxy-desk-egress")
-WORLD_READABLE_BEARERS = ("desk-llm-desk-llm-proxy",)    # desk-llm runs as nobody
+# desk-llm runs as nobody with the installation's group added (stack/compose.yml group_add): its bearer is 0640 in a
+# 0750 directory, readable by the user and that group, never by others. Every other bearer is 0600 in a 0700 one.
+GROUP_READABLE_BEARERS = ("desk-llm-desk-llm-proxy",)
 
 
 def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
@@ -745,7 +747,7 @@ def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     root = os.path.join(data_dir, "circles")
     subs = [(d, m) for d, m, _ in CIRCLES_DIRS] + [(f"keys/{c}", 0o700) for c in CIRCLES_COMPONENTS] \
         + [(f"pub/{c}", 0o755) for c in CIRCLES_COMPONENTS] + [(f"marks/{r}", 0o755) for r in CIRCLES_READERS] \
-        + [(f"keys/{b}", 0o755 if b in WORLD_READABLE_BEARERS else 0o700) for b in CIRCLES_BEARERS]
+        + [(f"keys/{b}", 0o750 if b in GROUP_READABLE_BEARERS else 0o700) for b in CIRCLES_BEARERS]
     out = []
     for sub, mode in subs:
         path = os.path.join(root, sub)
@@ -763,8 +765,8 @@ def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
             token = ""
         if len(token) < 43:
             token = pysecrets.token_urlsafe(32)
-            write_private(path, token, mode=0o644 if b in WORLD_READABLE_BEARERS else 0o600)
-        os.chmod(path, 0o644 if b in WORLD_READABLE_BEARERS else 0o600)
+            write_private(path, token, mode=0o640 if b in GROUP_READABLE_BEARERS else 0o600)
+        os.chmod(path, 0o640 if b in GROUP_READABLE_BEARERS else 0o600)
         if os.getuid() == 0:
             os.chown(path, uid, gid)
         if b == "gateway-desk-core":

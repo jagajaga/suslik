@@ -785,7 +785,8 @@ def static_clients(bearers: list[list[str]], allows: list[list[str]]) -> dict[st
 # ── the command line ─────────────────────────────────────────────────────────────────────────────
 def parse_args(argv):
     ap = argparse.ArgumentParser(prog="cx-egress", description="The connector sandbox's egress proxy.")
-    ap.add_argument("--listen", default="0.0.0.0:3128", help="host:port for the sandbox (default 0.0.0.0:3128)")
+    ap.add_argument("--listen", default="0.0.0.0:3128",
+                    help="host[,host...]:port to listen on (default 0.0.0.0:3128)")
     ap.add_argument("--control", help="path of the control unix socket (created mode 0600)")
     ap.add_argument("--stack-net", help="the stack's /24 as three octets, e.g. 10.213.7")
     ap.add_argument("--refuse", action="append", default=[], metavar="CIDR",
@@ -820,8 +821,18 @@ def check(path: str) -> int:
         return 1
 
 
+def listen_address(value: str) -> tuple[str | list[str], int]:
+    """--listen HOST[,HOST...]:PORT: one port on each of the hosts (desk-egress listens on its two stack addresses,
+    never on all of them). ValueError on an empty host or a port that is not a number."""
+    host, _, port = value.rpartition(":")
+    hosts = host.split(",")
+    if not port.isdigit() or not all(hosts):
+        raise ValueError(f"--listen HOST[,HOST...]:PORT (got {value!r})")
+    return (hosts if len(hosts) > 1 else hosts[0]), int(port)
+
+
 async def serve(args) -> None:
-    host, _, port = args.listen.rpartition(":")
+    host, port = listen_address(args.listen)
     if args.static:
         caps = {}
         for name, n in args.max_tunnels:
@@ -834,7 +845,7 @@ async def serve(args) -> None:
     else:
         proxy = Proxy(args.control, args.stack_net, refuse=args.refuse)
         where = f"control {args.control}"
-    await proxy.start(host, int(port))
+    await proxy.start(host, port)
     print(f"cx-egress: listening on {host}:{proxy.port}, {where}, {len(proxy.refuse)} extra "
           f"refused network(s), public suffix list {'loaded' if proxy.psl else 'MISSING: wildcards refused'}",
           file=sys.stderr, flush=True)

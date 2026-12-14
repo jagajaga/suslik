@@ -170,6 +170,35 @@ def test_static_clients_from_the_command_line(tmp_path):
         cx.StaticProxy({"desk-gate": ("short", ["a.example.net"])}, STACK_NET, psl=PSL)
 
 
+def test_it_listens_on_each_named_address_and_nowhere_else():
+    assert cx.listen_address("10.213.7.236,10.213.7.253:3128") == (["10.213.7.236", "10.213.7.253"], 3128)
+    assert cx.listen_address("127.0.0.1:0") == ("127.0.0.1", 0)
+    for bad in ("10.213.7.236,:3128", ":3128", "10.213.7.236:port", "10.213.7.236"):
+        with pytest.raises(ValueError):
+            cx.listen_address(bad)
+
+    async def go():
+        p = cx.StaticProxy(CLIENTS, STACK_NET, psl=PSL)
+        port = free_port()
+        await p.start(["127.0.0.1", "127.0.0.2"], port)
+        try:
+            for host in ("127.0.0.1", "127.0.0.2"):
+                _, w = await asyncio.open_connection(host, port)
+                w.close()
+            with pytest.raises(OSError):
+                await asyncio.open_connection("127.0.0.3", port)
+        finally:
+            await p.close(grace=0.1)
+    run(go())
+
+
+def free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def test_the_static_mode_has_no_control_socket_and_starts_from_its_flags(tmp_path):
     (tmp_path / "gate").write_text(GATE_B)
     args = cx.parse_args(["--static", "--listen", "127.0.0.1:0", "--stack-net", STACK_NET,

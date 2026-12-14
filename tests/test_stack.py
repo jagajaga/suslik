@@ -1730,7 +1730,12 @@ def test_desk_llm_has_exactly_one_mount_and_one_network_and_writes_nothing():
     assert llm["volumes"] == ["${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy:/bearer:ro"]
     assert _desk_nets("desk-llm") == {"desk-llm"} and llm["user"] == "65534:65534"
     assert "env_file" not in llm and not any(k in llm["environment"] for k in ("NEO4J_PASSWORD", "DESK_LLM_API_KEY"))
-    assert init.WORLD_READABLE_BEARERS == ("desk-llm-desk-llm-proxy",)
+    # nobody, with the installation's group, which is what reads its bearer (0640 in a 0750 directory)
+    assert llm["group_add"] == ["${PGID:-1000}"] and init.GROUP_READABLE_BEARERS == ("desk-llm-desk-llm-proxy",)
+    # that directory reaches desk-llm and the proxy that checks the bearer, and no other service
+    holders = sorted(n for n in SERVICES if any("/keys/desk-llm-desk-llm-proxy" in m for m in _mounts(n)))
+    assert holders == ["desk-llm", "desk-llm-proxy"]
+    assert all(m.endswith(":ro") for m in _mounts("desk-llm-proxy") if "/keys/desk-llm-desk-llm-proxy" in m)
 
 
 def test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk():
@@ -1799,6 +1804,29 @@ def test_desk_gate_mounts_no_store_of_owner_data():
     assert _desk_nets("desk-gate") == {"desk-public", "desk-core"}
 
 
+def test_desk_gate_reads_its_core_bearer_and_nothing_of_core_s_read_write():
+    """Review low on #131: desk-gate's bearer for desk-core, and every key directory but its own, read-only."""
+    for m in _mounts("desk-gate"):
+        if "/keys/" in m and "/keys/desk-gate:" not in m:
+            assert m.endswith(":ro"), m
+    assert "${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro" in _mounts("desk-gate")
+
+
+def test_desk_egress_listens_on_its_two_stack_addresses_only():
+    """Review low on #131: never 0.0.0.0 (that is the egress network too). Exactly its desk-public address, which
+    desk-gate dials, and its desk-llm address, which desk-llm-proxy dials, on one port."""
+    eg = SERVICES["desk-egress"]
+    listen = re.search(r"--listen (\S+)", eg["command"][2]).group(1)
+    hosts, port = listen.rsplit(":", 1)
+    hosts = hosts.split(",")
+    assert "0.0.0.0" not in listen and len(hosts) == 2
+    nets = eg["networks"]
+    assert hosts == [nets["desk-public"]["ipv4_address"], nets["desk-llm"]["ipv4_address"]]
+    assert SERVICES["desk-gate"]["environment"]["DESK_EGRESS"] == f"{hosts[0]}:{port}"
+    assert SERVICES["desk-llm-proxy"]["environment"]["DESK_EGRESS"] == f"{hosts[1]}:{port}"
+    assert "ipv4_address" not in (nets.get("egress") or {})
+
+
 def test_desk_core_is_on_no_graph_egress_suslik_or_public_network_and_reads_the_release_store_read_only():
     assert _desk_nets("desk-core") == {"desk", "desk-core", "desk-llm"}
     assert "${DATA_DIR}/circles/release:/circles/release:ro" in _mounts("desk-core")
@@ -1837,7 +1865,8 @@ def test_every_new_service_is_hardened():
         assert svc["read_only"] is True and svc["cap_drop"] == ["ALL"] and "cap_add" not in svc, name
         assert "ports" not in svc and svc["security_opt"] == ["no-new-privileges:true"], name
         assert svc["mem_limit"] == svc["memswap_limit"] and "cpus" in svc and svc["pids_limit"] <= 256, name
-        assert all("noexec" in t for t in svc.get("tmpfs", []) if t.startswith("/tmp")) or name == "desk-egress", name
+        tmp = [t for t in svc.get("tmpfs", []) if t.startswith("/tmp")]
+        assert (tmp and all("noexec" in t for t in tmp)) or "tmpfs" not in svc, name
         if name in DESK_SERVICES:
             assert svc["profiles"] == ["circles"] and svc["restart"] == "unless-stopped" and svc["healthcheck"]["test"]
         else:
@@ -2109,8 +2138,19 @@ def test_the_front_desk_directories_keys_and_bearers(tmp_path, monkeypatch):
     assert mode(c / "desk") == mode(c / "desk-open") == mode(c / "queue") == mode(c / "keys" / "desk-gate") == "0o700"
     bearers = {b: (c / "keys" / b / "bearer").read_text() for b in init.CIRCLES_BEARERS}
     assert all(len(t) >= 43 for t in bearers.values()) and len(set(bearers.values())) == len(bearers)
-    assert mode(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer") == "0o644"
-    assert mode(c / "keys" / "desk-gate-desk-core" / "bearer") == "0o600"
+    # desk-llm's bearer: the user and its group (desk-llm's group_add), never others; every other one the user's alone
+    assert mode(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer") == "0o640"
+    assert mode(c / "keys" / "desk-llm-desk-llm-proxy") == "0o750"
+    for b in init.CIRCLES_BEARERS:
+        if b != "desk-llm-desk-llm-proxy":
+            assert mode(c / "keys" / b / "bearer") == "0o600" and mode(c / "keys" / b) == "0o700", b
+    assert owners[os.path.normpath(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer")] == (1000, 1001)
+    # a bearer an earlier version left world-readable is narrowed on the next run
+    os.chmod(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer", 0o644)
+    os.chmod(c / "keys" / "desk-llm-desk-llm-proxy", 0o755)
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    assert mode(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer") == "0o640"
+    assert mode(c / "keys" / "desk-llm-desk-llm-proxy") == "0o750"
     assert (tmp_path / "suslik" / "keys" / "desk-core.token").read_text() == bearers["gateway-desk-core"]
     assert all(v == (1000, 1001) for v in owners.values())
     init.make_desk_dirs(str(tmp_path), 1000, 1001)
@@ -2221,6 +2261,9 @@ def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(t
     edge = piece["desk-edge"]
     assert edge["profiles"] == ["experimental-circles"] and edge["ports"] == ["127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"]
     assert edge["read_only"] is True and edge["cap_drop"] == ["ALL"] and edge["mem_limit"] == edge["memswap_limit"]
+    # review lows on #131: no program runs from its /tmp, a process cap, and a healthcheck of the page it serves
+    assert edge["tmpfs"] == ["/tmp:size=4m,mode=1777,noexec"] and 0 < edge["pids_limit"] <= 64
+    assert edge["healthcheck"]["test"] == ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/index.html"]
     assert edge["image"] == SERVICES["public-edge"]["image"] and set(edge["networks"]) == {"desk-public", "public"}
     # a fixed address in the full /29: public-edge's own, which the overlay switches off
     edge_ip = edge["networks"]["desk-public"]["ipv4_address"]
