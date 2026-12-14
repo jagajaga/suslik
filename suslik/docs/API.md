@@ -932,7 +932,8 @@ reads come from the cache).
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `tripLeadDays`, `askerHost`,
   `autoSwitch`, `autoRecommended`, `learnedFrom`, `dailySummary`, `save`, `cancel`, `confirm`, `done`,
-  `delete`, `newCircle`, `people`, `scan`, `recover`, `recoveryShown`, `recoveryTypeBack`, `devices`, `history`, `name`,
+  `delete`, `newCircle`, `people`, `enrol` (the button that sets circles up on this device: the genesis, or joining as
+  an approver), `scan`, `recover`, `recoveryShown`, `recoveryTypeBack`, `devices`, `history`, `name`,
   `needsServer`, `offline`, `unverified`, `stopAll`, `liftStop`, `addTrip`, `tripFormat` (an example of the typed
   trip line: dates, country, city), `label.inYourLanguage` (the card's preview: the same answer rendered in the
   owner's language from the same values, never a translation), `label.machineTranslation` (desk-llm's translation of

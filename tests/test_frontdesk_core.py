@@ -601,7 +601,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     keys = set(re.findall(r"`([a-zA-Z][a-zA-Z.]*)`", block)) - {"Words"}
     assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
             "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
-            "namesSomeone", "touches", "confirmHeld", "checkFailed"} <= keys
+            "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol"} <= keys
     for lang in ("en", "ru"):
         w = R.words(lang)
         assert keys <= set(w), keys - set(w)
