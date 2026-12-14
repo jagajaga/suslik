@@ -132,10 +132,10 @@ fn co_signs_an_approved_ask_for_exactly_that_peer_and_body() {
     assert!(refused(k.s.handle(&req)).contains("not what the owner approved"));
     // another recipient
     let a3 = ask_approval(&mut k, &f, &peer);
-    let req = json!({"op": "cosign", "group": b64(&group), "frame": f.to_value(), "recipients": ["b".repeat(52)], "approval": a3});
+    let req = json!({"op": "cosign", "group": b64(&group), "frame": f.to_value(), "recipients": ["b".repeat(64)], "approval": a3});
     assert!(refused(k.s.handle(&req)).contains("recipients"));
     // a peer that is not bound
-    let other = "c".repeat(52);
+    let other = "c".repeat(64);
     let a4 = ask_approval(&mut k, &f, &other);
     let req = json!({"op": "cosign", "group": b64(&group), "frame": f.to_value(), "recipients": [other], "approval": a4});
     assert!(refused(k.s.handle(&req)).contains("not bound"));
@@ -146,7 +146,7 @@ fn nothing_is_signed_for_a_root_the_owner_did_not_pin() {
     let dir = std::env::temp_dir().join(format!("fed-signer-nopin-{}", rand::random::<u64>()));
     let mut w = Writer::new(&dir.join("circles"));
     let mut s = Signer::open(Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into() }).unwrap();
-    w.append("askers", "root.pin", &"x".repeat(52), json!({}));
+    w.append("askers", "root.pin", &"e".repeat(64), json!({}));
     first_run(&dir.join("circles"), &mut w, "fed-signer");
     let a = w.approval("changes", "peer.invite", "pr", json!({}));
     assert!(refused(s.handle(&leaf_req(&[1; 32], a))).contains("not pinned"));

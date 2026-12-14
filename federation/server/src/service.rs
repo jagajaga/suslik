@@ -235,7 +235,7 @@ impl Fed {
             && o.get("endpoint").and_then(Value::as_str).is_some_and(valid_endpoint)
             && o.get("group").and_then(b64v_ref).is_some_and(|g| g.len() == 32)
             && o.get("token").and_then(b64v_ref).is_some_and(|t| t.len() == 16)
-            && o.get("fp").and_then(Value::as_str).is_some_and(|f| f.len() == 52);
+            && o.get("fp").and_then(Value::as_str).is_some_and(suslik_fedproto::crypto::is_fingerprint);
         if !ok {
             return Err(Error::Bad("invite".into()));
         }
