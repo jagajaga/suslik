@@ -78,6 +78,9 @@ circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
 
 - Image: `stack/public-edge` (Caddy 2.11.9 and `github.com/mholt/caddy-ratelimit`, both pinned in its go.mod and
   go.sum; builder and runtime by digest), used by public-edge and by an experimental instance's desk-edge.
+- Caddy upgrades: caddy is bumped via stack/public-edge; set compose's caddy lines to the same pin in that PR
+  (test_only_the_two_proxies_publish_ports). Dependabot's docker-compose entry ignores caddy, so it never opens a
+  compose-only Caddy pull request that could not pass.
 - The limit: one `rate_limit` zone on `/v1/*` in the shared `asker_page` snippet, keyed on `{client_ip}`; 429 answers
   `{"error":"rate"}`, which the page words as `asker.rate`. `tests/test_public_edge_live.py` proves it on the built
   image (CI's image job).

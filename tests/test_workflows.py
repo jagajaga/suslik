@@ -387,6 +387,20 @@ def test_dependabot_covers_every_place_a_pin_lives():
     assert set(by["gomod"]["directories"]) == mods
 
 
+
+def test_dependabot_bumps_caddy_through_the_edge_s_dockerfile_only():
+    """compose's Caddy pins must equal stack/public-edge's runtime (tests/test_stack.py), and Dependabot cannot group
+    a docker and a docker-compose bump into one pull request: so caddy comes only from the docker entry that reads
+    stack/public-edge/Dockerfile, and the docker-compose entry ignores it (that pull request sets compose's lines)."""
+    with open(os.path.join(ROOT, ".github", "dependabot.yml"), encoding="utf-8") as f:
+        text = f.read()
+    by = {u["package-ecosystem"]: u for u in yaml.safe_load(text)["updates"]}
+    assert {"dependency-name": "caddy"} in by["docker-compose"].get("ignore", [])
+    assert "/stack/public-edge" in by["docker"]["directories"]
+    assert not any(i.get("dependency-name") == "caddy" for i in by["docker"].get("ignore", []))
+    assert ("# caddy is bumped via stack/public-edge; set compose's caddy lines to the same pin in that PR "
+            "(test_only_the_two_proxies_publish_ports)") in text
+
 def test_dependabot_never_proposes_a_node_major():
     """Node 26 breaks universal search (RangeError in suslik/src/find.js): every Dockerfile on node must have
     its majors ignored, so Dependabot proposes only patches and minors there."""

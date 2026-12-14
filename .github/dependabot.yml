@@ -80,6 +80,8 @@ updates:
     # One pull request per service image: each of these is an upgrade with its own notes
     # (a database, the login portal, the proxy), not something to merge in a bundle.
     ignore:
+      # caddy is bumped via stack/public-edge; set compose's caddy lines to the same pin in that PR (test_only_the_two_proxies_publish_ports)
+      - dependency-name: caddy
       # Python 3.12 -> 3.15 waits for onnxruntime (the meetings server's speech models): no cp315
       # wheel up to 1.32.0, and the images move to a new interpreter together. Patches still come.
       - dependency-name: python
