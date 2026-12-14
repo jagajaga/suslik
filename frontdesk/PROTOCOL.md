@@ -363,6 +363,18 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     index, path}}, body: {text}, rows, manifest}`. `body` is the text desk-core rendered from a template, which the
     senders' check renders again from the signed rows; an owner's own text travels in the `decision.sender` leaf
     instead. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
+  - Phase 3: an outbound `auto` item is `{type: "auto", ask, switches: [hash of each auto_switch.set record], rows,
+    manifest, flag, parse, slot_at}`. The gate takes only switches in its own release chain, on, the newest for their
+    circle and intent, all of one circle, and not switched off on the direct path; then the senders' `check_auto`.
+    `slot_at` (ms) is the digest's release moment. The gate cannot read the digest times (they live in `changes`), so it
+    takes a moment only on a whole minute, within 5 minutes of its own clock, 10 minutes or more after the ask, and
+    at most 6 distinct moments in any 24 hours; it delivers at that moment exactly, never at a slot.
+  - An automatic answer in `GET /v1/asks` is `{auto: true, ask_sha256, body: {text}, switches: [page form], parse,
+    flag, rows}`, the last three `{obj, sig, by}`. The page checks each against the approver chain (component keys
+    from the genesis and `component.add`): desk-llm-proxy's parse for this ask's hash with template intents only, the
+    day signer's `flag: false`, its rows for that same person, and owner-signed switches, on, of one circle, covering
+    every intent. It labels the answer as automatic. The wording itself is the senders' rendering, which the page
+    does not repeat.
 - **desk-core ← desk-gate** on `desk-core`:
   - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`;

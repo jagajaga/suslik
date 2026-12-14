@@ -267,6 +267,14 @@ function count() {
 }
 
 // ── states ──
+function answerBox(text, auto, when) {
+  const box = el("div", auto ? "answer auto" : "answer");
+  box.append(el("p", "label", say(auto ? "from_auto" : "from_owner")), el("p", "a", text));
+  if (auto) box.append(el("p", "state", say("auto_note")));
+  if (when) box.append(el("p", "state", when));
+  return box;
+}
+
 async function renderAsk(item) {
   const mine = (store.history || []).find((x) => x.id === item.id || x.h === item.ask_sha256);
   const card = el("section", "card");
@@ -275,17 +283,17 @@ async function renderAsk(item) {
   }
   if (item.state === "answered") {
     let why = "missing";
+    // an automatic answer carries its envelope instead of the owner's signature (phase 3), and says so
+    const auto = item.answer?.auto === true;
+    const opts = { chain, askSha256: item.ask_sha256, asker: store.asker,
+                   minSeq: store.minSeq?.[chain?.fingerprint] || 0, revoked };
     if (chain && store.asker && pinState !== "none")
-      why = await L.verifyAnswer(item.answer, { chain, askSha256: item.ask_sha256, asker: store.asker,
-                                                minSeq: store.minSeq?.[chain.fingerprint] || 0, revoked });
+      why = auto ? await L.verifyAuto(item.answer, opts) : await L.verifyAnswer(item.answer, opts);
     if (why === "") {
-      const box = el("div", "answer");
-      box.append(el("p", "label", say("from_owner")), el("p", "a", item.answer.body.text),
-                 el("p", "state", say("answered", { date: fmtDate(item.answered_at),
-                                                      date2: fmtDate(item.visible_until) })));
-      card.append(box);
+      card.append(answerBox(item.answer.body.text, auto,
+                            say("answered", { date: fmtDate(item.answered_at), date2: fmtDate(item.visible_until) })));
       if (mine && !mine.answer) {
-        mine.answer = { text: item.answer.body.text, at: item.answered_at };
+        mine.answer = { text: item.answer.body.text, at: item.answered_at, auto };
         save(store);
       }
     } else {
@@ -312,9 +320,7 @@ async function refresh() {
   for (const old of (store.history || []).slice().reverse()) {
     if (shown.has(old.id) || !old.answer) continue;
     const card = el("section", "card");
-    const box = el("div", "answer");
-    box.append(el("p", "label", say("from_owner")), el("p", "a", old.answer.text));
-    card.append(el("p", "label", W.you_asked), el("p", "q", old.ask.text), box);
+    card.append(el("p", "label", W.you_asked), el("p", "q", old.ask.text), answerBox(old.answer.text, old.answer.auto));
     cards.push(card);
   }
   list.replaceChildren(...cards);

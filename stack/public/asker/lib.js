@@ -239,7 +239,7 @@ const RECOVERY_DELAY_MS = 24 * 3600 * 1000;
 
 /** Replays the approvers chain: genesis bytes plus the records' bytes (base64url). Throws ProtoError on anything
  *  that does not verify. Returns {fingerprint, approvers: {key: {pub, kind, added, revokedAt}}, positions, head,
- *  seq}. A revocation anywhere in it counts against a key (the page refuses keys revoked anywhere it has seen). */
+ *  seq, components: {name: pub}}. A revocation anywhere in it counts against a key (the page refuses keys revoked anywhere it has seen). */
 export async function replayApprovers(genesisBytes, recordsB64u) {
   const g = dcborDecode(genesisBytes);
   if (!g || g.v !== 1 || !Array.isArray(g.approvers)) throw new ProtoError("the genesis has the wrong fields");
@@ -250,6 +250,9 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
       throw new ProtoError("an approver's key id does not match its key");
     approvers[a.key] = { pub: a.pub, kind: a.kind, added: 0, revokedAt: null };
   }
+  // the components' keys: the genesis's, then each `component.add` (verified below like every approvers record)
+  const components = {};
+  for (const [name, pub] of Object.entries(g.components || {})) if (typeof pub === "string") components[name] = pub;
   const positions = { [fingerprint]: 0 };
   let head = fingerprint;
   const ctrs = {};
@@ -296,7 +299,10 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
       const p = pending.find((x) => x.seq === b.seq);
       if (!p || signer.kind !== "hardware") throw new ProtoError(`approvers #${seq}: a bad cancel`);
       p.cancelled = true;
-    } else if (leaf.op !== "component.add") {
+    } else if (leaf.op === "component.add") {
+      if (typeof b.name !== "string" || typeof b.pub !== "string") throw new ProtoError(`approvers #${seq}: a bad add`);
+      components[b.name] = b.pub;
+    } else {
       throw new ProtoError(`approvers #${seq}: ${leaf.op} does not belong here`);
     }
     head = hex(await sha256(raw));
@@ -308,7 +314,7 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
     if (approvers[p.old] && approvers[p.old].revokedAt === null) approvers[p.old].revokedAt = p.seq;
     approvers[p.nu.key] = { pub: p.nu.pub, kind: "recovery", added: p.seq, revokedAt: null };
   }
-  return { fingerprint, approvers, positions, head, seq };
+  return { fingerprint, approvers, components, positions, head, seq };
 }
 
 /** An owner-signed page form, checked against the replayed chain: the head it was signed on is in the chain, the key
@@ -347,6 +353,61 @@ export async function verifyAnswer(ans, { chain, askSha256, asker, minSeq = 0, r
   if (l.heads_approvers !== ans.heads_approvers) return "head";
   if (typeof ans.body?.text !== "string" || (await dhash({ text: ans.body.text })) !== l.body_sha256) return "body";
   return verifyOwnerSigned(ans, chain, revoked);
+}
+
+// ── phase 3: an automatic answer, verified by its envelope (the circles design §7.2, §19 phase 3) ──
+/** A component-signed object {obj, sig, by} (PROTOCOL.md §5), by `by` = the expected signer, with the key the
+ *  approver chain enrolled for it. Returns the object, or null. */
+export async function verifyComponent(o, signer, kind, chain) {
+  if (!o || typeof o !== "object" || o.by !== signer || !o.obj || typeof o.obj !== "object" || o.obj.v !== 1)
+    return null;
+  const pub = chain.components?.[signer];
+  if (!pub) return null;
+  try {
+    const msg = concat(utf8(`suslik-${signer}-${kind}-v1`), await sha256(dcbor(o.obj)));
+    return (await verifyRaw(pub, msg, o.sig)) ? o.obj : null;
+  } catch {
+    return null;
+  }
+}
+
+const AUTO_INTENTS = new Set(["availability", "whereabouts", "plans", "meeting_request"]);
+const ROW_KINDS = new Set(["day", "trip"]);
+
+/** An automatic answer {auto: true, ask_sha256, body: {text}, switches: [page form], parse, flag, rows} for this
+ *  page's ask: the parse desk-llm-proxy signed for exactly this question; a day signer's explicit "no flag"; rows the
+ *  day signer signed, all for one person; and the owner's own `auto_switch.set` records, on, for one circle, covering
+ *  every intent the parse found, each checked against the replayed approver chain. Returns "" or a short reason. */
+export async function verifyAuto(ans, { chain, askSha256, minSeq = 0, revoked = new Set() }) {
+  if (!ans || ans.auto !== true || typeof ans.body?.text !== "string" || !ans.body.text) return "shape";
+  if (chain.seq < minSeq) return "chain cut";
+  if (ans.ask_sha256 !== askSha256) return "another ask";
+  const parse = await verifyComponent(ans.parse, "desk-llm-proxy", "parse", chain);
+  if (!parse || parse.k !== "parse" || parse.ask_sha256 !== askSha256) return "parse";
+  const intents = (parse.parse?.asks || []).map((a) => a?.intent);
+  if (!intents.length || !intents.every((i) => AUTO_INTENTS.has(i))) return "intent";
+  const flag = await verifyComponent(ans.flag, "day-signer", "flags", chain);
+  if (!flag || flag.k !== "flags" || flag.flag !== false || typeof flag.person !== "string") return "flag";
+  if (!Array.isArray(ans.rows)) return "rows";
+  for (const r of ans.rows) {
+    const row = await verifyComponent(r, "day-signer", "row", chain);
+    if (!row || !ROW_KINDS.has(row.k) || row.person !== flag.person) return "rows";
+  }
+  if (!Array.isArray(ans.switches) || !ans.switches.length) return "switch";
+  const circles = new Set();
+  const on = new Set();
+  for (const pf of ans.switches) {
+    const l = pf?.leaf;
+    if (l?.t !== "change" || l.chain !== "release" || l.op !== "auto_switch.set" || l.body?.on !== true ||
+        pf.op === "asks.decide") return "switch";
+    const why = await verifyOwnerSigned(pf, chain, revoked);
+    if (why) return `switch ${why}`;
+    circles.add(l.body.circle);
+    on.add(l.body.intent);
+  }
+  if (circles.size !== 1) return "switch";
+  if (!intents.every((i) => on.has(i))) return "switch";
+  return "";
 }
 
 // ── asks, passkeys, the confirmation code ──

@@ -6,8 +6,9 @@
   python3 tests/asker-page/stand.py --port 0      prints one JSON line {port, fragment}, then serves until killed
 
 Control (POST /__stand/<what>, JSON): pending (the owner records the device, and sends a nonce unless {nonce: false}),
-nonce, confirm, answer {text, forge?}, advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/
-answer is the edge's 503)."""
+nonce, confirm, answer {text, forge?}, auto {text} (phase 3: the owner's switch on, and an automatic answer at a
+release moment), auto_vector {variant} (an automatic answer the gate passed, for an invented ask, for the page's own
+checks), advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/ answer is the edge's 503)."""
 import argparse
 import json
 import os
@@ -22,7 +23,7 @@ sys.path[:0] = [os.path.join(ROOT, "frontdesk"), os.path.join(ROOT, "tests")]
 
 import gate as G  # noqa: E402
 import proto as P  # noqa: E402
-from gate_kit import Clock, World, Yes  # noqa: E402
+from gate_kit import AutoYes, Clock, World, Yes  # noqa: E402
 
 PAGE = os.path.join(ROOT, "stack", "public", "asker")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css"}
@@ -35,7 +36,7 @@ def make(port: int, stand_dir: str):
     origin = f"http://localhost:{port}"
     import gate_kit
     gate_kit.RP, gate_kit.ORIGIN = "localhost", origin
-    w = World(stand_dir, sender=Yes(), clock=Clock())
+    w = World(stand_dir, sender=Yes(), clock=Clock(), components=("desk-core", "day-signer", "desk-llm-proxy"))
     w.gate.cfg.rp_id, w.gate.cfg.origin = "localhost", origin
     w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
     return w
@@ -134,6 +135,30 @@ class Stand(G.Handler):
                 row["body"]["text"] = "Free all week, come over."
                 w.gate.store.q("UPDATE asks SET answer=? WHERE id=?", (json.dumps(row), ask_id))
             w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] + 1
+        elif what == "auto":
+            ask_id, ask, received = w.gate.store.one("SELECT id, ask, received FROM asks WHERE delivered=0 "
+                                                     "ORDER BY received DESC")
+            self._auto(ask_id, P.ask_sha256(json.loads(ask)), received, body.get("text", "Free on Friday."))
+        elif what == "auto_vector":
+            # an invented ask straight into the gate's store (no passkey), answered automatically: a vector the page's
+            # node tests verify, and variants signed correctly that the page must still refuse
+            ask = {"text": "Free on the 10th?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
+            h = P.ask_sha256(ask)
+            ask_id = "ak_vec_" + os.urandom(4).hex()
+            w.gate.store.q("INSERT INTO asks(id, asker, cred, ask_sha256, ask, received, close_at) "
+                           "VALUES(?,?,?,?,?,?,?)", (ask_id, "as_dana", "cr_vec", h, json.dumps(ask),
+                                                     w.clock.t - G.MIN_AFTER_ASK_S - 60, w.clock.t + 7 * 86400))
+            v = body.get("variant", "")
+            extra = {"flag": True} if v == "flag" else {"row_person": "pe_other"} if v == "row" else \
+                {"intents": ("availability", "quote")} if v == "intent" else \
+                {"intents": ("availability", "plans")} if v == "uncovered" else \
+                {"parse_for": "0" * 64} if v == "parse" else {}
+            answer = self._auto(ask_id, h, w.clock.t - G.MIN_AFTER_ASK_S - 60, "Free on the 10th.", **extra)
+            if v == "two_circles":                         # a gate adding another circle's switch on the way
+                w.switch(circle="ci_work")
+                rec = w.owner.state().records["release"][-1]
+                answer["switches"].append(G.page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
+            out = {"answer": answer, "ask_sha256": h}
         elif what == "advance":
             w.clock.t += float(body.get("seconds", 0))
         elif what == "words":
@@ -149,6 +174,23 @@ class Stand(G.Handler):
             self.end_headers()
             return
         return self._reply(out)
+
+    def _auto(self, ask_id, h, received, text, parse_for=None, **extra):
+        w = self.world
+        if not hasattr(type(self), "switch"):
+            type(self).switch = w.switch()
+        w.clock.t = max(w.clock.t, received + G.MIN_AFTER_ASK_S + 60)
+        # one release moment for as long as the gate takes it, as a digest's is (the gate keeps a few a day)
+        at = getattr(type(self), "at", 0)
+        if not -G.RELEASE_AHEAD_S + 60 < w.clock.t - at / 1000 < G.RELEASE_LATE_S - 60:
+            at = type(self).at = w.moment()
+        sender, w.gate.sender = w.gate.sender, AutoYes(body=text)
+        try:
+            w.gate.accept_auto(w.auto(ask_id, [type(self).switch], at, ask_sha256=parse_for or h, **extra))
+        finally:
+            w.gate.sender = sender
+        w.clock.t = at / 1000 + 1
+        return json.loads(w.gate.store.one("SELECT answer FROM asks WHERE id=?", (ask_id,))[0])
 
     def _reply(self, out: dict):
         data = json.dumps(out).encode()
