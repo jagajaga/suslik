@@ -4,7 +4,7 @@
   "icon": {"sf": "person.3", "material": "groups"},
   "stores": [{"name": "circles", "what": "The front desk's directories, one writer each", "at": "data:circles"}],
   "backup": {"stores": ["circles"], "consistency": "sqlite", "schedule": "daily",
-             "exclude": [{"store": "circles", "glob": "core-open"}, {"store": "circles", "glob": "check-in"},
+             "exclude": [{"store": "circles", "glob": "desk-open"}, {"store": "circles", "glob": "check-in"},
                          {"store": "circles", "glob": "check-out"}, {"store": "circles", "glob": "release"},
                          {"store": "circles", "glob": "release-head"}, {"store": "circles", "glob": "days"},
                          {"store": "circles", "glob": "days-head"}, {"store": "circles", "glob": "calendar"},

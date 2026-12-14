@@ -1947,6 +1947,32 @@ def test_the_front_desk_directories_keys_and_bearers(tmp_path, monkeypatch):
                 assert (c / src[len("${DATA_DIR}/circles/"):]).is_dir(), (name, src)
 
 
+def _circles_excludes():
+    desc = json.load(open(os.path.join(ROOT, "connectors", "platform", "circles", "connector.json"), encoding="utf-8"))
+    assert {e["store"] for e in desc["backup"]["exclude"]} == {"circles"} and desc["stores"][0]["at"] == "data:circles"
+    return [e["glob"] for e in desc["backup"]["exclude"]]
+
+
+def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_keeps_out():
+    """docs/CIRCLES.md §4 (the "Backed up" column) and §7.6 "Clear text": the circles description's excludes are the
+    directories stack-init makes and marks not backed up, topmost only, by their real names. desk-core's open asks
+    (proto.OPEN_DIR, written once) are among them; the day signer's own state (its auto ledger) is not."""
+    import proto as P
+    dirs = [(d, b) for d, _, b in init.CIRCLES_BASE_DIRS + init.CIRCLES_DIRS if d]
+    out = {d for d, b in dirs if not b}
+    topmost = sorted(d for d in out if not any(d.startswith(o + "/") for o in out))
+    excludes = _circles_excludes()
+    assert sorted(excludes) == topmost and len(excludes) == len(set(excludes))
+    assert P.OPEN_DIR == init.OPEN_DIR == "desk-open" and P.OPEN_DIR in excludes
+    assert {"queue", "keys", "marks", "check-in", "days", "release", "calendar"} <= set(excludes)
+    # what the design keeps: the logs, the policy store, the anchor, the published keys
+    kept = {d for d, b in dirs if b}
+    assert {"anchor", "log", "log/content", "desk", "pub", "labels"} <= kept and not kept & set(excludes)
+    # desk-core writes its open asks under that very name, and no other service mounts it
+    assert f"${{DATA_DIR}}/circles/{P.OPEN_DIR}:/circles/{P.OPEN_DIR}" in _mounts("desk-core")
+    assert [n for n in SERVICES if any(f"/circles/{P.OPEN_DIR}" in m for m in _mounts(n))] == ["desk-core"]
+
+
 def test_circles_refuses_where_it_may_not_run():
     good = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "off"}
     get = lambda d: lambda k, default="": d.get(k, default)  # noqa: E731

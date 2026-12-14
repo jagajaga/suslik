@@ -29,6 +29,7 @@ What goes where (STATE_DIR defaults to <checkout>/state):
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import os
 import re
@@ -684,23 +685,43 @@ def make_connector_dirs(state: str, uid: int, gid: int, home: str | None = None)
     return out
 
 
-# circles' directories beyond phase 1's, and who writes each (the circles design, §4): (path, mode). Every one belongs to
-# the installation's user, as the services that write them run as PUID (desk-llm, which writes nothing, runs as nobody
-# and reads only its bearer's directory, which is world-readable for it). Reader-only directories are written by one
-# service each; the rest of the stack mounts them read-only.
+def proto_constant(name: str) -> str:
+    """A text constant of frontdesk/proto.py, read without importing it: the host has no `cryptography`, and the name is
+    written there once (OPEN_DIR: desk-core's open asks, which the backup leaves out)."""
+    with open(os.path.join(ROOT, "frontdesk", "proto.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == [name] \
+                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            return node.value.value
+    raise LookupError(f"frontdesk/proto.py has no text constant {name}")
+
+
+OPEN_DIR = proto_constant("OPEN_DIR")
+# phase 1's directories, on every installation (make_circles_dirs): (path, mode, backed up). bearer/ is a token the
+# gateway makes again; the rest is the owner's.
+CIRCLES_BASE_DIRS = (("", 0o755, True), ("core", 0o700, True), ("defs", 0o755, True), ("labels", 0o755, True),
+                     ("bearer", 0o750, False))
+# circles' directories beyond phase 1's, and who writes each (the circles design, §4): (path, mode, backed up). Every
+# one belongs to the installation's user, as the services that write them run as PUID (desk-llm, which writes nothing,
+# runs as nobody and reads only its bearer's directory, which is world-readable for it). Reader-only directories are
+# written by one service each; the rest of the stack mounts them read-only. "Backed up" is §4's column:
+# connectors/platform/circles/connector.json leaves out exactly the ones marked False (tests/test_stack.py pins it).
 CIRCLES_DIRS = (
-    ("anchor", 0o755),                                   # ./install module login circles
-    ("log", 0o755), ("log/approvers", 0o755), ("log/askers", 0o755), ("log/release", 0o755), ("log/changes", 0o755),
-    ("log/content", 0o755),                              # desk-core
-    ("desk", 0o700), ("desk-open", 0o700),               # desk-core: circles.db; open asks' clear text (no backup)
-    ("check-in", 0o700), ("check-out", 0o755),           # desk-core -> draft-check -> desk-core
-    ("release", 0o755), ("release-head", 0o755),         # desk-export
-    ("days", 0o755), ("days-head", 0o755),               # the day signer
-    ("digest", 0o755), ("digest/export", 0o755), ("digest/horizon", 0o755),
-    ("calendar", 0o700), ("registry", 0o755),            # calendar-horizon; the registry snapshot
-    ("queue", 0o700),                                    # desk-gate
-    ("llm-proxy", 0o700),                                # desk-llm-proxy: hashes of the texts it served
-    ("keys", 0o755), ("pub", 0o755), ("marks", 0o755),
+    ("anchor", 0o755, True),                             # ./install module login circles
+    ("log", 0o755, True), ("log/approvers", 0o755, True), ("log/askers", 0o755, True), ("log/release", 0o755, True),
+    ("log/changes", 0o755, True), ("log/content", 0o755, True),          # desk-core
+    ("log/names", 0o755, False),                         # desk-core: the names-only snapshot for graph-tools
+    ("desk", 0o700, True),                               # desk-core: circles.db
+    (OPEN_DIR, 0o700, False),                            # desk-core: open asks' clear text (§7.6)
+    ("check-in", 0o700, False), ("check-out", 0o755, False),             # desk-core -> draft-check -> desk-core
+    ("release", 0o755, False), ("release-head", 0o755, False),           # desk-export (rebuilt)
+    ("days", 0o755, False), ("days-head", 0o755, False),                 # the day signer (rebuilt)
+    ("digest", 0o755, False), ("digest/export", 0o755, False), ("digest/horizon", 0o755, False),
+    ("calendar", 0o700, False), ("registry", 0o755, False),              # calendar-horizon; the registry snapshot
+    ("queue", 0o700, False),                             # desk-gate
+    ("llm-proxy", 0o700, True),                          # desk-llm-proxy: hashes of the texts it served
+    ("keys", 0o755, False), ("pub", 0o755, True), ("marks", 0o755, False),
 )
 # One key directory (700) and one public-key directory per component that signs; one mark directory per reader.
 CIRCLES_COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
@@ -716,7 +737,7 @@ def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     Docker would make a missing bind source as root; their modes re-applied on every run (the ownership map). A bearer
     is made once and kept; the gateway's copy follows it."""
     root = os.path.join(data_dir, "circles")
-    subs = list(CIRCLES_DIRS) + [(f"keys/{c}", 0o700) for c in CIRCLES_COMPONENTS] \
+    subs = [(d, m) for d, m, _ in CIRCLES_DIRS] + [(f"keys/{c}", 0o700) for c in CIRCLES_COMPONENTS] \
         + [(f"pub/{c}", 0o755) for c in CIRCLES_COMPONENTS] + [(f"marks/{r}", 0o755) for r in CIRCLES_READERS] \
         + [(f"keys/{b}", 0o755 if b in WORLD_READABLE_BEARERS else 0o700) for b in CIRCLES_BEARERS]
     out = []
@@ -797,7 +818,7 @@ def make_circles_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     them: the gateway and graph-tools mount them whether circles is on or not. As root they are handed to uid:gid."""
     out = []
     root = os.path.join(data_dir, "circles")
-    for sub, mode in (("", 0o755), ("core", 0o700), ("defs", 0o755), ("labels", 0o755), ("bearer", 0o750)):
+    for sub, mode, _ in CIRCLES_BASE_DIRS:
         path = os.path.join(root, sub) if sub else root
         os.makedirs(path, mode=mode, exist_ok=True)
         os.chmod(path, mode)

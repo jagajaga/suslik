@@ -58,7 +58,7 @@ MIN_TABLE_LETTERS = 16
 # Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
 ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
-    ("scripts/stack-init.py", "make_circles_dirs"): "file-system names: the circles directories and their modes",
+    ("scripts/stack-init.py", "CIRCLES_BASE_DIRS"): "file-system names: phase 1's circles directories, their modes and whether they are backed up",
     ("suslik/src/contours.js", "WORDS"): "interface text: the words of the Contours screens, by key",
     ("suslik/src/contours.js", "texts"): "interface text: a page's sentence per state (the state ids are the API's)",
     ("suslik/src/contours.js", "answer"): "the API's ids of the owner's answers to the review",
@@ -502,7 +502,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("whatsapp-importer/wa_increments.py", "Merger.__init__.stats"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("whatsapp-importer/wa_increments.py", "Merger._chat"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("whatsapp-importer/wa_increments.py", "_MEDIA_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
-    ("scripts/stack-init.py", "CIRCLES_DIRS"): "file-system names: the front desk's directories under DATA_DIR/circles (circles design §4)",
     ("scripts/stack-init.py", "CIRCLES_COMPONENTS"): "the front desk's component names, each its own key directory (compose service names)",
     ("scripts/stack-init.py", "CIRCLES_READERS"): "the front desk's component names that keep a mark (compose service names)",
     ("scripts/stack-init.py", "CIRCLES_BEARERS"): "file-system names: one bearer file per client and server pair (compose service names)",

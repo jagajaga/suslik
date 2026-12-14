@@ -36,7 +36,7 @@
   "/srv/bot/data/memgraph",
   "*.lock",
   ".~lock.*",
-  "/srv/bot/data/circles/core-open",
+  "/srv/bot/data/circles/desk-open",
   "/srv/bot/data/circles/check-in",
   "/srv/bot/data/circles/check-out",
   "/srv/bot/data/circles/release",
