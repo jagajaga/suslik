@@ -1261,7 +1261,10 @@ splits of the contours it names void it.
 
 - every part has a template draft;
 - no blocking flag fired;
-- the owner has already approved an answer to this person (a signed decision that is not a refusal);
+- the owner has already approved a template answer to this person (a signed send of a template, with no words of
+  his own added; never a refusal). A send with his own words does not count, because keeping it as proof would keep
+  his words after the ask is gone. Until then the card says that automatic answers to this person start after he
+  sends one standard answer;
 - the person's device is confirmed;
 - no part is about today;
 - no part is a quote, until the owner switches quote parts on (the switch is the rule; beside it, the app shows how
