@@ -12,6 +12,8 @@ import tempfile
 
 import canonical as CN
 import chains as CH
+import core_fold as F
+import core_ops as OPS
 import proto as P
 import render as R
 import sender as S
@@ -143,7 +145,7 @@ def sender_vectors() -> dict:
         moved = w.commit("release", "trip.confirm", "trip:tr_2", {"trip": "tr_2", "sha": "ac" * 32,
                                                                  "contours": ["ct_moved"], "deleted": False})
         w.commit("release", "contours.set", "contours", {"contours": [contours[0], {**contours[1], "version": 2}]})
-        w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": "ef" * 32})
+        w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": "ef" * 32})
         ask_sha = P.ask_sha256(ASK)
         to = {"channel": "link", "asker": ASKER, "person": PERSON}
         remember = {}                   # one card's polite no with a Remember (asks.decide1), right and wrong
@@ -301,5 +303,117 @@ def sender_vectors() -> dict:
                 "asks": state.asks, "cases": out}
 
 
+def askers_view(view) -> dict:
+    """What every fold of the askers chain must agree on: per asker its person, whether it is revoked or suspended,
+    and each device's state (pending, nonce_sent, confirmed, revoked). Read from desk-core's fold (core_fold), the
+    writer's own; the senders and desk-gate replay the file through theirs."""
+    return {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": dict(v.creds)}
+            for a, v in sorted(view.askers.items())}
+
+
+def asker_obj(op: str, body: dict) -> str:
+    """An askers record's obj, from the one rule desk-core writes by (core_ops.OPS; a peer asker's is its id)."""
+    return body["asker"] if op == "asker.peer" else OPS.OPS[op][1](body)
+
+
+def askers_fold_vectors() -> dict:
+    """One sequence of askers records through every fold (the senders', desk-core's, desk-gate's): invites, the
+    device steps, revokes, suspensions, a re-invite, and malformed records that change nothing."""
+    kim, lee, pal = "as_kim", "as_lee", "as_pal"
+    c1, c2, c3, c4, c5, c6, c7 = ("c1" * 32, "c2" * 32, "c3" * 32, "c4" * 32, "c5" * 32, "c6" * 32, "c7" * 32)
+
+    def dev(op, asker, cred):
+        body = {"asker": asker, "cred_sha256": cred}
+        if op == "asker.nonce":
+            body.update(nonce="bm9uY2Vub25jZQ", ts=NOW - HOUR)
+        return (op, None, body)
+
+    def peer(asker, person):
+        return ("asker.peer", asker, {"person": person, "root": "ab" * 32})
+
+    def invite(asker, person, tok, obj=None):
+        return ("asker.invite", obj, {"asker": asker, "person": person, "token_sha256": tok * 32,
+                                        "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
+
+    steps = [
+        ("an invite", invite(kim, "pe_kim", "a1")),
+        ("another asker's invite", invite(lee, "pe_lee", "a2")),
+        ("a device registers", dev("asker.pending", kim, c1)),
+        ("a confirm before any nonce changes nothing", dev("asker.confirm", kim, c1)),
+        ("the nonce is sent", dev("asker.nonce", kim, c1)),
+        ("the device is confirmed", dev("asker.confirm", kim, c1)),
+        ("a second device, its nonce sent", dev("asker.pending", kim, c2)),
+        ("", dev("asker.nonce", kim, c2)),
+        ("one device revoked", ("asker.revoke", None, {"asker": kim, "cred_sha256": c2})),
+        ("a revoked device's nonce changes nothing", dev("asker.nonce", kim, c2)),
+        ("a revoked device's confirm changes nothing", dev("asker.confirm", kim, c2)),
+        ("a revoked device registering again changes nothing", dev("asker.pending", kim, c2)),
+        ("a nonce for a device never registered changes nothing", dev("asker.nonce", kim, c5)),
+        ("a suspend record without `on` is refused and changes nothing", ("asker.suspend", None,
+                                                                          {"asker": kim})),
+        ("a suspend record whose `on` is not a boolean is refused and changes nothing",
+         ("asker.suspend", None, {"asker": kim, "on": "yes"})),
+        ("a suspension", ("asker.suspend", None, {"asker": kim, "on": True})),
+        ("a suspend record whose `on` is not a boolean is refused and changes nothing, also when suspended",
+         ("asker.suspend", None, {"asker": kim, "on": "no"})),
+        ("the suspension lifted", ("asker.suspend", None, {"asker": kim, "on": False})),
+        ("suspended again", ("asker.suspend", None, {"asker": kim, "on": True})),
+        ("the whole asker revoked: every device of it too", ("asker.revoke", None,
+                                                              {"asker": kim, "cred_sha256": None})),
+        ("a device registered while the asker is revoked is revoked", dev("asker.pending", kim, c3)),
+        ("an invite whose leaf names another asker than its body is malformed: refused, nothing changes",
+         invite("as_ned", "pe_ned", "a4", obj=kim)),
+        ("the same the other way round: refused, nothing changes", invite(kim, "pe_ned", "a5", obj="as_ned")),
+        ("a re-invite: the asker is back, its devices of before stay revoked and the suspension holds",
+         invite(kim, "pe_kim", "a3")),
+        ("a device of before registering again changes nothing", dev("asker.pending", kim, c1)),
+        ("", dev("asker.nonce", kim, c1)),
+        ("", dev("asker.confirm", kim, c1)),
+        ("the stray device registering again changes nothing", dev("asker.pending", kim, c3)),
+        ("", dev("asker.nonce", kim, c3)),
+        ("", dev("asker.confirm", kim, c3)),
+        ("a new device", dev("asker.pending", kim, c4)),
+        ("", dev("asker.nonce", kim, c4)),
+        ("", dev("asker.confirm", kim, c4)),
+        ("the suspension lifted: the new device alone may ask",
+         ("asker.suspend", None, {"asker": kim, "on": False})),
+        ("a peer asker (federation)", peer(pal, "pe_pal")),
+        ("a device of the peer asker", dev("asker.pending", pal, c6)),
+        ("", dev("asker.nonce", pal, c6)),
+        ("", dev("asker.confirm", pal, c6)),
+        ("the peer asker suspended", ("asker.suspend", None, {"asker": pal, "on": True})),
+        ("the peer again: the suspension holds and its device stays as it was", peer(pal, "pe_pal")),
+        ("the whole peer asker revoked", ("asker.revoke", None, {"asker": pal, "cred_sha256": None})),
+        ("the peer again: back, its devices of before stay revoked and the suspension holds", peer(pal, "pe_pal")),
+        ("its device of before registering again changes nothing", dev("asker.pending", pal, c6)),
+        ("a new device of the peer asker", dev("asker.pending", pal, c7)),
+        ("", dev("asker.nonce", pal, c7)),
+        ("", dev("asker.confirm", pal, c7)),
+        ("the peer asker's suspension lifted", ("asker.suspend", None, {"asker": pal, "on": False})),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        d = os.path.join(tmp, "circles")
+        w = World(d, label="af")
+        out = []
+        for what, (op, obj, body) in steps:              # obj given only where a step means it to be wrong
+            rec = w.commit("askers", op, obj or asker_obj(op, body), body)
+            raw = open(CH.record_path(d, "askers", rec.seq), "rb").read()
+            out.append({"what": what or f"then its {op}", "op": op, "record_hex": raw.hex(),
+                        "askers": askers_view(F.fold(w.state()))})
+        return {"about": "The askers chain's fold, the same in every reader (the senders' release_state, desk-core's "
+                         "core_fold, desk-gate's fold): replay the genesis and the records up to each step "
+                         "(chains.verify), fold, and each asker's person, `revoked`, `suspended` and device states "
+                         "must be the step's `askers`. A device goes pending, nonce_sent, confirmed, one record each "
+                         "and in that order. A whole-asker revoke revokes its devices; one registered while it is "
+                         "revoked is revoked; a re-invite, or a repeated `asker.peer`, clears `revoked` and keeps "
+                         "every device as it was and the suspension. Each record's `obj` is the bare asker id "
+                         "(core_ops.OPS); an `asker.invite` whose leaf `obj` is not its body's `asker` is "
+                         "malformed and changes nothing. `asker.suspend` needs a boolean `on`: without one the record "
+                         "changes nothing "
+                         "(PROTOCOL.md §4).",
+                "genesis_hex": w.genesis_raw.hex(), "steps": out}
+
+
 def vectors() -> dict:
-    return {"render.json": render_vectors(), "sender-checks.json": sender_vectors()}
+    return {"render.json": render_vectors(), "sender-checks.json": sender_vectors(),
+            "askers-fold.json": askers_fold_vectors()}
