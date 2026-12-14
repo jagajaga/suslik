@@ -652,3 +652,25 @@ def test_a_suspended_asker_signs_in_again_once_lifted(w):
     assert w.gate.session(cookie) is None
     w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": False})
     assert w.gate.session(cookie) is not None
+
+
+def test_an_assertion_names_this_sessions_own_device(w):
+    auth, sess, _ = w.register()
+    c = w.gate.challenge("ask", session=sess["id"])
+    ask = {"text": "Free on Monday?", "owner_only": False, "lang": "en", "tz": "UTC"}
+    a = auth.assert_(P.webauthn_challenge(c["nonce"], c["ts"], P.ask_sha256(ask)))
+    with pytest.raises(G.Refuse):                  # signed by this device, labelled as another one's credential
+        w.gate.ask(sess, {"ask": ask, "assertion": {**a, "cred": P.b64u(os.urandom(32)), "gate_nonce": c["nonce"],
+                                                    "ts": c["ts"]}})
+
+
+def test_no_answer_leaves_sooner_than_ten_minutes_after_its_ask(w):
+    class Low:
+        def uniform(self, a, b):
+            return a
+    w.gate.rand = Low()
+    w.clock.t = (int(w.clock.t // G.SLOT_S) + 1) * G.SLOT_S - 1          # a second before a slot starts
+    auth, sess, ask_id, ask = _asked(w)
+    received = w.gate.store.one("SELECT received FROM asks WHERE id=?", (ask_id,))[0]
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    assert w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] >= received + G.MIN_AFTER_ASK_S
