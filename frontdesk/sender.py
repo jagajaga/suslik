@@ -265,12 +265,15 @@ def release_state(st: CH.State) -> ReleaseState:
         try:
             if op in ("asker.invite", "asker.peer"):
                 a = rs.askers.setdefault(rec.leaf["obj"], {"creds": {}, "revoked": False, "suspended": False})
-                a.update(person=b["person"], channel="link" if op == "asker.invite" else "group")
+                # a re-invite starts the person again; the devices of before stay revoked (desk-core's fold, §7.1)
+                a.update(person=b["person"], channel="link" if op == "asker.invite" else "group", revoked=False)
                 if op == "asker.peer":
                     a["root"] = b.get("root")
             elif op in ("asker.pending", "asker.confirm"):
                 a = rs.askers[b["asker"]]
-                if a["creds"].get(b["cred_sha256"]) != "revoked":
+                if a["revoked"]:            # registered or confirmed while the asker is revoked: cut off with it
+                    a["creds"][b["cred_sha256"]] = "revoked"
+                elif a["creds"].get(b["cred_sha256"]) != "revoked":
                     a["creds"][b["cred_sha256"]] = "confirmed" if op == "asker.confirm" else \
                         a["creds"].get(b["cred_sha256"], "pending")
             elif op == "asker.revoke":
@@ -279,6 +282,7 @@ def release_state(st: CH.State) -> ReleaseState:
                     a["creds"][b["cred_sha256"]] = "revoked"
                 else:
                     a["revoked"] = True
+                    a["creds"] = dict.fromkeys(a["creds"], "revoked")
             elif op == "asker.suspend":
                 rs.askers[b["asker"]]["suspended"] = bool(b.get("on", True))
         except (KeyError, TypeError):

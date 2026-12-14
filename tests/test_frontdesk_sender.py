@@ -177,6 +177,28 @@ def test_a_revoked_asker_gets_nothing(scene):
     assert check(scene, item).code in ("asker_revoked", "unknown_head")
 
 
+def test_a_re_invited_asker_gets_answers_again_but_never_on_a_device_of_before(scene):
+    """desk-core's fold (§7.1): a whole-asker revoke revokes every device it has; a device registered or confirmed
+    while it is revoked is cut off with it; a re-invite starts the person again and keeps those devices revoked.
+    The same sequence as desk-core's own test: revoke, a stray pending, re-invite, a new device."""
+    w = scene.w
+    old, stray, new = "cd" * 32, "ee" * 32, "ff" * 32
+    w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": None})
+    w.commit("askers", "asker.pending", ASKER, {"asker": ASKER, "cred_sha256": stray})
+    a = S.release_state(w.state()).askers[ASKER]
+    assert a["revoked"] and a["creds"] == {old: "revoked", stray: "revoked"}
+    w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "a1" * 32,
+                                               "expires_at": NOW + DAY, "fingerprint": "bb" * 32})
+    for cred in (old, stray, new):
+        w.commit("askers", "asker.pending", ASKER, {"asker": ASKER, "cred_sha256": cred})
+        w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": cred})
+    a = S.release_state(w.state()).askers[ASKER]
+    assert not a["revoked"] and a["creds"] == {old: "revoked", stray: "revoked", new: "confirmed"}
+    for cred, code in ((new, "ok"), (old, "device_revoked"), (stray, "device_revoked")):
+        scene.asks["ak_1"]["cred"] = cred
+        assert check(scene, scene.item()).code == code, cred
+
+
 def test_a_key_revoked_since_it_signed_is_refused(scene):
     from release_world import key
     mac = key("w:mac")
