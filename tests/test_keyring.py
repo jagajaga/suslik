@@ -1,0 +1,259 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""keyring/ (docs/CIRCLES.md §11): per-contour keys, grants, envelopes, rotation, backup and restore. Invented data."""
+import base64
+import json
+import os
+import shutil
+import time
+
+import pytest
+
+import krchain
+import krcli
+import krprofile
+import krserver
+from krstore import Envelope, Keyring, KeyringError, xwing_from_seed
+
+H, M, W = "ct_health0", "ct_money00", "ct_work0000"     # invented contour ids
+CANARY = b"CANARY-health-7f3a: the owner's invented test result"
+
+
+def defs(tmp_path, separate=(H, M)):
+    p = tmp_path / "defs.json"
+    p.write_text(json.dumps({"contours": [{"id": c, "separate_storage": c in separate} for c in (H, M, W)]}))
+    return str(p)
+
+
+@pytest.fixture
+def kr(tmp_path):
+    k = Keyring(str(tmp_path / "kr"), defs_path=defs(tmp_path))
+    k.init_master()
+    return k
+
+
+def test_a_caller_without_a_grant_gets_ciphertext_only(kr):
+    kr.set_grant("component:contour-seal", H, unwrap=False)
+    kr.set_grant("component:desk-export", H, unwrap=True)
+    env = kr.seal("component:contour-seal", "edge:e1", [H], CANARY)
+    assert CANARY not in env and b"CANARY" not in env
+    # the sealer itself never reads it back; a component with no grant at all neither
+    for who in ("component:contour-seal", "component:graph-tools", "profile:inbound"):
+        with pytest.raises(KeyringError) as e:
+            kr.open(who, "edge:e1", env)
+        assert e.value.status == 403
+    assert kr.open("component:desk-export", "edge:e1", env) == CANARY
+    # the wrap-only sealer can check what it sealed without reading it
+    import hashlib
+    assert kr.check("component:contour-seal", "edge:e1", env, hashlib.sha256(CANARY).hexdigest())
+    assert not kr.check("component:contour-seal", "edge:e1", env, hashlib.sha256(b"other").hexdigest())
+
+
+def test_every_contour_of_an_item_needs_its_own_grant(kr):
+    kr.set_grant("component:contour-seal", H, False)
+    kr.set_grant("component:contour-seal", M, False)
+    env = kr.seal("component:contour-seal", "edge:e2", [M, H], CANARY)
+    assert [c for c, _ in Envelope.load(env).layers] == [H, M]
+    kr.set_grant("profile:direct", H, True)
+    with pytest.raises(KeyringError):
+        kr.open("profile:direct", "edge:e2", env)          # health alone is not enough
+    kr.set_grant("profile:direct", M, True)
+    assert kr.open("profile:direct", "edge:e2", env) == CANARY
+    kr.revoke("profile:direct", M)
+    with pytest.raises(KeyringError):
+        kr.open("profile:direct", "edge:e2", env)          # revoked at once
+
+
+def test_only_separate_contours_get_keys(kr):
+    kr.set_grant("component:contour-seal", W, False)
+    with pytest.raises(KeyringError) as e:
+        kr.seal("component:contour-seal", "edge:e3", [W], b"x")
+    assert e.value.status == 409
+    k2 = Keyring(kr.dir + "-nodefs")                       # no definitions at all: nothing is sealed
+    k2.init_master()
+    k2.set_grant("component:contour-seal", H, False)
+    with pytest.raises(KeyringError):
+        k2.seal("component:contour-seal", "edge:e3", [H], b"x")
+
+
+def test_an_envelope_is_bound_to_its_item_and_cannot_be_altered(kr):
+    kr.set_grant("component:contour-seal", H, False)
+    kr.set_grant("component:desk-export", H, True)
+    env = kr.seal("component:contour-seal", "edge:a", [H], CANARY)
+    with pytest.raises(KeyringError):
+        kr.open("component:desk-export", "edge:b", env)    # moved to another item
+    d = json.loads(env)
+    d["ref"] = "edge:b"
+    with pytest.raises(KeyringError):
+        kr.open("component:desk-export", "edge:b", json.dumps(d).encode())   # relabelled: the wrap is bound to it
+    d = json.loads(env)
+    ct = bytearray(base64.b64decode(d["ct"]))
+    ct[0] ^= 1
+    d["ct"] = base64.b64encode(bytes(ct)).decode()
+    with pytest.raises(KeyringError):
+        kr.open("component:desk-export", "edge:a", json.dumps(d).encode())
+    d = json.loads(env)
+    d["layers"] = [[M, 1]]                                 # claims another contour: no key opens it
+    kr.set_grant("component:desk-export", M, True)
+    with pytest.raises(KeyringError):
+        kr.open("component:desk-export", "edge:a", json.dumps(d).encode())
+
+
+def test_rotation_rewrap_and_retire(kr):
+    kr.set_grant("component:contour-seal", H, False)
+    kr.set_grant("component:desk-export", H, True)
+    old = kr.seal("component:contour-seal", "edge:r", [H], CANARY)
+    assert Envelope.load(old).layers == ((H, 1),)
+    assert kr.rotate(H) == 2
+    new_seal = kr.seal("component:contour-seal", "edge:n", [H], b"later")
+    assert Envelope.load(new_seal).layers == ((H, 2),)
+    assert kr.open("component:desk-export", "edge:r", old) == CANARY      # the old generation still opens
+    rewrapped = kr.rewrap("component:contour-seal", "edge:r", old)
+    assert Envelope.load(rewrapped).layers == ((H, 2),)
+    with pytest.raises(KeyringError):
+        kr.retire(H, 2)                                    # the current key: only with shred
+    kr.retire(H, 1)
+    assert kr.open("component:desk-export", "edge:r", rewrapped) == CANARY
+    with pytest.raises(KeyringError) as e:
+        kr.open("component:desk-export", "edge:r", old)   # e.g. a copy in an old backup: gone for good
+    assert e.value.status == 410
+    raw = open(os.path.join(kr.dir, "keyring.db"), "rb").read()
+    assert [k for k in kr.keys() if k["gen"] == 1][0]["retired"]
+    kr.retire(H, 2, shred=True)                            # a crypto-shred of the whole contour
+    with pytest.raises(KeyringError):
+        kr.open("component:desk-export", "edge:r", rewrapped)
+    assert raw                                              # (the db file was readable throughout)
+
+
+def test_backup_without_the_master_key_and_restore_with_the_recovery_key(kr, tmp_path):
+    kr.set_grant("component:contour-seal", H, False)
+    kr.set_grant("component:desk-export", H, True)
+    env = kr.seal("component:contour-seal", "edge:b1", [H], CANARY)
+    seed = os.urandom(96)
+    _, pub = xwing_from_seed(seed)
+    escrow = kr.escrow(pub)
+    assert kr.master() not in escrow
+    # the backup: keyring.db and the escrow, never master.key
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    shutil.copy(os.path.join(kr.dir, "keyring.db"), restored / "keyring.db")
+    k2 = Keyring(str(restored), defs_path=kr.defs_path)
+    with pytest.raises(KeyringError):
+        k2.init_master()                                   # sealed keys and no master: never a fresh one over them
+    with pytest.raises(KeyringError):
+        k2.open("component:desk-export", "edge:b1", env)
+    wrong, _ = xwing_from_seed(os.urandom(96))
+    with pytest.raises(KeyringError):
+        k2.restore(escrow, wrong)
+    priv, _ = xwing_from_seed(seed)
+    k2.restore(escrow, priv)
+    assert k2.open("component:desk-export", "edge:b1", env) == CANARY
+    assert oct(os.stat(restored / "master.key").st_mode & 0o777) == "0o600"
+    with pytest.raises(KeyringError):
+        k2.restore(escrow, priv)                           # never over a master key
+
+
+def test_an_escrow_from_another_keyring_is_refused(kr, tmp_path):
+    kr.set_grant("component:contour-seal", H, False)
+    kr.seal("component:contour-seal", "edge:x", [H], b"x")
+    other = Keyring(str(tmp_path / "other"))
+    other.init_master()
+    seed = os.urandom(96)
+    priv, pub = xwing_from_seed(seed)
+    k2dir = tmp_path / "k2"
+    k2dir.mkdir()
+    shutil.copy(os.path.join(kr.dir, "keyring.db"), k2dir / "keyring.db")
+    k2 = Keyring(str(k2dir))
+    with pytest.raises(KeyringError):
+        k2.restore(other.escrow(pub), priv)
+
+
+def test_host_grants_stop_counting_at_the_genesis(kr, tmp_path):
+    kr.set_grant("component:contour-seal", H, False)
+    kr.set_grant("component:desk-export", H, True)
+    env = kr.seal("component:contour-seal", "edge:g", [H], CANARY)
+    anchor = tmp_path / "anchor"
+    anchor.mkdir()
+    (anchor / "genesis.cbor").write_bytes(b"\xa0")
+    logs = []
+
+    def no_verifier(*a):
+        raise krchain.ChainUnavailable("no verifier")
+    krchain.sync(kr, str(anchor), str(tmp_path / "log"), logs.append, verifier=no_verifier)
+    assert kr.genesis and logs
+    with pytest.raises(KeyringError):
+        kr.open("component:desk-export", "edge:g", env)   # fail closed: nothing counts
+    changes = [("keyring.grant", {"principal": "component:desk-export", "contour": H, "unwrap": True}),
+               ("keyring.grant", {"principal": "profile:inbound", "contour": H, "unwrap": True}),
+               ("keyring.revoke", {"principal": "profile:inbound", "contour": H}),
+               ("keyring.grant", {"principal": "component:desk-export", "contour": M, "unwrap": "yes"})]
+    krchain.sync(kr, str(anchor), str(tmp_path / "log"), logs.append, verifier=lambda a, l, c: changes)
+    assert kr.open("component:desk-export", "edge:g", env) == CANARY
+    assert kr.grants() == {"component:desk-export": {H: True, M: False}}
+
+
+def test_the_cli_refuses_host_grants_after_a_genesis(tmp_path, monkeypatch, capsys):
+    anchor = tmp_path / "anchor"
+    anchor.mkdir()
+    (anchor / "genesis.cbor").write_bytes(b"\xa0")
+    monkeypatch.setenv("KEYRING_DIR", str(tmp_path / "kr"))
+    monkeypatch.setenv("CIRCLES_ANCHOR", str(anchor))
+    assert krcli.main(["grant", "profile:inbound", H, "--unwrap"]) == 2
+    monkeypatch.setenv("CIRCLES_ANCHOR", str(tmp_path / "none"))
+    assert krcli.main(["grant", "profile:inbound", H, "--unwrap"]) == 0
+
+
+# ── the service: one socket per caller, profile tokens only through a relay ──────────────────────────────────────
+def _sign(priv, payload):
+    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+    sig = priv.sign(krprofile.LABEL + body.encode())
+    return body + "." + base64.urlsafe_b64encode(sig).decode().rstrip("=")
+
+
+@pytest.fixture
+def served(kr, tmp_path):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    priv = Ed25519PrivateKey.generate()
+    pub = tmp_path / "profile.pub"
+    pub.write_text(base64.b64encode(priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).decode())
+    svc = krserver.Service(kr, relays=["graph-tools"], profile_pub=str(pub))
+    sockets = tmp_path / "s"
+    servers = [krserver.serve_caller(svc, str(sockets), c) for c in ("graph-tools", "contour-seal", "desk-export")]
+    yield kr, priv, sockets
+    for s in servers:
+        s.shutdown()
+        s.server_close()
+
+
+def test_the_service_answers_each_caller_as_itself(served):
+    import keyring_client as KC
+    kr, priv, sockets = served
+    kr.set_grant("component:contour-seal", H, False)
+    kr.set_grant("profile:direct", H, True)
+    seal = KC.Client(str(sockets / "contour-seal"))
+    env = seal.seal("edge:s1", [H], CANARY)
+    gt = KC.Client(str(sockets / "graph-tools"))
+    assert gt.open([("edge:s1", env)]) == {}                        # graph-tools itself holds no grant
+    assert seal.open([("edge:s1", env)]) == {}                      # nor the sealer
+    now = int(time.time() * 1000)
+    direct = _sign(priv, {"v": 1, "profile": "direct", "allowed": [], "full": True, "sid": "x", "tool": "recall", "exp": now + 60_000})
+    inbound = _sign(priv, {"v": 1, "profile": "inbound", "allowed": [W], "full": False, "sid": "y", "tool": "recall", "exp": now + 60_000})
+    assert gt.open([("edge:s1", env)], profile=direct) == {"edge:s1": CANARY}
+    assert gt.open([("edge:s1", env)], profile=inbound) == {}
+    expired = _sign(priv, {"v": 1, "profile": "direct", "allowed": [], "full": True, "sid": "x", "tool": "recall", "exp": now - 1})
+    with pytest.raises(KC.Unavailable):
+        gt.open([("edge:s1", env)], profile=expired)
+    with pytest.raises(KC.Unavailable):
+        seal.open([("edge:s1", env)], profile=direct)               # only the relay may act for a profile
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    forged = _sign(Ed25519PrivateKey.generate(), {"v": 1, "profile": "direct", "allowed": [], "full": True, "sid": "x", "tool": "recall", "exp": now + 60_000})
+    with pytest.raises(KC.Unavailable):
+        gt.open([("edge:s1", env)], profile=forged)
+
+
+def test_the_service_refuses_a_wrong_token(served):
+    import keyring_client as KC
+    _, _, sockets = served
+    (sockets / "desk-export" / "token").write_text("not-it")
+    with pytest.raises(KC.Unavailable):
+        KC.Client(str(sockets / "desk-export")).status()

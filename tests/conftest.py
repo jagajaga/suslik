@@ -40,6 +40,11 @@ if os.path.isdir(_FEEDER_DIR) and _FEEDER_DIR not in sys.path:
 
 # graph-tools is an MCP server outside openclaw/skills; add it so tests can
 # `import vault_search` (stdlib-only; server.py/engine.py need neo4j+mcp, not imported here).
+# The keyring (keyring/; docs/CIRCLES.md §11): its modules are krstore, krserver, krchain, krcli, krprofile.
+_KEYRING_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "keyring"))
+if os.path.isdir(_KEYRING_DIR) and _KEYRING_DIR not in sys.path:
+    sys.path.insert(0, _KEYRING_DIR)
+
 _GRAPH_TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "graph-tools"))
 if os.path.isdir(_GRAPH_TOOLS_DIR) and _GRAPH_TOOLS_DIR not in sys.path:
     sys.path.insert(0, _GRAPH_TOOLS_DIR)
