@@ -423,6 +423,26 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
     ("sign out with a body", "gate.py", ' or (method == "DELETE" and data):', ":"),
     ("sign out leaves the cookie", "gate.py", 'cookie="", max_age=0)', ")"),
 ]]
+COUNT = "test_frontdesk_gate_count.py"
+MUTANTS += [(what, file, text, repl, COUNT) for what, file, text, repl in [
+    ('count: regression accepted', 'gate.py', '            if (kept or count) and count <= kept:\n                self.report_count(cred)\n                raise Refuse(why)', '            if False:\n                self.report_count(cred)\n                raise Refuse(why)'),
+    ('count: equal counts accepted', 'gate.py', 'and count <= kept:', 'and count < kept:'),
+    ('count: the both-non-zero rule', 'gate.py', 'if (kept or count) and', 'if (kept and count) and'),
+    ('count: zero-zero refused', 'gate.py', 'if (kept or count) and count <= kept:', 'if count <= kept:'),
+    ('count: kept before verification', 'gate.py', '        pub, cred = self.store.one("SELECT pub, cred FROM creds WHERE cred_id=?", (cred_id,))\n', '        pub, cred = self.store.one("SELECT pub, cred FROM creds WHERE cred_id=?", (cred_id,))\n        self.store.q("UPDATE creds SET sign_count=MAX(sign_count, ?) WHERE cred_id=?", (W.parse_auth_data(P.unb64u(a.get("authenticatorData", "")))["sign_count"], cred_id))\n'),
+    ('count: report carries more', 'gate.py', '{"type": "cred_count", "cred_sha256": cred}', '{"type": "cred_count", "cred_sha256": cred, "at": int(now)}'),
+    ('count: report not rate-limited', 'gate.py', 'if last and last[0] > now - COUNT_REPORT_S:\n            return', 'if False:\n            return'),
+    ('count: sign-in skips the count', 'gate.py', 'self.verify_passkey(body["id"], body, P.unb64u(body["nonce"]), "link")', 'W.verify_assertion(P.unb64u(self.store.one("SELECT pub FROM creds WHERE cred_id=?", (body["id"],))[0]), P.unb64u(body.get("authenticatorData", "")), P.unb64u(body.get("clientDataJSON", "")), P.unb64u(body.get("signature", "")), P.unb64u(body["nonce"]), self.cfg.origin, self.cfg.rp_id)'),
+    ('count: request skips the count', 'gate.py', 'self.verify_passkey(sess["cred_id"], a, chal, "assertion")', 'W.verify_assertion(P.unb64u(self.store.one("SELECT pub FROM creds WHERE cred_id=?", (sess["cred_id"],))[0]), P.unb64u(a.get("authenticatorData", "")), P.unb64u(a.get("clientDataJSON", "")), P.unb64u(a.get("signature", "")), chal, self.cfg.origin, self.cfg.rp_id)'),
+    ('count: store from before not migrated', 'gate.py', 'if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:', 'if False:'),
+]]
+MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
+    ("m1: a batch's switch counts as the newest", 'gate.py', 'if rec.op == "auto_switch.set" and not rec.in_batch:', 'if rec.op == "auto_switch.set":'),
+]]
+MUTANTS += [(what, file, text, repl, TESTS) for what, file, text, repl in [
+    ("a lifted approver revoke still served", "gate.py",
+     "                    if h not in v.lifted]", "                    if True]"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS
@@ -437,7 +457,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, COUNT):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
     shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
@@ -454,7 +474,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, COUNT])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)
