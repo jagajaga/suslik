@@ -20,10 +20,12 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import os
 from dataclasses import dataclass, field
 
 import canonical as CN
 import chains as CH
+import compkey
 import proto as P
 import render as R
 
@@ -280,6 +282,7 @@ class Ledger:
     asks: dict = field(default_factory=dict)            # ask -> at
     envs: dict = field(default_factory=dict)            # hex C -> ask
     receipts: dict = field(default_factory=dict)        # person -> count
+    auto: list = field(default_factory=list)            # [{ask, person, intents, days, at}]: the daily summary
 
     def days_since(self, person: str, since: int) -> int:
         return sum(r["days"] for r in self.released if r["person"] == person and r["at"] >= since)
@@ -291,10 +294,15 @@ class Ledger:
         if not out.ok:
             return
         self.released.append({"person": out.person, "days": out.released_days, "at": now})
-        self.nonces[out.nonce] = now
-        self.ctrs[out.ctr_key] = now
+        if out.nonce:
+            self.nonces[out.nonce] = now
+            self.ctrs[out.ctr_key] = now
+            self.envs[out.c_hex] = out.ask
         self.asks[out.ask] = now
-        self.envs[out.c_hex] = out.ask
+        if out.auto:
+            self.auto.append({"ask": out.ask, "person": out.person, "intents": out.intents, "days": out.released_days,
+                              "at": now})
+            self.auto = [a for a in self.auto if a["at"] >= now - 2 * DAY_MS]
         self.receipts[out.person] = self.receipts.get(out.person, 0) + 1
         cut = now - max(NONCE_TTL_MS, MONTH_MS)
         self.released = [r for r in self.released if r["at"] >= now - MONTH_MS]
@@ -336,6 +344,7 @@ class Outcome:
     ctr_key: str = ""
     c_hex: str = ""
     auto: bool = False
+    intents: list = field(default_factory=list)
 
 
 def _need(cond, code: str) -> None:
@@ -740,9 +749,80 @@ def _check_flag(flag, parts, snd, dec, person, rel, head_days, now) -> None:
     _need(snd.get("flagged") is True and dec["page"]["index"] == 0 and dec["sender"]["index"] == 1, "flagged")
 
 
+AUTO_INTENTS = ("availability", "whereabouts", "plans", "meeting_request")
+
+
 def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_hash: str) -> Outcome:
-    """Phase 3's automatic answers: refused until the auto envelope lands."""
-    raise Refusal("auto_off")
+    """Phase 3 (§19, §7.2): an answer no one signed per ask, released only where every one of these holds:
+
+    - every part's intent is a template intent (never a quote) with a verified `auto_switch.set` on for the person's
+      circle, named by the item (`switches`: the switch records' hashes, which the asker page also verifies);
+    - each part at the circle's own precision (no widening, no Adjust), from the proxy-signed parse (never a
+      substitute) of a question about the owner;
+    - to a confirmed device of the asker who sent the ask, and not the person's first answered ask (own ledger);
+    - no part about today, a verified "no flag" over every day, fresh slices, and the budgets.
+
+    The item: {type: "auto", ask, switches: [record hash], rows, manifest, flag, parse, slot_at}."""
+    rel = state.rel
+    asked = state.asks[item["ask"]]
+    a = rel.askers.get(asked["asker"])
+    _need(a is not None and not a["revoked"] and not a["suspended"] and a["channel"] == state.channel,
+          "asker_revoked")
+    person = a["person"]
+    _need(a["creds"].get(asked.get("cred")) == "confirmed", "unconfirmed")
+    _need(not ledger.first_answer(person), "first_ask")
+    _need(item["ask"] not in ledger.asks and item["ask"] not in rel.undone, "replay")
+    circle = rel.circle_of(person)
+    _need(circle is not None and circle in rel.policies, "policy_intent")
+    own = rel.policies[circle]
+    owner = rel.owner
+    _need(owner.get("name") and owner.get("lang"), "no_owner_name")
+    parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
+    _need(parse.get("k") == "parse" and parse.get("ask_sha256") == ask_hash, "wrong_parse")
+    p = check_parse(parse.get("parse"))
+    switches = set(item.get("switches") or [])
+    for part in p["asks"]:
+        _need(part["intent"] in AUTO_INTENTS, "auto_intent")
+        sw = rel.auto_on(circle, part["intent"])
+        _need(sw is not None and sw["hash"] in switches, "auto_off")
+    pol = {"intents": {i: x for i, x in own["intents"].items()}, "contours": {c for c in own["contours"]
+                                                                            if rel.contour_ok(c)},
+           "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days")}
+    head_days = _head(state, "day-signer")
+    manifest = _signed(item.get("manifest"), "manifest", rel, "day-signer")
+    _need(manifest.get("k") == "manifest" and manifest.get("person") == person, "wrong_manifest")
+    _fresh(manifest, rel, head_days, now)
+    rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, _head(state, "desk-export"), now)
+    parts = resolve_parts(p, None, pol, {}, manifest["from"])
+    for part in parts:
+        _need(part["range"] is not None, "no_range")
+        for d in R.dates_of(part["range"]):
+            _need(manifest["from"] < d.isoformat() <= manifest["to"], "today")
+    flag = item.get("flag")
+    _need(flag is not None, "flagged")
+    _check_flag(flag, parts, {}, {"page": {"index": -1}, "sender": {"index": -1}}, person, rel, head_days, now)
+    lang = R.body_lang(p["lang"], owner["lang"])
+    body, _preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
+                              person)
+    _canonical(body, lang, owner, asked)
+    days = released_days(parts, rows, person)
+    b = rel.budget(person)
+    _need(days <= int(b["days_ask"]), "over_budget")
+    _need(ledger.days_since(person, now - MONTH_MS) + days <= int(b["days_month"]) * int(b["gate_share"]) // 100,
+          "over_budget")
+    out = _ok({"ask": item["ask"], "person": person, "asker": asked["asker"], "nonce": "", "ctr_key": "",
+               "c_hex": ""}, body, days, now, auto=True)
+    out.intents = sorted({part["intent"] for part in parts})
+    return out
+
+
+def auto_summary(ledger: Ledger, day_start_ms: int) -> dict:
+    """The daily summary's data (phase 3): what went automatically in the 24 hours from day_start_ms. The sender
+    signs it (kind `digest`) and hands it to desk-core, which relays it into the digest."""
+    sent = [a for a in ledger.auto if day_start_ms <= a["at"] < day_start_ms + DAY_MS]
+    return {"v": P.VERSION, "k": "summary", "from": day_start_ms, "to": day_start_ms + DAY_MS,
+            "sent": [{"ask": a["ask"], "person": a["person"], "intents": a["intents"], "released_days": a["days"]}
+                     for a in sorted(sent, key=lambda a: a["at"])]}
 
 
 def released_days(parts: list, rows: dict, person: str) -> int:
@@ -767,3 +847,18 @@ def _ok(base: dict, body: str, days: int, now: int, auto: bool = False) -> Outco
     receipt = {"v": P.VERSION, "k": "receipt", "ask": base["ask"], "person": base["person"], "asker": base["asker"],
                "released_days": days, "at": now}
     return Outcome(True, "ok", body=body, released_days=days, receipt=receipt, auto=auto, **base)
+
+
+def publish_summary(circles_dir: str, signer: str, priv, st, ledger: Ledger, day_start_ms: int) -> str:
+    """Write the day's summary to digest/summary/<day_start_ms>.cbor: dCBOR({obj, sig, by, sealed}), where `sealed`
+    = seal(audit_pub, "digest", dCBOR(auto_summary(...))) to the newest effective audit key and `obj` =
+    {v, k: "summary", from, to, count, sealed_sha256} signed with kind `digest` (PROTOCOL.md §9). Returns the path."""
+    import digest as DG                      # digest imports this module
+    data = auto_summary(ledger, day_start_ms)
+    sealed = P.seal(DG.audit_pub(st, day_start_ms + DAY_MS), "digest", P.dcbor(data))
+    obj = {"v": P.VERSION, "k": "summary", "from": data["from"], "to": data["to"], "count": len(data["sent"]),
+           "sealed_sha256": P.hx(sealed.encode("ascii"))}
+    path = os.path.join(circles_dir, "digest", "summary", f"{day_start_ms}.cbor")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    CH.write_atomic(path, P.dcbor({**compkey.sign_obj(priv, signer, "digest", obj), "sealed": sealed}))
+    return path

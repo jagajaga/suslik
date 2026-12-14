@@ -1,0 +1,68 @@
+# Compose notes: the release path's jobs
+
+For fd-gate to merge into `stack/compose.yml`, `config/jobs.toml` and the stack tests. All are run-on-demand jobs of
+the front-desk image (profile `jobs`; started through `docker-proxy` by `scripts/circles-jobs.sh`), with no
+healthcheck, `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `no-new-privileges`, user
+`${PUID}:${PGID}`, and no `ports`. `C` is `DATA_DIR/circles`. Every job writes only its own directories.
+
+## The image
+
+- `frontdesk/` (all of it, including `unicode/`, `lang/` and `vectors/`), Python 3.11 or newer.
+- Python packages: `cryptography` (pinned as in `requirements-dev.txt`), `anyascii` (the registry's name folding),
+  `neo4j` (desk-export and draft-check only use it; the day signer never imports it).
+- `openclaw/skills/people-registry/people_names.py` copied in, with `PEOPLE_REGISTRY_CODE` pointing at it.
+- `graph-tools/lexicon.py` copied in beside `frontdesk/` (draft-check's `CorpusStats`).
+
+## day-signer (`python daysign.py`)
+
+| | |
+|---|---|
+| networks | **none** (`network_mode: none`) |
+| env | `CIRCLES_DIR=/circles` |
+| read-only | `C/anchor`, `C/log`, `C/labels`, `C/calendar`, `C/check-in` (it reads only `check-in/flags/`) |
+| read-write | `C/days`, `C/digest/horizon`, `C/keys/day-signer`, `C/pub/day-signer`, `C/marks/day-signer`, `C/day-signer` (its private state: run counter, the event versions it showed) |
+| limits | 256 MB, 1 CPU, 64 processes |
+| when | after every `calendar-horizon` fetch (hourly) and when `desk-dirty` says so |
+| cost | about 5 s of one core per run for a year of days and a dozen people; no money; days/ is about 1 KB per person per day |
+
+## desk-export (`python export.py run`)
+
+| | |
+|---|---|
+| networks | `graph` (Bolt) |
+| env | `<<: *graph-env`, `CIRCLES_DIR=/circles`; phase 5: `KEYRING_SOCK=/keyring/kr.sock` |
+| read-only | `C/anchor`, `C/log`, `C/registry`, `C/defs`, `C/labels`; phase 5: `C/keyring-sock/desk-export` |
+| read-write | `C/release`, `C/release-head`, `C/digest/export`, `C/keys/desk-export`, `C/pub/desk-export`, `C/marks/desk-export`, `C/desk-export` (its private state) |
+| limits | 256 MB, 1 CPU |
+| when | every 15 minutes, and within a minute of a signed change (`desk-dirty`) |
+| cost | seconds per run (one Bolt query for the marked facts, one for person nodes); no money |
+
+## draft-check (`python draftcheck.py`)
+
+| | |
+|---|---|
+| networks | `graph` (Bolt); no egress, no model |
+| env | `<<: *graph-env`, `CIRCLES_DIR=/circles`, `VAULT_DIR=/vault` |
+| read-only | `C/anchor`, `C/log`, `C/labels`, `C/registry`, `C/calendar`, `C/check-in`, the vault at `/vault` |
+| read-write | `C/check-out`, `C/keys/draft-check`, `C/pub/draft-check`, `C/marks/draft-check` |
+| limits | 512 MB (the vault's corpus statistics and notes), 1 CPU |
+| when | `desk-dirty`, whenever `check-in/` holds a text with no verdict yet |
+| cost | 10-30 s per run on a large vault (it reads every note once); no money |
+
+## Scheduler jobs (`config/jobs.toml`)
+
+- `desk-dirty`: every minute, `scripts/circles-jobs.sh dirty` (stdlib `frontdesk/dirty.py` on the host; it reads
+  desk-core's published heads file `C/desk/heads.json` as an untrusted trigger, never the logs).
+- `calendar-horizon`: hourly, `scripts/circles-jobs.sh horizon` (`scripts/calendar-export.py --horizon 366 --out
+  C/calendar`, then the day signer). The fetch writes only `C/calendar/`.
+- The registry snapshot runs as the last step of `link-people.sh` (`scripts/registry-snapshot.py`, writing
+  `C/registry/names.json`).
+- On the experimental instance (no scheduler, no Google token): `scripts/experimental.py horizon` hourly by cron,
+  then the day signer.
+
+## Directories to create (`scripts/stack-init.py`)
+
+`days/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`, `registry/`, `calendar/`,
+`day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`, `desk-export`, `draft-check`. Not backed
+up: `days/`, `release/`, `release-head/`, `digest/`, `check-out/`, `calendar/`, `registry/`, `marks/`, `keys/` (except
+as the stack already decides for keys), `day-signer/`, `desk-export/`.

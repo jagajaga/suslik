@@ -133,6 +133,9 @@ def sender_vectors() -> dict:
         w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
         w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
                                                      "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
+        w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
+        w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
+                 {"circle": CIRCLE, "intent": "availability", "on": True})
         trip = w.commit("release", "trip.confirm", "trip:tr_1", {"trip": "tr_1", "sha": "ab" * 32,
                                                                 "contours": ["ct_open"], "deleted": False})
         ask_sha = P.ask_sha256(ASK)
@@ -196,6 +199,11 @@ def sender_vectors() -> dict:
                                       check=P.dhash(hv["obj"])), verdict=hv), {}, NOW))
         no = R.render_refusal("en", {}, "Alex", "en")
         cases.append(("the polite no", item(w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1])), {}, NOW))
+        auto = {"type": "auto", "ask": "ak_1", "rows": rows, "manifest": manifest, "flag": flag, "parse": parse,
+                "slot_at": NOW, "switches": [r.hash for r in w.state().records["release"] if r.op == "auto_switch.set"]}
+        cases.append(("phase 3: an automatic answer", auto, {"receipts": {PERSON: 1}}, NOW))
+        cases.append(("phase 3: never the first answered ask", auto, {}, NOW))
+        cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {"receipts": {PERSON: 1}}, NOW))
         heads = {"day-signer": w.head("day-signer"), "desk-export": w.head("desk-export")}
         st = w.state()
         records = []
@@ -203,7 +211,8 @@ def sender_vectors() -> dict:
             for r in st.records[chain]:
                 records.append(open(CH.record_path(d, chain, r.seq), "rb").read().hex())
         state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link",
-                              asks={"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR}})
+                              asks={"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR,
+                                                     "cred": "cd" * 32}})
         out = []
         for name, it, ledger, now in cases:
             got = S.check_outbound(it, state, S.Ledger(**ledger), now)
@@ -211,8 +220,9 @@ def sender_vectors() -> dict:
                         "released_days": got.released_days})
         return {"about": "frontdesk/sender.py check_outbound(item, state, ledger, now): replay the records from the "
                          "genesis (chains.verify), fold them (release_state), take `heads` as the newest signed heads "
-                         "seen and `asks` as the gate's own record of who sent each ask, then each case must give "
-                         "`code` ('ok' or the refusal).",
+                         "seen and `asks` as the gate's own record of who sent each ask (and from which device credential), "
+                         "then each case must give `code` ('ok' or the refusal). Items of type `auto` are phase 3's "
+                         "automatic answers (PROTOCOL.md §10).",
                 "genesis_hex": w.genesis_raw.hex(), "records_hex": records, "heads": heads, "channel": "link",
                 "asks": state.asks, "cases": out}
 

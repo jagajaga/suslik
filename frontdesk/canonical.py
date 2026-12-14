@@ -181,8 +181,6 @@ def canonical(text: str, langs=()) -> str:
         cp = ord(ch)
         if 0xD800 <= cp <= 0xDFFF:
             raise Refused("surrogate", ch)
-        if _gc(cp) == "Cn":
-            raise Refused("unassigned", ch)
     s = _collapse(unicodedata.normalize("NFC", text))
     if not s:
         raise Refused("empty")

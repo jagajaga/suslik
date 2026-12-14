@@ -242,6 +242,7 @@ release objects:
 | delivery receipt | `receipt` | `desk-gate` (later `fed-signer`) | `queue/` |
 | reader mark | `mark` | every reader | `marks/<reader>/mark.cbor` |
 | digest question | `digest` | `day-signer`, `desk-export` | `digest/horizon/`, `digest/export/` |
+| daily summary (phase 3) | `digest` | `desk-gate` (later `fed-signer`) | `digest/summary/` |
 
 **The objects**:
 
@@ -389,8 +390,33 @@ release objects:
   `unknown_signer`, `bad_component_signature`, `signed_shape`, `stale`, `older_than_head`, `below_heads_min`,
   `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
-  `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`.
+  `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, and for phase 3
+  `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`.
 - On success the sender records the receipt (§9) in its ledger, and only then delivers.
+
+**Automatic answers (phase 3)** are items no one signed per ask, checked by `sender.check_auto` with the same
+vectors (`type: "auto"` cases):
+
+```
+{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, slot_at }
+```
+
+The sender sends one only when all of these hold:
+
+- every part's intent is a template intent (`availability`, `whereabouts`, `plans`, `meeting_request`; never a quote)
+  and the person's circle has a verified `auto_switch.set` on for it, named in `switches`;
+- each part is at the circle's own precision: no `policy.widen`, no Adjust, and the proxy-signed parse, never a
+  substitute;
+- the ask came from a confirmed device credential of that asker (`asks[ask].cred` in the gate's record, confirmed by
+  `asker.confirm` on the askers chain), and it is not the person's first answered ask (a receipt exists);
+- no part tells today (every day is after the day manifest's `from`), a verified `flag: false` statement covers every
+  day it tells, the slices are fresh, and the budgets hold.
+
+The sender's ledger keeps each automatic answer, `{ask, person, intents, days, at}`. `sender.publish_summary` writes
+the day's summary to `digest/summary/<from>.cbor` as dCBOR(`{obj, sig, by, sealed}`), signed by the sender with kind
+`digest`: `obj` = `{v, k: "summary", from, to, count, sealed_sha256}` and `sealed` = `seal(audit_pub, "digest",
+dCBOR({v, k: "summary", from, to, sent: [{ask, person, intents, released_days}]}))`. Who got what stays sealed to the
+approver devices.
 
 The asker page receives `{C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body}`, plus the approver
 chain from `GET /v1/approvers`.

@@ -238,28 +238,10 @@ def run(circles_dir: str, driver=None, now: int | None = None, state_dir: str | 
 # ------------------------------------------------------------------------------------------------ desk-dirty
 
 def dirty(circles_dir: str, heads_file: str, now: int) -> bool:
-    """A run is due when the heads desk-core publishes (an untrusted trigger, never the logs) differ from
-    desk-export's mark, or the release head is older than 15 minutes, or there is none."""
-    try:
-        with open(os.path.join(circles_dir, "release-head", "head.json"), encoding="utf-8") as f:
-            at = int(json.load(f)["obj"]["at"])
-        if now - at >= EVERY_MS:
-            return True
-    except (FileNotFoundError, ValueError, KeyError, TypeError, OSError):
-        return True
-    try:
-        with open(heads_file, encoding="utf-8") as f:
-            heads = json.load(f).get("heads") or {}
-    except (FileNotFoundError, ValueError, OSError, AttributeError):
-        return False
-    for c in P.CHAINS:
-        try:
-            with open(os.path.join(circles_dir, "marks", NAME, f"{c}.json"), encoding="utf-8") as f:
-                if json.load(f)["head"] != heads.get(c):
-                    return True
-        except (FileNotFoundError, ValueError, KeyError, OSError):
-            return True
-    return False
+    """A run is due when desk-core's published heads differ from desk-export's mark, or the release head is older
+    than 15 minutes (frontdesk/dirty.py, which the scheduler runs on the host)."""
+    import dirty as DT
+    return DT.due(circles_dir, NAME, heads_file, DT.HEAD_OF[NAME], EVERY_MS, now)
 
 
 def _driver():

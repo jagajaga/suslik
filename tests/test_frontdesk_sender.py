@@ -7,10 +7,11 @@ import datetime as dt
 import pytest
 
 import canonical as CN
+import compkey
 import proto as P
 import render as R
 import sender as S
-from release_world import HOUR, NOW, World
+from release_world import HOUR, NOW, World, det
 
 PERSON, ASKER, CIRCLE = "pe_dana", "as_dana", "tc_friends"
 ASK = {"text": "When are you free next week?", "owner_only": False, "lang": "en", "tz": "America/New_York"}
@@ -158,6 +159,8 @@ def test_a_recipient_other_than_the_asker_of_that_ask_is_refused(scene):
     item = scene.item(to={"channel": "link", "asker": "as_eve", "person": "pe_eve"})
     assert check(scene, item).code == "wrong_recipient"
     item = scene.item(to={"channel": "link", "asker": ASKER, "person": "pe_eve"})
+    assert check(scene, item).code == "wrong_recipient"
+    item = scene.item(to={"channel": "link", "asker": "as_eve", "person": PERSON})   # Eve's link, Dana's person
     assert check(scene, item).code == "wrong_recipient"
 
 
@@ -323,6 +326,17 @@ def test_a_quote_in_a_never_out_contour_is_refused(scene):
     assert check(scene, item).code == "policy_contour"
 
 
+def test_a_quote_marked_for_someone_else_is_refused(scene):
+    mark = scene.w.commit("release", "statement.mark", "statement:st_1", {
+        "sha": P.hx(scene.st_content), "contours": ["ct_open"], "receivers": {"circles": [], "people": ["pe_eve"]}})
+    scene.st_mark = mark.hash
+    q = scene.quote()
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
+    pol = S.release_state(scene.w.state()).policy_for(PERSON)
+    item = scene.item(asks=asks, extra_rows=[q], quotes={"0": [q["obj"]["id"]]}, policy=pol)
+    assert check(scene, item).code == "not_a_receiver"
+
+
 def test_a_trip_needs_its_confirmed_record_and_every_listed_trip_comes_along(scene):
     asks = [{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-20"}, "slot": None,
              "topic": None}]
@@ -359,6 +373,13 @@ def test_adjust_only_narrows(scene):
                                    "slot": None, "topic": None}], "about": "owner", "lang": "en"},
                         [{"n": 0, "range": {"from": "2027-01-12", "to": "2027-01-20"}}],
                         S.release_state(scene.w.state()).policy_for(PERSON), {}, TODAY)
+    narrow = {**S.release_state(scene.w.state()).policy_for(PERSON)}
+    narrow["intents"] = {**narrow["intents"], "availability": "free_busy_day"}
+    with pytest.raises(S.Refusal) as e:
+        S.resolve_parts({"asks": [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-13"},
+                                   "slot": None, "topic": None}], "about": "owner", "lang": "en"},
+                        [{"n": 0, "precision": "segments"}], narrow, {}, TODAY)
+    assert e.value.code == "widens_policy"
 
 
 def test_a_change_leaf_rides_only_with_one_card(scene):
@@ -382,7 +403,8 @@ def test_a_change_leaf_rides_only_with_one_card(scene):
 def test_an_unknown_ask_or_auto_item_is_refused(scene):
     item = scene.item()
     assert check(scene, {**item, "ask": "ak_unknown"}).code == "unknown_ask"
-    assert check(scene, {**item, "type": "auto"}).code.startswith("auto")
+    out = check(scene, {**item, "type": "auto"})     # phase 3 is off here: no confirmed device, no switch
+    assert not out.ok and out.code in ("unconfirmed", "auto_off", "bad_item")
 
 
 def test_the_parse_bounds_the_answer(scene):
@@ -444,3 +466,80 @@ def test_widenings_count_for_their_person_and_their_ask_only(scene):
     scene.w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": []})
     scene.w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
     assert S.release_state(scene.w.state()).policy_for(PERSON)["where"] == "none"
+
+
+def auto_item(scene, asks=None, switches=None):
+    asks = asks or [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+                     "topic": None}]
+    return {"type": "auto", "ask": "ak_1", "switches": switches if switches is not None else
+            [r.hash for r in scene.w.state().records["release"] if r.op == "auto_switch.set"],
+            "rows": scene.rows(), "manifest": scene.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"]),
+            "flag": scene.w.flags(PERSON, TODAY, "2027-03-11"), "parse": scene.w.parse(scene.ask_sha, asks),
+            "slot_at": NOW}
+
+
+def auto_scene(scene):
+    scene.w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
+                   {"circle": CIRCLE, "intent": "availability", "on": True})
+    scene.asks["ak_1"]["cred"] = "cd" * 32
+    return S.Ledger(receipts={PERSON: 1})
+
+
+def test_phase3_an_automatic_answer_passes_only_with_every_condition(scene):
+    """§19 phase 3: a verified switch for that circle and template intent, the circle's own precision, a confirmed
+    device, not a first ask, nothing about today, a verified no-flag, fresh slices."""
+    item = auto_item(scene)
+    assert check(scene, item).code == "first_ask" or check(scene, item).code == "unconfirmed"
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    out = check(scene, item, ledger)
+    assert out.ok and out.auto and out.intents == ["availability"], out.code
+    ledger.record(out, NOW)
+    assert S.auto_summary(ledger, NOW - 1000)["sent"][0]["released_days"] == 3
+    assert check(scene, item, ledger).code == "replay"
+    ledger = S.Ledger(receipts={PERSON: 1})
+    assert check(scene, {**item, "switches": []}, ledger).code == "auto_off"
+    assert check(scene, {**item, "flag": None}, ledger).code == "flagged"
+    assert check(scene, auto_item(scene, [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"},
+                                           "slot": None, "topic": None}]), ledger).code == "today"
+    assert check(scene, auto_item(scene, [{"intent": "status", "range": None, "slot": None, "topic": None}]),
+                 ledger).code == "auto_intent"
+    assert check(scene, auto_item(scene, [{"intent": "whereabouts", "range": {"from": "2027-01-12",
+                                                                              "to": "2027-01-14"},
+                                           "slot": None, "topic": None}]), ledger).code == "auto_off"
+    assert check(scene, item, S.Ledger()).code == "first_ask"
+    scene.asks["ak_1"]["cred"] = "ee" * 32
+    assert check(scene, item, ledger).code == "unconfirmed"
+
+
+def test_phase3_off_is_off_and_widenings_do_not_count(scene):
+    ledger = auto_scene(scene)
+    scene.w.commit("release", "policy.widen", f"widen:{PERSON}:availability", {
+        "person": PERSON, "intent": "availability", "contour": None, "precision": "segments", "from_ask": None,
+        "once": False, "void": False})
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {
+        **scene.policy["intents"], "availability": "free_busy_day"}})
+    heads = {"day-signer": scene.w.head("day-signer", heads=scene.rows()[0]["obj"]["heads"]),
+             "desk-export": scene.w.head("desk-export")}
+    out = check(scene, auto_item(scene), ledger, state=scene.state(heads))
+    assert out.ok and "morning" not in out.body   # at the circle's own (day) precision, never the widening
+    scene.w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
+                   {"circle": CIRCLE, "intent": "availability", "on": False})
+    assert check(scene, auto_item(scene), ledger).code in ("auto_off", "older_than_head")
+
+
+def test_phase3_the_daily_summary_is_signed_and_sealed_to_the_audit_key(scene, tmp_path):
+    ledger = auto_scene(scene)
+    out = check(scene, auto_item(scene), ledger)
+    assert out.ok, out.code
+    ledger.record(out, NOW)
+    st = scene.w.state()
+    path = S.publish_summary(str(tmp_path), "desk-gate", scene.w.comp["desk-gate"], st, ledger, NOW - 1000)
+    f = P.dcbor_decode(open(path, "rb").read())
+    assert f["obj"]["k"] == "summary" and f["obj"]["count"] == 1 and f["by"] == "desk-gate"
+    assert f["obj"]["sealed_sha256"] == P.hx(f["sealed"].encode("ascii"))
+    signed = {k: f[k] for k in ("obj", "sig", "by")}
+    assert compkey.verify_obj(signed, "desk-gate", "digest", P.pub_of(scene.w.comp["desk-gate"]))
+    plain = P.dcbor_decode(P.open_sealed(det(f"{scene.w.label}:audit"), "digest", f["sealed"]))
+    assert plain["sent"] == [{"ask": "ak_1", "person": PERSON, "intents": ["availability"], "released_days": 3}]
+    assert PERSON not in repr(f["obj"])                  # who got what stays sealed
