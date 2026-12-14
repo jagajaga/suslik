@@ -135,6 +135,28 @@ memory left to the main instance hold. Each pass is capped (`CONTOUR_LABEL_RUN_U
 quiet when nothing changed. Run it from cron right after `refresh-graph`, and every 10 minutes during the day, so
 that "Suggest my contours" in the apps gets its answer within minutes.
 
+### Circles: the front desk
+
+Circles phases 2 and 3 (people ask the owner's Suslik by link, and every answer is one the owner signs) add five
+services and an edge. None runs on an experimental instance until its own settings switch them on deliberately, with
+`COMPOSE_PROFILES=experimental-circles`. `scripts/stack` takes only `experimental-*` profiles from that setting, and
+only on an experimental instance. The services are desk-gate, desk-core, desk-llm, desk-llm-proxy and desk-egress,
+plus desk-edge. The run-on-demand jobs (desk-export, the day signer, draft-check) stay off: no `up` starts them.
+
+What it costs when on:
+
+- **Memory:** caps of about 1.5 GB in all, with no swap: desk-gate 256 MB, desk-core 512 MB, desk-llm 192 MB,
+  desk-llm-proxy 256 MB, desk-egress 128 MB, desk-edge 64 MB. The kernel takes them first if the machine runs out.
+- **CPU:** caps of 2.75 cores in all.
+- **Disk:** a few MB in this instance's own `DATA_DIR/circles`. Nothing lives in its Memgraph.
+- **Money:** one model call per question that allows it, on `DESK_LLM_API_KEY`. With no key there are no calls.
+
+**The asker host.** public-edge is off here. The machine's own front door terminates TLS for the asker name, which is
+set on the machine only, and proxies it to desk-edge on the loopback (`EXPERIMENTAL_ASKER_PORT`, default 18794).
+desk-edge serves the static page and forces the asker site's headers on `/v1/*`, exactly as public-edge does
+(`stack/public/asker-edge.Caddyfile`). The front door keeps the 7-day access log, without query strings. The gateway
+reaches desk-core on `desk` while the profile is on.
+
 ### Deploying it
 
 The machine never builds an image. The deploy runs from the operator's computer: it reads the `exp-N` release's

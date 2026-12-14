@@ -16,6 +16,46 @@
 #endif
 }
 
+#if module:circles
+# The asker site's routes, the same on public-edge and on an experimental instance's edge (stack/public/asker-edge.Caddyfile)
+(asker_page) {
+	handle /v1/* {
+		reverse_proxy {{DESK_GATE}} {
+			header_down Content-Type application/json
+			header_down X-Content-Type-Options nosniff
+			header_down Content-Security-Policy "sandbox; default-src 'none'"
+			header_down Cache-Control no-store
+			header_down -Service-Worker-Allowed
+			header_down -Server
+		}
+	}
+	@page path / /index.html /style.css /lib.js /words.js /app.js /sw.js
+	handle @page {
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Cross-Origin-Opener-Policy same-origin
+			Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+			Strict-Transport-Security "max-age=31536000"
+			Cache-Control no-cache
+			-Server
+		}
+		root * /srv/asker
+		file_server
+	}
+	handle {
+		respond 404
+	}
+	handle_errors {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		respond `{"error":"down"}` 503
+	}
+}
+#endif
+
 {{SITE_ADDRESSES}} {
 	request_body {
 		max_size 4GB
@@ -86,5 +126,30 @@
 	handle {
 		respond 404
 	}
+}
+#endif
+#if module:circles
+
+# circles: the asker host (the circles design, §9.1, §13). The static, hash-pinned page from the checkout, and /v1/* to
+# desk-gate with the headers forced, so desk-gate can never serve a script on the page's origin. Its access log stays
+# 7 days on a tmpfs, never with a query string (fragments never reach a server); no cookie or referrer is logged.
+{{ASKER_SITE}} {
+	request_body {
+		max_size 64KB
+	}
+	log {
+		output file /var/log/asker/access.log {
+			roll_size 10MiB
+			roll_keep_for 168h
+		}
+		format filter {
+			request>uri regexp [?#].*$ ""
+			request>headers>Cookie delete
+			request>headers>Referer delete
+			request>headers>Authorization delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+	import asker_page
 }
 #endif

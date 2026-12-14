@@ -484,6 +484,16 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("whatsapp-importer/wa_increments.py", "Merger.__init__.stats"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("whatsapp-importer/wa_increments.py", "Merger._chat"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("whatsapp-importer/wa_increments.py", "_MEDIA_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/stack-init.py", "CIRCLES_DIRS"): "file-system names: the front desk's directories under DATA_DIR/circles (circles design §4)",
+    ("scripts/stack-init.py", "CIRCLES_COMPONENTS"): "the front desk's component names, each its own key directory (compose service names)",
+    ("scripts/stack-init.py", "CIRCLES_READERS"): "the front desk's component names that keep a mark (compose service names)",
+    ("scripts/stack-init.py", "CIRCLES_BEARERS"): "file-system names: one bearer file per client and server pair (compose service names)",
+    ("frontdesk/gate.py", "Gate.signed_heads"): "the signers' component names and the head directories they write (circles design §4)",
+    ("frontdesk/gate.py", "ERRORS"): "the gate API's error codes and their HTTP statuses (frontdesk/PROTOCOL.md)",
+    ("stack/public/asker/app.js", "fmtDate"): "Intl.DateTimeFormat's own option names and values",
+    ("stack/public/asker/app.js", "PANELS"): "the page's own element ids",
+    ("stack/public/asker/sw.js", "TEXT"): "interface text shown to the user (i18n output): the notification's title",
+    ("stack/public/asker/words.js", "WORDS"): "interface text shown to the user (i18n output): the asker page's words",
 }
 
 # Fixtures and expected values of the test suites are inputs, not matchers.

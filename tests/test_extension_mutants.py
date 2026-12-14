@@ -394,6 +394,25 @@ def test_shrink_lets_through_only_the_allowed_names(history):
     assert any(f.endswith(f": {module}x") for f in found) and any(f.endswith(f": {profile}x") for f in found), found
 
 
+def test_shrink_lets_each_allowed_name_through_its_own_table_only(history):
+    """An allowed name is allowed in its own table: circles as a job, or a job's name as a module, is still a finding,
+    and so is a near name. The entry holds exactly the names the owner approves, each with its §13 reason."""
+    history.replace("scripts/installer.py", "MODULES: dict[str, dict] = {",
+                    'MODULES: dict[str, dict] = {\n    "circles": {"what": "x", "secrets": [], "requires": []},\n'
+                    '    "desk-dirty": {"what": "x", "secrets": [], "requires": []},')
+    history.append("config/jobs.toml", '\n[jobs.desk-dirty]\nmodule = "core"\nevery = "1h"\nrun = ["true"]\n'
+                   '\n[jobs.circles]\nmodule = "core"\nevery = "1h"\nrun = ["true"]\n')
+    history.replace("stack/compose.yml", 'profiles: ["auth"]', 'profiles: ["auth", "experimental-circles", "experimental-circle"]')
+    found = [f for f in G.shrink_only(history.root) if not f.startswith(G.SKIPPED_PREFIX)]
+    assert sorted(f.split(" ", 1)[0] + " " + f.rsplit(": ", 1)[1] for f in found) == [
+        "config/jobs.toml circles", "scripts/installer.py desk-dirty", "stack/compose.yml experimental-circle"], found
+    assert {t: set(names) for t, names in G.SHRINK_ONLY_ALLOWED.items()} == {
+        G.MODULES_TABLE: {"circles", "federation"},
+        "profiles": {"circles", "experimental-circles", "federation", "experimental-federation"},
+        "jobs": {"desk-dirty", "calendar-horizon"}}
+    assert all("§13" in why for names in G.SHRINK_ONLY_ALLOWED.values() for why in names.values())
+
+
 def test_shrink_catches_a_grown_legacy_part(history):
     history.replace("scripts/backup.py", "LEGACY_PARTS = {", 'LEGACY_PARTS = {\n    "invented": {"legacy": {}},')
     assert any("LEGACY_PARTS" in f and "invented" in f for f in G.shrink_only(history.root))

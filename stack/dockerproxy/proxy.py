@@ -65,8 +65,9 @@ DENY_READS = re.compile(
     r"^/(secrets|configs|swarm|nodes|services|tasks|plugins|session|grpc)(/|$)")
 CONTAINER_VERBS = {"start", "stop", "kill", "restart", "wait", "attach", "resize", "rename"}
 ALLOWED_CAPS = {"NET_BIND_SERVICE", "CAP_NET_BIND_SERVICE"}
-# The bridge options stack/compose.yml sets (egress: members cannot reach each other).
-NETWORK_OPTIONS = {"com.docker.network.bridge.enable_icc"}
+# The bridge options stack/compose.yml sets (egress: members cannot reach each other; the front desk's networks: no
+# address of the host on them). Both only take a path away.
+NETWORK_OPTIONS = {"com.docker.network.bridge.enable_icc", "com.docker.network.bridge.inhibit_ipv4"}
 
 # The connector sandbox (docs/modules/connectors.md): a container on
 # `<project>_cx-sandbox`, or one labelled as a connector run, must have exactly this shape. The

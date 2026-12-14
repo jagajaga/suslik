@@ -356,7 +356,7 @@ def test_only_the_two_proxies_publish_ports():
         assert port.startswith("${EDGE_BIND:-127.0.0.1}:"), port
     pub = SERVICES["public-edge"]
     assert pub["ports"] == ["${PUBLIC_HTTP_BIND:-80}:80", "${PUBLIC_HTTPS_BIND:-443}:443"]
-    assert pub["profiles"] == ["public"] and pub["networks"] == ["public", "desk-public"]
+    assert pub["profiles"] == ["public"] and set(pub["networks"]) == {"public", "desk-public"}
     assert pub["image"] == SERVICES["edge"]["image"] and pub["cap_drop"] == ["ALL"] and pub["cap_add"] == ["NET_BIND_SERVICE"]
     assert pub["restart"] == "unless-stopped"
     assert STACK["networks"]["public"].get("internal") is not True
@@ -689,7 +689,8 @@ def test_networks_are_split():
     nets = STACK["networks"]
     assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik",
                                                                               "connect", "cx-sandbox", "modules", "contacts",
-                                                                              "addonmail", "desk", "desk-public"}
+                                                                              "addonmail", "desk", "desk-public",
+                                                                              "desk-core", "desk-llm"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
     assert members("gateway") == {"openclaw-gateway", "edge"}             # the proxy and nothing else
@@ -1050,7 +1051,7 @@ def test_the_embedder_starts_unless_the_machine_is_too_small(tmp_path):
 def test_the_suslik_gateway_sits_on_its_own_networks_and_publishes_nothing():
     svc = SERVICES["suslik-gateway"]
     assert svc["profiles"] == ["suslik"] and "ports" not in svc
-    assert set(svc["networks"]) == {"suslik", "public", "connect"}
+    assert set(svc["networks"]) == {"suslik", "public", "connect", "desk"}
     assert svc["networks"]["suslik"]["ipv4_address"] == "${STACK_NET:-10.213.7}.162"
     assert STACK["networks"]["suslik"]["internal"] is True
     assert not STACK["networks"]["public"].get("internal")
@@ -1235,7 +1236,7 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
         assert flag in flags, flag
     assert svcs["memgraph"]["volumes"] == ["${EXPERIMENTAL_OF_DATA_DIR:?}/memgraph/data/snapshots:/var/lib/memgraph/snapshots:ro"]
     assert svcs["suslik-gateway"]["environment"]["SUSLIK_APP_CHANNEL"] == "experimental"
-    assert set(piece) == {"services", "x-off"} and f"`{EXPERIMENTAL}`" in SUSLIK_DOC and _example_value(EXPERIMENTAL) == ""
+    assert set(piece) == {"services", "x-off", "x-circles"} and f"`{EXPERIMENTAL}`" in SUSLIK_DOC and _example_value(EXPERIMENTAL) == ""
 
 
 def test_the_front_door_reaches_its_upstreams_on_its_own_network_under_the_names_it_proxies_to():
@@ -1696,7 +1697,10 @@ def test_circles_one_writer_per_directory_and_the_assistant_sees_none_of_it():
         for m in _mounts(name):
             if "/circles/" in m.split(":")[0] and not m.endswith(":ro"):
                 writes.setdefault(m.split(":")[0].split("/circles/")[1], set()).add(name)
-    assert writes == {"core": {"suslik-gateway"}, "defs": {"suslik-gateway"}, "labels": {"contour-label"}}
+    phase1 = {"core": {"suslik-gateway"}, "defs": {"suslik-gateway"}, "labels": {"contour-label"}}
+    assert {k: v for k, v in writes.items() if k in phase1} == phase1
+    # the front desk's: one writer each (test_the_front_desk_has_one_writer_per_directory)
+    assert all(len(v) == 1 for v in writes.values()), writes
     assert not [m for m in _mounts("openclaw-gateway") if "circles" in m]
     assert all(m.endswith(":ro") for m in _mounts("graph-tools") if "circles" in m)
     lab = SERVICES["contour-label"]
@@ -1746,7 +1750,7 @@ def test_federation_is_on_desk_and_desk_public_only_and_binds_each_listener_to_i
 
 def test_desk_egress_is_the_only_new_service_on_egress_and_serves_federation_only_with_its_bearer():
     egr = SERVICES["desk-egress"]
-    assert egr["profiles"] == ["circles"] and set(egr["networks"]) == {"desk-public", "egress"}
+    assert egr["profiles"] == ["circles"] and set(egr["networks"]) == {"desk-public", "desk-llm", "egress"}
     cmd = egr["command"][-1]
     assert "--static" in cmd and "--control" not in cmd
     assert "if [ -s /keys/desk-egress-federation/bearer ]; then" in cmd and "--allow federation \"*\"" in cmd
@@ -1760,7 +1764,9 @@ def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_pa
     import subprocess
     import sys
     cmd = SERVICES["desk-egress"]["command"][-1].replace("$$", "$")
-    cmd = cmd.replace("/keys/desk-egress-federation", str(tmp_path / "keys"))
+    cmd = cmd.replace("/keys/desk-egress-federation", str(tmp_path / "keys")).replace("/bearers/", f"{tmp_path}/bearers/")
+    (tmp_path / "bearers" / "desk-llm-proxy").mkdir(parents=True)
+    (tmp_path / "bearers" / "desk-llm-proxy" / "bearer").write_text("l" * 48)
     cmd = cmd.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
     cmd = cmd.replace("${STACK_NET:-10.213.7}", "10.213.7")
     sys.path.insert(0, os.path.join(ROOT, "stack", "cxegress"))
@@ -1768,10 +1774,12 @@ def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_pa
 
     def argv():
         out = subprocess.run(["sh", "-c", cmd, "sh"], capture_output=True, text=True, check=True,
-                             env={"PATH": os.environ["PATH"], "CX_EGRESS_REFUSE": ""}).stdout
+                             env={"PATH": os.environ["PATH"], "CX_EGRESS_REFUSE": "", "DESK_PUSH_HOSTS": "",
+                                  "DESK_LLM_HOST": "api.example.com"}).stdout
         return proxy.parse_args(out.splitlines())
 
-    assert argv().bearer == [] and argv().max_tunnels == []
+    without = argv()
+    assert "federation" not in {name for name, _ in without.bearer} and without.max_tunnels == []
     (tmp_path / "keys").mkdir()
     (tmp_path / "keys" / "bearer").write_text("b" * 48)
     args = argv()
@@ -1779,7 +1787,8 @@ def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_pa
     caps = {name: int(n) for name, n in args.max_tunnels}
     assert set(caps) == {"federation"}
     p = proxy.StaticProxy(proxy.static_clients(args.bearer, args.allow), args.stack_net, max_tunnels=caps)
-    assert set(p._bearers) == {"federation"} and p._grants["federation"].max_tunnels == caps["federation"]
+    assert "federation" in p._bearers and p._grants["federation"].max_tunnels == caps["federation"]
+    assert all(p._grants[name].max_tunnels == proxy.MAX_TUNNELS for name in p._bearers if name != "federation")
 
 
 def test_federation_dirs_and_bearers_are_made_once_with_the_module_on(tmp_path, monkeypatch):
@@ -1818,7 +1827,7 @@ def test_federation_gets_its_own_name_or_a_path_and_only_json_without_script():
     site = render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="fed.alex.example")
     assert "fed.alex.example {" in site.splitlines() and "{{" not in site
     own = site[site.index("fed.alex.example {"):]
-    assert "reverse_proxy 10.213.7.236:8460" in own and "respond 404" in own and "suslik-gateway" not in own
+    assert "reverse_proxy 10.213.7.237:8460" in own and "respond 404" in own and "suslik-gateway" not in own
     main = site[:site.index("fed.alex.example {")]
     assert "handle /federation/v1/*" not in main
     path = render({"suslik", "federation"})
@@ -1830,7 +1839,7 @@ def test_federation_gets_its_own_name_or_a_path_and_only_json_without_script():
                      "Content-Security-Policy \"sandbox; default-src 'none'\"", "-Service-Worker-Allowed", "max_size 64KB"):
             assert want in block, want
     assert "federation" not in render({"suslik", "federation"}, PUBLIC_EDGE_MODE="setup")
-    assert "10.77.3.236:8460" in render({"suslik", "federation"}, STACK_NET="10.77.3")
+    assert "10.77.3.237:8460" in render({"suslik", "federation"}, STACK_NET="10.77.3")
     with pytest.raises(ValueError):
         render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="fed.example/../x")
     # the setup page's own render passes no modules
@@ -1856,3 +1865,249 @@ def test_the_experimental_federation_edge_routes_exactly_as_public_edges_federat
                       if line.strip()]
     assert norm(block(site, "handle /federation/v1/*")) == norm(block(edge, "handle /federation/v1/*"))
     assert "respond 404" in block(edge, ":8080") and "auto_https off" in edge and "admin off" in edge
+
+
+# -- circles: the front desk (the circles design, jagajaga/suslik#94, §4, §13, §16.2) -----------------------------------
+
+DESK_SERVICES = ("desk-gate", "desk-core", "desk-llm", "desk-llm-proxy", "desk-egress")
+DESK_JOBS = ("desk-export", "day-signer", "draft-check")
+
+
+def _desk_nets(name):
+    nets = SERVICES[name].get("networks") or {}
+    return set(nets) if isinstance(nets, (dict, list)) else set()
+
+
+def test_desk_llm_has_exactly_one_mount_and_one_network_and_writes_nothing():
+    llm = SERVICES["desk-llm"]
+    assert llm["volumes"] == ["${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy:/bearer:ro"]
+    assert _desk_nets("desk-llm") == {"desk-llm"} and llm["user"] == "65534:65534"
+    assert "env_file" not in llm and not any(k in llm["environment"] for k in ("NEO4J_PASSWORD", "DESK_LLM_API_KEY"))
+    assert init.WORLD_READABLE_BEARERS == ("desk-llm-desk-llm-proxy",)
+
+
+def test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk():
+    readers = [n for n, s in SERVICES.items()
+               if any("desk-llm.env" in (e["path"] if isinstance(e, dict) else e) for e in s.get("env_file", []))]
+    assert readers == ["desk-llm-proxy"]
+    assert init.SCOPES["desk-llm"] == ["DESK_LLM_API_KEY"] and init.SCOPE_SERVICES["desk-llm"] == ["desk-llm-proxy"]
+    for name in DESK_SERVICES + DESK_JOBS:
+        if name != "desk-llm-proxy":
+            assert "env_file" not in SERVICES[name], name
+    assert "DESK_LLM_API_KEY" not in open(os.path.join(ROOT, "secrets.template.env"), encoding="utf-8").read()
+    assert not any("DESK_LLM_API_KEY" in keys for scope, keys in init.SCOPES.items() if scope != "desk-llm")
+
+
+def test_desk_gate_mounts_no_store_of_owner_data():
+    targets = [m.split(":")[1] for m in _mounts("desk-gate")]
+    for never in ("/circles/core", "/circles/desk", "/circles/desk-open", "/circles/release", "/circles/days",
+                  "/circles/log/changes", "/circles/log/content", "/circles/log", "/circles/check-in",
+                  "/circles/check-out", "/circles/calendar", "/circles/labels"):
+        assert never not in targets, never
+    assert all(m.endswith(":ro") for m in _mounts("desk-gate") if "/log/" in m or "/anchor" in m)
+    assert _desk_nets("desk-gate") == {"desk-public", "desk-core"}
+
+
+def test_desk_core_is_on_no_graph_egress_suslik_or_public_network_and_reads_the_release_store_read_only():
+    assert _desk_nets("desk-core") == {"desk", "desk-core", "desk-llm"}
+    assert "${DATA_DIR}/circles/release:/circles/release:ro" in _mounts("desk-core")
+    assert "${DATA_DIR}/circles/days:/circles/days:ro" in _mounts("desk-core")
+
+
+def test_of_the_new_services_only_the_jobs_hold_the_graph_and_only_desk_egress_reaches_out():
+    for name in DESK_SERVICES:
+        env = SERVICES[name].get("environment") or {}
+        assert "NEO4J_PASSWORD" not in env and "graph" not in _desk_nets(name), name
+        assert ("egress" in _desk_nets(name)) == (name == "desk-egress"), name
+    for name in ("desk-export", "draft-check"):
+        assert SERVICES[name]["environment"]["NEO4J_PASSWORD"].startswith("${NEO4J_PASSWORD")
+        assert _desk_nets(name) == {"graph"}
+    signer = SERVICES["day-signer"]
+    assert signer["network_mode"] == "none" and "networks" not in signer and "NEO4J_PASSWORD" not in signer["environment"]
+
+
+def test_no_new_service_writes_the_anchor_and_every_front_desk_directory_has_one_writer():
+    writers = {}
+    for name in SERVICES:
+        for m in _mounts(name):
+            src = m.split(":")[0]
+            if "/circles/" in src and not m.endswith(":ro"):
+                writers.setdefault(src.split("/circles/", 1)[1], set()).add(name)
+    assert not any(k == "anchor" or k.startswith("anchor/") for k in writers)
+    assert all(len(w) == 1 for w in writers.values()), writers
+    assert writers["log"] == {"desk-core"} and writers["queue"] == {"desk-gate"}
+    assert writers["release"] == {"desk-export"} and writers["days"] == {"day-signer"}
+    assert writers["check-out"] == {"draft-check"} and writers["check-in"] == {"desk-core"}
+
+
+def test_every_new_service_is_hardened():
+    for name in DESK_SERVICES + DESK_JOBS:
+        svc = SERVICES[name]
+        assert svc["read_only"] is True and svc["cap_drop"] == ["ALL"] and "cap_add" not in svc, name
+        assert "ports" not in svc and svc["security_opt"] == ["no-new-privileges:true"], name
+        assert svc["mem_limit"] == svc["memswap_limit"] and "cpus" in svc and svc["pids_limit"] <= 256, name
+        assert all("noexec" in t for t in svc.get("tmpfs", []) if t.startswith("/tmp")) or name == "desk-egress", name
+        if name in DESK_SERVICES:
+            assert svc["profiles"] == ["circles"] and svc["restart"] == "unless-stopped" and svc["healthcheck"]["test"]
+        else:
+            assert svc["profiles"] == ["jobs"] and svc["healthcheck"] == {"disable": True} and "restart" not in svc
+        if name != "desk-llm":
+            assert svc["user"] == "${PUID:-1000}:${PGID:-1000}", name
+
+
+def test_the_four_desk_networks_sit_in_the_free_224_27_with_their_members():
+    nets = STACK["networks"]
+    for name, sub in (("desk", ".224/29"), ("desk-public", ".232/29"), ("desk-core", ".240/29"), ("desk-llm", ".248/29")):
+        assert nets[name]["internal"] is True and nets[name]["ipam"]["config"][0]["subnet"] == "${STACK_NET:-10.213.7}" + sub
+        # no address of the host on them: a host service on every address would answer the front desk there
+        assert nets[name]["driver_opts"] == {"com.docker.network.bridge.inhibit_ipv4": "true"}, name
+        assert "gateway" not in nets[name]["ipam"]["config"][0], name
+    members = lambda net: {n for n, s in SERVICES.items() if net in (s.get("networks") or [])}  # noqa: E731
+    assert members("desk") == {"suslik-gateway", "desk-core", "federation"}            # federation: phase 4
+    assert members("desk-public") == {"public-edge", "desk-gate", "desk-egress", "federation"}
+    assert members("desk-core") == {"desk-gate", "desk-core"}
+    assert members("desk-llm") == {"desk-core", "desk-llm", "desk-llm-proxy", "desk-egress"}
+
+
+def test_desk_egress_gives_each_client_its_own_bearer_and_hosts():
+    eg = SERVICES["desk-egress"]
+    cmd = eg["command"][2]
+    assert "--static" in cmd and "--control" not in cmd
+    assert "--bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy $$DESK_LLM_HOST" in cmd
+    assert "--bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS" in cmd
+    assert eg["environment"]["DESK_PUSH_HOSTS"] == "${DESK_PUSH_HOSTS:-}"            # a setting, empty by default
+    assert {"${DATA_DIR}/circles/keys/desk-gate-desk-egress:/bearers/desk-gate:ro",
+            "${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro",
+            # federation's (phase 4): its client exists only while module federation has made the bearer
+            "${DATA_DIR}/circles/keys/desk-egress-federation:/keys/desk-egress-federation:ro"} == {m for m in _mounts("desk-egress") if m.startswith("${DATA_DIR}")}
+
+
+def _asker(**kw):
+    return init.public_caddyfile({"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io", "SUSLIK_FALLBACK_NAME": "203-0-113-7.nip.io",
+                                  "PUBLIC_EDGE_MODE": "full", "SUSLIK_TLS": "acme", "ASKER_PUBLIC_NAME": "ask.example.org",
+                                  **kw.pop("values", {})}, **kw)
+
+
+def _snippet(text):
+    start = text.index("(asker_page) {")
+    lines = []
+    for line in text[start:].splitlines():
+        lines.append(line)
+        if line == "}":
+            return "\n".join(lines)
+
+
+def test_the_asker_site_comes_with_circles_and_a_name_and_forces_its_headers():
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    assert "ask.example.org {" in on.splitlines() and "{{" not in on
+    snip = _snippet(on)
+    for want in ("header_down Content-Type application/json", "header_down X-Content-Type-Options nosniff",
+                 "header_down Content-Security-Policy \"sandbox; default-src 'none'\"",
+                 "header_down -Service-Worker-Allowed", "reverse_proxy desk-gate:8790", "root * /srv/asker"):
+        assert want in snip, want
+    assert "script-src 'self'" in snip and "unsafe" not in snip
+    # the access log: 7 days on the tmpfs, no query string, no cookie
+    assert "roll_keep_for 168h" in on and "/var/log/asker/access.log" in on and "request>uri regexp [?#].*$ \"\"" in on
+    assert "request>headers>Cookie delete" in on
+    assert "tmpfs" in SERVICES["public-edge"] and SERVICES["public-edge"]["tmpfs"][0].startswith("/var/log/asker:")
+    assert "./stack/public/asker:/srv/asker:ro" in SERVICES["public-edge"]["volumes"]
+    # off: no module, no name, the setup mode (scripts/setup_boot.py passes no modules), and no fallback name for it
+    for off in (_asker(), _asker(modules=frozenset({"suslik"})), _asker(modules=frozenset({"suslik", "circles"}),
+                                                                         values={"ASKER_PUBLIC_NAME": ""}),
+                _asker(modules=frozenset({"suslik", "circles"}), values={"PUBLIC_EDGE_MODE": "setup"})):
+        assert "asker" not in off and "desk-gate" not in off
+    assert "ask.example.org, " not in on and "nip.io {" not in on.replace("203-0-113-7.nip.io {", "")
+    ext = _asker(modules=frozenset({"suslik", "circles"}), values={"SUSLIK_TLS": "external",
+                                                                    "SUSLIK_PUBLIC_NAME": "suslik.tail1.ts.net",
+                                                                    "SUSLIK_FALLBACK_NAME": ""})
+    assert "http://ask.example.org {" in ext.splitlines()
+    with pytest.raises(ValueError):
+        _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": "203-0-113-7.sslip.io"})
+    # what desk-gate refuses to start with, the edge refuses to serve (frontdesk/gate.py HOST_RE): nothing normalised
+    for bad in ("a b", "https://ask.example.org", "ask.example.org:443", "ask.example.org/v1", "Ask.Example.Org",
+                "ask.example.org."):
+        with pytest.raises(ValueError):
+            _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": bad})
+
+
+def test_an_experimental_edge_serves_the_same_asker_routes():
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    edge = open(os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile"), encoding="utf-8").read()
+    assert _snippet(edge) == _snippet(on)
+    assert "auto_https off" in edge and ":8080 {" in edge and "import asker_page" in edge
+
+
+def test_the_front_desk_directories_keys_and_bearers(tmp_path, monkeypatch):
+    owners = {}
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.normpath(p), (u, g)))
+    init.make_circles_dirs(str(tmp_path), 1000, 1001)                    # phase 1's (labels/), made on every run
+    owners.clear()
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    c = tmp_path / "circles"
+    mode = lambda p: oct(os.stat(p).st_mode & 0o777)  # noqa: E731
+    assert mode(c / "desk") == mode(c / "desk-open") == mode(c / "queue") == mode(c / "keys" / "desk-gate") == "0o700"
+    bearers = {b: (c / "keys" / b / "bearer").read_text() for b in init.CIRCLES_BEARERS}
+    assert all(len(t) >= 43 for t in bearers.values()) and len(set(bearers.values())) == len(bearers)
+    assert mode(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer") == "0o644"
+    assert mode(c / "keys" / "desk-gate-desk-core" / "bearer") == "0o600"
+    assert (tmp_path / "suslik" / "keys" / "desk-core.token").read_text() == bearers["gateway-desk-core"]
+    assert all(v == (1000, 1001) for v in owners.values())
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    assert {b: (c / "keys" / b / "bearer").read_text() for b in init.CIRCLES_BEARERS} == bearers
+    # every bind source a front-desk service mounts exists after it, so Docker never makes one as root
+    for name in DESK_SERVICES + DESK_JOBS:
+        for m in _mounts(name):
+            src = m.split(":")[0]
+            if src.startswith("${DATA_DIR}/circles/"):
+                assert (c / src[len("${DATA_DIR}/circles/"):]).is_dir(), (name, src)
+
+
+def test_circles_refuses_where_it_may_not_run():
+    good = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "off"}
+    get = lambda d: lambda k, default="": d.get(k, default)  # noqa: E731
+    assert init.circles_refusals(get(good), {"suslik", "circles"}, "27.3.1") == []
+    assert init.circles_refusals(get({}), {"suslik"}, "") == []                       # off: nothing to refuse
+    assert init.circles_refusals(get(good), {"circles"}, "27.3.1") == ["circles needs module suslik"]
+    assert init.circles_refusals(get({**good, "STACK_LAYOUT": "legacy"}), {"suslik", "circles"}, "27.3.1")
+    assert init.circles_refusals(get({**good, "GATEWAY_GOOGLE_ACTIONS": "on"}), {"suslik", "circles"}, "27.3.1")
+    for v, ok in (("26.0.0", True), ("25.0.5", True), ("25.0.4", False), ("23.0.11", True), ("24.0.9", False),
+                  ("23.0.10", False), ("29.1.3", True), ("", False), ("garbage", False)):
+        assert init.docker_dns_safe(v) is ok, v
+        assert bool(init.circles_refusals(get(good), {"suslik", "circles"}, v)) is not ok, v
+
+
+def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(tmp_path):
+    piece = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
+    for name in DESK_SERVICES:
+        assert piece[name]["profiles"] == ["experimental-circles"] and piece[name]["oom_score_adj"] == 1000, name
+    for name in DESK_JOBS:
+        assert name not in piece                                         # `jobs`: never started by up
+    edge = piece["desk-edge"]
+    assert edge["profiles"] == ["experimental-circles"] and edge["ports"] == ["127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"]
+    assert edge["read_only"] is True and edge["cap_drop"] == ["ALL"] and edge["mem_limit"] == edge["memswap_limit"]
+    assert edge["image"] == SERVICES["public-edge"]["image"] and set(edge["networks"]) == {"desk-public", "public"}
+    text = open(os.path.join(ROOT, "stack", "optional", "suslik", f"{EXPERIMENTAL}.yml"), encoding="utf-8").read()
+    assert "1.5 GB" in text and "Circles" in open(os.path.join(ROOT, "docs", "CHANNELS.md"), encoding="utf-8").read()
+    # scripts/stack: the experimental-* profiles of COMPOSE_PROFILES, only on an experimental instance
+    own = {k: str(tmp_path / k.lower()) for k in ("DATA_DIR", "STATE_DIR", "OPENCLAW_CONFIG_DIR", "SETUP_STATE_DIR")}
+    exp = {"MODULES": "suslik", "EXPERIMENTAL_OF_DATA_DIR": str(tmp_path / "main"), "EXPERIMENTAL_OF_ASSISTANT_DIR":
+           str(tmp_path / "main-home"), "COMPOSE_PROJECT_NAME": "suslik-exp", "STACK_NET": "10.214.9",
+           "EXPERIMENTAL_GATEWAY_PORT": "18793", **own}
+    rc, out = _stack(tmp_path, exp, "profiles")
+    assert rc == 0 and "experimental-circles" not in out.split()
+    rc, out = _stack(tmp_path, {**exp, "COMPOSE_PROFILES": "experimental-circles,jobs,circles"}, "profiles")
+    assert rc == 0 and "experimental-circles" in out.split() and "jobs" not in out.split()
+    rc, out = _stack(tmp_path, {"MODULES": "suslik", "COMPOSE_PROFILES": "experimental-circles"}, "profiles")
+    assert rc == 0 and "experimental-circles" not in out.split()
+
+
+def test_the_asker_page_is_hash_pinned():
+    import subprocess
+    import sys
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "asker_page.py"), "--check"], capture_output=True,
+                       text=True)
+    assert r.returncode == 0, r.stderr
+    html = open(os.path.join(ROOT, "stack", "public", "asker", "index.html"), encoding="utf-8").read()
+    assert html.count('integrity="sha256-') == 4 and "<script>" not in html and "style=" not in html
+    assert "http" not in html.replace("http-equiv", "")                          # no third-party anything

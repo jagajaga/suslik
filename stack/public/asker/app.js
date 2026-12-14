@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The asker page (the circles design, §7.1 and §9.1). Static and hash-pinned: every word is in words.js, and the page
+// takes only enums, ids and owner-signed objects from /v1/*, which it verifies itself (lib.js) against the approver
+// chain from the genesis fingerprint its invite link pinned. It never labels text as the owner's unless that check
+// passed.
+import * as L from "./lib.js";
+import { WORDS, fill, pickLang } from "./words.js";
+
+const MAX = 1000;
+const KEY = "suslik-asker-v1";
+const lang = pickLang(navigator.languages || [navigator.language]);
+const W = WORDS[lang];
+const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const $ = (id) => document.getElementById(id);
+
+// ── what this browser keeps: the pin, the invite, its passkey's public key, its own questions ──
+function load() {
+  try {
+    return JSON.parse(localStorage.getItem(KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+function save(s) {
+  localStorage.setItem(KEY, JSON.stringify(s));
+}
+let store = load();
+
+let ownerName = "";
+let holdingText = "";
+let chain = null;
+let revoked = new Set();
+let session = null;
+let pinState = "ok";            // ok | none (never saw a fragment) | reset (a link with another fingerprint)
+
+function owner() {
+  return ownerName || W.owner_fallback;
+}
+function say(key, vars = {}) {
+  return fill(W[key], { owner: owner(), max: MAX, tz, ...vars });
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function fmtDate(ms) {
+  return new Intl.DateTimeFormat(navigator.language || lang, { weekday: "short", day: "numeric", month: "short", hour: "2-digit",
+                                         minute: "2-digit" }).format(new Date(ms));
+}
+
+async function api(method, path, body) {
+  let r;
+  try {
+    r = await fetch(path, { method, credentials: "same-origin", cache: "no-store",
+                            headers: body ? { "Content-Type": "application/json" } : {},
+                            body: body ? JSON.stringify(body) : undefined });
+  } catch {
+    return { status: 0, doc: null };
+  }
+  let doc = null;
+  if ((r.headers.get("Content-Type") || "").startsWith("application/json")) {
+    try {
+      doc = await r.json();
+    } catch {
+      doc = null;
+    }
+  }
+  return { status: r.status, doc };
+}
+
+function show(id, text) {
+  const e = $(id);
+  e.hidden = !text;
+  if (text) e.querySelector("p").textContent = text;
+}
+
+// ── the invite link ──
+function takeFragment() {
+  const inv = L.parseInvite(location.hash);
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  if (!inv) {
+    if (!store.fingerprint) pinState = "none";
+    return;
+  }
+  if (store.fingerprint && store.fingerprint !== inv.fingerprint) {
+    // never silently replace the pin: the owner must confirm the reset, and a fresh passkey follows
+    pinState = "reset";
+    store.pendingInvite = inv;
+    save(store);
+    return;
+  }
+  store.fingerprint = inv.fingerprint;
+  store.asker = inv.asker;
+  if (!store.usedTokens?.includes(inv.token)) store.invite = inv.token;
+  save(store);
+}
+
+// ── what the gate serves to verify with ──
+async function loadChain() {
+  const { status, doc } = await api("GET", "/v1/approvers");
+  if (status !== 200 || !doc) return false;
+  try {
+    const g = L.unb64u(doc.genesis);
+    const c = await L.replayApprovers(g, doc.records || []);
+    if (store.fingerprint && c.fingerprint !== store.fingerprint) {
+      chain = null;
+      return true;
+    }
+    chain = store.fingerprint ? c : null;
+    if (chain) {
+      revoked = await L.directRevocations(doc.narrowed, chain);
+      const seen = store.minSeq?.[chain.fingerprint] || 0;
+      if (chain.seq < seen) chain = null;              // revocations cut off: nothing verifies
+      else {
+        store.minSeq = { ...(store.minSeq || {}), [chain.fingerprint]: chain.seq };
+        save(store);
+      }
+    }
+    for (const pf of doc.words || []) {
+      if (!chain || (await L.verifyOwnerSigned(pf, chain, revoked)) !== "") continue;
+      const b = pf.leaf.body || {};
+      if (pf.leaf.op === "owner.name" && typeof b.name === "string" && b.name.length <= 80) ownerName = b.name;
+      if (pf.leaf.op === "wording.set" && b.lang === lang && typeof b.templates?.holding === "string")
+        holdingText = b.templates.holding;
+    }
+    store.vapid = doc.vapid || null;
+    return true;
+  } catch {
+    chain = null;
+    return true;
+  }
+}
+
+// ── passkeys ──
+function passkeysWork() {
+  return !!(window.PublicKeyCredential && navigator.credentials?.create);
+}
+
+function credJSON(c) {
+  return {
+    id: c.id,
+    attestationObject: c.response.attestationObject ? L.b64u(new Uint8Array(c.response.attestationObject)) : undefined,
+    authenticatorData: c.response.authenticatorData ? L.b64u(new Uint8Array(c.response.authenticatorData)) : undefined,
+    clientDataJSON: L.b64u(new Uint8Array(c.response.clientDataJSON)),
+    signature: c.response.signature ? L.b64u(new Uint8Array(c.response.signature)) : undefined,
+  };
+}
+
+async function register() {
+  const token = store.invite || store.pendingInvite?.token;
+  const opt = await api("POST", "/v1/webauthn/register/options", { invite: token });
+  if (opt.status !== 200) return fail(opt.status === 0 ? "down" : "link_dead");
+  let c;
+  try {
+    c = await navigator.credentials.create({ publicKey: {
+      challenge: L.unb64u(opt.doc.nonce), rp: { id: opt.doc.rp_id, name: "Suslik" },
+      user: { id: L.unb64u(opt.doc.user_id), name: `Suslik ${ownerName || ""}`.trim(), displayName: "Suslik" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
+      attestation: "none", timeout: 120000 } });
+  } catch {
+    return fail("cancelled");
+  }
+  const pub = L.sec1FromSpki(c.response.getPublicKey());
+  const r = await api("POST", "/v1/webauthn/register", { invite: token, nonce: opt.doc.nonce, ...credJSON(c) });
+  if (r.status !== 200) return fail(r.status === 0 ? "down" : "link_dead");
+  if (store.pendingInvite) {
+    store.fingerprint = store.pendingInvite.fingerprint;
+    store.asker = store.pendingInvite.asker;
+    delete store.pendingInvite;
+    store.history = [];
+    pinState = "ok";
+  }
+  store.credId = c.id;
+  store.credPub = L.b64u(pub);
+  store.usedTokens = [...(store.usedTokens || []), token].slice(-8);
+  delete store.invite;
+  save(store);
+  await start();
+}
+
+async function signIn() {
+  const opt = await api("POST", "/v1/webauthn/login/options", { x: 1 });
+  if (opt.status !== 200) return fail(opt.status === 0 ? "down" : "link_dead");
+  let c;
+  try {
+    c = await navigator.credentials.get({ publicKey: { challenge: L.unb64u(opt.doc.nonce), rpId: opt.doc.rp_id,
+                                                         userVerification: "required", timeout: 120000 } });
+  } catch {
+    return fail("cancelled");
+  }
+  const r = await api("POST", "/v1/webauthn/login", { nonce: opt.doc.nonce, ...credJSON(c) });
+  if (r.status !== 200) return fail(r.status === 0 ? "down" : "link_dead");
+  if (store.credId !== c.id) {
+    store.credId = c.id;                    // a synced passkey: its public key is not here, so no code on this one
+    delete store.credPub;
+    save(store);
+  }
+  await start();
+}
+
+async function assertion(kind, objSha256) {
+  const opt = await api("POST", kind === "ask" ? "/v1/asks/options" : "/v1/push/options", { x: 1 });
+  if (opt.status !== 200) return { error: opt.status === 429 ? "rate" : opt.status === 0 ? "down" : "error" };
+  const chal = await L.webauthnChallenge(opt.doc.gate_nonce, opt.doc.ts, objSha256);
+  let c;
+  try {
+    c = await navigator.credentials.get({ publicKey: {
+      challenge: chal, rpId: location.hostname, userVerification: "required", timeout: 120000,
+      allowCredentials: store.credId ? [{ type: "public-key", id: L.unb64u(store.credId) }] : [] } });
+  } catch {
+    return { error: "cancelled" };
+  }
+  const j = credJSON(c);
+  return { assertion: { cred: c.id, authenticatorData: j.authenticatorData, clientDataJSON: j.clientDataJSON,
+                        signature: j.signature, gate_nonce: opt.doc.gate_nonce, ts: opt.doc.ts } };
+}
+
+// ── asking ──
+async function send() {
+  const text = $("question").value.normalize("NFC").trim();
+  if (!text) return;
+  if (text.length > MAX) return fail("too_long");
+  const ask = { text, owner_only: $("no-ai").checked, lang, tz };
+  const h = await L.askSha256(ask);
+  $("send").disabled = true;
+  $("send").textContent = W.sending;
+  try {
+    const a = await assertion("ask", h);
+    if (a.error) return fail(a.error);
+    const r = await api("POST", "/v1/asks", { ask, assertion: a.assertion });
+    if (r.status !== 200) {
+      const why = r.doc?.error;
+      return fail(why === "too_long" ? "too_long" : why === "busy" ? "busy" : r.status === 0 ? "down" : "error");
+    }
+    store.history = [...(store.history || []), { id: r.doc.ask, ask, h, at: Date.now() }].slice(-100);
+    save(store);
+    $("question").value = "";
+    count();
+    show("message", "");
+    show("holding", holdingText ? fill(holdingText, { owner: owner() }) : say("holding"));
+    await refresh();
+  } finally {
+    $("send").disabled = false;
+    $("send").textContent = W.send;
+  }
+}
+
+// A dead link and a front desk that can't be reached end the page: their words alone, with no owner name (§9.1).
+const FINAL = new Set(["link_dead", "down"]);
+// The page's panels, each shown by the state it belongs to.
+const PANELS = ["signin", "ask", "device", "history", "nopasskey", "reset", "newdevice", "notify-box"];
+function fail(key) {
+  if (FINAL.has(key)) {
+    for (const id of PANELS) $(id).hidden = true;
+    document.querySelector("h1").hidden = true;
+  }
+  show("message", say(key));
+}
+
+function count() {
+  const n = $("question").value.length;
+  $("counter").textContent = say("counter", { n });
+  $("counter").classList.toggle("warn", n > MAX);
+}
+
+// ── states ──
+async function renderAsk(item) {
+  const mine = (store.history || []).find((x) => x.id === item.id || x.h === item.ask_sha256);
+  const card = el("section", "card");
+  if (mine) {
+    card.append(el("p", "label", W.you_asked), el("p", "q", mine.ask.text));
+  }
+  if (item.state === "answered") {
+    let why = "missing";
+    if (chain && store.asker && pinState !== "none")
+      why = await L.verifyAnswer(item.answer, { chain, askSha256: item.ask_sha256, asker: store.asker,
+                                                minSeq: store.minSeq?.[chain.fingerprint] || 0, revoked });
+    if (why === "") {
+      const box = el("div", "answer");
+      box.append(el("p", "label", say("from_owner")), el("p", "a", item.answer.body.text),
+                 el("p", "state", say("answered", { date: fmtDate(item.answered_at),
+                                                      date2: fmtDate(item.visible_until) })));
+      card.append(box);
+      if (mine && !mine.answer) {
+        mine.answer = { text: item.answer.body.text, at: item.answered_at };
+        save(store);
+      }
+    } else {
+      card.append(el("p", "state", pinState === "none" ? W.new_device : W.unchecked));
+    }
+  } else if (item.state === "closed") {
+    card.append(el("p", "state", W.closed));
+  } else if (item.state === "waiting") {
+    card.append(el("p", "state", say("waiting")), el("p", "state", say("no_answer_by",
+                                                                       { date: fmtDate(item.no_answer_after) })));
+  } else {
+    card.append(el("p", "state", holdingText ? fill(holdingText, { owner: owner() }) : say("sent")));
+  }
+  return card;
+}
+
+async function refresh() {
+  const { status, doc } = await api("GET", "/v1/asks");
+  if (status !== 200) return;
+  const list = $("asks");
+  const cards = await Promise.all((doc.asks || []).slice().reverse().map(renderAsk));
+  // answers this browser verified before, now past the gate's 7 days, stay in its own history
+  const shown = new Set((doc.asks || []).map((a) => a.id));
+  for (const old of (store.history || []).slice().reverse()) {
+    if (shown.has(old.id) || !old.answer) continue;
+    const card = el("section", "card");
+    const box = el("div", "answer");
+    box.append(el("p", "label", say("from_owner")), el("p", "a", old.answer.text));
+    card.append(el("p", "label", W.you_asked), el("p", "q", old.ask.text), box);
+    cards.push(card);
+  }
+  list.replaceChildren(...cards);
+  $("history").hidden = cards.length === 0;
+}
+
+async function device() {
+  const box = $("device");
+  if (session.device === "confirmed") {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const { doc } = await api("GET", "/v1/nonce");
+  const pf = doc?.nonce;
+  const p = box.querySelector("p");
+  const code = $("code");
+  code.hidden = true;
+  $("code-why").hidden = true;
+  p.textContent = say("confirm_wait");
+  if (!pf || !chain) return;
+  if ((await L.verifyOwnerSigned(pf, chain, revoked)) !== "") return;
+  const b = pf.leaf.body || {};
+  if (!store.credPub) {
+    p.textContent = W.storage_lost;
+    return;
+  }
+  const mine = L.hex(await L.sha256(L.unb64u(store.credPub)));
+  if (b.asker !== store.asker || b.cred_sha256 !== mine) return;
+  const digits = await L.confirmationCode(L.unb64u(store.credPub), store.asker, b.nonce);
+  p.textContent = say("confirm_code");
+  code.textContent = `${digits.slice(0, 3)} ${digits.slice(3)}`;
+  code.hidden = false;
+  $("code-why").textContent = say("confirm_why");
+  $("code-why").hidden = false;
+}
+
+async function notifyOptIn() {
+  try {
+    const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: L.unb64u(store.vapid) });
+    const j = sub.toJSON();
+    const s = { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth };
+    const a = await assertion("push", await L.dhash(s));
+    if (a.error) return fail(a.error);
+    const r = await api("POST", "/v1/push", { subscription: s, assertion: a.assertion });
+    $("notify-state").textContent = r.status === 200 ? W.notify_on : W.notify_off;
+    $("notify-state").hidden = false;
+    $("notify").hidden = r.status === 200;
+  } catch {
+    $("notify-state").textContent = W.notify_off;
+    $("notify-state").hidden = false;
+  }
+}
+
+// ── the page ──
+function words() {
+  document.documentElement.lang = lang;
+  document.title = W.title;
+  for (const e of document.querySelectorAll("[data-w]")) e.textContent = say(e.dataset.w);
+  $("question").placeholder = W.placeholder;
+  $("question").maxLength = MAX + 200;
+}
+
+async function start() {
+  words();
+  for (const id of PANELS) $(id).hidden = true;
+  if (pinState === "reset") {
+    $("reset").hidden = false;
+    return;
+  }
+  if (!passkeysWork()) {
+    $("nopasskey").hidden = false;
+    if (/Android/i.test(navigator.userAgent)) {
+      const a = $("android");
+      a.href = `intent://${location.host}/#Intent;scheme=https;package=com.android.chrome;end`;
+      a.hidden = false;
+    }
+    return;
+  }
+  const s = await api("GET", "/v1/session");
+  if (s.status === 0 || s.status >= 500) return fail("down");
+  session = s.status === 200 ? s.doc : null;
+  if (pinState === "none") $("newdevice").hidden = false;
+  if (!session) {
+    $("signin").hidden = false;
+    $("create").hidden = !store.invite;
+    $("create-why").hidden = !store.invite;
+    $("login").hidden = !!store.invite;
+    return;
+  }
+  if (store.asker && session.asker !== store.asker) {
+    store.asker = session.asker;            // the gate's word only picks which history to show; answers still check
+    save(store);
+  }
+  $("ask").hidden = false;
+  $("question").focus();
+  await device();
+  await refresh();
+  if (store.vapid && "serviceWorker" in navigator && "PushManager" in window) $("notify-box").hidden = false;
+}
+
+async function main() {
+  words();
+  takeFragment();
+  const ok = await loadChain();
+  words();
+  if (!ok) return fail("down");
+  $("question").addEventListener("input", count);
+  $("send").addEventListener("click", send);
+  $("create").addEventListener("click", register);
+  $("login").addEventListener("click", signIn);
+  $("reset-go").addEventListener("click", register);
+  $("notify").addEventListener("click", notifyOptIn);
+  count();
+  await start();
+  setInterval(() => session && refresh(), 30000);
+}
+
+main();

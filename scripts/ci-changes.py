@@ -57,7 +57,8 @@ under tests/setup-e2e/ (its page job drives
 the page with that harness), and for the server's files the page
 is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
 The harness job runs for tests/setup-e2e/ and what the harness reads: the page's sources (setup/), the release
-assets script and the server's package.json.
+assets script and the server's package.json; and for the asker page's tests (tests/asker-page/), which use its
+Playwright: the page (stack/public/asker/) and the front desk (frontdesk/).
 A pull request's unit tests run on the newest Python only, unless it changes the locked requirements
 (PYTHON_FILES: what resolves differently per interpreter); every push to main runs both. (Both ran on
 every pull request that changed code: twice the unit jobs, for a difference main still catches.) Stdlib only.
@@ -101,7 +102,10 @@ COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env", "connectors/eng
                     "tests/test_cx_sandbox_live.py", "tests/fixtures/connectors/hostile/")
 GO_PREFIXES = ("telegram-backup/tools/",)
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
-HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json")
+# The asker page's tests (tests/asker-page) use the harness's Playwright and run in the same job: the page, the gate
+# it talks to (frontdesk/) and the tests themselves.
+HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json",
+                    "tests/asker-page/", "stack/public/asker/", "frontdesk/")
 # The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:
 # a page module pictures the screens it draws, a file with no pixels of its own pictures only the smoke screens, and
 # anything else (the look, the layout, the shared UI, the build, the suite itself, a file not listed) every screen.

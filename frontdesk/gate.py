@@ -1,0 +1,1286 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-gate: the front desk's public process (docs/CIRCLES.md §7.1, §7.2, §7.3, §9.1, §14.2; PROTOCOL.md §12, §13).
+
+It sits on `desk-public` (behind the edge, which serves the static asker page and forces the headers of §9.1 on every
+/v1/* answer) and `desk-core`. It holds no names and no store of owner data: opaque ids, passkey public keys, asks and
+answers in transit until `ask_ttl`, push subscriptions, and its own released-dates ledger.
+
+What it does, and nothing else:
+  - passkeys: register (consuming an invite token only once the passkey exists) and sign in, ES256 only, user verified,
+    RP ID exactly the asker host; a `__Host-` session cookie;
+  - asks: a per-ask passkey assertion over PROTOCOL.md §7's challenge; one holding reply for every authenticated ask,
+    2 s plus up to 1 s of jitter after it arrived, whatever happens next; states on its own clock (sent, then waiting,
+    then closed at ask_ttl plus a random offset within a slot) unless a verified answer is delivered first;
+  - the queue to desk-core (at most QUEUE_CAP asks waiting while desk-core is down), and outbound items polled from it;
+  - before anything leaves: its own checks (the direct narrowing path, the recipient, the ask's hash, the approver
+    signature at the current head) and then the senders' check (frontdesk/sender.py `check_outbound`); delivery at
+    the next slot; a signed receipt and a ledger row per delivered answer;
+  - GET /v1/approvers for the page to verify answers; the confirmation nonce relay; opt-in, content-free Web Push
+    through desk-egress to the push hosts a setting names; POST /v1/narrow, the owner's direct narrowing path.
+
+Its logs carry a route, a status and a duration: never a body, a question, an answer, a name, a token or a query.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import json
+import os
+import random
+import re
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+import unicodedata
+import urllib.parse
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+import chains as CH
+import proto as P
+import webauthn as W
+
+try:                                    # fd-release's senders' checks (docs/CIRCLES.md §7.1 step 9)
+    import sender as SENDER
+except ImportError:                     # not there: nothing leaves (fail closed)
+    SENDER = None
+
+READER = "desk-gate"
+GATE_CHAINS = ("approvers", "askers", "release")      # what it mounts; never `changes` (§4)
+HOLD_S, JITTER_S = 2.0, 1.0             # the holding reply: 2 s plus up to 1 s, for every authenticated ask
+SENT_FOR_S = 120                        # "sent" becomes "waiting" after this, on the gate's clock alone
+SLOT_S = 1800                           # delivery slots: every 30 minutes, at a random offset inside the slot (§7.3)
+MIN_AFTER_ASK_S = 600                   # never sooner than 10 minutes after the ask
+VISIBLE_S = 7 * 86400                   # a delivered answer stays 7 days after delivery
+INVITE_TTL_MS = 7 * 86400 * 1000        # an invite is valid 7 days unless its record says less
+QUEUE_CAP = 1000                        # asks waiting for desk-core while it is down
+MAX_TEXT = 1000
+MAX_BODY = 64 * 1024
+CHALLENGE_TTL_S = 300
+SESSION_S = 30 * 86400
+NONCE_AFTER_REGISTER_S = 7 * 86400
+RATE_WINDOW_S, RATE_MAX = 600, 120      # one fixed limit per session, above every budget: it reveals no policy
+COOKIE = "__Host-desk"
+NARROW_OPS = frozenset({"asker.revoke", "approver.revoke", "auto_switch.set", "stop.all", "heads.min", "asks.undo"})
+LANG_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}")
+TZ_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}")
+ID_RE = re.compile(r"[A-Za-z0-9_\-:.]{1,80}")
+# The asker host (ASKER_PUBLIC_NAME): a bare DNS name of two labels or more, lowercase. No scheme, port, path or
+# trailing dot: it is the passkeys' RP ID exactly, and the origin is https:// and it, nothing else.
+HOST_RE = re.compile(r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z")
+
+
+def now_s() -> float:
+    return time.time()
+
+
+def log(msg: str) -> None:
+    print(f"desk-gate: {msg}", file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------------------------------------------- settings
+
+@dataclass
+class Config:
+    circles_dir: str = "/circles"
+    queue_dir: str = "/circles/queue"
+    key_dir: str = "/circles/keys/desk-gate"
+    rp_id: str = ""                     # the asker host: the passkeys' RP ID, exactly
+    origin: str = ""                    # https://<asker host>, exactly
+    core_url: str = ""                  # desk-core on `desk-core`
+    core_bearer: str = ""
+    egress: str = ""                    # desk-egress host:port
+    egress_bearer: str = ""
+    push_hosts: list = field(default_factory=list)
+    ask_ttl_s: int = 7 * 86400
+    listen: str = "0.0.0.0:8790"
+
+    @classmethod
+    def from_env(cls, env=os.environ) -> "Config":
+        def read(path: str) -> str:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    return f.read().strip()
+            except OSError:
+                return ""
+        host = env.get("DESK_ASKER_HOST", "").strip()
+        host = host if HOST_RE.match(host) else ""
+        return cls(circles_dir=env.get("CIRCLES_DIR", "/circles"),
+                   queue_dir=env.get("DESK_QUEUE_DIR", "/circles/queue"),
+                   key_dir=env.get("DESK_KEY_DIR", "/circles/keys/desk-gate"),
+                   rp_id=host, origin=f"https://{host}" if host else "",
+                   core_url=env.get("DESK_CORE_URL", ""), core_bearer=read(env.get("DESK_CORE_BEARER_FILE", "")),
+                   egress=env.get("DESK_EGRESS", ""), egress_bearer=read(env.get("DESK_EGRESS_BEARER_FILE", "")),
+                   push_hosts=[h for h in env.get("DESK_PUSH_HOSTS", "").replace(",", " ").split() if h],
+                   ask_ttl_s=int(float(env.get("DESK_ASK_TTL_DAYS", "7")) * 86400),
+                   listen=env.get("DESK_GATE_LISTEN", "0.0.0.0:8790"))
+
+
+def host_matches(host: str, patterns: list[str]) -> bool:
+    """A push endpoint's host against the setting: exact, or one or more labels under a `*.` entry."""
+    host = host.lower().rstrip(".")
+    for p in patterns:
+        p = p.lower().rstrip(".")
+        if p.startswith("*.") and host.endswith(p[1:]) and len(host) > len(p) - 1:
+            return True
+        if host == p:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------------------------------- its own key
+
+def load_or_make_key(key_dir: str, name: str = "key.pem"):
+    path = os.path.join(key_dir, name)
+    try:
+        with open(path, "rb") as f:
+            return serialization.load_pem_private_key(f.read(), None)
+    except FileNotFoundError:
+        k = ec.generate_private_key(ec.SECP256R1())
+        CH.write_atomic(path, k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption()), mode=0o600)
+        return k
+
+
+def publish_key(circles_dir: str, key) -> None:
+    path = os.path.join(circles_dir, "pub", READER, "key.pub")
+    pub = P.pub_of(key)
+    try:
+        with open(path, encoding="ascii") as f:
+            if f.read().strip() == pub:
+                return
+    except (FileNotFoundError, UnicodeDecodeError):
+        pass
+    CH.write_atomic(path, pub.encode())
+
+
+# ---------------------------------------------------------------------------------------------------- what it reads
+
+def page_form(env: dict, leaf: dict, index: int, path: list, sig: str) -> dict:
+    """What a party that must not see the envelope gets (PROTOCOL.md §3): C instead of the envelope."""
+    return {"C": P.commitment(env).hex(), "key": env["key"], "op": env["op"],
+            "heads_approvers": env["heads"]["approvers"], "leaf": leaf, "index": index, "path": path, "sig": sig}
+
+
+@dataclass
+class View:
+    """The chains as this reader verified them, folded into what the gate needs. Ids and keys only."""
+    state: CH.State | None = None
+    error: str = ""
+    marks_ok: bool = False
+    invites: dict = field(default_factory=dict)        # token_sha256 -> {asker, person, expires_ms, rec}
+    persons: dict = field(default_factory=dict)        # asker -> person
+    revoked_askers: set = field(default_factory=set)
+    revoked_creds: set = field(default_factory=set)    # credential key hashes
+    known_creds: dict = field(default_factory=dict)    # cred key hash -> asker (pending or confirmed)
+    confirmed: set = field(default_factory=set)        # cred key hashes the owner confirmed
+    pending_askers: set = field(default_factory=set)   # askers with a registered device (their invite is used)
+    words: list = field(default_factory=list)          # page forms of owner.name and wording.set
+    lifted: set = field(default_factory=set)           # leaf hashes of narrowings an in-chain lift.stop names
+    nonces: dict = field(default_factory=dict)         # cred key hash -> (asker, page form of asker.nonce)
+    sig: tuple = ()
+
+
+def fold(st: CH.State) -> View:
+    v = View(state=st)
+    for rec in st.records["askers"]:
+        b, op = rec.body, rec.op
+        asker = b.get("asker")
+        if not isinstance(asker, str):
+            continue
+        cred = b.get("cred_sha256")
+        if op == "asker.invite":
+            tok = b.get("token_sha256")
+            if isinstance(tok, str) and len(tok) == 64:
+                exp = b.get("expires_at")
+                exp = min(exp, rec.env["ts"] + INVITE_TTL_MS) if isinstance(exp, int) and not isinstance(exp, bool) \
+                    else rec.env["ts"] + INVITE_TTL_MS
+                v.invites[tok] = {"asker": asker, "person": b.get("person"), "expires_ms": exp, "rec": rec.hash}
+            if isinstance(b.get("person"), str):
+                v.persons[asker] = b["person"]
+            v.revoked_askers.discard(asker)             # a re-invite after a revoke starts the person again
+        elif op in ("asker.pending", "asker.confirm"):
+            if isinstance(cred, str):
+                v.known_creds[cred] = asker
+                if op == "asker.confirm":
+                    v.confirmed.add(cred)
+            v.pending_askers.add(asker)
+        elif op == "asker.nonce":
+            if isinstance(cred, str) and isinstance(b.get("nonce"), str):
+                v.nonces[cred] = (asker, page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
+        elif op == "asker.revoke":
+            if isinstance(cred, str):
+                v.revoked_creds.add(cred)
+            else:
+                v.revoked_askers.add(asker)
+                for tok, inv in list(v.invites.items()):
+                    if inv["asker"] == asker:
+                        del v.invites[tok]
+        elif op == "asker.suspend":
+            (v.revoked_askers.add if b.get("on") is not False else v.revoked_askers.discard)(asker)
+    newest_name = None
+    wording = {}
+    for rec in st.records["release"]:
+        if rec.op == "owner.name":
+            newest_name = rec
+        elif rec.op == "wording.set":
+            wording[rec.body.get("lang")] = rec
+        elif rec.op == "lift.stop":
+            # it names the stop's record (desk-core appended the narrowing) or, for one that only ever travelled
+            # on the direct path, the narrowing's own leaf hash
+            named = rec.body.get("stop")
+            seq = st.positions["release"].get(named) if isinstance(named, str) else None
+            if seq:
+                v.lifted.add(P.leaf_hash(st.records["release"][seq - 1].leaf).hex())
+            elif isinstance(named, str):
+                v.lifted.add(named)
+    for rec in ([newest_name] if newest_name else []) + list(wording.values()):
+        v.words.append(page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
+    return v
+
+
+def _dir_sig(circles_dir: str) -> tuple:
+    out = []
+    for sub in ("anchor", *(os.path.join("log", c) for c in GATE_CHAINS)):
+        try:
+            s = os.stat(os.path.join(circles_dir, sub))
+            out.append((s.st_mtime_ns, s.st_ino, len(os.listdir(os.path.join(circles_dir, sub)))))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+# ---------------------------------------------------------------------------------------------------- the store
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS creds (cred_id TEXT PRIMARY KEY, cred TEXT NOT NULL, asker TEXT NOT NULL,
+  pub TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS invites_used (token_sha256 TEXT PRIMARY KEY, asker TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (id_sha256 TEXT PRIMARY KEY, asker TEXT NOT NULL, cred_id TEXT NOT NULL,
+  expires REAL NOT NULL, hits TEXT NOT NULL DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, asker TEXT NOT NULL, cred TEXT NOT NULL,
+  ask_sha256 TEXT NOT NULL, ask TEXT, assertion TEXT, received REAL NOT NULL, close_at REAL NOT NULL,
+  queued INTEGER NOT NULL DEFAULT 1, deliver_at REAL, delivered INTEGER NOT NULL DEFAULT 0, answer TEXT,
+  visible_until REAL);
+CREATE TABLE IF NOT EXISTS inbound (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, item TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, asker TEXT NOT NULL,
+  dates TEXT NOT NULL, released_days INTEGER NOT NULL, at REAL NOT NULL, receipt TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS push (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, sub TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
+  at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
+"""
+
+
+class Store:
+    def __init__(self, path: str):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA secure_delete=ON")
+        self.db.executescript(SCHEMA)
+        self.lock = threading.RLock()
+
+    def q(self, sql: str, args=()) -> list:
+        with self.lock:
+            return self.db.execute(sql, args).fetchall()
+
+    def one(self, sql: str, args=()):
+        rows = self.q(sql, args)
+        return rows[0] if rows else None
+
+    def kv(self, k: str, default: str = "") -> str:
+        r = self.one("SELECT v FROM kv WHERE k=?", (k,))
+        return r[0] if r else default
+
+    def set_kv(self, k: str, v: str) -> None:
+        self.q("INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)", (k, v))
+
+
+# ---------------------------------------------------------------------------------------------------- the gate
+
+class Refuse(Exception):
+    """An outbound item that must not leave; `why` is a short fixed code for the log."""
+
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
+
+
+def body_sha256(text: str) -> str:
+    """What a decision binds a body by (PROTOCOL.md §10): dhash({"text": T}) over the canonical body."""
+    return P.dhash({"text": text})
+
+
+def released_dates(rows: list) -> list[str]:
+    """The days an answer releases, from the signed rows it renders from (day rows and trips' ranges)."""
+    import datetime
+    out = set()
+    for r in rows or []:
+        obj = (r or {}).get("obj") or {}
+        if obj.get("k") == "day" and isinstance(obj.get("date"), str):
+            out.add(obj["date"])
+        elif obj.get("k") == "trip" and isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str):
+            try:
+                d, end = datetime.date.fromisoformat(obj["from"]), datetime.date.fromisoformat(obj["to"])
+            except ValueError:
+                continue
+            n = 0
+            while d <= end and n < 400:
+                out.add(d.isoformat())
+                d += datetime.timedelta(days=1)
+                n += 1
+    return sorted(out)
+
+
+class Gate:
+    def __init__(self, cfg: Config, clock=now_s, rand=None, sender=None, core=None, push=None):
+        self.cfg = cfg
+        self.clock = clock
+        self.rand = rand or random.SystemRandom()
+        self.sender = sender if sender is not None else (self.module_sender if SENDER else None)
+        self.store = Store(os.path.join(cfg.queue_dir, "gate.db"))
+        self.key = load_or_make_key(cfg.key_dir)
+        self.vapid = load_or_make_key(cfg.key_dir, "vapid.pem")
+        publish_key(cfg.circles_dir, self.key)
+        self._view = View(error="not read yet")
+        self._view_lock = threading.Lock()
+        self._challenges: dict[str, dict] = {}
+        self._chal_lock = threading.Lock()
+        self.core = core or CoreClient(cfg.core_url, cfg.core_bearer)
+        self.push = push or Pusher(cfg, self.vapid)
+        self.stop = threading.Event()
+
+    # ── the chains ──
+    def view(self) -> View:
+        sig = _dir_sig(self.cfg.circles_dir)
+        with self._view_lock:
+            if self._view.sig == sig and sig:
+                return self._view
+            try:
+                st = CH.verify(self.cfg.circles_dir, chains=GATE_CHAINS)
+                marks = CH.check_marks(self.cfg.circles_dir, READER, st, chains=GATE_CHAINS)
+                v = fold(st)
+                v.marks_ok = all(x == "ok" for x in marks.values())
+                if v.marks_ok:
+                    self._sign_mark(st)
+            except (CH.ChainError, P.ProtoError, OSError) as e:
+                v = View(error=type(e).__name__)
+                log(f"chains refused: {type(e).__name__}")
+            v.sig = sig
+            self._view = v
+            return v
+
+    def _sign_mark(self, st: CH.State) -> None:
+        mark = {"v": 1, "k": "mark", "reader": READER, "seqs": {c: st.seq(c) for c in GATE_CHAINS},
+                "heads": {c: st.heads[c] for c in GATE_CHAINS}, "at": int(self.clock() * 1000)}
+        signed = {"obj": mark, "sig": P.component_sign(self.key, READER, "mark", mark), "by": READER}
+        CH.write_atomic(os.path.join(self.cfg.circles_dir, "marks", READER, "mark.cbor"), P.dcbor(signed))
+
+    # ── challenges (in memory: a restart only voids ceremonies in flight) ──
+    def challenge(self, kind: str, size: int = 16, **bind) -> dict:
+        """A one-use nonce: 16 bytes for an ask's or a subscription's gate_nonce (PROTOCOL.md §7), 32 for a passkey
+        ceremony, where it is the WebAuthn challenge itself."""
+        nonce = P.b64u(os.urandom(size))
+        ts = int(self.clock() * 1000)
+        with self._chal_lock:
+            now = self.clock()
+            for k in [k for k, c in self._challenges.items() if c["exp"] < now]:
+                del self._challenges[k]
+            if len(self._challenges) > 100_000:
+                raise Refuse("busy")
+            self._challenges[nonce] = {"kind": kind, "ts": ts, "exp": now + CHALLENGE_TTL_S, **bind}
+        return {"nonce": nonce, "ts": ts}
+
+    def take_challenge(self, nonce, kind: str) -> dict | None:
+        if not isinstance(nonce, str):
+            return None
+        with self._chal_lock:
+            c = self._challenges.pop(nonce, None)
+        if c is None or c["kind"] != kind or c["exp"] < self.clock():
+            return None
+        return c
+
+    # ── invites and passkeys ──
+    def invite(self, token_b64u) -> dict | None:
+        """The invite record a token opens, if it is still usable (not used, not expired, not revoked)."""
+        try:
+            tok = P.unb64u(token_b64u)
+        except (P.ProtoError, TypeError):
+            return None
+        if len(tok) != 16:
+            return None
+        h = hashlib.sha256(tok).hexdigest()
+        v = self.view()
+        inv = v.invites.get(h)
+        if inv is None or inv["asker"] in v.revoked_askers or inv["expires_ms"] < self.clock() * 1000:
+            return None
+        if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (h,)):
+            return None
+        return {**inv, "token_sha256": h}
+
+    def register(self, body: dict) -> tuple[str, str]:
+        """A new passkey for an invite. Returns (session cookie value, asker id)."""
+        v = self.view()
+        inv = self.invite(body.get("invite")) if v.state is not None else None
+        c = self.take_challenge(body.get("nonce"), "register")
+        if inv is None or c is None or c.get("token_sha256") != (inv or {}).get("token_sha256"):
+            raise Refuse("link")
+        try:
+            cred_id, sec1 = W.verify_registration(P.unb64u(body.get("attestationObject", "")),
+                                                  P.unb64u(body.get("clientDataJSON", "")),
+                                                  P.unb64u(body["nonce"]), self.cfg.origin, self.cfg.rp_id)
+        except (W.WebAuthnError, P.ProtoError, TypeError, KeyError) as e:
+            raise Refuse("passkey") from e
+        cid, cred = P.b64u(cred_id), W.cred_sha256(sec1)
+        with self.store.lock:
+            if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (inv["token_sha256"],)) or \
+                    self.store.one("SELECT 1 FROM creds WHERE cred_id=?", (cid,)):
+                raise Refuse("link")
+            self.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at) VALUES(?,?,?,?,?)",
+                         (cid, cred, inv["asker"], P.b64u(sec1), self.clock()))
+            # consumed only now that the passkey exists (§9.1 point 4)
+            self.store.q("INSERT INTO invites_used(token_sha256, asker, at) VALUES(?,?,?)",
+                         (inv["token_sha256"], inv["asker"], self.clock()))
+            self.enqueue("register", {"type": "register", "asker": inv["asker"], "cred": cred,
+                                      "cred_pub": P.b64u(sec1), "invite": inv["rec"]})
+        return self.new_session(inv["asker"], cid), inv["asker"]
+
+    def login(self, body: dict) -> tuple[str, str]:
+        c = self.take_challenge(body.get("nonce"), "login")
+        row = self.store.one("SELECT asker, pub, cred FROM creds WHERE cred_id=?", (body.get("id"),)) \
+            if isinstance(body.get("id"), str) else None
+        v = self.view()
+        if c is None or row is None or v.state is None:
+            raise Refuse("link")
+        asker, pub, cred = row
+        if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):
+            raise Refuse("link")
+        try:
+            W.verify_assertion(P.unb64u(pub), P.unb64u(body.get("authenticatorData", "")),
+                               P.unb64u(body.get("clientDataJSON", "")), P.unb64u(body.get("signature", "")),
+                               P.unb64u(body["nonce"]), self.cfg.origin, self.cfg.rp_id)
+        except (W.WebAuthnError, P.ProtoError, TypeError) as e:
+            raise Refuse("link") from e
+        return self.new_session(asker, body["id"]), asker
+
+    def new_session(self, asker: str, cred_id: str) -> str:
+        tok = secrets.token_urlsafe(32)
+        self.store.q("INSERT INTO sessions(id_sha256, asker, cred_id, expires) VALUES(?,?,?,?)",
+                     (hashlib.sha256(tok.encode()).hexdigest(), asker, cred_id, self.clock() + SESSION_S))
+        return tok
+
+    def session(self, cookie_value: str | None) -> dict | None:
+        if not cookie_value:
+            return None
+        h = hashlib.sha256(cookie_value.encode()).hexdigest()
+        row = self.store.one("SELECT asker, cred_id, expires, hits FROM sessions WHERE id_sha256=?", (h,))
+        if row is None or row[2] < self.clock():
+            return None
+        cred = self.store.one("SELECT cred FROM creds WHERE cred_id=?", (row[1],))
+        v = self.view()
+        if cred is None or v.state is None or row[0] in v.revoked_askers or cred[0] in v.revoked_creds or \
+                self.narrowed_out(row[0], cred[0]):
+            return None
+        return {"id": h, "asker": row[0], "cred_id": row[1], "cred": cred[0], "hits": json.loads(row[3])}
+
+    def rate_ok(self, sess: dict) -> bool:
+        now = self.clock()
+        hits = [t for t in sess["hits"] if t > now - RATE_WINDOW_S]
+        if len(hits) >= RATE_MAX:
+            return False
+        hits.append(now)
+        self.store.q("UPDATE sessions SET hits=? WHERE id_sha256=?", (json.dumps(hits), sess["id"]))
+        return True
+
+    def check_assertion(self, sess: dict, a: dict, kind: str, obj_sha256: str) -> None:
+        """A per-request passkey assertion over H(gate_nonce ‖ ts ‖ obj_sha256), from this session's own device."""
+        if not isinstance(a, dict):
+            raise Refuse("assertion")
+        c = self.take_challenge(a.get("gate_nonce"), kind)
+        if c is None or c.get("session") != sess["id"] or a.get("ts") != c["ts"] or a.get("cred") != sess["cred_id"]:
+            raise Refuse("assertion")
+        pub = self.store.one("SELECT pub FROM creds WHERE cred_id=?", (sess["cred_id"],))[0]
+        try:
+            chal = P.webauthn_challenge(a["gate_nonce"], a["ts"], obj_sha256)
+            W.verify_assertion(P.unb64u(pub), P.unb64u(a.get("authenticatorData", "")),
+                               P.unb64u(a.get("clientDataJSON", "")), P.unb64u(a.get("signature", "")),
+                               chal, self.cfg.origin, self.cfg.rp_id)
+        except (W.WebAuthnError, P.ProtoError, TypeError, KeyError) as e:
+            raise Refuse("assertion") from e
+
+    # ── asks ──
+    def ask(self, sess: dict, body: dict) -> dict:
+        ask = body.get("ask")
+        if not isinstance(ask, dict) or set(ask) != P.ASK_KEYS:
+            raise Refuse("ask")
+        text = ask.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise Refuse("ask")
+        if len(text) > MAX_TEXT:
+            raise Refuse("too_long")
+        if unicodedata.normalize("NFC", text) != text or not isinstance(ask.get("owner_only"), bool) \
+                or not isinstance(ask.get("lang"), str) or not LANG_RE.fullmatch(ask["lang"]) \
+                or not isinstance(ask.get("tz"), str) or len(ask["tz"]) > 64 or not TZ_RE.fullmatch(ask["tz"]):
+            raise Refuse("ask")
+        h = P.ask_sha256(ask)
+        self.check_assertion(sess, body.get("assertion"), "ask", h)
+        with self.store.lock:
+            waiting = self.store.one("SELECT COUNT(*) FROM inbound WHERE kind='ask'")[0]
+            if waiting >= QUEUE_CAP:
+                raise Refuse("busy")
+            now = self.clock()
+            ask_id = "ak_" + secrets.token_hex(12)
+            close_at = now + self.cfg.ask_ttl_s + self.rand.uniform(0, SLOT_S)
+            self.store.q("INSERT INTO asks(id, asker, cred, ask_sha256, ask, assertion, received, close_at) "
+                         "VALUES(?,?,?,?,?,?,?,?)", (ask_id, sess["asker"], sess["cred"], h, json.dumps(ask),
+                                                     json.dumps(body["assertion"]), now, close_at))
+            self.enqueue("ask", {"type": "ask", "ask_id": ask_id, "asker": sess["asker"], "ask": ask,
+                                 "assertion": body["assertion"], "received_at": int(now * 1000)})
+        return {"state": "sent", "ask": ask_id}
+
+    def asks(self, sess: dict) -> list[dict]:
+        now = self.clock()
+        out = []
+        for (ask_id, h, received, close_at, deliver_at, delivered, answer, visible_until) in self.store.q(
+                "SELECT id, ask_sha256, received, close_at, deliver_at, delivered, answer, visible_until FROM asks "
+                "WHERE asker=? ORDER BY received", (sess["asker"],)):
+            item = {"id": ask_id, "ask_sha256": h, "received_at": int(received * 1000),
+                    "no_answer_after": int((received + self.cfg.ask_ttl_s) * 1000)}
+            if delivered and deliver_at <= now:
+                item.update(state="answered", answer=json.loads(answer), answered_at=int(deliver_at * 1000),
+                            visible_until=int(visible_until * 1000))
+            elif now >= close_at:
+                item["state"] = "closed"
+            elif now >= received + SENT_FOR_S:
+                item["state"] = "waiting"
+            else:
+                item["state"] = "sent"
+            out.append(item)
+        return out
+
+    # ── the queue to desk-core ──
+    def enqueue(self, kind: str, item: dict) -> None:
+        self.store.q("INSERT INTO inbound(kind, item) VALUES(?, ?)", (kind, json.dumps(item)))
+
+    def push_inbound(self) -> int:
+        """Send what waits for desk-core, oldest first; stops at the first failure (desk-core down)."""
+        sent = 0
+        for seq, kind, item in self.store.q("SELECT seq, kind, item FROM inbound ORDER BY seq LIMIT 50"):
+            if not self.core.inbound(json.loads(item)):
+                break
+            self.store.q("DELETE FROM inbound WHERE seq=?", (seq,))
+            if kind == "ask":
+                self.store.q("UPDATE asks SET queued=0 WHERE id=?", (json.loads(item)["ask_id"],))
+            sent += 1
+        return sent
+
+    def poll_outbound(self, wait_s: float = 25) -> int:
+        cursor = self.store.kv("outbound_cursor", "")
+        got = self.core.outbound(cursor, wait_s)
+        if got is None:
+            return 0
+        items, new_cursor = got
+        for item in items:
+            try:
+                self.handle_outbound(item)
+            except Refuse as r:
+                log(f"outbound refused: {r.why}")
+            except Exception as e:                       # one bad item never stops the queue
+                log(f"outbound item failed: {type(e).__name__}")
+        if isinstance(new_cursor, str):
+            self.store.set_kv("outbound_cursor", new_cursor)
+        return len(items)
+
+    def handle_outbound(self, item: dict) -> None:
+        kind = (item or {}).get("type")
+        if kind == "answer":
+            self.accept_answer(item)
+        elif kind == "close":
+            # the owner's Deny, Later or a hold: drop the question's text; the page still sees "waiting" until the
+            # gate's own close, so a "no" looks the same as every other outcome (§7.2)
+            self.store.q("UPDATE asks SET ask=NULL, assertion=NULL WHERE id=?", (item.get("ask"),))
+        elif kind == "nonce":
+            self.relay_nonce(item.get("signed"))
+        elif kind == "narrow":
+            self.narrow(item.get("signed"), forward=False)
+        else:
+            raise Refuse("unknown item")
+
+    # ── the direct narrowing path (§8.2) ──
+    def _verify_owner(self, signed, ops: frozenset | None = None) -> list[tuple[dict, dict]]:
+        """An approver-signed envelope {env, leaves, sig}: each leaf checked against a key valid at this reader's
+        current approvers head and not revoked on the narrowing path. Returns [(leaf item, page form)]."""
+        v = self.view()
+        if v.state is None or not isinstance(signed, dict):
+            raise Refuse("unsigned")
+        env, leaves, sig = signed.get("env"), signed.get("leaves"), signed.get("sig")
+        try:
+            P.check_env(env)
+        except P.ProtoError as e:
+            raise Refuse("envelope") from e
+        if not isinstance(leaves, list) or not leaves or len(leaves) > 16:
+            raise Refuse("envelope")
+        key = env["key"]
+        if not v.state.key_valid(key) or key in self.narrow_revoked_keys():
+            raise Refuse("key")
+        pub = v.state.approvers[key].pub
+        out = []
+        for it in leaves:
+            if not isinstance(it, dict):
+                raise Refuse("envelope")
+            leaf = it.get("leaf")
+            if not isinstance(leaf, dict) or leaf.get("t") != "change" or (ops and leaf.get("op") not in ops) \
+                    or not isinstance(leaf.get("body"), dict):
+                raise Refuse("op")
+            if not P.verify_leaf(env, leaf, it.get("index"), it.get("path"), sig, pub):
+                raise Refuse("signature")
+            out.append((it, page_form(env, leaf, it["index"], it["path"], sig)))
+        return out
+
+    def narrow(self, signed, forward: bool = True) -> int:
+        n = 0
+        for it, page in self._verify_owner(signed, NARROW_OPS):
+            leaf = it["leaf"]
+            if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:
+                raise Refuse("widens")                 # only "off" travels on the narrowing path
+            h = P.leaf_hash(leaf).hex()
+            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at) VALUES(?,?,?,?,?)",
+                         (h, leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock()))
+            if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
+                # not yet at its slot: it never leaves, and its ledger row goes with it
+                with self.store.lock:
+                    undone = self.store.q("SELECT id FROM asks WHERE id=? AND delivered=1 AND deliver_at > ?",
+                                          (leaf["body"]["ask"], self.clock()))
+                    for (ask_id,) in undone:
+                        self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL, answer=NULL, visible_until=NULL "
+                                     "WHERE id=?", (ask_id,))
+                        self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))
+            n += 1
+        if forward and n:
+            self.enqueue("narrow", {"type": "narrow", "signed": signed})
+        return n
+
+    def narrowings(self, op: str | None = None) -> list[dict]:
+        lifted = self.view().lifted
+        rows = self.store.q("SELECT hash, op, body FROM narrow" + (" WHERE op=?" if op else ""), (op,) if op else ())
+        return [{"hash": h, "op": o, "body": json.loads(b)} for h, o, b in rows if h not in lifted]
+
+    def narrow_revoked_keys(self) -> set:
+        return {n["body"].get("key") for n in self.narrowings("approver.revoke")}
+
+    def narrowed_out(self, asker: str, cred: str) -> bool:
+        for n in self.narrowings("asker.revoke"):
+            if n["body"].get("asker") == asker and n["body"].get("cred_sha256") in (None, cred):
+                return True
+        return False
+
+    # ── the confirmation nonce (§9.1 point 5) ──
+    def relay_nonce(self, signed) -> None:
+        for it, page in self._verify_owner(signed, frozenset({"asker.nonce"})):
+            b = it["leaf"]["body"]
+            if not isinstance(b.get("asker"), str) or not isinstance(b.get("cred_sha256"), str) \
+                    or not isinstance(b.get("nonce"), str):
+                raise Refuse("nonce")
+            self.store.q("INSERT OR REPLACE INTO nonces(cred, asker, page, at) VALUES(?,?,?,?)",
+                         (b["cred_sha256"], b["asker"], json.dumps(page), self.clock()))
+            self.notify(b["asker"], cred=b["cred_sha256"])
+
+    def nonce_for(self, sess: dict) -> dict | None:
+        """The owner's signed nonce for this device: relayed (outbound, or posted by the app), or as the askers
+        chain holds it. The page checks the signature itself."""
+        row = self.store.one("SELECT page FROM nonces WHERE cred=? AND asker=?", (sess["cred"], sess["asker"]))
+        if row:
+            return json.loads(row[0])
+        asker, page = self.view().nonces.get(sess["cred"], (None, None))
+        return page if asker == sess["asker"] else None
+
+    # ── answers: checked, then delivered at a slot ──
+    def accept_answer(self, item: dict) -> None:
+        ask_id = item.get("ask")
+        row = self.store.one("SELECT asker, cred, ask_sha256, received, close_at, delivered FROM asks WHERE id=?",
+                             (ask_id,)) if isinstance(ask_id, str) else None
+        if row is None:
+            raise Refuse("unknown ask")
+        asker, cred, ask_h, received, close_at, delivered = row
+        now = self.clock()
+        if delivered:
+            raise Refuse("answered")
+        if now >= close_at:
+            raise Refuse("closed")
+        v = self.view()
+        if v.state is None or not v.marks_ok:
+            raise Refuse("chains")
+        page, text = self.check_gate_side(item, v, asker, cred, ask_h)
+        if self.sender is None:
+            raise Refuse("no sender check")
+        ledger = [{"ask": a, "person": p, "dates": json.loads(d), "released_days": n, "at": t}
+                  for a, p, d, n, t in self.store.q("SELECT ask, person, dates, released_days, at FROM ledger")]
+        try:
+            res = self.sender(item, v.state, ledger, int(now * 1000))
+        except Exception as e:
+            raise Refuse(f"sender: {type(e).__name__}") from e
+        if not _passed(res):
+            raise Refuse("sender refused")
+        rendered = _field(res, "body")
+        if rendered is not None and rendered != text:
+            raise Refuse("sender rendered another body")
+        dates = released_dates(item.get("rows"))
+        receipt = {"v": 1, "k": "receipt", "ask": ask_id, "person": v.persons.get(asker, ""), "asker": asker,
+                   "released_days": len(dates), "at": int(now * 1000)}
+        signed_receipt = {"obj": receipt, "sig": P.component_sign(self.key, READER, "receipt", receipt), "by": READER}
+        deliver_at = self.slot_after(max(now, received + MIN_AFTER_ASK_S))
+        answer = {**page, "body": {"text": text}}
+        with self.store.lock:
+            self.store.q("UPDATE asks SET delivered=1, deliver_at=?, answer=?, visible_until=?, ask=NULL, "
+                         "assertion=NULL WHERE id=? AND delivered=0",
+                         (deliver_at, json.dumps(answer), deliver_at + VISIBLE_S, ask_id))
+            self.store.q("INSERT INTO ledger(ask, person, asker, dates, released_days, at, receipt) "
+                         "VALUES(?,?,?,?,?,?,?)", (ask_id, receipt["person"], asker, json.dumps(dates), len(dates),
+                                                    now, json.dumps(signed_receipt)))
+
+    def check_gate_side(self, item: dict, v: View, asker: str, cred: str, ask_h: str) -> dict:
+        """The gate's own checks, before the senders' check: the direct narrowing path and the recipient."""
+        if any(n["body"].get("on") is not False for n in self.narrowings("stop.all")):
+            raise Refuse("stop.all")
+        if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):
+            raise Refuse("revoked")
+        if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):
+            raise Refuse("undone")
+        dec = item.get("decision")
+        if not isinstance(dec, dict) or not isinstance(dec.get("page"), dict) or not isinstance(dec.get("sender"), dict):
+            raise Refuse("no envelope")
+        env, sig = dec.get("env"), dec.get("sig")
+        try:
+            P.check_env(env)
+        except P.ProtoError as e:
+            raise Refuse("envelope") from e
+        if env["op"] != "asks.decide":
+            raise Refuse("op")
+        key = env["key"]
+        if not v.state.key_valid(key) or key in self.narrow_revoked_keys():
+            raise Refuse("key")                        # valid at the gate's *current* approvers head (§7.1 step 9)
+        if env["heads"]["approvers"] not in v.state.positions["approvers"]:
+            raise Refuse("head")
+        pub = v.state.approvers[key].pub
+        pl, sl = dec["page"].get("leaf"), dec["sender"].get("leaf")
+        if not isinstance(pl, dict) or not isinstance(sl, dict) or pl.get("t") != "decision.page" \
+                or sl.get("t") != "decision.sender":
+            raise Refuse("leaves")
+        for part in (dec["page"], dec["sender"]):
+            if not P.verify_leaf(env, part["leaf"], part.get("index"), part.get("path"), sig, pub):
+                raise Refuse("signature")
+        if sl.get("page_leaf") != P.leaf_hash(pl).hex() or sl.get("ask") != item.get("ask"):
+            raise Refuse("leaves")
+        if pl.get("ask_sha256") != ask_h or sl.get("ask_sha256") != ask_h:
+            raise Refuse("ask hash")
+        to = pl.get("to") or {}
+        if to.get("channel") != "link" or to.get("asker") != asker or to.get("person") != v.persons.get(asker) \
+                or sl.get("to") != pl.get("to"):
+            raise Refuse("recipient")
+        if pl.get("heads_approvers") != env["heads"]["approvers"]:
+            raise Refuse("leaves")
+        # an owner body travels in its signed leaf; a template body as desk-core rendered it, which the senders'
+        # check renders again from the signed rows, byte for byte
+        text = (sl.get("body") or {}).get("text") if sl.get("kind") == "owner" else (item.get("body") or {}).get("text")
+        if not isinstance(text, str) or body_sha256(text) != pl.get("body_sha256") or \
+                sl.get("body_sha256") != pl.get("body_sha256"):
+            raise Refuse("body hash")
+        self.check_heads_min(item, v)
+        return page_form(env, pl, dec["page"]["index"], dec["page"]["path"], sig), text
+
+    def check_heads_min(self, item: dict, v: View) -> None:
+        """Slices computed from heads older than a minimum-heads record on the direct path are refused (§8.2)."""
+        mins = [n["body"].get("heads") or {} for n in self.narrowings("heads.min")]
+        if not mins:
+            return
+        objs = [(r or {}).get("obj") or {} for r in (item.get("rows") or [])]
+        objs.append(((item.get("manifest") or {}).get("obj")) or {})
+        for obj in objs:
+            heads = obj.get("heads") or {}
+            for m in mins:
+                for chain in GATE_CHAINS:
+                    want = m.get(chain)
+                    if not isinstance(want, str):
+                        continue
+                    pos = v.state.positions[chain]
+                    if want not in pos:
+                        raise Refuse("heads.min ahead of the chain")
+                    if pos.get(heads.get(chain), -1) < pos[want]:
+                        raise Refuse("heads.min")
+
+    def slot_after(self, t: float) -> float:
+        k = int(t // SLOT_S)
+        at = k * SLOT_S + self.rand.uniform(0, SLOT_S)
+        return at if at >= t else (k + 1) * SLOT_S + self.rand.uniform(0, SLOT_S)
+
+    def module_sender(self, item: dict, st: CH.State, ledger_rows: list, now_ms: int):
+        """frontdesk/sender.py's check_outbound with the state it wants: the fold of the chains this reader verified,
+        the newest signed heads of the two signers (days-head/ and release-head/), this channel, and the asks as the
+        gate received them. Its own ledger is kept beside the gate's, and records an outcome only when it passed."""
+        asks = {}
+        for ask_id, asker, ask, received in self.store.q("SELECT id, asker, ask, received FROM asks WHERE id=?",
+                                                         (item.get("ask"),)):
+            asks[ask_id] = {"asker": asker, "ask": json.loads(ask) if ask else None, "received_at": int(received * 1000)}
+        state = SENDER.SenderState(rel=SENDER.release_state(st), heads=self.signed_heads(), channel="link", asks=asks)
+        ledger = SENDER.Ledger.from_json(self.store.kv("sender_ledger", "{}")) if self.store.kv("sender_ledger") \
+            else SENDER.Ledger()
+        out = SENDER.check_outbound(item, state, ledger, now_ms)
+        if getattr(out, "ok", False) is True:
+            ledger.record(out, now_ms)
+            self.store.set_kv("sender_ledger", ledger.to_json())
+        return out
+
+    def signed_heads(self) -> dict:
+        """{signer: {obj, sig, by}}: the heads the day signer and desk-export publish (dCBOR or JSON files)."""
+        out = {}
+        for signer, sub in (("day-signer", "days-head"), ("desk-export", "release-head")):
+            d = os.path.join(self.cfg.circles_dir, sub)
+            try:
+                names = sorted(n for n in os.listdir(d) if not n.startswith("."))
+            except OSError:
+                continue
+            for n in names:
+                try:
+                    with open(os.path.join(d, n), "rb") as f:
+                        raw = f.read(1 << 20)
+                    doc = P.dcbor_decode(raw) if n.endswith(".cbor") else json.loads(raw)
+                except (OSError, ValueError, P.ProtoError):
+                    continue
+                if isinstance(doc, dict) and doc.get("by") == signer:
+                    out[signer] = doc
+        return out
+
+    # ── the clock's work: deliveries' notices, closes, pruning ──
+    def tick(self) -> None:
+        now = self.clock()
+        for ask_id, asker in self.store.q("SELECT id, asker FROM asks WHERE delivered=1 AND deliver_at<=? AND "
+                                          "id NOT IN (SELECT k FROM seen)", (now,)):
+            self.store.q("INSERT OR IGNORE INTO seen(k, at) VALUES(?, ?)", (ask_id, now))
+            self.notify(asker)
+        # closed asks lose their text at once; their row stays until the page could have seen the close
+        self.store.q("UPDATE asks SET ask=NULL, assertion=NULL WHERE delivered=0 AND close_at<=?", (now,))
+        self.store.q("DELETE FROM asks WHERE (delivered=0 AND close_at<=?) OR (delivered=1 AND visible_until<=?)",
+                     (now - VISIBLE_S, now))
+        self.store.q("DELETE FROM seen WHERE at<=?", (now - 2 * VISIBLE_S,))
+        self.store.q("DELETE FROM sessions WHERE expires<=?", (now,))
+        self.store.q("DELETE FROM nonces WHERE at<=?", (now - NONCE_AFTER_REGISTER_S,))
+        self.store.q("DELETE FROM ledger WHERE at<=?", (now - 400 * 86400,))
+
+    def notify(self, asker: str, cred: str | None = None) -> None:
+        rows = self.store.q("SELECT sub FROM push WHERE asker=?" + (" AND cred=?" if cred else ""),
+                            (asker, cred) if cred else (asker,))
+        for (sub,) in rows:
+            self.push.send(json.loads(sub))
+
+    # ── push subscriptions ──
+    def subscribe(self, sess: dict, body: dict) -> None:
+        if not self.cfg.push_hosts or not self.cfg.egress:
+            raise Refuse("push off")
+        sub = body.get("subscription")
+        if not isinstance(sub, dict) or set(sub) != {"endpoint", "p256dh", "auth"} or \
+                not all(isinstance(sub[k], str) and 0 < len(sub[k]) <= 2048 for k in sub):
+            raise Refuse("subscription")
+        u = urllib.parse.urlsplit(sub["endpoint"])
+        if u.scheme != "https" or u.port not in (None, 443) or u.username or u.password or \
+                not u.hostname or not host_matches(u.hostname, self.cfg.push_hosts):
+            raise Refuse("push host")
+        self.check_assertion(sess, body.get("assertion"), "push", P.dhash(sub))
+        self.store.q("INSERT OR REPLACE INTO push(cred, asker, sub, at) VALUES(?,?,?,?)",
+                     (sess["cred"], sess["asker"], json.dumps(sub), self.clock()))
+
+    # ── what the page verifies answers with ──
+    def approvers_doc(self) -> dict:
+        v = self.view()
+        if v.state is None:
+            raise Refuse("chains")
+        d = self.cfg.circles_dir
+        with open(os.path.join(d, "anchor", "genesis.cbor"), "rb") as f:
+            genesis = f.read()
+        records = []
+        for rec in v.state.records["approvers"]:
+            with open(CH.record_path(d, "approvers", rec.seq), "rb") as f:
+                records.append(P.b64u(f.read()))
+        narrowed = [json.loads(p) for (p,) in self.store.q("SELECT page FROM narrow WHERE op='approver.revoke'")]
+        return {"genesis": P.b64u(genesis), "records": records, "words": v.words, "narrowed": narrowed,
+                "vapid": P.pub_of(self.vapid) if self.cfg.push_hosts and self.cfg.egress else None}
+
+
+def _field(res, name: str):
+    if isinstance(res, dict):
+        return (res.get(name) or {}).get("text") if isinstance(res.get(name), dict) else res.get(name)
+    if isinstance(res, tuple) and len(res) > 1 and isinstance(res[1], dict):
+        return _field(res[1], name)
+    v = getattr(res, name, None)
+    return v.get("text") if isinstance(v, dict) else v
+
+
+def _passed(res) -> bool:
+    """The senders' check passes only on an explicit yes (frontdesk/sender.py; anything else refuses)."""
+    if res is True:
+        return True
+    if isinstance(res, tuple) and res and res[0] is True:
+        return True
+    if isinstance(res, dict):
+        return res.get("ok") is True
+    return getattr(res, "ok", False) is True
+
+
+# ---------------------------------------------------------------------------------------------------- desk-core
+
+class CoreClient:
+    """desk-core on `desk-core`, with the gate's bearer (PROTOCOL.md §12)."""
+
+    def __init__(self, url: str, bearer: str):
+        self.url, self.bearer = url.rstrip("/"), bearer
+
+    def _call(self, method: str, path: str, body=None, timeout: float = 10):
+        if not self.url:
+            return None
+        u = urllib.parse.urlsplit(self.url)
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=timeout)
+        try:
+            data = json.dumps(body).encode() if body is not None else None
+            conn.request(method, path, body=data, headers={"Authorization": f"Bearer {self.bearer}",
+                                                           "Content-Type": "application/json"})
+            r = conn.getresponse()
+            raw = r.read(8 << 20)
+            return r.status, raw
+        except (OSError, http.client.HTTPException):
+            return None
+        finally:
+            conn.close()
+
+    def inbound(self, item: dict) -> bool:
+        r = self._call("POST", "/v1/inbound", item)
+        return r is not None and 200 <= r[0] < 300
+
+    def outbound(self, cursor: str, wait_s: float):
+        r = self._call("GET", "/v1/outbound?" + urllib.parse.urlencode({"after": cursor, "wait": int(wait_s)}),
+                       timeout=wait_s + 10)
+        if r is None or r[0] != 200:
+            return None
+        try:
+            doc = json.loads(r[1])
+            return list(doc.get("items") or []), doc.get("cursor")
+        except (ValueError, AttributeError):
+            return None
+
+
+# ---------------------------------------------------------------------------------------------------- Web Push
+
+def _b64u_json(v) -> str:
+    return P.b64u(json.dumps(v, separators=(",", ":")).encode())
+
+
+class Pusher:
+    """One content-free Web Push notice (no payload: the service worker shows the page's own fixed words), with a
+    VAPID token, through desk-egress's CONNECT with the gate's bearer, to the push hosts the setting names only."""
+
+    def __init__(self, cfg: Config, vapid_key):
+        self.cfg, self.key = cfg, vapid_key
+
+    def vapid(self, endpoint: str) -> str:
+        u = urllib.parse.urlsplit(endpoint)
+        claims = {"aud": f"https://{u.hostname}", "exp": int(time.time()) + 12 * 3600,
+                  "sub": f"https://{self.cfg.rp_id}"}
+        head = _b64u_json({"typ": "JWT", "alg": "ES256"}) + "." + _b64u_json(claims)
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+        r, s = decode_dss_signature(self.key.sign(head.encode(), ec.ECDSA(hashes.SHA256())))
+        return f"vapid t={head}.{P.b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}, k={P.pub_of(self.key)}"
+
+    def send(self, sub: dict) -> bool:
+        if not self.cfg.egress or not self.cfg.push_hosts:
+            return False
+        u = urllib.parse.urlsplit(sub.get("endpoint", ""))
+        if u.scheme != "https" or not u.hostname or not host_matches(u.hostname, self.cfg.push_hosts):
+            return False
+        host, _, port = self.cfg.egress.rpartition(":")
+        cred = base64.b64encode(f"{READER}:{self.cfg.egress_bearer}".encode()).decode()
+        conn = http.client.HTTPSConnection(host, int(port), timeout=15)
+        try:
+            conn.set_tunnel(u.hostname, 443, headers={"Proxy-Authorization": f"Basic {cred}"})
+            path = u.path + (f"?{u.query}" if u.query else "")
+            conn.request("POST", path or "/", body=b"", headers={"TTL": "86400", "Urgency": "normal",
+                                                                 "Authorization": self.vapid(sub["endpoint"]),
+                                                                 "Content-Length": "0"})
+            r = conn.getresponse()
+            r.read(4096)
+            ok = 200 <= r.status < 300
+            log(f"push notice {'sent' if ok else 'refused'} ({r.status})")
+            return ok
+        except (OSError, http.client.HTTPException) as e:
+            log(f"push notice failed ({type(e).__name__})")
+            return False
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------------------------------- HTTP
+
+ERRORS = {"link": 404, "passkey": 400, "assertion": 400, "ask": 400, "too_long": 413, "busy": 503, "rate": 429,
+          "push off": 404, "subscription": 400, "push host": 400}
+
+
+class Handler(BaseHTTPRequestHandler):
+    gate: Gate = None                                   # set by serve()
+    server_version = "desk-gate"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):                  # never the request line (it may carry a query)
+        pass
+
+    def _route(self) -> str:
+        return urllib.parse.urlsplit(self.path).path
+
+    def _send(self, status: int, doc, cookie: str | None = None) -> None:
+        raw = json.dumps(doc, separators=(",", ":")).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "sandbox; default-src 'none'")
+        if cookie is not None:
+            self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; "
+                                           f"Max-Age={SESSION_S}")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _body(self) -> dict | None:
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return None
+        if n <= 0 or n > MAX_BODY:
+            return None
+        try:
+            doc = json.loads(self.rfile.read(n))
+        except ValueError:
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def _cookie(self) -> str | None:
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, val = part.strip().partition("=")
+            if k == COOKIE:
+                return val
+        return None
+
+    def _not_found(self) -> None:
+        self._send(404, {"error": "not_found"})
+
+    def do_GET(self):
+        t0 = time.monotonic()
+        route = self._route()
+        status = self._get(route)
+        log(f"GET {route} {status} {int((time.monotonic() - t0) * 1000)}ms")
+
+    def do_POST(self):
+        t0 = time.monotonic()
+        route = self._route()
+        status = self._post(route, t0)
+        log(f"POST {route} {status} {int((time.monotonic() - t0) * 1000)}ms")
+
+    def _get(self, route: str) -> int:
+        g = self.gate
+        if not g.cfg.rp_id:
+            self._not_found()
+            return 404
+        if route == "/v1/approvers":
+            try:
+                self._send(200, g.approvers_doc())
+                return 200
+            except (Refuse, OSError):
+                self._send(503, {"error": "down"})
+                return 503
+        sess = g.session(self._cookie())
+        if sess is None:
+            self._not_found()
+            return 404
+        if route == "/v1/asks":
+            self._send(200, {"asks": g.asks(sess)})
+            return 200
+        if route == "/v1/nonce":
+            self._send(200, {"nonce": g.nonce_for(sess)})
+            return 200
+        if route == "/v1/session":
+            v = g.view()
+            device = "confirmed" if sess["cred"] in v.confirmed else \
+                "pending" if v.known_creds.get(sess["cred"]) == sess["asker"] else "registered"
+            self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device})
+            return 200
+        self._not_found()
+        return 404
+
+    def _post(self, route: str, t0: float) -> int:
+        g = self.gate
+        if not g.cfg.rp_id:
+            self._not_found()
+            return 404
+        body = self._body()
+        if body is None:
+            self._send(400, {"error": "bad_request"})
+            return 400
+        try:
+            if route == "/v1/webauthn/register/options":
+                inv = g.invite(body.get("invite")) if g.view().state is not None else None
+                if inv is None:
+                    raise Refuse("link")
+                c = g.challenge("register", size=32, token_sha256=inv["token_sha256"])
+                self._send(200, {"nonce": c["nonce"], "rp_id": g.cfg.rp_id,
+                                 "user_id": P.b64u(hashlib.sha256(inv["asker"].encode()).digest()[:16])})
+                return 200
+            if route == "/v1/webauthn/register":
+                cookie, asker = g.register(body)
+                self._send(200, {"asker": asker}, cookie=cookie)
+                return 200
+            if route == "/v1/webauthn/login/options":
+                c = g.challenge("login", size=32)
+                self._send(200, {"nonce": c["nonce"], "rp_id": g.cfg.rp_id})
+                return 200
+            if route == "/v1/webauthn/login":
+                cookie, asker = g.login(body)
+                self._send(200, {"asker": asker}, cookie=cookie)
+                return 200
+            if route == "/v1/narrow":
+                # the owner's app posts here directly (§8.2): the signature is the authentication
+                n = g.narrow(body.get("signed") if "signed" in body else body)
+                self._send(202, {"applied": n})
+                return 202
+            if route == "/v1/nonce":
+                g.relay_nonce(body.get("signed") if "signed" in body else body)
+                self._send(202, {})
+                return 202
+        except Refuse as r:
+            code = ERRORS.get(r.why, 400)
+            self._send(code, {"error": "link" if r.why == "link" else r.why if r.why in ERRORS else "refused"})
+            return code
+        sess = g.session(self._cookie())
+        if sess is None:
+            self._not_found()
+            return 404
+        if route == "/v1/asks/options" or route == "/v1/push/options":
+            if not g.rate_ok(sess):
+                self._send(429, {"error": "rate"})
+                return 429
+            c = g.challenge("ask" if route == "/v1/asks/options" else "push", session=sess["id"])
+            self._send(200, {"gate_nonce": c["nonce"], "ts": c["ts"]})
+            return 200
+        if route == "/v1/asks":
+            # one holding reply for every authenticated ask: the same delay whatever happens below (§7.1 step 2)
+            deadline = t0 + HOLD_S + g.rand.uniform(0, JITTER_S)
+            try:
+                doc, code = g.ask(sess, body), 200
+            except Refuse as r:
+                doc, code = {"error": r.why if r.why in ERRORS else "refused"}, ERRORS.get(r.why, 400)
+            wait = deadline - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._send(code, doc)
+            return code
+        if route == "/v1/push":
+            try:
+                g.subscribe(sess, body)
+            except Refuse as r:
+                code = ERRORS.get(r.why, 400)
+                self._send(code, {"error": r.why if r.why in ERRORS else "refused"})
+                return code
+            self._send(200, {})
+            return 200
+        self._not_found()
+        return 404
+
+
+# ---------------------------------------------------------------------------------------------------- running
+
+def workers(g: Gate) -> list[threading.Thread]:
+    def inbound():
+        while not g.stop.is_set():
+            try:
+                sent = g.push_inbound()
+            except Exception as e:
+                log(f"inbound failed ({type(e).__name__})")
+                sent = 0
+            g.stop.wait(0.5 if sent else 3)
+
+    def outbound():
+        while not g.stop.is_set():
+            try:
+                if g.poll_outbound() == 0:
+                    g.stop.wait(2)
+            except Exception as e:
+                log(f"outbound failed ({type(e).__name__})")
+                g.stop.wait(5)
+
+    def clock():
+        while not g.stop.is_set():
+            try:
+                g.tick()
+                CH.write_atomic(os.path.join(g.cfg.queue_dir, "heartbeat"), str(int(time.time())).encode())
+            except Exception as e:
+                log(f"tick failed ({type(e).__name__})")
+            g.stop.wait(10)
+    return [threading.Thread(target=f, daemon=True, name=f.__name__) for f in (inbound, outbound, clock)]
+
+
+def serve(g: Gate) -> ThreadingHTTPServer:
+    host, _, port = g.cfg.listen.rpartition(":")
+    handler = type("GateHandler", (Handler,), {"gate": g})
+    srv = type("GateServer", (ThreadingHTTPServer,), {"request_queue_size": 256})((host, int(port)), handler)
+    srv.daemon_threads = True
+    return srv
+
+
+def healthy(queue_dir: str) -> int:
+    try:
+        return 0 if time.time() - os.stat(os.path.join(queue_dir, "heartbeat")).st_mtime < 60 else 1
+    except OSError:
+        return 1
+
+
+def asker_host_problem(env=os.environ) -> str:
+    """Why the asker host cannot be served, or "": none set, or not a bare host name."""
+    host = env.get("DESK_ASKER_HOST", "").strip()
+    if not host:
+        return "no asker host set (ASKER_PUBLIC_NAME): desk-gate does not start without one"
+    if not HOST_RE.match(host):
+        return ("the asker host (ASKER_PUBLIC_NAME) is not a bare host name (lowercase letters, digits, dots and "
+                "hyphens; no scheme, port or path): desk-gate does not start")
+    return ""
+
+
+def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    problem = asker_host_problem()
+    if problem:                                        # the healthcheck (--check) fails the same way
+        log(problem)
+        return 2
+    cfg = Config.from_env()
+    if argv[:1] == ["--check"]:
+        return healthy(cfg.queue_dir)
+    g = Gate(cfg)
+    if SENDER is None:
+        log("the senders' check (frontdesk/sender.py) is missing: no answer will leave")
+    for t in workers(g):
+        t.start()
+    srv = serve(g)
+    log(f"listening on {cfg.listen}")
+    try:
+        srv.serve_forever()
+    finally:
+        g.stop.set()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
