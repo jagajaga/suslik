@@ -917,8 +917,10 @@ audit(seq INTEGER PK, at, prev_hash, hash, kind, person_id, ask_id, sealed)
   - **On devices.** On each device it is wrapped by a hardware key: a Secure Enclave key-agreement key on Apple, a
     Keystore key on Android.
   - **New devices.** Every approver device enrols a key-agreement public key with its signing key: in `approver.add`,
-    and in the genesis bundle for the first device. A chain naming a device without one is refused. A new device
-    receives the audit key with its `approver.add`, wrapped to that key.
+    and in the genesis bundle for the first device. It is an X-Wing key pair whose private half the device keeps wrapped
+    by its hardware key, like the audit key, so every wrap published in the chain is post-quantum too; the hardware key
+    never appears in the chain. A chain naming a device without one is refused. A new device receives every audit-key
+    generation with its `approver.add`, wrapped to that key.
   - **On revocation.** Each revocation carries a new audit public key, and the new private key wrapped to the
     key-agreement key of every remaining active or provisional device and to the recovery key. A suspended device,
     including the target of a waiting recovery revocation, gets no wrap. New rows are sealed to the newest key, so a
