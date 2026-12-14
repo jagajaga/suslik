@@ -1870,6 +1870,14 @@ disk. Separating contours at rest needs keys of its own.
   a data key, which is wrapped by the KEK of **every** `separate_storage` contour the item carries, in turn, so
   reading it needs all of those grants. An item with any `separate_storage` contour never stays in the main graph in
   clear. Rank does not decide placement.
+- **Entities in a read-only copy.** On an instance whose graph is a read-only copy of the main graph, a pass deletes the
+  sealed items from the copy in memory, and also treats the entities they touched.
+  - An entity at an end of a sealed fact, or mentioned by a sealed conversation, keeps its name but loses its summary
+    and name embedding: a summary is written from facts, so it can restate a sealed one.
+  - An entity that only sealed items touched is deleted.
+  - When the pass cannot tell what a sealed item touched, because the copy no longer holds it, every entity loses its
+    summary and name embedding.
+  - Nothing is served until the pass has checked all of this. Regenerating summaries from open facts is a follow-up.
 - **Grants.** A grant is `grant(service, contour, unwrap)`, and it changes only by a signed change. The keyring unwraps
   only for a granted caller, identified by its token file and its network.
   - desk-export gets grants only for contours someone may receive.
