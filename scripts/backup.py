@@ -101,6 +101,15 @@ GRAPH_WRITER_CONTAINER_MARKERS = ("feeder", "-run-")   # compose `run` container
 QUIET_WAIT_S = 45 * 60
 MANUAL_QUIET_WAIT_S = 10 * 60      # Back up now: a daytime run waits less for the graph, then backs up without it
 NIGHT_WAITS_FOR_MANUAL_S = 6 * 3600
+# A feeder held by the memory cap waits between rounds with its job still running (scripts/feeder-guard.sh,
+# feeder_again), for days when the week's cap is used up: it writes nothing meanwhile. It counts as quiet while its
+# pause lasts at least this much longer, so the graph is not left out of every night's backup while it waits.
+PAUSED_QUIET_MARGIN_S = 15 * 60
+# What STAGING keeps between runs: the graph snapshot and its manifest (a night whose graph writers are busy backs
+# up the previous snapshot again, with its counts). The SQLite copies and feeder watermarks are made anew each run
+# and removed once restic holds them.
+STAGING_KEEP = ("memgraph", "manifest.json")
+DISK_RESERVE_BYTES = 2 * 1024 ** 3   # never staged into: the live databases share this disk
 
 COUNT_QUERIES = {
     "entities": "MATCH (n:Entity) RETURN count(n)",
@@ -873,8 +882,19 @@ def job_running(job: str) -> bool:
         return False
 
 
+def job_paused(job: str, now: float | None = None) -> bool:
+    """A running scheduler job that waits on purpose (its <job>.paused, written by scripts/feeder-guard.sh while the
+    memory cap holds it) until at least PAUSED_QUIET_MARGIN_S from now: it writes nothing to the graph meanwhile."""
+    try:
+        with open(os.path.join(STATE_DIR, "scheduler", f"{job}.paused"), encoding="utf-8") as f:
+            until = float(json.load(f).get("until") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+    return until >= (time.time() if now is None else now) + PAUSED_QUIET_MARGIN_S
+
+
 def busy_graph_writers() -> list[str]:
-    busy = [j for j in GRAPH_WRITER_JOBS if job_running(j)] if HARDENED else \
+    busy = [j for j in GRAPH_WRITER_JOBS if job_running(j) and not job_paused(j)] if HARDENED else \
         [u for u in GRAPH_WRITER_UNITS if unit_active(u)]
     names = run(["docker", "ps", "--format", "{{.Names}}"], capture=True).stdout.split()
     busy += [n for n in names if n.startswith(f"{PROJECT}-")
@@ -919,6 +939,12 @@ def snapshot_memgraph(out_dir: str) -> dict:
     """Online: counts, then CREATE SNAPSHOT, then the new snapshot hard-linked (same disk: no copy,
     and Memgraph's retention deleting its own name later does not touch ours) into out_dir."""
     os.makedirs(out_dir, exist_ok=True)
+    # CREATE SNAPSHOT writes a new one about as big as the last onto this disk; the staged one, once Memgraph has
+    # rotated its own name away, is freed below
+    last = newest_snapshot(f"{MEMGRAPH_DIR}/data/snapshots")
+    freed = sum(os.lstat(os.path.join(out_dir, n)).st_size for n in os.listdir(out_dir)
+                if os.lstat(os.path.join(out_dir, n)).st_nlink == 1)
+    ensure_space(os.path.getsize(last) if last else 0, out_dir, freed=freed)
     for name in os.listdir(out_dir):
         os.unlink(os.path.join(out_dir, name))
     counts = memgraph_counts(MEMGRAPH_CONTAINER)
@@ -997,6 +1023,73 @@ def stage_sqlite(dbs: list[str], out_dir: str) -> dict:
         os.replace(tmp, dest)
         mapping[staged_name(db)] = db
     return mapping
+
+
+class NotEnoughSpace(RuntimeError):
+    pass
+
+
+def gb(n: int) -> str:
+    return f"{n / 1024 ** 3:.1f}"
+
+
+def ensure_space(need: int, path: str, freed: int = 0) -> None:
+    """Raise NotEnoughSpace unless the disk `path` is on has `need` bytes free (`freed`: what is about to be removed
+    first) and DISK_RESERVE_BYTES besides: a backup never fills the disk the live databases are on."""
+    os.makedirs(path, exist_ok=True)
+    free = shutil.disk_usage(path).free + freed
+    if free < need + DISK_RESERVE_BYTES:
+        raise NotEnoughSpace(f"not enough disk space for the backup: need {gb(need + DISK_RESERVE_BYTES)} GB, "
+                             f"{gb(free)} GB free (on the disk of {path})")
+
+
+def sqlite_bytes(dbs: list[str]) -> int:
+    """At most what the online copies of `dbs` take: each database with its WAL."""
+    total = 0
+    for db in dbs:
+        for p in (db, db + "-wal"):
+            try:
+                total += os.path.getsize(p)
+            except OSError:
+                pass
+    return total
+
+
+def feeder_state_bytes() -> int:
+    """The feeder watermarks' size, read in their volume (0 when it cannot be read: the copy then says why)."""
+    argv = ["du", "-sk"]
+    cmd = in_stack("backup", *argv, "/feeder-state") if HARDENED else \
+        ["docker", "run", "--rm", "--network", "none", "-v", f"{FEEDER_STATE_VOLUME}:/s:ro", "alpine:3", *argv, "/s"]
+    try:
+        r = run(cmd, capture=True, check=False, timeout=300)
+        return int((r.stdout or "").split()[0]) * 1024 if r.returncode == 0 else 0
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return 0
+
+
+def clear_staging() -> None:
+    """Remove from STAGING all but STAGING_KEEP: after restic holds this run's copies, and before a run (what a run
+    that was killed left)."""
+    try:
+        names = os.listdir(STAGING)
+    except OSError:
+        return
+    for name in names:
+        if name in STAGING_KEEP:
+            continue
+        p = os.path.join(STAGING, name)
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+
+
+def clear_restore_dir() -> None:
+    """The restore test's scratch (restored copies of every database and secret): never kept after a test."""
+    shutil.rmtree(RESTORE_DIR, ignore_errors=True)
 
 
 def stage_feeder_state(out_dir: str) -> None:
@@ -1098,16 +1191,25 @@ def cmd_init() -> None:
 
 
 def do_backup(st: dict, weekday: int, manual: bool = False) -> dict:
-    stats: dict = {}
-    t0 = time.time()
     os.makedirs(STAGING, exist_ok=True)
     os.chmod(STAGING, 0o700)
+    clear_staging()                  # what a run that was killed left
+    try:
+        return _do_backup(st, weekday, manual)
+    finally:
+        clear_staging()              # restic holds them now, or the run failed: the next run makes them anew
+
+
+def _do_backup(st: dict, weekday: int, manual: bool) -> dict:
+    stats: dict = {}
+    t0 = time.time()
 
     # 1) graph, only when no feeder is writing: Memgraph's online snapshot
     busy = wait_for_quiet(MANUAL_QUIET_WAIT_S if manual else QUIET_WAIT_S)
     graph = None
     if busy:
-        st["graph_dump_skipped"] = f"graph writers still active after {QUIET_WAIT_S // 60} min: {busy}"
+        wait = MANUAL_QUIET_WAIT_S if manual else QUIET_WAIT_S
+        st["graph_dump_skipped"] = f"graph writers still active after {wait // 60} min: {busy}"
         log(st["graph_dump_skipped"])
     else:
         st.pop("graph_dump_skipped", None)
@@ -1121,6 +1223,7 @@ def do_backup(st: dict, weekday: int, manual: bool = False) -> dict:
     sqlite_dir = os.path.join(STAGING, "sqlite")
     if os.path.isdir(sqlite_dir):
         shutil.rmtree(sqlite_dir)                              # yesterday's copies are not today's
+    ensure_space(sqlite_bytes(dbs) + feeder_state_bytes(), STAGING)
     sqlite_map = stage_sqlite(dbs, sqlite_dir)
     stage_feeder_state(os.path.join(STAGING, "feeder-state"))
     prev = {}
@@ -1168,6 +1271,7 @@ def do_backup(st: dict, weekday: int, manual: bool = False) -> dict:
         st.pop("unreadable_files", None)
     stats["upload_s"] = round(time.time() - t)
     stats["snapshot_id"] = summary["snapshot_id"]
+    clear_staging()                  # the repository holds this run's copies: they are not kept on this disk
     for k in ("total_bytes_processed", "data_added", "data_added_packed", "files_new",
               "files_changed", "total_files_processed"):
         stats[k] = summary.get(k)
@@ -1233,8 +1337,9 @@ def do_restore_test() -> dict:
     if not snaps:
         raise RuntimeError("no snapshot to restore")
     snap = max(snaps, key=lambda s: s["time"])
-    if os.path.isdir(RESTORE_DIR):
-        shutil.rmtree(RESTORE_DIR)
+    clear_restore_dir()
+    # what is restored is about the size STAGING had when it was backed up
+    ensure_space(int((load_status().get("last_backup_stats") or {}).get("staging_bytes") or 0), BASE)
     os.makedirs(RESTORE_DIR)
     if HARDENED:
         own(RESTORE_DIR)
@@ -1270,7 +1375,6 @@ def do_restore_test() -> dict:
     else:
         problems.append("no Memgraph snapshot in the backup")
 
-    shutil.rmtree(RESTORE_DIR, ignore_errors=True)
     return {"snapshot_id": snap["short_id"], "snapshot_time": snap["time"], "vault_key": vault_key,
             "problems": problems, "restored_counts": restored_counts,
             "sqlite_checked": len(manifest.get("sqlite", {})) - len(unverified),
@@ -1338,6 +1442,8 @@ def cmd_recover() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return 0                                     # a backup is running: nothing to recover
+    clear_restore_dir()                              # no run holds the lock: a killed run's scratch goes now
+    clear_staging()
     st = load_status()
     if HARDENED and any(isinstance(c, dict) and c.get("runningSince") for c in (st.get("copies") or {}).values()):
         clock = copies_lock()
@@ -1384,6 +1490,7 @@ def cmd_run(only_restore: bool = False, manual: bool = False) -> int:
     if not take_lock(lock, manual):
         log("another backup run holds the lock; exiting")
         return 0
+    clear_restore_dir()              # what a restore test that was killed left
     st = load_status()
     rc = 0
     if not only_restore:
@@ -1423,6 +1530,16 @@ def cmd_run(only_restore: bool = False, manual: bool = False) -> int:
         if manual:
             return rc                 # backup-only: the night's run tests the restore
     try:
+        rc = max(rc, restore_test(st))
+    finally:
+        clear_restore_dir()          # passed or failed, its result recorded: restored copies never stay behind
+    return rc
+
+
+def restore_test(st: dict) -> int:
+    """The restore test, its result recorded in the status: 1 when it failed or found problems."""
+    rc = 0
+    try:
         res = do_restore_test()
         st["last_restore_test"] = {**res, "at": time.time()}
         if res["problems"]:
@@ -1443,8 +1560,6 @@ def cmd_run(only_restore: bool = False, manual: bool = False) -> int:
         st["last_restore_test"] = {"error": f"{type(e).__name__}: {e}"[:1000], "at": time.time()}
         log(f"RESTORE TEST FAILED: {e}")
         rc = 1
-        if HARDENED:                 # restored copies of secrets do not stay behind after a failure
-            shutil.rmtree(RESTORE_DIR, ignore_errors=True)
     save_status(st)
     return rc
 
