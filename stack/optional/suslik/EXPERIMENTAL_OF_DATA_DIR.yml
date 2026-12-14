@@ -23,6 +23,14 @@ x-circles: &circles
   profiles: !override ["experimental-circles"]
   oom_score_adj: 1000
 
+# Federation (phase 4: Suslik to Suslik over MLS, docs/CIRCLES.md §10), off unless the instance's own settings add
+# experimental-federation to COMPOSE_PROFILES, beside experimental-circles: federation reads the chains the front desk
+# keeps and goes out only through its desk-egress (without circles it starts, answers, and keeps its outbox).
+# What it costs when on (docs/CHANNELS.md "Federation"): memory caps of 704 MB in all with no swap (fed-signer 128m,
+# federation 512m, fed-edge 64m), CPU caps of 1.5 cores, a few MB of disk in this instance's own DATA_DIR/federation,
+# and no model calls. fed-signer has no network at all; the root key it holds is this instance's own, never the main
+# instance's.
+
 services:
   # The main instance's graph, loaded from its newest snapshot: the snapshot directory is mounted read-only, and
   # this Memgraph writes no durability file at all (no write-ahead log, no periodic snapshot, none on exit), so its
@@ -123,3 +131,50 @@ services:
     networks:
       - desk-public
       - public
+
+  fed-signer:
+    profiles: !override ["experimental-federation"]
+    memswap_limit: 128m
+    oom_score_adj: 1000
+    cpus: 0.25
+  federation:
+    profiles: !override ["experimental-federation"]
+    memswap_limit: 512m
+    oom_score_adj: 1000
+    cpus: 1
+
+  # The federation name's edge, here only: public-edge is off, so the machine's own Caddy terminates TLS for the
+  # instance's federation name (FEDERATION_PUBLIC_NAME, set on the machine) and proxies it to this port on the loopback;
+  # this serves /federation/v1/* exactly as public-edge's federation site does (stack/public/federation-edge.Caddyfile).
+  # EXPERIMENTAL_FEDERATION_PORT: the loopback port, set on the machine. Its address on desk-public is pinned, as every
+  # other member's there is (desk-public is a /29), so no start order can hand it one a pinned member needs.
+  fed-edge:
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    profiles: ["experimental-federation"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      XDG_CONFIG_HOME: /tmp/config
+      XDG_DATA_HOME: /tmp/data
+      # federation's public listener (stack/compose.yml: FED_PUBLIC_LISTEN)
+      FED_UPSTREAM: ${STACK_NET:?}.237:8460
+    volumes:
+      - ./stack/public/federation-edge.Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      - /tmp:size=4m
+    ports:
+      - "127.0.0.1:${EXPERIMENTAL_FEDERATION_PORT:-18795}:8080"
+    cap_drop:
+      - ALL
+    mem_limit: 64m
+    memswap_limit: 64m
+    oom_score_adj: 1000
+    cpus: 0.25
+    # desk-public to reach federation; `public` because Docker publishes no port from an internal network alone
+    networks:
+      desk-public:
+        ipv4_address: ${STACK_NET:?}.238
+      public:

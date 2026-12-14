@@ -90,7 +90,6 @@ for containers the scheduler starts).
 | `cx-egress` | `suslik` | cx-sandbox, egress |
 | `fed-signer` | `federation` | — |
 | `federation` | `federation` | desk, desk-public |
-| `desk-egress` | `circles` | desk-public, egress |
 | `connectors-proxy` | `suslik` | mcp |
 | `desk-gate` | `circles` | desk-public, desk-core |
 | `desk-core` | `circles` | desk, desk-core, desk-llm |

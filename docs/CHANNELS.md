@@ -157,6 +157,37 @@ desk-edge serves the static page and forces the asker site's headers on `/v1/*`,
 (`stack/public/asker-edge.Caddyfile`). The front door keeps the 7-day access log, without query strings. The gateway
 reaches desk-core on `desk` while the profile is on.
 
+### Federation: Suslik to Suslik
+
+Circles phase 4 (two Susliks paired by their owners talk over MLS; docs/CIRCLES.md §10) adds fed-signer, federation
+and an edge. None runs until the instance's own settings add `experimental-federation` to `COMPOSE_PROFILES`, beside
+`experimental-circles`: federation reads the chains the front desk keeps and goes out only through its desk-egress.
+The instance also needs `federation` in its `MODULES` (so `scripts/stack-init.py` makes its directories and bearers)
+and its own `FEDERATION_PUBLIC_NAME`, set on the machine only.
+
+What it costs when on:
+
+- **Memory:** caps of 704 MB in all, with no swap: fed-signer 128 MB, federation 512 MB, fed-edge 64 MB. The kernel
+  takes them first if the machine runs out.
+- **CPU:** caps of 1.5 cores in all.
+- **Disk:** a few MB in this instance's own `DATA_DIR/federation`.
+- **Money:** none. Federation makes no model calls.
+
+fed-signer has no network. Its root key is this instance's own, on a Docker volume of this compose project; the copy
+the backup takes is sealed to this instance's recovery key (`DATA_DIR/federation/root-sealed`).
+
+**The federation name.** public-edge is off here. The machine's own front door terminates TLS for
+`FEDERATION_PUBLIC_NAME` and proxies it to fed-edge on the loopback (`EXPERIMENTAL_FEDERATION_PORT`, default 18795).
+fed-edge serves `/federation/v1/*` with the 64 KB body cap and the forced headers, and 404 for everything else,
+exactly as public-edge's federation site does (`stack/public/federation-edge.Caddyfile`). The front door's block, with
+the instance's own name in place of the placeholder:
+
+```
+federation.example.org {
+	reverse_proxy 127.0.0.1:18795
+}
+```
+
 ### Deploying it
 
 The machine never builds an image. The deploy runs from the operator's computer: it reads the `exp-N` release's

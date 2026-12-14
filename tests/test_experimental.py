@@ -22,6 +22,8 @@ GOOD = {"EXPERIMENTAL_OF_DATA_DIR": "/srv/main-data", "EXPERIMENTAL_OF_ASSISTANT
 
 def test_its_own_settings_pass():
     assert exp.settings_problems(GOOD, "2.28.0") == []
+    both = {**GOOD, "EXPERIMENTAL_ASKER_PORT": "18794", "EXPERIMENTAL_FEDERATION_PORT": "18795"}
+    assert exp.settings_problems(both, "2.28.0") == []
 
 
 @pytest.mark.parametrize("change,why", [
@@ -36,6 +38,9 @@ def test_its_own_settings_pass():
     ({"EXPERIMENTAL_OF_ASSISTANT_DIR": ""}, "EXPERIMENTAL_OF_ASSISTANT_DIR"),
     ({"EXPERIMENTAL_GATEWAY_PORT": "x"}, "EXPERIMENTAL_GATEWAY_PORT"),
     ({"STACK_LAYOUT": "legacy"}, "STACK_LAYOUT"),
+    ({"EXPERIMENTAL_FEDERATION_PORT": "x"}, "EXPERIMENTAL_FEDERATION_PORT"),
+    ({"EXPERIMENTAL_FEDERATION_PORT": "18793"}, "EXPERIMENTAL_FEDERATION_PORT"),   # the gateway's
+    ({"EXPERIMENTAL_ASKER_PORT": "18794", "EXPERIMENTAL_FEDERATION_PORT": "18794"}, "EXPERIMENTAL_FEDERATION_PORT"),
 ])
 def test_settings_that_could_touch_the_main_instance_are_refused(change, why):
     problems = exp.settings_problems({**GOOD, **change}, "2.28.0")

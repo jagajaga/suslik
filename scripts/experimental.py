@@ -101,6 +101,9 @@ def settings_problems(s: dict[str, str], compose_version: str = "") -> list[str]
     asker = s.get("EXPERIMENTAL_ASKER_PORT", "")
     if asker and (not re.fullmatch(r"\d{2,5}", asker) or asker == s.get("EXPERIMENTAL_GATEWAY_PORT")):
         out.append("EXPERIMENTAL_ASKER_PORT must be a port number of its own (circles' asker host)")
+    fed = s.get("EXPERIMENTAL_FEDERATION_PORT", "")
+    if fed and (not re.fullmatch(r"\d{2,5}", fed) or fed in (s.get("EXPERIMENTAL_GATEWAY_PORT"), asker)):
+        out.append("EXPERIMENTAL_FEDERATION_PORT must be a port number of its own (federation's edge)")
     if s.get("STACK_LAYOUT", "legacy") != "hardened":
         out.append("STACK_LAYOUT must be hardened")
     if compose_version:
@@ -113,7 +116,7 @@ def settings_problems(s: dict[str, str], compose_version: str = "") -> list[str]
 def current_settings() -> dict[str, str]:
     keys = set(OWN) | {"COMPOSE_PROJECT_NAME", "STACK_NET", "STACK_LAYOUT", "EXPERIMENTAL_OF_DATA_DIR",
                        "EXPERIMENTAL_OF_ASSISTANT_DIR", "EXPERIMENTAL_OF_PROJECT", "EXPERIMENTAL_GATEWAY_PORT",
-                       "EXPERIMENTAL_ASKER_PORT"}
+                       "EXPERIMENTAL_ASKER_PORT", "EXPERIMENTAL_FEDERATION_PORT"}
     return {k: get(k) for k in keys if get(k)}
 
 

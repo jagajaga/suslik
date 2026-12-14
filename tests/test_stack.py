@@ -2102,6 +2102,42 @@ def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(t
     assert rc == 0 and "experimental-circles" not in out.split()
 
 
+def test_an_experimental_instance_switches_federation_on_only_deliberately(tmp_path):
+    """docs/CHANNELS.md "Federation": fed-signer and federation only with experimental-federation, capped, no swap, and
+    first to go; fed-edge on the loopback with the federation edge's routes, its desk-public address pinned and clear of
+    every other member's there, upstream federation's public listener."""
+    piece = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
+    caps = {"fed-signer": ("128m", 0.25), "federation": ("512m", 1)}
+    for name, (mem, cpus) in caps.items():
+        s = piece[name]
+        assert s["profiles"] == ["experimental-federation"] and s["oom_score_adj"] == 1000, name
+        assert SERVICES[name]["mem_limit"] == mem == s["memswap_limit"] and s["cpus"] == cpus, name
+    edge = piece["fed-edge"]
+    assert edge["profiles"] == ["experimental-federation"]
+    assert edge["ports"] == ["127.0.0.1:${EXPERIMENTAL_FEDERATION_PORT:-18795}:8080"]
+    assert edge["read_only"] is True and edge["cap_drop"] == ["ALL"] and edge["mem_limit"] == edge["memswap_limit"] == "64m"
+    assert edge["image"] == SERVICES["public-edge"]["image"] and set(edge["networks"]) == {"desk-public", "public"}
+    assert edge["volumes"] == ["./stack/public/federation-edge.Caddyfile:/etc/caddy/Caddyfile:ro"]
+    listen = SERVICES["federation"]["environment"]["FED_PUBLIC_LISTEN"].replace("${STACK_NET:-10.213.7}", "${STACK_NET:?}")
+    assert edge["environment"]["FED_UPSTREAM"] == listen
+    pinned = [s["networks"]["desk-public"]["ipv4_address"].rsplit(".", 1)[1] for s in SERVICES.values()
+              if isinstance(s.get("networks"), dict) and (s["networks"].get("desk-public") or {}).get("ipv4_address")]
+    mine = edge["networks"]["desk-public"]["ipv4_address"].rsplit(".", 1)[1]
+    assert mine not in pinned and 232 < int(mine) < 239, (mine, pinned)
+    # desk-egress, federation's only way out, stays circles': federation is on beside circles, never instead of it
+    assert piece["desk-egress"]["profiles"] == ["experimental-circles"]
+    text = open(os.path.join(ROOT, "stack", "optional", "suslik", f"{EXPERIMENTAL}.yml"), encoding="utf-8").read()
+    total = sum(int(SERVICES[n]["mem_limit"][:-1]) for n in caps) + int(edge["mem_limit"][:-1])
+    assert f"{total} MB" in text and f"{sum(c for _, c in caps.values()) + edge['cpus']} cores" in text
+    assert "Federation" in open(os.path.join(ROOT, "docs", "CHANNELS.md"), encoding="utf-8").read()
+    own = {k: str(tmp_path / k.lower()) for k in ("DATA_DIR", "STATE_DIR", "OPENCLAW_CONFIG_DIR", "SETUP_STATE_DIR")}
+    exp = {"MODULES": "suslik", "EXPERIMENTAL_OF_DATA_DIR": str(tmp_path / "main"), "EXPERIMENTAL_OF_ASSISTANT_DIR":
+           str(tmp_path / "main-home"), "COMPOSE_PROJECT_NAME": "suslik-exp", "STACK_NET": "10.214.9",
+           "EXPERIMENTAL_GATEWAY_PORT": "18793", **own}
+    rc, out = _stack(tmp_path, {**exp, "COMPOSE_PROFILES": "experimental-circles,experimental-federation"}, "profiles")
+    assert rc == 0 and {"experimental-circles", "experimental-federation"} <= set(out.split())
+
+
 def test_the_asker_page_is_hash_pinned():
     import subprocess
     import sys
