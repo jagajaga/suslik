@@ -149,11 +149,29 @@ opening of the record's committed form.
 
 | Op | Body | Rule |
 |---|---|---|
-| `approver.add` | `{key, pub, kind: "hardware", audit_wrap?}` | signed by a valid approver; `audit_wrap` is the audit key sealed to the new device |
-| `approver.revoke` | `{key}` | any approver, except that the recovery approver is replaced only by rotation |
+| `approver.add` | `{key, pub, kind: "hardware", audit_wrap?}` | signed by a valid approver; `audit_wrap` is the audit key sealed to the new device; one the recovery key adds is provisional for 72 h |
+| `approver.revoke` | `{key}` | any approver, except that the recovery approver is replaced only by rotation; the recovery key's revocation of a device enrolled > 72 h ago waits 72 h |
 | `component.add` | `{name, pub}` | must equal what the component published in `pub/<name>/key.pub` |
 | `recovery.rotate` | `{new: {key, pub}, recovery_pub, audit_pub}` | signed by the old recovery key; takes effect 24 h after `env.ts` unless cancelled |
-| `recovery.cancel` | `{seq}` | a hardware approver cancels a pending rotation |
+| `recovery.cancel` | `{seq}` | cancels a pending rotation (a hardware approver or the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target) |
+
+**The 72-hour rules** (`chains.approver_rule(st, key, op, body, ts, now_ms=None)`; docs/CIRCLES.md §8.2). Every
+reader applies them on replay, judging each record at its own `env.ts`. desk-core and desk-gate's narrowing path call
+the same function with their own clock before they take a change, and refuse one signed more than 10 minutes from it.
+- A device added by the recovery key, or by a provisional device, is provisional until 72 h after the recovery key
+  added it. Until then it revokes no approver added before it, and cancels nothing.
+- The recovery key's `approver.revoke` of a hardware approver enrolled more than 72 h ago takes effect 72 h after its
+  `env.ts`, unless the target revoked another approver within the 72 h before it (then at once). Its target is
+  suspended from that record on: it signs nothing on the approvers chain, and on the others only `stop.all`,
+  `asker.revoke` and `asker.suspend` (`chains.SUSPENDED_MAY`). No decision it signs is valid
+  (`State.key_valid(key, pos)` is false for it unless asked about a narrowing). A hardware approver's own revocation of
+  a suspended device takes effect at once.
+- `recovery.cancel {seq}` of that revocation is signed by another hardware approver enrolled more than 72 h ago. A
+  device never cancels its own revocation, and a suspended device cancels nothing.
+- A `recovery.rotate` while another is pending (not cancelled, not yet in effect) is refused: the first in the chain
+  wins.
+- When the wait is over, a reader replaying the chain revokes the target (or the old recovery key, and adds the new
+  one) at the first approvers record signed after it. `settle_rotations(st, now)` does the same for the current state.
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.

@@ -24,10 +24,21 @@ import proto as P
 
 MAX_RECORDS = 1_000_000
 RECOVERY_DELAY_MS = 24 * 3600 * 1000           # a recovery.rotate takes effect after a day unless cancelled (§8.2)
+APPROVER_WAIT_MS = 72 * 3600 * 1000            # provisional devices; a recovery-key revocation of a seasoned device
+APPROVER_SKEW_MS = 10 * 60 * 1000              # a writer refuses an approvers change signed further from its clock
+SUSPENDED_MAY = frozenset({"stop.all", "asker.revoke", "asker.suspend"})   # what a suspended device may still sign
 
 
 class ChainError(Exception):
     """A chain, a record or the genesis failed verification. Fail closed."""
+
+
+class ApproverRefused(ChainError):
+    """approver_rule refuses an approvers-chain change; `code` is the reason a route answers with."""
+
+    def __init__(self, code: str, msg: str):
+        super().__init__(msg)
+        self.code = code
 
 
 @dataclass
@@ -37,6 +48,9 @@ class Approver:
     kind: str                       # hardware | recovery
     added: tuple                    # (chain position in approvers: seq; 0 = genesis)
     revoked_at: int | None = None   # approvers seq of the revocation
+    added_ms: int = 0               # when it was enrolled: its approver.add's env.ts (the genesis's ts)
+    provisional_until: int = 0      # added through recovery: until then it revokes no older approver, cancels nothing
+    last_revoke_ms: int | None = None   # when it last revoked another approver
 
 
 @dataclass
@@ -75,6 +89,7 @@ class State:
     recovery_pub: str = ""
     audit_pub: str = ""
     pending_rotations: list = field(default_factory=list)
+    pending_revocations: list = field(default_factory=list)   # recovery-key revocations waiting APPROVER_WAIT_MS
     records: dict = field(default_factory=lambda: {c: [] for c in P.CHAINS})
     heads: dict = field(default_factory=dict)            # chain -> hex head (the genesis hash when empty)
     positions: dict = field(default_factory=dict)        # chain -> {head hex: seq}
@@ -83,14 +98,26 @@ class State:
     def seq(self, chain: str) -> int:
         return len(self.records[chain])
 
-    def key_valid(self, key: str, at_approvers_seq: int | None = None) -> bool:
-        """A key is valid at an approvers position if it was added at or before it and not revoked at or before it.
+    def key_valid(self, key: str, at_approvers_seq: int | None = None, narrowing: bool = False) -> bool:
+        """A key is valid at an approvers position if it was added at or before it, not revoked at or before it, and
+        not suspended there (a pending recovery-key revocation), unless what it signs only narrows (SUSPENDED_MAY).
         With no position: valid now (the current head)."""
         a = self.approvers.get(key)
         if a is None:
             return False
         pos = self.seq("approvers") if at_approvers_seq is None else at_approvers_seq
-        return a.added[0] <= pos and (a.revoked_at is None or a.revoked_at > pos)
+        return a.added[0] <= pos and (a.revoked_at is None or a.revoked_at > pos) \
+            and (narrowing or not self.suspended(key, pos))
+
+    def suspended(self, key: str, at_approvers_seq: int | None = None) -> bool:
+        """A recovery-key revocation of this key is pending at that approvers position (and not cancelled there)."""
+        pos = self.seq("approvers") if at_approvers_seq is None else at_approvers_seq
+        return any(r["target"] == key and r["seq"] <= pos and (r["cancelled"] is None or r["cancelled"] > pos)
+                   for r in self.pending_revocations)
+
+    def provisional(self, key: str, at_ms: int) -> bool:
+        a = self.approvers.get(key)
+        return a is not None and a.provisional_until > at_ms
 
     def approvers_seq_of(self, head: str) -> int:
         pos = self.positions["approvers"].get(head)
@@ -256,7 +283,7 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
     gh = P.fingerprint(graw)
     st = State(genesis=g, fingerprint=gh, recovery_pub=g["recovery_pub"], audit_pub=g["audit_pub"])
     for a in g["approvers"]:
-        st.approvers[a["key"]] = Approver(a["key"], a["pub"], a["kind"], (0,))
+        st.approvers[a["key"]] = Approver(a["key"], a["pub"], a["kind"], (0,), added_ms=g["ts"])
     st.components = dict(g["components"])
     pub_of = published or (lambda c: published_pub(circles_dir, c))
     ctr_env: dict = {}
@@ -288,12 +315,19 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
                 st.positions["approvers"].get(env["heads"]["approvers"])
             if ap is None:
                 raise ChainError(f"approvers #{i} was signed against a head this chain never had")
+            if chain == "approvers":
+                _settle_by(st, env["ts"], i)            # what had taken effect by the time this record was signed
             signer = st.approvers.get(env["key"])
-            # valid where the signer stood, and not revoked anywhere this chain has already acknowledged
-            if signer is None or not st.key_valid(env["key"], ap):
+            # valid where the signer stood, and not revoked anywhere this chain has already acknowledged; a suspended
+            # signer only narrows
+            narrowing = chain != "approvers" and r["leaf"].get("op") in SUSPENDED_MAY
+            if signer is None or not st.key_valid(env["key"], ap, narrowing):
                 raise ChainError(f"{chain} #{i} is not signed by a valid approver")
-            if signer.revoked_at is not None and signer.revoked_at <= _acknowledged(st, chain):
+            acked = _acknowledged(st, chain)
+            if signer.revoked_at is not None and signer.revoked_at <= acked:
                 raise ChainError(f"{chain} #{i} is signed by a key revoked before it")
+            if not narrowing and st.suspended(env["key"], acked):
+                raise ChainError(f"{chain} #{i} is signed by a key suspended before it")
             if not P.verify_leaf(env, r["leaf"], r["index"], r["path"], r["sig"], signer.pub):
                 raise ChainError(f"{chain} #{i}: the signature does not verify")
             c = P.commitment(env).hex()
@@ -323,23 +357,124 @@ def _acknowledged(st: State, chain: str) -> int:
     return best
 
 
+def _seasoned(a: Approver, at_ms: int) -> bool:
+    """A hardware approver enrolled more than APPROVER_WAIT_MS before `at_ms`."""
+    return a.kind == "hardware" and at_ms - a.added_ms > APPROVER_WAIT_MS
+
+
+def _removed(st: State, key: str, at_ms: int) -> bool:
+    """Revoked, or gone by `at_ms` through a rotation or a recovery-key revocation that had taken effect."""
+    a = st.approvers.get(key)
+    return a is None or a.revoked_at is not None \
+        or any(r["old"] == key and r["cancelled"] is None and r["effective_ms"] <= at_ms for r in st.pending_rotations) \
+        or any(r["target"] == key and r["cancelled"] is None and r["effective_ms"] <= at_ms
+               for r in st.pending_revocations)
+
+
+def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int | None = None) -> dict:
+    """The approvers chain's rules for one change signed by `key` at `ts` (docs/CIRCLES.md §8.2, "Revoking an
+    approver" and "What the recovery key may revoke"; PROTOCOL.md §4). Every reader applies it on replay; desk-core
+    and desk-gate's narrowing path call it with their clock (`now_ms`) before they take a change, so a change signed
+    further than APPROVER_SKEW_MS from it is refused there.
+
+    Returns what the change does: {"at_once": bool, "effective_ms": int | None, "provisional_until": int,
+    "cancels": "rotation" | "revocation" | None}. Raises ApproverRefused with a code:
+    - `clock`, `bad_body`: signed too far from the writer's clock, or a body that is not a map;
+    - `not_approver`, `suspended`: the signer is gone, or its own revocation is pending (it cancels nothing either);
+    - `unknown_key`, `recovery_approver`, `pending`: the revocation names no live approver, the recovery approver
+      (replaced only by rotation), or one whose revocation is already pending;
+    - `provisional`: a device added through recovery, for APPROVER_WAIT_MS, revokes no older approver and cancels
+      nothing;
+    - `rotation_pending`: a rotation while another is pending; the first in the chain wins;
+    - `bad_cancel`, `not_seasoned`: a cancel of nothing pending (or of what has taken effect), or of a revocation by
+      a device not enrolled more than APPROVER_WAIT_MS ago. A device never cancels its own revocation: it is
+      suspended (`suspended`).
+    A recovery-key revocation of a hardware approver enrolled more than APPROVER_WAIT_MS ago waits that long
+    (`at_once` false); its target is suspended at once. It takes effect at once against one that revoked another
+    approver within the last APPROVER_WAIT_MS."""
+    def no(code, msg):
+        raise ApproverRefused(code, msg)
+    if now_ms is not None and abs(ts - now_ms) > APPROVER_SKEW_MS:
+        no("clock", "signed more than 10 minutes from the server's clock: check this device's time, then sign again")
+    if not isinstance(body, dict):
+        no("bad_body", "a change body is a map")
+    s = st.approvers.get(key)
+    if s is None or _removed(st, key, ts):
+        no("not_approver", "the signer is not an approver")
+    if st.suspended(key):
+        no("suspended", "a device whose revocation is pending signs no approvers change")
+    out = {"at_once": True, "effective_ms": None, "provisional_until": 0, "cancels": None}
+    if op == "approver.add":
+        if s.kind == "recovery":
+            out["provisional_until"] = ts + APPROVER_WAIT_MS
+        elif s.provisional_until > ts:
+            out["provisional_until"] = s.provisional_until       # a provisional device's device stays provisional
+        return out
+    if op == "approver.revoke":
+        x = st.approvers.get(body.get("key"))
+        if x is None or _removed(st, x.key, ts):
+            no("unknown_key", "revokes an unknown key")
+        if x.kind == "recovery":
+            no("recovery_approver", "the recovery approver is replaced only by recovery.rotate")
+        if any(r["target"] == x.key and r["cancelled"] is None for r in st.pending_revocations):
+            if s.kind == "recovery":
+                no("pending", "its revocation is already pending")
+            return out                                            # a device revokes it at once
+        if s.provisional_until > ts and x.added[0] < s.added[0]:
+            no("provisional", "a device added through recovery revokes no older approver for 72 hours")
+        if s.kind == "recovery" and _seasoned(x, ts) \
+                and not (x.last_revoke_ms is not None and ts - x.last_revoke_ms < APPROVER_WAIT_MS):
+            out.update(at_once=False, effective_ms=ts + APPROVER_WAIT_MS)
+        return out
+    if op == "recovery.rotate":
+        if s.kind != "recovery":
+            no("not_recovery", "a rotation is signed with the old recovery key")
+        if any(r["cancelled"] is None and r["effective_ms"] > ts for r in st.pending_rotations):
+            no("rotation_pending", "another rotation is pending: the first in the chain wins")
+        return out
+    if op == "recovery.cancel":
+        if s.provisional_until > ts:
+            no("provisional", "a device added through recovery cancels nothing for 72 hours")
+        rot = next((r for r in st.pending_rotations if r["seq"] == body.get("seq")), None)
+        rev = next((r for r in st.pending_revocations if r["seq"] == body.get("seq")), None)
+        live = rot or rev
+        if live is None or live["cancelled"] is not None or live["effective_ms"] <= ts:
+            no("bad_cancel", "nothing pending to cancel")
+        if rot is not None:                       # any approver that is not provisional, the recovery key included
+            out["cancels"] = "rotation"
+            return out
+        if not _seasoned(s, ts):            # (its own target is suspended, so it never gets here: see above)
+            no("not_seasoned", "a revocation is cancelled by a device enrolled more than 72 hours ago")
+        out["cancels"] = "revocation"
+        return out
+    return out
+
+
 def _apply_approver(st: State, rec: Record, pub_of) -> None:
     op, b, i = rec.op, rec.body, rec.seq
     signer = st.approvers[rec.env["key"]]
+    try:
+        rule = approver_rule(st, signer.key, op, b, rec.env["ts"]) \
+            if op in ("approver.add", "approver.revoke", "recovery.rotate", "recovery.cancel") else None
+    except ApproverRefused as e:
+        raise ChainError(f"approvers #{i}: {e}") from e
     if op == "approver.add":
         if set(b) - {"key", "pub", "kind", "audit_wrap"} or b.get("kind") != "hardware" \
                 or P.key_id(b.get("pub", "")) != b.get("key") or b["key"] in st.approvers:
             raise ChainError(f"approvers #{i}: a bad approver.add")
-        st.approvers[b["key"]] = Approver(b["key"], b["pub"], "hardware", (i,))
+        st.approvers[b["key"]] = Approver(b["key"], b["pub"], "hardware", (i,), added_ms=rec.env["ts"],
+                                          provisional_until=rule["provisional_until"])
     elif op == "approver.revoke":
-        target = st.approvers.get(b.get("key"))
-        if target is None or target.revoked_at is not None:
-            raise ChainError(f"approvers #{i}: revokes an unknown key")
-        if target.kind == "recovery":
-            raise ChainError(f"approvers #{i}: the recovery approver is replaced only by recovery.rotate")
-        if target.key == signer.key:
-            pass                                               # a device may retire itself
-        target.revoked_at = i
+        target = st.approvers[b["key"]]
+        signer.last_revoke_ms = rec.env["ts"]
+        if rule["at_once"]:
+            target.revoked_at = i                              # a device may retire itself
+            for r in st.pending_revocations:
+                if r["target"] == target.key and r["cancelled"] is None:
+                    r["settled"] = True
+        else:
+            st.pending_revocations.append({"seq": i, "target": target.key, "by": signer.key,
+                                           "effective_ms": rule["effective_ms"], "cancelled": None})
     elif op == "component.add":
         name, pub = b.get("name"), b.get("pub")
         if name not in P.COMPONENTS:
@@ -349,8 +484,6 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
             raise ChainError(f"approvers #{i}: {name}'s key is not the one it published")
         st.components[name] = pub
     elif op == "recovery.rotate":
-        if signer.kind != "recovery":
-            raise ChainError(f"approvers #{i}: a rotation is signed with the old recovery key")
         new = b.get("new") or {}
         if P.key_id(new.get("pub", "")) != new.get("key") or new.get("key") in st.approvers:
             raise ChainError(f"approvers #{i}: a bad new recovery key")
@@ -359,27 +492,42 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
                 raise ChainError(f"approvers #{i}: {k} is not an X-Wing key")
         st.pending_rotations.append({"seq": i, "effective_ms": rec.env["ts"] + RECOVERY_DELAY_MS,
                                      "recovery_pub": b["recovery_pub"], "audit_pub": b["audit_pub"],
-                                     "old": signer.key, "new": new, "cancelled": False})
+                                     "old": signer.key, "new": new, "cancelled": None})
     elif op == "recovery.cancel":
-        target = next((r for r in st.pending_rotations if r["seq"] == b.get("seq")), None)
-        if target is None or signer.kind != "hardware":
-            raise ChainError(f"approvers #{i}: a bad cancel")
-        target["cancelled"] = True
+        pending = st.pending_rotations if rule["cancels"] == "rotation" else st.pending_revocations
+        next(r for r in pending if r["seq"] == b["seq"])["cancelled"] = i
     else:
         raise ChainError(f"approvers #{i}: {op} does not belong in this chain")
 
 
-def settle_rotations(st: State, now_ms: int) -> None:
-    """Rotations whose day has passed: the old recovery key is revoked and the new one takes its place."""
+def _settle_by(st: State, now_ms: int, at_seq: int | None) -> None:
+    """Rotations whose day, and recovery-key revocations whose 72 hours, had passed by `now_ms`: the old recovery key
+    and each target are revoked at approvers position `at_seq` (None: at the record that began it), and the new
+    recovery key takes its place."""
     for r in st.pending_rotations:
-        if r["cancelled"] or r["effective_ms"] > now_ms or r.get("settled"):
+        if r["cancelled"] is not None or r["effective_ms"] > now_ms or r.get("settled"):
             continue
         old = st.approvers.get(r["old"])
         if old and old.revoked_at is None:
-            old.revoked_at = r["seq"]
-        st.approvers[r["new"]["key"]] = Approver(r["new"]["key"], r["new"]["pub"], "recovery", (r["seq"],))
+            old.revoked_at = r["seq"] if at_seq is None else at_seq
+        st.approvers[r["new"]["key"]] = Approver(r["new"]["key"], r["new"]["pub"], "recovery", (r["seq"],),
+                                                 added_ms=r["effective_ms"])
         st.recovery_pub, st.audit_pub = r["recovery_pub"], r["audit_pub"]
         r["settled"] = True
+    for r in st.pending_revocations:
+        if r["cancelled"] is not None or r["effective_ms"] > now_ms or r.get("settled"):
+            continue
+        t = st.approvers.get(r["target"])
+        if t and t.revoked_at is None:
+            t.revoked_at = r["seq"] if at_seq is None else at_seq
+        r["settled"] = True
+
+
+def settle_rotations(st: State, now_ms: int) -> None:
+    """After verify: rotations and recovery-key revocations whose wait has passed by `now_ms` take effect. The old
+    recovery key and each target are revoked from the record that began them; the new recovery key takes its place.
+    (On replay, verify settles what had passed by each approvers record's own time, at that record.)"""
+    _settle_by(st, now_ms, None)
 
 
 # ------------------------------------------------------------------------------------------------ marks

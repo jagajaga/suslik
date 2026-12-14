@@ -89,17 +89,24 @@ def owner_router(desk: Desk) -> Router:
         for k, a in st.approvers.items():
             rows.append({"key": k, "kind": a.kind, "added_seq": a.added[0],
                          "added_at": st.records["approvers"][a.added[0] - 1].env["ts"] if a.added[0] else
-                         st.genesis["ts"], "state": "revoked" if a.revoked_at is not None else "active",
-                         "provisional_until": None, "label_sha": desk.view().approver_names.get(k)})
+                         st.genesis["ts"], "state": "revoked" if a.revoked_at is not None else
+                         "suspended" if st.suspended(k) else "provisional" if a.provisional_until > now else "active",
+                         "provisional_until": a.provisional_until if a.provisional_until > now else None,
+                         "label_sha": desk.view().approver_names.get(k)})
         rot = next(({"seq": x["seq"], "effective_at": x["effective_ms"], "cancellable": True}
-                    for x in st.pending_rotations if not x["cancelled"] and x["effective_ms"] > now), None)
+                    for x in st.pending_rotations if x["cancelled"] is None and x["effective_ms"] > now), None)
+        # a recovery-key revocation of a device enrolled more than 72 hours ago waits; another such device cancels it
+        revs = [{"seq": x["seq"], "key": x["target"], "effective_at": x["effective_ms"]}
+                for x in st.pending_revocations if x["cancelled"] is None and not x.get("settled")
+                and x["effective_ms"] > now]
         ctrs = {}
         for c in P.CHAINS:
             for rec in st.records[c]:
                 ctrs[rec.env["key"]] = max(ctrs.get(rec.env["key"], 0), rec.env["ctr"])
         for x in desk.db.q("SELECT key, MAX(ctr) AS m FROM seen_env GROUP BY key"):
             ctrs[x["key"]] = max(ctrs.get(x["key"], 0), x["m"])
-        return 200, page(desk, "approvers", {"approvers": rows, "rotation": rot, "counters": ctrs})
+        return 200, page(desk, "approvers", {"approvers": rows, "rotation": rot, "revocations": revs,
+                                             "counters": ctrs})
     add("GET", "/v1/approvers", approvers)
     add("POST", "/v1/approvers", lambda q: (200, {"applied": _signed_change(desk, q, {"approver.add",
                                                                                    "approver.name"})}))

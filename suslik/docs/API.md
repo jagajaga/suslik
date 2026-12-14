@@ -1088,9 +1088,10 @@ the apps.
 ```json
 GET /api/v1/approvers → {
   "approvers": [{"key": "<key id>", "kind": "hardware" | "recovery", "added_seq": 0, "added_at": 1795620000000 | null,
-                 "state": "active" | "provisional" | "suspended" | "revoked" | "pending_revocation",
+                 "state": "active" | "provisional" | "suspended" | "revoked",
                  "provisional_until": null | 1795880000000, "label_sha": null | "<content hash of its name>"}],
   "rotation": null | {"seq": 7, "effective_at": 1795700000000, "cancellable": true},
+  "revocations": [{"seq": 9, "key": "<key id>", "effective_at": 1795960000000}],
   "counters": {"<key id>": 41},
   "title", "text", "words": Words }
 POST   /api/v1/approvers              signed: approver.add (approvers) [+ approver.name (changes)]
@@ -1121,6 +1122,23 @@ shows a typed code and publishes `{name, pub, mac, expires_at}`, `mac` = base64u
 `"suslik-component-v1"` ‖ dCBOR({name, pub}))). The app reads it with `GET /api/v1/circles/components/pending` →
 `{"pending": null | {name, pub, mac, expires_at}}`, checks the mac with the code the terminal shows, and pins the key;
 until then a later `component.add` is unpinned in the app.
+
+**The 72-hour rules** (docs/CIRCLES.md §8.2; chains.py `approver_rule`, which every reader applies on replay):
+- A device the recovery key added is `provisional` until `provisional_until`, 72 hours after it was added. Until then
+  it cannot revoke an older approver or cancel anything, and a device it adds is provisional until the same moment.
+- The recovery key's `approver.revoke` of a hardware approver enrolled more than 72 hours ago waits 72 hours, and is
+  listed in `revocations`. Its target is `suspended` at once: until the revocation is cancelled it signs nothing but
+  `stop.all`, `asker.revoke` and `asker.suspend` (403 `suspended`), and no send. The wait is skipped when the target
+  revoked another approver within the last 72 hours.
+- Another hardware approver enrolled more than 72 hours ago cancels it with `recovery.cancel {seq}` (the revocation's
+  `seq`). The target never cancels its own revocation, and a suspended device cancels nothing.
+- `recovery.cancel {seq}` of a rotation may be signed by any hardware approver that is not provisional, or by the
+  recovery key. A second `recovery.rotate` while one is pending is refused: the first in the chain wins.
+- An approvers change signed more than 10 minutes from desk-core's clock is refused: 422 `{"error": "signed more than
+  10 minutes from the server's clock: check this device's time, then sign again", "code": "clock", "server_time":
+  1795620000000}`, so the app can say how far off its clock is. The other refusals
+  answer 422 with `approver_rule`'s code: `unknown_key`, `recovery_approver`, `pending`, `provisional`,
+  `rotation_pending`, `bad_cancel`, `not_seasoned`.
 
 `counters` is the highest `ctr` the chains hold per key: an app that lost its own counter (a reinstall keeps the key
 only on the same device) continues above it. `blob` is the newest recovery blob: the genesis one, or the one a

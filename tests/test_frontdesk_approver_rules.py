@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The approvers chain's 72-hour rules (docs/CIRCLES.md §8.2, "Revoking an approver" and "What the recovery key may
+revoke"; PROTOCOL.md §4; chains.approver_rule). Every reader applies them on replay; desk-core calls the same function
+with its clock. Invented keys and times only."""
+import os
+
+import pytest
+
+import chains as CH
+import proto as P
+from frontdesk_kit import Owner
+
+H = 3600 * 1000
+WAIT = CH.APPROVER_WAIT_MS
+
+
+@pytest.fixture
+def owner(tmp_path):
+    return Owner(str(tmp_path / "circles"))
+
+
+def kid(k):
+    return P.key_id(P.pub_of(k))
+
+
+def add(owner, new, by=None, ts=None):
+    owner.commit("approvers", "approver.add", kid(new), {"key": kid(new), "pub": P.pub_of(new), "kind": "hardware"},
+                 key=by, ts=ts)
+
+
+def revoke(owner, target, by=None, ts=None):
+    return owner.commit("approvers", "approver.revoke", kid(target), {"key": kid(target)}, key=by, ts=ts)
+
+
+def cancel(owner, seq, by=None, ts=None):
+    return owner.commit("approvers", "recovery.cancel", "recovery", {"seq": seq}, key=by, ts=ts)
+
+
+def rotate(owner, ts=None):
+    new = P.new_key()
+    return owner.commit("approvers", "recovery.rotate", "recovery",
+                        {"new": {"key": kid(new), "pub": P.pub_of(new)}, "recovery_pub": P.xwing_pub(os.urandom(32)),
+                         "audit_pub": P.xwing_pub(os.urandom(32))}, key=owner.recovery, ts=ts)
+
+
+def test_a_device_the_recovery_key_adds_is_provisional_for_72_hours(owner):
+    t0 = owner.now_ms
+    mac = P.new_key()
+    add(owner, mac, ts=t0 + H)                                     # the phone's own device: older than the new one
+    found = P.new_key()
+    add(owner, found, by=owner.recovery, ts=t0 + 2 * H)
+    st = owner.state()
+    assert st.approvers[kid(found)].provisional_until == t0 + 2 * H + WAIT
+    assert st.provisional(kid(found), t0 + 3 * H) and not st.provisional(kid(found), t0 + 2 * H + WAIT)
+    # within the 72 hours it revokes no older approver
+    with pytest.raises(CH.ChainError, match="older approver"):
+        revoke(owner, owner.phone, by=found, ts=t0 + 3 * H)
+    with pytest.raises(CH.ChainError, match="older approver"):
+        revoke(owner, mac, by=found, ts=t0 + 3 * H)
+    assert owner.state().key_valid(kid(owner.phone))
+    # a device it adds is provisional until the same moment, so the wait cannot be laundered
+    second = P.new_key()
+    add(owner, second, by=found, ts=t0 + 3 * H)
+    assert owner.state().approvers[kid(second)].provisional_until == t0 + 2 * H + WAIT
+    with pytest.raises(CH.ChainError, match="older approver"):
+        revoke(owner, mac, by=second, ts=t0 + 4 * H)
+    # it may still revoke the one it added after itself
+    revoke(owner, second, by=found, ts=t0 + 4 * H)
+    # after 72 hours it is an ordinary device
+    revoke(owner, mac, by=found, ts=t0 + 2 * H + WAIT + 1)
+    assert not owner.state().key_valid(kid(mac))
+
+
+def test_a_provisional_device_cancels_no_rotation(owner):
+    t0 = owner.now_ms
+    found = P.new_key()
+    add(owner, found, by=owner.recovery, ts=t0 + H)
+    rot = rotate(owner, ts=t0 + 2 * H)
+    with pytest.raises(CH.ChainError, match="cancels nothing"):
+        cancel(owner, rot.seq, by=found, ts=t0 + 3 * H)
+    assert owner.state().pending_rotations[0]["cancelled"] is None
+    cancel(owner, rot.seq, ts=t0 + 3 * H)                          # the phone may
+    assert owner.state().pending_rotations[0]["cancelled"] is not None
+
+
+def seasoned(owner):
+    """A second device enrolled at the start, and a clock four days on: both devices are past their 72 hours."""
+    t0 = owner.now_ms
+    mac = P.new_key()
+    add(owner, mac, ts=t0 + H)
+    return mac, t0 + 4 * 24 * H
+
+
+def test_a_recovery_key_revocation_of_a_seasoned_device_waits_72_hours_and_suspends_at_once(owner):
+    mac, t = seasoned(owner)
+    rec = revoke(owner, mac, by=owner.recovery, ts=t)
+    st = owner.state()
+    k = kid(mac)
+    assert st.approvers[k].revoked_at is None and st.suspended(k)
+    assert st.pending_revocations[0]["effective_ms"] == t + WAIT and st.pending_revocations[0]["seq"] == rec.seq
+    # suspended at once: no widening, invite or mark, and no send ...
+    assert not st.key_valid(k) and st.key_valid(k, narrowing=True)
+    with pytest.raises(CH.ChainError):
+        owner.commit("release", "policy.set", "tc_a", {"intents": {"availability": "segments"}}, key=mac, ts=t + H)
+    with pytest.raises(CH.ChainError):
+        owner.commit("askers", "asker.invite", "ak_1", {"asker": "ak_1"}, key=mac, ts=t + H)
+    # ... nor any approvers change, a cancel of its own revocation least of all
+    with pytest.raises(CH.ChainError):
+        cancel(owner, rec.seq, by=mac, ts=t + H)
+    with pytest.raises(CH.ChainError):
+        revoke(owner, owner.phone, by=mac, ts=t + H)
+    # what desk-gate's narrowing path asks before it takes a change
+    with pytest.raises(CH.ApproverRefused) as e:
+        CH.approver_rule(owner.state(), k, "recovery.cancel", {"seq": rec.seq}, t + H, t + H)
+    assert e.value.code == "suspended"
+    # it may still narrow
+    owner.commit("release", "stop.all", "stop", {}, key=mac, ts=t + H)
+    owner.commit("askers", "asker.revoke", "ak_2", {"asker": "ak_2"}, key=mac, ts=t + H)
+    # the removal itself waits: settled only once 72 hours have passed
+    st = owner.state()
+    CH.settle_rotations(st, t + WAIT - 1)
+    assert st.approvers[k].revoked_at is None
+    CH.settle_rotations(st, t + WAIT)
+    assert st.approvers[k].revoked_at == rec.seq and not st.key_valid(k, narrowing=True)
+
+
+def test_after_72_hours_a_replay_revokes_the_target_at_the_next_record(owner):
+    mac, t = seasoned(owner)
+    revoke(owner, mac, by=owner.recovery, ts=t)
+    other = P.new_key()
+    add(owner, other, ts=t + WAIT + H)                             # the first approvers record after the wait
+    st = owner.state()
+    assert st.approvers[kid(mac)].revoked_at == st.seq("approvers")
+    # what it narrowed while suspended still verifies; nothing it signs now does
+    with pytest.raises(CH.ChainError):
+        owner.commit("release", "stop.all", "stop", {}, key=mac, ts=t + WAIT + 2 * H)
+
+
+def test_another_seasoned_device_cancels_the_revocation_and_lifts_the_suspension(owner):
+    mac, t = seasoned(owner)
+    rec = revoke(owner, mac, by=owner.recovery, ts=t)
+    # a device enrolled less than 72 hours ago may not cancel it
+    young = P.new_key()
+    add(owner, young, ts=t + H)
+    with pytest.raises(CH.ChainError, match="72 hours ago"):
+        cancel(owner, rec.seq, by=young, ts=t + 2 * H)
+    cancel(owner, rec.seq, ts=t + 2 * H)                           # the phone, enrolled at the genesis
+    st = owner.state()
+    assert not st.suspended(kid(mac)) and st.key_valid(kid(mac))
+    owner.commit("release", "policy.set", "tc_a", {"intents": {"availability": "segments"}}, key=mac, ts=t + 3 * H)
+    CH.settle_rotations(st, t + WAIT + 1)
+    assert st.approvers[kid(mac)].revoked_at is None
+    # a cancel once the wait is over is too late
+    rec2 = revoke(owner, mac, by=owner.recovery, ts=t + 4 * H)
+    with pytest.raises(CH.ChainError, match="nothing pending"):
+        cancel(owner, rec2.seq, ts=t + 4 * H + WAIT)
+
+
+def test_the_recovery_key_revokes_at_once_a_young_device_or_one_that_just_revoked_another(owner):
+    t0 = owner.now_ms
+    young = P.new_key()
+    add(owner, young, ts=t0 + 4 * 24 * H)
+    revoke(owner, young, by=owner.recovery, ts=t0 + 4 * 24 * H + H)
+    assert owner.state().approvers[kid(young)].revoked_at is not None
+    # the phone (enrolled at the genesis) revokes a device: a thief's first move; the recovery key then acts at once
+    mac = P.new_key()
+    add(owner, mac, ts=t0 + H)
+    t = t0 + 5 * 24 * H
+    revoke(owner, mac, ts=t)
+    revoke(owner, owner.phone, by=owner.recovery, ts=t + WAIT - 1)
+    st = owner.state()
+    assert st.approvers[kid(owner.phone)].revoked_at is not None and not st.pending_revocations
+
+
+def test_a_hardware_device_revokes_a_suspended_device_at_once(owner):
+    mac, t = seasoned(owner)
+    revoke(owner, mac, by=owner.recovery, ts=t)
+    with pytest.raises(CH.ChainError, match="already pending"):
+        revoke(owner, mac, by=owner.recovery, ts=t + H)
+    revoke(owner, mac, ts=t + H)
+    st = owner.state()
+    assert st.approvers[kid(mac)].revoked_at is not None and st.pending_revocations[0]["settled"]
+
+
+def test_when_two_rotations_compete_the_first_in_the_chain_wins(owner):
+    t0 = owner.now_ms
+    first = rotate(owner, ts=t0 + H)
+    with pytest.raises(CH.ChainError, match="first in the chain wins"):
+        rotate(owner, ts=t0 + 2 * H)
+    st = owner.state()
+    assert [r["seq"] for r in st.pending_rotations] == [first.seq]
+    # once the first is cancelled, another may begin
+    cancel(owner, first.seq, ts=t0 + 3 * H)
+    rotate(owner, ts=t0 + 4 * H)
+    assert len(owner.state().pending_rotations) == 2
+
+
+def test_a_replay_takes_a_rotation_in_effect_at_the_next_record(owner):
+    """After the day, the new recovery key is an approver on replay too, and the old one is gone."""
+    t0 = owner.now_ms
+    new = P.new_key()
+    owner.commit("approvers", "recovery.rotate", "recovery",
+                 {"new": {"key": kid(new), "pub": P.pub_of(new)}, "recovery_pub": P.xwing_pub(os.urandom(32)),
+                  "audit_pub": P.xwing_pub(os.urandom(32))}, key=owner.recovery, ts=t0 + H)
+    found = P.new_key()
+    with pytest.raises(CH.ChainError):
+        add(owner, found, by=owner.recovery, ts=t0 + H + CH.RECOVERY_DELAY_MS + 1)
+    add(owner, found, by=new, ts=t0 + H + CH.RECOVERY_DELAY_MS + 1)
+    st = owner.state()
+    assert st.approvers[kid(found)].provisional_until == t0 + H + CH.RECOVERY_DELAY_MS + 1 + WAIT
+    assert not st.key_valid(kid(owner.recovery)) and st.key_valid(kid(new))
+
+
+def test_a_writer_refuses_an_approvers_change_signed_far_from_its_clock(owner):
+    st = owner.state()
+    mac = P.new_key()
+    body = {"key": kid(mac), "pub": P.pub_of(mac), "kind": "hardware"}
+    now = owner.now_ms + 10 * 24 * H
+    with pytest.raises(CH.ApproverRefused) as e:
+        CH.approver_rule(st, kid(owner.phone), "approver.add", body, now - CH.APPROVER_SKEW_MS - 1, now)
+    assert e.value.code == "clock"
+    assert CH.approver_rule(st, kid(owner.phone), "approver.add", body, now - CH.APPROVER_SKEW_MS, now)["at_once"]
+    # replay has no clock: only the record's own time
+    assert CH.approver_rule(st, kid(owner.phone), "approver.add", body, owner.now_ms)["provisional_until"] == 0
+
+
+def test_desk_core_shows_and_enforces_the_rules_on_its_routes(tmp_path):
+    """desk-core: the suspended device is refused (403 `suspended`) everywhere but a narrowing, a change signed far
+    from its clock is refused (422 `clock`), and GET /v1/approvers shows who is suspended or provisional and what
+    revocation is pending."""
+    from frontdesk_core_kit import Kit
+    kit = Kit(tmp_path)
+    mac, found = P.new_key(), P.new_key()
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([
+        ("approvers", "approver.add", f"approver:{kid(mac)}", {"key": kid(mac), "pub": P.pub_of(mac), "kind": "hardware"})]))
+    assert s == 200, out
+    kit.clock.t += 4 * 24 * H
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([
+        ("approvers", "approver.add", f"approver:{kid(found)}", {"key": kid(found), "pub": P.pub_of(found), "kind": "hardware"})],
+        key=kit.owner.recovery))
+    assert s == 200, out
+    s, out = kit.call("DELETE", f"/v1/approvers/{kid(mac)}", kit.signed([
+        ("approvers", "approver.revoke", f"approver:{kid(mac)}", {"key": kid(mac)})], key=kit.owner.recovery))
+    assert s == 200, out
+    s, out = kit.call("GET", "/v1/approvers")
+    rows = {r["key"]: r for r in out["approvers"]}
+    assert rows[kid(mac)]["state"] == "suspended" and rows[kid(kit.owner.phone)]["state"] == "active"
+    assert rows[kid(found)]["state"] == "provisional" and rows[kid(found)]["provisional_until"] == kit.clock() + WAIT
+    seq = out["revocations"][0]["seq"]
+    assert out["revocations"] == [{"seq": seq, "key": kid(mac), "effective_at": kit.clock() + WAIT}]
+    # the suspended device signs no widening, and no cancel of its own revocation
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})], key=mac))
+    assert (s, out["code"]) == (403, "suspended"), out
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+        ("approvers", "recovery.cancel", "recovery", {"seq": seq})], key=mac))
+    assert (s, out["code"]) == (403, "suspended"), out
+    # it may stop all release
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "stop.all", "stop", {})], key=mac))
+    assert s == 200, out
+    # the provisional device cancels nothing; the phone may
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+        ("approvers", "recovery.cancel", "recovery", {"seq": seq})], key=found))
+    assert (s, out["code"]) == (422, "provisional"), out
+    # signed further than ten minutes from desk-core's clock
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+        ("approvers", "recovery.cancel", "recovery", {"seq": seq})], ts=kit.clock() - CH.APPROVER_SKEW_MS - 1))
+    assert (s, out["code"]) == (422, "clock"), out
+    assert out == {"code": "clock", "server_time": kit.clock(), "error": "signed more than 10 minutes from the "
+                   "server's clock: check this device's time, then sign again"}
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+        ("approvers", "recovery.cancel", "recovery", {"seq": seq})]))
+    assert s == 200, out
+    s, out = kit.call("GET", "/v1/approvers")
+    assert {r["key"]: r["state"] for r in out["approvers"]}[kid(mac)] == "active" and out["revocations"] == []
+
+
+def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_seen_the_suspension(owner):
+    """Signed against an approvers head from before the revocation and held back: refused as soon as that chain has
+    acknowledged the head that suspends it, as a revoked key's stash is."""
+    mac, t = seasoned(owner)
+    stale = dict(owner.state().heads)
+    revoke(owner, mac, by=owner.recovery, ts=t)
+    owner.commit("release", "policy.set", "tc_b", {"by": "phone"}, ts=t + H)       # acknowledges the new head
+    heads = {**stale, "release": owner.state().heads["release"]}
+    with pytest.raises(CH.ChainError, match="suspended before it"):
+        owner.commit("release", "policy.set", "tc_c", {"by": "stash"}, key=mac, heads=heads, ts=t + H)
+    owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes

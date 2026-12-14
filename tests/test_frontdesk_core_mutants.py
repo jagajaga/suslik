@@ -15,6 +15,7 @@ CORE, PEERS, GEN, LLM = ("test_frontdesk_core.py", "test_frontdesk_core_peers.py
                          "test_frontdesk_llm.py")
 REVIEW = "test_frontdesk_core_review.py"           # imports the core and peers tests' helpers: copied with the kits
 ENTRY = "test_frontdesk_entrypoints.py"           # desk-core, desk-llm and the proxy's entry points
+RULES = "test_frontdesk_approver_rules.py"         # the approvers chain's 72-hour rules (chains.approver_rule)
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS)
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
 # and those that read the docs or the backup descriptions beside frontdesk/
@@ -23,6 +24,62 @@ SELECT = {GEN: "not connector and not setup_origin", CORE: "not words_the_apps_r
 
 # (what breaks, file, text, replacement, the test file that must fail, -k filter or None)
 MUTANTS = [
+    # the approvers chain's 72-hour rules (chains.approver_rule, docs/CIRCLES.md §8.2)
+    ("a device the recovery key adds is not provisional", "chains.py",
+     "            out[\"provisional_until\"] = ts + APPROVER_WAIT_MS\n", "            pass\n", RULES,
+     "provisional_for_72"),
+    ("a provisional device's device is not provisional", "chains.py",
+     "            out[\"provisional_until\"] = s.provisional_until ", "            pass  # ", RULES, "provisional_for_72"),
+    ("a provisional device revokes an older approver", "chains.py",
+     "if s.provisional_until > ts and x.added[0] < s.added[0]:", "if False:", RULES, "provisional_for_72"),
+    ("a provisional device cancels a rotation", "chains.py",
+     '        if s.provisional_until > ts:\n            no("provisional"', '        if False:\n            no("provisional"',
+     RULES, "cancels_no_rotation"),
+    ("the recovery key revokes a seasoned device at once", "chains.py",
+     "            out.update(at_once=False, effective_ms=ts + APPROVER_WAIT_MS)\n", "            pass\n", RULES,
+     "waits_72"),
+    ("the recovery key waits on a device that just revoked another", "chains.py",
+     "                and not (x.last_revoke_ms is not None and ts - x.last_revoke_ms < APPROVER_WAIT_MS):",
+     ":", RULES, "young_device"),
+    ("a device enrolled any time ago counts as seasoned", "chains.py",
+     '    return a.kind == "hardware" and at_ms - a.added_ms > APPROVER_WAIT_MS', '    return a.kind == "hardware"',
+     RULES, "young_device or cancels_the_revocation"),
+    ("a suspended device signs widenings", "chains.py", "            and (narrowing or not self.suspended(key, pos))",
+     "", RULES, "waits_72"),
+    ("a suspended device may not narrow", "chains.py",
+     '            narrowing = chain != "approvers" and r["leaf"].get("op") in SUSPENDED_MAY',
+     "            narrowing = False", RULES, "waits_72"),
+    ("a suspended device's stashed widening goes", "chains.py",
+     '            if not narrowing and st.suspended(env["key"], acked):', "            if False:", RULES, "stashed"),
+    ("a suspended device passes approver_rule", "chains.py",
+     '    if st.suspended(key):\n        no("suspended"', '    if False:\n        no("suspended"', RULES, "waits_72"),
+    ("a cancelled revocation still suspends", "chains.py",
+     '(r["cancelled"] is None or r["cancelled"] > pos)', "True", RULES, "cancels_the_revocation"),
+    ("a revocation is cancelled after its wait", "chains.py",
+     ' or live["effective_ms"] <= ts:', ":", RULES, "cancels_the_revocation"),
+    ("a young device cancels a revocation", "chains.py", "        if not _seasoned(s, ts):", "        if False:",
+     RULES, "cancels_the_revocation"),
+    ("a device cannot revoke a suspended device at once", "chains.py",
+     "            return out                                            # a device revokes it at once",
+     '            no("pending", "pending")', RULES, "revokes_a_suspended"),
+    ("a second rotation goes while the first is pending", "chains.py",
+     'if any(r["cancelled"] is None and r["effective_ms"] > ts for r in st.pending_rotations):', "if False:", RULES,
+     "compete"),
+    ("a replay never settles what waited", "chains.py", '                _settle_by(st, env["ts"], i) ',
+     "                pass  # ", RULES, "replay"),
+    ("the current state never settles a revocation", "chains.py", "    _settle_by(st, now_ms, None)\n",
+     "    pass\n", RULES, "waits_72"),
+    ("a writer takes a change signed far from its clock", "chains.py",
+     "    if now_ms is not None and abs(ts - now_ms) > APPROVER_SKEW_MS:", "    if False:", RULES, "clock"),
+    ("desk-core checks the rules without its clock", "core_desk.py",
+     'CH.approver_rule(st, env["key"], leaf["op"], leaf["body"], env["ts"], self.clock())',
+     'CH.approver_rule(st, env["key"], leaf["op"], leaf["body"], env["ts"])', RULES, "desk_core"),
+    ("desk-core takes a suspended device's widening to the chains", "core_desk.py",
+     'if not narrow and (st.suspended(env["key"]) or st.suspended(env["key"], ap)):', "if False:", RULES, "desk_core"),
+    ("GET /v1/approvers never shows a suspended device", "core_routes.py",
+     '"suspended" if st.suspended(k) else ', "", RULES, "desk_core"),
+    ("GET /v1/approvers never shows a provisional device", "core_routes.py",
+     '"provisional" if a.provisional_until > now else ', "", RULES, "desk_core"),
     # the peer hooks (phase 4)
     ("any obj passes for peer.revocation", "core_ops.py", "    want = OPS[op][1](b)\n",
      '    if op == "peer.revocation":\n        return True\n    want = OPS[op][1](b)\n', PEERS, "revocation"),
@@ -572,7 +629,7 @@ def run_copy(tmp_path, tests, k=None):
                           timeout=900)
 
 
-@pytest.mark.parametrize("tests", [CORE, PEERS, GEN, REVIEW, ENTRY])
+@pytest.mark.parametrize("tests", [CORE, PEERS, GEN, REVIEW, ENTRY, RULES])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

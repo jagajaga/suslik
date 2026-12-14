@@ -152,9 +152,16 @@ class Desk:
             if env["heads"][c] not in st.positions[c]:
                 raise HttpError(409, "heads", "a head in the envelope is not in its chain")
         signer = st.approvers.get(env["key"])
-        if signer is None or not st.key_valid(env["key"]) \
-                or not st.key_valid(env["key"], st.approvers_seq_of(env["heads"]["approvers"])):
+        # a device whose recovery-key revocation is pending only narrows (chains.SUSPENDED_MAY), and signs no send
+        narrow = not decision and all(isinstance(it, dict) and isinstance(it.get("leaf"), dict)
+                                      and it["leaf"].get("t") == "change" and it["leaf"].get("chain") != "approvers"
+                                      and it["leaf"].get("op") in CH.SUSPENDED_MAY for it in leaves)
+        ap = st.approvers_seq_of(env["heads"]["approvers"])
+        if signer is None or not st.key_valid(env["key"], narrowing=True) \
+                or not st.key_valid(env["key"], ap, narrowing=True):
             raise HttpError(403, "not_approver", "not signed by a valid approver")
+        if not narrow and (st.suspended(env["key"]) or st.suspended(env["key"], ap)):
+            raise HttpError(403, "suspended", "this device's revocation is pending: it only narrows")
         out = {"changes": [], "texts": [], "pages": [], "senders": [], "signer": env["key"], "items": []}
         for item in leaves:
             if not isinstance(item, dict) or set(item) != {"leaf", "index", "path"}:
@@ -173,6 +180,12 @@ class Desk:
                 if leaf["base_version"] != cur:
                     raise HttpError(409, "stale", "replay the logs and sign again",
                                     versions={f"{leaf['chain']}:{leaf['obj']}": cur})
+                if leaf["chain"] == "approvers":
+                    try:
+                        CH.approver_rule(st, env["key"], leaf["op"], leaf["body"], env["ts"], self.clock())
+                    except CH.ApproverRefused as e:      # `clock` carries desk-core's time, so the app can say how far off
+                        raise HttpError(422, e.code, str(e),
+                                        **({"server_time": self.clock()} if e.code == "clock" else {})) from e
                 out["changes"].append(item)
             elif t == "text":
                 if set(leaf) != {"t", "salt", "sha256"} or env["op"] not in text_ops:
