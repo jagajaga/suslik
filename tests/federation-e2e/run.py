@@ -49,9 +49,11 @@ from frontdesk_kit import Owner  # noqa: E402
 
 PAD = 8192            # federation/server/src/api.rs PAD
 SIDES = ("alex", "dana")
-SERVICES = ("alex-signer", "dana-signer", "alex-fed", "dana-fed", "caddy", "egress", "desk")
+SERVICES = ("alex-signer", "dana-signer", "alex-fed", "dana-fed", "caddy", "alex-egress", "dana-egress", "desk")
 NETWORKS = ("alex-desk", "dana-desk", "alex-public", "dana-public", "edge", "host")
-UPDATE_TICK_S = 60    # federation/server/src/main.rs: groups due an Update are committed every 60 s
+UPDATE_TICK_S = 60    # federation/server/src/main.rs: groups due an Update are committed every 60th tick
+# A tick is a 1 s sleep plus that tick's work, so on a busy box the 60th comes late (86 s seen on the shared CI box)
+UPDATE_WAIT_S = 3 * UPDATE_TICK_S
 
 
 def say(msg: str) -> None:
@@ -159,17 +161,26 @@ class Stack:
 
     def down(self) -> None:
         say("tear down")
-        names = [self.name(s) for s in SERVICES]
-        sh("docker", "rm", "-f", "-v", *names, capture=True, check_rc=False, timeout=180)
+
+        def best(*cmd: str, timeout: int) -> str:
+            """Every step runs even when one before it is slow (a busy Docker daemon): what is left is checked last."""
+            try:
+                return sh(*cmd, capture=True, check_rc=False, timeout=timeout).stdout
+            except subprocess.TimeoutExpired:
+                print(f"  {' '.join(cmd[:3])}: no answer in {timeout} s", flush=True)
+                return ""
+
+        best("docker", "rm", "-f", "-v", *[self.name(s) for s in SERVICES], timeout=300)
         for n in NETWORKS:
-            sh("docker", "network", "rm", self.name(n), capture=True, check_rc=False, timeout=60)
+            best("docker", "network", "rm", self.name(n), timeout=120)
         if self.own_image:
-            sh("docker", "image", "rm", self.image, capture=True, check_rc=False, timeout=120)
+            best("docker", "image", "rm", self.image, timeout=300)
         shutil.rmtree(self.dir, ignore_errors=True)
-        left = sh("docker", "ps", "-a", "--format", "{{.Names}}", "--filter", f"name=-{self.run}$", capture=True, check_rc=False).stdout.split()
-        left += sh("docker", "network", "ls", "--format", "{{.Name}}", "--filter", f"name=-{self.run}$", capture=True,
-                   check_rc=False).stdout.split()
+        left = best("docker", "ps", "-a", "--format", "{{.Names}}", "--filter", f"name=-{self.run}$", timeout=120).split()
+        left += best("docker", "network", "ls", "--format", "{{.Name}}", "--filter", f"name=-{self.run}$", timeout=120).split()
         left = [x for x in left if x.startswith("fede2e-")]
+        if self.own_image and best("docker", "image", "ls", "-q", self.image, timeout=120).strip():
+            left.append(self.image)
         if left:
             raise Failed(f"left behind: {left}")
         print(f"  nothing of {self.project} is left")
@@ -370,7 +381,7 @@ def scenario(stack: Stack) -> None:
     sent2 = dana.local.call("POST", "/v1/send", {
         "peer": alex.fp, "frame": {"type": "ask", "body": ask2},
         "approval": dana.approval("peer.ask", "pr_alex", {"peer": alex.fp, "type": "ask", "body_sha256": P.dhash(ask2)})})
-    got2, a_cur = alex.local.wait_for("ask", a_cur, UPDATE_TICK_S + 60)
+    got2, a_cur = alex.local.wait_for("ask", a_cur, UPDATE_WAIT_S)
     check(got2["frame"]["id"] == sent2["id"] and got2["frame"]["body"] == ask2, "alex: dana's second ask after her restart")
     after = [(e["request"]["method"], e["request"]["host"], e["request"]["uri"].split("?")[0], e["status"])
              for e in access_log(stack)[mark:]]
@@ -391,11 +402,13 @@ def scenario(stack: Stack) -> None:
     bad = [(e["request"]["uri"], e.get("size")) for e in entries if int(e.get("size", -1)) <= 0 or int(e["size"]) % PAD]
     check(len(entries) >= 10 and not bad, f"all {len(entries)} public answers through Caddy are multiples of {PAD} bytes "
                                          f"(sizes {sizes})" + (f"; not: {bad}" if bad else ""))
-    egress = stack.logs("egress")
     for s, other in ((alex, dana), (dana, alex)):
-        check(f"CONNECT fed.{other.name}.test:443 by {s.name}" in egress, f"{s.name}: reached {other.name} through the proxy")
-    check("refused" not in egress, "the proxy refused nothing")
-
+        egress = stack.logs(f"{s.name}-egress")
+        tunnels = re.findall(r"^cx-egress: tunnel to (\S+)$", egress, re.M)
+        check(f"fed.{other.name}.test" in tunnels and set(tunnels) == {f"fed.{other.name}.test"},
+              f"{s.name}: reached {other.name}, and only {other.name}, through its own desk-egress ({len(tunnels)} tunnels)")
+        refused = re.findall(r"^cx-egress: (?:\d{3} .*|closed .*)$", egress, re.M)
+        check(not refused, f"{s.name}'s desk-egress refused nothing" + (f": {refused[:3]}" if refused else ""))
 
 def main() -> int:
     stack = Stack()

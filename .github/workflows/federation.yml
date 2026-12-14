@@ -127,7 +127,7 @@ jobs:
           REMOVE_DEADLINE: "45"
         run: |
           rc=0
-          for s in alex-signer dana-signer alex-fed dana-fed caddy egress desk; do
+          for s in alex-signer dana-signer alex-fed dana-fed caddy alex-egress dana-egress desk; do
             scripts/ci-containers.sh remove-own "fede2e-$s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || rc=1
           done
           for n in alex-desk dana-desk alex-public dana-public edge host; do

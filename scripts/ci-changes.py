@@ -53,8 +53,8 @@ A pull request that changes only docs and site/ runs no unit shards: site/ is re
 job. Every push to main and the nightly run run all of them.
 
 The federation job runs for federation/, the wire vectors it is held to (frontdesk/vectors/), the frontdesk code and
-test owner its end-to-end driver signs with, its own scripts (tests/federation_kat.sh, tests/federation-e2e/) and its
-workflow.
+test owner its end-to-end driver signs with, the desk-egress proxy that driver sends both sides through
+(stack/cxegress/proxy.py), its own scripts (tests/federation_kat.sh, tests/federation-e2e/) and its workflow.
 
 The setup job runs for any file under setup/ (its *.md too: the gate's README is read by its proof check), and
 for nothing else: a change to CI alone does not run the page's browsers (setup.yml is itself a setup file),
@@ -106,9 +106,10 @@ COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env", "connectors/eng
                     "tests/test_cx_sandbox_live.py", "tests/fixtures/connectors/hostile/")
 GO_PREFIXES = ("telegram-backup/tools/",)
 # What federation.yml builds, holds to and drives (federation/Cargo.toml includes the vectors; the e2e signs with the
-# frontdesk code and its test owner).
+# frontdesk code and its test owner, and goes out through the stack's desk-egress).
 FEDERATION_PREFIXES = ("federation/", "frontdesk/vectors/", ".github/workflows/federation.yml", "tests/federation_kat.sh",
-                       "tests/federation-e2e/", "frontdesk/proto.py", "frontdesk/chains.py", "tests/frontdesk_kit.py")
+                       "tests/federation-e2e/", "frontdesk/proto.py", "frontdesk/chains.py", "tests/frontdesk_kit.py",
+                       "stack/cxegress/proxy.py")
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
 HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json")
 # The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:

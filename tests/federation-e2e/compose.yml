@@ -10,9 +10,10 @@
 #   E2E_DIR      the scratch directory: each side's circles, signer, state and keys; Caddy's data
 #   CADDY_IMAGE, PYTHON_IMAGE   pinned like the stack's
 #
-# Networks: federation is on internal networks only, as in the stack. It reaches the other Suslik only through
-# `egress` (an HTTP CONNECT proxy, DESK_EGRESS_URL), which sends both names to Caddy; Caddy terminates TLS with
-# `tls internal` and reaches each federation's public listener on that side's own network. fed-signer has no
+# Networks: federation is on internal networks only, as in the stack. It reaches the other Suslik only through its
+# own side's desk-egress (stack/cxegress/proxy.py run as stack/compose.yml runs it, through desk_egress.py, which
+# resolves both names to Caddy), named `desk-egress` on that side's public network as in the stack; Caddy terminates
+# TLS with `tls internal` and reaches each federation's public listener on that side's own network. fed-signer has no
 # network at all. `desk` is the only container with published ports (the loopback, ports of the host's choosing):
 # the driver reaches each local interface and Caddy through it, as desk-core would.
 
@@ -56,7 +57,7 @@ x-fed-env: &fed-env
   MLS_DURABLE_DIR: /state/durable
   MLS_SECRETS_DIR: /state/secrets
   FED_TIP_PATH: /state/tip/tip.json
-  DESK_EGRESS_URL: http://egress:3128
+  DESK_EGRESS_URL: http://desk-egress:3128
   DESK_EGRESS_TOKEN_FILE: /keys/egress
   FED_EXTRA_CA_FILE: /caddy/caddy/pki/authorities/local/root.crt
   # short timings: deliver at once, hold at once
@@ -64,6 +65,34 @@ x-fed-env: &fed-env
   FED_SLOT_MIN_S: "0"
   FED_HELD_MS: "0"
   RUST_LOG: info
+
+x-egress: &egress
+  # stack/compose.yml's desk-egress: the same files at the same paths, the same arguments
+  <<: *common
+  image: "${PYTHON_IMAGE:?}"
+  read_only: true
+  working_dir: /app
+  environment:
+    PYTHONUNBUFFERED: "1"
+    PYTHONDONTWRITEBYTECODE: "1"
+  command: ["python3", "-I", "tests/federation-e2e/desk_egress.py", "--upstream", "caddy:443",
+            "--peer", "fed.alex.test", "--peer", "fed.dana.test", "--",
+            "--listen", "0.0.0.0:3128", "--static", "--stack-net", "10.213.7", "--heartbeat", "/tmp/heartbeat",
+            "--bearer", "federation", "/keys/desk-egress-federation/bearer", "--allow", "federation", "*",
+            "--max-tunnels", "federation", "64"]
+  tmpfs: ["/tmp:size=1m"]
+  healthcheck:
+    test: ["CMD", "python3", "stack/cxegress/proxy.py", "--check", "/tmp/heartbeat"]
+    interval: 1s
+    timeout: 5s
+    retries: 30
+
+x-egress-volumes:
+  - &egress-proxy "../../stack/cxegress/proxy.py:/app/stack/cxegress/proxy.py:ro"
+  - &egress-domains "../../selfadmin/domains.py:/app/selfadmin/domains.py:ro"
+  - &egress-engine "../../connectors/engine:/app/connectors/engine:ro"
+  - &egress-schema "../../connectors/schema.json:/app/connectors/schema.json:ro"
+  - &egress-wrapper "./desk_egress.py:/app/tests/federation-e2e/desk_egress.py:ro"
 
 services:
   alex-signer:
@@ -101,7 +130,7 @@ services:
     depends_on:
       alex-signer: { condition: service_healthy }
       caddy: { condition: service_healthy }
-      egress: { condition: service_started }
+      alex-egress: { condition: service_healthy }
     volumes:
       - "${E2E_DIR:?}/alex/circles:/circles"
       - "${E2E_DIR:?}/alex/sock:/run/fed-signer"
@@ -119,7 +148,7 @@ services:
     depends_on:
       dana-signer: { condition: service_healthy }
       caddy: { condition: service_healthy }
-      egress: { condition: service_started }
+      dana-egress: { condition: service_healthy }
     volumes:
       - "${E2E_DIR:?}/dana/circles:/circles"
       - "${E2E_DIR:?}/dana/sock:/run/fed-signer"
@@ -149,19 +178,33 @@ services:
       retries: 60
     networks: [edge, alex-public, dana-public]
 
-  egress:
-    <<: *common
-    image: "${PYTHON_IMAGE:?}"
-    container_name: "fede2e-egress-${E2E_RUN:?}"
-    read_only: true
-    command: ["python3", "-I", "-u", "/relay/relay.py", "connect", "0.0.0.0:3128",
-              "--token", "alex=/keys/alex-egress", "--token", "dana=/keys/dana-egress",
-              "--map", "fed.alex.test=caddy:443", "--map", "fed.dana.test=caddy:443"]
+  alex-egress:
+    <<: *egress
+    container_name: "fede2e-alex-egress-${E2E_RUN:?}"
     volumes:
-      - "./relay.py:/relay/relay.py:ro"
-      - "${E2E_DIR:?}/alex/keys/egress:/keys/alex-egress:ro"
-      - "${E2E_DIR:?}/dana/keys/egress:/keys/dana-egress:ro"
-    networks: [alex-desk, dana-desk, edge]
+      - *egress-proxy
+      - *egress-domains
+      - *egress-engine
+      - *egress-schema
+      - *egress-wrapper
+      - "${E2E_DIR:?}/alex/keys/egress:/keys/desk-egress-federation/bearer:ro"
+    networks:
+      alex-public: { aliases: [desk-egress] }
+      edge: {}
+
+  dana-egress:
+    <<: *egress
+    container_name: "fede2e-dana-egress-${E2E_RUN:?}"
+    volumes:
+      - *egress-proxy
+      - *egress-domains
+      - *egress-engine
+      - *egress-schema
+      - *egress-wrapper
+      - "${E2E_DIR:?}/dana/keys/egress:/keys/desk-egress-federation/bearer:ro"
+    networks:
+      dana-public: { aliases: [desk-egress] }
+      edge: {}
 
   desk:
     <<: *common
