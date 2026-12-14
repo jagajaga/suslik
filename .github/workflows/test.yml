@@ -12,7 +12,7 @@
 # scan of each changed image.
 # A push to main runs all of it but the images and the setup page, which it runs only when its own diff changed the
 # page's inputs (and then pictures the screens that diff draws): the browsers suite is the longest job, and the box
-# runs three at a time. The nightly run runs the page whole, pictures every screen, and stops and starts again
+# runs two at a time. The nightly run runs the page whole, pictures every screen, and stops and starts again
 # whenever a pull request's run waits for a slot (setup.yml). images.yml builds and scans the images on main,
 # nightly and on tags, for both architectures.
 #

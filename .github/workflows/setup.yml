@@ -228,7 +228,7 @@ jobs:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
       # The harness draws the same page in Chromium on software GL, four scenarios at once: it takes one of the
-      # browsers slots (scripts/ci-slot.sh), three on the box. (2026-12-07, with no cap per suite: beside three browser
+      # browsers slots (scripts/ci-slot.sh), two on the box. (2026-12-07, with no cap per suite: beside three browser
       # suites its screenshots ran out of their 30 s; each suite now has 8 CPUs of the box's 20, the harness its own.)
       - name: Wait for one of the box's browsers slots
         timeout-minutes: 92
@@ -236,7 +236,7 @@ jobs:
         env:
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-slot.sh take setup-browsers 3 5400 900 1 >> "$GITHUB_ENV"
+        run: scripts/ci-slot.sh take setup-browsers 2 5400 900 1 >> "$GITHUB_ENV"
       - name: The e2e harness drives a pre-release and a release build of this page
         timeout-minutes: 8
         env:
@@ -327,7 +327,7 @@ jobs:
       - run: npm ci
       # Held until the end of the job (the last step gives it back; a cancelled job's leftover processes are
       # ended by the runner, and with them the hold); at most 70 min, past which the suite has timed out.
-      - name: Wait for one of the box's browsers slots (three suites at a time)
+      - name: Wait for one of the box's browsers slots (two suites at a time)
         working-directory: .
         timeout-minutes: 92
         # a pull request's suite pictures a few screens (rank 2, minutes) and goes before every screen (rank 6, the
@@ -336,7 +336,7 @@ jobs:
           RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-slot.sh take setup-browsers 3 5400 4200 "$RANK" >> "$GITHUB_ENV"
+        run: scripts/ci-slot.sh take setup-browsers 2 5400 4200 "$RANK" >> "$GITHUB_ENV"
       # The nightly full run (every screen, rank 6) never keeps a pull request waiting: while it holds a slot it looks every
       # 10 s for a waiter of a lower rank (scripts/ci-slot.sh outranked), and when one waits it stops its suite, gives
       # the slot back, waits its turn again and starts over. Six times at most, then it finishes regardless.
@@ -373,7 +373,7 @@ jobs:
                 wait "$suite" || true
                 scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
                 CI_SLOT_PID=
-                slot="$(scripts/ci-slot.sh take setup-browsers 3 5400 4200 "$RANK")"
+                slot="$(scripts/ci-slot.sh take setup-browsers 2 5400 4200 "$RANK")"
                 export "${slot?}"
                 echo "$slot" >> "$GITHUB_ENV"     # for the step that gives it back
                 break
