@@ -118,19 +118,9 @@ updates:
       - /telegram-backup/tools/getcontacts
       - /telegram-backup/tools/getchatmembers
       - /telegram-backup/tools/tdl
+      - /stack/public-edge          # the edge's Caddy and its rate limiter
     schedule: { interval: weekly, day: monday }
-    commit-message: { prefix: "chore(telegram-backup)" }
-    groups:
-      go:
-        patterns: ["*"]
-        update-types: [minor, patch]
-
-  # The edge's Caddy and its rate limiter (stack/public-edge/go.mod): Caddy moves with the caddy image tags (docker
-  # above), one pull request each; the modules under it come grouped.
-  - package-ecosystem: gomod
-    directory: /stack/public-edge
-    schedule: { interval: weekly, day: monday }
-    commit-message: { prefix: "chore(public-edge)" }
+    commit-message: { prefix: "chore(go)" }
     groups:
       go:
         patterns: ["*"]
