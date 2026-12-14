@@ -8,7 +8,8 @@ writes, signed with its own key (PROTOCOL.md §9):
   days/<person>/trips/<trip>.json      a trip row, only where the person may receive the trip
   days/<person>/manifest.json          the days and trips this person has rows for (a left-out row shows)
   days/flags/<person>_<from>_<to>.json a flag statement, for each range desk-core asked about
-  days/head.json                       the signed head every sender checks freshness against
+  days/head.json                       the signed head every sender checks freshness against, also written
+                                       byte for byte to days-head/head.json (the only part desk-gate mounts)
   digest/horizon/<id>.cbor             calendar questions, sealed to the owner's audit key, and their head
 
 The rules, each fail-closed:
@@ -601,12 +602,21 @@ def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, la
             {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag), "auto": auto})
         flags += 1
     RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")})
-    RD.write_json(os.path.join(days_dir, "head.json"), compkey.sign_obj(priv, NAME, "head", {
+    publish_head(circles_dir, compkey.sign_obj(priv, NAME, "head", {
         "v": 1, "k": "head", "signer": NAME, "export_seq": seq, "heads": dict(st.heads), "at": now,
         "not_after": not_after}))
     asked = DG.horizon_questions(st, circles_dir, cals, events, ch, priv, state_dir, now)
     RD.sign_mark(circles_dir, NAME, priv, st, now)
     return {"people": len(out["people"]), "flags": flags, "questions": asked, "export_seq": seq}
+
+
+def publish_head(circles_dir: str, head: dict) -> None:
+    """One signed head, the same bytes in two places: `days/head.json` first, then `days-head/head.json`, each
+    written atomically. desk-gate mounts only `days-head/` (it never sees the rows' directory), so a head written to
+    `days/` alone would leave every answer refused with `no_head`."""
+    raw = json.dumps(head, sort_keys=True, separators=(",", ":")).encode()
+    for sub in ("days", "days-head"):
+        CH.write_atomic(os.path.join(circles_dir, sub, "head.json"), raw)
 
 
 def _load_versions(state_dir: str) -> dict:

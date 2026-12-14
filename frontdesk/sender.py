@@ -345,7 +345,7 @@ GATE_CHAINS = ("approvers", "askers", "release")   # desk-gate's mounts (docs/CI
 @dataclass
 class SenderState:
     """What the sender verified itself: the chains (chains.verify of its own mounts), the fold, the newest signed heads
-    it has seen of each signer ({obj, sig, by}: days/head and release-head/), its channel, and the asks it received,
+    it has seen of each signer ({obj, sig, by}: days-head/ and release-head/), its channel, and the asks it received,
     by ask id: {asker, ask: {text, owner_only, lang, tz}, received_at}."""
     rel: ReleaseState
     heads: dict

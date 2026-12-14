@@ -163,6 +163,26 @@ def test_a_run_signs_rows_the_sender_accepts(shop):
         EX.run(shop.dir, FakeDriver({UUID: FACT}), NOW + 120_000, shop.state)
 
 
+def test_the_head_is_published_where_desk_gate_reads_it(shop):
+    """desk-gate reads desk-export's head from `release-head/` alone (any file there signed by desk-export): it must
+    be there, and a sender that verifies only the gate's chains must take the rows against it."""
+    st = shop.w.state()
+    with pytest.raises(RD.NotReady):
+        EX.run(shop.dir, FakeDriver({UUID: FACT}), NOW - 2 * HOUR, shop.state)
+    shop.w.commit("release", "heads.accept", "heads.accept",
+                  {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    EX.run(shop.dir, FakeDriver({UUID: FACT}), NOW, shop.state)
+    assert os.listdir(os.path.join(shop.dir, "release-head")) == ["head.json"]
+    rel = S.release_state(CH.verify(shop.dir, chains=S.GATE_CHAINS))
+    head_doc = json.load(open(os.path.join(shop.dir, "release-head", "head.json")))
+    state = S.SenderState(rel=rel, heads={"desk-export": head_doc}, channel="link", asks={}, chains=S.GATE_CHAINS)
+    head = S._head(state, "desk-export")
+    man = S._signed(json.load(open(os.path.join(shop.dir, "release", PERSON, "manifest.json"))), "manifest", rel,
+                    "desk-export")
+    S._fresh(man, rel, head, NOW, chains=S.GATE_CHAINS)
+    assert head["export_seq"] == man["export_seq"]
+
+
 def test_the_same_logs_make_the_same_rows(shop):
     """§16.1: desk-export rebuilds the same slices from the logs, whatever desk-core wrote elsewhere."""
     a = shop.compute()

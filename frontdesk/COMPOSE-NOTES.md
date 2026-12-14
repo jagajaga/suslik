@@ -20,7 +20,7 @@ healthcheck, `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `
 | networks | **none** (`network_mode: none`) |
 | env | `CIRCLES_DIR=/circles` |
 | read-only | `C/anchor`, `C/log`, `C/labels`, `C/calendar`, `C/check-in` (it reads only `check-in/flags/`) |
-| read-write | `C/days`, `C/digest/horizon`, `C/keys/day-signer`, `C/pub/day-signer`, `C/marks/day-signer`, `C/day-signer` (its private state: run counter, the event versions it showed) |
+| read-write | `C/days`, `C/days-head`, `C/digest/horizon`, `C/keys/day-signer`, `C/pub/day-signer`, `C/marks/day-signer`, `C/day-signer` (its private state: run counter, the event versions it showed) |
 | limits | 256 MB, 1 CPU, 64 processes |
 | when | after every `calendar-horizon` fetch (hourly) and when `desk-dirty` says so |
 | cost | about 5 s of one core per run for a year of days and a dozen people; no money; days/ is about 1 KB per person per day |
@@ -62,7 +62,8 @@ healthcheck, `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `
 
 ## Directories to create (`scripts/stack-init.py`)
 
-`days/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`, `registry/`, `calendar/`,
-`day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`, `desk-export`, `draft-check`. Not backed
-up: `days/`, `release/`, `release-head/`, `digest/`, `check-out/`, `calendar/`, `registry/`, `marks/`, `keys/` (except
-as the stack already decides for keys), `day-signer/`, `desk-export/`.
+`days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`, `registry/`,
+`calendar/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`, `desk-export`,
+`draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`, `check-out/`,
+`calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys), `day-signer/`,
+`desk-export/`.

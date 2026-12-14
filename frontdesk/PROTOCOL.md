@@ -238,7 +238,7 @@ release objects:
 
 | Object | kind | Signer | Directory |
 |---|---|---|---|
-| day row, trip row, flag statement, days head | `row`, `row`, `flags`, `head` | `day-signer` | `days/` |
+| day row, trip row, flag statement, days head | `row`, `row`, `flags`, `head` | `day-signer` | `days/` (the head also, byte for byte, in `days-head/`, the only part desk-gate mounts) |
 | quote row, manifest, release head | `row`, `manifest`, `head` | `desk-export` | `release/`, `release-head/` |
 | parse | `parse` | `desk-llm-proxy` | (returned to desk-core) |
 | verdict | `verdict` | `draft-check` | `check-out/` |

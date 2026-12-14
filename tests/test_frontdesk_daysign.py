@@ -474,6 +474,28 @@ def _accept(cal):
                  {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
 
 
+def test_the_head_is_published_where_desk_gate_reads_it(cal):
+    """desk-gate mounts `days-head/`, never `days/`: the head must be there, the very bytes of `days/head.json`, and a
+    sender that sees only what the gate sees must take rows against it."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.seen_all()
+    cal.write_calendar()
+    _accept(cal)
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    raw = open(os.path.join(cal.dir, "days-head", "head.json"), "rb").read()
+    assert raw == open(os.path.join(cal.dir, "days", "head.json"), "rb").read()
+    assert os.listdir(os.path.join(cal.dir, "days-head")) == ["head.json"]       # no temp file left beside it
+    rel = S.release_state(CH.verify(cal.dir, chains=S.GATE_CHAINS))
+    state = S.SenderState(rel=rel, heads={"day-signer": json.loads(raw)}, channel="link", asks={},
+                          chains=S.GATE_CHAINS)
+    head = S._head(state, "day-signer")
+    row = S._signed(json.load(open(os.path.join(cal.dir, "days", PERSON, "2027-01-12.json"))), "row", rel,
+                    "day-signer")
+    S._fresh(row, rel, head, NOW, chains=S.GATE_CHAINS)
+    assert head["export_seq"] == row["export_seq"]
+
+
 def test_an_unclassified_calendar_flags_every_range_and_a_stale_fetch_signs_nothing(cal):
     cal.ready()
     cal.cals.append({"account": "personal", "id": NEW, "name": "New", "access_role": "owner"})
