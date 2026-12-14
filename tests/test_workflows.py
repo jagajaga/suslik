@@ -24,15 +24,19 @@ POOL = ["self-hosted", "suslik-linux"]
 # test.yml: a run started by a label other than full-ci does nothing, in a group of its own (it cancels no run)
 FULL_CI = "(github.event.action != 'labeled' || github.event.label.name == 'full-ci')"
 VERDICT_NAME = ("${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || "
-                "(needs.changes.outputs.tier == 'fast' && 'fast verdict') || 'CI verdict' }}")
+                "(needs.changes.outputs.tier == 'fast' && 'fast verdict') || (needs.changes.outputs.tier == 'full' && 'CI verdict') || "
+                "'no verdict (stopped before the plan)' }}")
+# a run cancelled before its plan (a newer push, a full-ci label) has no tier: its failed verdict must not be called
+# "CI verdict", or a stale red check of that name sits on the head next to the real one
 GROUP = ("test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event.action == 'labeled' && "
          "github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}")
 # test.yml's short jobs, a minute or two each, on runners of their own (a plan or a verdict never waits behind the
 # pool's long jobs); nothing else runs there
 QUICK = ["self-hosted", "suslik-quick"]
 QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict")}
-# the unit tests: the fast tier's on the quick runners, the full tier's on the pool
-TIERED = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+# the unit tests: the fast tier's chosen files (pytests set, at most four shards) on the quick runners, all eight
+# shards on the pool (tests/test_ci_changes.py pins that a fast plan without pytests is the whole suite)
+TIERED = "${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 
 

@@ -286,8 +286,10 @@ jobs:
   unit:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
     needs: changes
-    # the fast tier's on the quick runners, the full tier's on the pool
-    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
+    # the fast tier's chosen test files (at most four shards, scripts/ci-changes.py) on the quick runners; all eight
+    # shards (a fast run that changed conftest.py or the locks, and the full tier) on the pool, or one run would hold
+    # every quick runner and the next pull request's plan would queue behind it
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:
@@ -741,9 +743,10 @@ jobs:
   # The one check a merge waits for: every job that ran passed, and the ones every change needs ran.
   # One verdict job, named for its tier: "fast verdict" on a fast-tier run, "CI verdict" on a full one. A fast run
   # has no job named "CI verdict" at all, not even a skipped one: a skipped required check counts as passed, and
-  # "CI verdict" is the one a merge needs. (Nor has a run started by another label, whose verdict is skipped.)
+  # "CI verdict" is the one a merge needs. (Nor has a run started by another label, whose verdict is skipped, nor
+  # a run cancelled before its plan said its tier: that one's red verdict would sit on the head as a "CI verdict".)
   verdict:
-    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (needs.changes.outputs.tier == 'fast' && 'fast verdict') || 'CI verdict' }}
+    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (needs.changes.outputs.tier == 'fast' && 'fast verdict') || (needs.changes.outputs.tier == 'full' && 'CI verdict') || 'no verdict (stopped before the plan)' }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     needs: [changes, lint, guard, harness, history, unit, compose, go, go-proof, site, suslik, setup, install, image]
     runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
