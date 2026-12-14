@@ -1517,17 +1517,19 @@ class Handler(BaseHTTPRequestHandler):
         if not g.cfg.rp_id:
             self._not_found()
             return 404
+        sess = g.session(self._cookie())
+        if sess is None:
+            self._not_found()
+            return 404
         if route == "/v1/approvers":
+            # signed-in askers only: a stranger learns neither the owner's name nor anything of his chain, and gets the
+            # same 404 as any unknown path (CIRCLES.md §7.1 step 1)
             try:
                 self._send(200, g.approvers_doc())
                 return 200
             except (Refuse, OSError):
                 self._send(503, {"error": "down"})
                 return 503
-        sess = g.session(self._cookie())
-        if sess is None:
-            self._not_found()
-            return 404
         if route == "/v1/asks":
             self._send(200, {"asks": g.asks(sess)})
             return 200

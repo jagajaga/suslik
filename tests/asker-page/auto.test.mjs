@@ -24,7 +24,7 @@ before(async () => {
                          "parse_asker", "bind_extra", "bind_kind", "bind_asker"])
     vectors[variant] = await stand.control("auto_vector", { variant });
   // after every switch the stand signed, so the chain holds them all
-  doc = await (await fetch(`${stand.base}/v1/approvers`)).json();
+  doc = await stand.control("approvers");
 });
 
 after(() => stand?.p.kill());

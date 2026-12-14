@@ -8,7 +8,7 @@
 Control (POST /__stand/<what>, JSON): pending (the owner records the device, and sends a nonce unless {nonce: false}),
 nonce, confirm, answer {text, forge?}, auto {text} (phase 3: the owner's switch on, and an automatic answer at a
 release moment), auto_vector {variant} (an automatic answer the gate passed, for an invented ask, for the page's own
-checks), advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/ answer is the edge's 503), and
+checks), approvers (the doc GET /v1/approvers gives a signed-in page), advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/ answer is the edge's 503), and
 gate_forge {case} (a compromised desk-gate holding its own keys, serving a changed answer for the newest ask; see
 `_forge`; case "off" stops it).
 
@@ -188,6 +188,8 @@ class Stand(G.Handler):
         elif what == "gate_forge":
             type(self).forged = self._forge(body["case"])
             out = {"forged": type(self).forged.get("text", "")}
+        elif what == "approvers":                         # the doc a signed-in page gets (GET /v1/approvers)
+            out = w.gate.approvers_doc()
         elif what == "advance":
             w.clock.t += float(body.get("seconds", 0))
             w.gate.tick()

@@ -668,6 +668,23 @@ def test_the_holding_reply_comes_after_two_to_three_seconds_whatever_happens(w, 
     assert all(G.HOLD_S <= t < G.HOLD_S + G.JITTER_S + 0.5 for t in times), times
 
 
+def test_the_approvers_doc_is_for_signed_in_askers_only(w, srv):
+    """The doc names the owner and carries his chain: a stranger, or a cookie no session has, gets the same 404 (status,
+    body and headers) as any unknown path, and the doc comes only with a session (CIRCLES.md §7.1 step 1)."""
+    w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    unknown = srv.call("GET", "/nothing")
+    for cookie in (None, "x" * 43):
+        st, h, doc = srv.call("GET", "/v1/approvers", cookie=cookie)
+        assert (st, doc) == (unknown[0], unknown[2]) == (404, {"error": "not_found"})
+        assert {k: v for k, v in h.items() if k != "Date"} == {k: v for k, v in unknown[1].items() if k != "Date"}
+    auth = W.SoftAuthenticator(RP, ORIGIN)
+    _, _, opt = srv.call("POST", "/v1/webauthn/register/options", {"invite": P.b64u(w.token)})
+    reg = auth.register(P.unb64u(opt["nonce"]))
+    _, h, _ = srv.call("POST", "/v1/webauthn/register", {"invite": P.b64u(w.token), "nonce": opt["nonce"], **reg})
+    st, _, doc = srv.call("GET", "/v1/approvers", cookie=h["Set-Cookie"].split(";")[0].split("=", 1)[1])
+    assert st == 200 and {x["leaf"]["op"] for x in doc["words"]} == {"owner.name"}
+
+
 def test_approvers_doc_holds_the_genesis_the_chain_and_the_signed_words(w):
     w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
     w.owner.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {"holding": "One moment."}})

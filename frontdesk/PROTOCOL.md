@@ -499,8 +499,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     `POST /v1/webauthn/login`;
   - `POST /v1/asks/options` returns `{gate_nonce, ts}` for the next ask's challenge;
   - `POST /v1/asks`, `GET /v1/asks`, `GET /v1/approvers?head=`, `GET /v1/nonce`, `POST /v1/push`, `POST /v1/narrow`.
-- **desk-gate's details** (`frontdesk/gate.py`). Every route but `/v1/approvers`, `/v1/narrow`, `/v1/nonce` (POST)
-  and the WebAuthn routes needs the session cookie `__Host-desk`; without one the answer is a bare 404.
+- **desk-gate's details** (`frontdesk/gate.py`). Every route but `/v1/narrow`, `/v1/nonce` (POST) and the WebAuthn
+  routes needs the session cookie `__Host-desk`; without one the answer is a bare 404. That includes
+  `/v1/approvers`: the page loads the chain and the owner's words only once signed in, and shows the fixed fallback
+  ("the owner") before.
   - `GET /v1/session` returns `{asker, cred, device}`, where `cred` is the credential's key hash and `device` is
     `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`.
   - `GET /v1/approvers` returns `{genesis, records, words, narrowed, vapid}`: the genesis and every `approvers`

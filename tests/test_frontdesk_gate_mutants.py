@@ -28,6 +28,10 @@ MUTANTS = [
     ("an origin from elsewhere", "gate.py", '                   rp_id=host, origin=f"https://{host}" if host else "",',
      '                   rp_id=host, origin=env.get("DESK_ASKER_ORIGIN") or f"https://{host}",'),
     ("a passkey from another origin", "webauthn.py", '    if cd.get("origin") != origin:', "    if False:"),
+    ("the approvers doc for strangers", "gate.py",
+     '        if sess is None:\n            self._not_found()\n            return 404\n        if route == "/v1/approvers":',
+     '        if sess is None and route != "/v1/approvers":\n            self._not_found()\n            return 404\n'
+     '        if route == "/v1/approvers":'),
     ("a passkey for another RP ID", "webauthn.py",
      '    if ad["rp_id_hash"] != hashlib.sha256(rp_id.encode("ascii")).digest():', "    if False:"),
     ("no user verification", "webauthn.py", '    if not ad["flags"] & FLAG_UV:', "    if False:"),

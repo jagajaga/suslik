@@ -416,6 +416,10 @@ async function start() {
     $("login").hidden = !!store.invite;
     return;
   }
+  // the chain and the owner's signed words come with a session only (a stranger gets the gate's 404): until then the
+  // page names him with its fixed fallback
+  if (!(await loadChain())) return fail("down");
+  words();
   // the asker id is pinned from the invite link alone: a session for another asker changes nothing here, and its
   // answers then never verify (they are shown as unchecked)
   $("ask").hidden = false;
@@ -428,9 +432,7 @@ async function start() {
 async function main() {
   words();
   takeFragment();
-  const ok = await loadChain();
   words();
-  if (!ok) return fail("down");
   $("question").addEventListener("input", count);
   $("send").addEventListener("click", send);
   $("create").addEventListener("click", register);

@@ -263,7 +263,7 @@ class Front:
         return {a["id"]: a for a in doc["asks"]}
 
     def approvers(self) -> dict:
-        s, doc, _ = self.http("GET", "/v1/approvers")
+        s, doc, _ = self.http("GET", "/v1/approvers", None, self.cookie)
         assert s == 200
         return doc
 
