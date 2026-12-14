@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Every guard of desk-gate and its passkey checks can fail: each mutant breaks one rule in a copy of frontdesk/, and
+tests/test_frontdesk_gate.py must then fail (the circles design, jagajaga/suslik#94, §16.1 "Release", §16.3 "Passkeys
+and the page" and "Timing")."""
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+FD = ROOT / "frontdesk"
+FILES = ("proto.py", "chains.py", "webauthn.py", "gate.py")
+KIT = ("frontdesk_kit.py", "gate_kit.py")
+TESTS = "test_frontdesk_gate.py"
+
+# (what breaks, file, text, replacement)
+MUTANTS = [
+    ("a passkey from another origin", "webauthn.py", '    if cd.get("origin") != origin:', "    if False:"),
+    ("a passkey for another RP ID", "webauthn.py",
+     '    if ad["rp_id_hash"] != hashlib.sha256(rp_id.encode("ascii")).digest():', "    if False:"),
+    ("no user verification", "webauthn.py", '    if not ad["flags"] & FLAG_UV:', "    if False:"),
+    ("not ES256", "webauthn.py", "cose.get(3) != COSE_ES256 or ", ""),
+    ("another challenge", "webauthn.py", '    if cd.get("challenge") != P.b64u(challenge):', "    if False:"),
+    ("an assertion's signature unchecked", "webauthn.py",
+     "        pub.verify(signature_der, msg, ec.ECDSA(hashes.SHA256()))", "        pass"),
+    ("a used invite again", "gate.py",
+     '        if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (h,)):', "        if False:"),
+    ("an expired invite", "gate.py", ' or inv["expires_ms"] < self.clock() * 1000:', ":"),
+    ("a challenge used twice", "gate.py", "            c = self._challenges.pop(nonce, None)",
+     "            c = self._challenges.get(nonce)"),
+    ("another device's assertion", "gate.py", ' or a.get("cred") != sess["cred_id"]:', ":"),
+    ("a question over the limit", "gate.py", "        if len(text) > MAX_TEXT:", "        if False:"),
+    ("the holding reply at once", "gate.py", "                time.sleep(wait)", "                pass"),
+    ("a close at a fixed time", "gate.py", "            close_at = now + self.cfg.ask_ttl_s + self.rand.uniform(0, SLOT_S)",
+     "            close_at = now + self.cfg.ask_ttl_s"),
+    ("stop.all ignored", "gate.py",
+     '        if any(n["body"].get("on") is not False for n in self.narrowings("stop.all")):', "        if False:"),
+    ("a revoked asker answered", "gate.py",
+     "        if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):\n"
+     '            raise Refuse("revoked")', '        if False:\n            raise Refuse("revoked")'),
+    ("undo ignored", "gate.py",
+     '        if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):', "        if False:"),
+    ("a key revoked since signs", "gate.py",
+     "        if not v.state.key_valid(key) or key in self.narrow_revoked_keys():\n"
+     '            raise Refuse("key")                        # valid',
+     '        if False:\n            raise Refuse("key")                        # valid'),
+    ("a decision's signature unchecked", "gate.py",
+     '            if not P.verify_leaf(env, part["leaf"], part.get("index"), part.get("path"), sig, pub):',
+     "            if False:"),
+    ("a sender leaf for another page leaf", "gate.py",
+     '        if sl.get("page_leaf") != P.leaf_hash(pl).hex() or sl.get("ask") != item.get("ask"):',
+     "        if False:"),
+    ("an answer to another ask", "gate.py",
+     '        if pl.get("ask_sha256") != ask_h or sl.get("ask_sha256") != ask_h:', "        if False:"),
+    ("another recipient", "gate.py",
+     '        if to.get("channel") != "link" or to.get("asker") != asker or to.get("person") != v.persons.get(asker) \\',
+     "        if False and \\"),
+    ("a body desk-core changed", "gate.py", ' or body_sha256(text) != pl.get("body_sha256") or \\', " or \\"),
+    ("an older slice after heads.min", "gate.py", "                    if pos.get(heads.get(chain), -1) < pos[want]:",
+     "                    if False:"),
+    ("any op on the narrowing path", "gate.py", ' or (ops and leaf.get("op") not in ops)', ""),
+    ("a switch turned on by the narrowing path", "gate.py",
+     '            if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:', "            if False:"),
+    ("a push host the setting does not name", "gate.py",
+     "                not u.hostname or not host_matches(u.hostname, self.cfg.push_hosts):",
+     "                not u.hostname:"),
+    ("the senders' check is only advice", "gate.py", "    if res is True:", "    if True:"),
+    ("a query in the log", "gate.py", '        log(f"GET {route} {status}', '        log(f"GET {self.path} {status}'),
+    ("no nosniff", "gate.py", '        self.send_header("X-Content-Type-Options", "nosniff")\n', ""),
+    ("an answer sooner than ten minutes", "gate.py", "max(now, received + MIN_AFTER_ASK_S)", "now"),
+    ("released without marks", "gate.py", "        if v.state is None or not v.marks_ok:", "        if v.state is None:"),
+    ("an answer after the close", "gate.py", "        if now >= close_at:\n            raise Refuse(\"closed\")",
+     "        if False:\n            raise Refuse(\"closed\")"),
+]
+
+
+def copy_tree(tmp_path):
+    (tmp_path / "frontdesk").mkdir()
+    (tmp_path / "tests").mkdir()
+    for f in FILES:
+        shutil.copy(FD / f, tmp_path / "frontdesk" / f)
+    shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
+    for f in KIT + (TESTS,):
+        shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
+
+
+def run_copy(tmp_path):
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}, "PYTHONPATH": f"{tmp_path / 'frontdesk'}:{tmp_path / 'tests'}", "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
+                           str(tmp_path), "-c", os.devnull, str(tmp_path / "tests" / TESTS)], cwd=tmp_path, env=env,
+                          capture_output=True, text=True, timeout=600)
+
+
+def test_the_unbroken_copy_passes(tmp_path):
+    copy_tree(tmp_path)
+    r = run_copy(tmp_path)
+    assert r.returncode == 0, r.stdout[-3000:]
+
+
+@pytest.mark.parametrize("what, file, text, repl", MUTANTS, ids=[m[0] for m in MUTANTS])
+def test_mutant_is_caught(tmp_path, what, file, text, repl):
+    copy_tree(tmp_path)
+    path = tmp_path / "frontdesk" / file
+    src = path.read_text(encoding="utf-8")
+    assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
+    path.write_text(src.replace(text, repl), encoding="utf-8")
+    r = run_copy(tmp_path)
+    assert r.returncode != 0, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"
