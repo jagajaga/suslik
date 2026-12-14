@@ -1240,6 +1240,23 @@ def changed_only(settings: dict[str, str], current: dict[str, str], given: dict[
 # Data directories of root containers with every capability dropped (public-edge's certificate
 # store): without CAP_DAC_OVERRIDE such a root cannot read a uid-1000 0700 tree, so they stay root's.
 ROOT_OWNED_DATA = ("public-edge",)
+# Data directories with an ownership map of their own (the circles design §13): stack-init gives each directory its
+# owner, group and mode (desk-llm's bearer is group PGID, fed-signer's key has a UID of its own), so the ownership
+# pass leaves them out and puts back what it found there when it has to sweep them (DATA_DIR inside the checkout).
+OWN_MAP_DATA = ("circles", "federation")
+
+
+def _owners_under(paths) -> dict[str, tuple[int, int]]:
+    """{path: (uid, gid)} of every entry under each existing directory in `paths`, symlinks not followed."""
+    out = {}
+    for top in paths:
+        if not os.path.isdir(top) or os.path.islink(top):
+            continue
+        for d, dirs, files in os.walk(top):
+            for p in [d, *(os.path.join(d, n) for n in dirs + files)]:
+                st = os.lstat(p)
+                out[p] = (st.st_uid, st.st_gid)
+    return out
 
 
 def openclaw_home(settings: dict[str, str]) -> str:
@@ -1255,18 +1272,21 @@ def take_ownership(settings: dict[str, str]) -> None:
         os.makedirs(path, exist_ok=True)
     owner = f"{CONTAINER_UID}:{CONTAINER_UID}"
     data = settings["DATA_DIR"]
+    mapped = _owners_under(os.path.join(data, entry) for entry in OWN_MAP_DATA)
     home = openclaw_home(settings)          # the assistant's home, when it is kept outside the checkout
     for path in (ROOT, settings["VAULT_HOST_DIR"], *([home] if os.path.isdir(home) and not (home + os.sep).startswith(ROOT + os.sep) else [])):
         subprocess.run(["chown", "-R", owner, path], check=True)
     subprocess.run(["chown", owner, data], check=True)
     for entry in sorted(os.listdir(data)):
-        if entry not in ROOT_OWNED_DATA:
+        if entry not in ROOT_OWNED_DATA and entry not in OWN_MAP_DATA:
             subprocess.run(["chown", "-R", owner, os.path.join(data, entry)], check=True)
     for entry in ROOT_OWNED_DATA:
         # Also when DATA_DIR sits inside the checkout, or an older installer handed it over.
         path = os.path.join(data, entry)
         if os.path.isdir(path) and not os.path.islink(path):
             subprocess.run(["chown", "-R", "0:0", path], check=True)
+    for path, (uid, gid) in mapped.items():   # swept with the checkout when DATA_DIR is inside it: put them back
+        os.chown(path, uid, gid, follow_symlinks=False)
     subprocess.run(["git", "config", "--global", "--add", "safe.directory", ROOT], check=False)
     say(f"  running as root: the checkout and the data directories now belong to user {CONTAINER_UID}")
 
