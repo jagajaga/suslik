@@ -474,8 +474,12 @@ leaves:
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
-  `wrong_widen`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`, `auto_blocked`,
-  `auto_bind`.
+  `wrong_widen`, `asker_suspended`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
+  `auto_blocked`, `auto_bind`.
+- `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
+  which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
+  lifted. `asker_revoked` voids it, as every code but the freshness ones (§12) does. The sender checks the suspension
+  last, so a decision it holds fails no other check.
 - On success the sender records the receipt (§9) in its ledger, and only then delivers.
 
 **Automatic answers (phase 3)** are items no one signed per ask, checked by `sender.check_auto` with the same

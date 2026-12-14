@@ -213,6 +213,21 @@ def test_the_askers_fold_is_the_shared_vector(tmp_path):
                     "creds": v["creds"]} for a, v in got.items()} == step["askers"], step["what"]
 
 
+def test_a_suspended_asker_is_held_with_its_own_code_never_as_revoked(scene):
+    """A suspension holds new answers and nothing else: desk-core keeps the decision on `asker_suspended` (a hold)
+    where `asker_revoked` would void it. Once lifted, the decision goes again (reissued fresh); for answers and
+    automatic ones alike."""
+    item = scene.item()
+    sus = {"asker": ASKER}
+    scene.w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {**sus, "on": True})
+    assert check(scene, item).code == "asker_suspended"
+    ledger = auto_scene(scene)
+    auto = auto_item(scene)
+    assert check(scene, auto, ledger).code == "asker_suspended"
+    scene.w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {**sus, "on": False})
+    assert check(scene, scene.item()).ok and check(scene, auto_item(scene), ledger).ok   # reissued after the lift
+
+
 def test_a_key_revoked_since_it_signed_is_refused(scene):
     from release_world import key
     mac = key("w:mac")

@@ -683,9 +683,10 @@ def _recipient(to, asked: dict, state: SenderState) -> tuple[str, str]:
     _need(isinstance(to, dict) and to.get("channel") == state.channel, "wrong_channel")
     _need(to.get("asker") == asked["asker"], "wrong_recipient")
     a = state.rel.askers.get(asked["asker"])
-    _need(a is not None and not a["revoked"] and not a["suspended"], "asker_revoked")
+    _need(a is not None and not a["revoked"], "asker_revoked")
     _need(a["creds"].get(asked.get("cred")) != "revoked", "device_revoked")    # the device that sent this ask
     _need(a["person"] == to.get("person") and a["channel"] == state.channel, "wrong_recipient")
+    _need(not a["suspended"], "asker_suspended")     # last: a hold, not a void; the decision waits for the lift
     return a["person"], asked["asker"]
 
 
@@ -833,10 +834,10 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
     rel = state.rel
     asked = state.asks[item["ask"]]
     a = rel.askers.get(asked["asker"])
-    _need(a is not None and not a["revoked"] and not a["suspended"] and a["channel"] == state.channel,
-          "asker_revoked")
+    _need(a is not None and not a["revoked"] and a["channel"] == state.channel, "asker_revoked")
     person = a["person"]
     _need(a["creds"].get(asked.get("cred")) == "confirmed", "unconfirmed")
+    _need(not a["suspended"], "asker_suspended")
     _need(item["ask"] not in ledger.asks and item["ask"] not in rel.undone, "replay")
     parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
     _need(parse.get("k") == "parse" and parse.get("ask_sha256") == ask_hash, "wrong_parse")
@@ -957,7 +958,8 @@ def cosign_check(entry, rel: ReleaseState, head_days: dict, ledger: Ledger, name
     _need(parse.get("k") == "parse" and parse.get("ask_sha256") == obj["ask_sha256"]
           and parse.get("asker") == obj["to"].get("asker"), "auto_bind")
     a = rel.askers.get(parse["asker"])
-    _need(a is not None and not a["revoked"] and not a["suspended"], "asker_revoked")
+    _need(a is not None and not a["revoked"], "asker_revoked")
+    _need(not a["suspended"], "asker_suspended")
     _need(isinstance(obj["to"], dict) and obj["to"] == {"channel": a["channel"], "asker": parse["asker"],
                                                        "person": a["person"]}, "auto_bind")
     _need(a["creds"].get(parse.get("cred_sha256")) == "confirmed", "unconfirmed")

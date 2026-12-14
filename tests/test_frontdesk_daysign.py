@@ -758,7 +758,8 @@ def _flip(entry, path, value):
 REFUSALS = ["extra_field", "another_ask_name", "card_kind", "bind_by_day_signer", "obj_extra_field", "obj_other_ask",
             "parse_other_ask", "parse_other_asker", "to_other_person", "to_other_channel", "unconfirmed_cred",
             "no_ask_lang", "no_approved", "row_by_another", "other_body", "at_after_slot", "at_in_the_future",
-            "slot_far_off", "stale_rows", "not_json", "asker_revoked"]     # the last one changes the chains
+            "slot_far_off", "stale_rows", "not_json",
+            "asker_suspended", "asker_revoked"]          # these two change the chains, so they come last
 
 
 def _refusal(cal, good, case):
@@ -808,6 +809,9 @@ def _refusal(cal, good, case):
         e, code, now = good, "stale", NOW + 3 * HOUR
     elif case == "not_json":
         e, code = None, "malformed"
+    elif case == "asker_suspended":
+        e, code = good, "asker_suspended"
+        w.commit("askers", "asker.suspend", f"suspend:{ASKER}", {"asker": ASKER, "on": True})
     else:
         e, code = good, "asker_revoked"
         _revoked(cal)
