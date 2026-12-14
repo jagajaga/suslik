@@ -27,6 +27,7 @@ VENDORED = {
     "frontdesk/vectors/envelope.json": "c4ca13fb2b0161ced9e4dc68071e78a096fc61ad2438204cb0cf32a5b8874d42",
     "tests/test_frontdesk_sender.py": "4402ce65532b3b728c78484a6231a2f86629fe756a4ea906f47f53ee89fd77ef",
     "tests/test_frontdesk_daysign.py": "0ec3a50052c4def5095f985096611bab7df5147dad7533b95327f66121c6749b",
+    "tests/test_frontdesk_release_mutants_sender.py": "4fb21c31cd3100e0e9fd22bad3bf3ba62657bbc6a0cb2b7b4e1de411431621f9",
     "frontdesk/vectors/render.json": "4d4cbdeadcac93804c88356d5a491870adb23b807b2e83413cd79d99b3763eae",
 }
 
