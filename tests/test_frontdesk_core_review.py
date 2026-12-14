@@ -758,6 +758,71 @@ def test_the_page_leaf_binds_the_recipient_and_the_approvers_head(kit, page):
     assert _result(kit, _leaves(kit, a))["state"] == "queued"
 
 
+def test_desk_core_takes_a_heads_accept_only_fresh_alone_and_at_the_current_heads(kit):
+    """A heads.accept vouches, after a restore, for the heads at its position: desk-core takes one signed within 30
+    seconds before its clock and 2 seconds after it (else 422 `clock`, with its time and the owner's words), signed
+    alone, naming the chains' current heads and seqs (else 409 `heads`, with them)."""
+    import chains as CH
+    import core_routes as RT
+    import proto as P
+
+    def current():
+        st = kit.owner.state()
+        return {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}}
+
+    def post(body, ts=None, more=()):
+        return kit.call("POST", "/v1/circles/changes", kit.signed(
+            [("release", "heads.accept", "heads.accept", body), *more], ts=ts))
+    now = kit.clock()
+    for ts in (now - 10 * 60 * 1000, now - CH.APPROVER_SKEW_MS - 1, now + CH.APPROVER_AHEAD_MS + 1):
+        s, out = post(current(), ts)
+        assert (s, out) == (422, {"code": "clock", "server_time": now,
+                                  "error": RT.words("en")["approvers.refused.clock"]}), (ts - now, out)
+    for ts in (now - CH.APPROVER_SKEW_MS, now + CH.APPROVER_AHEAD_MS):
+        s, out = post(current(), ts)
+        assert s == 200, (ts - now, out)
+    stale = current()
+    assert post(stale)[0] == 200
+    s, out = post(stale)                                       # the heads before the last record
+    assert (s, out["code"], out["heads"], out["seqs"]) == (409, "heads", *current().values()), out
+    s, out = post({**current(), "seqs": {**current()["seqs"], "release": 0}})
+    assert (s, out["code"]) == (409, "heads"), out
+    s, out = post(current(), more=[("release", "stop.all", "stop", {})])
+    assert (s, out["code"]) == (400, "bad_envelope"), out
+    assert kit.owner.state().versions[("release", "heads.accept")] == 3
+
+
+def test_a_decision_signed_before_its_ask_expired_and_sent_after_is_refused(kit):
+    """The ask's expiry is judged at desk-core's clock when the decision arrives, not at the signed ts."""
+    import proto as P
+    a = ready_ask(kit)
+    kit.desk.db.x("UPDATE asks SET expires_at=? WHERE id=?", kit.clock() + 1000, a)
+    signed = kit.owner.sign(P.DECIDE_ONE, kit.decision_leaves(a), ts=kit.clock())
+    kit.clock.t += 2000
+    s, out = kit.call("POST", "/v1/asks/decisions", signed)
+    assert (s, out["results"][0]["state"], out["results"][0]["code"]) == (200, "refused", "expired"), out
+    assert answers(kit, a) == []
+
+
+def test_a_decision_by_a_key_revoked_after_it_was_signed_is_refused(kit):
+    """The signer's key is judged when the decision arrives: one signed by a device the phone revokes before it is
+    posted is refused (403), whatever key was valid at its ts."""
+    import proto as P
+    a = ready_ask(kit)
+    mac = P.new_key()
+    kid = P.key_id(P.pub_of(mac))
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([
+        ("approvers", "approver.add", f"approver:{kid}", {"key": kid, "pub": P.pub_of(mac), "kind": "hardware"})]))
+    assert s == 200, out
+    signed = kit.owner.sign(P.DECIDE_ONE, kit.decision_leaves(a), key=mac, ts=kit.clock())
+    s, out = kit.call("DELETE", f"/v1/approvers/{kid}", kit.signed([
+        ("approvers", "approver.revoke", f"approver:{kid}", {"key": kid})]))
+    assert s == 200, out
+    s, out = kit.call("POST", "/v1/asks/decisions", signed)
+    assert (s, out["code"]) == (403, "not_approver"), out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+
+
 def test_an_ask_past_its_life_is_never_decided(kit):
     a = ready_ask(kit)
     kit.desk.db.x("UPDATE asks SET expires_at=? WHERE id=?", kit.clock(), a)     # the sweep has not run yet

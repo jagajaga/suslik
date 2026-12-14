@@ -770,13 +770,15 @@ def approvers_fold_vectors() -> dict:
         revoke("the new recovery key revokes a seasoned device: it waits", t5 + 4 * HOUR + DAY, "recovery3", "found",
                expect="accepted")
         # a writer refuses a change signed more than 2 seconds after its clock (the approvers chain takes no future
-        # ts) or more than 10 minutes before it (the replay has no clock)
+        # ts) or more than 30 seconds before it (the replay has no clock)
         t6 = t5 + 5 * HOUR + DAY
-        add("signed 10 minutes and 1 ms before the writer's clock: refused (a replay has no clock: it takes it)",
+        add("signed 10 minutes before the writer's clock: refused (a replay has no clock: it takes it)",
+            t6 - 10 * 60 * 1000, "phone", "clockdev", now=t6, expect="clock")
+        add("signed 30 seconds and 1 ms before the writer's clock: refused (a replay takes it)",
             t6 - SKEW - 1, "phone", "clockdev", now=t6, expect="clock")
         add("signed 2 seconds and 1 ms after it: refused, the chain takes no future ts (a replay takes it)",
             t6 + AHEAD + 1, "phone", "clockdev", now=t6, expect="clock")
-        add("signed exactly 10 minutes before it: taken", t6 - SKEW, "phone", "clockdev", now=t6, expect="accepted")
+        add("signed exactly 30 seconds before it: taken", t6 - SKEW, "phone", "clockdev", now=t6, expect="accepted")
         add("signed exactly 2 seconds after it: taken", t6 + AHEAD, "phone", "clockdev2", now=t6, expect="accepted")
         # an approvers record may be signed up to 5 seconds before the newest one the chain has seen, not more
         newest = t6 + AHEAD
@@ -822,7 +824,7 @@ def approvers_fold_vectors() -> dict:
             "late2", expect="accepted")
         cancel("a seasoned device cancels it, signed 3 seconds before the record that settled it: refused, the wait "
                "stays settled", due - 3000, "phone", r_chick3, now=due, expect="bad_cancel")
-        # the 10-minute bound is the writer's alone: a replay hours later still takes a record written in time
+        # the 30-second bound is the writer's alone: a replay hours later still takes a record written in time
         t9 = due + HOUR
         add("the phone enrols a device at the writer's clock", t9, "phone", "kept", expect="accepted")
         step("6 hours later the kept device stops all sending: the replay still takes the enrolment, which a writer "
@@ -992,7 +994,7 @@ def approvers_fold_vectors() -> dict:
                          "enrolled (exactly 72 hours is not); a recovery-key revocation waits unless its target is "
                          "not seasoned or revoked another less than 72 hours before; a pending revocation or "
                          "rotation is in effect once effective_ms <= the clock, and then no cancel takes it; a "
-                         "writer refuses ts > now_ms + 2 seconds and ts < now_ms - 10 minutes (`clock`; at write "
+                         "writer refuses ts > now_ms + 2 seconds and ts < now_ms - 30 seconds (`clock`; at write "
                          "time only: a replay never applies either bound, however late it runs), and ts more "
                          "than 5 seconds before the newest approvers record (`ts_order`). The writer judges every "
                          "time rule twice, at the change's time and at `now_ms`, and refuses with `clock` when the "

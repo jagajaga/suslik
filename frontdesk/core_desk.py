@@ -136,12 +136,35 @@ class Desk:
 
     # ---------------------------------------------------------------------------------------------- envelopes
 
+    def clock_refused(self) -> HttpError:
+        """422 `clock`: a signed ts desk-core's clock refuses, with its time (`server_time`) so the app re-signs at
+        it, in the owner's words."""
+        from core_routes import _lang, words
+        return HttpError(422, "clock", words(_lang(self))["approvers.refused.clock"], server_time=self.clock())
+
+    def _heads_accept_ok(self, env: dict, body: dict, st: CH.State, leaves: list) -> None:
+        """A `heads.accept` vouches, after a restore, for the heads the chains have at its position (chains.
+        _names_its_heads), so desk-core takes one only signed within the approvers chain's window of its clock (422
+        `clock`, with `server_time`), alone in its envelope, and naming the chains' current heads and seqs (409
+        `heads`, with them): a stale one would vouch for records its signer never saw."""
+        now = self.clock()
+        if not now - CH.APPROVER_SKEW_MS <= env["ts"] <= now + CH.APPROVER_AHEAD_MS:
+            raise self.clock_refused()
+        heads, seqs = dict(st.heads), {c: st.seq(c) for c in P.CHAINS}
+        if len(leaves) != 1:
+            raise HttpError(400, "bad_envelope", "a heads.accept is signed alone")
+        if body != {"heads": heads, "seqs": seqs}:
+            raise HttpError(409, "heads", "a heads.accept names the chains' current heads: replay the logs and sign "
+                            "again", heads=heads, seqs=seqs)
+
     def _approver_refused(self, e: CH.ApproverRefused, st: CH.State) -> HttpError:
         """The 422 for a refused approvers change. `clock` and `ts_order` carry desk-core's time (`server_time`), and
         `ts_order` the newest approvers time (`last_ts`), so the app can say how far off the device's clock is; both
         say so in the owner's language."""
         if e.code not in ("clock", "ts_order"):
             return HttpError(422, e.code, str(e))
+        if e.code == "clock":
+            return self.clock_refused()
         from core_routes import _lang, words
         extra = {"server_time": self.clock()}
         if e.code == "ts_order":
@@ -201,6 +224,8 @@ class Desk:
                         CH.approver_rule(st, env["key"], leaf["op"], leaf["body"], env["ts"], self.clock())
                     except CH.ApproverRefused as e:
                         raise self._approver_refused(e, st) from e
+                if leaf["op"] == "heads.accept":
+                    self._heads_accept_ok(env, leaf["body"], st, leaves)
                 out["changes"].append(item)
             elif t == "text":
                 if set(leaf) != {"t", "salt", "sha256"} or env["op"] not in text_ops:

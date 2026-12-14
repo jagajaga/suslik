@@ -159,7 +159,7 @@ opening of the record's committed form.
 reader applies them on replay. desk-core calls the same function with its own clock before it takes an approvers
 change.
 - **Time on the approvers chain.** The chain takes no future `env.ts`: desk-core refuses an approvers change signed
-  more than 2 s after its clock, or more than 10 minutes before it (`clock`). Both bounds are the writer's, at write
+  more than 2 s after its clock, or more than 30 s before it (`clock`). Both bounds are the writer's, at write
   time: a replay never applies them, however late it runs. desk-core also judges every time rule below twice, at
   the change's time and at its own clock, and refuses with `clock` when the two outcomes differ: a change signed
   just before a due time or a 72-hour edge and sent after it is never taken as if the edge had not passed (the
@@ -206,7 +206,9 @@ change.
     of a revocation or rotation that had fallen due, a provisional device's change, a device's cancel before it is
     72 hours enrolled, the recovery key's revocation of a device as if it were younger or had revoked more
     recently, a rotation while another is still pending. A replay takes the outcome at the signed time. desk-core
-    judges each rule at its clock too and refuses any change whose outcome differs (`clock`).
+    judges each rule at its clock too and refuses any change whose outcome differs (`clock`). What it takes still
+    counts from the signed time, up to 30 s before desk-core's clock: a 72-hour or 24-hour wait a change starts can
+    end up to 30 s sooner than one counted from its arrival, never more.
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.
@@ -241,8 +243,13 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   - `keyring.grant`, `keyring.revoke` (`{principal: "component:<name>" | "profile:<id>", contour, unwrap: bool}`),
     with `obj = "keyring:<principal>:<contour>"`, so `base_version` counts per grant;
   - `heads.accept`: `{heads: {chain: hex}, seqs: {chain: n}}`. The owner's app signs it after a restore, once it has
-    checked the heads against those it last saw (the circles design §8.2, "After a restore"). A reader whose mark is
-    missing accepts the chains when the newest `heads.accept` names their current heads, and then writes its mark.
+    checked the heads against those it last saw (the circles design §8.2, "After a restore"). desk-core takes it
+    signed alone, within 30 s before its clock and 2 s after it (`clock`), naming every chain's current head and
+    seq (409 `heads` otherwise). A reader whose mark is missing accepts the chains when the newest `heads.accept`
+    signed after it found the mark missing names the heads at its own position (`chains._names_its_heads`): on
+    `release` its own predecessor, and on every other chain a head after which each record was signed against a
+    `release` head at or after the `heads.accept`, with `seqs` their positions. An older or rolled-back head needs a
+    fresh one. The reader then writes its mark.
 - `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 

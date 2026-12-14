@@ -1140,7 +1140,7 @@ until then a later `component.add` is unpinned in the app.
   recovery key (a leaked code would veto every rotation away from it). A second `recovery.rotate` while one is
   pending is refused: the first in the chain wins.
 - The approvers chain takes no future `env.ts`. An approvers change signed more than 2 seconds after desk-core's
-  clock, or more than 10 minutes before it, is refused: 422 `{"error": "This device's clock is wrong. Set its time
+  clock, or more than 30 seconds before it, is refused: 422 `{"error": "This device's clock is wrong. Set its time
   automatically, then try again.", "code": "clock", "server_time": 1795620000000}`, so the app can say how far off
   its clock is. `error` is desk-core's words in the owner's language (`approvers.refused.clock`).
 - desk-core judges every time rule at the change's signed time and at its own clock. When the two outcomes differ
@@ -1270,7 +1270,13 @@ owner body, its verdict in `check`); the signed body is the template body, a bla
 with a blocking flag is signed alone, its sender leaf carrying `flagged: true`. A single card's decision puts the page
 leaf at index 0 and the sender leaf at 1, its change leaves after them. A decision
 stays valid for 24 hours; desk-core accepts a queued offline one if the card's body and the rows behind it are
-unchanged, otherwise the card returns as `changed` ("Decide again"). `results[].code`: `changed`, `decided` (decided
+unchanged, otherwise the card returns as `changed` ("Decide again"). A decision is taken signed up to 5 minutes after
+desk-core's clock (the senders allow the same): a phone's clock drifts, and the margin only stretches the decision's
+own 24 hours. It never outlives its key: the signer's key is judged when the decision arrives, at the current
+approvers head and at the one it names, on a state settled by desk-core's clock (403 once revoked or suspended), and
+the senders judge it again at the slot. Every other deadline is desk-core's clock too, never the signed ts: the ask's
+expiry and open state (`expired`, `decided`), the slot within 24 hours of the signed ts, undo before the slot, holds
+and the asker's suspension, the card's freshness (`changed`) and the peer approval window. `results[].code`: `changed`, `decided` (decided
 already), `expired`, `stale_card` (the card was redrafted: `card_sha256` differs), `batch_change` (a change leaf in a
 batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_batch`, `no_check` (an owner body
 without a finished check), `held_needs_second` (a held verdict without `second: true`).
@@ -1432,7 +1438,11 @@ Records from each chain's `since` + 1 on (all of them without `since`), each the
 the returned records point to (rows already deleted are left out; their hash stays). The app replays them
 (`frontdesk/chains.py`'s rules, ported) from the genesis it pinned, refuses any rewrite below what it saw, and alarms
 when a head or a reader's mark is behind the head it last saw (`heads.behind`, app-local; pushed through quiet hours).
-After a restore, readers release nothing until the app signs `heads.accept` with the heads it checked.
+After a restore, readers release nothing until the app signs `heads.accept` with the heads it checked. It is signed
+alone, within 30 seconds before desk-core's clock and 2 seconds after it (422 `clock` with `server_time`, as for
+approvers changes), and names every chain's current head and seq: otherwise `409 {error, code: "heads", heads, seqs}`
+with the current ones, to check and sign again. A reader takes only one naming the heads at its own position, so an
+older one never vouches for a rolled-back chain.
 
 ### Ops: what each signed leaf holds
 

@@ -25,8 +25,8 @@ import proto as P
 MAX_RECORDS = 1_000_000
 RECOVERY_DELAY_MS = 24 * 3600 * 1000           # a recovery.rotate takes effect after a day unless cancelled (§8.2)
 APPROVER_WAIT_MS = 72 * 3600 * 1000            # provisional devices; a recovery-key revocation of a seasoned device
-APPROVER_SKEW_MS = 10 * 60 * 1000              # a writer refuses an approvers change signed longer before its clock
-APPROVER_AHEAD_MS = 2 * 1000                   # ... or signed later than this after it: the chain takes no future ts
+APPROVER_SKEW_MS = 30 * 1000                   # a writer refuses an approvers change (or a heads.accept) signed
+APPROVER_AHEAD_MS = 2 * 1000                   # longer before its clock, or later than this after it: no future ts
 APPROVER_BACK_MS = 5 * 1000                    # an approvers record may be signed this much before the newest one
 SUSPENDED_MAY = frozenset({"stop.all", "asker.revoke", "asker.suspend"})   # what a suspended device may still sign
 
@@ -419,7 +419,7 @@ def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int
 
     Returns what the change does: {"at_once": bool, "effective_ms": int | None, "provisional_until": int,
     "cancels": "rotation" | "revocation" | None}. Raises ApproverRefused with a code:
-    - `clock`, `bad_body`: signed more than 2 seconds after the writer's clock or more than 10 minutes before it, or
+    - `clock`, `bad_body`: signed more than 2 seconds after the writer's clock or more than 30 seconds before it, or
       a body that is not a map. With a clock the writer judges every time rule twice, at the change's time and at
       its own clock (`_judge`), and refuses with `clock` when the two outcomes differ: a change signed just before
       a due time or a 72-hour edge and sent after it is never taken as if the edge had not passed. A replay has no
@@ -445,7 +445,7 @@ def approver_rule(st: State, key: str, op: str, body: dict, ts: int, now_ms: int
     if now_ms is not None and ts > now_ms + APPROVER_AHEAD_MS:
         no("clock", "signed after the server's clock: check this device's time, then sign again")
     if now_ms is not None and ts < now_ms - APPROVER_SKEW_MS:
-        no("clock", "signed more than 10 minutes before the server's clock: check this device's time, then sign again")
+        no("clock", "signed more than 30 seconds before the server's clock: check this device's time, then sign again")
     if not isinstance(body, dict):
         no("bad_body", "a change body is a map")
     if st.approvers_ts is not None and ts < st.approvers_ts - APPROVER_BACK_MS:
@@ -630,8 +630,8 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
     A missing mark (after a restore) means nothing is released until an approver signs the current heads: the reader
     notes when it first found its marks missing (restored.json; a first start is treated the same: the app signs the
     heads once at first run), and accepts the chains only through a `heads.accept`
-    in `release` signed after that moment whose heads are all in the chains (PROTOCOL.md §4). Until then every chain
-    without a mark stays "missing" and no mark is written."""
+    in `release` signed after that moment that names the chains' heads at its own position (_names_its_heads;
+    PROTOCOL.md §4). Until then every chain without a mark stays "missing" and no mark is written."""
     import time
     out = {}
     d = os.path.join(circles_dir, "marks", reader)
@@ -679,15 +679,39 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
 
 
 def _accepted_since(st: State, at_ms: int, chains=P.CHAINS) -> bool:
-    """A heads.accept signed after the reader found its marks missing, naming heads every chain has."""
+    """The newest heads.accept signed after the reader found its marks missing, if it names the chains' heads at its
+    own position."""
     for rec in reversed(st.records["release"]):
         if rec.in_batch:
             continue                                  # signed in a batch of decisions: no reader applies it
         if rec.op != "heads.accept" or rec.env["ts"] <= at_ms:
             continue
-        heads = rec.body.get("heads") or {}
-        return all(isinstance(heads.get(c), str) and heads[c] in st.positions[c] for c in chains)
+        return _names_its_heads(st, rec, chains)
     return False
+
+
+def _names_its_heads(st: State, rec: Record, chains=P.CHAINS) -> bool:
+    """A heads.accept vouches only for the heads the chains had when it was written, never for older ones: on
+    `release` the head it names is its own predecessor; on every other chain each record after the head it names was
+    signed against a `release` head at or after the heads.accept, so it came after it. `seqs` names the same
+    positions. desk-core takes it only naming the current heads (core_desk.verify_envelope)."""
+    heads, seqs = rec.body.get("heads"), rec.body.get("seqs")
+    if not isinstance(heads, dict) or not isinstance(seqs, dict):
+        return False
+    for c in chains:
+        h = heads.get(c)
+        if not isinstance(h, str) or h not in st.positions[c] or not is_int(seqs.get(c)) \
+                or seqs[c] != st.positions[c][h]:
+            return False
+        if c == "release":
+            if h != rec.prev:
+                return False
+            continue
+        for later in st.records[c][st.positions[c][h]:]:
+            seen = st.positions["release"].get(later.env["heads"]["release"])
+            if seen is None or seen < rec.seq:
+                return False
+    return True
 
 
 # ------------------------------------------------------------------------------------------------ writing (desk-core)

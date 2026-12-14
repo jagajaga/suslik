@@ -213,7 +213,7 @@ def test_a_replay_takes_a_rotation_in_effect_at_the_next_record(owner):
 
 def test_a_writer_refuses_an_approvers_change_signed_far_from_its_clock(owner):
     """The approvers chain takes no future ts: a writer refuses a change signed more than 2 seconds after its clock,
-    and one signed more than 10 minutes before it (`clock`)."""
+    and one signed more than 30 seconds before it (`clock`)."""
     st = owner.state()
     mac = P.new_key()
     body = {"key": kid(mac), "pub": P.pub_of(mac), "kind": "hardware"}
@@ -294,7 +294,7 @@ def test_desk_core_shows_and_enforces_the_rules_on_its_routes(tmp_path):
     s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
         ("approvers", "recovery.cancel", "recovery", {"seq": seq})], key=found))
     assert (s, out["code"]) == (422, "provisional"), out
-    # signed more than ten minutes before desk-core's clock, or more than 2 seconds after it: `clock`, with
+    # signed more than 30 seconds before desk-core's clock, or more than 2 seconds after it: `clock`, with
     # desk-core's time and the owner's words
     import core_routes as RT
     for ts in (kit.clock() - CH.APPROVER_SKEW_MS - 1, kit.clock() + CH.APPROVER_AHEAD_MS + 1):
@@ -376,7 +376,7 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "737ed35a31b52ec35662a95124fb0024b80147eed3ed3af38e7d3fc2f81958ef"
+APPROVERS_FOLD_SHA256 = "c368b4e9b286632b76ff0bb63d46634658ca3ca01b94201e501011b4d9b365f0"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):
