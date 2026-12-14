@@ -247,7 +247,7 @@ MUTANTS += [(what, file, text, repl, BIND) for what, file, text, repl in [
      "P.component_verify(pub, signer, BIND_KIND, o, sig):",
      '(P.component_verify(pub, signer, BIND_KIND, o, sig) or P.component_verify(pub, signer, "card", o, sig)):'),
     ("the cosig's signer unchecked", "gate.py", ' or c["by"] != AUTO_COSIGNER:', ":"),
-    ("the bound obj's shape unchecked", "gate.py", " or set(o) != BIND_FIELDS or", " or"),
+    ("the bound obj's shape unchecked", "gate.py", " or set(o) != P.BIND_FIELDS or", " or"),
     ("the bound obj's version unchecked", "gate.py", ' o.get("v") != 1 or', ""),
     ("the bound obj's kind unchecked", "gate.py", ' or o.get("k") != "auto":', ":"),
     ("the bound ask unchecked", "gate.py", '        if o.get("ask") != item.get("ask") or o.get("ask_sha256")',

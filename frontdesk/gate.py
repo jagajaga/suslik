@@ -81,12 +81,12 @@ NARROW_OPS = frozenset({"asker.revoke", "approver.revoke", "auto_switch.set", "s
 LANG_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}")
 TZ_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}")
 ID_RE = re.compile(r"[A-Za-z0-9_\-:.]{1,80}")
+# PROTOCOL.md §12: the binding of an automatic answer, signed by desk-core and co-signed by the day signer (its
+# fields: P.BIND_FIELDS)
+BIND_SIGNER, AUTO_COSIGNER, BIND_KIND = "desk-core", "day-signer", "bind"
+
 # The asker host (ASKER_PUBLIC_NAME): a bare DNS name of two labels or more, lowercase. No scheme, port, path or
 # trailing dot: it is the passkeys' RP ID exactly, and the origin is https:// and it, nothing else.
-# PROTOCOL.md §12: the binding of an automatic answer, signed by desk-core and co-signed by the day signer
-BIND_SIGNER, AUTO_COSIGNER, BIND_KIND = "desk-core", "day-signer", "bind"
-BIND_FIELDS = frozenset({"v", "k", "ask", "ask_sha256", "to", "body_sha256", "at"})
-
 LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
@@ -947,7 +947,7 @@ class Gate:
                 or not isinstance(c, dict) or set(c) != {"sig", "by"} or c["by"] != AUTO_COSIGNER:
             raise Refuse("bind")
         o = b["obj"]
-        if not isinstance(o, dict) or set(o) != BIND_FIELDS or o.get("v") != 1 or o.get("k") != "auto":
+        if not isinstance(o, dict) or set(o) != P.BIND_FIELDS or o.get("v") != 1 or o.get("k") != "auto":
             raise Refuse("bind")
         for signer, sig in ((BIND_SIGNER, b["sig"]), (AUTO_COSIGNER, c["sig"])):
             pub = v.state.components.get(signer)
