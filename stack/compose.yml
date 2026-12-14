@@ -1093,7 +1093,7 @@ services:
     networks:
       - desk-public
       - egress
-    command: ["sh", "-c", 'for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; if [ -s /keys/desk-egress-federation/bearer ]; then set -- "$$@" --bearer federation /keys/desk-egress-federation/bearer --allow federation "*" --max-tunnels 128; fi; exec python3 stack/cxegress/proxy.py --listen 0.0.0.0:3128 --static --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    command: ["sh", "-c", 'for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; if [ -s /keys/desk-egress-federation/bearer ]; then set -- "$$@" --bearer federation /keys/desk-egress-federation/bearer --allow federation "*" --max-tunnels federation 64; fi; exec python3 stack/cxegress/proxy.py --listen 0.0.0.0:3128 --static --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
     tmpfs:
       - /tmp:size=1m
     healthcheck:

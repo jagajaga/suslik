@@ -1752,6 +1752,34 @@ def test_desk_egress_is_the_only_new_service_on_egress_and_serves_federation_onl
         assert "egress" not in SERVICES[name].get("networks", [])
 
 
+def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_path):
+    """The compose command, run by sh up to its exec, gives argv the merged proxy takes: federation with its bearer,
+    any public host, and a tunnel cap of its own; with no bearer file, no federation client at all."""
+    import subprocess
+    import sys
+    cmd = SERVICES["desk-egress"]["command"][-1].replace("$$", "$")
+    cmd = cmd.replace("/keys/desk-egress-federation", str(tmp_path / "keys"))
+    cmd = cmd.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
+    cmd = cmd.replace("${STACK_NET:-10.213.7}", "10.213.7")
+    sys.path.insert(0, os.path.join(ROOT, "stack", "cxegress"))
+    proxy = _load("cxegress_for_compose", "stack/cxegress/proxy.py")
+
+    def argv():
+        out = subprocess.run(["sh", "-c", cmd, "sh"], capture_output=True, text=True, check=True,
+                             env={"PATH": os.environ["PATH"], "CX_EGRESS_REFUSE": ""}).stdout
+        return proxy.parse_args(out.splitlines())
+
+    assert argv().bearer == [] and argv().max_tunnels == []
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "bearer").write_text("b" * 48)
+    args = argv()
+    assert args.static and args.control is None
+    caps = {name: int(n) for name, n in args.max_tunnels}
+    assert set(caps) == {"federation"}
+    p = proxy.StaticProxy(proxy.static_clients(args.bearer, args.allow), args.stack_net, max_tunnels=caps)
+    assert set(p._bearers) == {"federation"} and p._grants["federation"].max_tunnels == caps["federation"]
+
+
 def test_federation_dirs_and_bearers_are_made_once_with_the_module_on(tmp_path, monkeypatch):
     """docs/CIRCLES.md §10.10: the two MLS directories apart (the secrets one never backed up), the tip and marks
     private; desk-core's and desk-egress's bearers made once and kept."""
