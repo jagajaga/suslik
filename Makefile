@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # The checks CI runs (.github/workflows/), one target each. See docs/DEVELOPMENT.md.
-.PHONY: ci lint test test-clean guard compose go suslik setup-page e2e e2e-full export lock pins licenses reuse
+.PHONY: ci lint test test-clean guard compose go go-proof suslik setup-page e2e e2e-full export lock pins licenses reuse
 ci: lint test compose
 
 lint:        ; scripts/dev lint
@@ -9,6 +9,7 @@ guard:       ; scripts/dev guard
 test-clean:  ; scripts/dev test-clean
 compose:     ; scripts/dev compose
 go:          ; scripts/dev go
+go-proof:    ; scripts/dev go-proof
 suslik:      ; scripts/dev suslik
 setup-page:  ; scripts/dev setup-page
 e2e:         ; scripts/dev e2e

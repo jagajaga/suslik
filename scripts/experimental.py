@@ -456,7 +456,31 @@ def run(cmd, dry_run: bool, **kw) -> subprocess.CompletedProcess:
     print("+ " + (cmd if isinstance(cmd, str) else shlex.join(cmd)), flush=True)
     if dry_run:
         return subprocess.CompletedProcess(cmd, 0, "", "")
-    return subprocess.run(cmd, check=True, text=True, **kw)
+    kw.setdefault("check", True)
+    return subprocess.run(cmd, text=True, **kw)
+
+
+def deliver(target: str, images: dict[str, str], same: bool, dry_run: bool, env: dict) -> None:
+    """Each image (local name: pinned digest) pulled here and named; then copied to target over ssh and this machine's
+    copy removed, unless this machine's Docker is target's own (same)."""
+    for local, ref in images.items():
+        run(["docker", "pull", "-q", ref], dry_run, env=env)
+        run(["docker", "tag", ref, local], dry_run, env=env)
+        if same:
+            continue
+        run(f"docker save {shlex.quote(local)} | gzip -1 | ssh {shlex.quote(target)} 'gzip -dc | docker load'",
+            dry_run, shell=True, env=env)
+        # this machine's copy; removing the tag may remove the image, and the digest's name with it
+        run(["docker", "rmi", local, ref], dry_run, env=env, capture_output=True, check=False)
+
+
+def docker_id(target: str | None) -> str:
+    """The Docker daemon's own id, here (target None) or on target; empty when it does not answer."""
+    cmd = ["docker", "info", "--format", "{{.ID}}"]
+    if target:
+        cmd = ["ssh", target, shlex.join(cmd)]
+    out = subprocess.run(cmd, capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
 
 
 def ssh(target: str, script: str, dry_run: bool = False, capture: bool = False) -> subprocess.CompletedProcess:
@@ -518,14 +542,12 @@ grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}'
             user = subprocess.run(["gh", "api", "user", "--jq", ".login"], check=True, capture_output=True, text=True).stdout.strip()
             subprocess.run(["docker", "login", "ghcr.io", "-u", user, "--password-stdin"], input=token, text=True,
                            check=True, env=env, capture_output=True)
+        # This machine's Docker may be the server's own (a workspace on the server): then the pull is the delivery, and
+        # neither a copy over ssh nor the removal of "this machine's" copy is wanted (it would remove the server's).
+        here = "" if dry_run else docker_id(None)
+        same = bool(here) and here == docker_id(target)
         try:
-            for name in names:
-                ref, local = lock[name], f"{prefix}{name}:{release}"
-                run(["docker", "pull", "-q", ref], dry_run, env=env)
-                run(["docker", "tag", ref, local], dry_run, env=env)
-                run(f"docker save {shlex.quote(local)} | gzip -1 | ssh {shlex.quote(target)} 'gzip -dc | docker load'",
-                    dry_run, shell=True, env=env)
-                run(["docker", "rmi", local, ref], dry_run, env=env, capture_output=True)
+            deliver(target, {f"{prefix}{name}:{release}": lock[name] for name in names}, same, dry_run, env)
         finally:
             if not dry_run:
                 subprocess.run(["docker", "logout", "ghcr.io"], env=env, capture_output=True)

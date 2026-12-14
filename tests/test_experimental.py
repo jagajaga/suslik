@@ -188,3 +188,23 @@ def test_horizon_writes_only_this_instances_circles_calendar(labelling, tmp_path
     assert exp.horizon(False) == 1
     labelling["SUSLIK_CIRCLES_DIR"] = ""
     assert exp.horizon(False) == 2
+
+
+def test_ship_copies_images_only_to_another_docker(monkeypatch):
+    calls = []
+    monkeypatch.setattr(exp, "run", lambda cmd, dry_run, **kw: calls.append((cmd if isinstance(cmd, str) else " ".join(cmd), kw.get("check", True))))
+    images = {"ghcr.io/o/r/gateway:exp-9": "ghcr.io/o/r/gateway@sha256:" + "a" * 64}
+    exp.deliver("host", images, same=True, dry_run=False, env={})
+    # a workspace on the server itself: the pull is the delivery, and nothing of it is removed
+    assert [c for c, _ in calls] == ["docker pull -q ghcr.io/o/r/gateway@sha256:" + "a" * 64,
+                                     "docker tag ghcr.io/o/r/gateway@sha256:" + "a" * 64 + " ghcr.io/o/r/gateway:exp-9"]
+    calls.clear()
+    exp.deliver("host", images, same=False, dry_run=False, env={})
+    assert any("docker load" in c and "ssh host" in c for c, _ in calls)
+    rmi = [(c, check) for c, check in calls if c.startswith("docker rmi")]
+    assert rmi and not rmi[0][1], "removing this machine's copy is best effort"
+
+
+def test_docker_id_is_empty_when_docker_does_not_answer(monkeypatch):
+    monkeypatch.setattr(exp.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, "", "no"))
+    assert exp.docker_id(None) == "" and exp.docker_id("host") == ""
