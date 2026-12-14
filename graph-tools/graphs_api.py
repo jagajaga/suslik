@@ -1988,6 +1988,8 @@ class Graphs:
         where = ("WHERE coalesce(e.date_ok, false) = false AND e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL "
                  "AND e.invalid_at < e.valid_at AND e.valid_at >= $recent")
         recent = now - timedelta(days=REVIEW_DAYS)
+        with self._lock:
+            epoch = self._cache.get("_epoch")             # the graph this count is read from (a copy's pass)
         with self.eng.driver.session() as s:
             rows = [r.data() for r in s.run(
                 "MATCH (a:Entity)-[e:RELATES_TO]->(b:Entity) " + where + " "
@@ -1998,7 +2000,9 @@ class Graphs:
         for r in rows:
             pl = place(self.eng, r["g"] or "", self.titles)
             out.append(date_issue(r, pl, place_text(pl)))
-        self._totals["bad_date"] = max(int(total or 0), len(out))
+        with self._lock:
+            if self._cache.get("_epoch") == epoch:       # not over a newer pass's: this count is from the graph before
+                self._totals["bad_date"] = max(int(total or 0), len(out))
         return out
 
     HISTORY_TTL = 3600.0

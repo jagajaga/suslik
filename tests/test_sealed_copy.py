@@ -254,3 +254,26 @@ def test_a_new_pass_drops_what_was_cached_from_the_last(sealed):
 def test_prune_is_for_a_read_only_copy_only(monkeypatch):
     monkeypatch.delenv("GRAPH_READ_ONLY_COPY", raising=False)
     assert contour_seal.main(["--prune"]) == 2
+
+
+def test_a_tool_whose_call_a_pass_ran_through_is_refused(monkeypatch):
+    """profiles.guard asks the gate before the call and again after it: a pass in between (the id changed) means
+    parts of the answer may be from the graph before, so it is refused like a copy that is not ready."""
+    import profiles
+    passes = ["p1"]
+    monkeypatch.setattr(profiles, "copy_gate", lambda: passes[0])
+
+    def read(term: str) -> str:
+        if term == "across":
+            passes[0] = "p2"                         # the pass lands while the tool reads
+        return f"facts about {term}"
+    tool = profiles.guard("recall", profiles.FILTER)(read)
+    assert tool("open") == "facts about open"
+    assert tool("across") == profiles.COPY_REFUSAL
+    assert tool("open") == "facts about open"        # the new pass is served from then on
+
+    def gone(term: str) -> str:
+        passes[0] = None
+        return "x"
+    monkeypatch.setattr(profiles, "copy_gate", lambda: passes[0] or (_ for _ in ()).throw(SC.NotClean("reloaded")))
+    assert profiles.guard("recall", profiles.FILTER)(gone)("t") == profiles.COPY_REFUSAL

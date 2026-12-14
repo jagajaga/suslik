@@ -47,7 +47,8 @@ CACHE_UNITS = [f"{G}test_a_value_built_while_a_pass_ran_is_not_kept",
                f"{G}test_a_build_from_before_a_pass_is_not_joined_after_it",
                f"{G}test_an_answer_names_its_pass_and_one_across_a_pass_is_refused",
                f"{G}test_the_main_instance_s_answers_name_no_pass",
-               f"{G}test_the_network_built_while_a_pass_ran_is_not_kept"]
+               f"{G}test_the_network_built_while_a_pass_ran_is_not_kept",
+               f"{G}test_a_bad_date_count_read_across_a_pass_is_not_kept"]
 
 # (what breaks, file, text, replacement, the tests that must each fail on an assertion)
 MUTANTS = [
@@ -61,7 +62,7 @@ MUTANTS = [
      '    r = run("run", "--rm", "--no-deps", "contour-seal", "--prune", check=False, capture=True)',
      "    r = subprocess.CompletedProcess([], 0)", ROUTE_TESTS + TOOL_TESTS),
     ("the tools skip the gate", "graph-tools/profiles.py",
-     "            if copy_gate is not None:", "            if False:", TOOL_TESTS),
+     "            if copy_gate is None:", "            if True:", TOOL_TESTS),
     ("the pass skips the blanking", PASS,
      '        stats["blanked"] = sum(blank(tx, label, sorted(ids)) for label, ids in to_blank().items())',
      '        stats["blanked"] = 0',
@@ -140,6 +141,12 @@ MUTANTS = [
     ("an answer does not name its pass", "graph-tools/graphs_api.py",
      '            out["copyPass"] = before', "            pass",
      [f"{G}test_an_answer_names_its_pass_and_one_across_a_pass_is_refused"]),
+    ("a tool read across a pass is served", "graph-tools/profiles.py",
+     "            if after != before:", "            if False:",
+     [f"{U}test_a_tool_whose_call_a_pass_ran_through_is_refused"]),
+    ("a bad-date count read across a pass is kept", "graph-tools/graphs_api.py",
+     '            if self._cache.get("_epoch") == epoch:       # not over a newer pass\'s: this count is from the graph before',
+     "            if True:", [f"{G}test_a_bad_date_count_read_across_a_pass_is_not_kept"]),
     ("the network built across a pass is kept", "graph-tools/engine.py",
      '                if self.__dict__.get("_net_gen", 0) == gen:   # not if the graph was replaced while it was built',
      "                if True:", [f"{G}test_the_network_built_while_a_pass_ran_is_not_kept"]),

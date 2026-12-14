@@ -242,15 +242,29 @@ def guard(name: str, mode: str, view_factory=View, take_fn=None, fallback=None):
         sig = inspect.signature(fn)
         returns_dict = sig.return_annotation in (dict, "dict")
 
+        def not_ready(why):
+            print(f"profiles: {name}: the copy is not ready ({why})", file=sys.stderr)
+            return {"ok": False, "error": COPY_REFUSAL} if returns_dict else COPY_REFUSAL
+
         @functools.wraps(fn)
         def wrapper(*a, **kw):
+            if copy_gate is None:
+                return served(*a, **kw)
+            try:
+                before = copy_gate()
+            except Exception as e:  # noqa: BLE001 - not clean, or cannot tell: nothing is read
+                return not_ready(type(e).__name__)
+            out = served(*a, **kw)
+            try:
+                after = copy_gate()
+            except Exception as e:  # noqa: BLE001 - the copy changed under the call: what it read may be stale
+                return not_ready(type(e).__name__)
+            if after != before:                          # a pass while it read: parts may be from the graph before
+                return not_ready("a pass ran during the call")
+            return out
+
+        def served(*a, **kw):
             args = dict(sig.bind(*a, **kw).arguments)
-            if copy_gate is not None:
-                try:
-                    copy_gate()
-                except Exception as e:  # noqa: BLE001 - not clean, or cannot tell: nothing is read
-                    print(f"profiles: {name}: the copy is not ready ({type(e).__name__})", file=sys.stderr)
-                    return {"ok": False, "error": COPY_REFUSAL} if returns_dict else COPY_REFUSAL
             view = view_factory()
             if enforced():
                 try:

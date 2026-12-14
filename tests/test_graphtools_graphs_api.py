@@ -865,3 +865,38 @@ def test_the_network_built_while_a_pass_ran_is_not_kept():
     assert eng._net is second and second is not first and len(reads) == 2
     eng.forget_network()
     assert eng._net is None
+
+
+def test_a_bad_date_count_read_across_a_pass_is_not_kept(monkeypatch):
+    """The issues view's exact count of bad dates is kept beside the cache (_totals): one read from the graph before a
+    pass is not written over the new pass's."""
+    passes = ["p1"]
+    gr, _ = _copy_graphs(monkeypatch, passes)
+
+    class Rows(list):
+        def single(self):
+            return self[0]
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def run(self, q, **kw):
+            if "count(e)" in q:
+                passes[0] = "p2"                     # the pass lands while the count is read,
+                assert gr._cached("pulse", 600, lambda: "new") == "new"   # and a request after it reset the caches
+                return Rows([{"n": 7}])
+            return Rows()
+
+    gr.eng.driver = type("D", (), {"session": lambda _self: Session()})()
+    gr._cached("health", 600, lambda: "p1 view")      # the caches are on p1 when the build starts
+    assert gr._dates() == []
+    assert "bad_date" not in gr._totals
+    passes[0] = "p2"
+    gr.eng.driver = type("D", (), {"session": lambda _self: type("S", (Session,), {
+        "run": lambda self, q, **kw: Rows([{"n": 3}]) if "count(e)" in q else Rows()})()})()
+    gr._dates()
+    assert gr._totals.get("bad_date") == 3

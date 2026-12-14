@@ -50,6 +50,39 @@ function runCopy (mutate) {
   }
 }
 
+/**
+ * The failures of a TAP run: each `not ok` with its failureType and code. A mutant is caught only by a test that
+ * fails on an assertion (ERR_ASSERTION), as in the Python mutants (tests/test_sealed_copy_mutants.py): a copy that
+ * does not load, or a test that throws something else, says nothing about the rule.
+ */
+export function failures (tap) {
+  const out = [];
+  for (const block of tap.split(/^(?=\s*not ok )/m).filter((b) => /^\s*not ok /.test(b))) {
+    const name = block.match(/not ok \d+ - (.*)/)?.[1] ?? '';
+    const type = block.match(/failureType: '([^']+)'/)?.[1] ?? '';
+    const code = block.match(/code: '([^']+)'/)?.[1] ?? '';
+    out.push({ name, type, code });
+  }
+  return out;
+}
+
+export function caught (tap) {
+  const f = failures(tap);
+  const own = f.filter((x) => x.type !== 'subtestsFailed');   // a suite fails because one of its tests did
+  return own.length > 0 && own.every((x) => x.code === 'ERR_ASSERTION');
+}
+
+test('only failures on an assertion count as caught', () => {
+  const assertion = "not ok 8 - a rule\n  ---\n  failureType: 'testCodeFailure'\n  code: 'ERR_ASSERTION'\n  ...\n";
+  const load = "not ok 1 - test/graphs-copy.test.js\n  ---\n  failureType: 'testCodeFailure'\n  code: 'ERR_TEST_FAILURE'\n";
+  const thrown = "not ok 3 - a rule\n  ---\n  failureType: 'testCodeFailure'\n  code: 'ERR_INVALID_ARG_TYPE'\n";
+  assert.equal(caught(assertion), true);
+  assert.equal(caught(load), false);
+  assert.equal(caught(thrown), false);
+  assert.equal(caught(assertion + load), false);
+  assert.equal(caught('ok 1 - all fine\n'), false);
+});
+
 test('the unbroken copy passes, so a failing mutant run means the mutant', () => {
   const r = runCopy(null);
   assert.equal(r.status, 0, r.stdout.slice(-2000));
@@ -65,6 +98,6 @@ for (const [guard, file, from, to] of MUTANTS) {
       fs.writeFileSync(f, text.replace(from, to));
     });
     assert.notEqual(r.status, 0, `no test caught the mutant: ${guard}`);
-    assert.match(r.stdout, /# fail [1-9]/, `the copy did not run its tests: ${r.stdout.slice(-1000)}`);
+    assert.ok(caught(r.stdout), `not caught on an assertion: ${JSON.stringify(failures(r.stdout))}`);
   });
 }
