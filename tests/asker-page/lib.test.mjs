@@ -36,7 +36,7 @@ test("envelopes: the commitment, the Merkle root and the signature, and their ta
       assert.ok(await L.verifyPageForm(pf, c.pub), c.name);
       assert.ok(!(await L.verifyPageForm({ ...pf, index: it.index ^ 1 }, c.pub)));
       assert.ok(!(await L.verifyPageForm({ ...pf, leaf: { ...it.leaf, salt: "-LPehiWUXzYzZzYhykNz4A" } }, c.pub)));
-      assert.ok(!(await L.verifyPageForm({ ...pf, op: c.env.op === "asks.decide" ? "x.change" : "asks.decide" },
+      assert.ok(!(await L.verifyPageForm({ ...pf, op: L.DECIDE_OPS.has(c.env.op) ? "x.change" : "asks.decide" },
                                          c.pub)));
     }
   }

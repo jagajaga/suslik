@@ -977,7 +977,7 @@ class Gate:
             P.check_env(env)
         except P.ProtoError as e:
             raise Refuse("envelope") from e
-        if env["op"] != "asks.decide":
+        if env["op"] not in P.DECIDE_OPS:                # a batch of cards, or one card with its change leaves
             raise Refuse("op")
         key = env["key"]
         if not v.state.key_valid(key) or key in self.narrow_revoked_keys():

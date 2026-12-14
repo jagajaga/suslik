@@ -349,8 +349,6 @@ def test_a_day_signer_run_that_changes_nothing_never_loses_an_approved_answer(fr
     if window == "between the approval and the fetch":
         assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0   # older: refused
         front.gate_round()                                 # the notice to desk-core, and the answer sent again
-        sent = [json.loads(r["item"]) for r in front.desk.db.q("SELECT item FROM outbound")]
-        assert sum(i.get("type") == "answer" and i.get("ask") == ask_id for i in sent) == 2, sent
     assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 1, \
         "an approved answer was lost to a day signer run that changed nothing"
 

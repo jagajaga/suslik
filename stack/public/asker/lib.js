@@ -213,8 +213,11 @@ export async function merkleRootFrom(leafH, index, path) {
   return h;
 }
 
+/** The owner's decision ops: a batch of cards, or one card with its change leaves (frontdesk/PROTOCOL.md). */
+export const DECIDE_OPS = new Set(["asks.decide", "asks.decide1"]);
+
 export function labelFor(op) {
-  return utf8(op === "asks.decide" ? "suslik-decide-v1" : "suslik-change-v1");
+  return utf8(DECIDE_OPS.has(op) ? "suslik-decide-v1" : "suslik-change-v1");
 }
 
 /** C = sha256(dcbor(env without heads.approvers)). */
@@ -345,7 +348,7 @@ export async function directRevocations(narrowed, chain) {
  *  Returns "" when it verifies, or a short reason. `minSeq` is the highest approvers position this browser has seen:
  *  a chain served shorter than that (revocations cut off) fails. */
 export async function verifyAnswer(ans, { chain, askSha256, asker, minSeq = 0, revoked = new Set() }) {
-  if (!ans || ans.op !== "asks.decide" || ans.leaf?.t !== "decision.page") return "shape";
+  if (!ans || !DECIDE_OPS.has(ans.op) || ans.leaf?.t !== "decision.page") return "shape";
   if (chain.seq < minSeq) return "chain cut";
   const l = ans.leaf;
   if (l.ask_sha256 !== askSha256) return "another ask";
@@ -401,7 +404,7 @@ export async function verifyAuto(ans, { chain, askSha256, minSeq = 0, revoked = 
   for (const pf of ans.switches) {
     const l = pf?.leaf;
     if (l?.t !== "change" || l.chain !== "release" || l.op !== "auto_switch.set" || l.body?.on !== true ||
-        pf.op === "asks.decide") return "switch";
+        DECIDE_OPS.has(pf.op)) return "switch";
     const why = await verifyOwnerSigned(pf, chain, revoked);
     if (why) return `switch ${why}`;
     circles.add(l.body.circle);
