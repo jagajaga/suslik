@@ -486,9 +486,10 @@ chain from `GET /v1/approvers`.
      `www.`, a dot between a letter or digit and two letters, a dotted IPv4 address, `mailto:`, `javascript:` and
      `vbscript:` anywhere, and a scheme at a word's start that forms a link. Its part is the run of non-spaces
      after the colon, less the sentence punctuation it ends with (`.,;:!?)]}>'"»”’…`); it forms a link when that
-     part is not empty and either the scheme is one apps open as it stands (`canonical._ACTION`: `tel`, `sms`,
-     `callto`, `facetime`, `skype`, `geo`, `tg`, `bitcoin`, …) or it is in `frontdesk/unicode/uri-schemes.json`
-     (IANA's registry, pinned by `frontdesk/make_uri_schemes.py`, plus `javascript`, `vbscript` and `tg`) and the
+     part is not empty and either the scheme is one apps open as it stands (`opens` in
+     `frontdesk/unicode/uri-schemes.json`: `tel`, `sms`, `callto`, `facetime`, `skype`, `geo`, `tg`, `bitcoin`, …,
+     with `opens_source` saying where they come from) or it is in that file's `schemes` (IANA's registry, pinned by
+     `frontdesk/make_uri_schemes.py`, plus `javascript`, `vbscript` and `tg`) and the
      part holds one of `/ @ + % = ? # & ~ \` (`file:/…`, `data:text/…`, `news:a@b`). So `tel:+1…`, `geo:0,0` and
      `tg:x` are refused, and "Tel: 555 0100", "Info:soon", "Session:2 is fine", "meet at:10" and "Info:)" are prose;
   8. refuse an empty text (`empty`) and one over 2,000 code points (`too_long`).

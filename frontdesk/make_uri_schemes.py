@@ -2,7 +2,8 @@
 """Writes frontdesk/unicode/uri-schemes.json, the URI schemes the body canonical form refuses before a non-space
 (frontdesk/canonical.py, PROTOCOL.md §11). The names come from IANA's registry of URI schemes, pinned below by the
 SHA-256 of the CSV as fetched, plus the few unregistered schemes apps still open (EXTRA). Nothing is typed by hand
-but EXTRA.
+but EXTRA, and the file's own `opens` (the schemes apps open from `name:x` alone, with `opens_source` naming where
+they come from), which is not IANA's and is carried over from the file as it stands.
 
     python3 frontdesk/make_uri_schemes.py [--src FILE]   FILE is uri-schemes-1.csv (else it is fetched and checked)
 
@@ -35,7 +36,12 @@ def schemes(raw: bytes) -> dict:
     bad = [n for n in names if not re.fullmatch(r"[a-z][a-z0-9+.\-]*", n)]
     if bad:
         raise SystemExit(f"not a scheme name: {bad}")
-    return {"source": URL, "sha256": SHA256, "extra": list(EXTRA), "schemes": sorted(names)}
+    try:
+        with open(OUT, encoding="utf-8") as f:
+            kept = {k: v for k, v in json.load(f).items() if k in ("opens", "opens_source")}
+    except FileNotFoundError:
+        kept = {}
+    return {"source": URL, "sha256": SHA256, "extra": list(EXTRA), "schemes": sorted(names), **kept}
 
 
 def main() -> None:
@@ -48,8 +54,9 @@ def main() -> None:
     else:
         with urllib.request.urlopen(URL, timeout=60) as r:  # noqa: S310 (a pinned https URL)
             raw = r.read()
+    out = schemes(raw)                            # checked before the file is opened for writing
     with open(OUT, "w", encoding="utf-8") as f:
-        json.dump(schemes(raw), f, indent=0, sort_keys=True)
+        json.dump(out, f, indent=0, sort_keys=True)
         f.write("\n")
     print("wrote", OUT)
 

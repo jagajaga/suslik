@@ -55,6 +55,18 @@ def test_a_real_link_is_refused(text):
     assert e.value.code == "url"
 
 
+def test_every_scheme_apps_open_is_a_link_before_a_plain_word():
+    """`opens` in the pinned scheme data is what the rule reads: each of its schemes before a plain word is a link,
+    while a registered scheme outside it before the same word is prose."""
+    with open(os.path.join(ROOT, "frontdesk", "unicode", "uri-schemes.json"), encoding="utf-8") as f:
+        data = json.load(f)
+    assert {"tel", "sms", "geo", "tg"} <= set(data["opens"]) and data["opens_source"]
+    for name in data["opens"]:
+        with pytest.raises(CN.Refused):
+            CN.canonical(f"see {name}:dana", ("en",))
+    assert CN.canonical("see info:dana", ("en",)) == "see info:dana"
+
+
 def test_the_vectors_are_what_the_code_makes():
     r = subprocess.run([sys.executable, os.path.join(ROOT, "frontdesk", "make_release_vectors.py"), "--check"],
                        capture_output=True, text=True)

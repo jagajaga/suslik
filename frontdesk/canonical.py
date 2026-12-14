@@ -179,17 +179,22 @@ _URL = (
 _SCHEME_AT = re.compile(r"(?<![^\W_])(?=([A-Za-z][A-Za-z0-9+.\-]*):(\S*))")   # every `name:` and what follows it
 _CLOSERS = ".,;:!?)]}>'\"\u00bb\u201d\u2019\u2026"     # sentence punctuation a scheme-specific part never ends with
 _LINK_MARK = re.compile(r"[/@+%=?#&~\\]")                     # a path, user, number, escape, query or fragment
-_ACTION = frozenset((                                         # schemes apps open from `name:x` alone, with no `//`
-    "bitcoin", "callto", "facetime", "facetime-audio", "fax", "geo", "im", "intent", "javascript", "magnet",
-    "mailto", "maps", "market", "mms", "modem", "sip", "sips", "skype", "sms", "smsto", "tel", "tg", "vbscript",
-    "viber", "webcal", "whatsapp", "xmpp"))
 
 
 @functools.lru_cache(maxsize=1)
+def _scheme_data() -> dict:
+    with open(os.path.join(HERE, "unicode", "uri-schemes.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
 def _schemes() -> frozenset:
     """IANA's registered URI schemes and the few unregistered ones apps open (frontdesk/make_uri_schemes.py)."""
-    with open(os.path.join(HERE, "unicode", "uri-schemes.json"), encoding="utf-8") as f:
-        return frozenset(json.load(f)["schemes"])
+    return frozenset(_scheme_data()["schemes"])
+
+
+def _opens() -> frozenset:
+    """The schemes apps open from `name:x` alone, with no `//` (the data file's `opens`, and `opens_source` there)."""
+    return frozenset(_scheme_data()["opens"])
 
 
 def _links(name: str, rest: str, names: frozenset) -> bool:
@@ -197,7 +202,7 @@ def _links(name: str, rest: str, names: frozenset) -> bool:
     sentence punctuation it ends with is set aside, and the scheme is one apps open as it stands (`tel:`, `sms:`,
     `geo:`, `tg:`), or it is registered and the part has a link's marks (`data:text/html`, `info:x/y`, `news:a@b`)."""
     ssp = rest.rstrip(_CLOSERS)
-    return bool(ssp) and (name in _ACTION or (name in names and _LINK_MARK.search(ssp) is not None))
+    return bool(ssp) and (name in _opens() or (name in names and _LINK_MARK.search(ssp) is not None))
 
 
 def _scheme_at(folded: str) -> int | None:

@@ -75,7 +75,6 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/make_vectors.py", "keys_vectors"): "test vectors: the labels of invented keys",
     ("frontdesk/make_vectors.py", "envelope_vectors.to"): "test vectors: a wire format's field names and invented ids",
     ("frontdesk/make_vectors.py", "component_vectors.obj"): "test vectors: a wire format's field names and protocol ids",
-    ("frontdesk/canonical.py", "_ACTION"): "protocol ids: URI schemes apps open from `name:x` alone (PROTOCOL.md §11)",
     ("frontdesk/make_vectors.py", "asker_vectors.ask"): "test vectors: the canonical ask's field names, invented values",
     ("frontdesk/canonical.py", "_AUGMENT"): "UTS #39 §5.1's augmented script sets (Han, Hiragana, Katakana, Hangul, Bopomofo), as the standard defines them",
     ("frontdesk/make_release_vectors.py", "CANONICAL_PASSES"): "test vectors: invented texts, language tags and why each passes",
