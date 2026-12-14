@@ -614,8 +614,12 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     en, ru = R.words("en"), R.words("ru")
     assert {"asker.unchecked", "asker.new_device", "asker.record_note"} <= set(en)    # the asker page's source
     assert base(en) == base(ru), base(en) ^ base(ru)               # every word in both languages
+    # the ru question heading names no one (a name that is not declined cannot follow «Задайте вопрос»); the line
+    # under it, asker.intro_note, names the owner in the nominative
+    ru_drops = {"asker.intro": {"{owner}"}}
     for k in base(en):                                             # with the same placeholders in every form
-        assert set().union(*(re.findall(r"{\w+}", v) for x, v in en.items() if x.split("#")[0] == k)) == \
+        assert set().union(*(re.findall(r"{\w+}", v) for x, v in en.items() if x.split("#")[0] == k)) - \
+            ru_drops.get(k, set()) == \
             set().union(*(re.findall(r"{\w+}", v) for x, v in ru.items() if x.split("#")[0] == k)), k
     kit.setup_person()
     s, out = kit.call("GET", "/v1/trust-circles")

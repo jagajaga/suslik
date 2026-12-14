@@ -79,7 +79,10 @@ MUTANTS = [
     ("GET /v1/approvers never shows a suspended device", "core_routes.py",
      '"suspended" if st.suspended(k) else ', "", RULES, "desk_core"),
     ("the asker page's invite heading is missing in Russian", "core_words.json",
-     '  "asker.heading_invite": "Вас пригласили задавать здесь вопросы.",\n', "", REVIEW, "as_agreed"),
+     '  "asker.heading_invite": "Вас пригласили задавать здесь вопросы",\n', "", REVIEW, "as_agreed"),
+    ("a heading ends with a full stop", "core_words.json",
+     '"asker.heading_signin": "Sign in to ask questions"', '"asker.heading_signin": "Sign in to ask questions."',
+     REVIEW, "as_agreed"),
     ("the clock refusal's behind word is missing in Russian", "vectors/words.json",
      '   "clock.behind": "Часы этого устройства отстают на {minutes} мин. Включите автоматическое время и подпишите '
      'ещё раз.",\n', "", REVIEW, "as_agreed"),

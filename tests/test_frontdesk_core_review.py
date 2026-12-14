@@ -1280,10 +1280,19 @@ def test_the_card_and_digest_words_read_as_agreed():
                                                              "asker.heading_signin", "asker.reinvite")] == [
         "Sign-in refused: this passkey may have been copied",
         "This device is signed in to another invite. Sign out first to use this link.", "Sign out",
-        "You're invited to ask questions here.", "Sign in to ask questions.", "Re-invite",
+        "You're invited to ask questions here", "Sign in to ask questions", "Re-invite",
         "Вход отклонён: возможно, этот ключ доступа скопирован",
         "На этом устройстве уже открыто другое приглашение. Чтобы открыть эту ссылку, сначала выйдите.", "Выйти",
-        "Вас пригласили задавать здесь вопросы.", "Войдите, чтобы задать вопрос.", "Пригласить заново"]
+        "Вас пригласили задавать здесь вопросы", "Войдите, чтобы задать вопрос", "Пригласить заново"]
+    # the asker page's question heading and the line under it; the ru heading names no one, since a name that is not
+    # declined cannot follow «Задайте вопрос»
+    assert [core[lang][k] for lang in ("en", "ru") for k in ("asker.intro", "asker.intro_note")] == [
+        "Ask {owner} a question", "{owner} sees it and decides what to answer.",
+        "Задайте вопрос", "{owner} увидит его и решит, что ответить."]
+    # a heading ends without a full stop
+    for lang in ("en", "ru"):
+        for k in ("asker.intro", *(k for k in core[lang] if k.startswith("asker.heading"))):
+            assert not core[lang][k].rstrip().endswith("."), f"{lang} {k}: a heading ends without a full stop"
     # the approving devices' rows (GET /v1/approvers `state`); {date} is the app's, from provisional_until and the
     # pending revocation's effective_at
     assert [core[lang][k] for lang in ("en", "ru") for k in ("line.approver.provisional",
