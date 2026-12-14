@@ -36,6 +36,8 @@ pub enum ApprovalError {
     Replayed,
     #[error("approver head is not in the chain")]
     UnknownHead,
+    #[error("this device's revocation is pending: it only narrows")]
+    Suspended,
 }
 
 use ApprovalError::Malformed;
