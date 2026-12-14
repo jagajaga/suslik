@@ -523,7 +523,7 @@ MUTANTS = [
      '"asker": r["asker"], "person": r["asker"]}', REVIEW, "binds"),
     ("the bind's body hash is the preview's", "core_sched.py", '"body_sha256": D.body_sha256(b["text"])',
      '"body_sha256": D.body_sha256(b["preview"])', REVIEW, "not_the_owners_preview"),
-    ("the bind drops a field", "proto.py", '"body_sha256", "at"})  # PROTOCOL.md §12', '"body_sha256"})  # PROTOCOL.md §12',
+    ("the bind drops a field", "proto.py", '"to", "body_sha256", "at"})', '"to", "body_sha256"})',
      REVIEW, "binds"),
     ("the bind's at is the slot", "core_sched.py", '"body_sha256": D.body_sha256(b["text"]), "at": at}',
      '"body_sha256": D.body_sha256(b["text"]), "at": slot}', REVIEW, "binds"),
