@@ -436,3 +436,62 @@ def test_the_newest_signed_head_is_kept_whatever_the_file_says_later(w):
     assert seq() == 5
     publish(7)
     assert seq() == 7
+
+
+# ---------------------------------------------------------------------------------------------------- the approver rules
+
+def _kid(k):
+    return P.key_id(P.pub_of(k))
+
+
+def _on_the_gates_clock(w, hours):
+    """The owner signs on the gate's clock, `hours` on (a change signed far from it is refused: chains.approver_rule)."""
+    w.clock.t += hours * 3600
+    w.owner.clock = lambda: int(w.clock.t * 1000)
+
+
+def test_a_device_the_recovery_key_added_revokes_no_older_approver_on_the_direct_path(w):
+    """The #131 review's L2, as chains.approver_rule has it: for 72 hours a device added through recovery revokes no
+    approver older than itself, on the narrowing path as in the chain; the refused revoke is kept nowhere."""
+    _on_the_gates_clock(w, 0)
+    found = P.new_key()
+    w.owner.commit("approvers", "approver.add", f"approver:{_kid(found)}",
+                   {"key": _kid(found), "pub": P.pub_of(found), "kind": "hardware"}, key=w.owner.recovery)
+    w.accept_heads()
+    with pytest.raises(G.Refuse, match="provisional"):
+        w.gate.narrow(w.narrow("approver.revoke", {"key": _kid(w.owner.phone)}, chain="approvers", key=found))
+    assert w.gate.narrowings("approver.revoke") == []
+    assert w.gate.narrow(w.narrow("stop.all", {"on": True})) == 1            # the phone still signs
+
+
+def test_a_waiting_revocation_on_the_direct_path_suspends_its_target_at_once(w):
+    """A recovery-key revocation of a device enrolled more than 72 hours ago waits that long (chains.approver_rule):
+    desk-gate suspends the device at once. It signs nothing that leaves (no decision), still signs what only
+    narrows (chains.SUSPENDED_MAY), and is not served to the page as revoked."""
+    auth, sess, ask_id, ask = _asked(w)
+    _on_the_gates_clock(w, 73)
+    w.accept_heads()
+    w.gate.narrow(w.narrow("approver.revoke", {"key": _kid(w.owner.phone)}, chain="approvers", key=w.owner.recovery))
+    assert w.gate.narrow_suspended_keys() == {_kid(w.owner.phone)} and w.gate.narrow_revoked_keys() == set()
+    with pytest.raises(G.Refuse, match="key"):
+        w.gate.accept_answer(w.answer(ask_id, ask))
+    assert w.gate.narrow(w.narrow("stop.all", {"on": True})) == 1
+    with pytest.raises(G.Refuse, match="key"):
+        w.gate.narrow(w.narrow("heads.min", {"heads": {}}))
+    assert w.gate.approvers_doc()["narrowed"] == []
+
+
+def test_a_device_suspended_in_the_chain_signs_no_decision_through_the_gate(w):
+    """The same suspension as the chain holds it (a pending recovery-key revocation, State.key_valid): its decisions
+    are refused at the gate; a device's own at-once revocation is not needed for that."""
+    auth, sess, ask_id, ask = _asked(w)
+    mac = P.new_key()                                  # the owner's other device, which accepts the heads after
+    w.owner.commit("approvers", "approver.add", f"approver:{_kid(mac)}",
+                   {"key": _kid(mac), "pub": P.pub_of(mac), "kind": "hardware"})
+    _on_the_gates_clock(w, 73)
+    w.owner.commit("approvers", "approver.revoke", f"revoke:{_kid(w.owner.phone)}", {"key": _kid(w.owner.phone)},
+                   key=w.owner.recovery)
+    w.accept_heads(key=mac)
+    assert w.owner.state().suspended(_kid(w.owner.phone))
+    with pytest.raises(G.Refuse, match="key"):
+        w.gate.accept_answer(w.answer(ask_id, ask))

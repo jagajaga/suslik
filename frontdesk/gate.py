@@ -390,7 +390,7 @@ CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, a
   dates TEXT NOT NULL, released_days INTEGER NOT NULL, at REAL NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, sub TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
-  at REAL NOT NULL, ts INTEGER);
+  at REAL NOT NULL, ts INTEGER, effective INTEGER);
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
@@ -408,6 +408,9 @@ class Store:
         # a store from before the narrowings kept their signed time: its rows keep ts NULL, which nothing lifts
         if "ts" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             self.db.execute("ALTER TABLE narrow ADD COLUMN ts INTEGER")
+        # a store from before the approver rules: every approver revoke it kept took effect at once, as then
+        if "effective" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
+            self.db.execute("ALTER TABLE narrow ADD COLUMN effective INTEGER")
         # a store from before the sign count: each credential's starts at 0, as a new one's does
         if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
@@ -936,7 +939,11 @@ class Gate:
         if not isinstance(leaves, list) or not leaves or len(leaves) > 16:
             raise Refuse("envelope")
         key = env["key"]
-        if not v.state.key_valid(key) or key in self.narrow_revoked_keys():
+        # a suspended device (its revocation waiting, in the chain or on this path) still signs what only narrows
+        narrowing = all(isinstance(it, dict) and isinstance(it.get("leaf"), dict)
+                        and it["leaf"].get("op") in CH.SUSPENDED_MAY for it in leaves)
+        if not v.state.key_valid(key, narrowing=narrowing) or key in self.narrow_revoked_keys() or \
+                (key in self.narrow_suspended_keys() and not narrowing):
             raise Refuse("key")
         pub = v.state.approvers[key].pub
         out = []
@@ -958,10 +965,22 @@ class Gate:
             leaf = it["leaf"]
             if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:
                 raise Refuse("widens")                 # only "off" travels on the narrowing path
+            effective = None
+            if leaf["op"] == "approver.revoke":
+                # the approvers chain's rules, on this reader's clock (chains.approver_rule): refused as the chain
+                # would refuse it; a recovery-key revocation that waits suspends its target here at once, and
+                # revokes nothing until the chain says so
+                try:
+                    rule = CH.approver_rule(self.view().state, signed["env"]["key"], "approver.revoke", leaf["body"],
+                                            signed["env"]["ts"], now_ms=int(self.clock() * 1000))
+                except CH.ApproverRefused as e:
+                    raise Refuse(e.code) from e
+                if not rule["at_once"]:
+                    effective = rule["effective_ms"]
             h = P.leaf_hash(leaf).hex()
-            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts) VALUES(?,?,?,?,?,?)",
+            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective) VALUES(?,?,?,?,?,?,?)",
                          (h, leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
-                          signed["env"]["ts"]))
+                          signed["env"]["ts"], effective))
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
                 # not yet at its slot: it never leaves, and is taken back as a refusal at the slot would be (its
                 # answer, its ledger row and the senders' record of it)
@@ -982,13 +1001,20 @@ class Gate:
 
     def narrowings(self, op: str | None = None) -> list[dict]:
         lifted = self.view().lifted
-        rows = self.store.q("SELECT hash, op, body, ts, at FROM narrow" + (" WHERE op=?" if op else ""),
+        rows = self.store.q("SELECT hash, op, body, ts, at, effective FROM narrow" + (" WHERE op=?" if op else ""),
                             (op,) if op else ())
-        return [{"hash": h, "op": o, "body": json.loads(b), "ts": ts, "at": at} for h, o, b, ts, at in rows
-                if h not in lifted]
+        return [{"hash": h, "op": o, "body": json.loads(b), "ts": ts, "at": at, "effective": e}
+                for h, o, b, ts, at, e in rows if h not in lifted]
 
     def narrow_revoked_keys(self) -> set:
-        return {n["body"].get("key") for n in self.narrowings("approver.revoke")}
+        """Approver keys revoked at once on the narrowing path."""
+        return {n["body"].get("key") for n in self.narrowings("approver.revoke") if n["effective"] is None}
+
+    def narrow_suspended_keys(self) -> set:
+        """Approver keys whose revocation on the narrowing path waits (a recovery-key revocation of a seasoned device,
+        chains.approver_rule): suspended, so they sign nothing that leaves, until the chain revokes them, or a
+        lift.stop lifts it."""
+        return {n["body"].get("key") for n in self.narrowings("approver.revoke") if n["effective"] is not None}
 
     def narrowed_out(self, asker: str, cred: str, registered: float | None = None) -> bool:
         """A revoke on the direct path holds until the chain says otherwise. One of the whole asker ends when the owner
@@ -1263,7 +1289,7 @@ class Gate:
         if env["op"] not in P.DECIDE_OPS:                # a batch of cards, or one card with its change leaves
             raise Refuse("op")
         key = env["key"]
-        if not v.state.key_valid(key) or key in self.narrow_revoked_keys():
+        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():
             raise Refuse("key")                        # valid at the gate's *current* approvers head (§7.1 step 9)
         if env["heads"]["approvers"] not in v.state.positions["approvers"]:
             raise Refuse("head")
@@ -1518,8 +1544,9 @@ class Gate:
             with open(CH.record_path(d, "approvers", rec.seq), "rb") as f:
                 records.append(P.b64u(P.dcbor(CH.committed(P.dcbor_decode(f.read())))))
         # only what still holds: one an in-chain lift.stop names is no longer served (the #131 review's L1)
-        narrowed = [json.loads(p) for h, p in self.store.q("SELECT hash, page FROM narrow WHERE op='approver.revoke'")
-                    if h not in v.lifted]
+        # nor one that waits (it suspends here, and the page would count it as a revocation for good)
+        narrowed = [json.loads(p) for h, p in self.store.q(
+            "SELECT hash, page FROM narrow WHERE op='approver.revoke' AND effective IS NULL") if h not in v.lifted]
         return {"genesis": P.b64u(genesis), "records": records, "words": v.words, "narrowed": narrowed,
                 "vapid": P.pub_of(self.vapid) if self.cfg.push_hosts and self.cfg.egress else None}
 

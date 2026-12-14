@@ -888,14 +888,19 @@ def test_approvers_doc_serves_the_committed_forms_and_no_time(w):
     w.owner.commit("approvers", "approver.add", f"approver:{P.key_id(P.pub_of(tablet))}",
                    {"key": P.key_id(P.pub_of(tablet)), "pub": P.pub_of(tablet), "kind": "hardware"})
     w.owner.commit("approvers", "approver.revoke", "revoke:tablet", {"key": P.key_id(P.pub_of(tablet))})
+    tablet2 = P.new_key()
+    w.owner.commit("approvers", "approver.add", f"approver:{P.key_id(P.pub_of(tablet2))}",
+                   {"key": P.key_id(P.pub_of(tablet2)), "pub": P.pub_of(tablet2), "kind": "hardware"})
     w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
-    w.gate.narrow(w.narrow("approver.revoke", {"key": P.key_id(P.pub_of(tablet))}, chain="approvers",
+    # a live key revoked on the direct path (a revoked one again is refused, as the chain refuses it)
+    w.gate.narrow(w.narrow("approver.revoke", {"key": P.key_id(P.pub_of(tablet2))}, chain="approvers",
                            obj="revoke:tablet2"), forward=False)
     st = w.owner.state()
     doc = w.gate.approvers_doc()
+    assert len(doc["narrowed"]) == 1
     raw = P.unb64u(doc["genesis"])
     assert P.dcbor_decode(raw) == P.genesis_committed(st.genesis) and P.hx(raw) == st.fingerprint
-    assert len(doc["records"]) == len(st.records["approvers"]) == 2
+    assert len(doc["records"]) == len(st.records["approvers"]) == 3
     prev = st.fingerprint
     for rec, served in zip(st.records["approvers"], doc["records"]):
         with open(G.CH.record_path(w.circles, "approvers", rec.seq), "rb") as f:

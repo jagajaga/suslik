@@ -556,6 +556,11 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   - `POST /v1/narrow {signed: {env, leaves: [{leaf, index, path}], sig}}` takes `change` leaves of `asker.revoke`,
     `approver.revoke`, `auto_switch.set` (only with `on: false`), `stop.all`, `heads.min` and `asks.undo`, signed by
     a key valid at the gate's current `approvers` head and not revoked on this path. It returns 202 `{applied}`.
+    An `approver.revoke` is held to the approvers chain's own rules (`chains.approver_rule`, §4) on desk-gate's
+    clock: one the chain would refuse is refused, and nothing of it is kept. A recovery-key revocation that waits
+    suspends its target at once: that key signs nothing that leaves, only what `chains.SUSPENDED_MAY` names, and the
+    revocation is not served on `/v1/approvers` (the page would count it for good). A key suspended in the chain is
+    held the same way.
     An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
     signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
     An `asks.undo` of an answer not yet at its slot takes it back as a refusal at the slot does: its stored answer,

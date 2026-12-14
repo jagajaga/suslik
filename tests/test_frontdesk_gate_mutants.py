@@ -447,6 +447,12 @@ MUTANTS.append(('an answer notice to every device of the asker', 'gate.py', '   
 MUTANTS.append(('a registration not one transaction', 'gate.py', "        with self.store.tx():\n            # a key is one asker's", "        with self.store.lock:\n            # a key is one asker's", CHECKS))
 MUTANTS.append(('an older signed head replaces the newest', 'gate.py', '                if good(doc, signer) and (signer not in out or', '                if good(doc, signer) and (True or', CHECKS))
 MUTANTS.append(("a head not signed by its signer's key kept", 'gate.py', 'P.component_verify(comps[signer], signer, "head", doc["obj"], doc["sig"])', 'True', CHECKS))
+MUTANTS.append(("an approver revoke the chain's rules refuse taken", 'gate.py', '                except CH.ApproverRefused as e:\n                    raise Refuse(e.code) from e', '                except CH.ApproverRefused:\n                    rule = {"at_once": True}', CHECKS))
+MUTANTS.append(('a waiting approver revoke taken at once', 'gate.py', '                if not rule["at_once"]:', '                if False:', CHECKS))
+MUTANTS.append(('a device suspended on the direct path signs decisions', 'gate.py', '        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():', '        if not v.state.key_valid(key) or key in self.narrow_revoked_keys():', CHECKS))
+MUTANTS.append(('a device suspended in the chain signs decisions', 'gate.py', '        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():', '        if not v.state.key_valid(key, narrowing=True) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():', CHECKS))
+MUTANTS.append(('a suspended device signs any narrowing', 'gate.py', '                (key in self.narrow_suspended_keys() and not narrowing):', '                False:', CHECKS))
+MUTANTS.append(('a waiting approver revoke served to the page', 'gate.py', '"SELECT hash, page FROM narrow WHERE op=\'approver.revoke\' AND effective IS NULL")', '"SELECT hash, page FROM narrow WHERE op=\'approver.revoke\'")', CHECKS))
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS

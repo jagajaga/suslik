@@ -107,7 +107,7 @@ class World:
         self.gate.view()                                  # first start: marks missing until the owner signs heads
         self.accept_heads()
 
-    def accept_heads(self):
+    def accept_heads(self, key=None):
         st = self.owner.state()
         at = 0
         try:
@@ -117,7 +117,7 @@ class World:
             pass
         self.owner.commit("release", "heads.accept", "heads",
                           {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}},
-                          ts=max(int(time.time() * 1000), at + 1))
+                          key=key, ts=max(int(time.time() * 1000), at + 1))
         assert self.gate.view().marks_ok
 
     def invite(self, asker="as_eli", person="pe_eli", **extra) -> bytes:
