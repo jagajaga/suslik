@@ -185,6 +185,39 @@ def test_a_lock_that_misses_an_image_is_refused(fixture_tree, tmp_path, gl_dir):
     assert r.returncode != 0 and f"missing: {names[0]}" in r.stderr and not (tmp_path / "out").exists()
 
 
+def _lock_and_inputs(fixture_tree, tmp_path):
+    names = _lock_tree(fixture_tree)
+    lock, inputs = tmp_path / "images.lock", tmp_path / "images.inputs"
+    lock.write_text("".join(f"{n} ghcr.io/someone/suslik/{n}@sha256:{format(i + 1, 'x').rjust(64, '0')}\n"
+                            for i, n in enumerate(names)))
+    inputs.write_text("# inputs\n" + "".join(f"{n} {'e' * 64} 1800000000\n" for n in names))
+    return names, lock, inputs
+
+
+# images.inputs (scripts/image_reuse.py: what each image is built from) is an asset beside images.lock, listed in
+# SHA256SUMS, never in the tarball: the next upstream build reads it to reuse an unchanged image.
+def test_images_inputs_is_an_asset_in_sha256sums_and_not_in_the_tarball(fixture_tree, tmp_path, gl_dir):
+    _names, lock, inputs = _lock_and_inputs(fixture_tree, tmp_path)
+    out = tmp_path / "out"
+    r = run(fixture_tree, out, gl_dir, extra={"IMAGES_LOCK": str(lock), "IMAGES_INPUTS": str(inputs)})
+    assert r.returncode == 0, r.stderr
+    assert sorted(os.listdir(out)) == sorted(["SHA256SUMS", f"suslik-{V}.tar.gz", "setup.sh", "images.lock", "images.inputs"])
+    assert (out / "images.inputs").read_bytes() == inputs.read_bytes()
+    assert f"{sha(out / 'images.inputs')}  images.inputs" in (out / "SHA256SUMS").read_text()
+    with tarfile.open(out / f"suslik-{V}.tar.gz") as tar:
+        assert not [n for n in tar.getnames() if n.endswith("images.inputs")]
+
+
+def test_images_inputs_must_go_with_the_lock(fixture_tree, tmp_path, gl_dir):
+    names, lock, inputs = _lock_and_inputs(fixture_tree, tmp_path)
+    short = tmp_path / "short.inputs"                     # one image fewer than the lock names
+    short.write_text("".join(f"{n} {'e' * 64} 1800000000\n" for n in names[1:]))
+    r = run(fixture_tree, tmp_path / "out", gl_dir, extra={"IMAGES_LOCK": str(lock), "IMAGES_INPUTS": str(short)})
+    assert r.returncode != 0 and "IMAGES_INPUTS does not go with IMAGES_LOCK" in r.stderr and not (tmp_path / "out").exists()
+    r = run(fixture_tree, tmp_path / "out", gl_dir, extra={"IMAGES_INPUTS": str(inputs)})
+    assert r.returncode != 0 and "IMAGES_INPUTS needs IMAGES_LOCK" in r.stderr and not (tmp_path / "out").exists()
+
+
 def test_without_images_lock_there_is_none(fixture_tree, tmp_path, gl_dir):
     out = tmp_path / "out"
     assert run(fixture_tree, out, gl_dir).returncode == 0

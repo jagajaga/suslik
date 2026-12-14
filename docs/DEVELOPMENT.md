@@ -150,6 +150,19 @@ in the job summary; the fix for those is to move the pin.
 Which images exist is read from `stack/compose.yml` (`scripts/pins.py images`): a service with
 a `build:` section is built, scanned and published without a change to the workflow.
 
+An upstream build (every green push to main) and an experimental build build only the images that
+changed. `scripts/image_reuse.py` keys each image by a hash of what it is built from: every file of
+its build context (its Dockerfile too), its build arguments with the pinned bases, the platforms,
+and the recipe (`images.yml`, the scan and its gate). Each release that publishes images carries
+`images.inputs` beside `images.lock`, one `<name> <hash> <built>` line per image. The next build
+reuses the digest of the newest published release of its kind when the hash is the same, the digest
+is less than a week old and the registry still serves it, and builds, scans and pushes the rest in
+parallel. A release by hand reuses nothing and builds every image from scratch. In the same way an
+upstream build reuses the Telegram tools and the setup page's gate (`gate.wasm`,
+`connect-src.txt`) that an earlier build made from the same `telegram-backup/tools` and
+`setup/gate` trees (the Actions cache). The tarball, `setup.sh` and the page are built for every
+release, since they name it.
+
 ## A release
 
 1. `make ci && make e2e-full` on the commit.
