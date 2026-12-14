@@ -606,15 +606,15 @@ sequenceDiagram
     "This Suslik was reset; confirm with <owner>", and needs a fresh passkey and a fresh code confirmation. A link with
     the same fingerprint but another asker re-pins the asker only when its token is fresh and its passkey then
     registers; a used token, or one desk-gate refuses, changes nothing. While a session is live the page doesn't take a
-    link for another asker: it says "Sign out to use this link". The page fetches the approver chain from desk-gate and
-    verifies, with WebCrypto, that each body it labels "from <owner>" carries a valid approver signature for this ask.
-    It requires the chain up to the `heads.approvers` that the decision names, and it keeps the highest head it has seen
-    for each genesis fingerprint: a chain must contain that head, so a chain with revocations cut off, or a fork that
-    leaves one out, fails. It rejects any key revoked anywhere in the chain it has fetched; an answer signed by a
-    since-revoked key must be signed again. A revocation counts on this path only when signed as its own change, not
-    inside a batch of decisions. A browser that never saw the fragment, such as a synced passkey on a new device, shows
-    "Open your invite link on this device to see answers" and labels nothing as the owner's. A compromised desk-gate
-    cannot show Dana text the owner did not sign.
+    link for another asker: it says "This device is signed in to another invite. Sign out first to use this link." The
+    page fetches the approver chain from desk-gate and verifies, with WebCrypto, that each body it labels "from <owner>"
+    carries a valid approver signature for this ask. It requires the chain up to the `heads.approvers` that the decision
+    names, and it keeps the highest head it has seen for each genesis fingerprint: a chain must contain that head, so a
+    chain with revocations cut off, or a fork that leaves one out, fails. It rejects any key revoked anywhere in the
+    chain it has fetched; an answer signed by a since-revoked key must be signed again. A revocation counts on this path
+    only when signed as its own change, not inside a batch of decisions. A browser that never saw the fragment, such as
+    a synced passkey on a new device, shows "Open your invite link on this device to see answers" and labels nothing as
+    the owner's. A compromised desk-gate cannot show Dana text the owner did not sign.
 11. **Close.** desk-gate and federation close every ask on their own clock, at `ask_ttl` (default 7 days) plus a random
     offset within a slot, unless they delivered a verified answer first. Deny, Later and holds all look the same: closed,
     with nothing sent. A refusal the owner chooses to send is an answer like any other, and the card says the asker
