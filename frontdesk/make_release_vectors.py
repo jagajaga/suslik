@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Writes the release path's shared vectors: frontdesk/vectors/canonical.json (the body canonical form),
-render.json (template bodies, byte for byte) and sender-checks.json (what a sender accepts and refuses).
+render.json (template bodies, byte for byte), sender-checks.json (what a sender accepts and refuses) and
+askers-fold.json (the askers chain's fold every reader shares).
 
     python3 frontdesk/make_release_vectors.py [--check]
 

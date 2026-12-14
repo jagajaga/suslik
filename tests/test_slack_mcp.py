@@ -425,6 +425,7 @@ FORMAT_CASES = [
     ("GOOGLE_OAUTH_CLIENT_SECRET", "GOCSPX-abc", True, ()),
     ("GOOGLE_OAUTH_CLIENT_SECRET", "1-abc.apps.googleusercontent.com", False, ("Client ID",)),
     ("GOOGLE_OAUTH_CLIENT_SECRET", "1//0abc", False, ("refresh token",)),
+    ("DESK_LLM_API_KEY", "sk-ant-invented-0000", False, ("./install secret DESK_LLM_API_KEY",)),     # server only
 ]
 
 

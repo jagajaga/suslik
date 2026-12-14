@@ -694,7 +694,7 @@ def test_a_revoked_device_gets_no_answer(scene):
     item = scene.item()
     assert check(scene, item).ok
     old = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
-    scene.w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": "cd" * 32})
+    scene.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
     assert check(scene, item, state=scene.state(old)).code == "device_revoked"
     scene.asks["ak_1"]["cred"] = "ef" * 32                         # another device of the same asker still gets it
     assert check(scene, item, state=scene.state(old)).ok
@@ -1021,7 +1021,7 @@ def test_phase3_every_guard_of_an_automatic_answer(scene):
     scene.w.commit("release", "owner.name", "owner.name", {"name": "Al  ex", "lang": "en"})
     assert check(scene, item, ledger, state=scene.state(old)).code.startswith(("canonical_", "not_canonical"))
     scene.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
-    scene.w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": None})
+    scene.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": None})
     assert check(scene, item, ledger, state=scene.state(old)).code == "asker_revoked"
 
 

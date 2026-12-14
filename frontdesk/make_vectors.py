@@ -194,12 +194,13 @@ def chain_vectors() -> dict:
         g = {"v": 1, "approvers": [{"key": P.key_id(P.pub_of(phone)), "pub": P.pub_of(phone), "kind": "hardware"},
                                    {"key": P.key_id(P.pub_of(rec)), "pub": P.pub_of(rec), "kind": "recovery"}],
              "audit_pub": P.xwing_pub(det("audit-seed")), "recovery_pub": P.xwing_pub(det("recovery-seed")),
-             "components": comps, "blob_sha256": "e5" * 32, "ts": 1765700000000, "hmac": ""}
+             "components": comps, "blob_sha256": "e5" * 32, "ts": 1765700000000, "salt": b64("gsalt"),
+             "hmac": ""}
         secret = det("enrol", 16)
         g["hmac"] = P.genesis_mac(secret, g)
         graw = P.dcbor(g)
         CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), graw)
-        gh = P.hx(graw)
+        gh = P.fingerprint(graw)
         heads = {c: gh for c in P.CHAINS}
         old_recs = prev.get("records", [])
         records = []
@@ -217,16 +218,22 @@ def chain_vectors() -> dict:
             signed = {"env": env, "leaves": [{"leaf": leaf, "index": 0, "path": paths[0]}], "sig": sig}
             r = CH.append(d, signed)[0]
             heads[chain] = r.hash
-            records.append({"name": name, "msg_hex": msg.hex(), "sig": sig,
-                            "cbor_hex": open(CH.record_path(d, chain, r.seq), "rb").read().hex(), "hash": r.hash})
+            raw = open(CH.record_path(d, chain, r.seq), "rb").read()
+            records.append({"name": name, "msg_hex": msg.hex(), "sig": sig, "cbor_hex": raw.hex(),
+                            "committed_hex": P.dcbor(CH.committed(P.dcbor_decode(raw))).hex(), "hash": r.hash})
 
         add("approvers", "approver.add", P.key_id(P.pub_of(mac)),
             {"key": P.key_id(P.pub_of(mac)), "pub": P.pub_of(mac), "kind": "hardware"}, phone, 1, "add mac")
         add("release", "policy.set", "tc_aaaaaaaa", {"intents": {"availability": "segments"}}, mac, 1, "policy by mac")
         st = CH.verify(d)
-        return {"about": "anchor/genesis.cbor and log/<chain>/<seq>.cbor; head = sha256 of the newest record's bytes, "
-                         "or of the genesis while a chain is empty; every reader replays from the genesis",
-                "genesis_hex": graw.hex(), "fingerprint": st.fingerprint,
+        return {"about": "anchor/genesis.cbor and log/<chain>/<seq>.cbor; head = sha256 of the newest record's "
+                         "committed form (committed_hex: the record with env replaced by C, key, op and "
+                         "heads_approvers; no time or counter), or of the genesis while a chain is empty; every "
+                         "reader replays from the genesis. The fingerprint (shown by the apps, pinned by an invite link's f= and by "
+                         "the asker page) is sha256 of genesis_committed_hex: the genesis with ts and salt replaced "
+                         "by C = sha256(dCBOR({salt, ts})), never of genesis_hex",
+                "genesis_hex": graw.hex(), "genesis_committed_hex": P.dcbor(P.genesis_committed(g)).hex(),
+                "fingerprint": st.fingerprint,
                 "short_fingerprint": P.short_fingerprint(st.fingerprint), "enrol_secret_hex": secret.hex(),
                 "records": records, "heads": st.heads,
                 "valid_keys": sorted(st.valid_keys())}

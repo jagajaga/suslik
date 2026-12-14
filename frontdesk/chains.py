@@ -3,7 +3,8 @@
 
 Every reader verifies for itself, from anchor/genesis.cbor, and never trusts desk-core, which only writes the files:
   anchor/genesis.cbor                 the genesis bundle (approver, audit, recovery and component public keys)
-  log/<chain>/<seq %010d>.cbor        one record per file: {v, chain, seq, prev, env, leaf, index, path, sig}
+  log/<chain>/<seq %010d>.cbor        one record per file: {v, chain, seq, prev, env, leaf, index, path, sig}; a
+                                      chain's head hashes its committed form (committed()), never the envelope
   log/content/<hash>.cbor             salted free text a record points to by hash: {salt, text}
   marks/<reader>/<chain>.json         each reader's high-water mark {seq, head}; never backed up
   pub/<component>/key.pub             each component's own published key (base64url SEC1)
@@ -180,6 +181,8 @@ def check_genesis(g: dict) -> None:
     for k in ("audit_pub", "recovery_pub"):
         if len(P.unb64u(g[k])) != 1216:
             raise ChainError(f"{k} is not an X-Wing public key")
+    if not isinstance(g["ts"], int) or not isinstance(g["salt"], str) or len(P.unb64u(g["salt"])) != 16:
+        raise ChainError("the genesis commits its time with a 128-bit salt")
 
 
 def published_pub(circles_dir: str, component: str) -> str:
@@ -213,6 +216,21 @@ def content_row(text: str) -> tuple[str, bytes]:
 RECORD_KEYS = {"v", "chain", "seq", "prev", "env", "leaf", "index", "path", "sig"}
 
 
+def committed(r: dict) -> dict:
+    """A record as everyone without its opening sees it, and what a head hashes (PROTOCOL.md §4): the envelope is
+    replaced by C, its salted commitment, beside the signer's key, the op and the approvers head the signature needs
+    in clear. When the owner signed, and how often (ts, ctr, nonce, id), stay inside C."""
+    env = r["env"]
+    return {"v": r["v"], "chain": r["chain"], "seq": r["seq"], "prev": r["prev"], "C": P.commitment(env).hex(),
+            "key": env["key"], "op": env["op"], "heads_approvers": env["heads"]["approvers"], "leaf": r["leaf"],
+            "index": r["index"], "path": r["path"], "sig": r["sig"]}
+
+
+def record_hash(r: dict) -> str:
+    """The head a record makes: sha256 of its committed form's dCBOR."""
+    return P.hx(P.dcbor(committed(r)))
+
+
 def _parse_record(raw: bytes, chain: str, seq: int) -> dict:
     try:
         r = P.dcbor_decode(raw)
@@ -235,7 +253,7 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
     """Replay the chains from the genesis. `published(component)` gives a component's own published key (default:
     pub/<component>/key.pub); a component.add that differs from it is refused (§8.2)."""
     g, graw = load_genesis(circles_dir)
-    gh = P.hx(graw)
+    gh = P.fingerprint(graw)
     st = State(genesis=g, fingerprint=gh, recovery_pub=g["recovery_pub"], audit_pub=g["audit_pub"])
     for a in g["approvers"]:
         st.approvers[a["key"]] = Approver(a["key"], a["pub"], a["kind"], (0,))
@@ -288,7 +306,7 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
             if leaf["base_version"] != st.versions.get(vk, 0):
                 raise ChainError(f"{chain} #{i} is stale (base_version)")
             st.versions[vk] = leaf["base_version"] + 1
-            rec = Record(chain, i, P.hx(raw), r["prev"], env, leaf, r["index"], r["path"], r["sig"])
+            rec = Record(chain, i, record_hash(r), r["prev"], env, leaf, r["index"], r["path"], r["sig"])
             if chain == "approvers" and not rec.in_batch:
                 _apply_approver(st, rec, pub_of)
             st.records[chain].append(rec)
@@ -366,7 +384,8 @@ def settle_rotations(st: State, now_ms: int) -> None:
 
 # ------------------------------------------------------------------------------------------------ marks
 
-def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, now_ms: int | None = None) -> dict:
+def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, now_ms: int | None = None,
+                chains=P.CHAINS) -> dict:
     """Refuse any chain behind this reader's mark; then move the mark up. Returns {chain: "ok" | "missing"}.
 
     A missing mark (after a restore) means nothing is released until an approver signs the current heads: the reader
@@ -378,7 +397,7 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
     out = {}
     d = os.path.join(circles_dir, "marks", reader)
     restored = os.path.join(d, "restored.json")
-    if any(not os.path.exists(os.path.join(d, f"{c}.json")) for c in P.CHAINS):
+    if any(not os.path.exists(os.path.join(d, f"{c}.json")) for c in chains):
         if not os.path.exists(restored):
             at = now_ms if now_ms is not None else int(time.time() * 1000)
             if write:
@@ -386,10 +405,10 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
         else:
             with open(restored, encoding="utf-8") as f:
                 at = int(json.load(f)["at"])
-        accepted = _accepted_since(st, at)
+        accepted = _accepted_since(st, at, chains)
     else:
         accepted = True
-    for chain in P.CHAINS:
+    for chain in chains:
         path = os.path.join(d, f"{chain}.json")
         try:
             with open(path, encoding="utf-8") as f:
@@ -408,7 +427,7 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
                 raise ChainError(f"{chain} was rewritten below {reader}'s mark")
             out[chain] = "ok"
     if write and all(v == "ok" for v in out.values()):
-        for chain in P.CHAINS:
+        for chain in chains:
             write_atomic(os.path.join(d, f"{chain}.json"),
                          json.dumps({"seq": st.seq(chain), "head": st.heads[chain]}).encode())
         try:
@@ -418,7 +437,7 @@ def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, no
     return out
 
 
-def _accepted_since(st: State, at_ms: int) -> bool:
+def _accepted_since(st: State, at_ms: int, chains=P.CHAINS) -> bool:
     """A heads.accept signed after the reader found its marks missing, naming heads every chain has."""
     for rec in reversed(st.records["release"]):
         if rec.in_batch:
@@ -426,7 +445,7 @@ def _accepted_since(st: State, at_ms: int) -> bool:
         if rec.op != "heads.accept" or rec.env["ts"] <= at_ms:
             continue
         heads = rec.body.get("heads") or {}
-        return all(isinstance(heads.get(c), str) and heads[c] in st.positions[c] for c in P.CHAINS)
+        return all(isinstance(heads.get(c), str) and heads[c] in st.positions[c] for c in chains)
     return False
 
 
@@ -451,7 +470,7 @@ def append(circles_dir: str, signed: dict, st: State | None = None) -> list[Reco
         rec = {"v": P.VERSION, "chain": chain, "seq": seqs[chain], "prev": heads[chain], "env": signed["env"],
                "leaf": leaf, "index": item["index"], "path": item["path"], "sig": signed["sig"]}
         raw = P.dcbor(rec)
-        heads[chain] = P.hx(raw)
+        heads[chain] = record_hash(rec)
         staged.append((record_path(circles_dir, chain, seqs[chain]), raw))
     for path, raw in staged:
         if os.path.exists(path):

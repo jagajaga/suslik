@@ -56,7 +56,7 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
 - **label** is `suslik-decide-v1` for the decision ops `asks.decide` and `asks.decide1`, and `suslik-change-v1` for
   every other op. The op is inside C, so ops stay domain-separated.
 - **What C hides.** C is salted, so a party given only C, such as the asker page, learns neither when nor how often
-  the owner signed. `heads.approvers` is signed in clear, so the page can check which approver chain the signature
+  the owner signed. Chain records are committed the same way (§4). `heads.approvers` is signed in clear, so the page can check which approver chain the signature
   stands on.
 - **Leaves.** `leaf_hash = H(0x00 ‖ dCBOR(leaf))` and `inner = H(0x01 ‖ left ‖ right)`, as in RFC 6962.
 - **The tree.** It has a fixed depth of 8 (up to 256 leaves). Padding leaves are 32 fresh random bytes each, never a
@@ -70,6 +70,8 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   - `decision.sender`: `{t, salt, ask, ask_sha256, do, kind, card_sha256, to, body_sha256, preview_sha256, page_leaf,
     body?, check?, widen?, second?}`. `page_leaf` is the hex hash of its page leaf. The sender gets this leaf, the
     page leaf, and both paths.
+  - `text`: `{t, salt, sha256}`, an owner signature over one text that is not a record (§13). It is never appended
+    to a chain, and a decision batch refuses it.
 - **Decision ops.** `asks.decide` is a batch: `decision.*` leaves only, any number of cards. `asks.decide1` is one
   card's decision: its page leaf at index 0, its sender leaf at 1, then the `change` leaves that card brings (a
   Remember's `policy.widen`, a `parse.substitute`). The padding hides how many leaves an envelope has, so only the op
@@ -97,20 +99,35 @@ Under `DATA_DIR/circles/`, each directory has one writer (the circles design §4
 | `marks/<reader>/<chain>.json` | `{seq, head}`, the reader's high-water mark (not backed up) | each reader |
 
 **The genesis bundle**: `{v, approvers: [{key, pub, kind}], audit_pub, recovery_pub, components: {name: pub},
-blob_sha256, ts, hmac}`.
+blob_sha256, ts, salt, hmac}`.
 
 - `approvers` holds exactly one `kind: "recovery"` key and at least one `"hardware"` key.
 - `audit_pub` and `recovery_pub` are X-Wing public keys (§6).
 - `components` maps component names (`proto.COMPONENTS`) to their keys.
 - `hmac` is base64url of HMAC-SHA256(enrolment secret, `"suslik-genesis-v1" ‖ dCBOR(bundle without hmac)`).
-- **The fingerprint** is hex(H(genesis.cbor)), which the terminal and the app compare as `short_fingerprint`: 20
-  digits in groups of 5. An invite link pins the full fingerprint.
+- `salt` is 128 random bits (base64url) that commit `ts`. **The committed genesis** is the bundle with `ts` and
+  `salt` replaced by `C` = hex(H(dCBOR(`{salt, ts}`))). It is all the asker page is given, so it does not learn when
+  circles was set up; the file keeps `ts` and `salt` as the opening.
+- **The fingerprint** is hex(H(dCBOR(committed genesis))), never H of the file. The terminal and the app compare it as
+  `short_fingerprint` (20 digits in groups of 5), an invite link and the asker page pin the full fingerprint, and it
+  is every chain's first head. `vectors/chain.json` carries `genesis_hex`, `genesis_committed_hex` and the
+  fingerprint every reader must give.
 - **The enrolment secret and the recovery code** are each 128 bits, shown as 26 base32 characters (`typed_code`).
 
-**A record**: `{v: 1, chain, seq, prev, env, leaf, index, path, sig}`.
+**A record**: `{v: 1, chain, seq, prev, env, leaf, index, path, sig}`. The file keeps the whole envelope: it is the
+opening of the record's committed form.
 
-- `prev` is H of the previous record's file. For the first record of each chain it is H(genesis.cbor), which is also
-  that chain's head while it is empty.
+- **The committed form** (`chains.committed`) is the record with `env` replaced by what a signature check needs in
+  clear: `{v, chain, seq, prev, C, key, op, heads_approvers, leaf, index, path, sig}`, where `C` is the envelope's
+  commitment (§3, hex), `key` and `op` are `env.key` and `env.op`, and `heads_approvers` is `env.heads.approvers`. When
+  the owner signed and how often (`ts`, `ctr`, `nonce`, `id`) stay inside the salted `C`. It is all a reader without
+  the opening (the asker page, through desk-gate's `/v1/approvers`) is given, and it is enough to check every
+  signature and every `prev`.
+- **A record's hash**, and so a chain's head, is H(dCBOR(committed form)), never H of the file. `prev` is the
+  previous record's hash. For the first record of each chain it is the genesis fingerprint, which is also that
+  chain's head while it is empty.
+- Readers that hold the files (desk-core, desk-gate, the senders, the day signer, desk-export, the owner's apps)
+  read the time and counter from `env`: the counter check, the recovery delay and every time rule use the opening.
 - `prev` is not under the owner's signature. The chain enforces it, and the signer's `env.heads[chain]` must be
   `prev` or an older head of the same chain, so changes signed offline still append.
 
@@ -142,9 +159,15 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 
 **Ops of the other chains.** These are reserved names; each owner's reader enforces their bodies.
 
-- `askers`: `asker.invite`, `asker.pending`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
+- `askers`: `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
   `root.pin` (ids and keys only).
+  - `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`: `obj` = the
+    bare asker id, the body's `asker` (core_ops.OPS derives it; never `revoke:<id>` or the like). Every reader refuses
+    an `asker.invite` whose `obj` is not its body's `asker`, with no change to any asker; it would name one asker to
+    the readers that key by `obj` and another to those that key by the body.
   - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
+  - An `asker.invite` or `asker.peer` for an asker already known brings it back (`revoked` cleared) with its devices
+    as they were (revoked ones stay revoked) and its suspension, if any (`vectors/askers-fold.json`).
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);
@@ -189,7 +212,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 msg = "suslik-<component>-<kind>-v1" ‖ H(dCBOR(obj))        sig = raw r‖s
 ```
 
-Kinds include `card` (desk-core), `slice`, `manifest`, `flags` and `head` (desk-export and the day signer), `verdict`
+Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `slice`, `manifest`, `flags` and `head` (desk-export and the day signer), `verdict`
 (draft-check), `parse` (desk-llm-proxy), `mark` (every reader), and `digest`. Vectors: `vectors/component.json`.
 
 ## 6. Sealing
@@ -293,7 +316,11 @@ release objects:
     unsorted event or one the owner has not labelled himself, nor from such events' smoothed pattern. A series marked
     "may show" would clear that; no such record exists yet, so these days always fall back to approval.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
-- **Parse**: `{v, k: "parse", ask_sha256, parse, translations: [{lang, text}] (0–2), model, at}`.
+- **Parse**: `{v, k: "parse", ask_sha256, asker, cred_sha256, ask_lang, ask_tz, parse, translations: [{lang, text}]
+  (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's own reading
+  of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
+  `ask_tz` are the ask's own, byte for byte. The model's output never sets them. desk-core takes a parse only when all
+  four match the ask it holds (§12).
   - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
   - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with
@@ -345,7 +372,22 @@ release objects:
 
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
-  `about_other`, `other`, `owner_only`.
+  `about_other`, `other`, `owner_only`, `suspended`.
+- **A suspended asker** (`asker.suspend` with `on: true`; one without a boolean `on` changes nothing, and a re-invite
+  keeps a suspension) still asks: the ask is parsed and drafted, its devices stay confirmed. Only its answers wait: the
+  card is held with `ready_reason: "suspended"` and no body, a decision is refused with `asker_suspended`, and no
+  automatic answer goes. Lifting it (`on: false`) drafts that person's open asks again.
+- **The flag.** A card whose told days have no flag statement yet has `flag: null` and `ready_reason: "checking"`;
+  desk-core redrafts it as soon as the day signer writes the statement it asked for. At decision time the item's
+  flag (like its rows and manifest) is read from the store again; if what it says (`flag`, `auto`, `from`, `to`)
+  differs from the card's, or there is none, the decision answers `changed`. A decided link ask's text and card
+  stay in `desk-open/` until the answer is delivered (desk-gate's receipt, `{type: "sent", ask}`, §12), the ask closes,
+  or `ask_ttl` passes, whichever comes first (circles design §7.6). A refusal that comes later than the queued
+  copy (desk-gate down at the slot) still puts the card back in front of the owner; one after even the question has
+  gone closes the ask, and he is told. desk-core's own summary
+  of automatic answers (who got what, and what fell back) is never kept in clear: each release run's part,
+  dCBOR(`{v, k: "auto_summary", day, sent: [{ask, person, intent, body}], fell_back: [{ask, person, reason}]}`), is
+  sealed (§6, purpose `digest`) to the newest effective audit key, and kept for two days beside its counts.
 - **Card words.** Risk lines and `ready_reason` are codes. The words for them, and for intents and precisions, are
   the app's (§15.2), from `vectors/words.json`.
 - **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.*`.
@@ -439,8 +481,19 @@ leaves:
 vectors (`type: "auto"` cases):
 
 ```
-{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, slot_at }
+{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, slot_at, approved, bind,
+  cosig }
 ```
+
+`approved` is the first-answer proof, `{C, env, sender: {leaf, index, path}, sig}`: an answer item's `decision`
+without its page leaf. desk-core picks the newest owner-signed `asks.decide` or `asks.decide1` it holds whose sender
+leaf has `do: "send"`, a kind other than `refusal`, and `to.person` equal to this answer's person, and that carries
+no owner words in clear: a template send without an added sentence (an owner body never outlives its ask, §7.6). It
+keeps that one beside the open asks (`desk-open/approved/<person>.json`, never backed up). With none, there is no
+automatic answer: the ask stays a card, counted under `fell_back` as `no_approval`, and the card is not ready, its
+`ready_reason` `no_approval` (the circles design §8.4; the line `reason.no_approval` says automatic answers to the
+person start after one standard answer). Once a decision keeps a proof, the person's cards that read `no_approval`, and no
+others, are drafted again. `approved` is not part of the bind.
 
 The sender sends one only when all of these hold:
 
@@ -453,6 +506,25 @@ The sender sends one only when all of these hold:
 - no part tells today (every day is after the day manifest's `from`, which is today in the home zone), a verified
   flag statement with `flag: false` and `auto: true` covers every day it tells, the slices are fresh, and the budgets
   hold.
+
+**The bind and its co-signature.** desk-core queues an automatic answer only once the day signer has co-signed what
+it is about to send:
+
+```
+bind = { v: 1, k: "auto", ask, ask_sha256, to: { channel: "link", asker, person }, body_sha256, at }
+```
+
+- `body_sha256` = dhash(`{text}`) over the body the asker reads (in the asker's language, never the owner's preview),
+  and `at` is when desk-core signed. desk-core signs `bind` with kind `bind`, never `card`, and only when the
+  proxy-signed parse names this asker (`parse.asker == to.asker`) and this ask (`parse.ask_sha256 == ask_sha256`),
+  the body it renders again is the card's, and `received_at ≤ at ≤ slot_at`. Otherwise the ask falls back to a card.
+- desk-core writes `check-in/auto/<ask>.json` = `{item, bind: {obj, sig, by: "desk-core"}}` (mode 0600) and keeps
+  the decision in state `cosign`. The day signer, having run its own checks, signs the same `obj` with kind `bind`
+  and writes `days/auto/<ask>.json` = `{obj, sig, by: "day-signer"}`.
+- desk-core takes the co-signature only when its `obj` is byte for byte its own bind and the signature verifies under
+  the day signer's key; it then queues the item with `bind` = desk-core's `{obj, sig, by}` and `cosig` =
+  `{sig, by: "day-signer"}`. With no co-signature 30 minutes after `slot_at`, the answer falls back: the ask is open
+  again with a fresh card, and the day's summary counts it under `fell_back` with the reason `no_cosign`.
 
 The sender's ledger keeps each automatic answer, `{ask, person, intents, days, at}`. `sender.publish_summary` writes
 the day's summary to `digest/summary/<from>.cbor` as dCBOR(`{obj, sig, by, sealed}`), signed by the sender with kind
@@ -517,7 +589,21 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
 - **desk-core ← desk-gate** on `desk-core`:
   - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`;
-  - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`.
+  - `POST /v1/inbound {type: "refused", ask, code}` when the senders' check refused a queued item. On a
+    freshness code (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core fetches the
+    rows, manifest and flag again and queues the same owner-signed decision (or automatic answer) at a new cursor,
+    with no new signature, while the body still renders to the signed `body_sha256` and `preview_sha256` (for an
+    automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
+    other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
+    owner gets the event `changed`. The code `asker_suspended` is a hold, not a void: desk-core keeps the decision
+    (state `suspended`) and queues the same item again once the owner lifts the suspension, while its copy is kept.
+    It answers `{ok, state: "reissued" | "held" | "changed" | "unknown"}`;
+  - `POST /v1/inbound {type: "sent", ask}` once desk-gate has delivered an answer: desk-core drops its question, card
+    and queued copy at once. It answers `{ok, state: "sent" | "unknown"}`;
+  - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`. desk-gate
+    stores the cursor only once it has handled the items up to it, so `after` acknowledges them: desk-core then
+    deletes their clear text, except an answer that a stale refusal could still re-queue (until its slot has passed
+    by 15 minutes). No item's clear text is kept longer than two days, acknowledged or not.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
@@ -528,6 +614,25 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   holds a contour key.
 - **desk-core → desk-llm** on `desk-llm`: `POST /v1/parse` with the same body. desk-llm forwards it to the proxy in a
   fresh worker per request.
+
+## 13. Owner texts, bodies and invite links (added with desk-core)
+
+- **`body_sha256`** and `preview_sha256` are §10's `dhash({"text": T})` over the canonical text.
+- **Text leaves.** An envelope whose only leaf is `{t: "text", salt, sha256}` signs one text without making a record:
+  - op `preview`: `sha256` is the `ask_sha256` (§7) of the canonical ask `{text, owner_only: false, lang, tz}` the
+    owner typed for "What would Dana get for…?". desk-llm-proxy accepts it in place of an asker assertion; nothing
+    else accepts op `preview`.
+  - op `draft.check`: `sha256` is the `body_sha256` (§10) of an owner-written body in canonical form. draft-check accepts only texts signed
+    this way (`check-in/<ask>.json`: `{signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang}`).
+- **The invite link** is `https://<asker host>/#i=<asker id>&t=<token>&f=<fingerprint>`: the 128-bit invite token
+  (base64url), and the genesis fingerprint (hex). `asker.invite` binds only `token_sha256` = hex(H(token bytes)), so
+  no server ever holds the token.
+- **The enrolment QR** is the text `suslik-genesis:v1:<secret as typed_code>:<components hash>`, where the
+  components hash is hex(H(dCBOR({name: pub}))) over every component the login published. On the typed path the app
+  checks the components the server shows against `mac` = base64url(HMAC-SHA256(secret, `"suslik-components-v1"` ‖
+  dCBOR(components))).
+- **The ops' bodies** of every chain, and which owner route takes each, are listed in suslik/docs/API.md, "Circles:
+  asks, approval, circles, askers", section "Ops".
 
 ## 14. Adding a device, and the audit key's wrap
 

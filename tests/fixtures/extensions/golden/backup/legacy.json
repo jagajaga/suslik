@@ -33,12 +33,13 @@
   "/srv/bot/.claude",
   "/srv/bot/bot-data/backups/restore-test",
   "/srv/bot/bot-data/backups/restic-cache",
-  "/srv/bot/data/federation/mls-secrets",
-  "/srv/bot/data/federation/tip",
-  "/srv/bot/data/federation/marks",
   "/srv/bot/data/memgraph",
   "*.lock",
-  ".~lock.*"
+  ".~lock.*",
+  "/srv/bot/data/circles/desk-open",
+  "/srv/bot/data/circles/enrol",
+  "/srv/bot/data/circles/enrol-in",
+  "/srv/bot/data/circles/enrol-app"
  ],
  "samples": [
   [
@@ -80,7 +81,7 @@
   "/srv/bot/telegram-backup",
   "/srv/bot/whatsapp-importer-data",
   "/srv/bot/bot-data",
-  "/srv/bot/data/federation"
+  "/srv/bot/data/circles"
  ],
  "writer_jobs": [
   "telegram-incremental",

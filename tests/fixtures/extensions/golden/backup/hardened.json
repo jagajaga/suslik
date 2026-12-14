@@ -30,7 +30,11 @@
   "/srv/bot/data/federation/marks",
   "/srv/bot/data/memgraph",
   "*.lock",
-  ".~lock.*"
+  ".~lock.*",
+  "/srv/bot/data/circles/desk-open",
+  "/srv/bot/data/circles/enrol",
+  "/srv/bot/data/circles/enrol-in",
+  "/srv/bot/data/circles/enrol-app"
  ],
  "samples": [
   [

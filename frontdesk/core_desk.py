@@ -1,0 +1,1086 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-core: the front desk's internal core (docs/CIRCLES.md §4, §6, §7, §8; PROTOCOL.md §10, §12).
+
+It holds the policy and the ledger, reads only the release store, signs cards, and turns the owner's signed decisions
+into outbound items for desk-gate. It is not trusted by anyone downstream: the senders re-check every answer, the app
+re-checks every card. What it must get right is what nobody else can see: budgets, probes, the audit chain, and that
+an outsider's text never reaches anything but the parser (through desk-llm) and the owner.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import random
+import re
+import secrets
+import threading
+import time
+import unicodedata
+
+import assertion as AS
+import chains as CH
+import compkey
+import core_fold as F
+import core_ops as OPS
+import parse_schema as PS
+import proto as P
+import render as R
+import sender as SND
+from core_db import DB, Audit
+from core_release import ReleaseStore
+from fdhttp import HttpError
+
+DAY_MS = 86400_000
+DEFAULT_TTL_MS = 7 * DAY_MS
+DECISION_VALID_MS = DAY_MS                 # a decision may be queued offline for 24 hours (§8.2)
+NONCE_KEEP_MS = 2 * DAY_MS
+SLOT_MS = 30 * 60_000
+MIN_SLOT_DELAY_MS = 10 * 60_000
+QUOTE_THRESHOLD = 1.0
+LANGS = ("en", "ru")
+PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES, PROBE_OTHER = 5, 3, 4, 5
+POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
+_ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
+_TOKEN = re.compile(r"[^\W_]+")
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def new_id(prefix: str, n: int = 16) -> str:
+    return prefix + "".join(secrets.choice(P.B32) for _ in range(n))
+
+
+def _try_import(name: str):
+    try:
+        return __import__(name)
+    except ImportError:
+        return None
+
+
+def channel_of(r) -> str:
+    """An ask row's channel: "link" (an asker page) or "group" (a peer Suslik, frontdesk/peers.py)."""
+    return (r["channel"] if "channel" in r.keys() else None) or "link"
+
+
+class Desk:
+    def __init__(self, circles_dir: str, host: str = "", llm=None, clock=now_ms, ttl_ms: int = DEFAULT_TTL_MS,
+                 audit_days: int = 365, rng=None):
+        self.dir, self.host, self.llm, self.clock = circles_dir, host, llm, clock
+        self.ttl_ms, self.audit_days = ttl_ms, audit_days
+        self.rng = rng or random.SystemRandom()
+        self.db = DB(os.path.join(circles_dir, "desk", "circles.db"))
+        self.open_dir = os.path.join(circles_dir, P.OPEN_DIR)
+        os.makedirs(self.open_dir, exist_ok=True)
+        self.priv = compkey.load_or_make(circles_dir, "desk-core")
+        self.audit = Audit(self.db, self._audit_pub, self.priv, os.path.join(circles_dir, "desk"))
+        self._st, self._st_key = None, None
+        self._lock = threading.RLock()
+        self._wake = threading.Condition()
+        self.canonical = _try_import("canonical")
+        self.peers = None                                   # a mounted federation module (core_routes.mount_peers)
+
+    # ---------------------------------------------------------------------------------------------- the chains
+
+    def _chain_key(self):
+        parts = []
+        for c in P.CHAINS:                    # a record rewritten in place changes its mtime: verify again
+            d = os.path.join(self.dir, "log", c)
+            if os.path.isdir(d):
+                with os.scandir(d) as it:
+                    sts = [e.stat() for e in it]
+                parts.append((len(sts), sum(x.st_mtime_ns ^ x.st_size for x in sts)))
+            else:
+                parts.append((0, 0))
+        g = os.path.join(self.dir, "anchor", "genesis.cbor")
+        parts.append(os.stat(g).st_mtime_ns if os.path.exists(g) else 0)
+        return tuple(parts)
+
+    def state(self) -> CH.State:
+        """The verified chains. Anything that fails verification stops every route that needs them."""
+        with self._lock:
+            k = self._chain_key()
+            if self._st is None or k != self._st_key:
+                try:
+                    st = CH.verify(self.dir)
+                except CH.ChainError as e:
+                    if "no genesis" in str(e):
+                        raise HttpError(409, "no_genesis", "circles is not set up") from e
+                    raise HttpError(503, "chains", "the signed logs do not verify") from e
+                CH.settle_rotations(st, self.clock())
+                self._st, self._st_key = st, k
+            return self._st
+
+    def view(self) -> F.View:
+        return F.fold(self.state())
+
+    def has_genesis(self) -> bool:
+        return os.path.exists(os.path.join(self.dir, "anchor", "genesis.cbor"))
+
+    def home_tz(self) -> str | None:
+        """The owner's home zone, from his signed home.set (its content row in log/content/)."""
+        try:
+            sha = self.view().home_sha
+            text = CH.load_content(self.dir, sha) if sha else None
+            tz = json.loads(text).get("tz") if text else None
+            return tz if isinstance(tz, str) else None
+        except (HttpError, CH.ChainError, ValueError, AttributeError, P.ProtoError):
+            return None
+
+    def _audit_pub(self) -> str:
+        return self.state().audit_pub
+
+    # ---------------------------------------------------------------------------------------------- envelopes
+
+    def verify_envelope(self, signed, ops: frozenset | set, text_ops=frozenset(), decision: bool = False) -> dict:
+        """Check a signed envelope from the app before anything is applied. Returns {"changes": [...], "texts": [...],
+        "pages": [...], "senders": [...], "signer": key}. Every check fails closed with the route's error."""
+        if not isinstance(signed, dict) or not {"env", "leaves", "sig"} <= set(signed) \
+                or set(signed) - {"env", "leaves", "sig", "content"}:
+            raise HttpError(400, "bad_envelope", "the body is {env, leaves, sig}")
+        env, leaves = signed["env"], signed["leaves"]
+        try:
+            P.check_env(env)
+        except P.ProtoError as e:
+            raise HttpError(400, "bad_envelope", str(e)) from e
+        if not isinstance(leaves, list) or not 1 <= len(leaves) <= 1 << P.MERKLE_DEPTH:
+            raise HttpError(400, "bad_envelope", "leaves")
+        st = self.state()
+        for c in P.CHAINS:
+            if env["heads"][c] not in st.positions[c]:
+                raise HttpError(409, "heads", "a head in the envelope is not in its chain")
+        signer = st.approvers.get(env["key"])
+        if signer is None or not st.key_valid(env["key"]) \
+                or not st.key_valid(env["key"], st.approvers_seq_of(env["heads"]["approvers"])):
+            raise HttpError(403, "not_approver", "not signed by a valid approver")
+        out = {"changes": [], "texts": [], "pages": [], "senders": [], "signer": env["key"], "items": []}
+        for item in leaves:
+            if not isinstance(item, dict) or set(item) != {"leaf", "index", "path"}:
+                raise HttpError(400, "bad_leaf", "a leaf is {leaf, index, path}")
+            leaf = item["leaf"]
+            if not P.verify_leaf(env, leaf, item["index"], item["path"], signed["sig"], signer.pub):
+                raise HttpError(400, "bad_envelope", "the signature does not verify")
+            t = leaf.get("t")
+            if t == "change":
+                if set(leaf) != {"t", "salt", "chain", "op", "obj", "base_version", "body"} \
+                        or not isinstance(leaf["body"], dict):
+                    raise HttpError(400, "bad_leaf", "a change leaf")
+                if leaf["op"] not in ops or not OPS.obj_ok(leaf):
+                    raise HttpError(400, "op_not_here", f"{leaf.get('op')} does not belong on this route")
+                cur = st.versions.get((leaf["chain"], leaf["obj"]), 0)
+                if leaf["base_version"] != cur:
+                    raise HttpError(409, "stale", "replay the logs and sign again",
+                                    versions={f"{leaf['chain']}:{leaf['obj']}": cur})
+                out["changes"].append(item)
+            elif t == "text":
+                if set(leaf) != {"t", "salt", "sha256"} or env["op"] not in text_ops:
+                    raise HttpError(400, "op_not_here", "a text leaf does not belong here")
+                P.unhex32(leaf["sha256"])
+                out["texts"].append(item)
+            elif t in ("decision.page", "decision.sender") and decision and env["op"] in P.DECIDE_OPS:
+                out["pages" if t == "decision.page" else "senders"].append(item)
+            else:
+                raise HttpError(400, "bad_leaf", "a leaf of a kind this route does not take")
+        if not decision and env["op"] not in ops | set(text_ops):
+            raise HttpError(400, "op_not_here", "the envelope's op")
+        if out["changes"] and not decision and env["op"] != out["changes"][0]["leaf"]["op"]:
+            raise HttpError(400, "bad_envelope", "an envelope's op is its first leaf's op")
+        out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
+        out["items"] = leaves
+        return out
+
+    def _content(self, signed: dict, changes: list) -> list:
+        pending = []
+        rows = signed.get("content") or {}
+        if not isinstance(rows, dict):
+            raise HttpError(400, "bad_content", "content")
+        need = []
+        for item in changes:
+            f = OPS.CONTENT_FIELDS.get(item["leaf"]["op"])
+            h = item["leaf"]["body"].get(f) if f else None
+            if isinstance(h, str):
+                need.append(h)
+        for h in need:
+            path = os.path.join(self.dir, "log", "content", f"{h}.cbor")
+            row = rows.get(h)
+            if row is None:
+                if not os.path.exists(path):
+                    raise HttpError(400, "bad_content", "a leaf names text that was not sent")
+                continue
+            if not isinstance(row, dict) or set(row) != {"salt", "text"} or not isinstance(row["text"], str) \
+                    or len(row["text"]) > 4000:
+                raise HttpError(400, "bad_content", "a content row is {salt, text}")
+            raw = P.dcbor(row)
+            if P.hx(raw) != h:
+                raise HttpError(400, "bad_content", "a content row does not match its hash")
+            pending.append((path, raw))
+        return pending
+
+    def _replay_check(self, env: dict, until: int) -> None:
+        with self.db.tx() as db:
+            if db.one("SELECT 1 FROM seen_env WHERE id=? OR (key=? AND ctr=?) OR nonce=?", env["id"], env["key"],
+                      env["ctr"], env["nonce"]):
+                raise HttpError(409, "replay", "this envelope, counter or nonce was used")
+            db.x("INSERT INTO seen_env(id, key, ctr, nonce, until) VALUES(?,?,?,?,?)", env["id"], env["key"],
+                 env["ctr"], env["nonce"], until)
+
+    def apply(self, signed: dict, checked: dict) -> dict:
+        """Append the change leaves (one writer: desk-core), write their content rows, audit, and answer `applied`."""
+        if any(it["leaf"]["op"] in OPS.NEVER_APPENDED for it in checked["changes"]):
+            raise HttpError(422, "refused", "an approval that is never appended")
+        recs = []
+        with self._lock:
+            for path, raw in checked.get("content") or []:
+                if not os.path.exists(path):
+                    CH.write_atomic(path, raw)
+            if checked["changes"]:
+                try:
+                    recs = CH.append(self.dir, {"env": signed["env"], "leaves": checked["changes"],
+                                                "sig": signed["sig"]}, self.state())
+                except CH.ChainError as e:
+                    msg = str(e)
+                    if "stale" in msg:
+                        raise HttpError(409, "stale", "replay the logs and sign again") from e
+                    if "counter" in msg:
+                        raise HttpError(409, "replay", "this counter was used") from e
+                    raise HttpError(422, "refused", "the chains refuse this change") from e
+                self._st = None
+        for r in recs:
+            kind = "binding.changed" if r.chain == "askers" else "change.applied"
+            self.audit.append(kind, texts={"op": r.op, "chain": r.chain, "seq": r.seq}, now_ms=self.clock())
+        self.on_applied(recs)
+        if recs:
+            self.publish_heads()
+        st = self.state()
+        return {"records": [{"chain": r.chain, "seq": r.seq, "hash": r.hash} for r in recs], "heads": dict(st.heads),
+                "marks": self.marks()}
+
+    def publish_heads(self) -> None:
+        """desk/heads.json, {heads, at}: the readers' 1-minute trigger (frontdesk/dirty.py). Untrusted by design: a
+        reader that runs on it verifies the logs itself, so a wrong file costs a run, never a wrong answer."""
+        try:
+            heads = dict(self.state().heads)
+        except HttpError:
+            return
+        CH.write_atomic(os.path.join(self.dir, "desk", "heads.json"),
+                        json.dumps({"heads": heads, "at": self.clock()}, sort_keys=True).encode())
+
+    def on_applied(self, recs) -> None:
+        """Changes that redraft: confirming a device, moving people, policies, holds lifted (§6.1, §9.1)."""
+        if not recs:
+            return
+        v = self.view()
+        for r in recs:
+            if r.op == "asker.confirm":
+                self.redraft(person=v.askers[r.body["asker"]].person if r.body.get("asker") in v.askers else None)
+            elif r.op in ("policy.set", "circle.members", "circle.delete", "policy.widen", "contours.set",
+                          "hold.lift", "budgets.set"):
+                self.redraft(person=r.body.get("person"))
+            elif r.op == "asker.suspend" and r.body.get("asker") in v.askers:
+                self.redraft(person=v.askers[r.body["asker"]].person)        # held, or drafted again on a lift
+                if r.body.get("on") is False:
+                    import core_decide as D
+                    D.resume_suspended(self, r.body["asker"])
+
+    def marks(self) -> list:
+        """Every reader's signed mark (marks/<reader>/mark.cbor, PROTOCOL.md §9), passed on unread."""
+        out = []
+        d = os.path.join(self.dir, "marks")
+        if not os.path.isdir(d):
+            return out
+        for reader in sorted(os.listdir(d)):
+            p = os.path.join(d, reader, "mark.json")
+            try:
+                with open(p, encoding="utf-8") as f:
+                    m = json.load(f)
+                if isinstance(m, dict) and set(m) == {"obj", "sig", "by"}:
+                    out.append(m)
+            except (OSError, ValueError):
+                continue
+        return out
+
+    # ---------------------------------------------------------------------------------------------- inbound (gate)
+
+    def inbound(self, body: dict) -> dict:
+        if not isinstance(body, dict):
+            raise HttpError(400, "bad_json")
+        if body.get("type") == "register":
+            return self._register(body)
+        if body.get("type") == "ask":
+            return self._ask(body)
+        if body.get("type") == "refused":
+            import core_decide as D
+            return D.refused(self, body)
+        if body.get("type") == "sent":
+            import core_decide as D
+            return D.delivered(self, body)
+        raise HttpError(400, "bad_type")
+
+    def _register(self, b: dict) -> dict:
+        asker, cred, pub = b.get("asker"), b.get("cred"), b.get("cred_pub")
+        try:
+            P.load_pub(pub)
+        except (P.ProtoError, TypeError, ValueError) as e:
+            raise HttpError(400, "bad_cred") from e
+        v = self.view()
+        a = v.askers.get(asker)
+        if a is None or a.revoked or not isinstance(cred, str) or len(cred) > 1024:
+            raise HttpError(404, "unknown_asker")
+        sha = AS.cred_sha256(pub)
+        self.db.x("INSERT OR IGNORE INTO creds(cred_sha, cred_id, asker, cred_pub, at) VALUES(?,?,?,?,?)", sha, cred,
+                  asker, pub, self.clock())
+        self.audit.append("binding.changed", a.person, texts={"registered": sha}, now_ms=self.clock())
+        self.event("device", f"device:{sha}", through_quiet=False)
+        return {"ok": True}
+
+    def _ask(self, b: dict) -> dict:
+        """§7.1 steps 1–3: re-verify the assertion against the askers chain, the replay set, ask_ttl; then queue."""
+        ask_id, asker, ask, assertion = b.get("ask_id"), b.get("asker"), b.get("ask"), b.get("assertion")
+        if not isinstance(ask_id, str) or not re.match(r"^ak_[A-Z2-7]{16}$", ask_id):
+            raise HttpError(400, "bad_ask_id")
+        if not isinstance(assertion, dict) or not isinstance(ask, dict):
+            raise HttpError(400, "bad_ask")
+        if not isinstance(ask.get("text"), str) or len(ask["text"]) > 1000:
+            raise HttpError(400, "bad_ask")
+        if self.db.one("SELECT 1 FROM asks WHERE id=?", ask_id):
+            return {"ok": True, "dup": True}
+        v = self.view()
+        a = v.askers.get(asker)
+        if a is None or a.revoked:
+            raise HttpError(403, "unknown_asker")
+        row = self.db.one("SELECT * FROM creds WHERE cred_id=? AND asker=?", assertion.get("cred"), asker)
+        if row is None:
+            raise HttpError(403, "unknown_cred")
+        dev = v.device_state(asker, row["cred_sha"])
+        if dev not in ("pending", "nonce_sent", "confirmed"):
+            raise HttpError(403, "unknown_cred")       # only credentials in the askers chain, pending or confirmed
+        now = self.clock()
+        try:
+            rkey = AS.check(assertion, ask, row["cred_pub"], self.host, now, self.ttl_ms)
+        except AS.AssertionError_ as e:
+            raise HttpError(403, "assertion", str(e)) from e
+        with self.db.tx() as db:
+            if db.one("SELECT 1 FROM replay WHERE key=?", rkey):
+                raise HttpError(409, "replay")
+            db.x("INSERT INTO replay(key, until) VALUES(?, ?)", rkey, now + self.ttl_ms)
+            db.x("INSERT INTO asks(id, asker, person, cred_sha, ask_sha256, owner_only, lang, tz, received_at, "
+                 "expires_at, state) VALUES(?,?,?,?,?,?,?,?,?,?,?)", ask_id, asker, a.person, row["cred_sha"],
+                 P.ask_sha256(ask), int(ask["owner_only"]), ask["lang"], ask["tz"], now, now + self.ttl_ms, "new")
+        self._write_open(ask_id, {"ask": ask, "assertion": assertion, "cred_pub": row["cred_pub"], "parse": None})
+        self.audit.append("ask.received", a.person, ask_id, {"question": ask["text"]}, now_ms=now)
+        with self._wake:
+            self._wake.notify_all()
+        return {"ok": True}
+
+    # ---------------------------------------------------------------------------------------------- peers' asks
+
+    def peer_binding(self, root_fp: str):
+        """(asker id, person) bound to a peer's root in the askers chain (asker.peer), unless revoked since."""
+        bound = None
+        for rec in self.state().records["askers"]:
+            if rec.op == "asker.peer" and rec.body.get("root") == root_fp:
+                bound = (rec.leaf["obj"], rec.body.get("person"))
+            elif rec.op == "asker.revoke" and bound and rec.leaf.get("obj") == bound[0]:
+                bound = None
+        return bound
+
+    def peer_verified(self, root_fp: str) -> bool:
+        """The owner compared safety numbers with that peer (peer.verify), and has not removed it since."""
+        ok = False
+        for rec in self.state().records["changes"]:
+            if rec.op == "peer.verify" and rec.body.get("peer") == root_fp:
+                ok = True
+            elif rec.op == "peer.remove" and rec.body.get("peer") == root_fp:
+                ok = False
+        return ok
+
+    def inbound_peer(self, ask_id: str, peer_fp: str, group: str, frame: dict, received_at: int | None,
+                     root_pub: str | None = None) -> dict:
+        """An ask frame from a bound peer (PROTOCOL.md §10: channel "group", ask_sha256 = dhash(frame)) becomes a card
+        like a link ask. `root_pub` (base64url Ed25519) is what federation saw the peer's credential name; desk-core
+        (and desk-llm-proxy again) verify the co-signature under the root pinned in `askers` (§7.1 step 1), so our own
+        federation cannot forge a peer's ask."""
+        if not isinstance(ask_id, str) or not re.fullmatch(r"[0-9a-f]{32}", ask_id):
+            raise HttpError(400, "bad_ask_id")
+        if not isinstance(peer_fp, str) or not re.fullmatch(r"[0-9a-f]{64}", peer_fp) or not isinstance(group, str):
+            raise HttpError(400, "bad_peer")
+        body = frame.get("body") if isinstance(frame, dict) else None
+        if not isinstance(body, dict) or frame.get("type") != "ask" or frame.get("id") != ask_id \
+                or not isinstance(body.get("text"), str) or not body["text"] or len(body["text"]) > 1000 \
+                or not isinstance(body.get("owner_only", False), bool):
+            raise HttpError(400, "bad_ask")
+        bound = self.peer_binding(peer_fp)
+        if bound is None:
+            raise HttpError(403, "unknown_peer")
+        asker, person = bound
+        if self.db.one("SELECT 1 FROM asks WHERE id=?", ask_id):
+            return {"ok": True, "dup": True}
+        v = self.view()
+        lang = body.get("lang") if body.get("lang") in LANGS else (v.owner_lang or "en")
+        tz = body.get("tz") if isinstance(body.get("tz"), str) else "UTC"        # never the owner's own zone
+        ask = {"text": body["text"], "owner_only": bool(body.get("owner_only", False)), "lang": lang, "tz": tz}
+        import llmproxy as LP
+        try:
+            LP.check_peer_proof(self.state(), {"asker": asker, "frame": frame, "group": group, "root_pub": root_pub},
+                                ask)
+        except LP.Refused as e:
+            raise HttpError(403, "bad_cosig", "the co-signature does not verify under the pinned root") from e
+        now = self.clock()
+        with self.db.tx() as db:
+            db.x("INSERT INTO asks(id, asker, person, cred_sha, ask_sha256, owner_only, lang, tz, received_at, "
+                 "expires_at, state, channel) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", ask_id, asker, person, "",
+                 P.dhash(frame), int(ask["owner_only"]), lang, tz, now, now + self.ttl_ms, "new", "group")
+        self._write_open(ask_id, {"ask": ask, "frame": frame, "group": group, "root_pub": root_pub, "peer": peer_fp,
+                                  "received_at": received_at, "parse": None})
+        self.audit.append("ask.received", person, ask_id, {"question": ask["text"]}, now_ms=now)
+        with self._wake:
+            self._wake.notify_all()
+        return {"ok": True}
+
+    # ---------------------------------------------------------------------------------------------- open texts
+
+    def _open_path(self, ask_id: str) -> str:
+        if not re.fullmatch(r"ak_[A-Z2-7]{16}|[0-9a-f]{32}", ask_id):        # a link ask, or a peer's frame id
+            raise HttpError(400, "bad_ask_id")
+        return os.path.join(self.open_dir, f"{ask_id}.json")
+
+    def _write_open(self, ask_id: str, data: dict) -> None:
+        CH.write_atomic(self._open_path(ask_id), json.dumps(data, ensure_ascii=False).encode(), mode=0o600)
+
+    def read_open(self, ask_id: str) -> dict | None:
+        try:
+            with open(self._open_path(ask_id), encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+
+    def drop_open(self, ask_id: str) -> None:
+        """An open ask's clear text, and its card, are gone once it is decided or closed (§7.6, the canary test)."""
+        base = self._open_path(ask_id)
+        for p in (base, base[:-5] + ".card.cbor"):
+            try:
+                os.unlink(p)
+            except FileNotFoundError:
+                pass
+
+    def load_card(self, ask_id: str):
+        """(card, sig, sha) of an open ask's current card, or None once the ask is decided or closed."""
+        r = self.db.one("SELECT sig, sha FROM cards WHERE ask=?", ask_id)
+        if r is None:
+            return None
+        try:
+            with open(self._open_path(ask_id)[:-5] + ".card.cbor", "rb") as f:
+                card = P.dcbor_decode(f.read())
+        except FileNotFoundError:
+            return None
+        if P.dhash(card) != r["sha"]:
+            return None
+        return card, r["sig"], r["sha"]
+
+    # ---------------------------------------------------------------------------------------------- processing
+
+    def process_pending(self) -> int:
+        """Budgets and probes, then the parse, then the card, for every new ask (§7.1 steps 3–7)."""
+        n = 0
+        for r in self.db.q("SELECT id FROM asks WHERE state='new' ORDER BY received_at"):
+            self._process(r["id"])
+            n += 1
+        return n
+
+    def _process(self, ask_id: str) -> None:
+        r = self.db.one("SELECT * FROM asks WHERE id=?", ask_id)
+        o = self.read_open(ask_id)
+        if r is None or o is None:
+            return
+        v = self.view()
+        held = self._budget_or_probe(r, v)
+        if held:
+            self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"], self.clock(),
+                      held) if held == "hold" else None
+        if not held:                     # an ask over budget or under a hold never reaches the parser (§7.6)
+            o = self.ensure_parsed(ask_id) or o
+        self.db.x("UPDATE asks SET state='open', collapsed=? WHERE id=?", 1 if held else 0, ask_id)
+        self.draft_and_sign(ask_id, held=held)
+        urgent = self._is_urgent(r, v, o)
+        if urgent:
+            self.db.x("UPDATE asks SET urgent=1 WHERE id=?", ask_id)
+            self.event("urgent", f"urgent:{ask_id}", through_quiet=False)
+
+    def ensure_parsed(self, ask_id: str) -> dict | None:
+        """The ask's open record, parsed by desk-llm through the proxy if it was not yet (never an owner-only ask)."""
+        r = self.db.one("SELECT * FROM asks WHERE id=?", ask_id)
+        o = self.read_open(ask_id)
+        if r is None or o is None or r["owner_only"] or o.get("parse") is not None or self.llm is None:
+            return o
+        o["parse"] = self._parse(o, r)
+        self._write_open(ask_id, o)
+        self.audit.append("ask.parsed", r["person"], ask_id, None, now_ms=self.clock())
+        return o
+
+    def _parse(self, o: dict, r) -> dict | None:
+        """desk-llm, then desk-llm-proxy, which checks the assertion again and signs. Failures mean no parse."""
+        if r["channel"] == "group":
+            sig = {"kind": "peer", "asker": r["asker"], "frame": o["frame"], "group": o["group"],
+                   "root_pub": o.get("root_pub")}
+        else:
+            sig = {"kind": "assertion", "asker": r["asker"], "assertion": o["assertion"], "cred_pub": o["cred_pub"]}
+        try:
+            signed = self.llm(o["ask"], sig)
+        except Exception:                                          # the provider down: the ask still reaches him
+            return None
+        who = {"asker": r["asker"], "cred_sha256": AS.cred_sha256(o["cred_pub"]) if r["channel"] != "group" else None}
+        return signed if self._parse_ok(signed, r["ask_sha256"], o["ask"], who) else None
+
+    def _parse_ok(self, signed, ask_hex: str, ask: dict, who: dict) -> bool:
+        """The proxy's signed parse of this very ask: its hash, who asked (asker and credential, as the proxy read them
+        from the proof it verified) and the ask's own language and zone (§12, option B)."""
+        pub = self.state().components.get("desk-llm-proxy")
+        if not pub or not compkey.verify_obj(signed, "desk-llm-proxy", "parse", pub):
+            return False
+        obj = signed["obj"]
+        if obj.get("k") != "parse" or obj.get("ask_sha256") != ask_hex:
+            return False
+        if obj.get("asker") != who["asker"] or obj.get("cred_sha256") != who["cred_sha256"]:
+            return False
+        if obj.get("ask_lang") != ask["lang"] or obj.get("ask_tz") != ask["tz"]:
+            return False
+        text_len = len(ask["text"])
+        try:
+            PS.check(obj.get("parse"), text_len, LANGS)
+        except PS.SchemaError:
+            return False
+        return True
+
+    def _is_urgent(self, r, v: F.View, o: dict) -> bool:
+        c = v.circle_of(r["person"])
+        if c and v.circles.get(c, {}).get("urgent"):
+            return True
+        p = (o.get("parse") or {}).get("obj", {}).get("parse") or {}
+        today = self.today(r["tz"])
+        for a in p.get("asks") or []:
+            rg = a.get("range")
+            if rg and rg["from"] <= today.isoformat() <= rg["to"]:
+                return True
+        return False
+
+    def today(self, tz: str | None = None) -> dt.date:
+        z = None
+        try:
+            from zoneinfo import ZoneInfo
+            z = ZoneInfo(tz) if tz else None
+        except Exception:
+            z = None
+        return dt.datetime.fromtimestamp(self.clock() / 1000, z or dt.timezone.utc).date()
+
+    # ---------------------------------------------------------------------------------------------- budgets, probes
+
+    def _budget_or_probe(self, r, v: F.View) -> str | None:
+        """None, "over_budget" or "hold" (§7.6). Over budget the ask is held with no draft; the asker sees nothing."""
+        person, now = r["person"], self.clock()
+        if self.db.one("SELECT 1 FROM holds WHERE person=?", person):
+            return "hold"
+        b = v.budgets_for(person)
+        # asks still waiting to be processed (a burst arriving together) count once their own turn comes
+        rows = self.db.q("SELECT received_at FROM asks WHERE person=? AND id != ? AND state NOT IN ('preview', 'new')",
+                         person, r["id"])
+        times = [x["received_at"] for x in rows]
+        first = min(times + [r["received_at"]])
+        day = sum(1 for t in times if t > now - DAY_MS)
+        month = sum(1 for t in times if t > now - 30 * DAY_MS)
+        if now - first < 7 * DAY_MS:
+            if day >= b["first_week_day"] or len(times) >= b["first_week_total"]:
+                return "over_budget"
+        if day >= b["asks_day"] or month >= b["asks_month"]:
+            return "over_budget"
+        if self._probe(person, now, times):
+            return "hold"
+        return None
+
+    def held_now(self, r) -> str | None:
+        """"hold" while the person is under a probe hold, "suspended" while the owner has suspended the asker (the
+        ask is parsed and drafted, only its answer waits), "over_budget" for a collapsed ask, else None."""
+        if self.db.one("SELECT 1 FROM holds WHERE person=?", r["person"]):
+            return "hold"
+        if self.suspended(r):
+            return "suspended"
+        return "over_budget" if r["collapsed"] else None
+
+    def suspended(self, r) -> bool:
+        """The ask's asker is suspended on the askers chain (CIRCLES.md §9.1): new answers wait, nothing else."""
+        a = self.view().askers.get(r["asker"])
+        return bool(a is not None and a.suspended)
+
+    def _over_release_budget(self, r, parts: list, v: F.View) -> bool:
+        """§7.6's release budgets, at drafting: released days per ask and per 30 days, quotes per week, and the same
+        range answered at most once per repeat window. The senders re-check the day budgets; the rest is ours."""
+        person, now = r["person"], self.clock()
+        b = v.budgets_for(person)
+        drafted = [p for p in parts if p["status"] == "draft"]
+        days = {d.isoformat() for p in drafted if p.get("range") and p["intent"] not in F.QUOTE_INTENTS
+                for d in R.dates_of(p["range"])}
+        if len(days) > b["days_ask"]:
+            return True
+        if len(set(self.ledger_days(person, now - 30 * DAY_MS)) | days) > b["days_month"]:
+            return True
+        quotes = [q for p in drafted for q in p["quotes"]]
+        if quotes:
+            sent = sum(1 for x in self.db.q("SELECT row_ids FROM released WHERE person_id=? AND sent_at > ?",
+                                            person, now - 7 * DAY_MS)
+                       for i in json.loads(x["row_ids"] or "[]") if i.startswith("q:"))
+            if sent + len(quotes) > b["quotes_week"]:
+                return True
+        key = self._range_key({"parts": drafted})
+        return bool(key and self.db.one(
+            "SELECT 1 FROM asks WHERE person=? AND id != ? AND range_key=? AND state='decided' AND decided_at > ?",
+            person, r["id"], key, now - b["repeat_days"] * DAY_MS))
+
+    def _probe(self, person: str, now: int, times: list) -> bool:
+        hour = sum(1 for t in times if t > now - 3600_000) + 1
+        week = [t for t in times if now - 7 * DAY_MS < t <= now - 3600_000]
+        avg = len(week) / (7 * 24 - 1)
+        if hour >= PROBE_RATE_HOUR and hour > PROBE_RATE_FACTOR * max(avg, 1.0):
+            self._alert(person, "rate")
+            return True
+        return False
+
+    def probe_after_parse(self, person: str) -> None:
+        """Sweeps across ranges and many `other` or `someone_else` parses (weak signals: the asker steers them)."""
+        now = self.clock()
+        rs = self.db.q("SELECT id, range_key FROM asks WHERE person=? AND received_at > ? AND state != 'preview'",
+                       person, now - DAY_MS)
+        keys = {x["range_key"] for x in rs if x["range_key"]}
+        others = 0
+        for x in rs:
+            o = self.read_open(x["id"]) or {}
+            p = ((o.get("parse") or {}).get("obj") or {}).get("parse") or {}
+            if p.get("about") == "someone_else" or all(a.get("intent") == "other" for a in p.get("asks") or [{}]):
+                others += 1
+        if len(keys) >= PROBE_SWEEP_RANGES:
+            self._alert(person, "sweep")
+        elif others >= PROBE_OTHER:
+            self._alert(person, "other")
+
+    def _alert(self, person: str, why: str) -> None:
+        if self.db.one("SELECT 1 FROM holds WHERE person=?", person):
+            return
+        self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", person, self.clock(), why)
+        self.audit.append("probe.alert", person, None, {"why": why}, now_ms=self.clock())
+        self.event("security", f"probe:{person}:{self.clock() // DAY_MS}", through_quiet=True)
+
+    def ledger_days(self, person: str | None, since: int) -> dict:
+        """date -> state told, from the released ledger (dates and states only)."""
+        q = "SELECT values_json FROM released WHERE sent_at > ?" + (" AND person_id=?" if person else "")
+        out = {}
+        for x in self.db.q(q, since, *([person] if person else [])):
+            for d, s in (json.loads(x["values_json"]).get("days") or {}).items():
+                out[d] = s
+        return out
+
+    def ledger_trips(self, person: str, since: int) -> set:
+        """The distinct trips told, as (from, to, country), from the released ledger."""
+        out = set()
+        for x in self.db.q("SELECT values_json FROM released WHERE sent_at > ? AND person_id=?", since, person):
+            for t in json.loads(x["values_json"]).get("trips") or []:
+                out.add((t.get("from"), t.get("to"), t.get("country")))
+        return out
+
+    # ---------------------------------------------------------------------------------------------- drafting
+
+    def draft_and_sign(self, ask_id: str, held: str | None = None, preview: dict | None = None) -> dict | None:
+        r = self.db.one("SELECT * FROM asks WHERE id=?", ask_id) if preview is None else preview["row"]
+        o = self.read_open(ask_id) if preview is None else preview["open"]
+        if r is None or o is None:
+            return None
+        if held is None and preview is None:
+            held = self.held_now(r)
+        card = self.draft(r, o, held=held, preview=preview is not None)
+        signed = compkey.sign_obj(self.priv, "desk-core", "card", card)
+        sha = P.dhash(card)
+        if preview is None:
+            with self.db.tx() as db:
+                db.x("DELETE FROM cards WHERE ask=?", ask_id)
+                db.x("INSERT INTO cards(id, ask, obj, sig, sha, at) VALUES(?,?,?,?,?,?)", card["id"], ask_id,
+                     b"", signed["sig"], sha, self.clock())
+                db.x("UPDATE asks SET card_id=?, card_sha=?, range_key=? WHERE id=?", card["id"], sha,
+                     self._range_key(card), ask_id)
+            # the card holds the question in clear: it lives with the open ask's text, never in circles.db
+            CH.write_atomic(self._open_path(ask_id)[:-5] + ".card.cbor", P.dcbor(card), mode=0o600)
+            self.audit.append("card.signed", r["person"], ask_id, {"card": sha}, now_ms=self.clock())
+            self.probe_after_parse(r["person"])
+        return {"card": signed, "card_sha256": sha}
+
+    @staticmethod
+    def _range_key(card: dict) -> str | None:
+        rs = sorted(f"{p['range']['from']}..{p['range']['to']}" for p in card["parts"] if p.get("range"))
+        return ",".join(rs) or None
+
+    @staticmethod
+    def with_pending(rel, policy: dict, parse, pending: list, person: str, ask: str):
+        """The policy and parse as they will be once a decision's own change leaves are appended (they are appended
+        only if it is queued): a parse.substitute for this ask, a policy.widen for this person (once: for this ask)."""
+        policy = {**policy, "intents": dict(policy["intents"]), "contours": set(policy["contours"])}
+        for leaf in pending or []:
+            b = leaf.get("body") or {}
+            if leaf.get("op") == "parse.substitute" and b.get("ask") == ask:
+                parse = b.get("parse")
+            elif leaf.get("op") == "policy.widen" and b.get("person") == person and not b.get("void") \
+                    and (not b.get("once") or b.get("from_ask") == ask):
+                i, p = b.get("intent"), b.get("precision")
+                if i in R.LADDER and p in R.LADDER[i] and R.rank(i, p) > R.rank(i, policy["intents"].get(i, "none")):
+                    policy["intents"][i] = p
+                if b.get("contour") is not None and rel.contour_ok(b["contour"]):
+                    policy["contours"].add(b["contour"])
+        return policy, parse
+
+    def draft(self, r, o: dict, held: str | None = None, preview: bool = False, pending: list | None = None) -> dict:
+        """The card (PROTOCOL.md §10). Only the release store is read, and only what each part's intent allows. The
+        parts and the body come from sender.resolve_parts and render.render, the same code every sender re-runs."""
+        st, v = self.state(), self.view()
+        rel = SND.release_state(st)
+        now = self.clock()
+        person, asker = r["person"], r["asker"]
+        policy = rel.policy_for(person)
+        store = ReleaseStore(self.dir, st.components, now)
+        group = channel_of(r) == "group"
+        if group:                  # a peer has no asker device; its owner's safety-number check stands in for one
+            dev = "confirmed"
+            held = held or (None if self.peer_verified(o.get("peer", "")) else "unverified")
+        else:
+            dev = "confirmed" if v.device_state(asker, r["cred_sha"]) == "confirmed" else "pending"
+        signed_parse = o.get("parse")
+        parse = (signed_parse or {}).get("obj", {}).get("parse") if signed_parse else None
+        sub = v.substitutes.get(r["id"])
+        if sub is not None:
+            parse = sub
+        if pending:
+            policy, parse = self.with_pending(rel, policy, parse, pending, person, r["id"])
+            sub = sub if sub is not None else next((1 for x in pending if x.get("op") == "parse.substitute"), None)
+        manifest = store.day_manifest(person)
+        stale = manifest is None or not store.heads_ok()
+        first_day = manifest["obj"]["from"] if manifest else self.today(r["tz"]).isoformat()
+        prior = self.ledger_days(person, now - self.audit_days * DAY_MS)
+        first = self.db.one("SELECT 1 FROM released WHERE person_id=?", person) is None
+        # §8.4: ready once the owner has sent this person one standard answer, the proof an automatic one carries
+        proof = group or first or self.has_approval(person)
+        risk, parts, rows_used, quotes_by_n = [], [], {}, {}
+        circle = v.circle_of(person)
+        for n, a in enumerate((parse or {}).get("asks") or []):
+            parts.append(self._part(n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day,
+                                    prior, o, rows_used, quotes_by_n, stale))
+        if not preview and self._over_release_budget(r, parts, v):
+            for p in parts:
+                if p["status"] == "draft":
+                    p.update(status="no_draft", reason="over_budget", rows=[], quotes=[])
+            rows_used.clear()
+            quotes_by_n.clear()
+        flag = None
+        rng = self.told_range(parts)
+        if rng:
+            flag = store.flag(person, rng)
+            if flag is None:
+                store.request_flag(person, rng)        # refresh_flags redrafts the card when the day signer answers
+        if r["owner_only"] and sub is None:
+            risk.append({"code": "no_ai", "dates": [], "blocking": False})
+        if flag and flag["obj"].get("flag"):
+            risk.append({"code": "blocking_run", "dates": [flag["obj"]["from"], flag["obj"]["to"]], "blocking": True})
+        if first:
+            risk.append({"code": "first_ask", "dates": [], "blocking": False})
+        if dev != "confirmed":
+            risk.append({"code": "unconfirmed_device", "dates": [], "blocking": False})
+        if any(p["reason"] == "today" for p in parts):
+            risk.append({"code": "today", "dates": [first_day], "blocking": False})
+        if any(p["intent"] in F.QUOTE_INTENTS and p["status"] == "draft" for p in parts):
+            risk.append({"code": "quote", "dates": [], "blocking": False})
+        vals = self._values(rows_used)
+        travel = sorted(d for d, s in vals["days"].items() if s == "travel")
+        if travel:
+            risk.append({"code": "union", "dates": [travel[0], travel[-1]], "blocking": False})
+        tr = ((signed_parse or {}).get("obj") or {}).get("translations") or []
+        if len(tr) == 2 and tr[0].get("text") != tr[1].get("text"):
+            risk.append({"code": "translations_differ", "dates": [], "blocking": False})
+        cap = v.budgets_for(person).get("global_days_month")
+        if cap:
+            told_all = self.ledger_days(None, now - 30 * DAY_MS)
+            if len(set(told_all) | set(vals["days"])) > cap:
+                risk.append({"code": "cross_reader", "dates": [], "blocking": False})
+        body = None
+        if parts and all(p["status"] == "draft" for p in parts):
+            body = self.render_body(parse, None, policy, quotes_by_n, first_day, rows_used, rel, r)
+        reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held, proof)
+        widen = self._widen(parts, v, person)
+        export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
+        return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
+                "channel": "group" if group else "link", "asker": asker, "person": person, "circle": circle,
+                "question": {"frame": o["frame"], "group": o["group"], "root_pub": o.get("root_pub")} if group else
+                {"ask": o["ask"], "ask_sha256": P.ask_sha256(o["ask"]), "assertion": o.get("assertion") or None},
+                # what a peer may be sent for now: the owner's own words (fed-signer co-signs kind "owner" only)
+                **({"bodies": ["owner"]} if group else {}),
+                "parse": signed_parse, "parts": parts, "body": body, "flag": flag, "device": dev, "first": first,
+                "widen": widen, "risk": risk, "ready": reason == "ready", "ready_reason": reason,
+                "state": "open", "received_at": r["received_at"], "expires_at": r["expires_at"],
+                "heads": dict(st.heads), "export_seq": export_seq}
+
+    @staticmethod
+    def told_range(parts: list) -> dict | None:
+        """The days a card's drafted parts tell (not whereabouts, not quotes): the range its flag must cover."""
+        told = sorted({d for p in parts if p["status"] == "draft" and p.get("range") and p["intent"] != "whereabouts"
+                       and p["intent"] not in F.QUOTE_INTENTS for d in R.dates_of(p["range"])})
+        return {"from": told[0].isoformat(), "to": told[-1].isoformat()} if told else None
+
+    def fresh_flag(self, card: dict, store=None):
+        """The day signer's flag statement for the card's told days as the store holds it now, or None."""
+        rng = self.told_range(card["parts"])
+        if rng is None:
+            return None
+        store = store or ReleaseStore(self.dir, self.state().components, self.clock())
+        return store.flag(card["person"], rng)
+
+    def refresh_flags(self) -> int:
+        """Open cards still waiting for the flag statement desk-core asked for are redrafted as soon as the day signer
+        writes it, so the owner approves a complete card."""
+        store, n = None, 0
+        for x in self.db.q("SELECT id FROM asks WHERE state='open'"):
+            lc = self.load_card(x["id"])
+            if lc is None or lc[0].get("flag") is not None or self.told_range(lc[0]["parts"]) is None:
+                continue
+            store = store or ReleaseStore(self.dir, self.state().components, self.clock())
+            if self.fresh_flag(lc[0], store) is not None:
+                self.draft_and_sign(x["id"])
+                n += 1
+        return n
+
+    def render_body(self, parse, adjust, policy, quotes_by_n, first_day, rows_used, rel, r) -> dict | None:
+        """The body and preview the sender will render byte for byte, or None (no draft)."""
+        owner = rel.owner or {}
+        if not owner.get("name") or not owner.get("lang"):
+            return None
+        try:
+            parts = SND.resolve_parts(parse, adjust, policy, quotes_by_n, first_day)
+            rows = {k: s["obj"] for k, s in rows_used.items()}
+            lang = R.body_lang(parse["lang"], owner["lang"])
+            text, preview = R.render(parts, rows, lang, rel.wording, owner["name"], r["tz"], owner["lang"],
+                                     r["person"])
+            if self.canonical is not None:
+                langs = (owner["lang"], r["lang"], lang)
+                if self.canonical.canonical(text, langs) != text:
+                    return None
+        except Exception:                                          # RenderError, Refusal, canonical refusals
+            return None
+        return {"kind": "template", "text": text, "lang": lang, "preview": preview, "preview_lang": owner["lang"]}
+
+    def refusal_body(self, r) -> dict | None:
+        rel = SND.release_state(self.state())
+        owner = rel.owner or {}
+        try:
+            lang = R.body_lang(r["lang"], owner["lang"])
+            text, preview = R.render_refusal(lang, rel.wording, owner["name"], owner["lang"])
+        except Exception:
+            return None
+        return {"text": text, "preview": preview}
+
+    def _part(self, n, a, parse, v, rel, policy, person, held, dev, store, manifest, first_day, prior, o, rows_used,
+              quotes_by_n, stale) -> dict:
+        intent = a.get("intent")
+        part = {"n": n, "intent": intent, "range": None, "slot": a.get("slot"), "precision": "none",
+                "status": "no_draft", "reason": "other", "rows": [], "quotes": []}
+
+        def no(reason):
+            part["reason"] = reason
+            return part
+        if held:
+            return no(held)
+        if dev != "confirmed":
+            return no("unconfirmed")
+        if (parse or {}).get("about") != "owner":
+            return no("about_other")
+        if intent not in R.LADDER or intent == "other":
+            return no("other")
+        allowed = policy["intents"].get(intent, "none")
+        part["precision"] = allowed
+        if allowed == "none":
+            return no("policy_intent")
+        if v.stopped:
+            return no("hold")
+        quotes = []
+        if intent in F.QUOTE_INTENTS:
+            qs = self._rank_quotes(store.quotes(person), a, o)
+            if not qs:
+                return no("no_match" if not stale else "stale")
+            quotes = [q["obj"]["id"] for q in qs]
+            quotes_by_n[str(n)] = quotes
+        try:
+            (res,) = SND.resolve_parts(parse, [{"n": n}], policy, quotes_by_n, first_day)
+        except SND.Refusal as e:
+            return no({"past": "past", "no_range": "no_match", "policy_intent": "policy_intent",
+                       "no_template": "other"}.get(e.code, "other"))
+        part["range"], part["quotes"] = res["range"], quotes
+        if intent in F.QUOTE_INTENTS:
+            for q in qs:
+                rows_used[q["obj"]["id"]] = q
+            part["status"], part["reason"] = "draft", "quotable"
+            return part
+        if stale:
+            return no("stale")
+        days = store.days(person, res["range"])
+        if days is None:
+            return no("no_calendar" if not any(v.calendars.values()) else "stale")
+        if any(R.rank("availability", d["obj"].get("precision", "segments")) >
+               R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
+                                          key=lambda p: R.rank("availability", p))) for d in days):
+            return no("policy_precision")
+        for d in days:
+            date, s = d["obj"]["date"], d["obj"]["state"]
+            if date in prior and prior[date] != s:
+                return no("told_changed")
+        trips = [t for t in (store.trip(person, tid) for tid in manifest["obj"].get("trips") or [])]
+        if any(t is None for t in trips):
+            return no("stale")
+        rows = ([] if intent == "whereabouts" else days) + trips
+        part["rows"] = [x["obj"]["id"] for x in rows]
+        for x in rows:
+            rows_used[x["obj"]["id"]] = x
+        if res["range"]["from"] <= first_day <= res["range"]["to"]:
+            part["status"], part["reason"] = "draft", "today"
+            return part
+        part["status"], part["reason"] = "draft", "ok"
+        return part
+
+    @staticmethod
+    def _values(rows: dict) -> dict:
+        days, trips = {}, []
+        for s in rows.values():
+            o = s["obj"]
+            if o.get("k") == "day":
+                days[o["date"]] = o["state"]
+            elif o.get("k") == "trip":
+                trips.append({"from": o["from"], "to": o["to"], "country": o.get("country")})
+        return {"days": days, "trips": trips}
+
+    def _rank_quotes(self, quotes: list, part: dict, o: dict) -> list:
+        """BM25 against the topic spans, and the parse's translations of the question (§6.3); the top three by score,
+        ties by id; below the threshold, nothing. No word list: tokens are runs of letters and digits."""
+        text = o["ask"]["text"]
+        spans = part.get("topic") or []
+        query = " ".join(text[a:b] for a, b in spans) if spans else ""
+        tr = ((o.get("parse") or {}).get("obj") or {}).get("translations") or []
+        query = " ".join([query] + [t.get("text", "") for t in tr if isinstance(t, dict)])
+        qt = [t.casefold() for t in _TOKEN.findall(query)]
+        if not qt or not quotes:
+            return []
+        docs = [[t.casefold() for t in _TOKEN.findall(q["obj"].get("text", ""))] for q in quotes]
+        n = len(docs)
+        avg = sum(len(d) for d in docs) / n or 1.0
+        import math
+        df = {t: sum(1 for d in docs if t in d) for t in set(qt)}
+        scored = []
+        for q, d in zip(quotes, docs):
+            s = 0.0
+            for t in set(qt):
+                f = d.count(t)
+                if f:
+                    idf = math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5))
+                    s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * len(d) / avg))
+            if s >= QUOTE_THRESHOLD:
+                scored.append((-s, q["obj"]["id"], q))
+        scored.sort(key=lambda x: (x[0], x[1]))
+        return [q for _, _, q in scored[:3]]
+
+    @staticmethod
+    def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None, proof=True) -> str:
+        """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
+        if held in ("hold", "over_budget", "suspended"):
+            return held                          # held asks are not parsed (a suspended one is), no parts say so
+        if not parts:
+            return "owner_only"
+        for p in parts:
+            if p["reason"] in ("hold", "over_budget"):
+                return p["reason"]
+        if dev != "confirmed":
+            return "unconfirmed"
+        if stale:
+            return "stale"
+        if any(p["status"] != "draft" for p in parts) or body is None:
+            return "no_draft"
+        if flag is None and told:
+            return "checking"                    # the day signer has not answered the flag request yet
+        if flag is None or flag["obj"].get("flag"):
+            return "blocking"
+        if first:
+            return "first_ask"
+        if not proof:
+            return "no_approval"                 # answered before, but never with a standard (template) answer
+        if any(p["reason"] == "today" for p in parts):
+            return "today"
+        pol = v.circles.get(circle, {}).get("policy") or {}
+        if any(p["intent"] in F.QUOTE_INTENTS for p in parts) and not pol.get("quotes_auto"):
+            return "quote"
+        return "ready"
+
+    @staticmethod
+    def _widen(parts, v, person) -> dict | None:
+        """The smallest widening that would have drafted a part held back by policy (§8.4)."""
+        for p in parts:
+            if p["reason"] not in POLICY_REASONS or p["intent"] not in F.PRECISIONS:
+                continue
+            order = F.PRECISIONS[p["intent"]]
+            was = v.allowed(person, p["intent"])
+            nxt = order[min(order.index(was) + 1, len(order) - 1)] if was in order else order[1]
+            return {"person": person, "intent": p["intent"], "contour": None, "precision": nxt, "was": was,
+                    "once_ok": True}
+        return None
+
+    def has_approval(self, person: str) -> bool:
+        import core_decide as D                  # core_decide imports this module
+        return D.load_approval(self, person) is not None
+
+    def redraft(self, person: str | None = None) -> int:
+        q = "SELECT id FROM asks WHERE state='open'" + (" AND person=?" if person else "")
+        rows = self.db.q(q, *([person] if person else []))
+        for x in rows:
+            held = None
+            if self.db.one("SELECT 1 FROM holds WHERE person=(SELECT person FROM asks WHERE id=?)", x["id"]):
+                held = "hold"
+            self.draft_and_sign(x["id"], held=held)
+        return len(rows)
+
+    # ---------------------------------------------------------------------------------------------- events
+
+    def event(self, kind: str, dedupe: str, through_quiet: bool) -> None:
+        if self.db.one("SELECT 1 FROM events WHERE dedupe=?", dedupe):
+            return
+        at = self.clock()
+        deliver = at if through_quiet else self.after_quiet(at)
+        self.db.x("INSERT INTO events(kind, dedupe, at, deliver_at, through_quiet) VALUES(?,?,?,?,?)", kind, dedupe,
+                  at, deliver, int(through_quiet))
+        with self._wake:
+            self._wake.notify_all()
+
+    def after_quiet(self, at: int) -> int:
+        """Pushes wait out the owner's quiet hours (§8.1), in his home zone; security pushes go through."""
+        q = self.view().settings.get("quiet") if self.has_genesis() else None
+        if not isinstance(q, dict) or not q.get("from") or not q.get("to"):
+            return at
+        try:
+            from zoneinfo import ZoneInfo
+            z = ZoneInfo(self.home_tz() or "UTC")
+        except Exception:
+            z = dt.timezone.utc
+        t = dt.datetime.fromtimestamp(at / 1000, z)
+        fh, fm = map(int, q["from"].split(":"))
+        th, tm = map(int, q["to"].split(":"))
+        cur = t.hour * 60 + t.minute
+        a, b = fh * 60 + fm, th * 60 + tm
+        inside = (a <= cur < b) if a < b else (cur >= a or cur < b)
+        if not inside:
+            return at
+        end = t.replace(hour=th, minute=tm, second=0, microsecond=0)
+        if end <= t:
+            end += dt.timedelta(days=1)
+        return int(end.timestamp() * 1000)
+
+    def events_after(self, cursor: int) -> list:
+        now = self.clock()
+        return [{"id": e["id"], "kind": e["kind"], "dedupe": e["dedupe"], "through_quiet": bool(e["through_quiet"])}
+                for e in self.db.q("SELECT * FROM events WHERE id > ? AND deliver_at <= ? ORDER BY id", cursor, now)]

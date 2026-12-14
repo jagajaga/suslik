@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-core's read-only view of the release store (docs/CIRCLES.md §7.4): the day signer's `days/` and desk-export's
+`release/` and `release-head/`. Every object is checked against its signer's key from the verified genesis or
+component.add records before it is used; anything that fails, is past `not_after`, or is older than the newest head
+counts as missing, so the part comes without a draft.
+
+Layout (fd-release writes it; PROTOCOL.md §9's objects, one {obj, sig, by} per file):
+  days/head.json                              the day signer's head
+  days/<person>/<YYYY-MM-DD>.json             a day row
+  days/<person>/trips/<trip>.json             a trip row (id t:<person>:<trip>)
+  days/<person>/manifest.json                 the day signer's manifest: from, to, trips (what senders take)
+  days/flags/<person>_<from>_<to>.json        a flag statement
+  release-head/head.json                      desk-export's head
+  release/<person>/manifest.json              desk-export's manifest: quotes, quote_stats (what desk-core ranks)
+  release/<person>/quotes/<sha256 of id>.json a quote row
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+
+import proto as P
+
+_SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
+
+
+def _load(path: str):
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(1 << 20)
+        return json.loads(raw)
+    except (FileNotFoundError, ValueError, OSError):
+        return None
+
+
+class ReleaseStore:
+    def __init__(self, circles_dir: str, components: dict, now_ms: int):
+        self.dir, self.components, self.now = circles_dir, components, now_ms
+        self.day_head = self._signed(os.path.join("days", "head.json"), "day-signer", "head")
+        self.export_head = self._signed(os.path.join("release-head", "head.json"), "desk-export", "head")
+
+    def _signed(self, rel: str, signer: str, kind: str):
+        s = _load(os.path.join(self.dir, rel))
+        pub = self.components.get(signer)
+        if not pub or not isinstance(s, dict) or s.get("by") != signer:
+            return None
+        obj = s.get("obj")
+        if not isinstance(obj, dict) or not P.component_verify(pub, signer, kind, obj, s.get("sig", "")):
+            return None
+        if not isinstance(obj.get("not_after"), int) or obj["not_after"] <= self.now:
+            return None
+        return s
+
+    def _fresh(self, s, head) -> bool:
+        if s is None or head is None:
+            return False
+        return s["obj"].get("export_seq", -1) >= head["obj"].get("export_seq", 0)
+
+    def day(self, person: str, date: str):
+        if not _SAFE.match(person):
+            return None
+        s = self._signed(os.path.join("days", person, f"{date}.json"), "day-signer", "row")
+        if s is None or not self._fresh(s, self.day_head):
+            return None
+        o = s["obj"]
+        if o.get("k") != "day" or o.get("person") != person or o.get("date") != date:
+            return None
+        return s
+
+    def days(self, person: str, rng: dict) -> list | None:
+        """Every day row of the range, or None if any is missing or stale."""
+        a, b = dt.date.fromisoformat(rng["from"]), dt.date.fromisoformat(rng["to"])
+        out = []
+        d = a
+        while d <= b:
+            s = self.day(person, d.isoformat())
+            if s is None:
+                return None
+            out.append(s)
+            d += dt.timedelta(days=1)
+        return out
+
+    def day_manifest(self, person: str):
+        s = self._signed(os.path.join("days", person, "manifest.json"), "day-signer", "manifest") \
+            if _SAFE.match(person) else None
+        if s is None or s["obj"].get("k") != "manifest" or s["obj"].get("person") != person \
+                or not self._fresh(s, self.day_head):
+            return None
+        return s
+
+    def trip(self, person: str, tid: str):
+        if not _SAFE.match(person) or not isinstance(tid, str) or not tid.startswith(f"t:{person}:"):
+            return None
+        name = tid.split(":", 2)[2]
+        if not _SAFE.match(name):
+            return None
+        s = self._signed(os.path.join("days", person, "trips", f"{name}.json"), "day-signer", "row")
+        if s is None or not self._fresh(s, self.day_head) or s["obj"].get("id") != tid:
+            return None
+        return s
+
+    def trips(self, person: str, rng: dict) -> list:
+        d = os.path.join(self.dir, "days", person, "trips")
+        if not _SAFE.match(person) or not os.path.isdir(d):
+            return []
+        out = []
+        for n in sorted(os.listdir(d)):
+            s = self._signed(os.path.join("days", person, "trips", n), "day-signer", "row")
+            if s is None or not self._fresh(s, self.day_head):
+                continue
+            o = s["obj"]
+            if o.get("k") == "trip" and o.get("person") == person and o.get("from", "") <= rng["to"] \
+                    and o.get("to", "") >= rng["from"]:
+                out.append(s)
+        return out
+
+    def flag(self, person: str, rng: dict):
+        s = self._signed(os.path.join("days", "flags", f"{person}_{rng['from']}_{rng['to']}.json"), "day-signer",
+                         "flags")
+        if s is None or s["obj"].get("person") != person:
+            return None
+        return s
+
+    def request_flag(self, person: str, rng: dict) -> None:
+        """Ask the day signer for a flag statement (check-in/flags/; desk-core is that directory's writer)."""
+        p = os.path.join(self.dir, "check-in", "flags", f"{person}_{rng['from']}_{rng['to']}")
+        if _SAFE.match(person) and not os.path.exists(p):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="ascii") as f:
+                f.write("")
+
+    def manifest(self, person: str):
+        s = self._signed(os.path.join("release", person, "manifest.json"), "desk-export", "manifest") \
+            if _SAFE.match(person) else None
+        if s is None or s["obj"].get("person") != person or not self._fresh(s, self.export_head):
+            return None
+        return s
+
+    def quotes(self, person: str) -> list:
+        m = self.manifest(person)
+        if m is None:
+            return []
+        out = []
+        for qid in m["obj"].get("quotes") or []:
+            name = hashlib.sha256(str(qid).encode()).hexdigest()
+            s = self._signed(os.path.join("release", person, "quotes", f"{name}.json"), "desk-export", "row")
+            if s is not None and s["obj"].get("id") == qid and s["obj"].get("person") == person \
+                    and self._fresh(s, self.export_head):
+                out.append(s)
+        return out
+
+    def heads_ok(self) -> bool:
+        return self.day_head is not None
