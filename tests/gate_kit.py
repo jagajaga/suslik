@@ -67,6 +67,18 @@ class Yes:
         return {"ok": self.ok}
 
 
+class AutoYes(Yes):
+    """The senders' `check_auto` as a stand-in: an automatic answer, rendered as `body`."""
+
+    def __init__(self, body="Free on Friday.", ok=True, auto=True):
+        super().__init__(ok)
+        self.body, self.auto = body, auto
+
+    def __call__(self, item, state, ledger, now):
+        self.calls.append((item, ledger, now))
+        return {"ok": self.ok, "auto": self.auto, "body": self.body}
+
+
 def sha(text: str) -> str:
     """A body's hash as decisions bind it: dhash({"text": T})."""
     return P.dhash({"text": text})
@@ -75,10 +87,10 @@ def sha(text: str) -> str:
 class World:
     """An owner with one invited asker ("Dana", as_dana / pe_dana), and a gate reading his circles directory."""
 
-    def __init__(self, tmp, sender=None, push_hosts=("*.push.example.test",), clock=None):
+    def __init__(self, tmp, sender=None, push_hosts=("*.push.example.test",), clock=None, components=("desk-core",)):
         self.tmp = str(tmp)
         self.circles = os.path.join(self.tmp, "circles")
-        self.owner = Owner(self.circles, components=("desk-core",))
+        self.owner = Owner(self.circles, components=components)
         self.token = os.urandom(16)
         self.owner.commit("askers", "asker.invite", "asker:as_dana",
                           {"asker": "as_dana", "person": "pe_dana", "token_sha256": hashlib.sha256(self.token).hexdigest(),
@@ -154,6 +166,41 @@ class World:
                              "sender": signed["leaves"][1], "sig": signed["sig"]},
                 "rows": rows, "manifest": {"obj": {"k": "manifest", "heads": heads}, "sig": "", "by": "desk-export"},
                 "flag": None, "parse": None, "verdict": None, "body": {"text": body_text or text}}
+
+    def switch(self, circle="ci_friends", intent="availability", on=True) -> str:
+        """The owner's `auto_switch.set` for a circle and an intent, in the release chain; returns its record hash."""
+        self.owner.commit("release", "auto_switch.set", f"auto:{circle}:{intent}",
+                          {"circle": circle, "intent": intent, "on": on})
+        return self.owner.state().records["release"][-1].hash
+
+    def moment(self, after: float | None = None) -> int:
+        """A whole minute (ms) at or after `after` (default: the gate's clock), as a digest release moment is."""
+        t = int((self.clock.t if after is None else after) * 1000)
+        return -(-t // 60_000) * 60_000
+
+    def auto(self, ask_id, switches, slot_at, person="pe_dana", ask_sha256="0" * 64, flag=False,
+             intents=("availability",), row_person=None, **extra):
+        """desk-core's automatic answer as the senders' `check_auto` reads it (frontdesk/sender.py). Its parts are
+        signed with the owner's enrolled component keys where he has them, and carry a placeholder otherwise."""
+        heads = dict(self.owner.state().heads)
+
+        def signed(k, kind, obj, by):
+            obj = {"v": 1, "k": k, **obj}
+            key = self.owner.comp_keys.get(by)
+            return {"obj": obj, "sig": P.component_sign(key, by, kind, obj) if key else "s" * 86, "by": by}
+
+        return {"type": "auto", "ask": ask_id, "switches": list(switches),
+                "rows": [signed("day", "row", {"id": f"d:{row_person or person}:2031-01-10",
+                                               "person": row_person or person, "precision": "free_busy_day",
+                                               "date": "2031-01-10", "state": "free", "segs": None,
+                                               "heads": heads}, "day-signer")],
+                "manifest": signed("manifest", "manifest", {"person": person, "heads": heads}, "day-signer"),
+                "flag": signed("flags", "flags", {"person": person, "from": "2031-01-10", "to": "2031-01-10",
+                                                  "flag": flag, "heads": heads}, "day-signer"),
+                "parse": signed("parse", "parse", {"ask_sha256": ask_sha256, "parse": {
+                    "asks": [{"intent": i, "range": None, "slot": None, "topic": None} for i in intents],
+                    "about": "owner", "lang": "en"}}, "desk-llm-proxy"),
+                "slot_at": slot_at, **extra}
 
     def narrow(self, op, body, chain="release", obj=None, key=None):
         leaf = self.owner.change(chain, op, obj or f"narrow:{op}", body)
