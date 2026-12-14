@@ -388,7 +388,7 @@ def component_verify(pub: str, component: str, kind: str, obj, sig: str) -> bool
 
 # ---------------------------------------------------------------------------------------------------- the genesis
 
-GENESIS_KEYS = {"v", "approvers", "audit_pub", "recovery_pub", "components", "blob_sha256", "ts", "hmac"}
+GENESIS_KEYS = {"v", "approvers", "audit_pub", "recovery_pub", "components", "blob_sha256", "ts", "salt", "hmac"}
 
 
 def genesis_mac(secret: bytes, bundle: dict) -> str:
@@ -396,9 +396,18 @@ def genesis_mac(secret: bytes, bundle: dict) -> str:
     return b64u(hmac.new(secret, b"suslik-genesis-v1" + dcbor(body), hashlib.sha256).digest())
 
 
+def genesis_committed(g: dict) -> dict:
+    """The genesis as everyone without its opening sees it (the asker page): `ts` and its `salt` replaced by
+    C = hex(sha256(dCBOR({salt, ts}))), so it does not say when circles was set up (PROTOCOL.md §4)."""
+    out = {k: v for k, v in g.items() if k not in ("ts", "salt")}
+    out["C"] = hx(dcbor({"salt": g["salt"], "ts": g["ts"]}))
+    return out
+
+
 def fingerprint(genesis_bytes: bytes) -> str:
-    """What the terminal, the app and an invite link show and pin: hex(sha256(anchor/genesis.cbor))."""
-    return hx(genesis_bytes)
+    """What the terminal, the app and an invite link show and pin, and the first head of every chain:
+    hex(sha256(dCBOR(the committed genesis))), never of the file, which keeps the time as its opening."""
+    return hx(dcbor(genesis_committed(dcbor_decode(genesis_bytes))))
 
 
 def short_fingerprint(fp_hex: str) -> str:
