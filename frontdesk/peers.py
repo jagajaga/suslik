@@ -9,7 +9,8 @@ Records are appended after federation acted, except a removal, which narrows: it
 desk drops the peer even while federation is down.
 
 Hooks agreed with phase 2:
-  ctx.inbound_peer(ask_id, peer_fp, group, frame, received_at)   an ask from a bound peer becomes a card; an unknown
+  ctx.inbound_peer(ask_id, peer_fp, group, frame, received_at, root_pub)
+                                                                 an ask from a bound peer becomes a card; an unknown
                                                                  or revoked root is refused (403) and dropped here
   send_answer(ctx, item)                                         desk-core calls it for a decision on a "group" ask
   ctx.peers_db_path / ctx.peers_open_dir                         this module's durable state (backed up) and its
@@ -446,7 +447,7 @@ def handle(ctx, item: dict) -> bool:
         if not ID_RE.fullmatch(str(f.get("id", ""))):
             return True
         try:
-            inbound(f["id"], fp, item.get("group"), f, item.get("received_at"))
+            inbound(f["id"], fp, item.get("group"), f, item.get("received_at"), item.get("root"))
         except HttpError as e:
             return e.status < 500                         # unknown or revoked root, a duplicate: dropped; else retry
         s.x("INSERT OR IGNORE INTO inbound (id, peer, grp, at) VALUES (?, ?, ?, ?)", f["id"], fp, item.get("group"), _now_ms())

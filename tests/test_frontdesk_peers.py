@@ -14,6 +14,7 @@ import peers
 import proto as P
 
 A = "a" * 64          # this test's peer
+ROOT_PUB = "R" * 43   # its root key as federation saw its credential name it (base64url Ed25519)
 B = "b" * 64          # another Suslik
 ASK_ID = "0123456789abcdef0123456789abcdef"
 
@@ -68,7 +69,7 @@ class FakeCtx:
 
     def __init__(self, tmp_path, hook=True):
         self.records = {"askers": [], "changes": [], "release": [], "approvers": []}
-        self.appended, self.audits, self.inbound = [], [], []
+        self.appended, self.audits, self.inbound, self.inbound_roots = [], [], [], []
         self.peers_db_path = str(tmp_path / "desk" / "peers.db")
         self.peers_open_dir = str(tmp_path / "desk-open" / "peers")
         if hook:
@@ -93,10 +94,11 @@ class FakeCtx:
     def audit(self, kind, person=None, ask=None, texts=None):
         self.audits.append((kind, person, ask, texts))
 
-    def _inbound(self, ask_id, peer_fp, group, frame, received_at):
+    def _inbound(self, ask_id, peer_fp, group, frame, received_at, root_pub=None):
         if self.inbound_error:
             raise self.inbound_error
         self.inbound.append((ask_id, peer_fp, frame["body"]["text"]))
+        self.inbound_roots.append(root_pub)
 
 
 def leaf(op, body, chain="changes", obj="x"):
@@ -224,7 +226,7 @@ def test_remove_narrows_first_even_with_federation_down(fed, ctx):
 
 
 def _item(seq, frame, fp=A):
-    return {"seq": seq, "group": "g", "peer": fp, "frame": frame, "received_at": 1}
+    return {"seq": seq, "group": "g", "peer": fp, "frame": frame, "received_at": 1, "root": ROOT_PUB}
 
 
 def test_inbound_asks_wait_for_the_hook(fed, tmp_path):
@@ -236,6 +238,7 @@ def test_inbound_asks_wait_for_the_hook(fed, tmp_path):
 def test_inbound_ask_becomes_a_card_and_is_acknowledged(fed, ctx):
     fed.inbox = [_item(1, {"type": "ask", "id": ASK_ID, "body": {"text": "Free on Friday?"}})]
     assert peers.poll_once(ctx) == 1 and fed.acked == 1 and ctx.inbound == [(ASK_ID, A, "Free on Friday?")]
+    assert ctx.inbound_roots == [ROOT_PUB]           # for desk-core's co-signature check against the pinned root
     assert peers.store(ctx).cursor() == 1
 
 

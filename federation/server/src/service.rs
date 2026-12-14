@@ -760,15 +760,22 @@ impl Fed {
         Ok(())
     }
 
-    /// desk-core's `receive()`: inbound, authenticated, co-signature attached, already held.
+    /// desk-core's `receive()`: inbound, authenticated, co-signature attached, already held. Each item names the
+    /// peer's root key as its credential did (`root`, base64url Ed25519: desk-core checks the co-signature against
+    /// it and the root it pinned) and when it arrived (`received_at`, ms).
     pub fn receive(&self, after: i64) -> Result<Value, Error> {
         let db = self.db.lock().map_err(|_| Error::Store("poisoned".into()))?;
-        let mut s = db.conn.prepare("SELECT seq, gid, peer_fp, frame, received_at FROM inbox WHERE seq > ?1 ORDER BY seq LIMIT 100")?;
+        let mut s = db.conn.prepare(
+            "SELECT i.seq, i.gid, i.peer_fp, i.frame, i.received_at, p.root FROM inbox i \
+             LEFT JOIN peers p ON p.fp = i.peer_fp WHERE i.seq > ?1 ORDER BY i.seq LIMIT 100",
+        )?;
         let items = s
             .query_map(params![after], |r| {
                 let fb: Vec<u8> = r.get(3)?;
+                let root: Option<Vec<u8>> = r.get(5)?;
                 Ok(json!({"seq": r.get::<_, i64>(0)?, "group": b64(&r.get::<_, Vec<u8>>(1)?), "peer": r.get::<_, String>(2)?,
-                          "frame": dcbor::decode(&fb).unwrap_or(Value::Null), "received_at": r.get::<_, i64>(4)?}))
+                          "frame": dcbor::decode(&fb).unwrap_or(Value::Null),
+                          "received_at": r.get::<_, i64>(4)? * 1000, "root": root.as_deref().map(b64)}))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         let next = items.last().and_then(|i| i["seq"].as_i64()).unwrap_or(after);
