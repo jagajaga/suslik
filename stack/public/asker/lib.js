@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// The asker page's checks (frontdesk/PROTOCOL.md): deterministic CBOR, SHA-256 and P-256 through WebCrypto, the Merkle
+// path, the owner's signature over a page leaf, the approver chain replayed from the genesis the invite link pins,
+// the canonical ask, the WebAuthn challenge and the confirmation code. No I/O, no DOM: the same file runs in the
+// browser and under node's test runner against frontdesk/vectors/*.json.
+
+const enc = new TextEncoder();
+const subtle = globalThis.crypto.subtle;
+export const MAX_INT = 2 ** 53 - 1;
+export const MERKLE_DEPTH = 8;
+
+export class ProtoError extends Error {}
+
+// ── text encodings ──
+const B64U = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+export function b64u(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    const chars = [n >> 18, (n >> 12) & 63, (n >> 6) & 63, n & 63].map((x) => B64U[x]);
+    s += chars.slice(0, bytes.length - i >= 3 ? 4 : bytes.length - i + 1).join("");
+  }
+  return s;
+}
+
+export function unb64u(s) {
+  if (typeof s !== "string" || s.length % 4 === 1) throw new ProtoError("not base64url");
+  const out = [];
+  let bits = 0, acc = 0;
+  for (const c of s) {
+    const v = B64U.indexOf(c);
+    if (v < 0) throw new ProtoError("not base64url");
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((acc >> bits) & 255);
+    }
+  }
+  const bytes = Uint8Array.from(out);
+  if (b64u(bytes) !== s) throw new ProtoError("not canonical base64url");
+  return bytes;
+}
+
+export function hex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function unhex32(s) {
+  if (typeof s !== "string" || !/^[0-9a-f]{64}$/.test(s)) throw new ProtoError("not a 32-byte lowercase hex hash");
+  return Uint8Array.from(s.match(/../g), (h) => parseInt(h, 16));
+}
+
+export function concat(...parts) {
+  const n = parts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(n);
+  let i = 0;
+  for (const p of parts) {
+    out.set(p, i);
+    i += p.length;
+  }
+  return out;
+}
+
+export function utf8(s) {
+  return enc.encode(s);
+}
+
+// ── deterministic CBOR (RFC 8949 §4.2.1) of a JSON value ──
+function head(major, n) {
+  if (n < 24) return Uint8Array.of((major << 5) | n);
+  if (n < 0x100) return Uint8Array.of((major << 5) | 24, n);
+  if (n < 0x10000) return Uint8Array.of((major << 5) | 25, n >> 8, n & 255);
+  if (n < 0x100000000) return Uint8Array.of((major << 5) | 26, n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255);
+  const b = new Uint8Array(9);
+  b[0] = (major << 5) | 27;
+  let x = BigInt(n);
+  for (let i = 8; i >= 1; i--) {
+    b[i] = Number(x & 255n);
+    x >>= 8n;
+  }
+  return b;
+}
+
+function cmpBytes(a, b) {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+
+export function dcbor(v) {
+  if (v === null) return Uint8Array.of(0xf6);
+  if (v === true) return Uint8Array.of(0xf5);
+  if (v === false) return Uint8Array.of(0xf4);
+  if (typeof v === "number") {
+    if (!Number.isInteger(v) || Math.abs(v) > MAX_INT) throw new ProtoError("not an integer in range");
+    return v >= 0 ? head(0, v) : head(1, -1 - v);
+  }
+  if (typeof v === "string") {
+    const b = utf8(v);
+    return concat(head(3, b.length), b);
+  }
+  if (Array.isArray(v)) return concat(head(4, v.length), ...v.map(dcbor));
+  if (typeof v === "object") {
+    const items = Object.entries(v).map(([k, x]) => [dcbor(k), dcbor(x)]);
+    items.sort((a, b) => cmpBytes(a[0], b[0]));
+    return concat(head(5, items.length), ...items.flat());
+  }
+  throw new ProtoError("not a JSON value");
+}
+
+export function dcborDecode(b) {
+  const dec = new TextDecoder("utf-8", { fatal: true });
+  function one(i, depth) {
+    if (depth > 64) throw new ProtoError("nested too deep");
+    if (i >= b.length) throw new ProtoError("truncated");
+    const major = b[i] >> 5, info = b[i] & 31;
+    i += 1;
+    if (major === 7) {
+      if (info === 20) return [false, i];
+      if (info === 21) return [true, i];
+      if (info === 22) return [null, i];
+      throw new ProtoError("unsupported simple value");
+    }
+    let n;
+    if (info < 24) n = info;
+    else if (info >= 24 && info <= 27) {
+      const size = 1 << (info - 24);
+      if (i + size > b.length) throw new ProtoError("truncated");
+      let x = 0n;
+      for (let k = 0; k < size; k++) x = (x << 8n) | BigInt(b[i + k]);
+      if (x > BigInt(MAX_INT) + 1n) throw new ProtoError("integer out of range");
+      n = Number(x);
+      i += size;
+    } else throw new ProtoError("indefinite length");
+    if (major === 0) return [n, i];
+    if (major === 1) return [-1 - n, i];
+    if (major === 3) {
+      if (i + n > b.length) throw new ProtoError("truncated");
+      return [dec.decode(b.subarray(i, i + n)), i + n];
+    }
+    if (major === 4) {
+      const out = [];
+      for (let k = 0; k < n; k++) {
+        let x;
+        [x, i] = one(i, depth + 1);
+        out.push(x);
+      }
+      return [out, i];
+    }
+    if (major === 5) {
+      const out = {};
+      for (let k = 0; k < n; k++) {
+        let key, x;
+        [key, i] = one(i, depth + 1);
+        if (typeof key !== "string" || Object.hasOwn(out, key)) throw new ProtoError("bad map key");
+        [x, i] = one(i, depth + 1);
+        out[key] = x;
+      }
+      return [out, i];
+    }
+    throw new ProtoError("byte strings and tags are not used");
+  }
+  const [v, end] = one(0, 0);
+  if (end !== b.length) throw new ProtoError("trailing bytes");
+  if (cmpBytes(dcbor(v), b) !== 0) throw new ProtoError("not deterministic CBOR");
+  return v;
+}
+
+// ── hashes and signatures ──
+export async function sha256(bytes) {
+  return new Uint8Array(await subtle.digest("SHA-256", bytes));
+}
+
+export async function dhash(v) {
+  return hex(await sha256(dcbor(v)));
+}
+
+export async function keyId(pub) {
+  return hex(await sha256(unb64u(pub))).slice(0, 32);
+}
+
+export async function verifyRaw(pub, msg, sig) {
+  try {
+    const raw = unb64u(pub);
+    const s = unb64u(sig);
+    if (raw.length !== 65 || raw[0] !== 4 || s.length !== 64) return false;
+    const key = await subtle.importKey("raw", raw, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    return await subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, s, msg);
+  } catch {
+    return false;
+  }
+}
+
+const LEAF_TYPES = new Set(["change", "decision.page", "decision.sender", "text"]);
+
+export async function leafHash(leaf) {
+  if (!leaf || typeof leaf !== "object" || !LEAF_TYPES.has(leaf.t) || typeof leaf.salt !== "string")
+    throw new ProtoError("not a typed, salted leaf");
+  if (unb64u(leaf.salt).length !== 16) throw new ProtoError("a leaf's salt is 128 bits");
+  return sha256(concat(Uint8Array.of(0), dcbor(leaf)));
+}
+
+export async function merkleRootFrom(leafH, index, path) {
+  if (!Number.isInteger(index) || index < 0 || index >= 1 << MERKLE_DEPTH || !Array.isArray(path) ||
+      path.length !== MERKLE_DEPTH) throw new ProtoError("a path has exactly 8 hashes");
+  let h = leafH;
+  for (const sib of path) {
+    const s = unhex32(sib);
+    h = await sha256(concat(Uint8Array.of(1), index & 1 ? s : h, index & 1 ? h : s));
+    index >>= 1;
+  }
+  return h;
+}
+
+export function labelFor(op) {
+  return utf8(op === "asks.decide" ? "suslik-decide-v1" : "suslik-change-v1");
+}
+
+/** C = sha256(dcbor(env without heads.approvers)). */
+export async function commitment(env) {
+  const c = { ...env, heads: Object.fromEntries(Object.entries(env.heads).filter(([k]) => k !== "approvers")) };
+  return sha256(dcbor(c));
+}
+
+/** The page's own check of a page form {C, key, op, heads_approvers, leaf, index, path, sig} against a public key. */
+export async function verifyPageForm(pf, pub) {
+  try {
+    const root = await merkleRootFrom(await leafHash(pf.leaf), pf.index, pf.path);
+    const msg = concat(labelFor(pf.op), unhex32(pf.C), unhex32(pf.heads_approvers), root);
+    return await verifyRaw(pub, msg, pf.sig);
+  } catch {
+    return false;
+  }
+}
+
+// ── the approver chain, replayed from the pinned genesis ──
+const RECOVERY_DELAY_MS = 24 * 3600 * 1000;
+
+/** Replays the approvers chain: genesis bytes plus the records' bytes (base64url). Throws ProtoError on anything
+ *  that does not verify. Returns {fingerprint, approvers: {key: {pub, kind, added, revokedAt}}, positions, head,
+ *  seq}. A revocation anywhere in it counts against a key (the page refuses keys revoked anywhere it has seen). */
+export async function replayApprovers(genesisBytes, recordsB64u) {
+  const g = dcborDecode(genesisBytes);
+  if (!g || g.v !== 1 || !Array.isArray(g.approvers)) throw new ProtoError("the genesis has the wrong fields");
+  const fingerprint = hex(await sha256(genesisBytes));
+  const approvers = {};
+  for (const a of g.approvers) {
+    if (!a || (a.kind !== "hardware" && a.kind !== "recovery") || (await keyId(a.pub)) !== a.key)
+      throw new ProtoError("an approver's key id does not match its key");
+    approvers[a.key] = { pub: a.pub, kind: a.kind, added: 0, revokedAt: null };
+  }
+  const positions = { [fingerprint]: 0 };
+  let head = fingerprint;
+  const ctrs = {};
+  const versions = {};
+  const pending = [];
+  let seq = 0;
+  for (const rb of recordsB64u) {
+    const raw = unb64u(rb);
+    const r = dcborDecode(raw);
+    seq += 1;
+    if (!r || r.v !== 1 || r.chain !== "approvers" || r.seq !== seq || r.prev !== head)
+      throw new ProtoError(`approvers #${seq} is out of place`);
+    const leaf = r.leaf, env = r.env;
+    if (!leaf || leaf.t !== "change" || leaf.chain !== "approvers" || typeof leaf.body !== "object")
+      throw new ProtoError(`approvers #${seq} is not an approvers change`);
+    const ap = positions[env?.heads?.approvers];
+    if (ap === undefined) throw new ProtoError(`approvers #${seq} was signed against an unknown head`);
+    const signer = approvers[env.key];
+    if (!signer || signer.added > ap || (signer.revokedAt !== null && signer.revokedAt <= ap))
+      throw new ProtoError(`approvers #${seq} is not signed by a valid approver`);
+    const root = await merkleRootFrom(await leafHash(leaf), r.index, r.path);
+    const msg = concat(labelFor(env.op), await commitment(env), unhex32(env.heads.approvers), root);
+    if (!(await verifyRaw(signer.pub, msg, r.sig))) throw new ProtoError(`approvers #${seq}: bad signature`);
+    const c = hex(await commitment(env));
+    ctrs[env.key] ??= {};
+    if (ctrs[env.key][env.ctr] !== undefined && ctrs[env.key][env.ctr] !== c)
+      throw new ProtoError(`approvers #${seq} reuses a counter`);
+    ctrs[env.key][env.ctr] = c;
+    if (leaf.base_version !== (versions[leaf.obj] ?? 0)) throw new ProtoError(`approvers #${seq} is stale`);
+    versions[leaf.obj] = leaf.base_version + 1;
+    const b = leaf.body;
+    if (leaf.op === "approver.add") {
+      if (b.kind !== "hardware" || (await keyId(b.pub)) !== b.key || approvers[b.key])
+        throw new ProtoError(`approvers #${seq}: a bad approver.add`);
+      approvers[b.key] = { pub: b.pub, kind: "hardware", added: seq, revokedAt: null };
+    } else if (leaf.op === "approver.revoke") {
+      const t = approvers[b.key];
+      if (!t || t.revokedAt !== null || t.kind === "recovery") throw new ProtoError(`approvers #${seq}: a bad revoke`);
+      t.revokedAt = seq;
+    } else if (leaf.op === "recovery.rotate") {
+      if (signer.kind !== "recovery") throw new ProtoError(`approvers #${seq}: a rotation needs the recovery key`);
+      pending.push({ seq, at: env.ts + RECOVERY_DELAY_MS, old: env.key, nu: b.new, cancelled: false });
+    } else if (leaf.op === "recovery.cancel") {
+      const p = pending.find((x) => x.seq === b.seq);
+      if (!p || signer.kind !== "hardware") throw new ProtoError(`approvers #${seq}: a bad cancel`);
+      p.cancelled = true;
+    } else if (leaf.op !== "component.add") {
+      throw new ProtoError(`approvers #${seq}: ${leaf.op} does not belong here`);
+    }
+    head = hex(await sha256(raw));
+    positions[head] = seq;
+  }
+  const now = Date.now();
+  for (const p of pending) {
+    if (p.cancelled || p.at > now) continue;
+    if (approvers[p.old] && approvers[p.old].revokedAt === null) approvers[p.old].revokedAt = p.seq;
+    approvers[p.nu.key] = { pub: p.nu.pub, kind: "recovery", added: p.seq, revokedAt: null };
+  }
+  return { fingerprint, approvers, positions, head, seq };
+}
+
+/** An owner-signed page form, checked against the replayed chain: the head it was signed on is in the chain, the key
+ *  was valid there, it is revoked nowhere in the chain (nor on the direct path, `revoked`), and the signature holds. */
+export async function verifyOwnerSigned(pf, chain, revoked = new Set()) {
+  if (!pf || typeof pf !== "object") return "missing";
+  const at = chain.positions[pf.heads_approvers];
+  if (at === undefined) return "head";
+  const a = chain.approvers[pf.key];
+  if (!a || a.added > at) return "key";
+  if (a.revokedAt !== null || revoked.has(pf.key)) return "revoked";
+  if (!(await verifyPageForm(pf, a.pub))) return "signature";
+  return "";
+}
+
+/** Approver revocations posted on the direct path, which desk-gate serves beside the chain: each must itself be
+ *  signed by a valid approver of the chain. Returns the set of revoked key ids. */
+export async function directRevocations(narrowed, chain) {
+  const out = new Set();
+  for (const pf of narrowed || []) {
+    if (pf?.leaf?.op === "approver.revoke" && (await verifyOwnerSigned(pf, chain)) === "")
+      out.add(pf.leaf.body?.key);
+  }
+  return out;
+}
+
+/** An answer {C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body: {text}} for this page's ask.
+ *  Returns "" when it verifies, or a short reason. `minSeq` is the highest approvers position this browser has seen:
+ *  a chain served shorter than that (revocations cut off) fails. */
+export async function verifyAnswer(ans, { chain, askSha256, asker, minSeq = 0, revoked = new Set() }) {
+  if (!ans || ans.op !== "asks.decide" || ans.leaf?.t !== "decision.page") return "shape";
+  if (chain.seq < minSeq) return "chain cut";
+  const l = ans.leaf;
+  if (l.ask_sha256 !== askSha256) return "another ask";
+  if (l.to?.channel !== "link" || l.to?.asker !== asker) return "another asker";
+  if (l.heads_approvers !== ans.heads_approvers) return "head";
+  if (typeof ans.body?.text !== "string" || (await dhash({ text: ans.body.text })) !== l.body_sha256) return "body";
+  return verifyOwnerSigned(ans, chain, revoked);
+}
+
+// ── asks, passkeys, the confirmation code ──
+export async function askSha256(ask) {
+  const keys = Object.keys(ask).sort().join(",");
+  if (keys !== "lang,owner_only,text,tz" || typeof ask.owner_only !== "boolean")
+    throw new ProtoError("an ask is exactly {text, owner_only, lang, tz}");
+  if (ask.text.normalize("NFC") !== ask.text) throw new ProtoError("the question is not NFC");
+  return dhash(ask);
+}
+
+export async function webauthnChallenge(gateNonce, ts, askHex) {
+  const n = unb64u(gateNonce);
+  if (n.length !== 16) throw new ProtoError("the gate's nonce is 128 bits");
+  const t = new Uint8Array(8);
+  let x = BigInt(ts);
+  for (let i = 7; i >= 0; i--) {
+    t[i] = Number(x & 255n);
+    x >>= 8n;
+  }
+  return sha256(concat(n, t, unhex32(askHex)));
+}
+
+export async function confirmationCode(credPubSec1, askerId, nonceB64u) {
+  const nonce = unb64u(nonceB64u);
+  if (nonce.length !== 8) throw new ProtoError("the confirmation nonce is 64 bits");
+  const d = await sha256(concat(credPubSec1, utf8(askerId), nonce));
+  let x = 0n;
+  for (let i = 0; i < 8; i++) x = (x << 8n) | BigInt(d[i]);
+  return (x % 1000000n).toString().padStart(6, "0");
+}
+
+/** The SEC1 point of an ES256 credential from the SPKI DER the browser gives (getPublicKey()): its last 65 bytes. */
+export function sec1FromSpki(spki) {
+  const b = new Uint8Array(spki);
+  const p = b.subarray(b.length - 65);
+  if (b.length !== 91 || p[0] !== 4) throw new ProtoError("not a P-256 public key");
+  return Uint8Array.from(p);
+}
+
+/** The invite link's fragment: #i=<asker id>&t=<token, base64url>&f=<fingerprint, hex> (PROTOCOL.md §13). */
+export function parseInvite(fragment) {
+  const p = new URLSearchParams(String(fragment || "").replace(/^#/, ""));
+  const i = p.get("i"), t = p.get("t"), f = p.get("f");
+  if (!i || !/^[A-Za-z0-9_\-:.]{1,80}$/.test(i) || !t || !f || !/^[0-9a-f]{64}$/.test(f)) return null;
+  try {
+    if (unb64u(t).length !== 16) return null;
+  } catch {
+    return null;
+  }
+  return { asker: i, token: t, fingerprint: f };
+}

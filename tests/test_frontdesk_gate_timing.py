@@ -13,6 +13,7 @@ import os
 import random
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -132,16 +133,9 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
 
     jobs = [(c, i) for c in CATEGORIES for i in range(n)]
     random.shuffle(jobs)
-    sem = threading.Semaphore(48)
-
-    def run(job):
-        with sem:
-            one(*job)
-    threads = [threading.Thread(target=run, args=(j,)) for j in jobs]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    with ThreadPoolExecutor(48) as pool:
+        for f in [pool.submit(one, *j) for j in jobs]:
+            f.result()
     srv.shutdown()
     srv.server_close()
     w.gate.stop.set()

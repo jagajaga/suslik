@@ -175,6 +175,7 @@ class View:
     revoked_askers: set = field(default_factory=set)
     revoked_creds: set = field(default_factory=set)    # credential key hashes
     known_creds: dict = field(default_factory=dict)    # cred key hash -> asker (pending or confirmed)
+    confirmed: set = field(default_factory=set)        # cred key hashes the owner confirmed
     pending_askers: set = field(default_factory=set)   # askers with a registered device (their invite is used)
     words: list = field(default_factory=list)          # page forms of owner.name and wording.set
     lifted: set = field(default_factory=set)           # leaf hashes of narrowings an in-chain lift.stop names
@@ -203,6 +204,8 @@ def fold(st: CH.State) -> View:
         elif op in ("asker.pending", "asker.confirm"):
             if isinstance(cred, str):
                 v.known_creds[cred] = asker
+                if op == "asker.confirm":
+                    v.confirmed.add(cred)
             v.pending_askers.add(asker)
         elif op == "asker.nonce":
             if isinstance(cred, str) and isinstance(b.get("nonce"), str):
@@ -1070,7 +1073,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"nonce": g.nonce_for(sess)})
             return 200
         if route == "/v1/session":
-            self._send(200, {"asker": sess["asker"], "cred": sess["cred"]})
+            v = g.view()
+            device = "confirmed" if sess["cred"] in v.confirmed else \
+                "pending" if v.known_creds.get(sess["cred"]) == sess["asker"] else "registered"
+            self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device})
             return 200
         self._not_found()
         return 404

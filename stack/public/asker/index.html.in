@@ -1,0 +1,73 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- The asker page (the circles design, §9.1). Static and hash-pinned: the scripts and the style carry their
+     sha-256 (scripts/asker_page.py writes this file from index.html.in and checks it). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Ask</title>
+<link rel="stylesheet" href="/style.css" integrity="@style.css@">
+<script type="module" src="/lib.js" integrity="@lib.js@"></script>
+<script type="module" src="/words.js" integrity="@words.js@"></script>
+<script type="module" src="/app.js" integrity="@app.js@"></script>
+</head>
+<body>
+<main>
+  <h1 data-w="intro"></h1>
+
+  <section id="message" class="card notice" hidden><p></p></section>
+  <section id="holding" class="card" hidden><p></p></section>
+
+  <section id="reset" class="card notice" hidden>
+    <p data-w="reset"></p>
+    <button id="reset-go" type="button" data-w="reset_go"></button>
+  </section>
+
+  <section id="newdevice" class="card notice" hidden><p data-w="new_device"></p></section>
+
+  <section id="nopasskey" class="card notice" hidden>
+    <p data-w="no_passkeys"></p>
+    <p data-w="open_browser"></p>
+    <p><a id="android" hidden data-w="open_android"></a></p>
+  </section>
+
+  <section id="signin" class="card" hidden>
+    <p id="create-why" class="muted" data-w="create_why"></p>
+    <div class="row">
+      <button id="create" type="button" data-w="create_passkey"></button>
+      <button id="login" type="button" data-w="sign_in"></button>
+    </div>
+  </section>
+
+  <section id="device" class="card notice" hidden>
+    <p></p>
+    <div id="code" class="code" hidden></div>
+    <p id="code-why" class="muted" hidden></p>
+  </section>
+
+  <section id="ask" class="card" hidden>
+    <textarea id="question" rows="4" aria-label="question"></textarea>
+    <div class="row">
+      <label class="check"><input id="no-ai" type="checkbox"><span data-w="no_ai"></span></label>
+      <span id="counter" class="muted"></span>
+    </div>
+    <p class="muted" data-w="ai_note"></p>
+    <p class="muted" data-w="tz_note"></p>
+    <p class="muted" data-w="record_note"></p>
+    <div class="row"><span></span><button id="send" type="button" data-w="send"></button></div>
+  </section>
+
+  <section id="notify-box" class="card notify" hidden>
+    <p id="notify-state" class="muted" hidden></p>
+    <button id="notify" class="quiet" type="button" data-w="notify"></button>
+  </section>
+
+  <div id="history" hidden>
+    <h2 data-w="history"></h2>
+    <div id="asks"></div>
+  </div>
+</main>
+</body>
+</html>
