@@ -19,7 +19,7 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use suslik_fedproto::approval::Approval;
+use suslik_fedproto::approval::{check_decision_shape, Approval, DECIDE_OPS};
 use suslik_fedproto::chains;
 use suslik_fedproto::crypto::{b64, ed25519_verify, h, root_fingerprint, unb64};
 use suslik_fedproto::frame::{Frame, Kind};
@@ -308,7 +308,7 @@ impl Signer {
                 }
             }
             Kind::Answer => {
-                let (a, st) = self.approved(approval, &["asks.decide"])?;
+                let (a, st) = self.approved(approval, &DECIDE_OPS)?;
                 if a.leaves.len() != 2 || a.leaf_of_type("decision.page").is_none() {
                     return no("an answer comes with exactly its decision's two leaves");
                 }
@@ -325,7 +325,8 @@ impl Signer {
                 if leaf.get("do").and_then(Value::as_str) != Some("send") {
                     return no("the decision does not send");
                 }
-                // interim (phase 2's renderer not ported yet): owner-written bodies only
+                // interim (phase 2's renderer not ported yet): owner-written bodies only, and so one card signed alone
+                // (asks.decide1), which the one-use nonce above keeps to this one answer
                 if leaf.get("kind").and_then(Value::as_str) != Some("owner") {
                     return no("only owner-written answers are co-signed until the template renderer is ported");
                 }
@@ -335,6 +336,13 @@ impl Signer {
                     return no("body is not the one the owner signed");
                 }
                 self.check_verdict(&st, leaf, req.get("verdict"), &body_hash)?;
+                // the verdict's class is draft-check's, verified above
+                let sender_index = a.leaf_of_type("decision.sender").map(|l| l.index).unwrap_or(u32::MAX);
+                let class = req.get("verdict").and_then(|v| v.get("obj")).and_then(|o| o.get("class")).and_then(Value::as_str);
+                if let Err(code) = check_decision_shape(a.op(), page.index, sender_index, leaf, class) {
+                    return no(format!("the decision's envelope does not allow it ({code}): an owner-written body, a held \
+                                       verdict's second step and a flagged card are signed on one card alone (asks.decide1)"));
+                }
                 // the inbound ask: its co-signature by the peer's root, bound to this answer by ask_sha256
                 let inbound = req.get("inbound").ok_or(Refusal("inbound ask".into()))?;
                 let peer_root: [u8; 32] = inbound
@@ -409,6 +417,7 @@ impl Signer {
         }
         match obj.get("class").and_then(Value::as_str) {
             Some("proceed") => Ok(()),
+            // and only on one card signed alone: check_decision_shape has held the op to asks.decide1 for it
             Some("held") if leaf.get("second") == Some(&json!(true)) => Ok(()),
             Some("held") => no("a held verdict needs the owner's second confirmation"),
             _ => no("draft-check could not check this body"),

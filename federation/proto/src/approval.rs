@@ -40,8 +40,14 @@ pub enum ApprovalError {
 
 use ApprovalError::Malformed;
 
+/// A batch of cards' decisions: decision leaves only (frontdesk/proto.py DECIDE_BATCH).
+pub const DECIDE_BATCH: &str = "asks.decide";
+/// One card's decision, alone under its envelope: page leaf 0, sender leaf 1 (frontdesk/proto.py DECIDE_ONE).
+pub const DECIDE_ONE: &str = "asks.decide1";
+pub const DECIDE_OPS: [&str; 2] = [DECIDE_BATCH, DECIDE_ONE];
+
 pub fn label_for(op: &str) -> &'static [u8] {
-    if op == "asks.decide" {
+    if DECIDE_OPS.contains(&op) {
         b"suslik-decide-v1"
     } else {
         b"suslik-change-v1"
@@ -116,6 +122,31 @@ pub fn merkle_root_from(leaf_h: [u8; 32], index: u32, path: &[[u8; 32]]) -> Resu
         i >>= 1;
     }
     Ok(cur)
+}
+
+/// What a decision may carry under its op, as frontdesk/sender.py `_check` and `_check_verdict` hold it; the error is
+/// sender.py's refusal code. An owner-written body, and a held verdict's second step, are valid only on one card
+/// signed alone (`asks.decide1`, page leaf 0, sender leaf 1); `failed`, or no class, is never sent.
+pub fn check_decision_shape(op: &str, page_index: u32, sender_index: u32, sender: &Value, verdict_class: Option<&str>)
+    -> Result<(), &'static str> {
+    if !DECIDE_OPS.contains(&op) {
+        return Err("wrong_op");
+    }
+    let single = op == DECIDE_ONE;
+    if single && (page_index != 0 || sender_index != 1) {
+        return Err("not_alone");
+    }
+    if sender.get("kind").and_then(Value::as_str) == Some("owner") && !single {
+        return Err("not_alone");
+    }
+    if sender.get("flagged") == Some(&Value::Bool(true)) && !single {
+        return Err("flagged");
+    }
+    match verdict_class {
+        Some("proceed") => Ok(()),
+        Some("held") if sender.get("second") == Some(&Value::Bool(true)) && single => Ok(()),
+        _ => Err("held"),
+    }
 }
 
 pub fn signed_message(env: &Map<String, Value>, root: &[u8; 32]) -> Result<Vec<u8>, ApprovalError> {
@@ -329,6 +360,35 @@ mod tests {
                 v[k] = x.clone();
             }
         }
+    }
+
+    /// frontdesk/vectors/sender-checks.json's op cases, as check_decision_shape sees them: (op, page index, sender
+    /// index, sender leaf, verdict class) → sender.py's code.
+    #[test]
+    fn one_card_alone_and_a_batch_hold_what_sender_py_holds() {
+        let owner = json!({"kind": "owner"});
+        let tpl = json!({"kind": "template"});
+        let second = |k: &str| json!({"kind": k, "second": true});
+        let cases: [(&str, u32, u32, Value, Option<&str>, Result<(), &str>); 13] = [
+            ("asks.decide1", 0, 1, owner.clone(), Some("proceed"), Ok(())),       // an owner body with its verdict
+            ("asks.decide", 0, 1, owner.clone(), Some("proceed"), Err("not_alone")), // an owner body in a batch's envelope
+            ("asks.decide1", 0, 1, owner.clone(), Some("held"), Err("held")),     // held, without the second step
+            ("asks.decide1", 0, 1, second("template"), Some("held"), Ok(())),    // a held added sentence, second step
+            ("asks.decide", 2, 3, second("template"), Some("held"), Err("held")), // the same in a batch
+            ("asks.decide", 2, 3, tpl.clone(), Some("proceed"), Ok(())),          // a batch's second card
+            ("asks.decide1", 1, 0, owner.clone(), Some("proceed"), Err("not_alone")), // one card, leaves swapped
+            ("asks.decide1", 0, 2, tpl.clone(), Some("proceed"), Err("not_alone")),   // one card, another leaf beside it
+            ("asks.decide1", 0, 1, second("owner"), Some("failed"), Err("held")),  // failed is never sent
+            ("asks.decide1", 0, 1, owner.clone(), None, Err("held")),
+            ("asks.decide", 0, 1, json!({"kind": "template", "flagged": true}), Some("proceed"), Err("flagged")),
+            ("asks.decide1", 0, 1, json!({"kind": "template", "flagged": true}), Some("proceed"), Ok(())),
+            ("peer.ask", 0, 1, owner.clone(), Some("proceed"), Err("wrong_op")),
+        ];
+        for (op, pi, si, snd, class, want) in cases {
+            assert_eq!(check_decision_shape(op, pi, si, &snd, class), want, "{op} {pi} {si} {snd} {class:?}");
+        }
+        assert_eq!(label_for(DECIDE_ONE), b"suslik-decide-v1");
+        assert_eq!(label_for(DECIDE_BATCH), b"suslik-decide-v1");
     }
 
     #[test]

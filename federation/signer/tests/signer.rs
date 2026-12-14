@@ -186,6 +186,14 @@ fn answer_decision(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str
 }
 
 fn answer_decision_to(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: Value) -> (Value, Value) {
+    answer_decision_as(k, ask, answer, verdict_class, to, "asks.decide1", false, false)
+}
+
+/// The decision under `op`: page leaf 0 and sender leaf 1, or the other way round (`sender_first`); `second` is the
+/// owner's second step on a held verdict.
+#[allow(clippy::too_many_arguments)]
+fn answer_decision_as(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: Value, op: &str, sender_first: bool,
+                      second: bool) -> (Value, Value) {
     let body_sha = hex::encode(h(&[&dcbor::encode(&answer.body).unwrap()]));
     let ask_sha = hex::encode(h(&[&ask.encode()]));
     let vobj = json!({"v": 1, "k": "verdict", "body_sha256": body_sha, "class": verdict_class, "detail": "", "at": 1});
@@ -199,9 +207,13 @@ fn answer_decision_to(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &
                         "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
                         "preview_sha256": body_sha, "page_leaf": hex::encode(leaf_hash(&page).unwrap()),
                         "body": answer.body, "check": hex::encode(h(&[&venc]))});
-    let w = k.w.sign_leaves("asks.decide", &[sender, page]);
+    let mut sender = sender;
+    if second {
+        sender["second"] = json!(true);
+    }
+    let (w, si, pi) = if sender_first { (k.w.sign_leaves(op, &[sender, page]), 0, 1) } else { (k.w.sign_leaves(op, &[page, sender]), 1, 0) };
     // as desk-core's outbound item carries it
-    let d = json!({"env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]});
+    let d = json!({"env": w["env"], "sender": w["leaves"][si], "page": w["leaves"][pi], "sig": w["sig"]});
     (d, verdict)
 }
 
@@ -258,6 +270,25 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
         let d8 = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
         assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d8, &ask))).contains("recipient"), "{to}");
     }
+
+    // asks.decide1 (frontdesk/sender.py, frontdesk/vectors/sender-checks.json): an owner-written body, and a held
+    // verdict's second step, only on one card signed alone, page leaf 0 and sender leaf 1; `failed` never
+    let to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana"});
+    let held2 = answer_decision_as(&mut k, &ask, &answer, "held", to.clone(), "asks.decide1", false, true);
+    assert!(k.s.handle(&answer_req(&k, &group, &answer, held2, &ask)).is_ok(), "a held body with the second step, alone");
+    for (class, op, sender_first, second, why) in [
+        ("proceed", "asks.decide", false, false, "not_alone"),
+        ("held", "asks.decide", false, true, "not_alone"),
+        ("proceed", "asks.decide1", true, false, "not_alone"),
+        ("failed", "asks.decide1", false, true, "held"),
+    ] {
+        let d9 = answer_decision_as(&mut k, &ask, &answer, class, to.clone(), op, sender_first, second);
+        let r = refused(k.s.handle(&answer_req(&k, &group, &answer, d9, &ask)));
+        assert!(r.contains(why) || (class == "failed" && r.contains("could not check")), "{class} {op} {sender_first}: {r}");
+    }
+    // the batch op's own refusal, whatever else is right
+    let batch = answer_decision_as(&mut k, &ask, &answer, "proceed", to.clone(), "asks.decide", false, false);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, batch, &ask))).contains("asks.decide1"));
 
     // a body desk-core changed after the owner signed
     let d5 = answer_decision(&mut k, &ask, &answer, "proceed");
