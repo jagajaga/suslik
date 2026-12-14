@@ -1284,6 +1284,14 @@ def test_the_card_and_digest_words_read_as_agreed():
         "Вход отклонён: возможно, этот ключ доступа скопирован",
         "На этом устройстве уже открыто другое приглашение. Чтобы открыть эту ссылку, сначала выйдите.", "Выйти",
         "Вас пригласили задавать здесь вопросы.", "Войдите, чтобы задать вопрос.", "Пригласить заново"]
+    # the approving devices' rows (GET /v1/approvers `state`); {date} is the app's, from provisional_until and the
+    # pending revocation's effective_at
+    assert [core[lang][k] for lang in ("en", "ru") for k in ("line.approver.provisional",
+                                                             "line.approver.suspended")] == [
+        "Added with the recovery code: can't remove other devices until {date}",
+        "Suspended until {date}: a recovery is removing it",
+        "Добавлено по коду восстановления: до {date} не может удалять другие устройства",
+        "Приостановлено до {date}: его удаляют по коду восстановления"]
 
 
 def test_no_automatic_answer_goes_to_a_suspended_asker(kit):

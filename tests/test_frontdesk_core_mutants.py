@@ -83,6 +83,8 @@ MUTANTS = [
     ("the clock refusal's behind word is missing in Russian", "vectors/words.json",
      '   "clock.behind": "Часы этого устройства отстают на {minutes} мин. Включите автоматическое время и подпишите '
      'ещё раз.",\n', "", REVIEW, "as_agreed"),
+    ("the suspended device's line is missing in English", "core_words.json",
+     '  "line.approver.suspended": "Suspended until {date}: a recovery is removing it",\n', "", REVIEW, "as_agreed"),
     ("GET /v1/approvers never shows a provisional device", "core_routes.py",
      '"provisional" if a.provisional_until > now else ', "", RULES, "desk_core"),
     # the peer hooks (phase 4)
