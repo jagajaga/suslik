@@ -307,3 +307,12 @@ def test_words_live_apart_from_the_backed_up_state(fed, ctx, tmp_path):
     route("POST", "/v1/peers/:fp/asks")(ctx, _ask_body())
     assert b"When are you free" not in (tmp_path / "desk" / "peers.db").read_bytes()
     assert b"When are you free" in (tmp_path / "desk-open" / "peers" / "open.db").read_bytes()
+
+
+def test_revocation_is_an_approval_only_for_the_devices_own_key(fed, ctx):
+    agree = "B" + "A" * 86
+    st, _ = route("POST", "/v1/peers/revocation")(ctx, {"signed": {"changes": [leaf("peer.revocation", {"agree_pub": agree})]}})
+    assert st == 200 and fed.paths() == ["/v1/revocation"] and ctx.appended == []
+    with pytest.raises(peers.HttpError) as e:
+        route("POST", "/v1/peers/revocation")(ctx, {"signed": {"changes": [leaf("peer.revocation", {"agree_pub": "short"})]}})
+    assert e.value.status == 400 and len(fed.calls) == 1

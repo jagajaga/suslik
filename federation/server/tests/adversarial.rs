@@ -362,3 +362,33 @@ async fn the_local_api_takes_only_desk_cores_bearer_and_owner_approvals() {
         json!({"peer": b.side.fp, "frame": {"type": "delivery.token", "body": {"token": b64(&[1; 32])}}, "approval": {}}))).await.unwrap();
     assert_eq!(r.status(), 403);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pre_signed_revocation_closes_the_peers_groups_and_a_forged_one_does_nothing() {
+    let (net, mut a, b, _) = two().await;
+    let notice = b.side.signer.0.lock().unwrap().revocation_notice().unwrap();
+    // the same one every time: devices get copies of one statement
+    assert_eq!(b.side.signer.0.lock().unwrap().revocation_notice().unwrap(), notice);
+    // forged: another timestamp under the same signature, or another root's claim
+    let mut forged = notice.clone();
+    forged["signed"]["ts"] = json!(1);
+    assert_eq!(post(&net, &a.side.endpoint, "/notice", None, forged).await, 404);
+    let stranger = node(&net, Side::new("kim"));
+    let theirs = stranger.side.signer.0.lock().unwrap().revocation_notice().unwrap();
+    assert_eq!(post(&net, &a.side.endpoint, "/notice", None, theirs).await, 404, "a root this Suslik never paired");
+    let peers = a.fed.peers().unwrap();
+    assert_eq!(peers["peers"][0]["state"], json!("active"));
+    // the real one, posted by anyone (the owner's app, or another peer passing it on)
+    assert_eq!(post(&net, &a.side.endpoint, "/notice", None, notice.clone()).await, 202);
+    let peers = a.fed.peers().unwrap();
+    assert_eq!(peers["peers"][0]["blocked"], json!(true));
+    assert_eq!(peers["peers"][0]["state"], json!("closed"));
+    assert!(a.fed.cards().unwrap()["cards"].as_array().unwrap().iter().any(|c| c["kind"] == "revoked"));
+    assert_eq!(counter(&a, "revocations"), 1);
+    // nothing more goes to it, and a repeat changes nothing
+    let body = json!({"text": "Still there?", "owner_only": false});
+    let ap = ask_approval(&mut a, &b.side.fp.clone(), &body);
+    assert!(a.fed.send(&json!({"peer": b.side.fp, "frame": {"type": "ask", "body": body}, "approval": ap})).is_err());
+    assert_eq!(post(&net, &a.side.endpoint, "/notice", None, notice).await, 202);
+    assert_eq!(counter(&a, "revocations"), 2);
+}

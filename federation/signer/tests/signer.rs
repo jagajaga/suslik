@@ -284,9 +284,32 @@ fn the_root_is_sealed_to_the_recovery_key_once_the_chains_are_accepted() {
     let seed = suslik_fedproto::seal::open(&Writer::recovery_seed(), "root", out["sealed"].as_str().unwrap()).unwrap();
     let key = SigningKey::from_bytes(&seed.try_into().unwrap());
     assert_eq!(key.verifying_key().to_bytes(), s.root_pub(), "the recovery code restores this very root");
+    // and the recovery code alone can still revoke it
+    let rev = suslik_fedproto::seal::open(&Writer::recovery_seed(), "revocation", out["revocation"].as_str().unwrap()).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&rev).unwrap(), s.revocation_notice().unwrap());
     // unchanged recovery key: not rewritten; a lost file is written again
     assert!(!s.backup_root(2).unwrap());
     std::fs::remove_file(dir.join("sealed/root.sealed")).unwrap();
     assert!(s.backup_root(3).unwrap());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_device_gets_the_one_revocation_wrapped_to_the_key_it_signed_for() {
+    let mut k = kit();
+    let v: Value = serde_json::from_str(include_str!("../../vectors/revocation-wrap.json")).unwrap();
+    let scalar: [u8; 32] = hex::decode(v["scalar_hex"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let a = k.w.approval("changes", "peer.revocation", "revocation:device", json!({"agree_pub": v["agree_pub"]}));
+    let out = k.s.handle(&json!({"op": "revocation", "approval": a})).unwrap();
+    let pt = suslik_fedproto::seal::open_p256(&scalar, suslik_fedproto::seal::REVOCATION_WRAP_INFO, out["wrapped"].as_str().unwrap()).unwrap();
+    let notice: Value = serde_json::from_slice(&pt).unwrap();
+    assert_eq!(notice, k.s.revocation_notice().unwrap());
+    assert_eq!(notice["signed"]["kind"], json!("revoked"));
+    let sig: [u8; 64] = unb64(notice["sig"].as_str().unwrap()).unwrap().try_into().unwrap();
+    let msg = suslik_fedproto::labels::with_label(suslik_fedproto::labels::REVOCATION, &dcbor::encode(&notice["signed"]).unwrap());
+    assert!(ed25519_verify(&k.s.root_pub(), &msg, &sig));
+    // the same approval cannot be used twice, and nothing comes without one
+    assert!(refused(k.s.handle(&json!({"op": "revocation", "approval": a}))).contains("already used"));
+    let other = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    assert!(refused(k.s.handle(&json!({"op": "revocation", "approval": other}))).contains("peer.revocation"));
 }

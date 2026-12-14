@@ -1278,6 +1278,9 @@ impl Fed {
     pub fn on_notice(&self, v: &Value) -> Result<(), Error> {
         let signed = v.get("signed").cloned().ok_or_else(|| Error::Bad("signed".into()))?;
         let sig = v.get("sig").and_then(b64v).ok_or_else(|| Error::Bad("sig".into()))?;
+        if v.get("kind").and_then(Value::as_str) == Some("revoked") {
+            return self.on_revocation(&signed, &sig);
+        }
         let gid = signed.get("group").and_then(b64v).ok_or_else(|| Error::Bad("group".into()))?;
         if signed.get("kind").and_then(Value::as_str) != Some("epoch_mismatch") || (now_ms() - signed.get("ts").and_then(Value::as_i64).unwrap_or(0)).abs() > 600_000 {
             return Err(Error::Refused("notice".into()));
@@ -1292,6 +1295,42 @@ impl Fed {
             self.quarantine(&gid, "a member could not process this side's messages")?;
         }
         Ok(())
+    }
+
+    /// A peer's pre-signed revocation (CIRCLES.md §10.7), from anyone: only the holder of that root could have signed
+    /// it, so it needs no other check. Every group with that root closes, the peer is blocked, the owner gets a card.
+    /// A successor is never taken from it: the owners pair again. An unknown root is the uniform 404.
+    pub fn on_revocation(&self, signed: &Value, sig: &[u8]) -> Result<(), Error> {
+        let o = signed.as_object().ok_or_else(|| Error::Bad("signed".into()))?;
+        let root: [u8; 32] = o.get("root").and_then(b64v).and_then(|r| r.try_into().ok()).ok_or_else(|| Error::Bad("root".into()))?;
+        let fp = root_fingerprint(&root);
+        let shape = o.len() == 5 && o.get("v") == Some(&json!(1)) && o.get("kind") == Some(&json!("revoked"))
+            && o.get("fp").and_then(Value::as_str) == Some(fp.as_str()) && o.get("ts").is_some_and(Value::is_i64);
+        let bytes = dcbor::encode(signed).map_err(|e| Error::Bad(e.to_string()))?;
+        let sig: [u8; 64] = sig.try_into().map_err(|_| Error::Bad("sig".into()))?;
+        if !shape || !ed25519_verify(&root, &suslik_fedproto::labels::with_label(suslik_fedproto::labels::REVOCATION, &bytes), &sig) {
+            return Err(Error::Refused("revocation".into()));
+        }
+        self.with_db(|db| {
+            let known: Option<Vec<u8>> = db.conn.query_row("SELECT root FROM peers WHERE fp = ?1", params![fp], |r| r.get(0)).optional()?;
+            if known.as_deref() != Some(&root[..]) {
+                return Err(Error::NotFound("peer".into()));
+            }
+            let n = db.conn.execute(
+                "UPDATE groups SET state = 'closed', alert = 'peer root revoked' WHERE state != 'closed'
+                 AND gid IN (SELECT gid FROM members WHERE fp = ?1)",
+                params![fp],
+            )?;
+            db.conn.execute("UPDATE peers SET blocked = 1 WHERE fp = ?1", params![fp])?;
+            db.conn.execute("DELETE FROM pending_frames WHERE gid IN (SELECT gid FROM members WHERE fp = ?1)", params![fp])?;
+            db.conn.execute(
+                "INSERT OR IGNORE INTO cards (id, kind, peer_fp, created_at, payload) VALUES (?1, 'revoked', ?2, ?3, ?4)",
+                params![format!("revoked-{fp}"), fp, now_s() as i64, json!({"peer": fp, "groups": n}).to_string()],
+            )?;
+            db.count("revocations")?;
+            db.log("peer.revoked", None, &fp)?;
+            Ok(())
+        })
     }
 
     pub fn cards(&self) -> Result<Value, Error> {

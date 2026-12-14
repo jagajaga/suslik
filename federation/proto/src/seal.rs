@@ -53,6 +53,30 @@ pub fn open(seed: &[u8; 32], purpose: &str, sealed_b64u: &str) -> Result<Vec<u8>
     hpke().open(enc, &HpkePrivateKey::new(seed.to_vec()), &info, b"", ct, None, None, None).map_err(|_| SealError::Open)
 }
 
+/// The pre-signed revocation, wrapped to an approver device's P-256 key-agreement key (the audit wrap's suite,
+/// PROTOCOL.md §14): HPKE base mode, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, empty aad.
+pub const REVOCATION_WRAP_INFO: &[u8] = b"suslik-revocation-wrap-v1";
+const P256_ENC_LEN: usize = 65;
+
+fn hpke_p256() -> Hpke<HpkeLibcrux> {
+    Hpke::new(Mode::Base, KemAlgorithm::DhKemP256, KdfAlgorithm::HkdfSha256, AeadAlgorithm::Aes256Gcm)
+}
+
+/// Wrap to a SEC1 uncompressed P-256 public key (base64url, 65 bytes).
+pub fn wrap_p256(agree_pub_b64u: &str, info: &[u8], plaintext: &[u8]) -> Result<String, SealError> {
+    let pk = unb64(agree_pub_b64u).filter(|k| k.len() == 65 && k[0] == 4).ok_or(SealError::Key)?;
+    p256::PublicKey::from_sec1_bytes(&pk).map_err(|_| SealError::Key)?;
+    let (enc, ct) = hpke_p256().seal(&HpkePublicKey::new(pk), info, b"", plaintext, None, None, None).map_err(|_| SealError::Seal)?;
+    Ok(b64(&[enc, ct].concat()))
+}
+
+/// Open with the 32-byte P-256 scalar (the apps do this; here for tests).
+pub fn open_p256(scalar: &[u8; 32], info: &[u8], sealed_b64u: &str) -> Result<Vec<u8>, SealError> {
+    let raw = unb64(sealed_b64u).filter(|r| r.len() > P256_ENC_LEN).ok_or(SealError::Open)?;
+    let (enc, ct) = raw.split_at(P256_ENC_LEN);
+    hpke_p256().open(enc, &HpkePrivateKey::new(scalar.to_vec()), info, b"", ct, None, None, None).map_err(|_| SealError::Open)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -82,6 +106,24 @@ mod tests {
         assert_eq!(open(&seed(&v), "audit", &s), Err(SealError::Open));
         assert_eq!(open(&[9; 32], "root", &s), Err(SealError::Open));
         assert_ne!(seal(pub_, "root", b"a root key").unwrap(), s, "fresh randomness each time");
+    }
+
+    fn wrap_vector() -> serde_json::Value {
+        let p = concat!(env!("CARGO_MANIFEST_DIR"), "/../vectors/revocation-wrap.json");
+        serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn opens_the_python_made_revocation_wrap_and_wraps_to_its_key() {
+        let v = wrap_vector();
+        let k: [u8; 32] = hex::decode(v["scalar_hex"].as_str().unwrap()).unwrap().try_into().unwrap();
+        let info = v["info"].as_str().unwrap().as_bytes();
+        assert_eq!(info, REVOCATION_WRAP_INFO);
+        assert_eq!(open_p256(&k, info, v["sealed"].as_str().unwrap()).unwrap(), v["plaintext"].as_str().unwrap().as_bytes());
+        let w = wrap_p256(v["agree_pub"].as_str().unwrap(), info, b"revoked").unwrap();
+        assert_eq!(open_p256(&k, info, &w).unwrap(), b"revoked");
+        assert_eq!(open_p256(&k, b"suslik-audit-wrap-v1", &w), Err(SealError::Open));
+        assert_eq!(wrap_p256(&b64(&[4; 65]), info, b"x"), Err(SealError::Key), "not a point on the curve");
     }
 
     #[test]
