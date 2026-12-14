@@ -940,7 +940,8 @@ reads come from the cache).
   a question in a language the owner does not read, shown only inside the "someone else's words" component),
   `line.asks` ("{n} waiting for you"), `line.asks.none` (no questions yet) and `line.asks.allClear` (all answered),
   `empty.calendars` and `empty.trips` (what Settings shows for an empty list). In Settings the server fills each
-  calendar's, trip's and the asker address's line from these words: `mine`, `shared`, `notMine` or `isThisYourCalendar`,
+  calendar's, trip's and the asker address's line from these words: `calendar.mine`, `calendar.shared`,
+  `calendar.not_mine` or `isThisYourCalendar`,
   `line.trip.confirmed`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.
   `device.passkey` ("Passkey · added {date}") titles a device row, {date} being its registration. The asker page's
   own words (every key starting with "asker.", in every language here) are the source of its pinned words.js.

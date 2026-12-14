@@ -45,9 +45,6 @@ def page(desk: Desk, screen: str, extra: dict) -> dict:
     return out
 
 
-_CALENDAR_LINE = {"mine": "mine", "shared": "shared", "not_mine": "notMine"}      # unsorted: the question itself
-
-
 def _body(req) -> dict:
     b = req["body"]
     if not isinstance(b, dict):
@@ -449,7 +446,7 @@ def owner_router(desk: Desk) -> Router:
             "quiet": v.settings.get("quiet"), "delivery": v.settings.get("delivery") or "slots",
             "send_now_line": w["send_now"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
             "wording": [{"lang": k, "templates": t, "defaults": {}} for k, t in v.wording.items()],
-            "calendars": [{"id": k, "class": c, "line": w[_CALENDAR_LINE.get(c, "isThisYourCalendar")]}
+            "calendars": [{"id": k, "class": c, "line": w[f"calendar.{c}" if c else "isThisYourCalendar"]}
                           for k, c in v.calendars.items()],
             "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
                                                          "line": w["line.trip.confirmed"]} for k, t in v.trips.items()],

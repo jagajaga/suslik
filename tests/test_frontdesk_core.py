@@ -599,7 +599,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     import core_routes as R
     api = open(os.path.join(os.path.dirname(__file__), "..", "suslik", "docs", "API.md"), encoding="utf-8").read()
     block = api[api.index("- **`Words` keys** on the circles screens"):api.index("- **Offline.** Reads are ordinary")]
-    keys = set(re.findall(r"`([a-zA-Z][a-zA-Z.]*)`", block)) - {"Words"}
+    keys = set(re.findall(r"`([a-zA-Z][\w.]*)`", block)) - {"Words"}
     assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
             "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
             "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey"} <= keys
@@ -648,8 +648,8 @@ def test_settings_fill_every_line_from_the_words(kit):
     s, out = kit.call("GET", "/v1/circles-settings")
     assert s == 200, out
     w = out["words"]
-    assert out["calendars"] and all(c["line"] == w[{"mine": "mine", "shared": "shared", "not_mine": "notMine"}.get(
-        c["class"], "isThisYourCalendar")] for c in out["calendars"])
+    assert out["calendars"] and all(c["line"] == w[f"calendar.{c['class']}" if c["class"] else "isThisYourCalendar"]
+                                    for c in out["calendars"])
     assert all(t["line"] == w["line.trip.confirmed"] for t in out["trips"])
     assert out["asker_host"]["line"] == w["line.askerHost"].replace("{host}", HOST) and HOST in out["asker_host"]["line"]
     assert w["empty.calendars"] and w["empty.trips"]
