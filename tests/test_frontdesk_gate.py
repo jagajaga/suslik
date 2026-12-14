@@ -813,15 +813,44 @@ def test_a_stop_desk_core_appended_is_lifted_by_its_record_hash(w):
     w.gate.accept_answer(w.answer(ask_id, ask))
 
 
-def test_a_suspended_asker_signs_in_again_once_lifted(w):
+def test_a_suspended_asker_is_held_and_never_shown_it(w):
+    """asker.suspend (a registry merge or split, a reset, a quiet thief) holds the asker; it does not revoke her
+    (review P8). She stays signed in, asks and gets the holding reply, and keeps the answers already delivered. A new
+    answer is refused (gate_suspended) at the fetch and again at its slot, so her ask reads like any ask not yet
+    answered. Once lifted, answers go out again."""
+    auth, sess, cookie = w.register()
+    doc, ask = w.ask(auth, sess)
+    done = doc["ask"]
+    w.gate.accept_answer(w.answer(done, ask))
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (done,))[0] + 1
+    w.gate.tick()
+    doc, ask2 = w.ask(auth, sess, text="And on Saturday?")
+    held = doc["ask"]
+    w.gate.accept_answer(w.answer(held, ask2))                    # fetched before the suspension: due at its slot
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
+    assert w.gate.session(cookie) is not None
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (held,))[0] + 1
+    w.gate.tick()                                                 # the slot's re-check refuses it
+    page = {a["id"]: a for a in w.gate.asks(sess)}
+    assert page[done]["state"] == "answered" and page[held]["state"] == "waiting"
+    doc, ask3 = w.ask(auth, sess, text="Free on Sunday?")         # she can still ask
+    with pytest.raises(G.Refuse) as e:
+        w.gate.accept_answer(w.answer(doc["ask"], ask3))
+    assert e.value.why == "suspended" and G.notice_code(e.value) == "gate_suspended"
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": False})
+    w.gate.accept_answer(w.answer(doc["ask"], ask3))
+
+
+def test_a_suspended_asker_signs_in_and_registers(w):
+    """Nothing on the page tells a suspended asker apart: sign-in works, and so does a new device's invite."""
     auth, sess, _ = w.register()
+    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
     c = w.gate.challenge("login", size=32)
     x = auth.assert_(P.unb64u(c["nonce"]))
     cookie, _ = w.gate.login({"id": x["cred"], "nonce": c["nonce"], **x})
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": True})
-    assert w.gate.session(cookie) is None
-    w.owner.commit("askers", "asker.suspend", "asker:as_dana", {"asker": "as_dana", "on": False})
     assert w.gate.session(cookie) is not None
+    _, sess2, _ = w.register(token=w.invite(asker="as_dana", person="pe_dana"))
+    assert sess2 is not None
 
 
 def test_an_assertion_names_this_sessions_own_device(w):

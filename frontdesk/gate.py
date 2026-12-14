@@ -241,6 +241,7 @@ class View:
     invites: dict = field(default_factory=dict)        # token_sha256 -> {asker, person, expires_ms, rec}
     persons: dict = field(default_factory=dict)        # asker -> person
     revoked_askers: set = field(default_factory=set)
+    suspended_askers: set = field(default_factory=set)  # held, not revoked: signed in and asking, sent nothing (§7.2)
     invited_at: dict = field(default_factory=dict)      # asker -> the newest asker.invite's signed time (env.ts, ms)
     revoked_creds: set = field(default_factory=set)    # credential key hashes
     known_creds: dict = field(default_factory=dict)    # cred key hash -> asker (pending or confirmed)
@@ -289,7 +290,9 @@ def fold(st: CH.State) -> View:
                     if inv["asker"] == asker:
                         del v.invites[tok]
         elif op == "asker.suspend":
-            (v.revoked_askers.add if b.get("on") is not False else v.revoked_askers.discard)(asker)
+            # a registry merge or split, a reset, a quiet thief: the asker is held, never shown it (§7.2). The page
+            # keeps working and the asks read as any unanswered ask does; nothing goes out until it is lifted.
+            (v.suspended_askers.add if b.get("on") is not False else v.suspended_askers.discard)(asker)
     newest_name = None
     wording = {}
     for rec in st.records["release"]:
@@ -1139,6 +1142,8 @@ class Gate:
             raise Refuse("stop.all")
         if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):
             raise Refuse("revoked")
+        if asker in v.suspended_askers:
+            raise Refuse("suspended")
         if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):
             raise Refuse("undone")
 
