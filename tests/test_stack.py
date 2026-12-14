@@ -1800,6 +1800,9 @@ def test_the_four_desk_networks_sit_in_the_free_224_27_with_their_members():
     nets = STACK["networks"]
     for name, sub in (("desk", ".224/29"), ("desk-public", ".232/29"), ("desk-core", ".240/29"), ("desk-llm", ".248/29")):
         assert nets[name]["internal"] is True and nets[name]["ipam"]["config"][0]["subnet"] == "${STACK_NET:-10.213.7}" + sub
+        # no address of the host on them: a host service on every address would answer the front desk there
+        assert nets[name]["driver_opts"] == {"com.docker.network.bridge.inhibit_ipv4": "true"}, name
+        assert "gateway" not in nets[name]["ipam"]["config"][0], name
     members = lambda net: {n for n, s in SERVICES.items() if net in (s.get("networks") or [])}  # noqa: E731
     assert members("desk") == {"suslik-gateway", "desk-core"}
     assert members("desk-public") == {"public-edge", "desk-gate", "desk-egress"}

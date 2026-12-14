@@ -1966,27 +1966,37 @@ networks:
       config:
         - subnet: ${STACK_NET:-10.213.7}.144/28
   # circles (the circles design, §13): four /29s in the free .224/27, all internal, always defined (switching circles on
-  # needs no new network on a running edge). The gateway and desk-core (and federation, phase 4):
+  # needs no new network on a running edge). None gives the host an address (inhibit_ipv4): an internal network still
+  # puts its gateway address on the host, and every service the host listens on for all addresses (sshd, a resolver)
+  # would answer the front desk there (tests/test_circles_isolation_live.py). The gateway and desk-core (and federation, phase 4):
   desk:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.224/29
   # The edges, desk-gate, desk-egress (and federation's public listener).
   desk-public:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.232/29
   # desk-gate and desk-core, nothing else.
   desk-core:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.240/29
   # desk-core, the parser, its proxy and desk-egress.
   desk-llm:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.248/29
