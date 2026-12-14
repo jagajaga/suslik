@@ -758,4 +758,419 @@ mod tests {
         bad_heads["env"]["heads"]["changes"] = json!("11".repeat(32));
         assert!(st.verify_approval(&Approval::parse(&bad_heads).unwrap()).is_err());
     }
+
+    use crate::approval::testsign;
+    use crate::crypto::{b64, testkeys};
+    use p256::ecdsa::SigningKey;
+
+    const DAY_MS: i64 = 24 * 3600 * 1000;
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+    }
+
+    fn heads_of(w: &Writer) -> [String; 4] {
+        CHAINS.map(|c| w.heads[c].clone())
+    }
+
+    fn key_of(k: &SigningKey) -> (String, Vec<u8>) {
+        let s = testkeys::sec1(k);
+        (p256_key_id(&s), s)
+    }
+
+    /// One record per leaf, all under one envelope signed by `k` against `heads` with counter `ctr`; not written.
+    fn records(w: &Writer, chain: &str, k: &SigningKey, heads: &[String; 4], ctr: i64, leaves: &[Value]) -> Vec<Value> {
+        let op = leaves[0]["op"].as_str().unwrap_or("x");
+        let env = testsign::env(k, op, [&heads[0], &heads[1], &heads[2], &heads[3]], now_ms(), ctr);
+        let s = testsign::sign(k, &env, leaves);
+        let seq = w.seqs[chain];
+        (0..leaves.len())
+            .map(|i| {
+                let l = &s["leaves"][i];
+                json!({"v": 1, "chain": chain, "seq": seq + 1 + i as u64, "prev": "", "env": s["env"], "leaf": l["leaf"],
+                       "index": l["index"], "path": l["path"], "sig": s["sig"]})
+            })
+            .collect()
+    }
+
+    /// Append a record as desk-core would, chaining `prev` to the current head.
+    fn write_record(w: &mut Writer, chain: &str, mut rec: Value) {
+        rec["prev"] = json!(w.heads[chain]);
+        let seq = w.seqs[chain] + 1;
+        let bytes = dcbor::encode(&rec).unwrap();
+        let d = w.dir.join("log").join(chain);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(format!("{seq:010}.cbor")), &bytes).unwrap();
+        w.heads.insert(chain.into(), hex::encode(h(&[&bytes])));
+        w.seqs.insert(chain.into(), seq);
+    }
+
+    fn put(w: &mut Writer, chain: &str, k: &SigningKey, heads: &[String; 4], ctr: i64, leaf: Value) {
+        let r = records(w, chain, k, heads, ctr, &[leaf]).remove(0);
+        write_record(w, chain, r);
+    }
+
+    fn refuses(why: &str, f: impl FnOnce(&mut Writer)) {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        f(&mut w);
+        assert!(verify(&d).is_err(), "{why}");
+    }
+
+    fn add_body(k: &SigningKey) -> Value {
+        let (id, s) = key_of(k);
+        json!({"key": id, "pub": b64(&s), "kind": "hardware"})
+    }
+
+    #[test]
+    fn a_key_counts_from_its_add_until_its_revocation() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let k1 = key_of(&w.approver).0;
+        let k2 = testkeys::approver(2);
+        let (id2, _) = key_of(&k2);
+        w.append("approvers", "approver.add", &id2, add_body(&k2));
+        let before = heads_of(&w);
+        let by_k2 = |ctr| {
+            let env = testsign::env(&k2, "peer.invite", [&before[0], &before[1], &before[2], &before[3]], now_ms(), ctr);
+            Approval::parse(&testsign::sign(&k2, &env, &[testsign::change("changes", "peer.invite", "pr_1", 0, json!({}))])).unwrap()
+        };
+        verify(&d).unwrap().verify_approval(&by_k2(1)).unwrap();
+        w.append("approvers", "approver.revoke", &id2, json!({"key": id2}));
+        let st = verify(&d).unwrap();
+        assert!(!st.key_valid(&id2, Some(0)), "not yet added");
+        assert!(st.key_valid(&id2, Some(1)));
+        assert!(!st.key_valid(&id2, Some(2)), "revoked at its own position");
+        assert!(!st.key_valid(&id2, None));
+        assert!(!st.key_valid("00".repeat(16).as_str(), None));
+        assert!(st.key_valid(&k1, None));
+        assert!(!st.valid_keys().contains(&id2) && st.valid_keys().contains(&k1));
+        // signed while it was valid, presented after: refused
+        assert_eq!(st.verify_approval(&by_k2(2)), Err(ApprovalError::UnknownKey));
+    }
+
+    #[test]
+    fn a_revoked_key_signs_nothing_after_its_chain_saw_the_revocation() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let k2 = testkeys::approver(2);
+        let (id2, _) = key_of(&k2);
+        w.append("approvers", "approver.add", &id2, add_body(&k2));
+        let old = heads_of(&w);
+        put(&mut w, "changes", &k2, &old, 1, testsign::change("changes", "peer.verify", "a", 0, json!({})));
+        w.append("approvers", "approver.revoke", &id2, json!({"key": id2}));
+        // signed before the revocation and recorded with nothing after it: still counts
+        verify(&d).unwrap();
+        w.append("changes", "peer.verify", "b", json!({}));
+        verify(&d).unwrap();
+        // the changes chain has acknowledged the revocation: k2's late record against the old heads is refused
+        put(&mut w, "changes", &k2, &old, 2, testsign::change("changes", "peer.verify", "c", 0, json!({})));
+        assert!(verify(&d).is_err());
+    }
+
+    #[test]
+    fn a_counter_is_one_envelope() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let k = w.approver.clone();
+        let hs = heads_of(&w);
+        // two leaves of one envelope, recorded one after the other, share its counter
+        for r in records(&w, "changes", &k, &hs, 500, &[testsign::change("changes", "peer.verify", "a", 0, json!({})),
+                                                       testsign::change("changes", "peer.verify", "b", 0, json!({}))]) {
+            write_record(&mut w, "changes", r);
+        }
+        verify(&d).unwrap();
+        let hs = heads_of(&w);
+        put(&mut w, "changes", &k, &hs, 500, testsign::change("changes", "peer.verify", "c", 0, json!({})));
+        assert!(verify(&d).is_err(), "another envelope reusing a counter");
+    }
+
+    #[test]
+    fn at_current_heads_means_every_chain_unchanged() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let a = Approval::parse(&w.approval("changes", "peer.invite", "pr_1", json!({}))).unwrap();
+        assert!(verify(&d).unwrap().at_current_heads(&a));
+        w.append("release", "x.y", "o", json!({}));
+        assert!(!verify(&d).unwrap().at_current_heads(&a));
+    }
+
+    #[test]
+    fn the_recovery_key_rotates_a_day_after_and_a_device_can_cancel() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let (k1, rec) = (w.approver.clone(), testkeys::approver(9));
+        let r0 = Writer::recovery_pub();
+        assert_eq!(verify(&d).unwrap().effective_recovery_pub(i64::MAX), r0);
+        let r1 = b64(&[6u8; XWING_PUB_LEN]);
+        let (nid, ns) = key_of(&testkeys::approver(10));
+        let rotate = json!({"new": {"key": nid, "pub": b64(&ns)}, "recovery_pub": r1, "audit_pub": b64(&[7u8; XWING_PUB_LEN])});
+        w.approver = rec.clone();
+        let a = w.append("approvers", "recovery.rotate", "recovery", rotate.clone());
+        let ts = a["env"]["ts"].as_i64().unwrap();
+        let st = verify(&d).unwrap();
+        assert_eq!(st.effective_recovery_pub(ts + DAY_MS - 1), r0);
+        assert_eq!(st.effective_recovery_pub(ts + DAY_MS), r1);
+        // a device cancels it (rotation #1)
+        w.approver = k1.clone();
+        w.append("approvers", "recovery.cancel", "recovery", json!({"seq": 1}));
+        let st = verify(&d).unwrap();
+        assert!(st.rotations[0].cancelled);
+        assert_eq!(st.effective_recovery_pub(ts + 2 * DAY_MS), r0);
+
+        let rotated = |w: &mut Writer, body: Value| {
+            let k = w.approver.clone();
+            w.approver = testkeys::approver(9);
+            w.append("approvers", "recovery.rotate", "recovery", body);
+            w.approver = k;
+        };
+        refuses("a cancel signed with the recovery key", |w| {
+            rotated(w, rotate.clone());
+            w.approver = testkeys::approver(9);
+            w.append("approvers", "recovery.cancel", "recovery", json!({"seq": 1}));
+        });
+        refuses("a cancel of no rotation", |w| {
+            rotated(w, rotate.clone());
+            w.append("approvers", "recovery.cancel", "recovery", json!({"seq": 2}));
+        });
+        refuses("a rotation signed by a device", |w| {
+            w.append("approvers", "recovery.rotate", "recovery", rotate.clone());
+        });
+        let (id1, s1) = key_of(&k1);
+        for (why, patch) in [
+            ("the new key is not its pub's", json!({"new": {"key": "0".repeat(32), "pub": b64(&ns)}})),
+            ("the new key is already an approver", json!({"new": {"key": id1, "pub": b64(&s1)}})),
+            ("a short recovery_pub", json!({"recovery_pub": b64(&[6u8; XWING_PUB_LEN - 1])})),
+            ("a short audit_pub", json!({"audit_pub": b64(&[6u8; XWING_PUB_LEN - 1])})),
+        ] {
+            let mut body = rotate.clone();
+            for (k, v) in patch.as_object().unwrap() {
+                body[k] = v.clone();
+            }
+            refuses(why, |w| rotated(w, body));
+        }
+    }
+
+    #[test]
+    fn effective_recovery_pub_takes_the_newest_due_uncancelled_rotation() {
+        let mut st = verify(&{
+            let d = tmp();
+            Writer::new(&d);
+            d
+        })
+        .unwrap();
+        let rot = |seq, effective_ms, p: &str, cancelled| Rotation { seq, effective_ms, recovery_pub: p.into(), cancelled };
+        st.rotations = vec![rot(1, 100, "r1", false), rot(2, 200, "r2", true), rot(3, 300, "r3", false)];
+        assert_eq!(st.effective_recovery_pub(99), st.recovery_pub);
+        assert_eq!(st.effective_recovery_pub(100), "r1");
+        assert_eq!(st.effective_recovery_pub(250), "r1", "a cancelled rotation never takes effect");
+        assert_eq!(st.effective_recovery_pub(300), "r3");
+    }
+
+    #[test]
+    fn the_approvers_chain_adds_and_revokes_devices_only() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let k2 = testkeys::approver(2);
+        let (id2, _) = key_of(&k2);
+        w.append("approvers", "approver.add", &id2, add_body(&k2));
+        w.append("approvers", "approver.revoke", &id2, json!({"key": id2}));
+        let st = verify(&d).unwrap();
+        assert_eq!(st.approvers[&id2].revoked_at, Some(2));
+        let (id9, _) = key_of(&testkeys::approver(9));
+        refuses("an added recovery approver", |w| {
+            let mut b = add_body(&k2);
+            b["kind"] = json!("recovery");
+            w.append("approvers", "approver.add", "k", b);
+        });
+        refuses("an approver.add with another field", |w| {
+            let mut b = add_body(&k2);
+            b["note"] = json!("x");
+            w.append("approvers", "approver.add", "k", b);
+        });
+        refuses("a key id that is not its key's", |w| {
+            let mut b = add_body(&k2);
+            b["key"] = json!("0".repeat(32));
+            w.append("approvers", "approver.add", "k", b);
+        });
+        refuses("an approver added twice", |w| {
+            w.append("approvers", "approver.add", "k", add_body(&testkeys::approver(1)));
+        });
+        refuses("the recovery approver revoked", |w| {
+            w.append("approvers", "approver.revoke", "k", json!({"key": id9}));
+        });
+        refuses("a key revoked twice", |w| {
+            w.append("approvers", "approver.add", "k", add_body(&k2));
+            w.append("approvers", "approver.revoke", "k", json!({"key": id2}));
+            w.append("approvers", "approver.revoke", "k", json!({"key": id2}));
+        });
+        refuses("an unknown key revoked", |w| {
+            w.append("approvers", "approver.revoke", "k", json!({"key": "1".repeat(32)}));
+        });
+    }
+
+    #[test]
+    fn a_component_is_enrolled_only_with_the_key_it_published() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let (_, s) = key_of(&testkeys::approver(30));
+        let p = b64(&s);
+        std::fs::create_dir_all(d.join("pub/draft-check")).unwrap();
+        std::fs::write(d.join("pub/draft-check/key.pub"), format!("{p}\n")).unwrap();
+        assert_eq!(published_pub(&d, "draft-check"), p);
+        assert_eq!(published_pub(&d, "keyring"), "");
+        w.append("approvers", "component.add", "draft-check", json!({"name": "draft-check", "pub": p}));
+        assert_eq!(verify(&d).unwrap().components["draft-check"], p);
+        let (_, other) = key_of(&testkeys::approver(31));
+        w.append("approvers", "component.add", "draft-check", json!({"name": "draft-check", "pub": b64(&other)}));
+        assert!(verify(&d).is_err(), "not the key it published");
+        refuses("an unknown component", |w| {
+            w.append("approvers", "component.add", "x", json!({"name": "shell", "pub": p}));
+        });
+    }
+
+    fn genesis() -> Value {
+        let (s1, s9) = (testkeys::sec1(&testkeys::approver(1)), testkeys::sec1(&testkeys::approver(9)));
+        let (_, sc) = key_of(&testkeys::approver(30));
+        json!({"v": 1, "approvers": [
+                {"key": p256_key_id(&s1), "pub": b64(&s1), "kind": "hardware"},
+                {"key": p256_key_id(&s9), "pub": b64(&s9), "kind": "recovery"}],
+            "audit_pub": b64(&[5u8; XWING_PUB_LEN]), "recovery_pub": b64(&[6u8; XWING_PUB_LEN]),
+            "components": {"draft-check": b64(&sc)}, "blob_sha256": "00".repeat(32), "ts": 1, "hmac": b64(&[0; 32])})
+    }
+
+    #[test]
+    fn every_genesis_rule_refuses_on_its_own() {
+        check_genesis(&genesis()).unwrap();
+        let s2 = testkeys::sec1(&testkeys::approver(2));
+        let mut two_devices = genesis();
+        two_devices["approvers"].as_array_mut().unwrap().push(json!({"key": p256_key_id(&s2), "pub": b64(&s2), "kind": "hardware"}));
+        check_genesis(&two_devices).unwrap();
+        let app = |base: &Value, i: usize, k: &str, v: Value| {
+            let mut g = base.clone();
+            g["approvers"][i][k] = v;
+            g
+        };
+        let mut bad: Vec<(&str, Value)> = vec![
+            ("v 2", json!({"v": 2})),
+            ("a ninth field", json!({"extra": 1})),
+            ("no approvers", json!({"approvers": []})),
+            ("no device", json!({"approvers": [genesis()["approvers"][1]]})),
+            ("a short audit_pub", json!({"audit_pub": b64(&[5u8; XWING_PUB_LEN - 1])})),
+            ("a recovery_pub of another length", json!({"recovery_pub": b64(&[5u8; XWING_PUB_LEN + 1])})),
+            ("an unknown component", json!({"components": {"shell": b64(&s2)}})),
+            ("a component key off the curve", json!({"components": {"keyring": b64(&[4u8; 65])}})),
+            ("components not a map", json!({"components": []})),
+        ]
+        .into_iter()
+        .map(|(why, p)| {
+            let mut g = genesis();
+            for (k, v) in p.as_object().unwrap() {
+                g[k] = v.clone();
+            }
+            (why, g)
+        })
+        .collect();
+        bad.push(("a kind that is not text", app(&two_devices, 2, "kind", json!(5))));
+        bad.push(("two recovery approvers", app(&two_devices, 2, "kind", json!("recovery"))));
+        bad.push(("an approver with a fourth field", app(&genesis(), 0, "note", json!("x"))));
+        bad.push(("a key id that is not its key's", app(&genesis(), 0, "key", json!("0".repeat(32)))));
+        bad.push(("an approver key off the curve", app(&genesis(), 0, "pub", json!(b64(&[4u8; 65])))));
+        for (why, g) in bad {
+            assert!(check_genesis(&g).is_err(), "{why}");
+        }
+    }
+
+    #[test]
+    fn check_pub_takes_uncompressed_p256_points_only() {
+        let k = testkeys::approver(3);
+        let s = testkeys::sec1(&k);
+        assert_eq!(check_pub(&json!(b64(&s))).unwrap(), s);
+        let compressed = k.verifying_key().to_encoded_point(true).as_bytes().to_vec();
+        assert!(check_pub(&json!(b64(&compressed))).is_err());
+        assert!(check_pub(&json!(b64(&[4u8; 65]))).is_err());
+        assert!(check_pub(&json!(b64(&s[..64]))).is_err());
+        assert!(check_pub(&json!(5)).is_err());
+        assert!(xwing_len(&json!(b64(&[0u8; XWING_PUB_LEN]))));
+        assert!(!xwing_len(&json!(b64(&[0u8; XWING_PUB_LEN - 1]))) && !xwing_len(&json!(1)));
+    }
+
+    #[test]
+    fn read_limited_reads_up_to_its_limit() {
+        let d = tmp();
+        for n in [7usize, 8, 9, 20] {
+            std::fs::write(d.join(format!("f{n}")), vec![b'a'; n]).unwrap();
+        }
+        assert_eq!(read_limited(&d.join("f7"), 8).unwrap().len(), 7);
+        assert_eq!(read_limited(&d.join("f8"), 8).unwrap(), vec![b'a'; 8]);
+        assert!(read_limited(&d.join("f9"), 8).is_err());
+        assert!(read_limited(&d.join("f20"), 8).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_log_directory_is_an_error_not_an_empty_chain() {
+        let d = tmp();
+        Writer::new(&d);
+        std::fs::create_dir_all(d.join("log")).unwrap();
+        std::fs::write(d.join("log/askers"), b"not a directory").unwrap();
+        assert!(verify(&d).is_err());
+    }
+
+    #[test]
+    fn every_record_rule_refuses_on_its_own() {
+        let k = testkeys::approver(1);
+        let good = || testsign::change("changes", "peer.verify", "a", 0, json!({}));
+        // the record around the leaf
+        for (why, f) in [("v 2", ("v", json!(2))), ("another chain", ("chain", json!("askers"))), ("another seq", ("seq", json!(2))),
+                         ("a tenth field", ("extra", json!(1)))] {
+            refuses(why, |w| {
+                let hs = heads_of(w);
+                let mut r = records(w, "changes", &k, &hs, 900, &[good()]).remove(0);
+                r[f.0] = f.1;
+                write_record(w, "changes", r);
+            });
+        }
+        // the leaf itself, signed as it is
+        for (why, f) in [("an eighth field", ("note", json!("x"))), ("not a change", ("t", json!("decision.page"))),
+                         ("another chain", ("chain", json!("askers"))), ("op not text", ("op", json!(5))),
+                         ("obj not text", ("obj", json!(5))), ("body not a map", ("body", json!([])))] {
+            refuses(why, |w| {
+                let hs = heads_of(w);
+                let mut l = good();
+                l[f.0] = f.1;
+                put(w, "changes", &k, &hs, 900, l);
+            });
+        }
+        // and a good one written the same way is accepted
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let hs = heads_of(&w);
+        put(&mut w, "changes", &k, &hs, 900, good());
+        verify(&d).unwrap();
+    }
+
+    #[test]
+    fn marks_hold_across_loads_and_catch_a_rewrite() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        w.append("askers", "root.pin", "fp", json!({}));
+        assert!(load(&d, "r").unwrap().marks_missing());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        w.accept_heads();
+        assert!(!load(&d, "r").unwrap().marks_missing());
+        // the same heads again, then one more record: both still fine
+        assert!(!load(&d, "r").unwrap().marks_missing());
+        w.append("changes", "peer.verify", "x", json!({}));
+        let st = load(&d, "r").unwrap();
+        assert!(CHAINS.iter().all(|c| st.marks[*c] == "ok"));
+        assert!(!load(&d, "r").unwrap().marks_missing());
+        // a mark naming another head at its position: the chain was rewritten under it
+        std::fs::write(d.join("marks/r/changes.json"), json!({"seq": 1, "head": "11".repeat(32)}).to_string()).unwrap();
+        assert!(load(&d, "r").is_err());
+        // a mark that cannot be read is an error, not a missing mark
+        let mut st = verify(&d).unwrap();
+        std::fs::remove_file(d.join("marks/r/changes.json")).unwrap();
+        std::fs::create_dir_all(d.join("marks/r/changes.json")).unwrap();
+        assert!(check_marks(&d, "r", &mut st, false).is_err());
+    }
 }
