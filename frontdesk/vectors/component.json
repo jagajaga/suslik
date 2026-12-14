@@ -1,0 +1,18 @@
+{
+ "about": "msg = 'suslik-<component>-<kind>-v1' ‖ sha256(dcbor(obj)); raw r||s",
+ "component": "desk-core",
+ "kind": "card",
+ "obj": {
+  "ask": "ak_qqqqqqq0",
+  "state": "open",
+  "parts": [
+   {
+    "intent": "availability",
+    "precision": "free_busy_day"
+   }
+  ]
+ },
+ "msg_hex": "7375736c696b2d6465736b2d636f72652d636172642d76312acff79f1db12193572f07474fe9522918f2a5f2d87cf6b9e51cf4cb4d223e52",
+ "pub": "BAUfRmHxWU5FPV1bfK_B2boNDhfI-HU9d95iAJachhkuZ5nK2nPCgQduwgBn9XD8eC-s0F7HdbTGgvv7tZpRzh8",
+ "sig": "jBPwBDUUdW-H7UHxEVi3IfoAH8z0UccmzZS0xfP5BP3uDP5hPse3XXDOo2f3qPcO-KIonqBiJ6DhxFqVcGjLsQ"
+}

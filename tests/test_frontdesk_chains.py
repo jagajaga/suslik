@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""frontdesk/chains.py: every reader replays the signed chains from the genesis and refuses what desk-core could forge
+(docs/CIRCLES.md §8.2, §16.1 "Replay and rollback", §16.3 "Keys and logs"). Invented keys only."""
+import json
+import os
+import shutil
+
+import pytest
+
+import chains as CH
+import proto as P
+from frontdesk_kit import Owner
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@pytest.fixture
+def owner(tmp_path):
+    return Owner(str(tmp_path / "circles"))
+
+
+def test_the_vector_directory_replays_to_its_heads(tmp_path):
+    v = json.load(open(os.path.join(ROOT, "frontdesk", "vectors", "chain.json"), encoding="utf-8"))
+    d = str(tmp_path)
+    CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(v["genesis_hex"]))
+    seqs = {}
+    for r in v["records"]:
+        rec = P.dcbor_decode(bytes.fromhex(r["cbor_hex"]))
+        seqs[rec["chain"]] = rec["seq"]
+        CH.write_atomic(CH.record_path(d, rec["chain"], rec["seq"]), bytes.fromhex(r["cbor_hex"]))
+    st = CH.verify(d)
+    assert st.heads == v["heads"] and st.fingerprint == v["fingerprint"]
+    assert sorted(st.valid_keys()) == v["valid_keys"]
+    g = P.dcbor_decode(bytes.fromhex(v["genesis_hex"]))
+    assert P.genesis_mac(bytes.fromhex(v["enrol_secret_hex"]), g) == g["hmac"]
+    assert P.short_fingerprint(v["fingerprint"]) == v["short_fingerprint"]
+
+
+def test_records_append_and_replay(owner):
+    r1 = owner.commit("release", "policy.set", "tc_a", {"intents": {"availability": "free_busy_day"}})
+    r2 = owner.commit("release", "policy.set", "tc_a", {"intents": {"availability": "segments"}})
+    st = owner.state()
+    assert [r.hash for r in st.records["release"]] == [r1.hash, r2.hash]
+    assert st.heads["release"] == r2.hash and st.heads["askers"] == st.fingerprint
+
+
+def test_desk_core_cannot_add_a_key_or_a_record(owner):
+    """A record signed by a key that is not an approver (desk-core's own, say) is refused, approver.add included."""
+    core = owner.comp_keys["desk-core"]
+    st = owner.state()
+    rogue = P.new_key()
+    leaf = owner.change("approvers", "approver.add", P.key_id(P.pub_of(rogue)),
+                        {"key": P.key_id(P.pub_of(rogue)), "pub": P.pub_of(rogue), "kind": "hardware"}, st=st)
+    signed = P.sign_envelope(core, {**owner.envelope("approver.add"), "key": P.key_id(P.pub_of(core))}, [leaf])
+    with pytest.raises(CH.ChainError):
+        CH.append(owner.dir, signed)
+    assert not os.path.exists(CH.record_path(owner.dir, "approvers", 1))   # rolled back
+    with pytest.raises(CH.ChainError):
+        owner.commit("release", "policy.set", "tc_a", {}, key=rogue)
+
+
+def test_a_forged_or_moved_record_is_refused(owner):
+    owner.commit("release", "policy.set", "tc_a", {"x": 1})
+    owner.commit("release", "policy.set", "tc_b", {"x": 2})
+    p1, p2 = CH.record_path(owner.dir, "release", 1), CH.record_path(owner.dir, "release", 2)
+    # a changed body
+    rec = P.dcbor_decode(open(p1, "rb").read())
+    rec["leaf"]["body"] = {"x": 9}
+    good = open(p1, "rb").read()
+    open(p1, "wb").write(P.dcbor(rec))
+    with pytest.raises(CH.ChainError):
+        CH.verify(owner.dir)
+    open(p1, "wb").write(good)
+    # a record moved into another chain
+    os.makedirs(os.path.dirname(CH.record_path(owner.dir, "changes", 1)), exist_ok=True)
+    shutil.copy(p1, CH.record_path(owner.dir, "changes", 1))
+    with pytest.raises(CH.ChainError):
+        CH.verify(owner.dir)
+    os.unlink(CH.record_path(owner.dir, "changes", 1))
+    # a gap
+    os.rename(p2, CH.record_path(owner.dir, "release", 3))
+    with pytest.raises(CH.ChainError):
+        CH.verify(owner.dir)
+
+
+def test_a_revoked_key_signs_nothing_after_its_revocation(owner):
+    mac = P.new_key()
+    owner.commit("approvers", "approver.add", P.key_id(P.pub_of(mac)),
+                 {"key": P.key_id(P.pub_of(mac)), "pub": P.pub_of(mac), "kind": "hardware"})
+    owner.commit("release", "policy.set", "tc_a", {"by": "mac"}, key=mac)
+    stale_heads = dict(owner.state().heads)
+    owner.commit("approvers", "approver.revoke", P.key_id(P.pub_of(mac)), {"key": P.key_id(P.pub_of(mac))})
+    # signed against the new approvers head: the key is revoked there
+    with pytest.raises(CH.ChainError):
+        owner.commit("release", "policy.set", "tc_b", {"by": "thief"}, key=mac)
+    # the phone acknowledges the revocation in this chain; a stashed old-head signature from the mac is then refused
+    owner.commit("release", "policy.set", "tc_c", {"by": "phone"})
+    heads = {**stale_heads, "release": owner.state().heads["release"]}
+    with pytest.raises(CH.ChainError):
+        owner.commit("release", "policy.set", "tc_d", {"by": "stash"}, key=mac, heads=heads)
+    # what the mac signed before it was revoked still verifies
+    assert len(owner.state().records["release"]) == 2
+
+
+def test_the_recovery_approver_is_not_revoked_by_a_device(owner):
+    rk = P.key_id(P.pub_of(owner.recovery))
+    with pytest.raises(CH.ChainError):
+        owner.commit("approvers", "approver.revoke", rk, {"key": rk})
+
+
+def test_a_counter_is_used_once(owner):
+    owner.commit("release", "policy.set", "tc_a", {}, ctr=5)
+    with pytest.raises(CH.ChainError):
+        owner.commit("release", "policy.set", "tc_b", {}, ctr=5)
+
+
+def test_a_stale_base_version_is_refused(owner):
+    owner.commit("release", "policy.set", "tc_a", {"v": 1})
+    st = owner.state()
+    signed = owner.sign("policy.set", [owner.change("release", "policy.set", "tc_a", {"v": 2}, base_version=0, st=st)])
+    with pytest.raises(CH.ChainError):
+        CH.append(owner.dir, signed)
+
+
+def test_a_head_the_chain_never_had_is_refused(owner):
+    heads = {**owner.state().heads, "release": "ee" * 32}
+    with pytest.raises(CH.ChainError):
+        owner.commit("release", "policy.set", "tc_a", {}, heads=heads)
+
+
+def test_component_add_must_match_what_the_component_published(owner):
+    gate = P.new_key()
+    owner.publish("desk-gate", gate)
+    other = P.new_key()
+    with pytest.raises(CH.ChainError):
+        owner.commit("approvers", "component.add", "desk-gate", {"name": "desk-gate", "pub": P.pub_of(other)})
+    owner.commit("approvers", "component.add", "desk-gate", {"name": "desk-gate", "pub": P.pub_of(gate)})
+    assert owner.state().components["desk-gate"] == P.pub_of(gate)
+
+
+def accept_heads(owner, ts):
+    st = owner.state()
+    owner.commit("release", "heads.accept", "heads", {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}},
+                 ts=ts)
+
+
+def test_no_mark_releases_nothing_until_the_owner_accepts_the_heads(owner):
+    owner.commit("release", "policy.set", "tc_a", {})
+    t0 = owner.now_ms
+    assert set(CH.check_marks(owner.dir, "desk-gate", owner.state(), now_ms=t0).values()) == {"missing"}
+    # an acceptance signed before the reader found its marks missing (an old one, restored with the logs) is not enough
+    accept_heads(owner, t0 - 1)
+    assert set(CH.check_marks(owner.dir, "desk-gate", owner.state(), now_ms=t0 + 5).values()) == {"missing"}
+    accept_heads(owner, t0 + 10)
+    assert set(CH.check_marks(owner.dir, "desk-gate", owner.state()).values()) == {"ok"}
+    assert not os.path.exists(os.path.join(owner.dir, "marks", "desk-gate", "restored.json"))
+
+
+def marked(owner, reader):
+    CH.check_marks(owner.dir, reader, owner.state(), now_ms=owner.now_ms)
+    accept_heads(owner, owner.now_ms + 10)
+    assert set(CH.check_marks(owner.dir, reader, owner.state()).values()) == {"ok"}
+
+
+def test_marks_refuse_a_rollback(owner):
+    owner.commit("release", "policy.set", "tc_a", {})
+    owner.commit("release", "policy.set", "tc_b", {})
+    marked(owner, "desk-gate")
+    n = owner.state().seq("release")
+    os.unlink(CH.record_path(owner.dir, "release", n))
+    with pytest.raises(CH.ChainError):
+        CH.check_marks(owner.dir, "desk-gate", owner.state())
+
+
+def test_marks_refuse_a_rewrite_at_the_same_length(owner):
+    owner.commit("release", "policy.set", "tc_a", {"x": 1})
+    marked(owner, "desk-export")
+    n = owner.state().seq("release")
+    os.unlink(CH.record_path(owner.dir, "release", n))
+    owner.commit("release", "policy.set", "tc_z", {"x": 2})
+    with pytest.raises(CH.ChainError):
+        CH.check_marks(owner.dir, "desk-export", owner.state())
+
+
+def test_a_recovery_rotation_waits_a_day(owner):
+    new = P.new_key()
+    seed2 = os.urandom(32)
+    owner.commit("approvers", "recovery.rotate", "recovery",
+                 {"new": {"key": P.key_id(P.pub_of(new)), "pub": P.pub_of(new)},
+                  "recovery_pub": P.xwing_pub(seed2), "audit_pub": P.xwing_pub(os.urandom(32))}, key=owner.recovery)
+    st = owner.state()
+    assert st.effective_recovery_pub(owner.now_ms) == owner.genesis["recovery_pub"]
+    assert st.effective_recovery_pub(owner.now_ms + CH.RECOVERY_DELAY_MS) == P.xwing_pub(seed2)
+    with pytest.raises(CH.ChainError):        # only the recovery key rotates
+        owner.commit("approvers", "recovery.rotate", "recovery",
+                     {"new": {"key": P.key_id(P.pub_of(new)), "pub": P.pub_of(new)},
+                      "recovery_pub": P.xwing_pub(seed2), "audit_pub": P.xwing_pub(seed2)})
+
+
+def test_a_second_genesis_changes_the_fingerprint_every_pin_holds(owner, tmp_path):
+    fp = owner.state().fingerprint
+    Owner(owner.dir)          # someone with the disk writes a new genesis
+    assert owner.state().fingerprint != fp
+
+
+def test_genesis_shape(tmp_path):
+    o = Owner(str(tmp_path / "c"))
+    g = dict(o.genesis)
+    g["approvers"] = [a for a in g["approvers"] if a["kind"] != "recovery"]
+    CH.write_atomic(os.path.join(o.dir, "anchor", "genesis.cbor"), P.dcbor(g))
+    with pytest.raises(CH.ChainError):
+        CH.verify(o.dir)
+
+
+def test_a_changed_newest_record_is_refused(owner):
+    owner.commit("release", "policy.set", "tc_a", {"x": 1})
+    p = CH.record_path(owner.dir, "release", 1)
+    rec = P.dcbor_decode(open(p, "rb").read())
+    rec["leaf"]["body"] = {"x": 9}
+    open(p, "wb").write(P.dcbor(rec))
+    with pytest.raises(CH.ChainError):
+        CH.verify(owner.dir)
+
+
+def test_a_fork_is_refused(owner):
+    """desk-core writes a validly signed record that does not follow the newest one (prev is not under the owner's
+    signature; the chain itself must refuse it)."""
+    st = owner.state()
+    owner.commit("release", "policy.set", "tc_a", {"x": 1})
+    signed = P.sign_envelope(owner.phone, owner.envelope("policy.set", heads=dict(st.heads)),
+                             [owner.change("release", "policy.set", "tc_b", {"x": 2}, st=st)])
+    item = signed["leaves"][0]
+    rec = {"v": 1, "chain": "release", "seq": 2, "prev": st.heads["release"], "env": signed["env"],
+           "leaf": item["leaf"], "index": item["index"], "path": item["path"], "sig": signed["sig"]}
+    CH.write_atomic(CH.record_path(owner.dir, "release", 2), P.dcbor(rec))
+    with pytest.raises(CH.ChainError):
+        CH.verify(owner.dir)

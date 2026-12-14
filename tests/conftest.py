@@ -44,6 +44,11 @@ _GRAPH_TOOLS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 if os.path.isdir(_GRAPH_TOOLS_DIR) and _GRAPH_TOOLS_DIR not in sys.path:
     sys.path.insert(0, _GRAPH_TOOLS_DIR)
 
+# The front desk (docs/CIRCLES.md §4): its modules import each other by name, as in its image.
+_FRONTDESK_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "frontdesk"))
+if os.path.isdir(_FRONTDESK_DIR) and _FRONTDESK_DIR not in sys.path:
+    sys.path.insert(0, _FRONTDESK_DIR)
+
 
 # CI splits the suite into shards (.github/workflows/test.yml): PYTEST_SHARD=i/n keeps the tests of
 # the files dealt to shard i. Whole files, so a module's fixtures and order stay as they are; every

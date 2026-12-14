@@ -1,0 +1,157 @@
+{
+ "about": "dcbor(json) must equal cbor_hex; the bad ones must be refused, both ways",
+ "ok": [
+  {
+   "json": null,
+   "cbor_hex": "f6"
+  },
+  {
+   "json": true,
+   "cbor_hex": "f5"
+  },
+  {
+   "json": false,
+   "cbor_hex": "f4"
+  },
+  {
+   "json": 0,
+   "cbor_hex": "00"
+  },
+  {
+   "json": 23,
+   "cbor_hex": "17"
+  },
+  {
+   "json": 24,
+   "cbor_hex": "1818"
+  },
+  {
+   "json": 255,
+   "cbor_hex": "18ff"
+  },
+  {
+   "json": 256,
+   "cbor_hex": "190100"
+  },
+  {
+   "json": 65535,
+   "cbor_hex": "19ffff"
+  },
+  {
+   "json": 65536,
+   "cbor_hex": "1a00010000"
+  },
+  {
+   "json": 4294967296,
+   "cbor_hex": "1b0000000100000000"
+  },
+  {
+   "json": -1,
+   "cbor_hex": "20"
+  },
+  {
+   "json": -24,
+   "cbor_hex": "37"
+  },
+  {
+   "json": -25,
+   "cbor_hex": "3818"
+  },
+  {
+   "json": 9007199254740991,
+   "cbor_hex": "1b001fffffffffffff"
+  },
+  {
+   "json": -9007199254740991,
+   "cbor_hex": "3b001ffffffffffffe"
+  },
+  {
+   "json": "",
+   "cbor_hex": "60"
+  },
+  {
+   "json": "a",
+   "cbor_hex": "6161"
+  },
+  {
+   "json": "Zürich ✓",
+   "cbor_hex": "6b5ac3bc7269636820e29c93"
+  },
+  {
+   "json": "😀",
+   "cbor_hex": "64f09f9880"
+  },
+  {
+   "json": [],
+   "cbor_hex": "80"
+  },
+  {
+   "json": [
+    1,
+    [
+     2,
+     3
+    ]
+   ],
+   "cbor_hex": "8201820203"
+  },
+  {
+   "json": {},
+   "cbor_hex": "a0"
+  },
+  {
+   "json": {
+    "b": 1,
+    "a": 2,
+    "aa": 3
+   },
+   "cbor_hex": "a361610261620162616103"
+  },
+  {
+   "json": {
+    "heads": {
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "op": "policy.set",
+    "ts": 1765700000000
+   },
+   "cbor_hex": "a3626f706a706f6c6963792e7365746274731b0000019b1bebd900656865616473a16661736b657273784030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030"
+  }
+ ],
+ "bad_json": [
+  {
+   "why": "a float",
+   "json": "1.5"
+  },
+  {
+   "why": "an integer past 2^53",
+   "json": "9007199254740992"
+  },
+  {
+   "why": "a duplicate key",
+   "json": "{\"a\":1,\"a\":2}"
+  }
+ ],
+ "bad_cbor": [
+  {
+   "why": "a byte string",
+   "cbor_hex": "4100"
+  },
+  {
+   "why": "indefinite length",
+   "cbor_hex": "9fff"
+  },
+  {
+   "why": "unsorted keys",
+   "cbor_hex": "a2616201616102"
+  },
+  {
+   "why": "a long form of a small int",
+   "cbor_hex": "1817"
+  },
+  {
+   "why": "trailing bytes",
+   "cbor_hex": "0000"
+  }
+ ]
+}
