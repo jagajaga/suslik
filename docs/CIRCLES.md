@@ -2099,6 +2099,7 @@ outgoing asks (section 9.2), which a test pins.
 | Route | What |
 |---|---|
 | `POST /v1/webauthn/register`, `POST /v1/webauthn/login` | passkey ceremonies; challenges made by desk-gate |
+| `DELETE /v1/session` | sign out on this device: ends the session; the device stays registered, confirmed and subscribed |
 | `POST /v1/asks` | `{ text ≤ 1000, owner_only, lang, tz, assertion }`; returns the holding reply |
 | `GET /v1/asks` | states of the asker's asks, and the signed answers with their envelopes, until `ask_ttl`; to an unconfirmed device, only the asks it sent itself |
 | `GET /v1/approvers` | the keys valid at a given head and their revocations, without timestamps, for the page to verify answers |
