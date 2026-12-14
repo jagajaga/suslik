@@ -19,7 +19,7 @@ const FORGED_SHOWN = `Mallory ${FAMILY} <b>Boss</b>`;
 const LONG = "Bartholomew Fitzwilliam Montgomery-Abernathy, Keeper of the Invented Shire Lighthouse";
 const LONG_SHOWN = [...new Intl.Segmenter("und", { granularity: "grapheme" }).segment(LONG)].slice(0, 64)
   .map((s) => s.segment).join("");
-const LABEL = (name) => `${name} (from your invite link)`;
+const LABEL = (name) => `Invited by ${name} (as written in the link)`;
 
 let browser;
 before(async () => {

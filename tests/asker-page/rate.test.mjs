@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { SHOTS, WIDTHS, chromium, mutantPage, pageWithAuthenticator, shots, skip, startStand } from "./kit.mjs";
 
-const RATE = "Too many questions for now. Try again later.";
+const RATE = "Too many tries for now. Try again later.";
 
 let browser;
 before(async () => {
