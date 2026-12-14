@@ -1316,6 +1316,8 @@ services:
       - ${DATA_DIR}/circles/digest/export:/circles/digest/export
       # its own state: export_seq.json and digest_seq.json, counters that must never go back (backed up)
       - ${DATA_DIR}/circles/desk-export:/circles/desk-export
+      # code from the checkout the image does not carry (frontdesk/desk_people.py folds names with it)
+      - ./openclaw/skills/people-registry/people_names.py:/people-registry/people_names.py:ro
     networks:
       - graph
     command: ["/app/export.py"]
@@ -1399,6 +1401,10 @@ services:
       - ${DATA_DIR}/circles/pub/draft-check:/circles/pub/draft-check
       - ${DATA_DIR}/circles/keys/draft-check:/circles/keys/draft-check
       - ${DATA_DIR}/circles/check-out:/circles/check-out
+      # code from the checkout the image does not carry: frontdesk/desk_people.py folds names with the first,
+      # frontdesk/draftcheck.py tells a common word from a rare one with the second
+      - ./openclaw/skills/people-registry/people_names.py:/people-registry/people_names.py:ro
+      - ./graph-tools/lexicon.py:/graph-tools/lexicon.py:ro
     networks:
       - graph
     command: ["/app/draftcheck.py"]

@@ -2,3 +2,6 @@
 # The front desk image (frontdesk/Dockerfile): the stdlib and cryptography (P-256, HPKE with X-Wing). Locked in
 # requirements.txt with hashes, the same versions as the scheduler image.
 cryptography==51.0.1
+# desk-export and draft-check fold people's names with the people registry's own code (people_names.py, mounted from
+# openclaw/skills/people-registry), which transliterates with anyascii
+anyascii==0.3.3

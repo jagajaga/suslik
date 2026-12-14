@@ -35,7 +35,7 @@ circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
 |---|---|
 | networks | `graph` (Bolt) |
 | env | `<<: *graph-env`, `CIRCLES_DIR=/circles`; phase 5: `KEYRING_SOCK=/keyring/kr.sock` |
-| read-only | `C/anchor`, `C/log`, `C/registry`, `C/defs`, `C/labels`; phase 5: `C/keyring-sock/desk-export` |
+| read-only | `C/anchor`, `C/log`, `C/registry`, `C/defs`, `C/labels`; phase 5: `C/keyring-sock/desk-export`; code the image does not carry: `openclaw/skills/people-registry/people_names.py` at `/people-registry/` (desk_people folds names with it; anyascii is in the image) |
 | read-write | `C/release`, `C/release-head`, `C/digest/export`, `C/keys/desk-export`, `C/pub/desk-export`, `C/marks/desk-export`, `C/desk-export` (its private state) |
 | limits | 256 MB, 1 CPU |
 | when | every 15 minutes, and within a minute of a signed change (`desk-dirty`) |
@@ -47,7 +47,7 @@ circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
 |---|---|
 | networks | `graph` (Bolt); no egress, no model |
 | env | `<<: *graph-env`, `CIRCLES_DIR=/circles`, `VAULT_DIR=/vault` |
-| read-only | `C/anchor`, `C/log`, `C/labels`, `C/registry`, `C/calendar`, `C/check-in`, the vault at `/vault` |
+| read-only | `C/anchor`, `C/log`, `C/labels`, `C/registry`, `C/calendar`, `C/check-in`, the vault at `/vault`; code the image does not carry: `openclaw/skills/people-registry/people_names.py` at `/people-registry/`, `graph-tools/lexicon.py` at `/graph-tools/` (its CorpusStats tells a common word from a rare one) |
 | read-write | `C/check-out`, `C/keys/draft-check`, `C/pub/draft-check`, `C/marks/draft-check` |
 | limits | 512 MB (the vault's corpus statistics and notes), 1 CPU |
 | when | `desk-dirty`, whenever `check-in/` holds a text with no verdict yet |

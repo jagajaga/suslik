@@ -1844,10 +1844,12 @@ DESK_MOUNT_SOURCES = {
                    "C/day-signer": RW},
     "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
                     "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
-                    "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW},
+                    "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW,
+                    "./openclaw/skills/people-registry/people_names.py": RO},
     "draft-check": {VAULT: RO, "C/anchor": RO, "C/log/approvers": RO, "C/labels": RO, "C/calendar": RO,
                     "C/registry": RO, "C/check-in": RO, "C/pub": RO, "C/pub/draft-check": RW,
-                    "C/keys/draft-check": RW, "C/check-out": RW},
+                    "C/keys/draft-check": RW, "C/check-out": RW,
+                    "./openclaw/skills/people-registry/people_names.py": RO, "./graph-tools/lexicon.py": RO},
     "desk-edge": {"./stack/public/asker-edge.Caddyfile": RO, "./stack/public/asker": RO},
 }
 
@@ -1875,6 +1877,7 @@ def test_every_front_desk_service_mounts_exactly_its_allowed_host_sources():
         assert not {"volumes_from", "devices"} & set(svc), name
         if name in SERVICES:
             assert "volumes" not in (overlay.get(name) or {}), name
+
 
 def test_desk_gate_mounts_no_store_of_owner_data():
     targets = [m.split(":")[1] for m in _mounts("desk-gate")]
