@@ -1879,6 +1879,154 @@ def test_every_front_desk_service_mounts_exactly_its_allowed_host_sources():
             assert "volumes" not in (overlay.get(name) or {}), name
 
 
+# What the frontdesk image must carry beside its modules (frontdesk/Dockerfile: COPY . /app, less .dockerignore):
+# every file a module opens under its own directory, by the patterns the modules build.
+FRONTDESK_SHIPS = ("vectors/digest_groups.json",     # core_decide, at import
+                   "core_words.json",                # core_routes, genesis
+                   "prompts/*.txt",                  # llmproxy refuses to start without them
+                   "lang/*.json",                    # render, canonical
+                   "unicode/ucd-*.json", "unicode/uri-schemes.json")    # canonical
+# Code a module reaches outside frontdesk/ (two directories up from itself): how each service that runs it gets it.
+# None: no service of the image runs that module (genesis runs on the host, in suslik-connect's image).
+FRONTDESK_OUTSIDE = {"graph-tools": ("graph-tools/lexicon.py", "/graph-tools/lexicon.py"),
+                     "openclaw/skills/people-registry": ("openclaw/skills/people-registry/people_names.py",
+                                                         "/people-registry/people_names.py"),
+                     "scripts/qr_text.py": None}
+
+
+def _frontdesk_paths() -> dict:
+    """{(module, depth, pattern)}: each os.path.join over the module's own directory (depth 1) or its parent (depth
+    2), read from the AST; a part that is not a constant is `*`, an f-string keeps its constant text."""
+    import ast
+
+    def from_file(node, depth):
+        for _ in range(depth):
+            if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "os.path.dirname" and len(node.args) == 1):
+                return False
+            node = node.args[0]
+        return any(isinstance(n, ast.Name) and n.id == "__file__" for n in ast.walk(node))
+
+    def part(a):
+        if isinstance(a, ast.Constant) and isinstance(a.value, str):
+            return a.value
+        if isinstance(a, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "*" for v in a.values)
+        return "*"
+
+    found = set()
+    fd = os.path.join(ROOT, "frontdesk")
+    for f in sorted(os.listdir(fd)):
+        if not f.endswith(".py"):
+            continue
+        tree = ast.parse(open(os.path.join(fd, f), encoding="utf-8").read())
+        alias = {n.targets[0].id: d for n in ast.walk(tree) for d in (1, 2) if isinstance(n, ast.Assign)
+                 and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and from_file(n.value, d)}
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Call) and ast.unparse(n.func) == "os.path.join" and n.args):
+                continue
+            base, depth = n.args[0], None
+            for d in (1, 2):
+                if from_file(base, d):
+                    depth = d
+            if isinstance(base, ast.Name) and base.id in alias:
+                depth = alias[base.id]
+            if isinstance(base, ast.Call) and ast.unparse(base.func) == "os.path.dirname" and base.args \
+                    and isinstance(base.args[0], ast.Name) and base.args[0].id in alias:
+                depth = alias[base.args[0].id] + 1
+            if depth:
+                found.add((f[:-3], depth, "/".join(part(a) for a in n.args[1:])))
+    return found
+
+
+def _dockerignored(rel: str, patterns: list[str]) -> bool:
+    """Docker's .dockerignore over a path of the context: the last matching pattern wins, `!` re-includes, a pattern
+    that matches a directory takes what is under it, `*` stays within one part and `**` crosses parts."""
+    def rx(p):
+        out, i = "", 0
+        while i < len(p):
+            if p.startswith("**", i):
+                out, i = out + ".*", i + 2
+            elif p[i] == "*":
+                out, i = out + "[^/]*", i + 1
+            elif p[i] == "?":
+                out, i = out + "[^/]", i + 1
+            else:
+                out, i = out + re.escape(p[i]), i + 1
+        return re.compile(out + "(/.*)?")
+    ignored = False
+    for p in patterns:
+        neg = p.startswith("!")
+        p = os.path.normpath(p[1:] if neg else p).lstrip("/")
+        if rx(p).fullmatch(rel):
+            ignored = not neg
+    return ignored
+
+
+def _frontdesk_closure(entry: str) -> set:
+    """The frontdesk modules an entry point imports, transitively (from the AST)."""
+    import ast
+    fd = os.path.join(ROOT, "frontdesk")
+    mods = {f[:-3] for f in os.listdir(fd) if f.endswith(".py")}
+    seen, todo = set(), [entry]
+    while todo:
+        m = todo.pop()
+        if m in seen or m not in mods:
+            continue
+        seen.add(m)
+        for n in ast.walk(ast.parse(open(os.path.join(fd, m + ".py"), encoding="utf-8").read())):
+            if isinstance(n, ast.Import):
+                todo += [a.name.split(".")[0] for a in n.names]
+            elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+                todo.append(n.module.split(".")[0])
+    return seen
+
+
+def test_the_frontdesk_image_ships_every_file_its_modules_read():
+    """1. .dockerignore leaves in every file FRONTDESK_SHIPS names. 2. Every path a module opens under its own
+    directory is named there (found by AST; make_*.py are the generators that write them, in the checkout)."""
+    ignore = [l.strip() for l in open(os.path.join(ROOT, "frontdesk", ".dockerignore"), encoding="utf-8")
+              if l.strip() and not l.lstrip().startswith("#")]
+    import glob
+    for pattern in FRONTDESK_SHIPS:
+        files = [os.path.relpath(f, os.path.join(ROOT, "frontdesk"))
+                 for f in glob.glob(os.path.join(ROOT, "frontdesk", pattern))] or [pattern.replace("*", "x")]
+        for rel in files:
+            assert not _dockerignored(rel, ignore), rel
+    opened = {(m, p) for m, d, p in _frontdesk_paths() if d == 1 and not m.startswith("make_")}
+    assert opened and {p for _, p in opened} <= set(FRONTDESK_SHIPS), opened
+
+
+def test_the_frontdesk_services_get_the_code_their_modules_reach_outside_frontdesk():
+    """3. A module that reaches two directories up (outside the image's /app) needs that code from the checkout: each
+    service whose entry point imports it mounts exactly that file, read-only, where the module looks; its third-party
+    imports are in the image's requirements. And no service of the image runs a module marked host-only."""
+    import ast
+    import sys
+    reach = {}
+    for m, d, p in _frontdesk_paths():
+        if d == 2:
+            assert p in FRONTDESK_OUTSIDE, (m, p)
+            reach.setdefault(m, set()).add(p)
+    assert reach
+    reqs = open(os.path.join(ROOT, "frontdesk", "requirements.in"), encoding="utf-8").read()
+    image = "${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}"
+    users = {n: s for n, s in SERVICES.items() if s.get("image") == image}
+    assert users
+    for name, svc in users.items():
+        entry = os.path.basename(svc["command"][0])[:-3]
+        for m in _frontdesk_closure(entry) & set(reach):
+            for p in reach[m]:
+                assert FRONTDESK_OUTSIDE[p] is not None, (name, m, p)
+                src, target = FRONTDESK_OUTSIDE[p]
+                assert f"./{src}:{target}:ro" in svc.get("volumes", []), (name, m, src)
+    for src, _ in filter(None, FRONTDESK_OUTSIDE.values()):
+        for n in ast.walk(ast.parse(open(os.path.join(ROOT, src), encoding="utf-8").read())):
+            names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
+                [n.module] if isinstance(n, ast.ImportFrom) and n.module and not n.level else []
+            for top in {x.split(".")[0] for x in names} - set(sys.stdlib_module_names):
+                if top not in ("babel",):                # lexicon's month names: optional, it degrades without
+                    assert re.search(rf"^{re.escape(top)}==", reqs, re.M), (src, top)
+
 def test_desk_gate_mounts_no_store_of_owner_data():
     targets = [m.split(":")[1] for m in _mounts("desk-gate")]
     for never in ("/circles/core", "/circles/desk", "/circles/desk-open", "/circles/release", "/circles/days",
