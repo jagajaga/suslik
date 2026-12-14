@@ -15,7 +15,7 @@ import pytest
 import gate as G
 import proto as P
 import webauthn as W
-from gate_kit import ORIGIN, RP, World, Yes, sha
+from gate_kit import ORIGIN, RP, Server, World, Yes, sha
 
 
 @pytest.fixture
@@ -572,29 +572,6 @@ def test_a_push_notice_is_content_free_and_goes_through_desk_egress_only(tmp_pat
 
 
 # ---------------------------------------------------------------------------------------------------- HTTP
-
-class Server:
-    def __init__(self, gate):
-        self.srv = G.serve(gate)
-        self.port = self.srv.server_address[1]
-        self.t = threading.Thread(target=self.srv.serve_forever, daemon=True)
-        self.t.start()
-
-    def call(self, method, path, body=None, cookie=None):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
-        headers = {"Content-Type": "application/json"}
-        if cookie:
-            headers["Cookie"] = f"{G.COOKIE}={cookie}"
-        c.request(method, path, body=json.dumps(body).encode() if body is not None else None, headers=headers)
-        r = c.getresponse()
-        raw = r.read()
-        c.close()
-        return r.status, dict(r.getheaders()), json.loads(raw) if raw else None
-
-    def close(self):
-        self.srv.shutdown()
-        self.srv.server_close()
-
 
 @pytest.fixture
 def srv(w):

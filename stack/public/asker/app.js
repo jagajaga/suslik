@@ -157,7 +157,7 @@ function credJSON(c) {
 async function register() {
   const token = store.invite || store.pendingInvite?.token;
   const opt = await api("POST", "/v1/webauthn/register/options", { invite: token });
-  if (opt.status !== 200) return fail(opt.status === 0 ? "down" : "link_dead");
+  if (opt.status !== 200) return fail(why(opt.status, "link_dead"));
   let c;
   try {
     c = await navigator.credentials.create({ publicKey: {
@@ -171,7 +171,7 @@ async function register() {
   }
   const pub = L.sec1FromSpki(c.response.getPublicKey());
   const r = await api("POST", "/v1/webauthn/register", { invite: token, nonce: opt.doc.nonce, ...credJSON(c) });
-  if (r.status !== 200) return fail(r.status === 0 ? "down" : "link_dead");
+  if (r.status !== 200) return fail(why(r.status, "link_dead"));
   if (store.pendingInvite) {
     store.fingerprint = store.pendingInvite.fingerprint;
     store.asker = store.pendingInvite.asker;
@@ -189,7 +189,7 @@ async function register() {
 
 async function signIn() {
   const opt = await api("POST", "/v1/webauthn/login/options", { x: 1 });
-  if (opt.status !== 200) return fail(opt.status === 0 ? "down" : "link_dead");
+  if (opt.status !== 200) return fail(why(opt.status, "link_dead"));
   let c;
   try {
     c = await navigator.credentials.get({ publicKey: { challenge: L.unb64u(opt.doc.nonce), rpId: opt.doc.rp_id,
@@ -198,7 +198,7 @@ async function signIn() {
     return fail("cancelled");
   }
   const r = await api("POST", "/v1/webauthn/login", { nonce: opt.doc.nonce, ...credJSON(c) });
-  if (r.status !== 200) return fail(r.status === 0 ? "down" : "link_dead");
+  if (r.status !== 200) return fail(why(r.status, "link_dead"));
   if (store.credId !== c.id) {
     store.credId = c.id;                    // a synced passkey: its public key is not here, so no code on this one
     delete store.credPub;
@@ -209,7 +209,7 @@ async function signIn() {
 
 async function assertion(kind, objSha256) {
   const opt = await api("POST", kind === "ask" ? "/v1/asks/options" : "/v1/push/options", { x: 1 });
-  if (opt.status !== 200) return { error: opt.status === 429 ? "rate" : opt.status === 0 ? "down" : "error" };
+  if (opt.status !== 200) return { error: why(opt.status, "error") };
   const chal = await L.webauthnChallenge(opt.doc.gate_nonce, opt.doc.ts, objSha256);
   let c;
   try {
@@ -238,8 +238,8 @@ async function send() {
     if (a.error) return fail(a.error);
     const r = await api("POST", "/v1/asks", { ask, assertion: a.assertion });
     if (r.status !== 200) {
-      const why = r.doc?.error;
-      return fail(why === "too_long" ? "too_long" : why === "busy" ? "busy" : r.status === 0 ? "down" : "error");
+      const error = r.doc?.error;
+      return fail(error === "too_long" ? "too_long" : error === "busy" ? "busy" : why(r.status, "error"));
     }
     store.history = [...(store.history || []), { id: r.doc.ask, ask, h, at: Date.now() }].slice(-100);
     save(store);
@@ -258,6 +258,12 @@ async function send() {
 const FINAL = new Set(["link_dead", "down"]);
 // The page's panels, each shown by the state it belongs to.
 const PANELS = ["signin", "ask", "device", "history", "nopasskey", "reset", "newdevice", "notify-box"];
+// The line for a failed request: the front desk unreachable, or a rate limit, the edge's and desk-gate's alike (both
+// answer 429 {"error":"rate"}, and the page shows one line for both, §9.1); otherwise the caller's own.
+function why(status, otherwise) {
+  return status === 0 ? "down" : status === 429 ? "rate" : otherwise;
+}
+
 function fail(key) {
   if (FINAL.has(key)) {
     for (const id of PANELS) $(id).hidden = true;
@@ -423,7 +429,7 @@ async function start() {
     return;
   }
   const s = await api("GET", "/v1/session");
-  if (s.status === 0 || s.status >= 500) return fail("down");
+  if (s.status === 0 || s.status >= 500 || s.status === 429) return fail(why(s.status, "down"));
   session = s.status === 200 ? s.doc : null;
   if (pinState === "none") $("newdevice").hidden = false;
   if (!session) {

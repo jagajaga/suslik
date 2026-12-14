@@ -499,7 +499,25 @@ class Gate:
                 log(f"chains refused: {type(e).__name__}")
             v.sig = sig
             self._view = v
-            return v
+        if v.state is not None:
+            self._after_fold(v)
+        return v
+
+    def _after_fold(self, v: View) -> None:
+        """What a newly read chain changes in the gate's own store. A new genesis (a reset) voids the nonces relayed
+        under the old one: a device confirmed there is unconfirmed here, and gets a new code. A device cut off loses its
+        push subscription (CIRCLES.md §14.2 "Who may read what")."""
+        fp = v.state.fingerprint
+        if self.store.kv("genesis") != fp:
+            with self.store.tx():
+                self.store.q("DELETE FROM nonces")
+                self.store.set_kv("genesis", fp)
+        self.drop_cut_off_push(v)
+
+    def drop_cut_off_push(self, v: View) -> None:
+        for cred, asker in self.store.q("SELECT cred, asker FROM push"):
+            if self.cut_off(v, asker, cred):
+                self.store.q("DELETE FROM push WHERE cred=? AND asker=?", (cred, asker))
 
     def _sign_mark(self, st: CH.State) -> None:
         mark = {"v": 1, "k": "mark", "reader": READER, "seqs": {c: st.seq(c) for c in GATE_CHAINS},
@@ -856,6 +874,10 @@ class Gate:
                         self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))
                         self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
             n += 1
+        if n:
+            v = self.view()
+            if v.state is not None:
+                self.drop_cut_off_push(v)
         if forward and n:
             self.enqueue("narrow", {"type": "narrow", "signed": signed})
         return n
@@ -901,7 +923,10 @@ class Gate:
 
     def nonce_for(self, sess: dict) -> dict | None:
         """The owner's signed nonce for this device: relayed (outbound, or posted by the app), or as the askers
-        chain holds it. The page checks the signature itself."""
+        chain holds it, and null once the chain confirms the device (CIRCLES.md §14.2). The page checks the signature
+        itself."""
+        if sess["cred"] in self.view().confirmed:
+            return None
         row = self.store.one("SELECT page FROM nonces WHERE cred=? AND asker=?", (sess["cred"], sess["asker"]))
         if row:
             return json.loads(row[0])
@@ -1545,8 +1570,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            return None
+            n = -1
         if n <= 0 or n > MAX_BODY:
+            if n != 0:
+                self.close_connection = True      # a body left unread would be read as the next request
             return None
         try:
             doc = json.loads(self.rfile.read(n))
@@ -1565,131 +1592,155 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not_found"})
 
     def do_GET(self):
-        t0 = time.monotonic()
-        route = self._route()
-        status = self._get(route)
-        log(f"GET {route} {status} {int((time.monotonic() - t0) * 1000)}ms")
+        self._dispatch("GET")
 
     def do_POST(self):
+        self._dispatch("POST")
+
+    def _dispatch(self, method: str) -> None:
         t0 = time.monotonic()
         route = self._route()
-        status = self._post(route, t0)
-        log(f"POST {route} {status} {int((time.monotonic() - t0) * 1000)}ms")
+        status = self._serve(method, route, t0)
+        log(f"{method} {route} {status} {int((time.monotonic() - t0) * 1000)}ms")
 
-    def _get(self, route: str) -> int:
+    def _serve(self, method: str, route: str, t0: float) -> int:
+        """ROUTES is the router: a path it does not name, and a session route without a live session (none, unknown,
+        expired, or a device cut off), get the same 404 (CIRCLES.md §7.1 step 1), whatever the body. The body is read
+        first all the same, so the connection stays in step."""
         g = self.gate
-        if not g.cfg.rp_id:
+        body = self._body() if method == "POST" else None
+        entry = ROUTES.get((method, route))
+        if not g.cfg.rp_id or entry is None:
             self._not_found()
             return 404
-        sess = g.session(self._cookie())
-        if sess is None:
-            self._not_found()
-            return 404
-        if route == "/v1/approvers":
-            # signed-in askers only: a stranger learns neither the owner's name nor anything of his chain, and gets the
-            # same 404 as any unknown path (CIRCLES.md §7.1 step 1)
-            try:
-                self._send(200, g.approvers_doc())
-                return 200
-            except (Refuse, OSError):
-                self._send(503, {"error": "down"})
-                return 503
-        if route == "/v1/asks":
-            self._send(200, {"asks": g.asks(sess)})
-            return 200
-        if route == "/v1/nonce":
-            self._send(200, {"nonce": g.nonce_for(sess)})
-            return 200
-        if route == "/v1/session":
-            v = g.view()
-            device = "confirmed" if sess["cred"] in v.confirmed else \
-                "pending" if v.known_creds.get(sess["cred"]) == sess["asker"] else "registered"
-            self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device})
-            return 200
-        self._not_found()
-        return 404
-
-    def _post(self, route: str, t0: float) -> int:
-        g = self.gate
-        if not g.cfg.rp_id:
-            self._not_found()
-            return 404
-        body = self._body()
-        if body is None:
+        access, name = entry
+        sess = None
+        if access == "session":
+            sess = g.session(self._cookie())
+            if sess is None:
+                self._not_found()
+                return 404
+        if method == "POST" and body is None:
             self._send(400, {"error": "bad_request"})
             return 400
         try:
-            if route == "/v1/webauthn/register/options":
-                inv = g.invite(body.get("invite")) if g.view().state is not None else None
-                if inv is None:
-                    raise Refuse("link")
-                c = g.challenge("register", size=32, token_sha256=inv["token_sha256"])
-                self._send(200, {"nonce": c["nonce"], "rp_id": g.cfg.rp_id,
-                                 "user_id": P.b64u(hashlib.sha256(inv["asker"].encode()).digest()[:16])})
-                return 200
-            if route == "/v1/webauthn/register":
-                cookie, asker = g.register(body)
-                self._send(200, {"asker": asker}, cookie=cookie)
-                return 200
-            if route == "/v1/webauthn/login/options":
-                c = g.challenge("login", size=32)
-                self._send(200, {"nonce": c["nonce"], "rp_id": g.cfg.rp_id})
-                return 200
-            if route == "/v1/webauthn/login":
-                cookie, asker = g.login(body)
-                self._send(200, {"asker": asker}, cookie=cookie)
-                return 200
-            if route == "/v1/narrow":
-                # the owner's app posts here directly (§8.2): the signature is the authentication
-                n = g.narrow(body.get("signed") if "signed" in body else body)
-                self._send(202, {"applied": n})
-                return 202
-            if route == "/v1/nonce":
-                g.relay_nonce(body.get("signed") if "signed" in body else body)
-                self._send(202, {})
-                return 202
+            return getattr(self, "_r_" + name)(sess, body, t0)
         except Refuse as r:
             code = ERRORS.get(r.why, 400)
             self._send(code, {"error": "link" if r.why == "link" else r.why if r.why in ERRORS else "refused"})
             return code
-        sess = g.session(self._cookie())
-        if sess is None:
-            self._not_found()
-            return 404
-        if route == "/v1/asks/options" or route == "/v1/push/options":
-            if not g.rate_ok(sess):
-                self._send(429, {"error": "rate"})
-                return 429
-            try:
-                c = g.challenge("ask" if route == "/v1/asks/options" else "push", session=sess["id"])
-            except Refuse as r:
-                self._send(ERRORS.get(r.why, 400), {"error": r.why if r.why in ERRORS else "refused"})
-                return ERRORS.get(r.why, 400)
-            self._send(200, {"gate_nonce": c["nonce"], "ts": c["ts"]})
+
+    # ── the routes without a session: the passkey ceremonies, and what the owner's signature authenticates ──
+    def _r_register_options(self, sess, body, t0) -> int:
+        g = self.gate
+        inv = g.invite(body.get("invite")) if g.view().state is not None else None
+        if inv is None:
+            raise Refuse("link")
+        c = g.challenge("register", size=32, token_sha256=inv["token_sha256"])
+        self._send(200, {"nonce": c["nonce"], "rp_id": g.cfg.rp_id,
+                         "user_id": P.b64u(hashlib.sha256(inv["asker"].encode()).digest()[:16])})
+        return 200
+
+    def _r_register(self, sess, body, t0) -> int:
+        cookie, asker = self.gate.register(body)
+        self._send(200, {"asker": asker}, cookie=cookie)
+        return 200
+
+    def _r_login_options(self, sess, body, t0) -> int:
+        c = self.gate.challenge("login", size=32)
+        self._send(200, {"nonce": c["nonce"], "rp_id": self.gate.cfg.rp_id})
+        return 200
+
+    def _r_login(self, sess, body, t0) -> int:
+        cookie, asker = self.gate.login(body)
+        self._send(200, {"asker": asker}, cookie=cookie)
+        return 200
+
+    def _r_narrow(self, sess, body, t0) -> int:
+        # the owner's app posts here directly (§8.2): the signature is the authentication
+        n = self.gate.narrow(body.get("signed") if "signed" in body else body)
+        self._send(202, {"applied": n})
+        return 202
+
+    def _r_relay_nonce(self, sess, body, t0) -> int:
+        self.gate.relay_nonce(body.get("signed") if "signed" in body else body)
+        self._send(202, {})
+        return 202
+
+    # ── the routes of a signed-in asker ──
+    def _r_approvers(self, sess, body, t0) -> int:
+        # signed-in askers only: a stranger learns neither the owner's name nor anything of his chain, and gets the
+        # same 404 as any unknown path (CIRCLES.md §7.1 step 1)
+        try:
+            self._send(200, self.gate.approvers_doc())
             return 200
-        if route == "/v1/asks":
-            # one holding reply for every authenticated ask: the same delay whatever happens below (§7.1 step 2)
-            deadline = t0 + HOLD_S + g.rand.uniform(0, JITTER_S)
-            try:
-                doc, code = g.ask(sess, body), 200
-            except Refuse as r:
-                doc, code = {"error": r.why if r.why in ERRORS else "refused"}, ERRORS.get(r.why, 400)
-            wait = deadline - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            self._send(code, doc)
-            return code
-        if route == "/v1/push":
-            try:
-                g.subscribe(sess, body)
-            except Refuse as r:
-                code = ERRORS.get(r.why, 400)
-                self._send(code, {"error": r.why if r.why in ERRORS else "refused"})
-                return code
-            self._send(200, {})
-            return 200
-        self._not_found()
-        return 404
+        except (Refuse, OSError):
+            self._send(503, {"error": "down"})
+            return 503
+
+    def _r_asks(self, sess, body, t0) -> int:
+        self._send(200, {"asks": self.gate.asks(sess)})
+        return 200
+
+    def _r_nonce(self, sess, body, t0) -> int:
+        self._send(200, {"nonce": self.gate.nonce_for(sess)})
+        return 200
+
+    def _r_session(self, sess, body, t0) -> int:
+        v = self.gate.view()
+        device = "confirmed" if sess["cred"] in v.confirmed else \
+            "pending" if v.known_creds.get(sess["cred"]) == sess["asker"] else "registered"
+        self._send(200, {"asker": sess["asker"], "cred": sess["cred"], "device": device})
+        return 200
+
+    def _r_challenge(self, sess, body, t0) -> int:
+        g = self.gate
+        if not g.rate_ok(sess):
+            self._send(429, {"error": "rate"})
+            return 429
+        c = g.challenge("ask" if self._route() == "/v1/asks/options" else "push", session=sess["id"])
+        self._send(200, {"gate_nonce": c["nonce"], "ts": c["ts"]})
+        return 200
+
+    def _r_ask(self, sess, body, t0) -> int:
+        g = self.gate
+        # one holding reply for every authenticated ask: the same delay whatever happens below (§7.1 step 2)
+        deadline = t0 + HOLD_S + g.rand.uniform(0, JITTER_S)
+        try:
+            doc, code = g.ask(sess, body), 200
+        except Refuse as r:
+            doc, code = {"error": r.why if r.why in ERRORS else "refused"}, ERRORS.get(r.why, 400)
+        wait = deadline - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        self._send(code, doc)
+        return code
+
+    def _r_push(self, sess, body, t0) -> int:
+        self.gate.subscribe(sess, body)
+        self._send(200, {})
+        return 200
+
+
+# Every route desk-gate answers (PROTOCOL.md §12), and nothing else: (method, path) -> (access, Handler._r_<name>).
+# "open" routes take no session (the passkey ceremonies; /v1/narrow and POST /v1/nonce, which the owner's signature
+# authenticates); "session" routes need a live one. tests/test_frontdesk_gate_access.py holds a row for each.
+ROUTES = {
+    ("POST", "/v1/webauthn/register/options"): ("open", "register_options"),
+    ("POST", "/v1/webauthn/register"): ("open", "register"),
+    ("POST", "/v1/webauthn/login/options"): ("open", "login_options"),
+    ("POST", "/v1/webauthn/login"): ("open", "login"),
+    ("POST", "/v1/narrow"): ("open", "narrow"),
+    ("POST", "/v1/nonce"): ("open", "relay_nonce"),
+    ("GET", "/v1/approvers"): ("session", "approvers"),
+    ("GET", "/v1/asks"): ("session", "asks"),
+    ("GET", "/v1/nonce"): ("session", "nonce"),
+    ("GET", "/v1/session"): ("session", "session"),
+    ("POST", "/v1/asks/options"): ("session", "challenge"),
+    ("POST", "/v1/push/options"): ("session", "challenge"),
+    ("POST", "/v1/asks"): ("session", "ask"),
+    ("POST", "/v1/push"): ("session", "push"),
+}
 
 
 # ---------------------------------------------------------------------------------------------------- running

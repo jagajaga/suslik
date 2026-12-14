@@ -507,7 +507,15 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
 - **desk-gate's details** (`frontdesk/gate.py`). Every route but `/v1/narrow`, `/v1/nonce` (POST) and the WebAuthn
   routes needs the session cookie `__Host-desk`; without one the answer is a bare 404. That includes
   `/v1/approvers`: the page loads the chain and the owner's words only once signed in, and shows the fixed fallback
-  ("the owner") before.
+  ("the owner") before. A cookie that is unknown or expired, or whose device is cut off (revoked on either path, or
+  from before a whole-asker revoke and a re-invite), gets the same 404, whatever the body. The router is one table,
+  `ROUTES`; `tests/test_frontdesk_gate_access.py` checks every route in it against every caller state (the circles
+  design §14.2, "Who may read what").
+  - A device the owner has not confirmed in the current chain sees only the asks it sent itself, on `GET /v1/asks`.
+    That includes one confirmed under an earlier genesis: a reset voids the nonces relayed under the old one, and the
+    device needs a new code. A suspended asker's devices stay confirmed.
+  - Both rate limits answer `429 {"error":"rate"}`: the edge's per client address, and desk-gate's per session on
+    `POST /v1/asks/options` and `POST /v1/push/options`. The page shows one line for either.
   - `GET /v1/session` returns `{asker, cred, device}`, where `cred` is the credential's key hash and `device` is
     `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`.
   - `GET /v1/approvers` returns `{genesis, records, words, narrowed, vapid}`: the genesis and every `approvers`
@@ -515,14 +523,16 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     narrowing path, and the push key's SEC1 (base64url), or null with push off. It always returns the whole chain.
   - `POST /v1/push/options` returns `{gate_nonce, ts}`. `POST /v1/push {subscription: {endpoint, p256dh, auth},
     assertion}` takes a subscription whose endpoint is `https` on a host of `DESK_PUSH_HOSTS`, with an assertion over
-    the §7 challenge in which `dhash(subscription)` takes the place of `ask_sha256`.
+    the §7 challenge in which `dhash(subscription)` takes the place of `ask_sha256`. A device cut off loses its
+    subscription as soon as desk-gate reads the revoke, on either path.
   - `POST /v1/narrow {signed: {env, leaves: [{leaf, index, path}], sig}}` takes `change` leaves of `asker.revoke`,
     `approver.revoke`, `auto_switch.set` (only with `on: false`), `stop.all`, `heads.min` and `asks.undo`, signed by
     a key valid at the gate's current `approvers` head and not revoked on this path. It returns 202 `{applied}`.
     An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
     signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
-  - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way; `GET /v1/nonce` returns the page form for the
-    session's credential, or null.
+  - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way, and sends the "code ready" notice to that
+    credential's subscription only; `GET /v1/nonce` returns the page form for the session's credential, or null, and
+    null once the chain confirms it.
   - `GET /v1/asks` returns `{asks: [{id, ask_sha256, received_at, no_answer_after, state}]}`, `state` being `sent`,
     `waiting`, `closed` or `answered`; an answered one adds `answer` (the `decision.page` page form and
     `body: {text}`), `answered_at` and `visible_until`. Times are ms.

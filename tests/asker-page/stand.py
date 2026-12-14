@@ -8,7 +8,9 @@
 Control (POST /__stand/<what>, JSON): pending (the owner records the device, and sends a nonce unless {nonce: false}),
 nonce, confirm, answer {text, forge?}, auto {text} (phase 3: the owner's switch on, and an automatic answer at a
 release moment), auto_vector {variant} (an automatic answer the gate passed, for an invented ask, for the page's own
-checks), approvers (the doc GET /v1/approvers gives a signed-in page), advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/ answer is the edge's 503), and
+checks), approvers (the doc GET /v1/approvers gives a signed-in page), advance {seconds}, words, evil_v1 {on}, down {on} (desk-gate gone: every /v1/ answer is the edge's 503),
+edge_rate {paths} (the edge's rate limit on those /v1/ paths: its 429, read from stack/public/asker-edge.Caddyfile),
+gate_rate {max} (desk-gate's own per-session limit, RATE_MAX, set to max; null restores it), and
 gate_forge {case} (a compromised desk-gate holding its own keys, serving a changed answer for the newest ask; see
 `_forge`; case "off" stops it).
 
@@ -16,6 +18,7 @@ ASKER_PAGE_DIR serves the page from another directory (the browser tests' mutant
 import argparse
 import json
 import os
+import re
 import sys
 import tempfile
 import urllib.parse
@@ -28,6 +31,16 @@ sys.path[:0] = [os.path.join(ROOT, "frontdesk"), os.path.join(ROOT, "tests")]
 import gate as G  # noqa: E402
 import proto as P  # noqa: E402
 from gate_kit import AutoYes, Clock, World, Yes  # noqa: E402
+
+EDGE = os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile")
+RATE_MAX = G.RATE_MAX
+
+
+def edge_429() -> bytes:
+    """The body the edge's rate limit answers with, as its Caddyfile writes it."""
+    with open(EDGE, encoding="utf-8") as f:
+        return re.search(r"handle_errors 429 \{.*?respond `([^`]*)` 429", f.read(), re.S).group(1).encode()
+
 
 PAGE = os.environ.get("ASKER_PAGE_DIR") or os.path.join(ROOT, "stack", "public", "asker")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css"}
@@ -50,6 +63,7 @@ class Stand(G.Handler):
     world: World = None
     serve_html_under_v1 = False
     gate_down = False
+    edge_rate: tuple = ()
     # what a compromised gate serves instead: {"session_asker": str, "asks": {id: changes, or None to leave it out},
     # "extra": [asks]}
     forged: dict = {}
@@ -84,11 +98,26 @@ class Stand(G.Handler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _rate(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n:
+            self.rfile.read(n)                       # the edge reads the request before it answers
+        data = edge_429()
+        self.send_response(429)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "sandbox; default-src 'none'")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/v1/"):
             if self.gate_down:
                 return self._down()
+            if path in self.edge_rate:
+                return self._rate()
             if self.serve_html_under_v1:
                 return self._evil_html()
             sess = self.gate.session(self._cookie()) if self.forged else None
@@ -119,6 +148,8 @@ class Stand(G.Handler):
             return self._control(path[len("/__stand/"):])
         if self.gate_down:
             return self._down()
+        if path in self.edge_rate:
+            return self._rate()
         return G.Handler.do_POST(self)
 
     def _control(self, what: str):
@@ -200,6 +231,10 @@ class Stand(G.Handler):
             type(self).serve_html_under_v1 = bool(body.get("on"))
         elif what == "down":
             type(self).gate_down = bool(body.get("on"))
+        elif what == "edge_rate":
+            type(self).edge_rate = tuple(body.get("paths") or ())
+        elif what == "gate_rate":
+            G.RATE_MAX = RATE_MAX if body.get("max") is None else int(body["max"])
         else:
             self.send_response(404)
             self.send_header("Content-Length", "0")

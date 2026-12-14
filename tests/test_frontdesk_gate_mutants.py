@@ -66,12 +66,10 @@ MUTANTS = [
      "while len(table) >= OPEN_CHALLENGES:\n                    del table[next(iter(table))]",
      "while len(table) >= OPEN_CHALLENGES:\n                    table.popitem()"),
     ("a busy table answers nothing", "gate.py",
-     "            except Refuse as r:\n                self._send(ERRORS.get(r.why, 400), {\"error\": r.why if r.why in ERRORS else",
-     "            except KeyError as r:\n                self._send(ERRORS.get(r.why, 400), {\"error\": r.why if r.why in ERRORS else"),
+     '            return getattr(self, "_r_" + name)(sess, body, t0)\n        except Refuse as r:',
+     '            return getattr(self, "_r_" + name)(sess, body, t0)\n        except KeyError as r:'),
     ("the approvers doc for strangers", "gate.py",
-     '        if sess is None:\n            self._not_found()\n            return 404\n        if route == "/v1/approvers":',
-     '        if sess is None and route != "/v1/approvers":\n            self._not_found()\n            return 404\n'
-     '        if route == "/v1/approvers":'),
+     '("GET", "/v1/approvers"): ("session", "approvers"),', '("GET", "/v1/approvers"): ("open", "approvers"),'),
     ("a passkey for another RP ID", "webauthn.py",
      '    if ad["rp_id_hash"] != hashlib.sha256(rp_id.encode("ascii")).digest():', "    if False:"),
     ("no user verification", "webauthn.py", '    if not ad["flags"] & FLAG_UV:', "    if False:"),
@@ -93,14 +91,14 @@ MUTANTS = [
      '                item = entry.get("item") if isinstance(entry, dict) and set(entry) == {"cursor", "item"} else None',
      '                item = entry.get("item", entry) if isinstance(entry, dict) else None'),
     ("a question over the limit", "gate.py", "        if len(text) > MAX_TEXT:", "        if False:"),
-    ("the holding reply at once", "gate.py", "                time.sleep(wait)", "                pass"),
+    ("the holding reply at once", "gate.py", "            time.sleep(wait)", "            pass"),
     ("a close at a fixed time", "gate.py", "            close_at = now + self.cfg.ask_ttl_s + self.rand.uniform(0, SLOT_S)",
      "            close_at = now + self.cfg.ask_ttl_s"),
     ("stop.all ignored", "gate.py",
      '        if any(n["body"].get("on") is not False for n in self.narrowings("stop.all")):', "        if False:"),
     ("a revoked asker answered", "gate.py",
-     "        if asker in v.revoked_askers or cred in v.revoked_creds or self.narrowed_out(asker, cred):\n"
-     '            raise Refuse("revoked")', '        if False:\n            raise Refuse("revoked")'),
+     '        if self.cut_off(v, asker, cred):\n            raise Refuse("revoked")',
+     '        if False:\n            raise Refuse("revoked")'),
     ("undo ignored", "gate.py",
      '        if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):', "        if False:"),
     ("a key revoked since signs", "gate.py",
@@ -131,7 +129,7 @@ MUTANTS = [
      "                not u.hostname or not host_matches(u.hostname, self.cfg.push_hosts):",
      "                not u.hostname:"),
     ("the senders' check is only advice", "gate.py", "    if res is True:", "    if True:"),
-    ("a query in the log", "gate.py", '        log(f"GET {route} {status}', '        log(f"GET {self.path} {status}'),
+    ("a query in the log", "gate.py", '        log(f"{method} {route} {status}', '        log(f"{method} {self.path} {status}'),
     ("no nosniff", "gate.py", '        self.send_header("X-Content-Type-Options", "nosniff")\n', ""),
     ("an answer sooner than ten minutes", "gate.py", "max(now, received + MIN_AFTER_ASK_S)", "now"),
     ("released without marks", "gate.py", "        if v.state is None or not v.marks_ok:\n            raise Refuse(\"chains\")",
@@ -309,6 +307,44 @@ MUTANTS += [(what, file, text, repl, BIND) for what, file, text, repl in [
     ("the parse's tz unchecked", "gate.py", ' or parse.get("ask_tz") != meta.get("tz")', ""),
     ("the ask's lang and tz not kept for the release moment", "gate.py", '            ctx["meta"] = meta', "            pass"),
 ]]
+ACCESS = "test_frontdesk_gate_access.py"
+MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
+    ("matrix: an unconfirmed device reads its asker's every ask", "gate.py",
+     'mine = "" if sess.get("cred") in self.view().confirmed else " AND cred=?"', 'mine = ""'),
+    ("matrix: a pending device read as confirmed", "gate.py",
+     'mine = "" if sess.get("cred") in self.view().confirmed else " AND cred=?"',
+     'mine = "" if sess.get("cred") in self.view().known_creds else " AND cred=?"'),
+    ("matrix: a device cut off keeps its session", "gate.py",
+     "        if cred is None or v.state is None or self.cut_off(v, row[0], cred[0]):",
+     "        if cred is None or v.state is None:"),
+    ("matrix: another asker's asks read", "gate.py", '"id IN (SELECT ask FROM pending) FROM asks WHERE asker=?" + mine',
+     '"id IN (SELECT ask FROM pending) FROM asks WHERE (asker=? OR 1)" + mine'),
+    ("matrix: the session's asker and device taken from the body", "gate.py",
+     '    def _r_ask(self, sess, body, t0) -> int:\n        g = self.gate\n',
+     '    def _r_ask(self, sess, body, t0) -> int:\n        g = self.gate\n'
+     '        sess = {**sess, "asker": body.get("asker", sess["asker"])}\n'),
+    ("matrix: a session route opened to strangers", "gate.py", '("GET", "/v1/asks"): ("session", "asks"),',
+     '("GET", "/v1/asks"): ("open", "asks"),'),
+    ("matrix: a confirmed device still served its nonce", "gate.py",
+     '        if sess["cred"] in self.view().confirmed:\n            return None\n', ""),
+    ("matrix: nonces relayed under an old genesis kept", "gate.py",
+     '                self.store.q("DELETE FROM nonces")\n', ""),
+    ("matrix: another device's nonce served", "gate.py",
+     '"SELECT page FROM nonces WHERE cred=? AND asker=?", (sess["cred"], sess["asker"])',
+     '"SELECT page FROM nonces WHERE asker=? OR cred=?", (sess["asker"], sess["cred"])'),
+    ("a revoked device's push kept (askers chain)", "gate.py", "        self.drop_cut_off_push(v)\n\n", "\n"),
+    ("a revoked device's push kept (narrowing path)", "gate.py",
+     "            if v.state is not None:\n                self.drop_cut_off_push(v)\n", ""),
+    ("a code-ready notice to every device of the asker", "gate.py",
+     '            self.notify(b["asker"], cred=b["cred_sha256"])', '            self.notify(b["asker"])'),
+    ("a stranger's body left unread on the connection", "gate.py",
+     '        body = self._body() if method == "POST" else None\n        entry = ROUTES.get((method, route))\n',
+     '        entry = ROUTES.get((method, route))\n        body = None\n'
+     '        if entry is not None and (entry[0] == "open" or g.session(self._cookie())):\n'
+     '            body = self._body() if method == "POST" else None\n'),
+    ("desk-gate's 429 unlike the edge's", "gate.py", '            self._send(429, {"error": "rate"})',
+     '            self._send(429, {"error": "slow down"})'),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
@@ -318,8 +354,10 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
+    (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
+    shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
     (tmp_path / "connectors" / "engine").mkdir(parents=True)             # desk-egress's host rule, for PUSH
     for f in ("__init__.py", "schema.json", "engine/__init__.py", "engine/definition.py", "engine/template.py",
               "engine/wordlike.py"):
@@ -333,7 +371,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

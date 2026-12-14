@@ -4,6 +4,7 @@ the senders' check and Web Push (frontdesk/gate.py). Shared by tests/test_frontd
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import threading
@@ -227,3 +228,28 @@ class World:
 
 def json_roundtrip(v):
     return json.loads(json.dumps(v))
+
+
+class Server:
+    """desk-gate's HTTP front (gate.serve) on a free local port, and one request at a time to it."""
+
+    def __init__(self, gate):
+        self.srv = G.serve(gate)
+        self.port = self.srv.server_address[1]
+        self.t = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.t.start()
+
+    def call(self, method, path, body=None, cookie=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        headers = {"Content-Type": "application/json"}
+        if cookie:
+            headers["Cookie"] = f"{G.COOKIE}={cookie}"
+        c.request(method, path, body=json.dumps(body).encode() if body is not None else None, headers=headers)
+        r = c.getresponse()
+        raw = r.read()
+        c.close()
+        return r.status, dict(r.getheaders()), json.loads(raw) if raw else None
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
