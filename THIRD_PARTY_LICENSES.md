@@ -57,7 +57,7 @@ copyright notices are part of each component (the package's metadata, the module
 | `rclone` | 1.75.2 | MIT | binary in the telegram-backup image | https://github.com/rclone/rclone |
 | `rclone/rclone` | 1.75.2, 1.76.0 | MIT | binary copied into images | https://github.com/rclone/rclone |
 | `restic/restic` | 0.18.0 | BSD-2-Clause | binary copied into the backup image | https://github.com/restic/restic |
-| `tailscale/tailscale` | v1.106.3 | BSD-3-Clause | service; its CLI is copied into the gateway image | https://github.com/tailscale/tailscale |
+| `tailscale/tailscale` | v1.106.3, v1.106.4 | BSD-3-Clause | service; its CLI is copied into the gateway image | https://github.com/tailscale/tailscale |
 | `tdl` | 0.20.4 | AGPL-3.0-only | separate program run by the telegram backup, built from its Go module with telegram-backup/tools/tdl/main.go (AGPL-3.0, its own Telegram application); not linked into the rest of this project's code | https://github.com/iyear/tdl |
 | `voyage` | 587d8d6dcaec | Apache-2.0 | model weights (MongoDB/voyage-4-nano) fetched at a pinned revision into the local embedder image | https://huggingface.co/MongoDB/voyage-4-nano |
 | `zepai/knowledge-graph-mcp` | 1.0.2-standalone | Apache-2.0 | base of the graph service and feeder image (graphiti/memgraph) | https://github.com/getzep/graphiti |
