@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-core's clock: closing asks at ask_ttl, digests and their release moments, phase 3's automatic answers, the
+daily signed audit head, and retention (docs/CIRCLES.md §7.2, §7.6, §8.5, §19 phase 3)."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+
+import core_decide as D
+import core_fold as F
+import proto as P
+from core_desk import DAY_MS, Desk
+
+RELEASE_DELAY_MS = 45 * 60_000
+RECOMMENDED_UNEDITED = 20
+LEARN_MIN = 3
+
+
+def tick(desk: Desk) -> None:
+    if not desk.has_genesis():
+        return
+    now = desk.clock()
+    _expire(desk, now)
+    v = desk.view()
+    today = desk.today(v.settings.get("home_tz"))
+    for m in D.digest_moments(desk, today, v):
+        key = f"digest:{m}"
+        if m <= now and not desk.db.meta(key):
+            desk.db.set_meta(key, True)
+            desk.redraft()                                    # ready cards are re-drafted at digest time (§8.4)
+            if desk.db.one("SELECT 1 FROM asks WHERE state='open'"):
+                desk.event("digest", key, through_quiet=False)
+        rel = m + RELEASE_DELAY_MS
+        rkey = f"release:{m}"
+        if rel <= now and not desk.db.meta(rkey) and desk.db.meta(key):
+            desk.db.set_meta(rkey, True)
+            auto_release(desk, rel)
+    day_key = f"audit_head:{today.isoformat()}"
+    if not desk.db.meta(day_key):
+        desk.audit.sign_head(now)
+        desk.db.set_meta(day_key, True)
+        _prune(desk, now)
+
+
+def _expire(desk: Desk, now: int) -> None:
+    for r in desk.db.q("SELECT id FROM asks WHERE state IN ('open', 'new') AND expires_at <= ?", now):
+        desk.db.x("UPDATE asks SET state='closed' WHERE id=?", r["id"])
+        desk.drop_open(r["id"])
+
+
+def _prune(desk: Desk, now: int) -> None:
+    keep = now - desk.audit_days * DAY_MS
+    desk.audit.prune(keep)
+    desk.db.x("DELETE FROM released WHERE sent_at < ?", keep)
+    desk.db.x("DELETE FROM replay WHERE until < ?", now)
+    desk.db.x("DELETE FROM seen_env WHERE until < ?", now)
+    desk.db.x("DELETE FROM asks WHERE state IN ('closed', 'dismissed', 'decided') AND received_at < ?", keep)
+    desk.db.x("DELETE FROM events WHERE at < ?", now - 30 * DAY_MS)
+    with desk.db.lock:
+        desk.db.c.execute("VACUUM")
+
+
+# ------------------------------------------------------------------------------------------------ phase 3
+
+def auto_rows(desk: Desk, circle: str) -> list:
+    """The switch screen's rows: per template intent, on or off, and how many unedited sends in a row there were."""
+    v = desk.view()
+    members = set((v.circles.get(circle) or {}).get("members") or [])
+    out = []
+    for intent in F.INTENTS:
+        if intent == "other":
+            continue
+        n = 0
+        for d in desk.db.q("SELECT person, intents, unedited FROM decisions WHERE state IN ('queued', 'sent') "
+                           "ORDER BY at DESC"):
+            if d["person"] not in members or intent not in json.loads(d["intents"] or "[]"):
+                continue
+            if not d["unedited"]:
+                break
+            n += 1
+        out.append({"intent": intent, "on": bool(v.auto.get((circle, intent))),
+                    "allowed": intent in F.TEMPLATE_INTENTS, "unedited_in_row": n,
+                    "recommended": n >= RECOMMENDED_UNEDITED})
+    return out
+
+
+def auto_release(desk: Desk, release_at: int) -> list:
+    """At a digest's release moment, hand desk-gate the open asks the owner's signed switch covers (§19 phase 3).
+    Anything short of every condition falls back to an ordinary card, whose ready reason says so."""
+    v = desk.view()
+    st = desk.state()
+    sent, fell = [], []
+    for r in desk.db.q("SELECT * FROM asks WHERE state='open'"):
+        lc = desk.load_card(r["id"])
+        if lc is None:
+            continue
+        card = lc[0]
+        circle = v.circle_of(r["person"])
+        intents = [p["intent"] for p in card["parts"]]
+        if not circle or not intents or not all(v.auto.get((circle, i)) for i in intents):
+            continue
+        why = _auto_blocker(card, v, circle)
+        if why:
+            fell.append({"ask": r["id"], "person": r["person"], "reason": why})
+            continue
+        switches = [rec.hash for rec in st.records["release"] if rec.op == "auto_switch.set"
+                    and rec.body.get("circle") == circle and rec.body.get("intent") in intents]
+        signed_card = {"obj": card, "sig": P.component_sign(desk.priv, "desk-core", "card", card), "by": "desk-core"}
+        item = {"type": "auto", "ask": r["id"], "card": signed_card, "switch": switches, "flag": card["flag"],
+                "parse": card["parse"], "rows": [], "manifest": None, "slot_at": release_at}
+        with desk.db.tx() as db:
+            db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
+            db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), r["id"])
+            db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
+                 "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", r["id"], "auto", "{}", "queued", release_at, desk.clock(),
+                 "auto", r["person"], json.dumps(sorted(set(intents))), 0)
+        desk.audit.append("message.sent", r["person"], r["id"], {"auto": card["body"]["text"]}, now_ms=desk.clock())
+        desk.drop_open(r["id"])
+        sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"]})
+    day = desk.today(v.settings.get("home_tz")).isoformat()
+    prev = desk.db.meta(f"auto_summary:{day}") or {"day": day, "sent": [], "fell_back": []}
+    prev["sent"] += sent
+    prev["fell_back"] += fell
+    desk.db.set_meta(f"auto_summary:{day}", prev)
+    return sent
+
+
+def _auto_blocker(card: dict, v: F.View, circle: str) -> str | None:
+    pol = (v.circles.get(circle) or {}).get("policy") or {}
+    if card["device"] != "confirmed":
+        return "unconfirmed"
+    if card["first"]:
+        return "first_ask"
+    if any(p["intent"] not in F.TEMPLATE_INTENTS for p in card["parts"]):
+        return "quote"
+    if any(p["status"] != "draft" for p in card["parts"]) or card["body"] is None:
+        return "no_draft"
+    if any(p["reason"] == "today" for p in card["parts"]):
+        return "today"
+    if card["flag"] is None or card["flag"]["obj"].get("flag"):
+        return "blocking"
+    for p in card["parts"]:                   # only at the circle's own precision: a widening falls back
+        if (pol.get("intents") or {}).get(p["intent"]) != p["precision"]:
+            return "policy_precision"
+    return None
+
+
+def learned(desk: Desk, card: dict) -> dict | None:
+    """"Rules learned from approvals": from the owner's own signed past decisions for this person and kind of
+    question, a pre-filled, pre-ticked draft, and a suggested widening after three sends of the same kind (§8.4).
+    It never sends: only a signed auto_switch does."""
+    intents = sorted({p["intent"] for p in card["parts"]})
+    if not intents:
+        return None
+    past = [d for d in desk.db.q("SELECT ask, intents, unedited, kind FROM decisions WHERE person=? AND state IN "
+                                 "('queued', 'sent') ORDER BY at DESC LIMIT 20", card["person"])
+            if json.loads(d["intents"] or "[]") == intents and d["kind"] in ("template", "owner")]
+    if len(past) < LEARN_MIN:
+        return None
+    unedited = [d["ask"] for d in past if d["unedited"]]
+    prefill = len(unedited) >= LEARN_MIN and card["body"] is not None
+    return {"prefill": prefill, "ticked": prefill and card["ready"], "from": [d["ask"] for d in past[:LEARN_MIN]],
+            "suggest_widen": card["widen"] if card["widen"] and len(past) >= LEARN_MIN else None}

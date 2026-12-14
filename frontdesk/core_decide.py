@@ -1,0 +1,429 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The owner's decisions and what desk-core hands desk-gate (docs/CIRCLES.md §7.1 steps 8–9, §8.2, §8.3; PROTOCOL.md
+§10). desk-core checks what it can, so a bad decision fails here rather than at the sender; the sender checks it all
+again and trusts none of it."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import unicodedata
+
+import chains as CH
+import core_fold as F
+import core_ops as OPS
+import proto as P
+from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk
+from fdhttp import HttpError
+
+TO_KEYS = {"channel", "asker", "person"}
+OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "slot_at", "card",
+                 "switch", "signed", "asker", "nonce"}
+
+
+def body_sha256(text: str) -> str:
+    """PROTOCOL.md §10: dhash({"text": T}) over the canonical body (the same for the preview)."""
+    return P.dhash({"text": text})
+
+
+def canonical(desk: Desk, text: str, langs: tuple) -> str:
+    """The body's canonical form (PROTOCOL.md §11): frontdesk/canonical.py when present. Without it only NFC and
+    collapsed whitespace, and the sender, which runs the full form, refuses what that misses."""
+    if desk.canonical is not None:
+        try:
+            return desk.canonical.canonical(text, list(langs))
+        except Exception as e:
+            raise HttpError(422, "not_canonical", str(e)[:200]) from e
+    t = unicodedata.normalize("NFC", text)
+    return " ".join(t.split())
+
+
+def next_slot(desk: Desk, received_at: int) -> int:
+    """§7.3: the next 30-minute slot at a random offset inside it, never sooner than 10 minutes after the ask."""
+    now = desk.clock()
+    t = max(now, received_at + MIN_SLOT_DELAY_MS)
+    start = (t // SLOT_MS + 1) * SLOT_MS
+    return start + desk.rng.randrange(SLOT_MS)
+
+
+# ------------------------------------------------------------------------------------------------ decisions
+
+def decide(desk: Desk, signed: dict) -> dict:
+    checked = desk.verify_envelope(signed, OPS.DECISION_CHANGES, decision=True)
+    env = signed["env"]
+    if env["op"] != "asks.decide":
+        raise HttpError(400, "op_not_here", "a decision is op asks.decide")
+    now = desk.clock()
+    if not now - DECISION_VALID_MS <= env["ts"] <= now + 5 * 60_000:
+        raise HttpError(422, "expired", "a decision is valid for 24 hours")
+    pages = {P.leaf_hash(i["leaf"]).hex(): i for i in checked["pages"]}
+    senders = checked["senders"]
+    if not senders or len(pages) != len(senders):
+        raise HttpError(400, "bad_envelope", "each decision is a page leaf and a sender leaf")
+    if checked["changes"] and len(senders) > 1:
+        raise HttpError(422, "batch_change", "a change rides only with a single card's decision")
+    desk._replay_check(env, now + NONCE_KEEP_MS)
+    results, items = [], []
+    batch = len(senders) > 1
+    for s in senders:
+        res = _one(desk, env, s, pages, checked, batch, signed)
+        results.append(res)
+    applied = desk.apply(signed, checked) if checked["changes"] and results[0]["state"] == "queued" else \
+        {"records": [], "heads": dict(desk.state().heads), "marks": desk.marks()}
+    return {"results": results, "applied": applied}
+
+
+def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict) -> dict:
+    sl = s["leaf"]
+    ask_id = sl.get("ask")
+
+    def res(state, code=None, slot=None):
+        return {"ask": ask_id, "state": state, "code": code, "slot_at": slot}
+    need = {"t", "salt", "ask", "ask_sha256", "do", "kind", "card_sha256", "to", "body_sha256", "preview_sha256",
+            "page_leaf"}
+    if not need <= set(sl) or set(sl) - need - {"body", "check", "widen", "parts", "second"}:
+        return res("refused", "bad_leaf")
+    page = pages.get(sl["page_leaf"])
+    if page is None:
+        return res("refused", "bad_leaf")
+    pl = page["leaf"]
+    if pl.get("ask_sha256") != sl["ask_sha256"] or pl.get("body_sha256") != sl["body_sha256"] \
+            or pl.get("to") != sl["to"] or pl.get("heads_approvers") != env["heads"]["approvers"]:
+        return res("refused", "bad_leaf")
+    r = desk.db.one("SELECT * FROM asks WHERE id=?", ask_id) if isinstance(ask_id, str) else None
+    if r is None:
+        return res("refused", "unknown_ask")
+    if r["state"] != "open":
+        return res("refused", "decided" if r["state"] in ("decided", "sent") else "expired")
+    if r["expires_at"] <= desk.clock():
+        return res("refused", "expired")
+    if sl["ask_sha256"] != r["ask_sha256"]:
+        return res("refused", "bad_leaf")
+    if not isinstance(sl["to"], dict) or set(sl["to"]) != TO_KEYS or sl["to"] != \
+            {"channel": "link", "asker": r["asker"], "person": r["person"]}:
+        return res("refused", "recipient")
+    lc = desk.load_card(ask_id)
+    if lc is None or lc[2] != sl["card_sha256"]:
+        return res("changed", "stale_card")
+    card = lc[0]
+    blocking = any(x.get("blocking") for x in card["risk"])
+    if batch and blocking:
+        return res("refused", "blocking_in_batch")
+    kind = sl["kind"]
+    if sl["do"] != "send" or kind not in ("template", "owner", "refusal"):
+        return res("refused", "bad_leaf")
+    if kind == "owner":
+        if batch:
+            return res("refused", "owner_in_batch")
+        body = sl.get("body")
+        if not isinstance(body, dict) or set(body) != {"text"} or body_sha256(body["text"]) != sl["body_sha256"]:
+            return res("refused", "bad_leaf")
+        chk = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
+        verdict = json.loads(chk["verdict"]) if chk and chk["verdict"] else None
+        if verdict is None or chk["body_sha256"] != sl["body_sha256"] or sl.get("check") != P.dhash(verdict["obj"]):
+            return res("refused", "no_check")
+        cls = verdict["obj"].get("class")
+        if cls == "failed" or (cls == "held" and sl.get("second") is not True):
+            return res("refused", "held_needs_second")
+    elif kind == "template":
+        b = card.get("body")
+        if sl.get("parts") is None:
+            if b is None or body_sha256(b["text"]) != sl["body_sha256"] \
+                    or body_sha256(b["preview"]) != sl["preview_sha256"]:
+                return res("refused", "bad_body")
+    # step 8: the rows, recipients and the person's state again, now
+    v = desk.view()
+    o = desk.read_open(ask_id)
+    if o is not None and kind == "template":
+        fresh = desk.draft(r, o)
+        if fresh["body"] != card["body"] or [p["rows"] for p in fresh["parts"]] != [p["rows"] for p in card["parts"]] \
+                or fresh["device"] != card["device"]:
+            desk.draft_and_sign(ask_id)
+            desk.db.x("UPDATE asks SET state='open' WHERE id=?", ask_id)
+            return res("changed", "changed")
+    if v.askers.get(r["asker"]) is None or v.askers[r["asker"]].revoked:
+        return res("refused", "recipient")
+    slot = next_slot(desk, r["received_at"])
+    send_now = bool(desk.view().settings.get("delivery") == "now")
+    item = _answer_item(desk, env, s, page, signed, card, o, slot if not send_now else desk.clock())
+    with desk.db.tx() as db:
+        cur = db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps(item), desk.clock())
+        unedited = int(kind == "template" and sl.get("parts") is None)
+        db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
+             "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", ask_id, env["id"], json.dumps({"cursor": cur}), "queued",
+             item["slot_at"], desk.clock(), kind, r["person"], json.dumps(sorted({p["intent"] for p in card["parts"]})),
+             unedited)
+        db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), ask_id)
+        values = desk._values({k: {"obj": x} for k, x in (item.get("_rows_obj") or {}).items()})
+        for p in card["parts"]:
+            if p["status"] == "draft":
+                db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
+                     "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], p["intent"], "[]", json.dumps(p["rows"] + p["quotes"]),
+                     json.dumps(values), item["slot_at"])
+    item.pop("_rows_obj", None)
+    desk.db.x("UPDATE outbound SET item=? WHERE cursor=?", json.dumps(item), cur)
+    texts = {"do": kind, "body": (sl.get("body") or {}).get("text") or (card.get("body") or {}).get("text")}
+    desk.audit.append("owner.decided", r["person"], ask_id, texts, now_ms=desk.clock())
+    desk.drop_open(ask_id)
+    with desk._wake:
+        desk._wake.notify_all()
+    return res("queued", None, item["slot_at"])
+
+
+def _answer_item(desk, env, s, page, signed, card, o, slot) -> dict:
+    """PROTOCOL.md §10's outbound item: only the signed rows the body renders from, never a whole slice."""
+    store_rows = {}
+    rows = []
+    from core_release import ReleaseStore
+    st = desk.state()
+    store = ReleaseStore(desk.dir, st.components, desk.clock())
+    for p in card["parts"]:
+        for rid in p["rows"]:
+            kind, person, rest = rid.split(":", 2)
+            x = store.day(person, rest) if kind == "d" else next(
+                (t for t in store.trips(person, p["range"] or {"from": "0000", "to": "9999"})
+                 if t["obj"]["id"] == rid), None)
+            if x is not None:
+                rows.append(x)
+                store_rows[rid] = x["obj"]
+        for qid in p["quotes"]:
+            q = next((y for y in store.quotes(card["person"]) if y["obj"]["id"] == qid), None)
+            if q is not None:
+                rows.append(q)
+    chk = desk.db.one("SELECT verdict FROM checks WHERE ask=?", card["ask"])
+    return {"type": "answer", "ask": card["ask"],
+            "decision": {"C": P.commitment(env).hex(), "env": env,
+                         "page": {k: page[k] for k in ("leaf", "index", "path")},
+                         "sender": {k: s[k] for k in ("leaf", "index", "path")}, "sig": signed["sig"]},
+            "rows": rows, "manifest": store.manifest(card["person"]), "flag": card.get("flag"),
+            "parse": card.get("parse"),
+            "verdict": json.loads(chk["verdict"]) if chk and chk["verdict"] and s["leaf"]["kind"] == "owner" else None,
+            "slot_at": slot, "_rows_obj": store_rows}
+
+
+# ------------------------------------------------------------------------------------------------ other owner acts
+
+def dismiss(desk: Desk, asks) -> list:
+    """Deny: unsigned, sends nothing (§8.2). desk-gate drops the text; the ask still closes on its own clock."""
+    if not isinstance(asks, list) or len(asks) > 500:
+        raise HttpError(400, "bad_asks")
+    out = []
+    for a in asks:
+        r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='open'", a) if isinstance(a, str) else None
+        if r is None:
+            continue
+        desk.db.x("UPDATE asks SET state='dismissed', decided_at=? WHERE id=?", desk.clock(), a)
+        desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "close", "ask": a}),
+                  desk.clock())
+        desk.audit.append("owner.decided", r["person"], a, {"do": "deny"}, now_ms=desk.clock())
+        desk.drop_open(a)
+        out.append(a)
+    return out
+
+
+def undo(desk: Desk, ask_id: str, signed: dict) -> dict:
+    """Until the delivery slot (§8.3). The app posts the same envelope on the direct path, so the sender holds it back
+    even if desk-core does not pass it on."""
+    checked = desk.verify_envelope(signed, {"asks.undo"})
+    if [i["leaf"]["body"].get("ask") for i in checked["changes"]] != [ask_id]:
+        raise HttpError(400, "bad_leaf", "the undo names another ask")
+    d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state='queued'", ask_id)
+    if d is None or d["slot_at"] <= desk.clock():
+        raise HttpError(422, "too_late", "the answer has gone")
+    applied = desk.apply(signed, checked)
+    with desk.db.tx() as db:
+        db.x("UPDATE decisions SET state='undone' WHERE ask=?", ask_id)
+        db.x("DELETE FROM released WHERE ask_id=?", ask_id)
+        db.x("UPDATE asks SET state='open', decided_at=NULL WHERE id=?", ask_id)
+        db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "narrow", "ask": ask_id,
+                                                                         "signed": _strip(signed)}), desk.clock())
+    return applied
+
+
+def _strip(signed: dict) -> dict:
+    return {k: signed[k] for k in ("env", "leaves", "sig")}
+
+
+def release_hold(desk: Desk, ask_id: str, signed: dict) -> dict:
+    checked = desk.verify_envelope(signed, {"hold.lift"})
+    r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)
+    if r is None or [i["leaf"]["body"].get("person") for i in checked["changes"]] != [r["person"]]:
+        raise HttpError(400, "bad_leaf", "the hold named is not this ask's person")
+    desk.db.x("DELETE FROM holds WHERE person=?", r["person"])
+    desk.db.x("UPDATE asks SET collapsed=0 WHERE person=? AND state='open'", r["person"])
+    applied = desk.apply(signed, checked)
+    released = [x["id"] for x in desk.db.q("SELECT id FROM asks WHERE person=? AND state='open'", r["person"])]
+    return {"person": r["person"], "released": released, "applied": applied}
+
+
+def check_post(desk: Desk, ask_id: str, signed: dict, text, lang) -> dict:
+    """An owner-written body to draft-check (§7.6): the server's canonical form, signed by the owner over its hash,
+    written to check-in/; draft-check accepts nothing else."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 4000:
+        raise HttpError(400, "bad_text")
+    r = desk.db.one("SELECT * FROM asks WHERE id=?", ask_id)
+    if r is None or r["state"] != "open":
+        raise HttpError(404, "not_open")
+    v = desk.view()
+    body = canonical(desk, text, (v.owner_lang, r["lang"]))
+    sha = body_sha256(body)
+    checked = desk.verify_envelope(signed, set(), text_ops={"draft.check"})
+    if signed["env"]["op"] != "draft.check" or len(checked["texts"]) != 1 or checked["changes"] \
+            or checked["texts"][0]["leaf"]["sha256"] != sha:
+        raise HttpError(422, "not_canonical", "sign the canonical form the server answered",
+                        body=body, body_sha256=sha)
+    desk._replay_check(signed["env"], desk.clock() + NONCE_KEEP_MS)
+    rec = {"signed": _strip(signed), "text": body, "lang": lang if isinstance(lang, str) else r["lang"],
+           "owner_lang": v.owner_lang, "asker_lang": r["lang"], "ask": ask_id}
+    CH.write_atomic(os.path.join(desk.dir, "check-in", f"{ask_id}.json"), json.dumps(rec, ensure_ascii=False).encode(),
+                    mode=0o600)
+    desk.db.x("INSERT OR REPLACE INTO checks(ask, body_sha256, signed, verdict, state, at) VALUES(?,?,?,?,?,?)",
+              ask_id, sha, json.dumps(_strip(signed)), None, "checking", desk.clock())
+    return {"state": "checking", "body": body, "body_sha256": sha}
+
+
+def check_get(desk: Desk, ask_id: str) -> dict:
+    c = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
+    if c is None:
+        return {"state": "none", "body_sha256": None, "verdict": None}
+    if c["state"] == "checking":
+        _collect_verdict(desk, ask_id, c)
+        c = desk.db.one("SELECT * FROM checks WHERE ask=?", ask_id)
+    return {"state": c["state"], "body_sha256": c["body_sha256"],
+            "verdict": json.loads(c["verdict"]) if c["verdict"] else None}
+
+
+def _collect_verdict(desk: Desk, ask_id: str, c) -> None:
+    p = os.path.join(desk.dir, "check-out", f"{ask_id}.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return
+    pub = desk.state().components.get("draft-check")
+    ok = isinstance(v, dict) and pub and v.get("by") == "draft-check" and \
+        P.component_verify(pub, "draft-check", "verdict", v.get("obj"), v.get("sig", "")) and \
+        v["obj"].get("body_sha256") == c["body_sha256"]
+    state = ("done" if v["obj"].get("class") in ("proceed", "held") else "failed") if ok else "failed"
+    desk.db.x("UPDATE checks SET verdict=?, state=? WHERE ask=?", json.dumps(v) if ok else None, state, ask_id)
+    try:
+        os.unlink(os.path.join(desk.dir, "check-in", f"{ask_id}.json"))
+    except FileNotFoundError:
+        pass
+    r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)
+    # every finished check is pushed, held or not, so the push itself says nothing (§8.1)
+    desk.event("check", f"check:{ask_id}:{c['body_sha256'][:16]}", through_quiet=False)
+    if r:
+        desk.audit.append("draft.made", r["person"], ask_id, None, now_ms=desk.clock())
+
+
+def preview(desk: Desk, person: str, signed: dict, ask) -> dict:
+    """"What would Dana get for…?" (§6.2): drafted exactly as a real ask; nothing is sent and nothing counts."""
+    if not isinstance(ask, dict) or set(ask) != P.ASK_KEYS or ask.get("owner_only") is not False:
+        raise HttpError(400, "bad_ask", "the ask is {text, owner_only: false, lang, tz}")
+    try:
+        ah = P.ask_sha256(ask)
+    except P.ProtoError as e:
+        raise HttpError(400, "bad_ask", str(e)) from e
+    if len(ask["text"]) > 1000:
+        raise HttpError(400, "bad_ask")
+    checked = desk.verify_envelope(signed, set(), text_ops={"preview"})
+    if signed["env"]["op"] != "preview" or len(checked["texts"]) != 1 or checked["texts"][0]["leaf"]["sha256"] != ah:
+        raise HttpError(400, "bad_envelope", "the preview signature does not cover this ask")
+    v = desk.view()
+    if person not in v.people and person not in v.person_circle:
+        raise HttpError(404, "unknown_person")
+    asker = next((a.id for a in v.askers.values() if a.person == person and not a.revoked), None)
+    cred = None
+    if asker:
+        cred = next((c for c, s in v.askers[asker].creds.items() if s == "confirmed"), None)
+    parse = None
+    if desk.llm is not None:
+        try:
+            parse = desk.llm(ask, {"kind": "preview", "signed": _strip(signed)})
+        except Exception:
+            parse = None
+        if parse is not None and not desk._parse_ok(parse, ah, len(ask["text"])):
+            parse = None
+    now = desk.clock()
+    row = {"id": "ak_" + "A" * 16, "asker": asker or "", "person": person, "cred_sha": cred or "", "ask_sha256": ah,
+           "owner_only": 0, "lang": ask["lang"], "tz": ask["tz"], "received_at": now, "expires_at": now + desk.ttl_ms,
+           "collapsed": 0}
+    out = desk.draft_and_sign(row["id"], preview={"row": row, "open": {"ask": ask, "assertion": None,
+                                                                         "parse": parse}})
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ outbound
+
+def outbound_after(desk: Desk, cursor: int, limit: int = 100) -> dict:
+    rows = desk.db.q("SELECT cursor, item FROM outbound WHERE cursor > ? ORDER BY cursor LIMIT ?", cursor, limit)
+    items = [{"cursor": r["cursor"], "item": json.loads(r["item"])} for r in rows]
+    return {"items": items, "cursor": items[-1]["cursor"] if items else cursor}
+
+
+def queue_signed_for_gate(desk: Desk, signed: dict, kind: str = "narrow") -> None:
+    """Narrowings and the confirmation nonce go to desk-gate too (it relays the nonce to the page, §9.1)."""
+    desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": kind, "signed": _strip(signed)}),
+              desk.clock())
+
+
+# ------------------------------------------------------------------------------------------------ the digest
+
+def digest_moments(desk: Desk, day: dt.date, v: F.View) -> list:
+    times = (v.settings.get("digest") or {}).get("times") if isinstance(v.settings.get("digest"), dict) else None
+    times = times or ["09:00", "19:00"]
+    try:
+        from zoneinfo import ZoneInfo
+        z = ZoneInfo(v.settings.get("home_tz") or "UTC")
+    except Exception:
+        z = dt.timezone.utc
+    out = []
+    for t in times:
+        try:
+            h, m = map(int, t.split(":"))
+        except ValueError:
+            continue
+        out.append(int(dt.datetime(day.year, day.month, day.day, h, m, tzinfo=z).timestamp() * 1000))
+    return sorted(out)
+
+
+def digest(desk: Desk) -> dict:
+    v = desk.view()
+    now = desk.clock()
+    today = desk.today(v.settings.get("home_tz"))
+    moments = digest_moments(desk, today, v) + digest_moments(desk, today + dt.timedelta(days=1), v)
+    last = max([m for m in moments if m <= now], default=None)
+    nxt = min([m for m in moments if m > now], default=None)
+    cards = desk.db.q("SELECT id, expires_at FROM asks WHERE state='open'")
+    ready, expiring, no_draft, held = [], [], 0, 0
+    for c in cards:
+        lc = desk.load_card(c["id"])
+        if lc is None:
+            continue
+        card = lc[0]
+        if card["ready"]:
+            ready.append(card["id"])
+        elif card["ready_reason"] in ("hold", "over_budget"):
+            held += 1
+        else:
+            no_draft += 1
+        if c["expires_at"] - now < DAY_MS:
+            expiring.append(card["id"])
+    questions = []
+    for src, sub in (("day-signer", "horizon"), ("desk-export", "export")):
+        d = os.path.join(desk.dir, "digest", sub)
+        if os.path.isdir(d):
+            for n in sorted(os.listdir(d))[:200]:
+                try:
+                    with open(os.path.join(d, n), encoding="utf-8") as f:
+                        q = json.load(f)
+                    questions.append({"id": n.rsplit(".", 1)[0], "from": src, "item": q.get("item"),
+                                      "sealed": q.get("sealed")})
+                except (OSError, ValueError, AttributeError):
+                    continue
+    return {"at": last // 1000 if last else None, "next_at": nxt // 1000 if nxt else None,
+            "release_at": (last + 45 * 60_000) // 1000 if last else None, "ready": ready,
+            "counts": {"ready": len(ready), "no_draft": no_draft, "held": held, "expiring": len(expiring)},
+            "expiring": expiring, "questions": questions, "marks": desk.marks(),
+            "summary": desk.db.meta(f"auto_summary:{today.isoformat()}")}

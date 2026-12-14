@@ -1,0 +1,392 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-core (docs/CIRCLES.md §6, §7, §8; frontdesk/core_*.py): asks, cards, decisions, budgets, probes, the sealed
+audit, and what leaves desk-core. Invented names, ids and keys only."""
+import json
+import os
+
+import pytest
+
+import chains as CH
+import compkey
+import core_decide as D
+import proto as P
+from frontdesk_core_kit import HOST, NOW, Kit
+
+
+@pytest.fixture
+def kit(tmp_path):
+    return Kit(tmp_path)
+
+
+def ready_ask(kit, **kw):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    ask_id, s, out = kit.ask(**kw)
+    assert s == 200, out
+    kit.desk.process_pending()
+    return ask_id
+
+
+def test_an_ask_becomes_a_signed_card_with_a_draft(kit):
+    ask_id = ready_ask(kit)
+    card, sha = kit.card(ask_id)
+    signed = kit.desk.load_card(ask_id)[1]
+    assert P.component_verify(P.pub_of(kit.owner.comp_keys["desk-core"]), "desk-core", "card", card, signed)
+    assert P.dhash(card) == sha
+    assert [p["status"] for p in card["parts"]] == ["draft"]
+    assert card["parts"][0]["rows"] == [f"d:{kit.person}:2027-01-2{i}" for i in range(3)]
+    assert card["body"]["text"].startswith("2027-01-20 busy")
+    assert card["first"] is True and card["ready"] is False and card["ready_reason"] == "first_ask"
+    assert card["device"] == "confirmed"
+    # the parser got the question and its assertion, and nothing else
+    (ask, sig), = kit.llm_calls
+    assert set(ask) == {"text", "owner_only", "lang", "tz"} and sig["kind"] == "assertion"
+
+
+def test_the_card_listing_carries_words_and_the_signed_card(kit):
+    ask_id = ready_ask(kit)
+    s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
+    assert s == 200 and out["words"]["send"] and out["title"]
+    (item,) = out["cards"]
+    assert item["card"]["by"] == "desk-core" and item["card"]["obj"]["ask"] == ask_id
+
+
+@pytest.mark.parametrize("tamper, code", [
+    ({"text": "Is Alex free in March?"}, "assertion"),          # a reworded question
+    ({"owner_only": True}, "assertion"),                       # owner_only flipped
+    ({"tz": "Asia/Tokyo"}, "assertion"),
+])
+def test_desk_core_refuses_a_question_its_assertion_does_not_cover(kit, tamper, code):
+    kit.setup_person()
+    _, s, out = kit.ask(tamper=tamper)
+    assert s == 403 and out["code"] == code
+
+
+def test_old_assertions_replays_and_unknown_credentials_are_refused(kit):
+    kit.setup_person()
+    _, s, out = kit.ask(ts=NOW - 8 * 86400_000)
+    assert s == 403 and out["code"] == "assertion"
+    # the same assertion twice, under two ask ids
+    ask = {"text": "Free on the 21st?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
+    import assertion as AS
+    a = AS.make(kit.cred, ask, HOST, P.b64u(os.urandom(16)), NOW)
+    body = {"type": "ask", "asker": kit.asker, "ask": ask, "assertion": a, "received_at": NOW}
+    s, _ = kit.call("POST", "/v1/inbound", {**body, "ask_id": "ak_" + "B" * 16}, router=kit.gate)
+    assert s == 200
+    s, out = kit.call("POST", "/v1/inbound", {**body, "ask_id": "ak_" + "C" * 16}, router=kit.gate)
+    assert s == 409 and out["code"] == "replay"
+    # a passkey nobody registered for this asker
+    a2 = dict(a, cred="b3RoZXI")
+    s, out = kit.call("POST", "/v1/inbound", {**body, "ask_id": "ak_" + "D" * 16, "assertion": a2}, router=kit.gate)
+    assert s == 403 and out["code"] == "unknown_cred"
+    # a passkey that was registered but never entered the askers chain
+    kit.desk.db.x("INSERT INTO creds(cred_sha, cred_id, asker, cred_pub, at) VALUES(?,?,?,?,?)", "ee" * 32,
+                  "c2Vjb25k", kit.asker, P.pub_of(P.new_key()), NOW)
+    s, out = kit.call("POST", "/v1/inbound", {**body, "ask_id": "ak_" + "E" * 16, "assertion": dict(a, cred="c2Vjb25k")},
+                      router=kit.gate)
+    assert s == 403
+
+
+def test_a_wrong_origin_or_rp_or_no_user_verification_is_refused(kit):
+    import assertion as AS
+    kit.setup_person()
+    ask = {"text": "Free?", "owner_only": False, "lang": "en", "tz": "UTC"}
+    for a in (AS.make(kit.cred, ask, "evil.example.test", P.b64u(os.urandom(16)), NOW),
+              AS.make(kit.cred, ask, HOST, P.b64u(os.urandom(16)), NOW, uv=False)):
+        with pytest.raises(AS.AssertionError_):
+            AS.check(a, ask, kit.cred_pub, HOST, NOW, 7 * 86400_000)
+
+
+def test_an_unconfirmed_device_gets_no_drafts(kit):
+    kit.setup_person(confirm=False)
+    kit.days(kit.person, "2027-01-20", 3)
+    ask_id, s, _ = kit.ask()
+    kit.desk.process_pending()
+    card, _ = kit.card(ask_id)
+    assert card["device"] == "pending" and card["parts"][0]["reason"] == "unconfirmed" and card["body"] is None
+
+
+def test_a_policy_without_the_intent_drafts_nothing_and_offers_remember(kit):
+    kit.setup_person(intents={})
+    kit.days(kit.person, "2027-01-20", 3)
+    ask_id, _, _ = kit.ask()
+    kit.desk.process_pending()
+    card, _ = kit.card(ask_id)
+    assert card["parts"][0]["reason"] == "policy_intent" and card["parts"][0]["rows"] == []
+    assert card["widen"] == {"person": kit.person, "intent": "availability", "contour": None,
+                             "precision": "free_busy_day", "was": "none", "once_ok": True}
+
+
+def test_a_stale_or_missing_release_store_drafts_nothing(kit):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3, not_after=NOW - 1)
+    ask_id, _, _ = kit.ask()
+    kit.desk.process_pending()
+    card, _ = kit.card(ask_id)
+    assert card["parts"][0]["status"] == "no_draft" and card["ready_reason"] == "stale"
+
+
+def test_a_row_signed_by_another_key_is_not_used(kit):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    p = os.path.join(kit.dir, "days", kit.person, "2027-01-21.json")
+    s = json.load(open(p))
+    s["obj"]["state"] = "free"
+    json.dump(s, open(p, "w"))
+    ask_id, _, _ = kit.ask()
+    kit.desk.process_pending()
+    card, _ = kit.card(ask_id)
+    assert card["parts"][0]["status"] == "no_draft"
+
+
+# ------------------------------------------------------------------------------------------------ decisions
+
+def test_a_decision_queues_an_answer_and_forgets_the_question(kit):
+    ask_id = ready_ask(kit)
+    (s, out), signed = kit.decide(kit.decision_leaves(ask_id))
+    assert s == 200, out
+    (res,) = out["results"]
+    assert res["state"] == "queued" and res["slot_at"] >= NOW + 10 * 60_000
+    assert kit.desk.read_open(ask_id) is None
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "answer"]
+    assert it["ask"] == ask_id and it["decision"]["C"] == P.commitment(signed["env"]).hex()
+    assert len(it["rows"]) == 3 and all(r["by"] == "day-signer" for r in it["rows"])
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released WHERE ask_id=?", ask_id)["n"] == 1
+
+
+def test_a_decision_replayed_moved_or_on_a_changed_card_is_refused(kit):
+    ask_id = ready_ask(kit)
+    leaves = kit.decision_leaves(ask_id)
+    # moved to another asker
+    bad = [dict(x, to={**x["to"], "asker": "as_ZZZZZZZZ"}) for x in leaves]
+    bad[1]["page_leaf"] = P.leaf_hash(bad[0]).hex()
+    (s, out), _ = kit.decide(bad)
+    assert out["results"][0]["code"] == "recipient"
+    # a body desk-core did not draft
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id, body_text="Alex is free all month"))
+    assert out["results"][0]["code"] == "bad_body"
+    (s, out), signed = kit.decide(leaves)
+    assert out["results"][0]["state"] == "queued"
+    s, out = kit.call("POST", "/v1/asks/decisions", signed)
+    assert s == 409 and out["code"] == "replay"
+    (s, out), _ = kit.decide(kit.decision_leaves.__self__ and leaves)
+    assert out["results"][0]["code"] == "decided"
+
+
+def test_a_change_leaf_in_a_batch_is_refused(kit):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    a1, _, _ = kit.ask(text="Free on the 20th?")
+    a2, _, _ = kit.ask(text="Free on the 21st?")
+    kit.desk.process_pending()
+    st = kit.owner.state()
+    widen = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability",
+                             {"person": kit.person, "intent": "availability", "contour": None,
+                              "precision": "segments", "from_ask": a1, "once": False, "void": False}, st=st)
+    (s, out), _ = kit.decide(kit.decision_leaves(a1) + kit.decision_leaves(a2) + [widen])
+    assert s == 422 and out["code"] == "batch_change"
+
+
+def test_an_owner_body_needs_a_signed_check_and_its_verdict(kit):
+    ask_id = ready_ask(kit)
+    text = "Sorry,   I'm away then."
+    canon = "Sorry, I'm away then."
+    sha = P.dhash({"text": canon})
+    s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", P.dhash({"text": text})),
+                                                           "text": text, "lang": "en"})
+    assert s == 422 and out["code"] == "not_canonical" and out["body"] == canon
+    s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", sha), "text": text})
+    assert s == 200 and out["state"] == "checking"
+    rec = json.load(open(os.path.join(kit.dir, "check-in", f"{ask_id}.json")))
+    assert rec["text"] == canon and rec["signed"]["env"]["op"] == "draft.check"
+    # without a verdict the owner body is refused
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="owner", body_text=canon, extra={"body": {"text": canon}}))
+    assert out["results"][0]["code"] == "no_check"
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "held", "detail": "", "at": NOW}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{ask_id}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
+    s, out = kit.call("GET", f"/v1/asks/{ask_id}/check")
+    assert out["state"] == "done" and out["verdict"]["obj"]["class"] == "held"
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", f"{ask_id}.json"))
+    extra = {"body": {"text": canon}, "check": P.dhash(verdict)}
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="owner", body_text=canon, extra=extra))
+    assert out["results"][0]["code"] == "held_needs_second"
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="owner", body_text=canon, extra={**extra, "second": True}))
+    assert out["results"][0]["state"] == "queued"
+
+
+def test_dismiss_sends_nothing_and_drops_the_text(kit):
+    ask_id = ready_ask(kit)
+    s, out = kit.call("POST", "/v1/asks/dismiss", {"asks": [ask_id]})
+    assert out["dismissed"] == [ask_id] and kit.desk.read_open(ask_id) is None
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    assert [i["item"] for i in ob["items"]][-1] == {"type": "close", "ask": ask_id}
+
+
+def test_undo_until_the_slot(kit):
+    ask_id = ready_ask(kit)
+    kit.decide(kit.decision_leaves(ask_id))
+    s, out = kit.call("POST", f"/v1/asks/{ask_id}/undo", kit.signed([("release", "asks.undo", f"undo:{ask_id}",
+                                                                      {"ask": ask_id})]))
+    assert s == 200, out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released")["n"] == 0
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    assert ob["items"][-1]["item"]["type"] == "narrow"
+
+
+# ------------------------------------------------------------------------------------------------ signed changes
+
+def test_signed_changes_are_checked_before_they_are_appended(kit):
+    kit.setup_person()
+    st = kit.owner.state()
+    # a stale base_version
+    leaf = kit.owner.change("release", "policy.set", f"policy:{kit.circle}", {"circle": kit.circle}, base_version=0,
+                            st=st)
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/policy", kit.owner.sign("policy.set", [leaf]))
+    assert s == 409 and out["code"] == "stale"
+    # an op on a route that does not take it
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("askers", "asker.revoke", kit.asker,
+                                                                  {"asker": kit.asker, "cred_sha256": None})]))
+    assert s == 400 and out["code"] == "op_not_here"
+    # an obj that does not match the body
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "owner.name", "policy:tc_X",
+                                                                  {"name": "Alex", "lang": "en"})]))
+    assert s == 400 and out["code"] == "op_not_here"
+    # a key that is not an approver
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "owner.name", "owner.name",
+                                                                  {"name": "Alex", "lang": "en"})],
+                                                                key=P.new_key()))
+    assert s == 403 and out["code"] == "not_approver"
+    # a content row that does not match its hash
+    h, _ = CH.content_row("Somebody")
+    s, out = kit.call("POST", "/v1/circles/people", kit.signed([
+        ("changes", "person.name", "person:pe_BBBBBBBB", {"person": "pe_BBBBBBBB", "name_sha": h})],
+        content={h: {"salt": P.salt(), "text": "Somebody else"}}))
+    assert s == 400 and out["code"] == "bad_content"
+
+
+def test_a_record_desk_core_did_not_get_signed_stops_everything(kit):
+    kit.setup_person()
+    st = kit.owner.state()
+    rec = P.dcbor_decode(open(CH.record_path(kit.dir, "release", 2), "rb").read())
+    rec["leaf"]["body"]["people"] = ["pe_AAAAAAAA", "pe_INTRUDER"]
+    open(CH.record_path(kit.dir, "release", 2), "wb").write(P.dcbor(rec))
+    s, out = kit.call("GET", "/v1/trust-circles")
+    assert s == 503 and out["code"] == "chains"
+    assert st
+
+
+# ------------------------------------------------------------------------------------------------ budgets, probes
+
+def test_over_budget_asks_are_held_and_collapse(kit):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    ids = []
+    for i in range(7):
+        kit.clock.t += 60_000 * 20
+        ids.append(kit.ask(text=f"Free on day {i}?")[0])
+        kit.desk.process_pending()
+    cards = [kit.card(a)[0] for a in ids]
+    # first week: five a day
+    assert [c["ready_reason"] for c in cards[5:]] == ["over_budget", "over_budget"]
+    assert all(p["reason"] == "over_budget" for c in cards[5:] for p in c["parts"])
+    s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
+    assert out["collapsed"] and out["collapsed"][0]["count"] == 2
+
+
+def test_a_sudden_rate_holds_the_person_and_raises_a_security_item(kit):
+    kit.setup_person()
+    kit.desk.db.x("UPDATE asks SET received_at=0")       # an old asker: past the first week
+    kit.desk.db.x("INSERT INTO asks(id, asker, person, received_at, state) VALUES('ak_OLDOLDOLDOLDOLDO', ?, ?, ?, "
+                  "'closed')", kit.asker, kit.person, NOW - 20 * 86400_000)
+    for i in range(6):
+        kit.clock.t += 1000
+        kit.ask(text=f"Day {i}?")
+        kit.desk.process_pending()
+    assert kit.desk.db.one("SELECT reason FROM holds WHERE person=?", kit.person)["reason"] == "rate"
+    ev = kit.desk.events_after(0)
+    assert any(e["kind"] == "security" and e["through_quiet"] for e in ev)
+
+
+# ------------------------------------------------------------------------------------------------ the audit
+
+def test_the_audit_is_sealed_to_the_audit_key_and_chained(kit):
+    ask_id = ready_ask(kit, text="A canary question CANARY-7Q")
+    rows = kit.desk.db.q("SELECT * FROM audit WHERE ask_id=? AND sealed != ''", ask_id)
+    assert rows
+    raw = open(os.path.join(kit.dir, "desk", "circles.db"), "rb").read()
+    assert b"CANARY-7Q" not in raw
+    opened = [P.dcbor_decode(P.open_sealed(kit.owner.audit_seed, "audit", r["sealed"])) for r in rows]
+    assert {"question": "A canary question CANARY-7Q"} in opened
+    assert kit.desk.audit.verify()
+    kit.desk.db.x("UPDATE audit SET kind='export.ran' WHERE seq=2")
+    assert not kit.desk.audit.verify()
+
+
+def test_the_signed_audit_head(kit):
+    ready_ask(kit)
+    h = kit.desk.audit.sign_head(NOW)
+    assert P.component_verify(P.pub_of(kit.owner.comp_keys["desk-core"]), "desk-core", "audit", h["obj"], h["sig"])
+
+
+# ------------------------------------------------------------------------------------------------ previews
+
+def test_a_preview_drafts_and_counts_nothing(kit):
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    ask = {"text": "Free on the 21st?", "owner_only": False, "lang": "en", "tz": "UTC"}
+    s, out = kit.call("POST", f"/v1/circles/people/{kit.person}/preview",
+                      {**kit.text_signed("preview", P.ask_sha256(ask)), "ask": ask})
+    assert s == 200, out
+    assert out["card"]["obj"]["ask"] == "preview" and out["card"]["obj"]["parts"][0]["status"] == "draft"
+    assert kit.llm_calls[-1][1]["kind"] == "preview"
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM asks")["n"] == 0
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released")["n"] == 0
+    # the signature must cover this exact question
+    s, out = kit.call("POST", f"/v1/circles/people/{kit.person}/preview",
+                      {**kit.text_signed("preview", P.ask_sha256(ask)), "ask": {**ask, "text": "Where is he?"}})
+    assert s == 400
+
+
+# ------------------------------------------------------------------------------------------------ bits out
+
+ANSWER_UNSIGNED = {"type", "ask", "slot_at"}
+
+
+def test_bits_out_of_desk_core(kit):
+    """Every byte desk-core can influence that leaves without an owner signature or a sender's re-render: the item
+    type, the ask id the gate assigned, and the slot time (plus the timing of each). Everything else in an outbound
+    item is an object signed by someone else, or the owner's own envelope. A new field fails this test."""
+    ask_id = ready_ask(kit)
+    kit.decide(kit.decision_leaves(ask_id))
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    for i in ob["items"]:
+        it = i["item"]
+        assert set(it) <= D.OUTBOUND_KEYS
+        if it["type"] == "answer":
+            assert set(it) == ANSWER_UNSIGNED | {"decision", "rows", "manifest", "flag", "parse", "verdict"}
+            assert set(it["decision"]) == {"C", "env", "page", "sender", "sig"}
+            for r in it["rows"]:
+                assert set(r) == {"obj", "sig", "by"} and r["by"] in ("day-signer", "desk-export")
+            for k in ("manifest", "flag", "parse", "verdict"):
+                assert it[k] is None or set(it[k]) == {"obj", "sig", "by"}
+    assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "slot_at",
+                               "card", "switch", "signed", "asker", "nonce"}
+
+
+def test_the_mount_for_federation(kit):
+    import types
+
+    import core_routes as R
+
+    def ping(ctx, body):
+        return 200, {"heads": ctx.chains.heads["approvers"], "q": body["_query"]}
+    mod = types.SimpleNamespace(ROUTES=[("GET", "/v1/peers/ping", ping)])
+    assert R.mount_peers(kit.router, kit.desk, mod) == 1
+    s, out = kit.call("GET", "/v1/peers/ping", query={"x": "1"})
+    assert s == 200 and out["q"] == {"x": "1"}
+    with pytest.raises(ValueError):
+        R.mount_peers(kit.router, kit.desk, types.SimpleNamespace(ROUTES=[("GET", "/v1/asks", ping)]))

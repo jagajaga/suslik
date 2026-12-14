@@ -1,0 +1,545 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""desk-core's two listeners (PROTOCOL.md §12): the owner routes of suslik/docs/API.md "Circles: asks, approval,
+circles, askers" under /v1/ for the gateway's bearer, on `desk`; and /v1/inbound and /v1/outbound for desk-gate's
+bearer, on `desk-core`. The gateway passes request and response bodies through unchanged."""
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import chains as CH
+import core_decide as D
+import core_fold as F
+import core_ops as OPS
+import core_sched as S
+import proto as P
+from core_desk import DAY_MS, Desk
+from fdhttp import HttpError, Router
+
+_WORDS = None
+LONG_POLL_S = 25
+
+
+def words(lang: str) -> dict:
+    global _WORDS
+    if _WORDS is None:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "core_words.json"), encoding="utf-8") as f:
+            _WORDS = json.load(f)
+    return _WORDS.get(lang) or _WORDS["en"]
+
+
+def _lang(desk: Desk) -> str:
+    try:
+        return desk.view().owner_lang if desk.has_genesis() else "en"
+    except HttpError:
+        return "en"
+
+
+def page(desk: Desk, screen: str, extra: dict) -> dict:
+    w = words(_lang(desk))
+    out = {"title": w.get(f"title.{screen}", ""), "text": w.get(f"text.{screen}", ""), "words": w}
+    if f"empty.{screen}" in w:
+        out["empty"] = w[f"empty.{screen}"]
+    out.update(extra)
+    return out
+
+
+def _body(req) -> dict:
+    b = req["body"]
+    if not isinstance(b, dict):
+        raise HttpError(400, "bad_json", "a JSON object")
+    return b
+
+
+def _signed_change(desk: Desk, req, ops) -> dict:
+    b = _body(req)
+    checked = desk.verify_envelope(b, frozenset(ops))
+    return desk.apply(b, checked)
+
+
+# ------------------------------------------------------------------------------------------------ owner routes
+
+def owner_router(desk: Desk) -> Router:
+    r = Router()
+    add = r.add
+
+    def state(req):
+        g = desk.has_genesis()
+        out = {"genesis": "done" if g else "none", "host_path": os.environ.get("SETUP_HOST_PATH", "terminal"),
+               "fingerprint": None, "short_fingerprint": None, "asker_host": desk.host or None,
+               "can_invite": bool(desk.host), "invite_refused": None if desk.host else
+               words(_lang(desk))["invite.refused.no_host"], "approver": None}
+        if g:
+            st = desk.state()
+            out["fingerprint"], out["short_fingerprint"] = st.fingerprint, P.short_fingerprint(st.fingerprint)
+            k = req["headers"].get("x-approver-key")
+            if k:
+                out["approver"] = "approver" if st.key_valid(k) else (
+                    "revoked" if k in st.approvers else "not_approver")
+        return 200, page(desk, "state", out)
+    add("GET", "/v1/circles/state", state)
+
+    # -- approvers and recovery
+    def approvers(req):
+        st = desk.state()
+        now = desk.clock()
+        rows = []
+        for k, a in st.approvers.items():
+            rows.append({"key": k, "kind": a.kind, "added_seq": a.added[0],
+                         "added_at": st.records["approvers"][a.added[0] - 1].env["ts"] if a.added[0] else
+                         st.genesis["ts"], "state": "revoked" if a.revoked_at is not None else "active",
+                         "provisional_until": None, "label_sha": desk.view().approver_names.get(k)})
+        rot = next(({"seq": x["seq"], "effective_at": x["effective_ms"], "cancellable": True}
+                    for x in st.pending_rotations if not x["cancelled"] and x["effective_ms"] > now), None)
+        ctrs = {}
+        for c in P.CHAINS:
+            for rec in st.records[c]:
+                ctrs[rec.env["key"]] = max(ctrs.get(rec.env["key"], 0), rec.env["ctr"])
+        for x in desk.db.q("SELECT key, MAX(ctr) AS m FROM seen_env GROUP BY key"):
+            ctrs[x["key"]] = max(ctrs.get(x["key"], 0), x["m"])
+        return 200, page(desk, "approvers", {"approvers": rows, "rotation": rot, "counters": ctrs})
+    add("GET", "/v1/approvers", approvers)
+    add("POST", "/v1/approvers", lambda q: (200, {"applied": _signed_change(desk, q, {"approver.add",
+                                                                                   "approver.name"})}))
+
+    def revoke_approver(req):
+        b = _body(req)
+        checked = desk.verify_envelope(b, frozenset({"approver.revoke"}))
+        if [i["leaf"]["body"].get("key") for i in checked["changes"]] != [req["params"]["key"]]:
+            raise HttpError(400, "bad_leaf", "the revocation names another key")
+        out = desk.apply(b, checked)
+        D.queue_signed_for_gate(desk, b)
+        return 200, {"applied": out}
+    add("DELETE", "/v1/approvers/:key", revoke_approver)
+
+    def recovery(req):
+        st = desk.state()
+        sha = st.genesis["blob_sha256"]
+        seq = 0
+        for rec in st.records["approvers"]:
+            if rec.op == "recovery.rotate" and rec.body.get("blob_sha256"):
+                sha, seq = rec.body["blob_sha256"], rec.seq
+        path = os.path.join(desk.dir, "anchor", "recovery-blob.cbor") if seq == 0 else \
+            os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor")
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(1 << 16)
+        except FileNotFoundError as e:
+            raise HttpError(404, "no_blob") from e
+        if P.hx(raw) != sha:
+            raise HttpError(503, "blob_mismatch", "the recovery blob does not match the chain")
+        wraps = desk.db.meta("audit_wraps", [])
+        return 200, {"blob": P.b64u(raw), "blob_sha256": sha, "seq": seq, "audit_wraps": wraps,
+                     "words": words(_lang(desk))}
+    add("GET", "/v1/approvers/recovery", recovery)
+
+    def rotate(req):
+        b = _body(req)
+        blob = b.pop("blob", None)
+        checked = desk.verify_envelope(b, frozenset({"recovery.rotate"}))
+        sha = checked["changes"][0]["leaf"]["body"].get("blob_sha256")
+        try:
+            raw = P.unb64u(blob or "")
+        except P.ProtoError as e:
+            raise HttpError(400, "bad_blob") from e
+        if not raw or P.hx(raw) != sha or len(raw) > 1 << 16:
+            raise HttpError(400, "bad_blob", "the blob does not match blob_sha256")
+        CH.write_atomic(os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor"), raw)
+        return 200, {"applied": desk.apply(b, checked)}
+    add("POST", "/v1/approvers/recovery/rotate", rotate)
+    add("POST", "/v1/approvers/recovery/cancel", lambda q: (200, {"applied": _signed_change(desk, q,
+                                                                                          {"recovery.cancel"})}))
+
+    # -- asks
+    def asks(req):
+        state = req["query"].get("state", "open")
+        if state not in ("open", "closed"):
+            raise HttpError(400, "bad_state")
+        sql = "SELECT a.* FROM asks a WHERE " + \
+            ("a.state='open'" if state == "open" else "a.state IN ('decided','dismissed','closed')") + \
+            " AND a.id > ? ORDER BY a.id LIMIT 100"
+        rows = desk.db.q(sql, req["query"].get("cursor", ""))
+        items, collapsed = [], {}
+        w = words(_lang(desk))
+        for x in rows:
+            lc = desk.load_card(x["id"])
+            if lc is None:                     # decided or closed: its question and card are gone (§7.6)
+                d = desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", x["id"])
+                items.append({"card": None, "ask": x["id"], "state": x["state"],
+                              "decided": {"state": d["state"], "slot_at": d["slot_at"],
+                                          "line": w.get(f"decided.{d['state']}", "")} if d else None})
+                continue
+            card, sig, sha = lc
+            if state == "open" and x["collapsed"] and card["ready_reason"] in ("hold", "over_budget"):
+                c = collapsed.setdefault(x["person"], {"person": x["person"], "count": 0, "asks": [], "held":
+                                                       card["ready_reason"] == "hold"})
+                c["count"] += 1
+                c["asks"].append(x["id"])
+                if c["count"] > 1:
+                    continue
+            chk = D.check_get(desk, x["id"])
+            d = desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", x["id"])
+            prev = desk.db.one("SELECT id FROM asks WHERE person=? AND received_at < ? AND state='decided' "
+                               "ORDER BY received_at DESC LIMIT 1", x["person"], x["received_at"])
+            items.append({"card": {"obj": card, "sig": sig, "by": "desk-core"}, "card_sha256": sha,
+                          "check": None if chk["state"] == "none" else {"state": chk["state"],
+                                                                         "verdict": chk["verdict"]},
+                          "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
+                          "learned": S.learned(desk, card),
+                          "decided": {"state": d["state"], "slot_at": d["slot_at"],
+                                      "line": w.get(f"decided.{d['state']}", "")} if d else None})
+        for c in collapsed.values():
+            c["line"] = w["collapsed.line"].replace("{n}", str(c["count"] - 1))
+        return 200, page(desk, "asks", {"banner": None, "cards": items,
+                                        "collapsed": [c for c in collapsed.values() if c["count"] > 1],
+                                        "cursor": rows[-1]["id"] if len(rows) == 100 else None,
+                                        "updated": int(time.time())})
+    add("GET", "/v1/asks", asks)
+
+    def digest(req):
+        out = D.digest(desk)
+        w = words(_lang(desk))
+        out["lines"] = [{"id": k, "text": w[f"lines.{k}"].replace("{n}", str(out["counts"][key]))}
+                        for k, key in (("expiring", "expiring"), ("no_draft", "no_draft"), ("held", "held"))
+                        if out["counts"][key]]
+        return 200, page(desk, "digest", out)
+    add("GET", "/v1/asks/digest", digest)
+
+    def decisions(req):
+        out = D.decide(desk, _body(req))
+        w = words(_lang(desk))
+        for x in out["results"]:
+            x["line"] = w.get(f"result.{x['state']}", "")
+        return 200, {**out, "words": w}
+    add("POST", "/v1/asks/decisions", decisions)
+    add("POST", "/v1/asks/dismiss", lambda q: (200, {"dismissed": D.dismiss(desk, _body(q).get("asks")),
+                                                     "words": words(_lang(desk))}))
+    add("POST", "/v1/asks/:id/undo", lambda q: (200, {"applied": D.undo(desk, q["params"]["id"], _body(q))}))
+    add("POST", "/v1/asks/:id/release-hold",
+        lambda q: (200, {**D.release_hold(desk, q["params"]["id"], _body(q)), "words": words(_lang(desk))}))
+
+    def check_post(req):
+        b = _body(req)
+        text, lang = b.pop("text", None), b.pop("lang", None)
+        return 200, {**D.check_post(desk, req["params"]["id"], b, text, lang), "words": words(_lang(desk))}
+    add("POST", "/v1/asks/:id/check", check_post)
+    add("GET", "/v1/asks/:id/check", lambda q: (200, {**D.check_get(desk, q["params"]["id"]),
+                                                      "words": words(_lang(desk))}))
+
+    def preview(req):
+        b = _body(req)
+        ask = b.pop("ask", None)
+        out = D.preview(desk, req["params"]["id"], b, ask)
+        return 200, page(desk, "preview", out)
+    add("POST", "/v1/circles/people/:id/preview", preview)
+
+    # -- trust circles
+    def circles(req):
+        v, st = desk.view(), desk.state()
+        out = []
+        for cid, c in v.circles.items():
+            if c.get("deleted"):
+                continue
+            out.append({"id": cid, "members": c.get("members") or [], "policy": c.get("policy"),
+                        "urgent": bool(c.get("urgent")), "budgets": v.budgets.get(cid),
+                        "auto": S.auto_rows(desk, cid)})
+        presets = _presets(v)
+        return 200, page(desk, "circles", {
+            "circles": out, "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()],
+            "presets": presets, "contours": [{"id": k, "never_out": bool(c.get("never_out")),
+                                              "quotable_ok": bool(c.get("quotable_ok"))}
+                                             for k, c in v.contours.items() if not c.get("deleted")],
+            "versions": {f"{c}:{o}": n for (c, o), n in st.versions.items()}})
+    add("GET", "/v1/trust-circles", circles)
+    add("POST", "/v1/trust-circles", lambda q: (200, {"applied": _signed_change(
+        desk, q, {"circle.name", "policy.set", "circle.members"})}))
+
+    def _for_circle(ops):
+        def h(req):
+            b = _body(req)
+            checked = desk.verify_envelope(b, frozenset(ops))
+            for i in checked["changes"]:
+                if i["leaf"]["body"].get("circle", i["leaf"]["body"].get("scope")) != req["params"]["id"]:
+                    raise HttpError(400, "bad_leaf", "a leaf names another circle")
+            return 200, {"applied": desk.apply(b, checked)}
+        return h
+    add("PATCH", "/v1/trust-circles/:id", _for_circle({"circle.name", "policy.set", "budgets.set"}))
+    add("DELETE", "/v1/trust-circles/:id", _for_circle({"circle.delete"}))
+    add("PUT", "/v1/trust-circles/:id/members", _for_circle({"circle.members"}))
+    add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set"}))
+
+    def auto_get(req):
+        w = words(_lang(desk))
+        rows = S.auto_rows(desk, req["params"]["id"])
+        for x in rows:
+            x["line"] = w["auto.line"].replace("{n}", str(x["unedited_in_row"])).replace(
+                "{total}", str(S.RECOMMENDED_UNEDITED))
+        return 200, page(desk, "auto", {"explainer": w["auto.explainer"], "rows": rows})
+    add("GET", "/v1/trust-circles/:id/auto", auto_get)
+
+    def auto_put(req):
+        b = _body(req)
+        checked = desk.verify_envelope(b, frozenset({"auto_switch.set"}))
+        for i in checked["changes"]:
+            body = i["leaf"]["body"]
+            if body.get("circle") != req["params"]["id"]:
+                raise HttpError(400, "bad_leaf", "a leaf names another circle")
+            if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:
+                raise HttpError(422, "not_template", "only template intents answer automatically")
+        out = desk.apply(b, checked)
+        if any(not i["leaf"]["body"].get("on") for i in checked["changes"]):
+            D.queue_signed_for_gate(desk, b)
+        return 200, {"applied": out}
+    add("PUT", "/v1/trust-circles/:id/auto", auto_put)
+
+    # -- people and askers
+    add("POST", "/v1/circles/people", lambda q: (200, {"applied": _signed_change(
+        desk, q, {"person.name", "circle.members", "person.registry"})}))
+
+    def askers(req):
+        v = desk.view()
+        now = desk.clock()
+        w = words(_lang(desk))
+        people = {}
+        for pid in set(v.people) | set(v.person_circle) | {a.person for a in v.askers.values()}:
+            people[pid] = {"id": pid, "circle": v.circle_of(pid), "registry_id": v.people.get(pid, {}).get(
+                "registry_id"), "widenings": v.widenings.get(pid, []), "invites": [], "devices": [],
+                "budgets": v.budgets.get(pid), "held": bool(desk.db.one("SELECT 1 FROM holds WHERE person=?", pid))}
+            told = desk.ledger_days(pid, now - desk.audit_days * DAY_MS)
+            people[pid]["summary"] = {"released_days": len(told), "released_trips": 0,
+                                      "line": w["line.summary"].replace("{days}", str(len(told))).replace(
+                                          "{trips}", "0")}
+        for a in v.askers.values():
+            p = people.get(a.person)
+            if p is None:
+                continue
+            regs = desk.db.q("SELECT * FROM creds WHERE asker=?", a.id)
+            st_inv = "revoked" if a.revoked else ("used" if any(s == "confirmed" for s in a.creds.values()) else
+                                                   "awaiting_confirmation" if regs else
+                                                   "expired" if a.expires_at <= now else "not_opened")
+            p["invites"].append({"asker": a.id, "state": st_inv, "expires_at": a.expires_at,
+                                 "line": w[f"line.invite.{st_inv}"]})
+            for x in regs:
+                s = a.creds.get(x["cred_sha"], "registered")
+                p["devices"].append({"asker": a.id, "cred_sha256": x["cred_sha"], "cred_pub": x["cred_pub"],
+                                     "state": s, "registered_at": x["at"], "line": w[f"line.device.{s}"]})
+        return 200, page(desk, "askers", {"host": desk.host or None, "can_invite": bool(desk.host),
+                                          "invite_refused": None if desk.host else w["invite.refused.no_host"],
+                                          "people": sorted(people.values(), key=lambda x: x["id"])})
+    add("GET", "/v1/askers", askers)
+
+    def invite(req):
+        if not desk.host:
+            raise HttpError(422, "no_host", words(_lang(desk))["invite.refused.no_host"])
+        b = _body(req)
+        checked = desk.verify_envelope(b, frozenset({"asker.invite"}))
+        st = desk.state()
+        for i in checked["changes"]:
+            body = i["leaf"]["body"]
+            if body.get("fingerprint") != st.fingerprint or not isinstance(body.get("expires_at"), int):
+                raise HttpError(422, "bad_invite", "the invite pins another genesis")
+        out = desk.apply(b, checked)
+        first = checked["changes"][0]["leaf"]["body"]
+        return 200, {"asker": first["asker"], "host": desk.host, "fingerprint": st.fingerprint,
+                     "expires_at": first["expires_at"], "applied": out}
+    add("POST", "/v1/askers/invites", invite)
+    add("POST", "/v1/askers/reinvite-all", invite)
+
+    def nonce(req):
+        b = _body(req)
+        checked = desk.verify_envelope(b, frozenset({"asker.pending", "asker.nonce"}))
+        for i in checked["changes"]:
+            body = i["leaf"]["body"]
+            if body.get("asker") != req["params"]["id"]:
+                raise HttpError(400, "bad_leaf", "a leaf names another asker")
+            if i["leaf"]["op"] == "asker.nonce":
+                if len(P.unb64u(body.get("nonce") or "")) != 8:
+                    raise HttpError(400, "bad_leaf", "the nonce is 64 bits")
+        out = desk.apply(b, checked)
+        if any(i["leaf"]["op"] == "asker.nonce" for i in checked["changes"]):
+            D.queue_signed_for_gate(desk, b, kind="nonce")
+        return 200, {"applied": out}
+    add("POST", "/v1/askers/:id/nonce", nonce)
+
+    def confirm(req):
+        b = _body(req)
+        checked = desk.verify_envelope(b, frozenset({"asker.confirm"}))
+        if [i["leaf"]["body"].get("asker") for i in checked["changes"]] != [req["params"]["id"]]:
+            raise HttpError(400, "bad_leaf", "the leaf names another asker")
+        return 200, {"applied": desk.apply(b, checked)}
+    add("POST", "/v1/askers/:id/confirm", confirm)
+
+    def revoke(req):
+        b = _body(req)
+        checked = desk.verify_envelope(b, frozenset({"asker.revoke"}))
+        if [i["leaf"]["body"].get("asker") for i in checked["changes"]] != [req["params"]["id"]]:
+            raise HttpError(400, "bad_leaf", "the leaf names another asker")
+        out = desk.apply(b, checked)
+        D.queue_signed_for_gate(desk, b)
+        # revoking closes their asks (§7.6); the ledger and person_summary stay
+        for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state='open'", req["params"]["id"]):
+            desk.db.x("UPDATE asks SET state='closed' WHERE id=?", x["id"])
+            desk.drop_open(x["id"])
+        return 200, {"applied": out}
+    add("DELETE", "/v1/askers/:id", revoke)
+
+    def history(req):
+        pid = req["params"]["id"]
+        rows = desk.db.q("SELECT ask_id, at, sealed FROM audit WHERE person_id=? AND sealed != '' ORDER BY seq "
+                         "DESC LIMIT 200", pid)
+        return 200, page(desk, "history", {"items": [{"ask": x["ask_id"], "at": x["at"], "sealed": x["sealed"]}
+                                                     for x in rows]})
+    add("GET", "/v1/circles/people/:id/asks", history)
+
+    # -- settings, changes, logs
+    def settings(req):
+        v = desk.view()
+        w = words(_lang(desk))
+        return 200, page(desk, "settings", {
+            "owner_name": {"value": v.owner_name}, "digest": v.settings.get("digest") or {"times": ["09:00", "19:00"]},
+            "quiet": v.settings.get("quiet"), "delivery": v.settings.get("delivery") or "slots",
+            "send_now_line": w["send_now"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
+            "wording": [{"lang": k, "templates": t, "defaults": {}} for k, t in v.wording.items()],
+            "calendars": [{"id": k, "class": c, "line": ""} for k, c in v.calendars.items()],
+            "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
+                                                         "line": ""} for k, t in v.trips.items()],
+            "budgets": v.budgets_for(""), "asker_host": {"name": desk.host or None, "can_set": False, "line": ""},
+            "auto_explainer": {"title": w["title.auto"], "text": w["auto.explainer"]}})
+    add("GET", "/v1/circles-settings", settings)
+
+    def changes(req):
+        b = _body(req)
+        checked = desk.verify_envelope(b, OPS.CHANGES_ROUTE)
+        out = desk.apply(b, checked)
+        if any(i["leaf"]["op"] in ("stop.all", "heads.min") for i in checked["changes"]):
+            D.queue_signed_for_gate(desk, b)
+        return 200, {"applied": out}
+    add("POST", "/v1/circles/changes", changes)
+
+    def logs(req):
+        st = desk.state()
+        since = {}
+        for part in (req["query"].get("since") or "").split(","):
+            if ":" in part:
+                c, n = part.split(":", 1)
+                if c in P.CHAINS and n.isdigit():
+                    since[c] = int(n)
+        records, content = {}, {}
+        for c in P.CHAINS:
+            records[c] = []
+            for rec in st.records[c][since.get(c, 0):]:
+                with open(CH.record_path(desk.dir, c, rec.seq), "rb") as f:
+                    records[c].append(P.b64u(f.read()))
+                for v in rec.body.values():
+                    if isinstance(v, str) and len(v) == 64 and all(ch in "0123456789abcdef" for ch in v):
+                        p = os.path.join(desk.dir, "log", "content", f"{v}.cbor")
+                        if os.path.exists(p):
+                            with open(p, "rb") as f:
+                                content[v] = P.b64u(f.read())
+        with open(os.path.join(desk.dir, "anchor", "genesis.cbor"), "rb") as f:
+            g = P.b64u(f.read())
+        return 200, {"genesis": g, "records": records, "from": {c: since.get(c, 0) + 1 for c in P.CHAINS},
+                     "content": content, "heads": dict(st.heads), "marks": desk.marks(),
+                     "words": words(_lang(desk))}
+    add("GET", "/v1/logs", logs)
+
+    # -- for the gateway itself: new digests and urgent asks, long-polled (§8.1), and the audit head
+    def events(req):
+        cursor = int(req["query"].get("after") or 0)
+        deadline = time.time() + min(LONG_POLL_S, float(req["query"].get("wait") or LONG_POLL_S))
+        while True:
+            ev = desk.events_after(cursor)
+            if ev or time.time() >= deadline:
+                return 200, {"events": ev, "cursor": ev[-1]["id"] if ev else cursor}
+            with desk._wake:
+                desk._wake.wait(timeout=max(0.05, min(1.0, deadline - time.time())))
+    add("GET", "/v1/events", events)
+
+    def audit_head(req):
+        p = os.path.join(desk.dir, "desk", "audit-head.json")
+        try:
+            with open(p, encoding="utf-8") as f:
+                return 200, json.load(f)
+        except FileNotFoundError as e:
+            raise HttpError(404, "no_head") from e
+    add("GET", "/v1/audit-head", audit_head)
+    return r
+
+
+def _presets(v: F.View) -> list:
+    """Generated by code from the owner's own contours and the intent ids; none ships (§6.2)."""
+    ok = sorted(k for k, c in v.contours.items() if not c.get("deleted") and not c.get("never_out"))
+    out = []
+    for i, level in enumerate((1, 2)):
+        intents = {it: p[min(level, len(p) - 1)] for it, p in F.PRECISIONS.items() if it in F.TEMPLATE_INTENTS}
+        out.append({"id": f"p{i + 1}", "policy": {"contours": ok if level > 1 else [], "intents": intents,
+                                                  "trip_lead_days": 3, "quotes_auto": False}, "line": ""})
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ desk-gate
+
+def gate_router(desk: Desk) -> Router:
+    r = Router()
+    r.add("POST", "/v1/inbound", lambda q: (200, desk.inbound(_body(q))))
+
+    def outbound(req):
+        cursor = int(req["query"].get("after") or 0)
+        deadline = time.time() + min(LONG_POLL_S, float(req["query"].get("wait") or LONG_POLL_S))
+        while True:
+            out = D.outbound_after(desk, cursor)
+            if out["items"] or time.time() >= deadline:
+                return 200, out
+            with desk._wake:
+                desk._wake.wait(timeout=max(0.05, min(1.0, deadline - time.time())))
+    r.add("GET", "/v1/outbound", outbound)
+    return r
+
+
+# ------------------------------------------------------------------------------------------------ federation
+
+class PeerCtx:
+    """What a mounted federation module (frontdesk/peers.py, phase 4) gets: verify an owner envelope, the verified
+    chains, append records, and write to the sealed audit."""
+
+    def __init__(self, desk: Desk):
+        self._desk = desk
+
+    def verify_envelope(self, signed: dict, ops=frozenset(), text_ops=frozenset()) -> dict:
+        return self._desk.verify_envelope(signed, frozenset(ops), text_ops=frozenset(text_ops))
+
+    @property
+    def chains(self):
+        return self._desk.state()
+
+    def view(self):
+        return self._desk.view()
+
+    def append(self, signed: dict, checked: dict | None = None) -> dict:
+        """Append the change leaves of an envelope already verified with verify_envelope (pass its result)."""
+        if checked is None:
+            raise HttpError(400, "unverified", "verify the envelope first")
+        return self._desk.apply(signed, checked)
+
+    def audit(self, kind: str, person: str | None = None, ask: str | None = None, texts: dict | None = None) -> int:
+        return self._desk.audit.append(kind, person, ask, texts, now_ms=self._desk.clock())
+
+
+def mount_peers(router: Router, desk: Desk, module) -> int:
+    """Mount `module.ROUTES`, a list of (method, path, handler(ctx, request_json) -> (status, json)), on the owner
+    listener. Paths are under /v1/peers or /v1/asks/outgoing; anything else is refused at mount time."""
+    ctx = PeerCtx(desk)
+    n = 0
+    for method, path, handler in getattr(module, "ROUTES", []):
+        if not (path.startswith("/v1/peers") or path.startswith("/v1/asks/outgoing")):
+            raise ValueError(f"a federation route outside /v1/peers: {path}")
+
+        def h(req, handler=handler):
+            body = dict(req["body"] or {}) if isinstance(req["body"], dict) else {}
+            body["_params"], body["_query"] = req["params"], req["query"]
+            return handler(ctx, body)
+        router.add(method, path, h)
+        n += 1
+    desk.peers = module
+    return n
