@@ -453,7 +453,11 @@ def test_every_screen_is_pictured_nightly_and_a_full_run_stands_aside_for_shorte
     run = _step(_load("setup.yml"), "npx playwright test (in the Playwright image)")
     assert run["env"]["RANK"] == "${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}"
     assert 'scripts/ci-slot.sh outranked setup-browsers "$RANK"' in run["run"] and '[ "$RANK" -ge 6 ]' in run["run"]
-    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 1 5400 4200 "$RANK"' in run["run"]
+    # three suites at a time, 8 of the box's 20 CPUs each
+    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 3 5400 4200 "$RANK"' in run["run"]
+    assert "--cpus 8 " in run["run"]
+    assert all("take setup-browsers 3 " in s["run"] for _j, s in _steps(_load("setup.yml"))
+               if "ci-slot.sh take setup-browsers" in s.get("run", ""))
 
 
 def test_the_publish_guards_run_on_every_pull_request():
@@ -938,9 +942,10 @@ def test_no_workflow_checks_out_sparsely():
 
 def test_a_pull_requests_full_browsers_run_never_stands_aside():
     """A pull request's own full run that stood aside for other pull requests waited behind each of them and
-    ran out of time (#98): only main's or the nightly full run stands aside, and the step has a time limit."""
+    ran out of time (#98), and so did a merge of main into experimental: only the nightly full run stands aside, and
+    the step has a time limit."""
     step = next(s for job, s in _steps(_load("setup.yml"))
                 if job == "browsers" and "outranked" in s.get("run", ""))
-    assert re.search(r'if \[ -z "\$CI_SLOT_PR" \] && \[ "\$RANK" -ge 6 \]', step["run"])
+    assert re.search(r'if \[ "\$GITHUB_EVENT_NAME" = schedule \] && \[ "\$RANK" -ge 6 \]', step["run"])
     assert step["env"]["CI_SLOT_PR"] == "${{ github.event.pull_request.number }}"
     assert 0 < int(step["timeout-minutes"]) <= 150
