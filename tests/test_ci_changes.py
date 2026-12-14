@@ -375,18 +375,19 @@ def test_a_push_to_main_never_pictures_every_screen_the_nightly_run_does():
                               "--push-base", "0" * 40], capture_output=True, text=True, check=True).stdout
         p = dict(line.split("=", 1) for line in out.splitlines())
         assert p["visual"] == "done hero" and p["setup"] == "true" and p["shards"] != "[]"   # no readable base: all
-        # a push whose diff is readable runs the page only when the push touched it
-        parent = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD~1"], capture_output=True, text=True).stdout.strip()
-        if parent:
-            touched = subprocess.run(["git", "-C", ROOT, "diff", "--name-only", parent, "HEAD"], capture_output=True,
-                                     text=True).stdout.split()
-            out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "push",
-                                  "--push-base", parent], capture_output=True, text=True, check=True).stdout
-            p = dict(line.split("=", 1) for line in out.splitlines())
-            assert p["setup"] == str(any(f.startswith(cc.SETUP_PREFIXES) for f in touched)).lower()
         out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "ci-changes.py"), "--event", "schedule"],
                              capture_output=True, text=True, check=True).stdout
         assert "visual=all" in out.splitlines()
+
+
+def test_a_push_runs_the_page_only_when_its_own_diff_touched_it():
+    everything = cc.plan(None, IMAGES)
+    assert everything["setup"] is True
+    assert cc.for_push(everything, ["graph-tools/server.py", ".github/workflows/test.yml"])["setup"] is False
+    assert cc.for_push(everything, ["setup/src/mac.js"])["setup"] is True
+    assert cc.for_push(everything, [".github/workflows/setup.yml"])["setup"] is True
+    assert cc.for_push(everything, None)["setup"] is True          # the push's base cannot be read: everything
+    assert cc.for_push(everything, ["README.md"])["visual"] == "done hero"
 
 
 def test_the_look_the_layout_the_suite_and_main_picture_every_screen():

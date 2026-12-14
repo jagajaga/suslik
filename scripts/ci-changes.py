@@ -224,6 +224,15 @@ def push_visual(changed: list[str] | None) -> str:
     return " ".join(sorted(VISUAL_SMOKE)) if v == "all" else v
 
 
+def for_push(p: dict, pushed: list[str] | None) -> dict:
+    """A push's plan from the everything-plan: the screens its own diff draws, and the page (setup.yml) only when that
+    diff touched it (its pull request ran it already). `pushed` is None when the push's base cannot be read: all."""
+    p = {**p, "visual": push_visual(pushed)}
+    if pushed is not None:
+        p["setup"] = any(x.startswith(SETUP_PREFIXES) for x in pushed)
+    return p
+
+
 def plan(changed: list[str] | None, head_images: list[dict], base_images: list[dict] | None = None) -> dict:
     """What to run. `changed` is None when everything runs (not a pull request, or no base)."""
     if changed is None:
@@ -311,10 +320,7 @@ def main(argv: list[str]) -> int:
                 pushed = changed_files(a.push_base, a.head)
             except subprocess.CalledProcessError as e:
                 print(f"ci-changes: cannot read the push's base {a.push_base} ({e.stderr.strip()})", file=sys.stderr)
-        p["visual"] = push_visual(pushed)
-        # a push whose own diff we can read runs the page only when that diff touches it (its pull request ran it)
-        if pushed is not None:
-            p["setup"] = any(x.startswith(SETUP_PREFIXES) for x in pushed)
+        p = for_push(p, pushed)
     for key, value in p.items():
         print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests') else str(value).lower()}")
     if a.summary:
