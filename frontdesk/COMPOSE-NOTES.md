@@ -41,10 +41,11 @@ compose file, overlay or image carries it (`tests/test_circles_e2e_egress.py`).
 | | |
 |---|---|
 | networks | `desk-public` (`<STACK_NET>.236`, for desk-gate), `desk-llm` (`<STACK_NET>.253`, for desk-llm-proxy), `egress` (out); it listens on its two stack addresses only (`:3128`), never on `egress` |
-| env | `CX_EGRESS_REFUSE` (extra refused networks, passed as `--refuse`), `DESK_PUSH_HOSTS` (desk-gate's `--allow` list), `PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE`; the proxy itself reads none of them, the shell in compose's command turns them into arguments |
+| env | `CX_EGRESS_REFUSE` (extra refused networks, passed as `--refuse`), `DESK_PUSH_HOSTS` (desk-gate's `--allow` list), `SUSLIK_PUBLIC_NAME`, `SUSLIK_FALLBACK_NAME` and `FEDERATION_PUBLIC_NAME` (each set one a `--refuse-name`), `PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE`; the proxy itself reads none of them, the shell in compose's command turns them into arguments |
+| own address | each `--refuse-name` is looked up at start and every 5 minutes, through the resolver only; every A and AAAA answer is refused to every client as a /32 or /128. A failed lookup keeps the last good set. Until a name has answered once, every CONNECT is refused (503, nothing dialled), the log says `desk-egress: refusing all: public name not yet resolved` once, and the healthcheck fails; it logs again when the name resolves. If a public name sits behind a CDN, its addresses are the CDN's: refusing them also refuses any peer on the same CDN address. That is accepted, as it fails closed |
 | read-only | the code from the checkout: `stack/cxegress/proxy.py`, `selfadmin/domains.py`, `connectors/engine`, `connectors/schema.json` (image: the scheduler's) |
 | bearers | `C/keys/desk-llm-proxy-desk-egress` at `/bearers/desk-llm-proxy` and `C/keys/desk-gate-desk-egress` at `/bearers/desk-gate`, read-only; a client without its bearer (`Proxy-Authorization`) is refused with 407 |
-| health | `proxy.py --check /tmp/heartbeat`: the heartbeat (touched every 30 s) is under 90 s old |
+| health | `proxy.py --check /tmp/heartbeat`: the heartbeat (written every 30 s) is under 90 s old and does not say `refusing all` |
 | limits | 128 MB, 0.5 CPU, 64 processes; `read_only`, `/tmp` a 1 MB `noexec` tmpfs, `cap_drop: [ALL]`, user `${PUID}:${PGID}` |
 | cost | no money of its own (the provider's bill is desk-llm-proxy's calls); one tunnel per call |
 

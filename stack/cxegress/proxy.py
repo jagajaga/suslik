@@ -100,6 +100,11 @@ HEARTBEAT_EVERY = 30.0
 HEARTBEAT_STALE = 90.0
 LINGER = 5.0                    # a tunnel that ended may flush what it holds this long, then it is cut
 SHUTDOWN_GRACE = 5.0            # on SIGTERM, open tunnels may finish this long (Docker kills at 10 s)
+NAME_EVERY = 300.0              # a --refuse-name is looked up again this often once it has answered
+NAME_RETRY = 15.0               # and this often until its first answer
+# --refuse-name before its first answer: every CONNECT is refused, never an empty refuse set (the healthcheck fails)
+REFUSING_ALL = "desk-egress: refusing all: public name not yet resolved"
+NAMES_RESOLVED = "desk-egress: public name resolved: refusing its addresses, no longer refusing all"
 
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{32,256}")
 LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -315,11 +320,15 @@ class Grant:
 
 
 class Proxy:
-    def __init__(self, control_sock: str, stack_net: str, *, refuse=(), resolve=None, connect=None,
+    def __init__(self, control_sock: str, stack_net: str, *, refuse=(), refuse_names=(), resolve=None, connect=None,
                  clock=time.monotonic, psl=None):
         self.control_sock = control_sock
         self.stack = stack_network(stack_net)
         self.refuse = [ipaddress.ip_network(n, strict=False) for n in refuse]
+        # the host's own public names (--refuse-name): each one's last answer, every A and AAAA as /32 and /128
+        self.refuse_names = list(dict.fromkeys(refuse_names))
+        self._named: dict[str, list] = {}
+        self._namer: asyncio.Task | None = None
         self.psl = psl if psl is not None else load_psl()
         self._dns = concurrent.futures.ThreadPoolExecutor(MAX_LOOKUPS, thread_name_prefix="cx-dns")
         self._lookups = 0
@@ -357,6 +366,53 @@ class Proxy:
     async def system_connect(self, addr: str, port: int):
         return await asyncio.open_connection(addr, port)      # a numeric address: no lookup happens here
 
+    # ── the host's own public names ──
+    @property
+    def refusing_all(self) -> bool:
+        """A --refuse-name that has never answered: until it does, nothing is let through."""
+        return any(n not in self._named for n in self.refuse_names)
+
+    def refused(self) -> list:
+        return self.refuse + [net for nets in self._named.values() for net in nets]
+
+    async def refresh_names(self) -> None:
+        """Look each name up (through the resolver only: nothing is dialled). A name that answers replaces its set;
+        one that fails or answers nothing keeps its last good set, or, never having answered, keeps all refused."""
+        was = self.refusing_all
+        for name in self.refuse_names:
+            try:
+                addrs = await asyncio.wait_for(self._resolve(name), CONNECT_TIMEOUT)
+            except (OSError, TimeoutError, UnicodeError):
+                addrs = []
+            nets = []
+            for a in addrs:
+                try:
+                    nets.append(ipaddress.ip_network(a.split("%", 1)[0]))
+                except ValueError:
+                    pass
+            if nets:
+                self._named[name] = nets
+        if was and not self.refusing_all:
+            print(NAMES_RESOLVED, file=sys.stderr, flush=True)
+
+    async def _start_names(self):
+        if not self.refuse_names:
+            return
+        await self.refresh_names()
+        if self.refusing_all:
+            print(REFUSING_ALL, file=sys.stderr, flush=True)
+
+        async def again():
+            while True:
+                await asyncio.sleep(NAME_RETRY if self.refusing_all else NAME_EVERY)
+                await self.refresh_names()
+        self._namer = asyncio.create_task(again())
+
+    def _stop_names(self):
+        if self._namer:
+            self._namer.cancel()
+            self._namer = None
+
     # ── lifecycle ──
     async def start(self, host: str, port: int):
         try:
@@ -379,6 +435,7 @@ class Proxy:
         self._servers.append(listener)
         self.port = listener.sockets[0].getsockname()[1]
         self._sweeper = asyncio.create_task(self._sweep())
+        await self._start_names()
 
     async def _sweep(self):
         """Cut the tunnels of expired tokens every TICK: a tunnel whose directions both wait to send
@@ -404,6 +461,7 @@ class Proxy:
         deadline = time.monotonic() + (SHUTDOWN_GRACE if grace is None else grace)
         while self._tunnels and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
+        self._stop_names()
         if self._sweeper:
             self._sweeper.cancel()
         if control:
@@ -585,6 +643,8 @@ class Proxy:
             grant.active -= 1
 
     async def _tunnel(self, grant, token, host, reader, writer, refuse):
+        if self.refusing_all:
+            refuse(503, "public name not yet resolved")
         try:
             addrs = await asyncio.wait_for(self._resolve(host), CONNECT_TIMEOUT)
         except ResolverBusy:
@@ -593,7 +653,7 @@ class Proxy:
             addrs = []
         if not addrs:
             refuse(502, "name not found")
-        if any(private_address(a, self.stack, self.refuse) for a in addrs):
+        if any(private_address(a, self.stack, self.refused()) for a in addrs):
             refuse(403, "private address")
         try:
             up_r, up_w = await asyncio.wait_for(self._connect(addrs[0], PORT), CONNECT_TIMEOUT)
@@ -739,12 +799,14 @@ class StaticProxy(Proxy):
         return grant.domains == [ANY_PUBLIC_HOST] or host_allowed(host, grant.domains)
 
     async def start(self, host: str, port: int):
+        await self._start_names()                     # refusing all from the first CONNECT until a name answers
         listener = await asyncio.start_server(self._client, host, port, limit=MAX_HEAD)
         self._servers = [None, listener]
         self.port = listener.sockets[0].getsockname()[1]
 
     async def close(self, grace: float | None = None):
         self._closing = True
+        self._stop_names()
         for server in self._servers[1:]:
             server.close()
         deadline = time.monotonic() + (SHUTDOWN_GRACE if grace is None else grace)
@@ -791,7 +853,10 @@ def parse_args(argv):
     ap.add_argument("--stack-net", help="the stack's /24 as three octets, e.g. 10.213.7")
     ap.add_argument("--refuse", action="append", default=[], metavar="CIDR",
                     help="an extra network never to connect to (repeatable): the host's own public addresses")
-    ap.add_argument("--heartbeat", help="file touched every 30 s while the proxy runs")
+    ap.add_argument("--refuse-name", action="append", default=[], metavar="NAME",
+                    help="the host's own public name (repeatable): its A and AAAA addresses, looked up at start and "
+                         "every few minutes, are refused; until it first answers, every CONNECT is")
+    ap.add_argument("--heartbeat", help="file written every 30 s while the proxy runs (with `refusing all` while it is)")
     ap.add_argument("--static", action="store_true",
                     help="desk-egress: fixed clients (--bearer, --allow) instead of a control socket")
     ap.add_argument("--bearer", nargs=2, action="append", default=[], metavar=("CLIENT", "FILE"),
@@ -811,12 +876,23 @@ def parse_args(argv):
             ipaddress.ip_network(cidr, strict=False)
         except ValueError:
             ap.error(f"--refuse {cidr!r} is not an address or network")
+    for name in args.refuse_name:
+        if host_name(name) != name.lower():
+            ap.error(f"--refuse-name {name!r} is not a host name")
     return args
 
 
+def beat(path: str, proxy: "Proxy") -> None:
+    """The heartbeat: fresh every HEARTBEAT_EVERY, and saying `refusing all` while a --refuse-name has never answered,
+    which --check reads as unhealthy."""
+    Path(path).write_text("refusing all\n" if proxy.refusing_all else "")
+
+
 def check(path: str) -> int:
+    """0 while the heartbeat is fresh and the proxy is not refusing everything for an unresolved public name."""
     try:
-        return 0 if time.time() - os.stat(path).st_mtime < HEARTBEAT_STALE else 1
+        fresh = time.time() - os.stat(path).st_mtime < HEARTBEAT_STALE
+        return 0 if fresh and not Path(path).read_text().startswith("refusing all") else 1
     except OSError:
         return 1
 
@@ -840,10 +916,10 @@ async def serve(args) -> None:
                 raise SystemExit(f"--max-tunnels {name}: N is a number")
             caps[name] = int(n)
         proxy = StaticProxy(static_clients(args.bearer, args.allow), args.stack_net, refuse=args.refuse,
-                            max_tunnels=caps)
+                            refuse_names=args.refuse_name, max_tunnels=caps)
         where = f"clients {', '.join(sorted(proxy._bearers)) or 'none'}"
     else:
-        proxy = Proxy(args.control, args.stack_net, refuse=args.refuse)
+        proxy = Proxy(args.control, args.stack_net, refuse=args.refuse, refuse_names=args.refuse_name)
         where = f"control {args.control}"
     await proxy.start(host, port)
     print(f"cx-egress: listening on {host}:{proxy.port}, {where}, {len(proxy.refuse)} extra "
@@ -856,7 +932,7 @@ async def serve(args) -> None:
     try:
         while not stop.is_set():
             if args.heartbeat:
-                Path(args.heartbeat).touch()
+                beat(args.heartbeat, proxy)
             try:
                 await asyncio.wait_for(stop.wait(), HEARTBEAT_EVERY)
             except TimeoutError:

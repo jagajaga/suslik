@@ -255,7 +255,154 @@ def test_the_stand_in_resolver_is_reachable_from_tests_only():
     assert r.returncode == 0
     import re
     assert set(re.findall(r"(--[a-z-]+)", r.stdout)) == {
-        "--help", "--listen", "--control", "--stack-net", "--refuse", "--heartbeat", "--check", "--static", "--bearer",
-        "--allow", "--max-tunnels"}
+        "--help", "--listen", "--control", "--stack-net", "--refuse", "--refuse-name", "--heartbeat", "--check",
+        "--static", "--bearer", "--allow", "--max-tunnels"}
     src = open(PROXY_PY, encoding="utf-8").read()
     assert "os.environ" not in src and "getenv" not in src
+
+
+# ── this server's own public names (--refuse-name; the circles spec: desk-egress refuses the server's public IP) ──
+# Documentation addresses only. The proxy already refuses them as reserved, so these tests judge an address by the
+# refused set alone (`own_only`): what is left is exactly the --refuse-name rule.
+OWN_V4, OWN_V4_NEW, OWN_V6 = "203.0.113.9", "203.0.113.10", "2001:db8::9"
+
+
+class Names:
+    """A resolver whose answers a test changes: None is a failed lookup."""
+    def __init__(self, **answers):
+        self.answers = {"own.example.net": [OWN_V4], "peer-a.example.org": [OWN_V4],
+                        "peer-b.example.org": [OWN_V4_NEW], "peer-6.example.org": [OWN_V6], **answers}
+        self.asked = []
+
+    async def __call__(self, host):
+        self.asked.append(host)
+        a = self.answers.get(host)
+        if a is None:
+            raise OSError("no answer")
+        return list(a)
+
+
+@pytest.fixture
+def own_only(monkeypatch):
+    monkeypatch.setattr(cx, "private_address", lambda a, stack, extra=(): any(
+        cx.ipaddress.ip_address(a).version == n.version and cx.ipaddress.ip_address(a) in n for n in extra))
+
+
+def named_world(names, refuse_names=("own.example.net",)):
+    w = World()
+    w.proxy = cx.StaticProxy(CLIENTS, STACK_NET, refuse_names=refuse_names, resolve=names, connect=w.connect, psl=PSL)
+    return w
+
+
+def test_a_host_on_the_server_s_own_address_is_refused_and_follows_the_name(own_only):
+    names = Names()
+
+    async def go():
+        async with named_world(names) as w:
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 403    # the server's own address
+            assert await w.via("peer-b.example.org", "federation", FED_B) == 200
+            names.answers["own.example.net"] = [OWN_V4_NEW]                      # the name moves
+            await w.proxy.refresh_names()
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 200    # the old address goes through
+            assert await w.via("peer-b.example.org", "federation", FED_B) == 403    # the new one is refused
+            names.answers["own.example.net"] = None                              # a failed lookup keeps the set
+            await w.proxy.refresh_names()
+            assert await w.via("peer-b.example.org", "federation", FED_B) == 403
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 200
+            assert w.connects == [(OWN_V4_NEW, 443), (OWN_V4, 443), (OWN_V4, 443)]
+    run(go())
+
+
+def test_until_the_name_first_answers_every_connect_is_refused_undialled(own_only, capsys):
+    names = Names(**{"own.example.net": None})
+
+    async def go():
+        async with named_world(names) as w:
+            assert w.proxy.refusing_all
+            for host, client, bearer in (("peer-b.example.org", "federation", FED_B),
+                                         ("fcm.push.example.net", "desk-gate", GATE_B)):
+                assert await w.via(host, client, bearer) == 503
+            assert w.connects == [] and set(names.asked) == {"own.example.net"}  # nothing else looked up or dialled
+            assert capsys.readouterr().err.count(cx.REFUSING_ALL) == 1
+            names.answers["own.example.net"] = [OWN_V4]
+            await w.proxy.refresh_names()
+            assert not w.proxy.refusing_all and cx.NAMES_RESOLVED in capsys.readouterr().err
+            assert await w.via("peer-b.example.org", "federation", FED_B) == 200
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 403
+    run(go())
+
+
+@pytest.mark.parametrize("answer, refused, through", [
+    ([OWN_V6], ["2001:db8::9/128"], "peer-a.example.org"),                     # AAAA only
+    ([OWN_V4, OWN_V6], ["203.0.113.9/32", "2001:db8::9/128"], None),           # both
+])
+def test_a_names_a_and_aaaa_answers_are_each_refused(own_only, answer, refused, through):
+    names = Names(**{"own.example.net": answer})
+
+    async def go():
+        async with named_world(names) as w:
+            assert [str(n) for n in w.proxy.refused()] == refused
+            assert await w.via("peer-6.example.org", "federation", FED_B) == 403
+            if through:
+                assert await w.via(through, "federation", FED_B) == 200
+            else:
+                assert await w.via("peer-a.example.org", "federation", FED_B) == 403
+    run(go())
+
+
+def test_the_heartbeat_says_refusing_all_and_the_healthcheck_fails_on_it(tmp_path):
+    beat = tmp_path / "heartbeat"
+    p = cx.StaticProxy(CLIENTS, STACK_NET, refuse_names=["own.example.net"], psl=PSL)
+    cx.beat(str(beat), p)
+    assert p.refusing_all and cx.check(str(beat)) == 1
+    p._named["own.example.net"] = [cx.ipaddress.ip_network(OWN_V4)]
+    cx.beat(str(beat), p)
+    assert cx.check(str(beat)) == 0
+    cx.beat(str(beat), cx.StaticProxy(CLIENTS, STACK_NET, psl=PSL))         # no --refuse-name: never refusing all
+    assert cx.check(str(beat)) == 0
+    with pytest.raises(SystemExit):
+        cx.parse_args(["--static", "--stack-net", STACK_NET, "--refuse-name", "203.0.113.9"])
+
+
+def _desk_egress_argv(env):
+    """desk-egress's compose command, run by a real sh with the proxy swapped for printf: the argv it would get."""
+    import re
+    import yaml
+    cmd = yaml.safe_load(open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8"))["services"]["desk-egress"]["command"]
+    script = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", cmd[2]).replace("$$", "$")
+    script = script.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
+    r = subprocess.run(["sh", "-c", script], env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True,
+                       check=True)
+    return r.stdout.splitlines()
+
+
+def test_compose_passes_each_of_this_server_s_public_names():
+    argv = _desk_egress_argv({"SUSLIK_PUBLIC_NAME": "suslik.example.org", "SUSLIK_FALLBACK_NAME": "fallback.example.net",
+                              "FEDERATION_PUBLIC_NAME": "fed.example.org", "CX_EGRESS_REFUSE": "198.51.100.7/32"})
+    pairs = [argv[i + 1] for i, a in enumerate(argv) if a == "--refuse-name"]
+    assert pairs == ["suslik.example.org", "fallback.example.net", "fed.example.org"]
+    assert argv[argv.index("--refuse") + 1] == "198.51.100.7/32"                # an explicit list still counts
+    assert "--refuse-name" not in _desk_egress_argv({"SUSLIK_PUBLIC_NAME": "", "SUSLIK_FALLBACK_NAME": ""})
+    import yaml
+    env = yaml.safe_load(open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8"))["services"]["desk-egress"][
+        "environment"]
+    assert {k: env[k] for k in ("SUSLIK_PUBLIC_NAME", "SUSLIK_FALLBACK_NAME", "FEDERATION_PUBLIC_NAME")} == {
+        k: f"${{{k}:-}}" for k in ("SUSLIK_PUBLIC_NAME", "SUSLIK_FALLBACK_NAME", "FEDERATION_PUBLIC_NAME")}
+
+
+@pytest.mark.parametrize("mode", [["--static"], ["--control", "/nonexistent/control.sock"]])
+def test_the_command_line_hands_each_name_to_the_proxy(monkeypatch, mode):
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def made(*a, **kw):
+        seen.update(kw)
+        raise Stop
+    monkeypatch.setattr(cx, "StaticProxy" if mode == ["--static"] else "Proxy", made)
+    args = cx.parse_args([*mode, "--listen", "127.0.0.1:0", "--stack-net", STACK_NET,
+                          "--refuse-name", "own.example.net", "--refuse-name", "fallback.example.net"])
+    with pytest.raises(Stop):
+        asyncio.run(cx.serve(args))
+    assert seen["refuse_names"] == ["own.example.net", "fallback.example.net"]
