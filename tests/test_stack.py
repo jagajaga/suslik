@@ -2195,6 +2195,23 @@ def test_the_circles_refusals_and_the_bearers_come_whichever_way_the_front_desk_
     assert "\n    refused, made = front_desk(get, modules)\n    if refused:\n" in src[src.index("def main("):]
 
 
+def test_the_installers_circles_line_says_what_stack_init_refuses():
+    """Review low on #131: the module table said circles "refuses the hardened layout"; it needs that layout and
+    refuses the legacy one. Each refusal the line names is one circles_refusals makes, and the layout it says it
+    refuses is the one refused."""
+    ins = _load("installer_for_circles_line", "scripts/installer.py")
+    line = ins.STATES["circles"][1]
+    get = lambda d: lambda k, default="": d.get(k, default)  # noqa: E731
+    good = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "off"}
+    on = {"suslik", "circles"}
+    assert init.circles_refusals(get(good), on, "27.3.1") == []
+    for layout in ("legacy", "hardened"):
+        refused = bool(init.circles_refusals(get({**good, "STACK_LAYOUT": layout}), on, "27.3.1"))
+        assert (f"refuses the {layout} layout" in line) is refused, layout
+    assert "Google actions" in line and init.circles_refusals(get({**good, "GATEWAY_GOOGLE_ACTIONS": "on"}), on, "27.3.1")
+    assert "Docker older than the DNS fix" in line and init.circles_refusals(get(good), on, "25.0.4")
+
+
 def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(tmp_path):
     piece = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
     for name in DESK_SERVICES:

@@ -837,7 +837,7 @@ STATES: dict[str, tuple[str, str]] = {
                                "and a test site. Filling logins needs the older layout for now: here the module "
                                "sets the password manager up and checks it, and scripts/logins enable refuses"),
     "circles": ("experimental", "never run by the test with a real asker: passkeys, the gate and the release are "
-                                "tested with a virtual authenticator and stand-ins; it refuses the hardened layout, "
+                                "tested with a virtual authenticator and stand-ins; it refuses the legacy layout, "
                                 "Google actions and a Docker older than the DNS fix"),
 }
 
