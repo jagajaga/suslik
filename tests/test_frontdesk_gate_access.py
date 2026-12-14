@@ -221,7 +221,8 @@ def get_approvers(c):
         return same_as_stranger(c, "GET", "/v1/approvers")
     st, _, doc = c.srv.call("GET", "/v1/approvers", cookie=c.cookie)
     owner = c.w.owner.state()
-    assert st == 200 and P.fingerprint(P.unb64u(doc["genesis"])) == owner.fingerprint
+    # the committed genesis (PROTOCOL.md §4): its own hash is the fingerprint the page pins
+    assert st == 200 and P.hx(P.unb64u(doc["genesis"])) == owner.fingerprint
     assert len(doc["records"]) == len(owner.records["approvers"])           # the whole chain, to every device
 
 
