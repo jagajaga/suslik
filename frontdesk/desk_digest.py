@@ -1,0 +1,152 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Digest questions (docs/CIRCLES.md §7.4 point 2, §8.1; PROTOCOL.md §9 "digest question"): the calendar and trip
+questions only the day signer and desk-export can ask, signed by them and sealed to the owner's audit key, so desk-core
+relays them without reading them and cannot seal a question of its own.
+
+    obj       = {v, k: "digest", id, kind, seq, sealed_sha256}          signed, kind "digest"
+    plaintext = {v, kind, text, detail, answers: [{id, label, change: {chain, op, obj, body}}]}
+    sealed    = seal(newest effective audit_pub, "digest", dCBOR(plaintext))
+    file      = digest/<horizon | export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), and head.cbor beside them
+
+Every word is from the owner-language pack, inside the sealed payload. Each answer is the exact change the app signs
+when the owner taps it ("Seen all" signs the very list of (event id, updated, hash) it showed). `id` is a hash of the
+plaintext, so an unchanged question keeps its file and is not sealed again; `seq` goes up per signer.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+from zoneinfo import ZoneInfo
+
+import chains as CH
+import compkey
+import proto as P
+import reader as RD
+import render as R
+import sender as S
+
+MAX_SEEN = 200
+KINDS = ("calendar", "trip", "event", "seen", "lapsed")
+
+
+def question(kind: str, text: str, detail: str, answers: list) -> dict:
+    if kind not in KINDS:
+        raise ValueError("unknown digest kind")
+    return {"v": P.VERSION, "kind": kind, "text": text, "detail": detail, "answers": answers}
+
+
+def answer(aid: str, label: str, chain: str, op: str, obj: str, body: dict) -> dict:
+    return {"id": aid, "label": label, "change": {"chain": chain, "op": op, "obj": obj, "body": body}}
+
+
+def audit_pub(st: CH.State, now: int) -> str:
+    """The newest effective audit key: a rotation still pending is never used."""
+    pub = st.audit_pub
+    for r in st.pending_rotations:
+        if not r["cancelled"] and r["effective_ms"] <= now:
+            pub = r["audit_pub"]
+    return pub
+
+
+def publish(circles_dir: str, signer: str, sub: str, priv, st: CH.State, questions: list, state_dir: str,
+            now: int) -> int:
+    """Write each question under digest/<sub>/, drop answered ones, and sign the head. Returns how many there are."""
+    d = os.path.join(circles_dir, "digest", sub)
+    keep = set()
+    counter = RD.Counter(os.path.join(state_dir, "digest_seq.json"))
+    pub = audit_pub(st, now)
+    for q in questions:
+        qid = P.dhash(q)[:32]
+        path = os.path.join(d, f"{qid}.cbor")
+        keep.add(path)
+        if os.path.exists(path):
+            continue
+        sealed = P.seal(pub, "digest", P.dcbor(q))
+        obj = {"v": P.VERSION, "k": "digest", "id": qid, "kind": q["kind"], "seq": counter.next(),
+               "sealed_sha256": P.hx(sealed.encode("ascii"))}
+        signed = compkey.sign_obj(priv, signer, "digest", obj)
+        CH.write_atomic(path, P.dcbor({**signed, "sealed": sealed}))
+    head = os.path.join(d, "head.cbor")
+    RD.prune(d, keep | {head})
+    obj = {"v": P.VERSION, "k": "head", "signer": signer, "export_seq": counter.next(), "heads": dict(st.heads),
+           "at": now, "not_after": now + 2 * 3600 * 1000, "ids": sorted(os.path.basename(p)[:-5] for p in keep)}
+    CH.write_atomic(head, P.dcbor(compkey.sign_obj(priv, signer, "head", obj)))
+    return len(keep)
+
+
+def _t(st: CH.State, lang_hint: str | None = None):
+    rel = S.release_state(st)
+    lang = (rel.owner or {}).get("lang") or lang_hint or "en"
+    return R._T(lang if R.has_pack(lang) else "en", rel.wording)
+
+
+def horizon_questions(st: CH.State, circles_dir: str, cals: list, events: list, ch: dict, priv, state_dir: str,
+                      now: int) -> int:
+    """The day signer's questions: "Is this your calendar?" per unclassified calendar, and the standing "calendar
+    changes since you last looked" with "Seen all"."""
+    import daysign as DS
+    t = _t(st)
+    qs = []
+    ahead = {}
+    for e in events:
+        ahead[e.get("calendar_id")] = ahead.get(e.get("calendar_id"), 0) + 1
+    for c in cals:
+        h = DS.calendar_hash(c["id"])
+        if ch["classes"].get(h) is not None:
+            continue
+        answers = [answer(cls, t(f"digest.{cls}"), "changes", "calendar.classify", f"calendar:{h}",
+                          {"calendar": h, "class": cls}) for cls in ("mine", "shared", "not_mine")]
+        qs.append(question("calendar", t("digest.calendar", name=str(c.get("name") or "")),
+                           t("digest.calendar_detail", account=str(c.get("account") or ""),
+                             events=ahead.get(c["id"], 0)), answers))
+    try:
+        tz = ZoneInfo((ch.get("home") or {}).get("tz") or "UTC")
+    except Exception:                                    # an unknown zone: show UTC
+        tz = ZoneInfo("UTC")
+    unseen = []
+    for e in sorted(events, key=lambda e: (str(e.get("start")), str(e.get("id")))):
+        sha = DS.event_sha(e)
+        if ch["seen"].get(str(e.get("id")), {}).get(str(e.get("updated"))) == sha:
+            continue
+        unseen.append(e)
+    seen_ids = {str(e.get("id")) for e in events}
+    versions = ch.get("versions") or {}
+    gone = []                                   # seen events that left the calendar and had not ended yet
+    for eid, vs in sorted(ch["seen"].items()):
+        if eid in seen_ids or not vs:
+            continue
+        v = versions.get(sorted(vs.items())[-1][1]) or {}
+        try:
+            if DS._ms(v["end"], bool(v.get("all_day")), tz) > now:
+                gone.append(eid)
+        except (KeyError, ValueError, TypeError):
+            continue
+    if unseen or gone or not ch["seen_any"]:
+        items, lines = [], []
+        for e in unseen[:MAX_SEEN]:
+            items.append([str(e.get("id")), str(e.get("updated")), DS.event_sha(e)])
+            try:
+                when_t = DS._ms(e["start"], bool(e.get("all_day")), tz)
+                d = dt.datetime.fromtimestamp(when_t / 1000, tz)
+                when = t("digest.allday") if e.get("all_day") else f"{d.hour:02d}:{d.minute:02d}"
+                date = t.date(d.date())
+            except (KeyError, ValueError):
+                when, date = "", ""
+            lines.append(t("digest.seen_line", date=date, when=when,
+                           title=str(e.get("summary") or "") or t("digest.untitled")))
+        items += [[eid, "", ""] for eid in gone]
+        qs.append(question("seen", t("digest.seen", count=len(unseen) + len(gone)), "\n".join(lines),
+                           [answer("seen_all", t("digest.seen_all"), "changes", "calendar.seen", "seen",
+                                   {"items": items})]))
+    return publish(circles_dir, DS.NAME, "horizon", priv, st, qs, state_dir, now)
+
+
+def lapsed_questions(st: CH.State, circles_dir: str, lapsed: list, priv, state_dir: str, now: int) -> int:
+    """desk-export's: a quotable mark whose fact changed or went away has lapsed (§5.6). The answer withdraws the
+    mark (`sha256: null`), which the app signs."""
+    t = _t(st)
+    qs = [question("lapsed", t("digest.lapsed", key=m["key"]), "",
+                   [answer("withdraw", t("digest.lapsed_ok"), "release", "quote.mark", m["obj"],
+                           {"key": m["key"], "sha256": None, "contours": m["contours"],
+                            "receivers": m["receivers"]})]) for m in lapsed]
+    return publish(circles_dir, "desk-export", "export", priv, st, qs, state_dir, now)

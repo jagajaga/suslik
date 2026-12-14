@@ -1,0 +1,1135 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""frontdesk/sender.py: what desk-gate (and later fed-signer) refuses before anything leaves (docs/CIRCLES.md §7.1
+step 9, §16.1 "Release", §16.3 "Approval" and "draft-check"). Invented people, places and texts only."""
+import copy
+import datetime as dt
+import json
+
+import pytest
+
+import canonical as CN
+import chains as CH
+import compkey
+import proto as P
+import render as R
+import sender as S
+from release_world import HOUR, NOW, World, det, key
+
+PERSON, ASKER, CIRCLE = "pe_dana", "as_dana", "tc_friends"
+ASK = {"text": "When are you free next week?", "owner_only": False, "lang": "en", "tz": "America/New_York"}
+TODAY = "2027-01-11"
+
+
+def utc_ms(d: dt.date, hour: int) -> int:
+    return int(dt.datetime(d.year, d.month, d.day, hour, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+class Scene:
+    def __init__(self, tmp_path):
+        self.w = w = World(str(tmp_path / "circles"))
+        w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+        w.commit("release", "contours.set", "contours", {"contours": [
+            {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
+             "deleted": False},
+            {"id": "ct_never", "version": 1, "never_out": True, "quotable_ok": False, "separate_storage": False,
+             "deleted": False}]})
+        self.policy = {"intents": {"availability": "segments", "whereabouts": "country", "plans": "free_busy_day",
+                                   "status": "quotable", "meeting_request": "segments"},
+                       "contours": ["ct_open"], "trip_lead_days": 3}
+        w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **self.policy})
+        w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
+        w.commit("askers", "asker.invite", ASKER, {"asker": ASKER, "person": PERSON, "token_sha256": "aa" * 32,
+                                                     "expires_at": NOW + 7 * 24 * HOUR, "fingerprint": "bb" * 32})
+        w.commit("askers", "asker.confirm", ASKER, {"asker": ASKER, "cred_sha256": "cd" * 32})
+        trip = w.commit("release", "trip.confirm", "trip:tr_1", {
+            "trip": "tr_1", "sha": w.content('{"from": "2027-01-14", "to": "2027-01-16"}'),
+            "contours": ["ct_open"], "deleted": False})
+        self.trip_record = trip.hash
+        self.st_text = "I mostly cycle to work."
+        self.st_content = P.dcbor({"salt": "c2FsdHNhbHRzYWx0c2FsdA", "text": self.st_text})
+        mark = w.commit("release", "statement.mark", "statement:st_1", {
+            "sha": P.hx(self.st_content), "contours": ["ct_open"], "receivers": {"circles": [], "people": [PERSON]}})
+        self.st_mark = mark.hash
+        self.asks = {"ak_1": {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR}}
+        self.ask_sha = P.ask_sha256(ASK)
+
+    def state(self, heads=None) -> S.SenderState:
+        rel = S.release_state(self.w.state())
+        if heads is None:
+            heads = {"day-signer": self.w.head("day-signer"), "desk-export": self.w.head("desk-export")}
+        return S.SenderState(rel=rel, heads=heads, channel="link", asks=self.asks)
+
+    def rows(self, **kw):
+        out = []
+        for i in range(7):
+            d = dt.date(2027, 1, 11) + dt.timedelta(days=i)
+            state = "travel" if 14 <= d.day <= 16 else ("busy" if d.day == 12 else "free")
+            segs = {"morning": state, "afternoon": state, "evening": "busy" if d.day == 13 else state}
+            times = {s: [utc_ms(d, h), utc_ms(d, h + 5)] for s, h in zip(R.SEGMENTS, (8, 13, 18))}
+            local = {s: [f"{h:02d}:00", f"{h + 5:02d}:00"] for s, h in zip(R.SEGMENTS, (8, 13, 18))}
+            out.append(self.w.day_row(PERSON, d.isoformat(), "busy" if state == "travel" else state, segs,
+                                      times=times, local=local, **kw))
+        out.append(self.w.trip_row(PERSON, "tr_1", "2027-01-14", "2027-01-16", "Freedonia", None,
+                                   self.trip_record, **kw))
+        return out
+
+    def quote(self, **kw):
+        return self.w.quote_row(PERSON, "st_1", "statement", self.st_text, P.hx(self.st_content), self.st_mark,
+                                salt="c2FsdHNhbHRzYWx0c2FsdA", **kw)
+
+    def item(self, asks=None, adjust=None, body=None, preview=None, kind="template", rows=None, flag=True,
+             quotes=None, decision_kw=None, to=None, policy=None, extra_rows=()):
+        asks = asks or [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+                         "topic": None}]
+        parse = self.w.parse(self.ask_sha, asks)
+        rows = self.rows() if rows is None else rows
+        rows = rows + list(extra_rows)
+        manifest = self.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"])
+        rel = S.release_state(self.w.state())
+        pol = policy or rel.policy_for(PERSON, "ak_1")
+        if body is None and kind == "template":
+            parts = S.resolve_parts(parse["obj"]["parse"], adjust, pol, quotes or {}, TODAY)
+            body, preview2 = R.render(parts, {r["obj"]["id"]: r["obj"] for r in rows}, "en", rel.wording, "Alex",
+                                      ASK["tz"], "en", PERSON)
+            preview = preview if preview is not None else preview2
+        to = to or {"channel": "link", "asker": ASKER, "person": PERSON}
+        fields = dict(decision_kw or {})
+        if adjust is not None:
+            fields["parts"] = adjust
+        dec = self.w.decision("ak_1", self.ask_sha, to, kind, body, preview if preview is not None else body,
+                              **fields)
+        dec.pop("_signed")
+        dec.pop("_extra")
+        return {"type": "answer", "ask": "ak_1", "decision": dec, "rows": rows, "manifest": manifest,
+                "flag": self.w.flags(PERSON, TODAY, "2027-03-11") if flag is True else flag, "parse": parse,
+                "verdict": None, "slot_at": NOW, "quotes": quotes or {}}
+
+
+@pytest.fixture
+def scene(tmp_path):
+    return Scene(tmp_path)
+
+
+def check(scene, item, ledger=None, state=None, now=NOW):
+    return S.check_outbound(item, state or scene.state(), ledger or S.Ledger(), now)
+
+
+def test_a_good_template_answer_passes_and_counts_its_days(scene):
+    out = check(scene, scene.item())
+    assert out.ok, out.code
+    assert out.person == PERSON and out.released_days == 3
+    assert "mostly free" in out.body or "busy" in out.body
+    assert out.receipt == {"v": 1, "k": "receipt", "ask": "ak_1", "person": PERSON, "asker": ASKER,
+                           "released_days": 3, "at": NOW}
+
+
+def test_segments_carry_the_askers_times_beside_the_owners_words(scene):
+    item = scene.item(asks=[{"intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"},
+                             "slot": None, "topic": None}])
+    out = check(scene, item)
+    assert out.ok, out.code
+    assert out.body == ("Wed 13 Jan: Alex's morning (03:00–08:00 your time) mostly free; Alex's afternoon "
+                        "(08:00–13:00 your time) mostly free; Alex's evening (13:00–18:00 your time) busy.")
+
+
+def test_an_item_with_no_valid_envelope_is_refused(scene):
+    item = scene.item()
+    bad = copy.deepcopy(item)
+    bad["decision"]["sig"] = item["decision"]["sig"][:-4] + "AAAA"
+    assert check(scene, bad).code == "bad_signature"
+    bad = copy.deepcopy(item)
+    del bad["decision"]["env"]
+    assert check(scene, bad).code == "no_envelope"
+    bad = copy.deepcopy(item)
+    bad["decision"]["page"]["leaf"]["body_sha256"] = "00" * 32
+    assert not check(scene, bad).ok
+
+
+def test_a_body_desk_core_changed_does_not_rerender(scene):
+    item = scene.item(body="Alex is mostly free all week.", preview="Alex is mostly free all week.")
+    assert check(scene, item).code == "rerender_mismatch"
+
+
+def test_a_preview_that_differs_from_the_body_is_refused(scene):
+    item = scene.item(preview="Something else entirely.")
+    assert check(scene, item).code == "preview_mismatch"
+
+
+def test_a_recipient_other_than_the_asker_of_that_ask_is_refused(scene):
+    scene.w.commit("askers", "asker.invite", "as_eve", {"asker": "as_eve", "person": "pe_eve",
+                                                        "token_sha256": "aa" * 32, "expires_at": NOW, "fingerprint": "bb" * 32})
+    item = scene.item(to={"channel": "link", "asker": "as_eve", "person": "pe_eve"})
+    assert check(scene, item).code == "wrong_recipient"
+    item = scene.item(to={"channel": "link", "asker": ASKER, "person": "pe_eve"})
+    assert check(scene, item).code == "wrong_recipient"
+    item = scene.item(to={"channel": "link", "asker": "as_eve", "person": PERSON})   # Eve's link, Dana's person
+    assert check(scene, item).code == "wrong_recipient"
+
+
+def test_a_channel_mismatch_is_refused(scene):
+    item = scene.item(to={"channel": "group", "asker": ASKER, "person": PERSON})
+    assert check(scene, item).code == "wrong_channel"
+
+
+def test_a_revoked_asker_gets_nothing(scene):
+    item = scene.item()
+    scene.w.commit("askers", "asker.revoke", ASKER, {"asker": ASKER, "cred_sha256": None})
+    assert check(scene, item).code in ("asker_revoked", "unknown_head")
+
+
+def test_a_key_revoked_since_it_signed_is_refused(scene):
+    from release_world import key
+    mac = key("w:mac")
+    kid = P.key_id(P.pub_of(mac))
+    scene.w.commit("approvers", "approver.add", kid, {"key": kid, "pub": P.pub_of(mac), "kind": "hardware"})
+    item = scene.item(decision_kw={"signer": mac})
+    assert check(scene, item).ok
+    scene.w.commit("approvers", "approver.revoke", kid, {"key": kid})
+    assert check(scene, item).code == "key_not_valid"
+
+
+def test_a_decision_older_than_a_day_is_refused(scene):
+    item = scene.item(decision_kw={"ts": NOW - 25 * HOUR})
+    assert check(scene, item).code == "decision_expired"
+
+
+def test_a_replayed_decision_is_refused(scene):
+    item = scene.item()
+    ledger = S.Ledger()
+    out = check(scene, item, ledger)
+    assert out.ok
+    ledger.record(out, NOW)
+    assert check(scene, item, ledger).code == "replay"
+    ledger2 = S.Ledger.from_json(ledger.to_json())
+    assert check(scene, item, ledger2).code == "replay"
+    old = json.loads(ledger.to_json())
+    old["single"] = {}                                  # a ledger saved before the field was retired still loads
+    assert check(scene, item, S.Ledger.from_json(json.dumps(old))).code == "replay"
+
+
+def test_a_slice_past_not_after_or_older_than_the_head_is_refused(scene):
+    item = scene.item()
+    assert check(scene, item, now=NOW + 3 * HOUR).code in ("stale", "decision_expired")
+    heads = {"day-signer": scene.w.head("day-signer", export_seq=2), "desk-export": scene.w.head("desk-export")}
+    assert check(scene, item, state=scene.state(heads)).code == "older_than_head"
+
+
+def test_an_old_slice_replayed_after_a_narrowing_is_refused(scene):
+    """§16.3 Approval: the owner narrows Dana's circle to day precision; the segment rows signed before no longer
+    pass, and neither does the body the owner signed before."""
+    item = scene.item()
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {
+        **scene.policy["intents"], "availability": "free_busy_day", "meeting_request": "free_busy_day",
+        "plans": "free_busy_day"}})
+    assert check(scene, item).code in ("row_precision", "widens_policy", "older_than_head", "rerender_mismatch")
+
+
+def test_slices_below_the_signed_minimum_heads_are_refused(scene):
+    item = scene.item()
+    st = scene.w.state()
+    scene.w.commit("release", "heads.min", "heads.min", {"heads": st.heads,
+                                                         "seqs": {c: st.seq(c) + (1 if c == "release" else 0)
+                                                                  for c in P.CHAINS}})
+    assert check(scene, item).code == "below_heads_min"
+
+
+def test_stop_all_stops_everything_until_lifted(scene):
+    item = scene.item()
+    stop = scene.w.commit("release", "stop.all", "stop", {"on": True})
+    assert check(scene, item).code == "stopped"
+    scene.w.commit("release", "lift.stop", "stop", {"stop": stop.hash})
+    assert check(scene, scene.item()).ok
+
+
+def test_a_total_over_the_released_days_budget_is_refused(scene):
+    scene.w.commit("release", "budgets.set", f"budgets:{PERSON}", {"scope": PERSON, "days_ask": 2})
+    assert check(scene, scene.item()).code == "over_budget"
+    scene.w.commit("release", "budgets.set", f"budgets:{PERSON}", {"scope": PERSON, "days_ask": 10, "days_month": 4})
+    ledger = S.Ledger(released=[{"person": PERSON, "days": 2, "at": NOW - DAY}])
+    assert check(scene, scene.item(), ledger).code == "over_budget"
+    ledger = S.Ledger(released=[{"person": PERSON, "days": 2, "at": NOW - 31 * DAY}])
+    assert check(scene, scene.item(), ledger).ok
+
+
+DAY = 24 * HOUR
+
+
+def test_an_owner_body_needs_canonical_form_and_a_verdict(scene):
+    text = "Sorry, I'm away that week. Let's talk in February!"
+    v = scene.w.verdict(CN.body_sha256(text))
+    item = scene.item(kind="owner", body=text, preview=text,
+                      decision_kw={"body": {"text": text}, "check": P.dhash(v["obj"])})
+    item["verdict"] = v
+    assert check(scene, item).ok
+    no = copy.deepcopy(item)
+    no["verdict"] = None
+    assert check(scene, no).code == "signed_shape"
+    forged = copy.deepcopy(item)
+    forged["verdict"] = {**v, "by": "desk-core"}
+    assert check(scene, forged).code == "wrong_signer"
+    hidden = "Sorry​, I'm away."
+    item2 = scene.item(kind="owner", body=hidden, preview=hidden, decision_kw={"body": {"text": hidden},
+                                                                                "check": P.dhash(v["obj"])})
+    item2["verdict"] = scene.w.verdict(CN.body_sha256(hidden))
+    assert check(scene, item2).code.startswith("canonical_")
+
+
+def test_a_held_verdict_needs_the_owners_second_step(scene):
+    text = "My sister knows more about that."
+    v = scene.w.verdict(CN.body_sha256(text), cls="held")
+    item = scene.item(kind="owner", body=text, preview=text, decision_kw={"body": {"text": text},
+                                                                          "check": P.dhash(v["obj"])})
+    item["verdict"] = v
+    assert check(scene, item).code == "held"
+    item = scene.item(kind="owner", body=text, preview=text, decision_kw={"body": {"text": text}, "second": True,
+                                                                          "check": P.dhash(v["obj"])})
+    item["verdict"] = v
+    assert check(scene, item).ok
+
+
+def test_a_verdict_over_another_text_is_refused(scene):
+    text = "See you soon."
+    v = scene.w.verdict(CN.body_sha256("Something else."))
+    item = scene.item(kind="owner", body=text, preview=text, decision_kw={"body": {"text": text},
+                                                                          "check": P.dhash(v["obj"])})
+    item["verdict"] = v
+    assert check(scene, item).code == "verdict_mismatch"
+
+
+def test_the_polite_no_rerenders(scene):
+    body = "Alex can't answer this one."
+    assert check(scene, scene.item(kind="refusal", body=body, preview=body)).ok
+    assert check(scene, scene.item(kind="refusal", body="No.", preview="No.")).code == "rerender_mismatch"
+
+
+def test_quotes_must_be_marked_for_this_person(scene):
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": [[0, 4]]}]
+    q = scene.quote()
+    item = scene.item(asks=asks, extra_rows=[q], quotes={"0": [q["obj"]["id"]]})
+    out = check(scene, item)
+    assert out.ok, out.code
+    assert "«I mostly cycle to work.»" in out.body
+    bad = copy.deepcopy(item)
+    bad["rows"][-1] = scene.w.quote_row(PERSON, "st_1", "statement", "I mostly drive to work.",
+                                        P.hx(scene.st_content), scene.st_mark, salt="c2FsdHNhbHRzYWx0c2FsdA")
+    assert check(scene, bad).code == "quote_hash"
+    old_heads = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
+    scene.w.commit("release", "statement.mark", "statement:st_1", {
+        "sha": P.hx(scene.st_content), "contours": ["ct_open"], "receivers": {"circles": [], "people": ["pe_eve"]}})
+    assert check(scene, item, state=scene.state(old_heads)).code == "quote_not_marked"
+    assert check(scene, item).code == "older_than_head"           # and a fresh head refuses the old slice anyway
+
+
+def test_a_quote_in_a_never_out_contour_is_refused(scene):
+    mark = scene.w.commit("release", "statement.mark", "statement:st_1", {
+        "sha": P.hx(scene.st_content), "contours": ["ct_never"], "receivers": {"circles": [], "people": [PERSON]}})
+    scene.st_mark = mark.hash
+    q = scene.quote()
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
+    pol = S.release_state(scene.w.state()).policy_for(PERSON)
+    item = scene.item(asks=asks, extra_rows=[q], quotes={"0": [q["obj"]["id"]]}, policy=pol)
+    assert check(scene, item).code == "policy_contour"
+
+
+def test_a_quote_marked_for_someone_else_is_refused(scene):
+    mark = scene.w.commit("release", "statement.mark", "statement:st_1", {
+        "sha": P.hx(scene.st_content), "contours": ["ct_open"], "receivers": {"circles": [], "people": ["pe_eve"]}})
+    scene.st_mark = mark.hash
+    q = scene.quote()
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
+    pol = S.release_state(scene.w.state()).policy_for(PERSON)
+    item = scene.item(asks=asks, extra_rows=[q], quotes={"0": [q["obj"]["id"]]}, policy=pol)
+    assert check(scene, item).code == "not_a_receiver"
+
+
+def test_a_trip_needs_its_confirmed_record_and_every_listed_trip_comes_along(scene):
+    asks = [{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-20"}, "slot": None,
+             "topic": None}]
+    item = scene.item(asks=asks)
+    out = check(scene, item)
+    assert out.ok, out.code
+    assert "Alex is away in Freedonia, Thu 14 Jan–Sat 16 Jan." in out.body
+    left = copy.deepcopy(item)
+    left["rows"] = [r for r in left["rows"] if r["obj"]["k"] != "trip"]
+    assert check(scene, left).code == "left_out_row"
+    old_heads = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
+    scene.w.commit("release", "trip.confirm", "trip:tr_1", {"trip": "tr_1", "sha": None, "contours": [],
+                                                                  "deleted": True})
+    assert check(scene, item, state=scene.state(old_heads)).code == "trip_not_confirmed"
+
+
+def test_a_flagged_range_goes_only_alone(scene):
+    item = scene.item(flag=None)
+    assert check(scene, item).code == "flagged"
+    item = scene.item(flag=scene.w.flags(PERSON, TODAY, "2027-03-11", flag=True))
+    assert check(scene, item).code == "flagged"
+    item = scene.item(flag=None, decision_kw={"flagged": True})
+    assert check(scene, item).ok
+    item = scene.item(flag=None, decision_kw={"flagged": True, "first": False})
+    assert check(scene, item).code == "flagged"
+
+
+def test_adjust_only_narrows(scene):
+    adj = [{"n": 0, "precision": "free_busy_day", "range": {"from": "2027-01-12", "to": "2027-01-13"}}]
+    out = check(scene, scene.item(adjust=adj))
+    assert out.ok and out.released_days == 2
+    with pytest.raises(S.Refusal):
+        S.resolve_parts({"asks": [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-13"},
+                                   "slot": None, "topic": None}], "about": "owner", "lang": "en"},
+                        [{"n": 0, "range": {"from": "2027-01-12", "to": "2027-01-20"}}],
+                        S.release_state(scene.w.state()).policy_for(PERSON), {}, TODAY)
+    narrow = {**S.release_state(scene.w.state()).policy_for(PERSON)}
+    narrow["intents"] = {**narrow["intents"], "availability": "free_busy_day"}
+    with pytest.raises(S.Refusal) as e:
+        S.resolve_parts({"asks": [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-13"},
+                                   "slot": None, "topic": None}], "about": "owner", "lang": "en"},
+                        [{"n": 0, "precision": "segments"}], narrow, {}, TODAY)
+    assert e.value.code == "widens_policy"
+
+
+def test_a_change_leaf_rides_only_with_one_card(scene):
+    """A substitute parse is a change leaf: accepted with a single card's decision, refused in a batch."""
+    asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-12"}, "slot": None,
+             "topic": None}]
+    sub = scene.w.change("release", "parse.substitute", "parse:ak_1",
+                         {"ask": "ak_1", "ask_sha256": scene.ask_sha, "parse": {"asks": asks, "about": "owner", "lang": "en"}})
+    base = scene.item(asks=asks)
+    body = check(scene, base).body
+    for first, want in ((True, "ok"), (False, "change_in_batch")):
+        dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON},
+                               "template", body, body, extra_leaves=[sub], first=first)
+        item = {**base, "parse": None, "decision": {**{k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+                                                     "substitute": dec["_extra"][0]}}
+        if not first:
+            item["flag"] = base["flag"]
+        assert check(scene, item).code == want
+
+
+def test_an_unknown_ask_or_auto_item_is_refused(scene):
+    item = scene.item()
+    assert check(scene, {**item, "ask": "ak_unknown"}).code == "unknown_ask"
+    out = check(scene, {**item, "type": "auto"})     # phase 3 is off here: no confirmed device, no switch
+    assert not out.ok and out.code in ("unconfirmed", "auto_off", "bad_item")
+
+
+def test_the_parse_bounds_the_answer(scene):
+    item = scene.item()
+    other = scene.w.parse("ee" * 32, [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"},
+                                       "slot": None, "topic": None}])
+    assert check(scene, {**item, "parse": other}).code == "wrong_parse"
+    about = scene.item(asks=[{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"},
+                              "slot": None, "topic": None}])
+    about["parse"] = scene.w.parse(scene.ask_sha, [{"intent": "availability", "range": {"from": "2027-01-12",
+                                                    "to": "2027-01-14"}, "slot": None, "topic": None}],
+                                   about="someone_else")
+    assert check(scene, about).code == "no_template"
+
+
+def test_property_narrowing_never_releases_more(scene):
+    """§16.1 Monotonic: narrowing any intent in the policy never turns a refused item into a passing one, and a
+    passing answer under the narrower policy passes under the wider."""
+    item = scene.item()
+    assert check(scene, item).ok
+    for intent, ladder in (("availability", R.AVAIL), ("whereabouts", R.WHERE)):
+        for p in ladder[:-1]:
+            scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {
+                **scene.policy["intents"], intent: p}})
+            out = check(scene, item)
+            if intent == "availability":
+                assert not out.ok
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "contours": []})
+    q = scene.quote()
+    item = scene.item(asks=[{"intent": "status", "range": None, "slot": None, "topic": None}], extra_rows=[q],
+                      quotes={"0": [q["obj"]["id"]]}, policy={**S.release_state(scene.w.state()).policy_for(PERSON),
+                                                               "intents": scene.policy["intents"]})
+    assert not check(scene, item).ok
+
+
+def test_an_undone_ask_is_never_sent(scene):
+    item = scene.item()
+    scene.w.commit("release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
+    heads = {"day-signer": scene.w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
+             "desk-export": scene.w.head("desk-export", heads=item["rows"][0]["obj"]["heads"])}
+    assert check(scene, item, state=scene.state(heads)).code == "undone"
+
+
+def test_widenings_count_for_their_person_and_their_ask_only(scene):
+    """Remember widens one intent for one person; "once" only for its ask; a move to another circle voids it."""
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {
+        **scene.policy["intents"], "whereabouts": "none"}})
+    rel = S.release_state(scene.w.state())
+    assert rel.policy_for(PERSON)["where"] == "none"
+    scene.w.commit("release", "policy.widen", f"widen:{PERSON}:whereabouts", {
+        "person": PERSON, "intent": "whereabouts", "contour": None, "precision": "city", "from_ask": "ak_0",
+        "once": False, "void": False})
+    scene.w.commit("release", "policy.widen", "widen:pe_eve:availability", {
+        "person": "pe_eve", "intent": "availability", "contour": None, "precision": "segments", "from_ask": None,
+        "once": True, "void": False})
+    rel = S.release_state(scene.w.state())
+    assert rel.policy_for(PERSON)["where"] == "city"
+    assert rel.policy_for("pe_eve")["intents"] == {}
+    scene.w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": []})
+    scene.w.commit("release", "circle.members", f"members:{CIRCLE}", {"circle": CIRCLE, "people": [PERSON]})
+    assert S.release_state(scene.w.state()).policy_for(PERSON)["where"] == "none"
+
+
+def auto_item(scene, asks=None, switches=None):
+    asks = asks or [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+                     "topic": None}]
+    return {"type": "auto", "ask": "ak_1", "switches": switches if switches is not None else
+            [r.hash for r in scene.w.state().records["release"] if r.op == "auto_switch.set"],
+            "rows": scene.rows(), "manifest": scene.w.manifest(PERSON, TODAY, "2027-03-11", ["t:pe_dana:tr_1"]),
+            "flag": scene.w.flags(PERSON, TODAY, "2027-03-11"), "parse": scene.w.parse(scene.ask_sha, asks),
+            "slot_at": NOW}
+
+
+def auto_scene(scene):
+    scene.w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
+                   {"circle": CIRCLE, "intent": "availability", "on": True})
+    scene.asks["ak_1"]["cred"] = "cd" * 32
+    return S.Ledger(receipts={PERSON: 1})
+
+
+def test_phase3_an_automatic_answer_passes_only_with_every_condition(scene):
+    """§19 phase 3: a verified switch for that circle and template intent, the circle's own precision, a confirmed
+    device, not a first ask, nothing about today, a verified no-flag, fresh slices."""
+    item = auto_item(scene)
+    assert check(scene, item).code == "first_ask" or check(scene, item).code == "unconfirmed"
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    out = check(scene, item, ledger)
+    assert out.ok and out.auto and out.intents == ["availability"], out.code
+    ledger.record(out, NOW)
+    assert S.auto_summary(ledger, NOW - 1000)["sent"][0]["released_days"] == 3
+    assert check(scene, item, ledger).code == "replay"
+    ledger = S.Ledger(receipts={PERSON: 1})
+    assert check(scene, {**item, "switches": []}, ledger).code == "auto_off"
+    assert check(scene, {**item, "flag": None}, ledger).code == "flagged"
+    assert check(scene, auto_item(scene, [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"},
+                                           "slot": None, "topic": None}]), ledger).code == "today"
+    assert check(scene, auto_item(scene, [{"intent": "status", "range": None, "slot": None, "topic": None}]),
+                 ledger).code == "auto_intent"
+    assert check(scene, auto_item(scene, [{"intent": "whereabouts", "range": {"from": "2027-01-12",
+                                                                              "to": "2027-01-14"},
+                                           "slot": None, "topic": None}]), ledger).code == "auto_off"
+    assert check(scene, item, S.Ledger()).code == "first_ask"
+    scene.asks["ak_1"]["cred"] = "ee" * 32
+    assert check(scene, item, ledger).code == "unconfirmed"
+
+
+def test_phase3_off_is_off_and_widenings_do_not_count(scene):
+    ledger = auto_scene(scene)
+    scene.w.commit("release", "policy.widen", f"widen:{PERSON}:availability", {
+        "person": PERSON, "intent": "availability", "contour": None, "precision": "segments", "from_ask": None,
+        "once": False, "void": False})
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {
+        **scene.policy["intents"], "availability": "free_busy_day"}})
+    heads = {"day-signer": scene.w.head("day-signer", heads=scene.rows()[0]["obj"]["heads"]),
+             "desk-export": scene.w.head("desk-export")}
+    out = check(scene, auto_item(scene), ledger, state=scene.state(heads))
+    assert out.ok and "morning" not in out.body   # at the circle's own (day) precision, never the widening
+    scene.w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
+                   {"circle": CIRCLE, "intent": "availability", "on": False})
+    heads = {"day-signer": scene.w.head("day-signer", heads=scene.rows()[0]["obj"]["heads"]),
+             "desk-export": scene.w.head("desk-export")}
+    assert check(scene, auto_item(scene), ledger, state=scene.state(heads)).code == "auto_off"
+
+
+def test_phase3_the_daily_summary_is_signed_and_sealed_to_the_audit_key(scene, tmp_path):
+    ledger = auto_scene(scene)
+    out = check(scene, auto_item(scene), ledger)
+    assert out.ok, out.code
+    ledger.record(out, NOW)
+    st = scene.w.state()
+    path = S.publish_summary(str(tmp_path), "desk-gate", scene.w.comp["desk-gate"], st, ledger, NOW - 1000)
+    f = P.dcbor_decode(open(path, "rb").read())
+    assert f["obj"]["k"] == "summary" and f["obj"]["count"] == 1 and f["by"] == "desk-gate"
+    assert f["obj"]["sealed_sha256"] == P.hx(f["sealed"].encode("ascii"))
+    signed = {k: f[k] for k in ("obj", "sig", "by")}
+    assert compkey.verify_obj(signed, "desk-gate", "digest", P.pub_of(scene.w.comp["desk-gate"]))
+    plain = P.dcbor_decode(P.open_sealed(det(f"{scene.w.label}:audit"), "digest", f["sealed"]))
+    assert plain["sent"] == [{"ask": "ak_1", "person": PERSON, "intents": ["availability"], "released_days": 3}]
+    assert PERSON not in repr(f["obj"])                  # who got what stays sealed
+
+
+def gate_state(scene, heads=None):
+    """desk-gate's view: it verifies only approvers, askers and release (CIRCLES.md §4), never `changes`."""
+    rel = S.release_state(CH.verify(scene.w.dir, chains=S.GATE_CHAINS))
+    if heads is None:
+        heads = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
+    return S.SenderState(rel=rel, heads=heads, channel="link", asks=scene.asks, chains=S.GATE_CHAINS)
+
+
+def test_a_gate_without_the_changes_chain_sends_what_was_signed_after_a_changes_record(scene):
+    """Slices, heads and the decision all name a `changes` head the gate never verified: it compares only the chains
+    it mounts, so a settings change on the owner's side does not stop every answer."""
+    scene.w.commit("changes", "settings.set", "settings:quiet", {"key": "quiet", "value": True})
+    assert scene.w.state().seq("changes") == 1
+    item = scene.item()
+    assert item["decision"]["env"]["heads"]["changes"] not in CH.verify(scene.w.dir, chains=S.GATE_CHAINS) \
+        .positions.get("changes", {})
+    out = check(scene, item, state=gate_state(scene))
+    assert out.ok, out.code
+    assert check(scene, item).ok                                     # a sender that verifies all four agrees
+
+
+def test_a_gate_still_refuses_a_stale_head_on_a_chain_it_verified(scene):
+    scene.w.commit("changes", "settings.set", "settings:quiet", {"key": "quiet", "value": True})
+    item = scene.item()
+    scene.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    assert check(scene, item, state=gate_state(scene)).code == "older_than_head"
+
+
+# ------------------------------------------------------------------------------------------------ batches (review #130)
+
+def batch(scene, specs, env=None):
+    """One envelope holding several decisions, in order: specs = [(ask, ask_sha256, kind, body, preview, fields)].
+    Returns each decision as an item's `decision`."""
+    w = scene.w
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+    env = env or w.envelope("asks.decide")
+    leaves = []
+    for ask, sha, kind, body, preview, fields in specs:
+        page = {"t": "decision.page", "salt": w.b64("bp"), "ask_sha256": sha, "body_sha256": CN.body_sha256(body),
+                "to": to, "heads_approvers": env["heads"]["approvers"]}
+        leaves += [page, {"t": "decision.sender", "salt": w.b64("bs"), "ask": ask, "ask_sha256": sha, "do": "send",
+                          "kind": kind, "card_sha256": "cc" * 32, "to": to, "body_sha256": CN.body_sha256(body),
+                          "preview_sha256": CN.body_sha256(preview), "page_leaf": P.leaf_hash(page).hex(), **fields}]
+    signed = w.sign_leaves(env, leaves)
+    L = signed["leaves"]
+    return env, [{"C": P.commitment(env).hex(), "env": env, "page": L[2 * i], "sender": L[2 * i + 1],
+                  "sig": signed["sig"]} for i in range(len(specs))]
+
+
+def rendered(scene, item):
+    """The template body and owner-language preview desk-core drafts for this item."""
+    rel = S.release_state(scene.w.state())
+    parts = S.resolve_parts(item["parse"]["obj"]["parse"], None, rel.policy_for(PERSON, "ak_1"), {}, TODAY)
+    return R.render(parts, {r["obj"]["id"]: r["obj"] for r in item["rows"]}, "en", rel.wording, "Alex", ASK["tz"],
+                    "en", PERSON)
+
+
+def two_asks(scene):
+    ask2 = dict(ASK, text="Free on Thursday?")
+    scene.asks["ak_2"] = {"asker": ASKER, "ask": ask2, "received_at": NOW - HOUR}
+    return P.ask_sha256(ask2)
+
+
+def test_every_decision_of_a_batch_sends_once(scene):
+    """One envelope, one nonce, one counter: both answers go, and neither goes twice."""
+    sha2 = two_asks(scene)
+    base = scene.item()
+    body, prev_text = rendered(scene, base)
+    asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+             "topic": None}]
+    env, decs = batch(scene, [("ak_1", scene.ask_sha, "template", body, prev_text, {}),
+                              ("ak_2", sha2, "template", body, prev_text, {})])
+    items = [dict(base, ask="ak_1", decision=decs[0]),
+             dict(base, ask="ak_2", decision=decs[1], parse=scene.w.parse(sha2, asks))]
+    ledger = S.Ledger()
+    for it in items:
+        out = check(scene, it, ledger)
+        assert out.ok, out.code
+        ledger.record(out, NOW)
+    for it in items:
+        assert check(scene, it, ledger).code == "replay"
+
+
+def test_a_nonce_or_counter_seen_under_another_envelope_is_a_replay(scene):
+    item = scene.item()
+    ledger = S.Ledger()
+    out = check(scene, item, ledger)
+    ledger.record(out, NOW)
+    sha2 = two_asks(scene)
+    first = item["decision"]["env"]
+    for same in ({"nonce": first["nonce"]}, {"ctr": first["ctr"]}):
+        env = dict(scene.w.envelope("asks.decide"), **same)
+        _, decs = batch(scene, [("ak_2", sha2, "template", out.body, out.body, {})], env=env)
+        assert decs[0]["C"] != item["decision"]["C"]
+        assert check(scene, dict(item, ask="ak_2", decision=decs[0]), ledger).code == "replay"
+
+
+def test_an_owner_written_body_goes_only_alone(scene):
+    """§8.2, §8.3: an owner body is valid only under one card's op `asks.decide1`, page 0 and sender 1, and nothing
+    else goes under that envelope, in either order."""
+    text = "See you soon."
+    v = scene.w.verdict(CN.body_sha256(text))
+    owner = ("ak_1", scene.ask_sha, "owner", text, text, {"body": {"text": text}, "check": P.dhash(v["obj"])})
+    sha2 = two_asks(scene)
+    base = scene.item()
+    body, prev_text = rendered(scene, base)
+    asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+             "topic": None}]
+    tmpl = ("ak_2", sha2, "template", body, prev_text, {})
+
+    def items(order, op):
+        _, decs = batch(scene, list(order), env=scene.w.envelope(op))
+        i_owner = order.index(owner)
+        return ({"type": "answer", "ask": "ak_1", "decision": decs[i_owner], "verdict": v, "slot_at": NOW},
+                dict(base, ask="ak_2", decision=decs[1 - i_owner], parse=scene.w.parse(sha2, asks))
+                if len(decs) == 2 else None)
+
+    o_item, _ = items([owner], P.DECIDE_BATCH)
+    assert check(scene, o_item).code == "not_alone"                # alone, but under the batch op
+    o_item, _ = items([owner], P.DECIDE_ONE)
+    assert check(scene, o_item).ok
+    o_item, t_item = items([owner, tmpl], P.DECIDE_ONE)
+    ledger = S.Ledger()
+    out = check(scene, o_item, ledger)                             # at 0/1, sent first
+    assert out.ok, out.code
+    ledger.record(out, NOW)
+    assert check(scene, t_item, ledger).code == "not_alone"        # then nothing else under that envelope
+    fresh = S.Ledger()
+    assert check(scene, t_item, fresh).code == "not_alone"         # a decision at 2/3 of a one-card envelope
+    o_item, t_item = items([tmpl, owner], P.DECIDE_ONE)
+    t_out = check(scene, t_item, fresh)                            # the other order: the template at 0/1 first
+    assert t_out.ok, t_out.code
+    fresh.record(t_out, NOW)
+    assert check(scene, o_item, fresh).code == "not_alone"
+    assert check(scene, o_item, S.Ledger()).code == "not_alone"    # an owner body at 2/3
+
+
+def test_a_revoked_device_gets_no_answer(scene):
+    scene.asks["ak_1"]["cred"] = "cd" * 32
+    item = scene.item()
+    assert check(scene, item).ok
+    old = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
+    scene.w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": "cd" * 32})
+    assert check(scene, item, state=scene.state(old)).code == "device_revoked"
+    scene.asks["ak_1"]["cred"] = "ef" * 32                         # another device of the same asker still gets it
+    assert check(scene, item, state=scene.state(old)).ok
+
+
+def test_a_change_leaf_from_a_batch_never_takes_effect(scene):
+    """A policy.widen signed in a batch (`asks.decide`) lands on the chain but widens nothing, wherever it sits: the
+    padding hides the batch size, so only the op tells (§8.2). Under one card's op `asks.decide1` it counts."""
+    w = scene.w
+    narrowed = {**scene.policy["intents"], "whereabouts": "none"}
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": narrowed})
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+
+    def card(st, n):
+        page = {"t": "decision.page", "salt": w.b64("pg"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+                "to": to, "heads_approvers": st.heads["approvers"]}
+        return [page, {"t": "decision.sender", "salt": w.b64("sd"), "ask": f"ak_x{n}", "ask_sha256": "ab" * 32,
+                       "do": "send", "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": "ab" * 32,
+                       "preview_sha256": "ab" * 32, "page_leaf": P.leaf_hash(page).hex()}]
+
+    for n, (op, before, after, want) in enumerate(((P.DECIDE_BATCH, 1, 2, "none"), (P.DECIDE_BATCH, 2, 0, "none"),
+                                                    (P.DECIDE_ONE, 1, 0, "city"))):
+        st = w.state()
+        env = w.envelope(op, heads=dict(st.heads))
+        widen = w.change("release", "policy.widen", f"widen:{PERSON}:whereabouts:{n}", {
+            "person": PERSON, "intent": "whereabouts", "contour": None, "precision": "city", "from_ask": "ak_x0",
+            "once": False, "void": False}, st)
+        cards = [card(st, k) for k in range(before + after)]
+        leaves = [x for c in cards[:before] for x in c] + [widen] + [x for c in cards[before:] for x in c]
+        CH.append(w.dir, w.sign_leaves(env, leaves), st)
+        rel = S.release_state(w.state())
+        assert rel.policy_for(PERSON)["where"] == want, (op, before, after)
+
+
+def test_a_contour_change_voids_quote_and_trip_confirmations(scene):
+    """§5.5 merge/split/description: quotable and trip confirmations signed before it no longer hold."""
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
+    q = scene.quote()
+    item = scene.item(asks=asks, extra_rows=[q], quotes={"0": [q["obj"]["id"]]})
+    item["rows"] = [r for r in item["rows"] if r["obj"]["k"] != "trip"]          # the quote alone holds it
+    item["manifest"] = scene.w.manifest(PERSON, TODAY, "2027-03-11", [])
+    assert check(scene, item).ok
+    trip_item = scene.item(asks=[{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-20"},
+                                  "slot": None, "topic": None}])
+    assert check(scene, trip_item).ok
+    old = {"day-signer": scene.w.head("day-signer"), "desk-export": scene.w.head("desk-export")}
+    scene.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_open", "version": 2, "never_out": False, "quotable_ok": True, "separate_storage": False,
+         "deleted": False},
+        {"id": "ct_never", "version": 1, "never_out": True, "quotable_ok": False, "separate_storage": False,
+         "deleted": False}]})
+    assert check(scene, item, state=scene.state(old)).code == "contour_changed"
+    assert check(scene, trip_item, state=scene.state(old)).code == "contour_changed"
+    rel = S.release_state(scene.w.state())
+    assert not rel.marks_hold(["ct_open"], rel.contours["ct_open"]["seq_changed"])
+    assert rel.marks_hold(["ct_open"], rel.contours["ct_open"]["seq_changed"] + 1)
+    assert not rel.marks_hold(["ct_gone"], 1 << 40)
+
+
+def test_no_head_seen_refuses_and_heads_min_never_goes_down(scene):
+    item = scene.item()
+    assert check(scene, item, state=scene.state({"desk-export": scene.w.head("desk-export")})).code == "no_head"
+    st = scene.w.state()
+    seqs = {c: st.seq(c) for c in P.CHAINS}
+    scene.w.commit("release", "heads.min", "heads.min", {"seqs": seqs})
+    scene.w.commit("release", "heads.min", "heads.min", {"seqs": {c: 0 for c in P.CHAINS}})
+    assert S.release_state(scene.w.state()).heads_min == seqs
+
+
+def test_a_substitute_parse_counts_only_beside_its_own_card(scene):
+    """A substitute parse is a change leaf: it counts under one card's op `asks.decide1` wherever it sits, and never
+    under the batch op, wherever it sits."""
+    asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-12"}, "slot": None,
+             "topic": None}]
+    sub = scene.w.change("release", "parse.substitute", "parse:ak_1",
+                         {"ask": "ak_1", "ask_sha256": scene.ask_sha, "parse": {"asks": asks, "about": "owner",
+                                                                                "lang": "en"}})
+    base = scene.item(asks=asks)
+    body = check(scene, base).body
+    fill = [{"t": "decision.page", "salt": scene.w.b64(f"f{i}"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+             "to": {"channel": "link", "asker": ASKER, "person": PERSON},
+             "heads_approvers": scene.w.state().heads["approvers"]} for i in range(3)]
+    for extra, op, want in (([sub], P.DECIDE_ONE, "ok"), (fill + [sub], P.DECIDE_ONE, "ok"),
+                            ([sub], P.DECIDE_BATCH, "change_in_batch"), (fill + [sub], P.DECIDE_BATCH, "change_in_batch")):
+        dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON},
+                               "template", body, body, extra_leaves=extra, op=op)
+        item = {**base, "parse": None, "decision": {**{k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+                                                     "substitute": dec["_extra"][-1]}}
+        assert check(scene, item).code == want
+
+
+def test_today_is_the_manifests_from_and_dies_at_its_not_after(scene):
+    """The manifest names no zone; its `from` is today, and the day signer's not_after (at most the home-zone
+    midnight) ends it. Rows made late on Monday never answer on Tuesday, and a Tuesday ask is not about today on
+    Monday."""
+    late = NOW + 14 * HOUR + 30 * 60 * 1000                       # 23:30 UTC on Monday
+    ledger = auto_scene(scene)
+    tuesday = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-12"}, "slot": None,
+                "topic": None}]
+    item = auto_item(scene, tuesday)
+    assert check(scene, item, ledger).ok                          # on Monday, Tuesday is not today
+    assert "tz" not in item["manifest"]["obj"]
+    after = late + HOUR                                           # 00:30 on Tuesday
+    for it in (item, scene.item(asks=tuesday)):
+        assert check(scene, it, ledger if it is item else None, now=after).code in ("stale", "decision_expired")
+    mon = auto_item(scene, tuesday)
+    mon["manifest"] = scene.w.manifest(PERSON, "2027-01-12", "2027-03-11", ["t:pe_dana:tr_1"])
+    assert check(scene, mon, ledger).code == "today"              # a manifest from Tuesday makes Tuesday today
+
+
+def test_phase3_a_range_with_unsorted_or_model_labelled_busy_never_goes_automatically(scene):
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    item["flag"] = scene.w.flags(PERSON, TODAY, "2027-03-11", auto=False)
+    assert check(scene, item, ledger).code == "auto_blocked"
+    plain = scene.item()
+    plain["flag"] = item["flag"]
+    assert check(scene, plain).ok                                 # an approved answer is not held by it
+
+
+def test_a_trip_line_counts_every_day_it_shows(scene):
+    """The line names the whole trip (Thu 14–Sat 16), so all of its days count, not only the asked ones."""
+    asks = [{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-14"}, "slot": None,
+             "topic": None}]
+    out = check(scene, scene.item(asks=asks))
+    assert out.ok, out.code
+    assert "Thu 14 Jan–Sat 16 Jan" in out.body
+    assert out.released_days == 3                                 # 14 was asked; 15 and 16 show on the trip line
+
+
+# ------------------------------------------------------------------------------------------------ every guard can fail
+
+def forged(signed):
+    return {**signed, "sig": signed["sig"][:-6] + ("AAAAAA" if not signed["sig"].endswith("AAAAAA") else "BBBBBB")}
+
+
+def test_a_forged_component_signature_is_refused_on_every_signed_input(scene):
+    """Rows, the manifest, the flag statement and the parse are each verified against the key the approver chain
+    enrolled for their signer; so is draft-check's verdict."""
+    item = scene.item()
+    for key in ("manifest", "flag", "parse"):
+        assert check(scene, {**item, key: forged(item[key])}).code == "bad_component_signature", key
+    rows = list(item["rows"])
+    rows[0] = forged(rows[0])
+    assert check(scene, {**item, "rows": rows}).code == "bad_component_signature"
+    text = "Happy to, let's talk Friday!"
+    v = scene.w.verdict(CN.body_sha256(text))
+    dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "owner",
+                           text, text, body={"text": text}, check=P.dhash(v["obj"]))
+    owner = {"type": "answer", "ask": "ak_1", "decision": {k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+             "verdict": v, "slot_at": NOW}
+    assert check(scene, owner).ok
+    assert check(scene, {**owner, "verdict": forged(v)}).code == "bad_component_signature"
+    as_other = scene.w.signed("desk-export", "row", rows[1]["obj"])          # a day row signed by the wrong signer
+    assert check(scene, {**item, "rows": [as_other] + item["rows"][2:]}).code in ("wrong_row", "wrong_signer")
+
+
+def test_the_decision_envelope_and_its_two_leaves_are_checked(scene):
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    spec = [("ak_1", scene.ask_sha, "template", body, preview, {})]
+    _, decs = batch(scene, spec, env=scene.w.envelope("asks.decided"))
+    assert check(scene, {**item, "decision": decs[0]}).code == "wrong_op"
+    env = scene.w.envelope("asks.decide")
+    env["heads"] = {**env["heads"], "release": "ab" * 32}
+    _, decs = batch(scene, spec, env=env)
+    assert check(scene, {**item, "decision": decs[0]}).code == "unknown_head"
+    _, decs = batch(scene, [spec[0][:5] + ({"page_leaf": "ab" * 32},)])
+    assert check(scene, {**item, "decision": decs[0]}).code == "page_leaf_mismatch"
+    _, decs = batch(scene, [spec[0][:5] + ({"body_sha256": CN.body_sha256("Something else.")},)])
+    assert check(scene, {**item, "decision": decs[0]}).code == "page_leaf_mismatch"
+    moved = dict(item["decision"], page={**item["decision"]["page"], "index": 5})
+    assert check(scene, {**item, "decision": moved}).code == "bad_signature"
+
+
+def test_a_decision_for_another_ask_or_a_change_leaf_of_another_ask_is_refused(scene):
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    two_asks(scene)
+    _, decs = batch(scene, [("ak_2", scene.ask_sha, "template", body, preview, {})])   # ak_1's hash, ak_2's id
+    assert check(scene, {**item, "decision": decs[0]}).code == "wrong_ask"
+    asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-12"}, "slot": None,
+             "topic": None}]
+    sub = scene.w.change("release", "parse.substitute", "parse:ak_1",
+                         {"ask": "ak_1", "ask_sha256": scene.ask_sha, "parse": {"asks": asks, "about": "owner",
+                                                                                "lang": "en"}})
+    base = scene.item(asks=asks)
+    b1 = check(scene, base).body
+    dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "template",
+                           b1, b1, extra_leaves=[sub])
+    sitem = {**base, "parse": None, "decision": {**{k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+                                                  "substitute": dec["_extra"][0]}}
+    assert check(scene, sitem).ok
+    assert check(scene, sitem, S.Ledger(envs={dec["C"]: "ak_9"})).code == "not_alone"
+
+
+def test_a_change_record_in_a_batch_keeps_every_decision_of_it_from_sending(scene):
+    """A decision at 2/3 of an envelope that also signed a change record (here at 4, which no reader applies) is a
+    batch's, and a change leaf rides only with one card."""
+    w = scene.w
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    st = w.state()
+    env = w.envelope("asks.decide", heads=dict(st.heads))
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+    page0 = {"t": "decision.page", "salt": w.b64("p0"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32, "to": to,
+             "heads_approvers": st.heads["approvers"]}
+    snd0 = {"t": "decision.sender", "salt": w.b64("s0"), "ask": "ak_x", "ask_sha256": "ab" * 32, "do": "send",
+            "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": "ab" * 32,
+            "preview_sha256": "ab" * 32, "page_leaf": P.leaf_hash(page0).hex()}
+    page = {"t": "decision.page", "salt": w.b64("p1"), "ask_sha256": scene.ask_sha,
+            "body_sha256": CN.body_sha256(body), "to": to, "heads_approvers": st.heads["approvers"]}
+    snd = {"t": "decision.sender", "salt": w.b64("s1"), "ask": "ak_1", "ask_sha256": scene.ask_sha, "do": "send",
+           "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": CN.body_sha256(body),
+           "preview_sha256": CN.body_sha256(preview), "page_leaf": P.leaf_hash(page).hex()}
+    widen = w.change("release", "policy.widen", f"widen:{PERSON}:plans", {
+        "person": PERSON, "intent": "plans", "contour": None, "precision": "segments", "from_ask": None,
+        "once": False, "void": False}, st)
+    signed = w.sign_leaves(env, [page0, snd0, page, snd, widen])
+    CH.append(w.dir, signed, st)
+    L = signed["leaves"]
+    dec = {"C": P.commitment(env).hex(), "env": env, "page": L[2], "sender": L[3], "sig": signed["sig"]}
+    heads = {"day-signer": w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
+             "desk-export": w.head("desk-export", heads=item["rows"][0]["obj"]["heads"])}
+    assert check(scene, {**item, "decision": dec}, state=scene.state(heads)).code == "change_in_batch"
+
+
+def test_the_manifest_and_every_row_are_this_persons_and_inside_it(scene):
+    item = scene.item()
+    other = scene.w.manifest("pe_eve", TODAY, "2027-03-11", ["t:pe_dana:tr_1"])
+    assert check(scene, {**item, "manifest": other}).code == "wrong_manifest"
+    short = scene.w.manifest(PERSON, TODAY, "2027-01-13", ["t:pe_dana:tr_1"])
+    assert check(scene, {**item, "manifest": short}).code == "outside_manifest"
+    rows = list(item["rows"])
+    o = dict(rows[1]["obj"], person="pe_eve")
+    rows[1] = scene.w.signed("day-signer", "row", o)
+    assert check(scene, {**item, "rows": rows}).code == "wrong_row"
+
+
+def test_a_fact_quote_is_bound_to_its_text_and_quotes_need_a_quote_intent(scene):
+    fact = "Alex plays the cello on weekends."
+    mark = scene.w.commit("release", "quote.mark", "quote:edge:u1", {
+        "key": "edge:u1", "sha256": P.hx(fact.encode("utf-8")), "contours": ["ct_open"],
+        "receivers": {"circles": [], "people": [PERSON]}})
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
+    good = scene.w.quote_row(PERSON, "edge:u1", "fact", fact, P.hx(fact.encode("utf-8")), mark.hash)
+    item = scene.item(asks=asks, extra_rows=[good], quotes={"0": [good["obj"]["id"]]})
+    assert check(scene, item).ok, check(scene, item).code
+    bad = scene.w.quote_row(PERSON, "edge:u1", "fact", "Alex plays the drums on weekends.",
+                            P.hx(fact.encode("utf-8")), mark.hash)
+    item_bad = dict(item, rows=item["rows"][:-1] + [bad])
+    assert check(scene, item_bad).code == "quote_hash"
+    pol = {**scene.policy, "intents": {**scene.policy["intents"], "status": "none"}}
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **pol})
+    avail = scene.item(extra_rows=[scene.quote()])          # an availability answer carrying a quote row
+    assert check(scene, avail).code == "policy_intent"
+
+
+def test_the_flag_statement_covers_every_day_and_is_fresh(scene):
+    item = scene.item()
+    short = scene.w.flags(PERSON, TODAY, "2027-01-12")
+    assert check(scene, {**item, "flag": short}).code == "flagged"
+    o = dict(scene.w.flags(PERSON, TODAY, "2027-03-11")["obj"], not_after=NOW - 1)
+    assert check(scene, {**item, "flag": scene.w.signed("day-signer", "flags", o)}).code == "stale"
+
+
+def test_an_added_sentence_needs_its_own_verdict(scene):
+    """"Add a sentence": the owner's words beside a template body go through draft-check like an owner body."""
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    extra = "Looking forward to it."
+    v = scene.w.verdict(CN.body_sha256(extra))
+    full, full_preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
+    dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "template",
+                           full, full_preview, body={"text": extra}, check=P.dhash(v["obj"]))
+    dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
+    out = check(scene, {**item, "decision": dec, "verdict": v})
+    assert out.ok and out.body.endswith(extra), out.code
+    assert not check(scene, {**item, "decision": dec, "verdict": None}).ok
+
+
+def test_a_held_verdict_goes_only_on_one_cards_decision(scene):
+    """A `held` verdict needs the owner's `second: true`, given on that card alone (`asks.decide1`); a batch that
+    carries `second: true` is refused. Shown with an added sentence, which a batch may otherwise hold."""
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    extra = "My sister knows more about that."
+    full, full_preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+    for cls, op, want in (("proceed", P.DECIDE_BATCH, "ok"), ("held", P.DECIDE_BATCH, "held"),
+                          ("held", P.DECIDE_ONE, "ok"), ("failed", P.DECIDE_ONE, "held")):
+        v = scene.w.verdict(CN.body_sha256(extra), cls=cls)
+        dec = scene.w.decision("ak_1", scene.ask_sha, to, "template", full, full_preview, body={"text": extra},
+                               check=P.dhash(v["obj"]), second=True, op=op)
+        dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
+        assert check(scene, {**item, "decision": dec, "verdict": v}).code == want, (cls, op)
+
+
+def test_parts_never_go_at_none_never_answer_the_past_and_need_the_owners_name(scene):
+    adj = [{"n": 0, "precision": "none"}]
+    assert check(scene, scene.item(adjust=adj, body="x", preview="x")).code == "policy_intent"
+    past = [{"intent": "availability", "range": {"from": "2027-01-01", "to": "2027-01-05"}, "slot": None,
+             "topic": None}]
+    assert check(scene, scene.item(asks=past, body="x", preview="x")).code == "past"
+    item = scene.item()
+    scene.w.commit("release", "owner.name", "owner.name", {"name": "", "lang": "en"})
+    old = {"day-signer": scene.w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
+           "desk-export": scene.w.head("desk-export", heads=item["rows"][0]["obj"]["heads"])}
+    assert check(scene, item, state=scene.state(old)).code == "no_owner_name"
+
+
+def test_phase3_every_guard_of_an_automatic_answer(scene):
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    assert check(scene, item, ledger).ok
+    other = dict(item, parse=scene.w.parse("ee" * 32, [{"intent": "availability", "range": {
+        "from": "2027-01-12", "to": "2027-01-14"}, "slot": None, "topic": None}]))
+    assert check(scene, other, ledger).code == "wrong_parse"
+    old = {"day-signer": scene.w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
+           "desk-export": scene.w.head("desk-export", heads=item["rows"][0]["obj"]["heads"])}
+    scene.w.commit("release", "budgets.set", "budgets:default", {"days_ask": 2})
+    assert check(scene, item, ledger, state=scene.state(old)).code == "over_budget"
+    scene.w.commit("release", "budgets.set", "budgets:default", {"days_ask": 120})
+    scene.w.commit("release", "owner.name", "owner.name", {"name": "Al  ex", "lang": "en"})
+    assert check(scene, item, ledger, state=scene.state(old)).code.startswith(("canonical_", "not_canonical"))
+    scene.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    scene.w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": None})
+    assert check(scene, item, ledger, state=scene.state(old)).code == "asker_revoked"
+
+
+# ------------------------------------------------------------------------------------------------ review #130, round 2
+
+def test_a_substitute_parse_is_bound_to_its_own_ask(scene):
+    """The owner's substitute parse names the ask it replaces the model's parse for, by id and by hash."""
+    asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-12"}, "slot": None,
+             "topic": None}]
+    base = scene.item(asks=asks)
+    body = check(scene, base).body
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+    for ask, sha, want in (("ak_1", scene.ask_sha, "ok"), ("ak_2", scene.ask_sha, "wrong_parse"),
+                           ("ak_1", "ab" * 32, "wrong_parse")):
+        sub = scene.w.change("release", "parse.substitute", f"parse:{ask}:{sha[:4]}",
+                             {"ask": ask, "ask_sha256": sha, "parse": {"asks": asks, "about": "owner", "lang": "en"}})
+        dec = scene.w.decision("ak_1", scene.ask_sha, to, "template", body, body, extra_leaves=[sub])
+        item = {**base, "parse": None, "decision": {**{k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+                                                     "substitute": dec["_extra"][0]}}
+        assert check(scene, item).code == want, (ask, sha)
+
+
+def test_a_stale_manifest_or_a_stale_row_is_refused_whatever_the_other_is(scene):
+    item = scene.item()
+    assert check(scene, item).ok
+    m = dict(item["manifest"]["obj"], not_after=NOW - 1)
+    assert check(scene, {**item, "manifest": scene.w.signed("day-signer", "manifest", m)}).code == "stale"
+    r = dict(item["rows"][0]["obj"], not_after=NOW - 1)
+    rows = [scene.w.signed("day-signer", "row", r)] + item["rows"][1:]
+    assert check(scene, {**item, "rows": rows}).code == "stale"
+
+
+def test_a_template_body_with_a_hidden_character_in_the_owners_wording_is_refused(scene):
+    """The owner's wording override is his text: a hidden character in it stops the body like one in his own."""
+    scene.w.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {
+        "state.free": "mostly​ free", "state.busy": "mostly​ busy"}})
+    item = scene.item()
+    assert "​" in rendered(scene, item)[0]
+    assert check(scene, item).code == "canonical_format"
+
+
+def test_rows_finer_than_the_policy_now_are_refused(scene):
+    """A compromised signer cannot widen what the policy allows today: a day row finer than the availability
+    precision, clock times without whereabouts, a trip row finer than the whereabouts precision, a trip of a contour
+    the policy lacks."""
+    def policy(**intents):
+        scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+            "circle": CIRCLE, **scene.policy, "intents": {**scene.policy["intents"], **intents}})
+
+    def days_only(rows):
+        return [r for r in rows if r["obj"]["k"] == "day"]
+
+    policy(availability="free_busy_day", plans="free_busy_day", meeting_request="free_busy_day")
+    assert check(scene, scene.item(body="x", preview="x")).code == "row_precision"   # segments rows
+    policy()
+    no_where = {**scene.policy["intents"]}
+    no_where.pop("whereabouts")
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy,
+                                                                  "intents": no_where})
+    item = scene.item(body="x", preview="x")
+    assert check(scene, {**item, "rows": days_only(item["rows"])}).code == "row_precision"   # times, no whereabouts
+    policy()
+    item = scene.item(body="x", preview="x")
+    o = dict(next(r for r in item["rows"] if r["obj"]["k"] == "trip")["obj"], precision="city", city="Springfield")
+    city = [r for r in item["rows"] if r["obj"]["k"] != "trip"] + [scene.w.signed("day-signer", "row", o)]
+    assert check(scene, {**item, "rows": city}).code == "row_precision"                  # whereabouts is country
+    scene.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
+         "deleted": False},
+        {"id": "ct_never", "version": 1, "never_out": True, "quotable_ok": False, "separate_storage": False,
+         "deleted": False},
+        {"id": "ct_far", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False}]})
+    far = scene.w.commit("release", "trip.confirm", "trip:tr_9", {"trip": "tr_9", "sha": "ad" * 32,
+                                                                 "contours": ["ct_far"], "deleted": False})
+    item = scene.item(body="x", preview="x")
+    extra = scene.w.trip_row(PERSON, "tr_9", "2027-01-20", "2027-01-21", "Freedonia", None, far.hash)
+    assert check(scene, {**item, "rows": item["rows"] + [extra]}).code == "policy_contour"
+
+
+def test_the_key_must_be_an_approver_at_the_head_the_owner_signed_against(scene):
+    """A device enrolled after the approvers head an envelope names did not exist for that envelope."""
+    tablet = key("test:tablet")
+    before = dict(scene.w.state().heads)
+    kid = P.key_id(P.pub_of(tablet))
+    scene.w.commit("approvers", "approver.add", kid, {"key": kid, "pub": P.pub_of(tablet), "kind": "hardware"})
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+    for heads, want in ((None, "ok"), (before, "key_not_valid")):
+        dec = scene.w.decision("ak_1", scene.ask_sha, to, "template", body, preview, signer=tablet, heads=heads)
+        dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
+        assert check(scene, {**item, "decision": dec}).code == want
+
+
+def test_an_owner_body_must_be_the_text_the_page_and_verdict_name(scene):
+    """The page leaf's body hash, the sender leaf's text and the verdict the owner saw are one text."""
+    text, other = "See you soon.", "See you later."
+    v = scene.w.verdict(CN.body_sha256(text))
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+
+    def owner_item(body_text, sent_text, verdict, seen):
+        dec = scene.w.decision("ak_1", scene.ask_sha, to, "owner", body_text, body_text, body={"text": sent_text},
+                               check=P.dhash(seen["obj"]))
+        return {"type": "answer", "ask": "ak_1", "decision": {k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+                "verdict": verdict, "slot_at": NOW}
+
+    assert check(scene, owner_item(text, text, v, v)).ok
+    assert check(scene, owner_item(other, text, v, v)).code == "body_hash_mismatch"   # the page shows another text
+    later = scene.w.signed("draft-check", "verdict", dict(v["obj"], at=NOW + 1))      # same text, not the one seen
+    assert check(scene, owner_item(text, text, later, v)).code == "verdict_mismatch"
