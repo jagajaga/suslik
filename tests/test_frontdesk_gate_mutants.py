@@ -369,6 +369,24 @@ MUTANTS += [(what, file, text, repl, LEDGER) for what, file, text, repl in [
     ("a count one record started taken back whole", "gate.py",
      "                if _count(x) and _count(cur[f].get(k)) and cur[f][k] > x:", "                if False:"),
 ]]
+FOLD = "test_frontdesk_gate_askers_fold.py"
+MUTANTS += [(what, file, text, repl, FOLD) for what, file, text, repl in [
+    ("a confirm with no nonce sent confirms", "gate.py",
+     '                if op == "asker.confirm" and v.nonces.get(cred, (None,))[0] == asker:',
+     '                if op == "asker.confirm":'),
+    ("a re-invite leaves the asker revoked", "gate.py",
+     "            v.revoked_askers.discard(asker)             # a re-invite", "            pass  #"),
+    ("a device registered while its asker is revoked is let in", "gate.py",
+     "                    v.revoked_creds.add(cred)           # named while", "                    pass  #"),
+    ("a whole-asker revoke leaves its devices", "gate.py",
+     "                v.revoked_creds |= creds_of.get(asker, set())\n                v.revoked_at", "                v.revoked_at"),
+    ("a suspend record with no boolean `on` read by its truth", "gate.py",
+     '            if isinstance(b.get("on"), bool):\n                (v.suspended_askers.add if b["on"] else',
+     '            if True:\n                (v.suspended_askers.add if b.get("on") else'),
+    ("a re-invite lifts the suspension", "gate.py",
+     "            v.revoked_askers.discard(asker)             # a re-invite",
+     "            v.suspended_askers.discard(asker)\n            v.revoked_askers.discard(asker)             # a re-invite"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
@@ -378,7 +396,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
     shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
@@ -395,7 +413,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)
