@@ -1024,7 +1024,9 @@ Settings offers "New recovery code", which needs the **current** code:
 - the app derives the old recovery approver key from it, and makes a new code, a new recovery approver key, a new
   recovery X-Wing key pair, a **new audit key** and a new blob;
 - it signs a `recovery.rotate` record **with the old recovery approver key**. The record revokes the old recovery
-  approver, and publishes the new recovery public key and the new audit public key;
+  approver, publishes the new recovery public key and the new audit public key, and carries the new audit key wrapped
+  to the key-agreement key of every active hardware approver the rotation does not revoke, and to the new recovery
+  key. Devices the old recovery approver added, and suspended devices, get no wrap;
 - every device is told. The rotation takes effect after 24 hours unless an approver cancels it. If it is also signed
   by a hardware approver that was enrolled more than 72 hours ago, it takes effect at once. It then revokes every
   device the old recovery approver added, and devices added by it cannot cancel it;
