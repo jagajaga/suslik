@@ -204,11 +204,16 @@ export class MacTools extends EventEmitter {
 
   // ── The bot's side ───────────────────────────────────────────────────────────────────────────────────────────
 
-  /** Every tool the bot can call now: the newest Mac's for each server, or the dropped Mac's during its grace. */
+  /**
+   * Every tool the bot can call now: the newest Mac's for each server, or the dropped Mac's during its grace. A socket
+   * that has left OPEN but not yet closed (`detach`, which starts the grace, runs on 'close') counts as dropped.
+   */
   entries () {
     const out = new Map();
-    const sources = [...this.macs.entries()].filter(([s]) => s.readyState === 1).sort((a, b) => a[1].at - b[1].at).map(([s, m]) => ({ socket: s, servers: m.servers }));
-    if (!sources.length && this.gone) sources.push({ socket: null, servers: this.gone.servers });
+    const macs = [...this.macs.entries()].sort((a, b) => a[1].at - b[1].at);
+    const sources = macs.filter(([s]) => s.readyState === 1).map(([s, m]) => ({ socket: s, servers: m.servers }));
+    const dropped = macs.at(-1)?.[1] || this.gone;
+    if (!sources.length && dropped) sources.push({ socket: null, servers: dropped.servers });
     for (const { socket, servers } of sources) {
       for (const server of servers) {
         for (const tool of server.tools) out.set(toolName(server.id, tool.name), { socket, server, tool });
