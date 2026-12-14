@@ -4,7 +4,8 @@
 One read-only mount, keys/desk-llm/, holding its bearers: `core.bearer` (what desk-core presents) and `proxy.bearer`
 (what it presents to desk-llm-proxy). One network, `desk-llm`. Each request runs in a fresh worker process
 (`python3 -I -m llm --worker`), which forwards the body to the proxy unchanged and exits, so nothing one request leaves
-in memory reaches the next. It reads, writes and holds nothing else.
+in memory reaches the next. It reads, writes and holds nothing else. What it reads is SETTINGS, below; `python3 -m
+llm --check` is its health check (exit 0 when its listener answers; it starts nothing).
 """
 from __future__ import annotations
 
@@ -17,6 +18,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))    # run with -I:
 import fdhttp as H  # noqa: E402
 
 WORKER_TIMEOUT_S = 90
+
+SETTINGS = {
+    "env": {
+        "DESK_LLM_KEYS": {"required": False, "default": "/keys", "about": "its bearers' directory (read-only)"},
+        "LLM_LISTEN": {"required": True, "default": None, "about": "its listener, on `desk-llm` (host:port)"},
+        "PROXY_URL": {"required": True, "default": None, "about": "desk-llm-proxy, on `desk-llm`"},
+    },
+    "files": {
+        "core_bearer": {"under": "DESK_LLM_KEYS", "path": "core.bearer", "when": "LLM_LISTEN",
+                        "about": "what desk-core presents"},
+        "proxy_bearer": {"under": "DESK_LLM_KEYS", "path": "proxy.bearer", "when": "PROXY_URL",
+                         "about": "what desk-llm presents to desk-llm-proxy"},
+    },
+}
+# the worker's own environment, set by the server for each request and nothing a compose file gives
+WORKER_ENV = ("PROXY_URL", "PROXY_BEARER_FILE")
 
 
 def worker() -> int:
@@ -49,11 +66,15 @@ def router(proxy_url: str, proxy_bearer_file: str) -> H.Router:
     return r
 
 
+def check() -> int:
+    """`--check`: the listener answers, or 1. Starts no server."""
+    return H.check_listener(*H.own_listen(SETTINGS, "LLM_LISTEN"))
+
+
 def main() -> None:
-    keys = H.env("DESK_LLM_KEYS", "/keys")
-    host, port = H.listen_addr(H.env("LLM_LISTEN", "0.0.0.0:8791"))
-    H.serve(router(H.env("PROXY_URL"), os.path.join(keys, "proxy.bearer")), host, port,
-            H.read_bearer(os.path.join(keys, "core.bearer")), "desk-llm")
+    host, port = H.own_listen(SETTINGS, "LLM_LISTEN")
+    H.serve(router(H.setting(SETTINGS, "PROXY_URL"), H.setting_file(SETTINGS, "proxy_bearer")), host, port,
+            H.read_bearer(H.setting_file(SETTINGS, "core_bearer")), "desk-llm")
     H._log("desk-llm: listening")
     import threading
     threading.Event().wait()
@@ -62,4 +83,6 @@ def main() -> None:
 if __name__ == "__main__":
     if sys.argv[1:] == ["--worker"]:
         sys.exit(worker())
+    if sys.argv[1:] == ["--check"]:
+        sys.exit(check())
     main()

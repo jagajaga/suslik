@@ -143,3 +143,51 @@ def env(name: str, default: str | None = None) -> str:
     if v is None:
         raise SystemExit(f"{name} is not set")
     return v
+
+
+# -- an entry point's settings: one table per entry point (SETTINGS), the only way its code reads the environment
+#    and the files beside it, so the stack's compose can be checked against it
+
+WILDCARDS = frozenset({"", "0.0.0.0", "::", "*"})
+
+
+def setting(table: dict, name: str) -> str | None:
+    """`name` from the environment, by `table` (a SETTINGS dict): its default when unset or empty, and a stop when it
+    is required. A name the table does not list is a KeyError: the code reads nothing the table does not say."""
+    spec = table["env"][name]
+    v = os.environ.get(name) or spec.get("default")
+    if v is None and spec.get("required"):
+        raise SystemExit(f"{name} is not set")
+    return v
+
+
+def setting_file(table: dict, name: str) -> str:
+    """The path of one of the files a SETTINGS table lists: `path` under the directory its `under` setting names."""
+    spec = table["files"][name]
+    return os.path.join(setting(table, spec["under"]), spec["path"])
+
+
+def own_listen(table: dict, name: str) -> tuple[str, int]:
+    """A listener's address, which must be this service's own interface address (the circles design §13: each
+    internal API binds to its own interface address only): unset, no host, a wildcard or no port stops it."""
+    spec = setting(table, name)
+    if spec is None:
+        raise SystemExit(f"{name} is not set")
+    host, _, port = spec.rpartition(":")
+    if host.strip("[]") in WILDCARDS or not port.isdigit():
+        raise SystemExit(f"{name}={spec!r}: give this service's own interface address and port (host:port), "
+                         "never a wildcard address")
+    return host.strip("[]"), int(port)
+
+
+def check_listener(host: str, port: int, timeout: float = 3.0) -> int:
+    """A health check (`--check`): 0 if an HTTP server answers on host:port (any status: the probe has no bearer),
+    else 1. It starts nothing and reads nothing else."""
+    import socket
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            s.settimeout(timeout)
+            s.sendall(b"GET /v1/health HTTP/1.1\r\nHost: check\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return 0 if s.recv(16).startswith(b"HTTP/1.") else 1
+    except OSError:
+        return 1

@@ -78,6 +78,8 @@ def check_peer_proof(st, sig: dict, ask: dict) -> str:
     for rec in st.records["askers"]:
         if rec.op == "asker.peer" and rec.leaf["obj"] == sig["asker"]:
             root, revoked = rec.body.get("root"), False
+        # deliberate: any revoke of the peer asker, even one naming a device, unbinds it (a peer has no devices of
+        # its own to revoke; a proof check fails closed). tests/test_frontdesk_core_peers.py pins it
         elif rec.op == "asker.revoke" and rec.leaf["obj"] == sig["asker"]:
             revoked = True
         elif rec.op == "root.pin":
@@ -339,18 +341,39 @@ def router(proxy: Proxy) -> H.Router:
     return r
 
 
+SETTINGS = {
+    "env": {
+        "CIRCLES_DIR": {"required": False, "default": "/circles", "about": "the circles directory (read-only)"},
+        "DESK_LLM_API_KEY": {"required": True, "default": None, "about": "the model provider's key"},
+        "DESK_EGRESS": {"required": False, "default": None,
+                        "about": "desk-egress (host:port), its only way out; unset: straight to the provider"},
+        "ASKER_HOST": {"required": False, "default": "", "about": "the asker host (the passkeys' RP ID)"},
+        "PROXY_STATE": {"required": False, "default": "/state", "about": "its served record (llm-proxy/)"},
+        "ASK_TTL_DAYS": {"required": False, "default": "7", "about": "how long an ask lives: the record's pruning"},
+        "PROXY_LISTEN": {"required": True, "default": None, "about": "its listener, on `desk-llm` (host:port)"},
+    },
+    "files": {
+        "llm_bearer": {"under": "CIRCLES_DIR", "path": "keys/desk-llm-desk-llm-proxy/bearer", "when": "PROXY_LISTEN",
+                       "about": "what desk-llm presents"},
+        "egress_bearer": {"under": "CIRCLES_DIR", "path": "keys/desk-llm-proxy-desk-egress/bearer",
+                          "when": "DESK_EGRESS", "about": "what it presents to desk-egress"},
+    },
+}
+
+
+def check() -> int:
+    """`--check`: the listener answers, or 1. Starts no server and reads no key."""
+    return H.check_listener(*H.own_listen(SETTINGS, "PROXY_LISTEN"))
+
+
 def main() -> None:
-    d = H.env("CIRCLES_DIR", "/circles")
-    key = os.environ.get("DESK_LLM_API_KEY", "")
-    if not key:
-        raise SystemExit("DESK_LLM_API_KEY is not set")
-    egress = os.environ.get("DESK_EGRESS")
-    eb = H.read_bearer(os.path.join(d, "keys", "desk-llm-proxy-desk-egress", "bearer")) if egress else None
-    proxy = Proxy(d, H.env("ASKER_HOST", ""), Provider(key, egress, eb), H.env("PROXY_STATE", "/state"),
-                  ttl_ms=int(os.environ.get("ASK_TTL_DAYS", "7")) * 86400_000)
-    host, port = H.listen_addr(H.env("PROXY_LISTEN", "0.0.0.0:8792"))
-    H.serve(router(proxy), host, port, H.read_bearer(os.path.join(d, "keys", "desk-llm-desk-llm-proxy", "bearer")),
-            "desk-llm-proxy")
+    host, port = H.own_listen(SETTINGS, "PROXY_LISTEN")
+    s = lambda n: H.setting(SETTINGS, n)               # noqa: E731
+    key, egress = s("DESK_LLM_API_KEY"), s("DESK_EGRESS")
+    eb = H.read_bearer(H.setting_file(SETTINGS, "egress_bearer")) if egress else None
+    proxy = Proxy(s("CIRCLES_DIR"), s("ASKER_HOST"), Provider(key, egress, eb), s("PROXY_STATE"),
+                  ttl_ms=int(s("ASK_TTL_DAYS")) * 86400_000)
+    H.serve(router(proxy), host, port, H.read_bearer(H.setting_file(SETTINGS, "llm_bearer")), "desk-llm-proxy")
     H._log("desk-llm-proxy: listening")
     while True:
         time.sleep(3600)
@@ -358,4 +381,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(check() if sys.argv[1:] == ["--check"] else main())

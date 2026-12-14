@@ -382,6 +382,8 @@ class Desk:
         for rec in self.state().records["askers"]:
             if rec.op == "asker.peer" and rec.body.get("root") == root_fp:
                 bound = (rec.leaf["obj"], rec.body.get("person"))
+            # deliberate: any revoke of the peer asker, even one naming a device, unbinds it (a peer has no devices
+            # of its own to revoke; a proof check fails closed). tests/test_frontdesk_core_peers.py pins it
             elif rec.op == "asker.revoke" and bound and rec.leaf.get("obj") == bound[0]:
                 bound = None
         return bound
