@@ -462,3 +462,61 @@ def test_a_contour_change_after_the_trip_was_confirmed_withholds_it(cal):
          "deleted": False}]})
     out = cal.compute()
     assert not out["people"][PERSON]["trips"] and cal.day(out, PERSON, "2027-01-26")["state"] == "busy"
+
+
+def _accept(cal):
+    try:
+        DS.run(cal.dir, NOW - 2 * HOUR, state_dir=cal.state_dir)
+    except RD.NotReady:
+        pass
+    st = cal.w.state()
+    cal.w.commit("release", "heads.accept", "heads.accept",
+                 {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+
+
+def test_an_unclassified_calendar_flags_every_range_and_a_stale_fetch_signs_nothing(cal):
+    cal.ready()
+    cal.cals.append({"account": "personal", "id": NEW, "name": "New", "access_role": "owner"})
+    cal.seen_all()
+    cal.write_calendar()
+    _accept(cal)
+    os.makedirs(os.path.join(cal.dir, "check-in", "flags"), exist_ok=True)
+    open(os.path.join(cal.dir, "check-in", "flags", f"{PERSON}_2027-01-20_2027-01-21"), "w").close()
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    flag = json.load(open(os.path.join(cal.dir, "days", "flags", f"{PERSON}_2027-01-20_2027-01-21.json")))["obj"]
+    assert flag["flag"] is True and flag["auto"] is False
+    cal.write_calendar(now=NOW - 4 * HOUR)                                  # a fetch older than three hours
+    with pytest.raises(RD.NotReady):
+        DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+
+
+def test_times_need_whereabouts_and_travel_needs_travel_precision(cal):
+    cal.w.commit("release", "policy.set", "policy:tc_seg", {
+        "circle": "tc_seg", "contours": ["ct_open"], "trip_lead_days": 3, "intents": {"availability": "segments"}})
+    cal.w.commit("release", "policy.set", "policy:tc_day", {
+        "circle": "tc_day", "contours": ["ct_open"], "trip_lead_days": 3,
+        "intents": {"availability": "free_busy_day", "whereabouts": "country"}})
+    cal.w.commit("release", "circle.members", "members:tc_seg", {"circle": "tc_seg", "people": ["pe_finn"]})
+    cal.w.commit("release", "circle.members", "members:tc_day", {"circle": "tc_day", "people": ["pe_gus"]})
+    cal.ready()
+    cal.seen_all()
+    _trip(cal, "2027-01-25", "2027-01-27")
+    out = cal.compute()
+    seg = cal.day(out, "pe_finn", "2027-01-12")
+    assert seg["segs"] is not None and seg["times"] is None and seg["local"] is None
+    assert out["people"]["pe_gus"]["trips"]                                  # he may know the trip itself
+    assert cal.day(out, "pe_gus", "2027-01-26")["state"] == "busy"           # but his days never say travel
+    assert cal.day(out, PERSON, "2027-01-26")["state"] == "travel"
+
+
+def test_a_trip_goes_only_to_its_receivers_and_a_withheld_trip_blocks_its_days(cal):
+    cal.ready()
+    cal.seen_all()
+    sha = cal.w.content(json.dumps({"from": "2027-01-25", "to": "2027-01-27", "country": "Freedonia"}))
+    cal.w.commit("release", "trip.confirm", "trip:tr_r", {"trip": "tr_r", "sha": sha, "contours": ["ct_open"],
+                                                          "deleted": False,
+                                                          "receivers": {"circles": [], "people": [OTHER]}})
+    out = cal.compute()
+    assert not out["people"][PERSON]["trips"]
+    assert {dt.date(2027, 1, 25), dt.date(2027, 1, 26), dt.date(2027, 1, 27)} <= out["people"][PERSON]["block"]
+    assert cal.day(out, PERSON, "2027-01-26")["state"] == "busy"

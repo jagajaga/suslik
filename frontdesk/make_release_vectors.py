@@ -70,6 +70,8 @@ CANONICAL_REFUSALS = [
     ("go https\uff1a\uff0f\uff0fx", ["en"], "url", "U+0068"),
     ("write to mailto:dana", ["en"], "url", "U+006D"),
     ("run javascript:alert", ["en"], "url", "U+006A"),
+    ("open file:/etc/hosts", ["en"], "url", "U+0066"),
+    ("see data:text/plain,hi", ["en"], "url", "U+0064"),
     ("x\u0301\u0300\u0301", ["en"], "marks", "U+0301"),
     ("\u00e1\u0300\u0301", ["en"], "marks", "U+0301"),
     (" \n\t ", ["en"], "empty", ""),

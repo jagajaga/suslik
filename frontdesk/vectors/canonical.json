@@ -356,6 +356,22 @@
    ]
   },
   {
+   "char": "U+0066",
+   "code": "url",
+   "in": "open file:/etc/hosts",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0064",
+   "code": "url",
+   "in": "see data:text/plain,hi",
+   "langs": [
+    "en"
+   ]
+  },
+  {
    "char": "U+0301",
    "code": "marks",
    "in": "x\u0301\u0300\u0301",

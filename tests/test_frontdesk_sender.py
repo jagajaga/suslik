@@ -526,7 +526,9 @@ def test_phase3_off_is_off_and_widenings_do_not_count(scene):
     assert out.ok and "morning" not in out.body   # at the circle's own (day) precision, never the widening
     scene.w.commit("release", "auto_switch.set", f"auto:{CIRCLE}:availability",
                    {"circle": CIRCLE, "intent": "availability", "on": False})
-    assert check(scene, auto_item(scene), ledger).code in ("auto_off", "older_than_head")
+    heads = {"day-signer": scene.w.head("day-signer", heads=scene.rows()[0]["obj"]["heads"]),
+             "desk-export": scene.w.head("desk-export")}
+    assert check(scene, auto_item(scene), ledger, state=scene.state(heads)).code == "auto_off"
 
 
 def test_phase3_the_daily_summary_is_signed_and_sealed_to_the_audit_key(scene, tmp_path):
@@ -718,6 +720,8 @@ def test_a_contour_change_voids_quote_and_trip_confirmations(scene):
     asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
     q = scene.quote()
     item = scene.item(asks=asks, extra_rows=[q], quotes={"0": [q["obj"]["id"]]})
+    item["rows"] = [r for r in item["rows"] if r["obj"]["k"] != "trip"]          # the quote alone holds it
+    item["manifest"] = scene.w.manifest(PERSON, TODAY, "2027-03-11", [])
     assert check(scene, item).ok
     trip_item = scene.item(asks=[{"intent": "whereabouts", "range": {"from": "2027-01-12", "to": "2027-01-20"},
                                   "slot": None, "topic": None}])
@@ -804,3 +808,186 @@ def test_a_trip_line_counts_every_day_it_shows(scene):
     assert out.ok, out.code
     assert "Thu 14 Jan–Sat 16 Jan" in out.body
     assert out.released_days == 3                                 # 14 was asked; 15 and 16 show on the trip line
+
+
+# ------------------------------------------------------------------------------------------------ every guard can fail
+
+def forged(signed):
+    return {**signed, "sig": signed["sig"][:-6] + ("AAAAAA" if not signed["sig"].endswith("AAAAAA") else "BBBBBB")}
+
+
+def test_a_forged_component_signature_is_refused_on_every_signed_input(scene):
+    """Rows, the manifest, the flag statement and the parse are each verified against the key the approver chain
+    enrolled for their signer; so is draft-check's verdict."""
+    item = scene.item()
+    for key in ("manifest", "flag", "parse"):
+        assert check(scene, {**item, key: forged(item[key])}).code == "bad_component_signature", key
+    rows = list(item["rows"])
+    rows[0] = forged(rows[0])
+    assert check(scene, {**item, "rows": rows}).code == "bad_component_signature"
+    text = "Happy to, let's talk Friday!"
+    v = scene.w.verdict(CN.body_sha256(text))
+    dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "owner",
+                           text, text, body={"text": text}, check=P.dhash(v["obj"]))
+    owner = {"type": "answer", "ask": "ak_1", "decision": {k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+             "verdict": v, "slot_at": NOW}
+    assert check(scene, owner).ok
+    assert check(scene, {**owner, "verdict": forged(v)}).code == "bad_component_signature"
+    as_other = scene.w.signed("desk-export", "row", rows[1]["obj"])          # a day row signed by the wrong signer
+    assert check(scene, {**item, "rows": [as_other] + item["rows"][2:]}).code in ("wrong_row", "wrong_signer")
+
+
+def test_the_decision_envelope_and_its_two_leaves_are_checked(scene):
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    spec = [("ak_1", scene.ask_sha, "template", body, preview, {})]
+    _, decs = batch(scene, spec, env=scene.w.envelope("asks.decided"))
+    assert check(scene, {**item, "decision": decs[0]}).code == "wrong_op"
+    env = scene.w.envelope("asks.decide")
+    env["heads"] = {**env["heads"], "release": "ab" * 32}
+    _, decs = batch(scene, spec, env=env)
+    assert check(scene, {**item, "decision": decs[0]}).code == "unknown_head"
+    _, decs = batch(scene, [spec[0][:5] + ({"page_leaf": "ab" * 32},)])
+    assert check(scene, {**item, "decision": decs[0]}).code == "page_leaf_mismatch"
+    _, decs = batch(scene, [spec[0][:5] + ({"body_sha256": CN.body_sha256("Something else.")},)])
+    assert check(scene, {**item, "decision": decs[0]}).code == "page_leaf_mismatch"
+    moved = dict(item["decision"], page={**item["decision"]["page"], "index": 5})
+    assert check(scene, {**item, "decision": moved}).code == "bad_signature"
+
+
+def test_a_decision_for_another_ask_or_a_change_leaf_of_another_ask_is_refused(scene):
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    two_asks(scene)
+    _, decs = batch(scene, [("ak_2", scene.ask_sha, "template", body, preview, {})])   # ak_1's hash, ak_2's id
+    assert check(scene, {**item, "decision": decs[0]}).code == "wrong_ask"
+    asks = [{"intent": "availability", "range": {"from": "2027-01-12", "to": "2027-01-12"}, "slot": None,
+             "topic": None}]
+    sub = scene.w.change("release", "parse.substitute", "parse:ak_1",
+                         {"ask": "ak_1", "ask_sha256": scene.ask_sha, "parse": {"asks": asks, "about": "owner",
+                                                                                "lang": "en"}})
+    base = scene.item(asks=asks)
+    b1 = check(scene, base).body
+    dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "template",
+                           b1, b1, extra_leaves=[sub])
+    sitem = {**base, "parse": None, "decision": {**{k: dec[k] for k in ("C", "env", "page", "sender", "sig")},
+                                                  "substitute": dec["_extra"][0]}}
+    assert check(scene, sitem).ok
+    assert check(scene, sitem, S.Ledger(envs={dec["C"]: "ak_9"})).code == "change_in_batch"
+
+
+def test_a_change_record_in_a_batch_keeps_every_decision_of_it_from_sending(scene):
+    """A decision at 2/3 of an envelope that also signed a change record (here at 4, which no reader applies) is a
+    batch's, and a change leaf rides only with one card."""
+    w = scene.w
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    st = w.state()
+    env = w.envelope("asks.decide", heads=dict(st.heads))
+    to = {"channel": "link", "asker": ASKER, "person": PERSON}
+    page0 = {"t": "decision.page", "salt": w.b64("p0"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32, "to": to,
+             "heads_approvers": st.heads["approvers"]}
+    snd0 = {"t": "decision.sender", "salt": w.b64("s0"), "ask": "ak_x", "ask_sha256": "ab" * 32, "do": "send",
+            "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": "ab" * 32,
+            "preview_sha256": "ab" * 32, "page_leaf": P.leaf_hash(page0).hex()}
+    page = {"t": "decision.page", "salt": w.b64("p1"), "ask_sha256": scene.ask_sha,
+            "body_sha256": CN.body_sha256(body), "to": to, "heads_approvers": st.heads["approvers"]}
+    snd = {"t": "decision.sender", "salt": w.b64("s1"), "ask": "ak_1", "ask_sha256": scene.ask_sha, "do": "send",
+           "kind": "template", "card_sha256": "cc" * 32, "to": to, "body_sha256": CN.body_sha256(body),
+           "preview_sha256": CN.body_sha256(preview), "page_leaf": P.leaf_hash(page).hex()}
+    widen = w.change("release", "policy.widen", f"widen:{PERSON}:plans", {
+        "person": PERSON, "intent": "plans", "contour": None, "precision": "segments", "from_ask": None,
+        "once": False, "void": False}, st)
+    signed = w.sign_leaves(env, [page0, snd0, page, snd, widen])
+    CH.append(w.dir, signed, st)
+    L = signed["leaves"]
+    dec = {"C": P.commitment(env).hex(), "env": env, "page": L[2], "sender": L[3], "sig": signed["sig"]}
+    heads = {"day-signer": w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
+             "desk-export": w.head("desk-export", heads=item["rows"][0]["obj"]["heads"])}
+    assert check(scene, {**item, "decision": dec}, state=scene.state(heads)).code == "change_in_batch"
+
+
+def test_the_manifest_and_every_row_are_this_persons_and_inside_it(scene):
+    item = scene.item()
+    other = scene.w.manifest("pe_eve", TODAY, "2027-03-11", ["t:pe_dana:tr_1"])
+    assert check(scene, {**item, "manifest": other}).code == "wrong_manifest"
+    short = scene.w.manifest(PERSON, TODAY, "2027-01-13", ["t:pe_dana:tr_1"])
+    assert check(scene, {**item, "manifest": short}).code == "outside_manifest"
+    rows = list(item["rows"])
+    o = dict(rows[1]["obj"], person="pe_eve")
+    rows[1] = scene.w.signed("day-signer", "row", o)
+    assert check(scene, {**item, "rows": rows}).code == "wrong_row"
+
+
+def test_a_fact_quote_is_bound_to_its_text_and_quotes_need_a_quote_intent(scene):
+    fact = "Alex plays the cello on weekends."
+    mark = scene.w.commit("release", "quote.mark", "quote:edge:u1", {
+        "key": "edge:u1", "sha256": P.hx(fact.encode("utf-8")), "contours": ["ct_open"],
+        "receivers": {"circles": [], "people": [PERSON]}})
+    asks = [{"intent": "status", "range": None, "slot": None, "topic": None}]
+    good = scene.w.quote_row(PERSON, "edge:u1", "fact", fact, P.hx(fact.encode("utf-8")), mark.hash)
+    item = scene.item(asks=asks, extra_rows=[good], quotes={"0": [good["obj"]["id"]]})
+    assert check(scene, item).ok, check(scene, item).code
+    bad = scene.w.quote_row(PERSON, "edge:u1", "fact", "Alex plays the drums on weekends.",
+                            P.hx(fact.encode("utf-8")), mark.hash)
+    item_bad = dict(item, rows=item["rows"][:-1] + [bad])
+    assert check(scene, item_bad).code == "quote_hash"
+    pol = {**scene.policy, "intents": {**scene.policy["intents"], "status": "none"}}
+    scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **pol})
+    avail = scene.item(extra_rows=[scene.quote()])          # an availability answer carrying a quote row
+    assert check(scene, avail).code == "policy_intent"
+
+
+def test_the_flag_statement_covers_every_day_and_is_fresh(scene):
+    item = scene.item()
+    short = scene.w.flags(PERSON, TODAY, "2027-01-12")
+    assert check(scene, {**item, "flag": short}).code == "flagged"
+    o = dict(scene.w.flags(PERSON, TODAY, "2027-03-11")["obj"], not_after=NOW - 1)
+    assert check(scene, {**item, "flag": scene.w.signed("day-signer", "flags", o)}).code == "stale"
+
+
+def test_an_added_sentence_needs_its_own_verdict(scene):
+    """"Add a sentence": the owner's words beside a template body go through draft-check like an owner body."""
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    extra = "Looking forward to it."
+    v = scene.w.verdict(CN.body_sha256(extra))
+    full, full_preview = R.with_sentence(body, extra), R.with_sentence(preview, extra)
+    dec = scene.w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "template",
+                           full, full_preview, body={"text": extra}, check=P.dhash(v["obj"]))
+    dec = {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}
+    out = check(scene, {**item, "decision": dec, "verdict": v})
+    assert out.ok and out.body.endswith(extra), out.code
+    assert not check(scene, {**item, "decision": dec, "verdict": None}).ok
+
+
+def test_parts_never_go_at_none_never_answer_the_past_and_need_the_owners_name(scene):
+    adj = [{"n": 0, "precision": "none"}]
+    assert check(scene, scene.item(adjust=adj, body="x", preview="x")).code == "policy_intent"
+    past = [{"intent": "availability", "range": {"from": "2027-01-01", "to": "2027-01-05"}, "slot": None,
+             "topic": None}]
+    assert check(scene, scene.item(asks=past, body="x", preview="x")).code == "past"
+    item = scene.item()
+    scene.w.commit("release", "owner.name", "owner.name", {"name": "", "lang": "en"})
+    old = {"day-signer": scene.w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
+           "desk-export": scene.w.head("desk-export", heads=item["rows"][0]["obj"]["heads"])}
+    assert check(scene, item, state=scene.state(old)).code == "no_owner_name"
+
+
+def test_phase3_every_guard_of_an_automatic_answer(scene):
+    ledger = auto_scene(scene)
+    item = auto_item(scene)
+    assert check(scene, item, ledger).ok
+    other = dict(item, parse=scene.w.parse("ee" * 32, [{"intent": "availability", "range": {
+        "from": "2027-01-12", "to": "2027-01-14"}, "slot": None, "topic": None}]))
+    assert check(scene, other, ledger).code == "wrong_parse"
+    old = {"day-signer": scene.w.head("day-signer", heads=item["rows"][0]["obj"]["heads"]),
+           "desk-export": scene.w.head("desk-export", heads=item["rows"][0]["obj"]["heads"])}
+    scene.w.commit("release", "budgets.set", "budgets:default", {"days_ask": 2})
+    assert check(scene, item, ledger, state=scene.state(old)).code == "over_budget"
+    scene.w.commit("release", "budgets.set", "budgets:default", {"days_ask": 120})
+    scene.w.commit("release", "owner.name", "owner.name", {"name": "Al  ex", "lang": "en"})
+    assert check(scene, item, ledger, state=scene.state(old)).code.startswith(("canonical_", "not_canonical"))
+    scene.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})
+    scene.w.commit("askers", "asker.revoke", f"revoke:{ASKER}", {"asker": ASKER, "cred_sha256": None})
+    assert check(scene, item, ledger, state=scene.state(old)).code == "asker_revoked"

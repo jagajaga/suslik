@@ -110,3 +110,45 @@ def test_sender_check_vectors(tmp_path):
 
 
 st_components: dict = {}
+
+
+def _p(intent, precision, rng=None, where="none", slot=None, meeting=None, quotes=()):
+    return {"n": 0, "intent": intent, "range": rng, "slot": slot, "precision": precision, "where": where,
+            "meeting": meeting, "quotes": list(quotes)}
+
+
+def test_quotes_are_one_to_three_of_this_persons_own():
+    rows = copy.deepcopy(RV["rows"])
+    for i in range(4):
+        rows[f"q:pe_dana:x{i}"] = {**rows["q:pe_dana:st_1"], "id": f"q:pe_dana:x{i}", "text": f"Fact number {i}."}
+    ok = _p("status", "quotable", quotes=[f"q:pe_dana:x{i}" for i in range(3)])
+    assert R.render([ok], rows, "en", {}, "Alex", "UTC", "en", "pe_dana")[0].count("«") == 3
+    with pytest.raises(R.RenderError):
+        R.render([_p("status", "quotable", quotes=[f"q:pe_dana:x{i}" for i in range(4)])], rows, "en", {}, "Alex",
+                 "UTC", "en", "pe_dana")
+    rows["q:pe_dana:eve"] = {**rows["q:pe_dana:st_1"], "id": "q:pe_dana:eve", "person": "pe_eve"}
+    with pytest.raises(R.RenderError):
+        R.render([_p("status", "quotable", quotes=["q:pe_dana:eve"])], rows, "en", {}, "Alex", "UTC", "en",
+                 "pe_dana")
+
+
+def test_a_trip_row_coarser_than_the_part_makes_no_body():
+    rows = copy.deepcopy(RV["rows"])
+    rows["t:pe_dana:tr_1"]["precision"] = "country"
+    with pytest.raises(R.RenderError):
+        R.render([_p("whereabouts", "city", WEEK_RV)], rows, "en", {}, "Alex", "UTC", "en", "pe_dana")
+
+
+WEEK_RV = {"from": "2027-01-11", "to": "2027-01-17"}
+
+
+def test_a_suggestion_looks_only_in_the_slots_week_and_shows_times_only_with_whereabouts():
+    slot = {"start": "2027-01-13T10:00", "minutes": 60}
+    sug = _p("meeting_request", "segments", {"from": "2027-01-12", "to": "2027-01-17"}, slot=slot, meeting="suggest")
+    with_times = R.render([{**sug, "where": "country"}], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_dana")[0]
+    no_times = R.render([sug], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_dana")[0]
+    assert re.search(r"\d\d:\d\d–\d\d:\d\d", with_times)
+    assert not re.search(r"\d\d:\d\d–\d\d:\d\d", no_times)          # whole free days, at the asked time only
+    wider = {**sug, "range": {"from": "2027-01-12", "to": "2027-01-24"}}
+    with pytest.raises(R.RenderError):
+        R.render([wider], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_dana")

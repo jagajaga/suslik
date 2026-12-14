@@ -198,3 +198,19 @@ def test_a_contour_change_drops_marked_quotes_from_the_export(shop):
         {"id": "ct_vault", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": True,
          "deleted": False}]})
     assert shop.texts(shop.compute()) == []
+
+
+def test_a_fact_needs_a_contour_that_allows_quoting_facts(shop):
+    shop.w.commit("release", "contours.set", "contours", {"contours": [
+        {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+         "deleted": False},
+        {"id": "ct_vault", "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": True,
+         "deleted": False}]})
+    assert shop.texts(shop.compute()) == ["I mostly cycle to work."]          # the statement stays, the fact goes
+
+
+def test_a_statement_whose_content_file_was_changed_is_not_exported(shop):
+    path = os.path.join(shop.dir, "log", "content", f"{shop.st_sha}.cbor")
+    raw = P.dcbor_decode(open(path, "rb").read())
+    CH.write_atomic(path, P.dcbor({"salt": raw["salt"], "text": "I mostly drive to work."}))
+    assert shop.texts(shop.compute()) == [FACT]

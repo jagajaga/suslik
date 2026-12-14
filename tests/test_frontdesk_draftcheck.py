@@ -181,13 +181,23 @@ class DownDriver(FakeDriver):
         raise OSError("the graph is down")
 
 
+class FactsDownDriver(FakeDriver):
+    """Person nodes read, then the facts query fails."""
+
+    def run(self, q, **kw):
+        if "RELATES_TO" in q:
+            raise OSError("the graph went down")
+        return []
+
+
 def test_without_the_graph_or_the_vault_nothing_proceeds(desk):
     """draft-check compares against the owner's data; when it cannot read it, a body is never called clean."""
     body = "Happy to meet on Friday!"
     for i, (driver, vault, reason) in enumerate(((None, desk.vault, "no_graph"),
                                                  (FakeDriver(), None, "no_vault"),
                                                  (FakeDriver(), desk.vault + "-gone", "no_vault"),
-                                                 (DownDriver(), desk.vault, "no_graph"))):
+                                                 (DownDriver(), desk.vault, "no_graph"),
+                                                 (FactsDownDriver(), desk.vault, "no_graph"))):
         desk.submit(f"ak_{i}", body)
         DC.run(desk.dir, driver, vault, NOW)
         obj, detail, _ = desk.verdict(f"ak_{i}")
