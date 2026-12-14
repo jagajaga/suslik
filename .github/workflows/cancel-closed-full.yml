@@ -1,0 +1,31 @@
+# The same for the full tier's group of test.yml ("-full": a label or ready for review; see test.yml's concurrency):
+# a workflow is in one group, so each tier's group has its own cancelling run (cancel-closed.yml the fast one).
+#
+# A pull request that is merged or closed stops its CI at once. Closing does not cancel a run, and on 7 Dec all
+# 20 of the build server's runners were busy with runs of five pull requests already merged or closed, while
+# main's run sat queued. This run joins the pull request's group of test.yml (the same concurrency group) with
+# cancel-in-progress, so GitHub cancels the running and the queued run of that group itself; its one job is
+# skipped (the event is always a pull request; the condition is the owner guard's form, scripts/check_workflows.py),
+# so it needs no runner and waits for none.
+name: cancel-closed-full
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+# By the pull request's number: on a merged pull request's `closed` event github.ref is the base branch, not
+# refs/pull/N/merge, and a group of github.ref cancelled main's run at each merge (7 Dec).
+concurrency:
+  group: test-refs/pull/${{ github.event.pull_request.number }}/merge-full
+  cancel-in-progress: true
+
+jobs:
+  cancelled:
+    name: the pull request's runs are cancelled (nothing to run)
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request'
+    runs-on: [self-hosted, suslik-linux]
+    steps:
+      - run: "true"

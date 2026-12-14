@@ -60,7 +60,7 @@ permissions:
 # would hold the pushes after it queued until it ends.
 # A label other than full-ci starts a run that does nothing: a group of its own, so it cancels no run.
 concurrency:
-  group: test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
+  group: test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}${{ github.event_name == 'pull_request' && (github.event.action == 'ready_for_review' || (github.event.action == 'labeled' && github.event.label.name == 'full-ci')) && '-full' || '' }}
   cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 # setup-python's builds find their libpython only under GitHub's path (their rpath): a tool's own
@@ -80,7 +80,7 @@ jobs:
     timeout-minutes: 15         # 5 normally; a cold pull of the heal image may take longer
     permissions:
       contents: read
-      actions: read             # scripts/ci-push-base.sh: the branch's last passing push run
+      actions: write            # scripts/ci-push-base.sh reads the last passing push run; a push cancels older heads' runs
       pull-requests: write      # a push to a pull request takes its label full-ci off
     outputs:
       tier: ${{ steps.tier.outputs.tier }}
@@ -113,15 +113,20 @@ jobs:
           persist-credentials: false
           fetch-depth: 0          # the diff against the pull request's base
       # fast: a push to a pull request; full: everything else (see "on" above). A push takes the label full-ci off,
-      # unless it was put on with the push: up to a minute before it, or after it (the label's own run and this one
-      # race, and the later cancels the earlier, so each must see the label as it is now, not as the push's event
-      # saw it). Unsure (the API failed): the fast tier, which no merge waits for.
+      # unless it was put on with the push. Put on after the push, its own run (concurrency group "-full") runs the
+      # full tier for this head, and this run stays fast; put on up to a minute before it, its run was for the head
+      # before and is cancelled here, so this run takes the full tier. The labels are read as they are now, not as
+      # the push's event saw them. Unsure (the API failed): the fast tier, which no merge waits for.
+      # The two tiers run in two concurrency groups (a label does not cancel the push's fast run), so a push cancels
+      # the runs of the heads before it itself, in both.
       - id: tier
         env:
           ACTION: ${{ github.event.action }}
           HAS_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           PUSHED_AT: ${{ github.event.pull_request.updated_at }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           tier=full
@@ -133,6 +138,14 @@ jobs:
             esac
           fi
           if [ "$ACTION" = synchronize ]; then
+            gh run list -R "$GITHUB_REPOSITORY" --workflow test.yml --event pull_request --branch "$HEAD_REF" \
+              --json databaseId,headSha,status --jq '.[] | "\(.databaseId) \(.headSha) \(.status)"' |
+              while read -r id sha status; do
+                if [ "$sha" != "$HEAD_SHA" ] && [ "$status" != completed ]; then
+                  gh run cancel -R "$GITHUB_REPOSITORY" "$id" >/dev/null || true
+                  echo "Cancelled run $id of the head before this push ($sha)." >> "$GITHUB_STEP_SUMMARY"
+                fi
+              done
             if labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name'); then
               has_now=false; grep -qx full-ci <<<"$labels" && has_now=true
             else
@@ -141,7 +154,9 @@ jobs:
             if [ "$has_now" = true ]; then
               added=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/events" \
                 --jq '.[] | select(.event == "labeled" and .label.name == "full-ci") | .created_at' | sort | tail -n 1) || added=
-              if [ -n "$added" ] && [ -n "$PUSHED_AT" ] && [ "$(date -u -d "$added" +%s)" -ge "$(( $(date -u -d "$PUSHED_AT" +%s) - 60 ))" ]; then
+              if [ -n "$added" ] && [ -n "$PUSHED_AT" ] && [ "$(date -u -d "$added" +%s)" -gt "$(date -u -d "$PUSHED_AT" +%s)" ]; then
+                echo "The label full-ci was put on after this push ($added): its own run takes the full tier." >> "$GITHUB_STEP_SUMMARY"
+              elif [ -n "$added" ] && [ -n "$PUSHED_AT" ] && [ "$(date -u -d "$added" +%s)" -ge "$(( $(date -u -d "$PUSHED_AT" +%s) - 60 ))" ]; then
                 tier=full
                 echo "The label full-ci was put on with this push ($added, the push $PUSHED_AT): the full tier." >> "$GITHUB_STEP_SUMMARY"
               else
@@ -763,10 +778,12 @@ jobs:
   # One verdict job, named for its tier: "fast verdict" on a fast-tier run, "CI verdict" on a full one. A fast run
   # has no job named "CI verdict" at all, not even a skipped one: a skipped required check counts as passed, and
   # "CI verdict" is the one a merge needs. (Nor has a run started by another label, whose verdict is skipped, nor
-  # a run cancelled before its plan said its tier: that one's red verdict would sit on the head as a "CI verdict".)
+  # a cancelled run: a newer push replaced it, or a job ran out of time. Its verdict is skipped, named "no verdict
+  # (cancelled)", never a red "CI verdict" or "fast verdict" on a head nobody broke; and with no "CI verdict" of the
+  # head, the merge waits.)
   verdict:
-    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (needs.changes.outputs.tier == 'fast' && 'fast verdict') || (needs.changes.outputs.tier == 'full' && 'CI verdict') || 'no verdict (stopped before the plan)' }}
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (contains(needs.*.result, 'cancelled') && 'no verdict (cancelled)') || (needs.changes.outputs.tier == 'fast' && 'fast verdict') || (needs.changes.outputs.tier == 'full' && 'CI verdict') || 'no verdict (stopped before the plan)' }}
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && !contains(needs.*.result, 'cancelled')
     needs: [changes, lint, guard, harness, history, unit, compose, go, go-proof, site, suslik, setup, install, image]
     runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     timeout-minutes: 5
