@@ -23,13 +23,17 @@ A change is checked three times, each tier slower and wider than the one before:
    on runners kept for it). Lint with shellcheck and actionlint, the publish guards, gitleaks on
    the new commits, and the unit tests of the paths the push changed, on Python 3.12: at most four
    shards, or all eight when a push changes what every test loads (`tests/conftest.py`, the locks).
-   Nothing that needs Docker, Lean or a browser.
+   `make compose` (seconds) when the stack changes; nothing else that needs Docker, Lean or a
+   browser.
 3. **The full tier, check "CI verdict"**: everything the change needs (every shard, Python 3.11
    too when the locks change, compose, Go, the images, the setup page's gate build and browsers,
    the landing page, the install). It runs when the pull request is given the label `full-ci` or
-   marked ready for review, and on every push to `main` and `experimental`. A push to the pull
-   request takes the label off again, so add it after your last push. A merge waits for a green
-   **CI verdict** of the head: `gh pr merge --squash --match-head-commit <sha>`.
+   marked ready for review, and on every push to `main` and `experimental`; it runs beside the
+   push's fast run, never cancelling it. A later push cancels both tiers' runs of the heads before
+   it and takes the label off again, unless the label was put on with the push (within a minute
+   before it, or after it). A merge waits for a green **CI verdict** of the head:
+   `gh pr merge --squash --match-head-commit <sha>`. A cancelled run has no verdict ("no verdict
+   (cancelled)"), never a red one.
 
 `scripts/ci-local --plan` prints what it would run, and `--json` the report as JSON.
 
