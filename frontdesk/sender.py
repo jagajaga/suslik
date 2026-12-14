@@ -854,7 +854,7 @@ def publish_summary(circles_dir: str, signer: str, priv, st, ledger: Ledger, day
     """Write the day's summary to digest/summary/<day_start_ms>.cbor: dCBOR({obj, sig, by, sealed}), where `sealed`
     = seal(audit_pub, "digest", dCBOR(auto_summary(...))) to the newest effective audit key and `obj` =
     {v, k: "summary", from, to, count, sealed_sha256} signed with kind `digest` (PROTOCOL.md §9). Returns the path."""
-    import digest as DG                      # digest imports this module
+    import desk_digest as DG                      # desk_digest imports this module
     data = auto_summary(ledger, day_start_ms)
     sealed = P.seal(DG.audit_pub(st, day_start_ms + DAY_MS), "digest", P.dcbor(data))
     obj = {"v": P.VERSION, "k": "summary", "from": data["from"], "to": data["to"], "count": len(data["sent"]),

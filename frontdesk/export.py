@@ -35,8 +35,8 @@ import sys
 import canonical as CN
 import chains as CH
 import compkey
-import digest as DG
-import people as PE
+import desk_digest as DG
+import desk_people as PE
 import proto as P
 import reader as RD
 import render as R

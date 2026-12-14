@@ -10,7 +10,7 @@ import pytest
 
 import chains as CH
 import export as EX
-import people as PE
+import desk_people as PE
 import proto as P
 import reader as RD
 import sender as S

@@ -10,7 +10,7 @@ import pytest
 
 import chains as CH
 import daysign as DS
-import digest as DG
+import desk_digest as DG
 import proto as P
 import reader as RD
 import sender as S

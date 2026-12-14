@@ -7,7 +7,7 @@ envelope is the owner's, op `draft.check`, with one `text` leaf whose sha256 is 
 
 - **accepts only** texts an approver signed (valid at the head he signed against and now), so desk-core cannot use it
   to look anything up: anything else gets no verdict at all;
-- **detects other people** by the registry's folded names and the graph's person nodes (frontdesk/people.py);
+- **detects other people** by the registry's folded names and the graph's person nodes (frontdesk/desk_people.py);
 - **scores overlap** with the owner's own data: the body's word 3-grams that hold at least two rare words (words not
   common in his notes, by graph-tools/lexicon.py's CorpusStats, so no word list) are looked up in his labelled facts,
   his vault notes and his calendar entries. An item sharing at least TOUCH_MIN such 3-grams is touched;
@@ -31,8 +31,8 @@ import sys
 import canonical as CN
 import chains as CH
 import compkey
-import digest as DG
-import people as PE
+import desk_digest as DG
+import desk_people as PE
 import proto as P
 import reader as RD
 

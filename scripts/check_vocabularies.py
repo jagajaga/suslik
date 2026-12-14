@@ -88,7 +88,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/daysign.py", "changes_state.out"): "the day signer's own field names for what it reads from the changes chain",
     ("frontdesk/daysign.py", "event_sha"): "a wire format's field names: what an event's seen hash covers (PROTOCOL.md §9)",
     ("frontdesk/daysign.py", "Interval.__slots__"): "a class's attribute names",
-    ("frontdesk/digest.py", "KINDS"): "protocol ids: the kinds of digest question (PROTOCOL.md §9)",
+    ("frontdesk/desk_digest.py", "KINDS"): "protocol ids: the kinds of digest question (PROTOCOL.md §9)",
     ("frontdesk/render.py", "INTENTS"): "protocol ids: the parser's closed intent schema (docs/CIRCLES.md §6.3)",
     ("frontdesk/sender.py", "ROW_SIGNER"): "protocol ids: which component signs which row kind (frontdesk/PROTOCOL.md §9)",
     ("frontdesk/sender.py", "PART_KEYS"): "a wire format's field names: a part of the parse (§6.3)",

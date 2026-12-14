@@ -516,7 +516,7 @@ def flag_requests(circles_dir: str) -> list[tuple[str, str, str]]:
 def run(circles_dir: str, now: int | None = None, cal_dir: str | None = None, labels_dir: str | None = None,
         state_dir: str | None = None) -> dict:
     """One run: verify, compute, sign, write. Returns counts (no names, no dates)."""
-    import digest as DG
+    import desk_digest as DG
     now = now or RD.now_ms()
     cal_dir = cal_dir or os.path.join(circles_dir, "calendar")
     labels_dir = labels_dir or os.path.join(circles_dir, "labels")
