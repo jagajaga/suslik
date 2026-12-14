@@ -239,6 +239,46 @@ def test_every_named_container_of_a_workflow_is_removed_by_name_however_the_job_
     assert seen == set(ALWAYS_REMOVED)
 
 
+# The Go builds run in the foreground with --rm from scripts, not from a workflow line. A job killed at its time limit
+# kills the docker client, not the container, and --rm never fires: on 14 Dec four go jobs cancelled at 20 minutes
+# left their builds running on every core of the box, and the box's other jobs timed out. So in CI each is named by
+# its job, and every job that starts one removes it by that name in an always() step.
+SCRIPT_CONTAINERS = {
+    # the script, the start of its name, what in a job's step runs it
+    "scripts/dev": ("go-check", re.compile(r"\bmake go(?![\w-])")),
+    "telegram-backup/tools/release-build.sh": ("go-build", re.compile(r"\bmake go-proof\b|release-build\.sh")),
+}
+
+
+def test_a_go_build_is_removed_by_name_however_its_job_ends():
+    for script, (prefix, runs_it) in SCRIPT_CONTAINERS.items():
+        with open(os.path.join(ROOT, script), encoding="utf-8") as f:
+            text = f.read()
+        if script == "scripts/dev":
+            text = re.search(r"^cmd_go\(\) \{$.*?^\}$", text, re.S | re.M).group(0)
+        runs = [c for c in _commands(text) if re.search(r"\bdocker run\b", c.split("#", 1)[0])]
+        assert runs, script
+        job_part = "-${GITHUB_JOB:-job}" if prefix == "go-build" else ""
+        for c in runs:
+            assert f'${{GITHUB_RUN_ID:+--init --name "{prefix}{job_part}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"}}' in c, \
+                (script, c.strip())
+        callers = set()
+        for name in NAMES:
+            for job, spec in _load(name)["jobs"].items():
+                steps = spec.get("steps", [])
+                starts = [i for i, st in enumerate(steps) if runs_it.search(st.get("run", ""))]
+                if not starts:
+                    continue
+                callers.add((name, job))
+                want = f'{HELPER} remove-own "{prefix}{"-" + job if job_part else ""}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'
+                later = [st for st in steps[starts[-1] + 1:] if st.get("if") == "always()" and st.get("run", "").strip() == want]
+                assert later and all(0 < st.get("timeout-minutes", 0) <= 10 for st in later), (script, name, job, want)
+        assert callers, script
+    assert {(n, j) for n in NAMES for j, sp in _load(n)["jobs"].items()
+            if any(SCRIPT_CONTAINERS["telegram-backup/tools/release-build.sh"][1].search(st.get("run", ""))
+                   for st in sp.get("steps", []))} == {("test.yml", "go-proof"), ("release-draft.yml", "tools")}
+
+
 def test_only_the_helper_and_the_install_test_remove_a_volume_and_only_by_its_exact_name():
     # the e2e test's messages (say "...") and the commands its proxy must refuse (deny "..." "...") run nothing here
     said = re.compile(r'\b(?:say|deny)\s+"[^"]*"(?:\s+"[^"]*")?')
