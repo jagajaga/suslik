@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# federation and fed-signer (docs/CIRCLES.md §10, §13): one codebase, two binaries, one image; compose runs each
+# with its own user, networks and volumes. The builder is the pinned Rust toolchain; the runtime has no shell.
+FROM rust:1.100.1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY proto proto
+COPY signer signer
+COPY server server
+# --locked: exactly the crates Cargo.lock names (openmls =0.9.2 and its release's crates, see Cargo.toml)
+RUN cargo build --release --locked --bin federation --bin fed-signer \
+ && install -D -m 0755 target/release/federation /out/federation \
+ && install -D -m 0755 target/release/fed-signer /out/fed-signer
+
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+COPY --from=build /out/ /usr/local/bin/
+USER 65532:65532
+EXPOSE 8460 8461
+ENTRYPOINT ["/usr/local/bin/federation"]
+HEALTHCHECK --interval=20s --timeout=4s --retries=4 --start-period=30s CMD ["/usr/local/bin/federation", "--check"]

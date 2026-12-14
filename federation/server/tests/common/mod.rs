@@ -45,9 +45,8 @@ impl Side {
         let fp = s.fp();
         chains.append("askers", "root.pin", &fp, json!({}));
         // first start: the readers find no marks, then the owner's app accepts the heads
-        for reader in ["federation", "fed-signer"] {
-            let _ = suslik_fedproto::chains::load(&dir.join("circles"), reader);
-        }
+        let _ = suslik_fedproto::chains::load(&dir.join("circles"), "federation");
+        let _ = suslik_fedproto::chains::load_marked(&dir.join("circles"), Some(&dir.join("signer/marks")), "fed-signer");
         std::thread::sleep(std::time::Duration::from_millis(3));
         chains.accept_heads();
         Self { name, dir, chains, signer: LocalSigner(Mutex::new(s)), fp, endpoint }

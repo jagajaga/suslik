@@ -214,6 +214,7 @@ async fn a_restored_backup_is_quarantined_and_rejoins_with_both_owners() {
     std::fs::remove_dir_all(b.side.dir.join("mls-secrets")).unwrap();
     std::fs::remove_dir_all(b.side.dir.join("tip")).unwrap();
     std::fs::remove_dir_all(b.side.dir.join("circles/marks")).unwrap();
+    std::fs::remove_dir_all(b.side.dir.join("signer/marks")).unwrap();
     b.restart(&net);
     assert_eq!(b.fed.start_check().unwrap(), 1, "the group is quarantined");
     // nothing is sent from a quarantined group

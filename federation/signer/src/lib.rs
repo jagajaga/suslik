@@ -39,8 +39,9 @@ fn no<T>(why: impl Into<String>) -> Result<T, Refusal> {
 }
 
 pub struct Config {
+    /// its own volume: the plain root key, its ledger, and its marks (never backed up)
     pub key_dir: PathBuf,
-    /// DATA_DIR/circles, read-only except marks/fed-signer/ (its own high-water marks)
+    /// DATA_DIR/circles, read-only
     pub circles_dir: PathBuf,
     pub endpoint: String,
 }
@@ -108,7 +109,7 @@ impl Signer {
             Err(e) => return Err(e),
         };
         // read the chains once at start, so a missing mark (a restore) is noticed now: only a later heads.accept counts
-        let _ = chains::load(&cfg.circles_dir, "fed-signer");
+        let _ = chains::load_marked(&cfg.circles_dir, Some(&cfg.key_dir.join("marks")), "fed-signer");
         let ledger = match std::fs::read(cfg.key_dir.join("ledger.json")) {
             Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other)?,
             Err(_) => Ledger::default(),
@@ -130,7 +131,7 @@ impl Signer {
     }
 
     fn chains(&self) -> Result<chains::State, Refusal> {
-        chains::load(&self.cfg.circles_dir, "fed-signer").map_err(|e| Refusal(e.to_string()))
+        chains::load_marked(&self.cfg.circles_dir, Some(&self.cfg.key_dir.join("marks")), "fed-signer").map_err(|e| Refusal(e.to_string()))
     }
 
 

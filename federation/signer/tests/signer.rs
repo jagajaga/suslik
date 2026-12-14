@@ -38,7 +38,8 @@ fn kit() -> Kit {
 
 /// A first start: the reader finds no marks, then the owner's app accepts the heads.
 fn first_run(circles: &std::path::Path, w: &mut Writer, reader: &str) {
-    let _ = suslik_fedproto::chains::load(circles, reader);
+    let marks = circles.parent().unwrap().join("key/marks");
+    let _ = suslik_fedproto::chains::load_marked(circles, Some(&marks), reader);
     std::thread::sleep(std::time::Duration::from_millis(3));
     w.accept_heads();
 }
@@ -157,7 +158,7 @@ fn after_a_restore_only_approvals_at_the_current_heads_count() {
     let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
     k.s.handle(&leaf_req(&[1; 32], a)).unwrap();
     // the marks vanish (a restore): nothing is signed until the owner's app accepts the heads again
-    std::fs::remove_dir_all(k.dir.join("circles/marks")).unwrap();
+    std::fs::remove_dir_all(k.dir.join("key/marks")).unwrap();
     let before = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
     assert!(refused(k.s.handle(&leaf_req(&[2; 32], before))).contains("heads.accept"));
     // an old heads.accept (from the first run) does not count; a new one does
@@ -173,6 +174,7 @@ fn a_chain_rolled_back_behind_the_signers_mark_stops_it() {
     let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
     k.s.handle(&leaf_req(&[1; 32], a)).unwrap();
     std::fs::remove_file(k.dir.join("circles/log/askers/0000000002.cbor")).unwrap();
+    assert!(k.dir.join("key/marks/askers.json").exists(), "fed-signer keeps its marks on its own volume");
     let b = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
     assert!(refused(k.s.handle(&leaf_req(&[2; 32], b))).contains("behind"));
 }

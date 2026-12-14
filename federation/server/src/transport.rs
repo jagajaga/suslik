@@ -45,8 +45,22 @@ pub struct Egress {
 impl Egress {
     /// `proxy` is desk-egress (`http://desk-egress:3128`), `token` federation's bearer there.
     pub fn new(proxy: &str, token: &str) -> Result<Self, Error> {
+        Self::build(proxy, token, None)
+    }
+
+    /// The same, also trusting one extra root (the two-stack CI test's local CA; the stack never sets it).
+    pub fn with_extra_ca(proxy: &str, token: &str, ca_pem_file: &str) -> Result<Self, Error> {
+        let pem = std::fs::read(ca_pem_file).map_err(|e| Error::Net(e.to_string()))?;
+        Self::build(proxy, token, Some(reqwest::Certificate::from_pem(&pem).map_err(|e| Error::Net(e.to_string()))?))
+    }
+
+    fn build(proxy: &str, token: &str, ca: Option<reqwest::Certificate>) -> Result<Self, Error> {
         let p = reqwest::Proxy::all(proxy).map_err(|e| Error::Net(e.to_string()))?.basic_auth("federation", token);
-        let client = reqwest::Client::builder()
+        let mut b = reqwest::Client::builder();
+        if let Some(c) = ca {
+            b = b.add_root_certificate(c);
+        }
+        let client = b
             .proxy(p)
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())

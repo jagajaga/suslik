@@ -450,7 +450,12 @@ fn derive_peers(st: &mut State) {
 /// a `heads.accept` in `release` after the moment this reader found its marks missing, naming heads every chain has;
 /// until then the chains stay "missing" and no mark is written.
 pub fn check_marks(circles_dir: &Path, reader: &str, st: &mut State, write: bool) -> Result<(), ChainError> {
-    let d: PathBuf = circles_dir.join("marks").join(reader);
+    check_marks_in(&circles_dir.join("marks").join(reader), reader, st, write)
+}
+
+/// The same, with this reader's marks in a directory of its own (fed-signer keeps them on its own volume).
+pub fn check_marks_in(d: &Path, reader: &str, st: &mut State, write: bool) -> Result<(), ChainError> {
+    let d: PathBuf = d.to_path_buf();
     let restored = d.join("restored.json");
     let any_missing = CHAINS.iter().any(|c| !d.join(format!("{c}.json")).exists());
     let accepted = if any_missing {
@@ -521,6 +526,16 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 pub fn load(circles_dir: &Path, reader: &str) -> Result<State, ChainError> {
     let mut st = verify(circles_dir)?;
     check_marks(circles_dir, reader, &mut st, true)?;
+    Ok(st)
+}
+
+/// verify + check_marks with the marks in `marks_dir` (None: DATA_DIR/circles/marks/<reader>).
+pub fn load_marked(circles_dir: &Path, marks_dir: Option<&Path>, reader: &str) -> Result<State, ChainError> {
+    let mut st = verify(circles_dir)?;
+    match marks_dir {
+        Some(m) => check_marks_in(m, reader, &mut st, true)?,
+        None => check_marks(circles_dir, reader, &mut st, true)?,
+    }
     Ok(st)
 }
 

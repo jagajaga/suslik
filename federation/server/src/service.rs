@@ -27,6 +27,8 @@ use suslik_fedproto::labels;
 pub struct Config {
     pub endpoint: String,
     pub circles_dir: PathBuf,
+    /// this reader's marks (never backed up); None: DATA_DIR/circles/marks/federation
+    pub marks_dir: Option<PathBuf>,
     pub tip_path: PathBuf,
     pub ask_ttl_s: u64,
     /// holding reply: base and jitter (§7.1 step 2: 2 s plus up to 1 s)
@@ -45,6 +47,7 @@ impl Config {
         Self {
             endpoint: endpoint.into(),
             circles_dir,
+            marks_dir: None,
             tip_path,
             ask_ttl_s: 7 * 86400,
             held_ms: (2000, 1000),
@@ -136,7 +139,7 @@ impl Fed {
     /// The chains, replayed by this reader. After a restore (or at a first start) its marks are missing, and it acts on
     /// nothing until the owner's app has accepted the current heads.
     fn chains(&self) -> Result<chains::State, Error> {
-        let st = chains::load(&self.cfg.circles_dir, "federation").map_err(|e| Error::Refused(e.to_string()))?;
+        let st = chains::load_marked(&self.cfg.circles_dir, self.cfg.marks_dir.as_deref(), "federation").map_err(|e| Error::Refused(e.to_string()))?;
         if st.marks_missing() {
             return Err(Error::Refused("restored or first start: the owner's app must accept the current heads first".into()));
         }
@@ -161,7 +164,7 @@ impl Fed {
     /// every group is quarantined. Otherwise every active group sends again only after a fresh Update.
     pub fn start_check(&self) -> Result<usize, Error> {
         // read the chains once at start, so a missing mark is noticed now: only a later heads.accept counts
-        let _ = chains::load(&self.cfg.circles_dir, "federation");
+        let _ = chains::load_marked(&self.cfg.circles_dir, self.cfg.marks_dir.as_deref(), "federation");
         let db = self.db.lock().map_err(|_| Error::Store("poisoned".into()))?;
         let tip: serde_json::Map<String, Value> = std::fs::read(&self.cfg.tip_path)
             .ok()
