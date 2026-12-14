@@ -442,6 +442,7 @@ test('a pasted token is checked by itself', async ({ page, mocks }) => {
 });
 
 test('delete in a new tab, then a new server can be created', async ({ page, mocks }) => {
+  test.slow(); // two whole servers' worth of steps: WebKit on the loaded box took over 2 minutes (14 Dec)
   const m = await hetznerCreated(page, mocks, { statuses: [status(['running'])] });
   await inNewTab(page);
   await page.getByTestId('cloud-token').fill(HZ_TOKEN);
