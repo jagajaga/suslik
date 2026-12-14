@@ -1270,11 +1270,14 @@ def test_the_card_and_digest_words_read_as_agreed():
     assert [apps[lang]["ready.first_ask"] for lang in ("en", "ru")] == [
         "First question: check it before it goes", "Первый вопрос: проверьте перед отправкой"]
     assert [core[lang][k] for lang in ("en", "ru") for k in ("line.device.copied", "asker.other_signed_in",
-                                                             "asker.sign_out")] == [
+                                                             "asker.sign_out", "asker.heading_invite",
+                                                             "asker.heading_signin")] == [
         "Sign-in refused: this passkey may have been copied",
         "This device is signed in to another invite. Sign out first to use this link.", "Sign out",
+        "You're invited to ask questions here.", "Sign in to ask questions.",
         "Вход отклонён: возможно, этот ключ доступа скопирован",
-        "На этом устройстве уже открыто другое приглашение. Чтобы открыть эту ссылку, сначала выйдите.", "Выйти"]
+        "На этом устройстве уже открыто другое приглашение. Чтобы открыть эту ссылку, сначала выйдите.", "Выйти",
+        "Вас пригласили задавать здесь вопросы.", "Войдите, чтобы задать вопрос."]
 
 
 def test_no_automatic_answer_goes_to_a_suspended_asker(kit):
