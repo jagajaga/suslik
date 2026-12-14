@@ -811,6 +811,27 @@ def docker_server_version(run=subprocess.run) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def circles_on(get, modules) -> bool:
+    """The front desk runs here: module circles, or an experimental instance's deliberate
+    COMPOSE_PROFILES=experimental-circles, which scripts/stack honours only where EXPERIMENTAL_OF_DATA_DIR is set and
+    reads as it does (commas, spaces or both)."""
+    if "circles" in modules:
+        return True
+    profiles = (get("COMPOSE_PROFILES", "") or "").replace(",", " ").split()
+    return bool(get("EXPERIMENTAL_OF_DATA_DIR", "")) and "experimental-circles" in profiles
+
+
+def front_desk(get, modules, docker_version=docker_server_version) -> tuple[list[str], list[str]]:
+    """(why it may not run, the directories made): the circles refusals, then make_desk_dirs, whichever way the front
+    desk came on (circles_on). Off: ([], []), and Docker is not asked."""
+    if not circles_on(get, modules):
+        return [], []
+    refused = circles_refusals(get, set(modules) | {"circles"}, docker_version())
+    if refused:
+        return refused, []
+    return [], make_desk_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
+
+
 def make_circles_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     """`<DATA_DIR>/circles` (docs/CIRCLES.md §4): one writer per directory, made here before Docker makes them as root.
     core/ (700) and defs/ are the gateway's, labels/ the labelling job's, bearer/ holds the token graph-tools's
@@ -1074,14 +1095,14 @@ def main(argv: list[str]) -> int:
                         int(get("PUID") or 1000), int(get("PGID") or 1000), home=os.path.join(get("DATA_DIR"), "home"))
     # circles: the gateway's store and definitions, the labelling job's labels, graph-tools's bearer (make_circles_dirs)
     make_circles_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
-    # the front desk (module circles): refused where it may not run, else its directories, keys and bearers
-    refused = circles_refusals(get, modules, docker_server_version() if "circles" in modules else "")
+    # the front desk (module circles, or an experimental instance's experimental-circles profile): refused where it may
+    # not run, else its directories, keys and bearers
+    refused, made = front_desk(get, modules)
     if refused:
         for why in refused:
             print(f"stack-init: {why}", file=sys.stderr)
         return 1
-    if "circles" in modules:
-        made = make_desk_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
+    if made:
         print(f"circles: {len(made)} front-desk directories and their bearers in place")
     moved = make_roster_dir(os.path.join(get("DATA_DIR"), "home", ".local", "state", "suslik"),
                             int(get("PUID") or 1000), int(get("PGID") or 1000), ROOT)

@@ -2043,6 +2043,38 @@ def test_circles_refuses_where_it_may_not_run():
         assert bool(init.circles_refusals(get(good), {"suslik", "circles"}, v)) is not ok, v
 
 
+@pytest.mark.parametrize("way", ["module", "experimental profile"])
+def test_the_circles_refusals_and_the_bearers_come_whichever_way_the_front_desk_comes_on(tmp_path, monkeypatch, way):
+    """Review 8 on #131: an experimental instance switches the front desk on with COMPOSE_PROFILES=experimental-circles,
+    not MODULES. It gets the same refusals (the Docker DNS floor, Google actions) and the same bearers."""
+    me = os.getuid() or 1000
+    monkeypatch.setattr(init.os, "getuid", lambda: me)                       # not root: never chown in a test
+    good = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "off", "DATA_DIR": str(tmp_path)}
+    on = ({"MODULES": "suslik,circles"} if way == "module" else
+          {"MODULES": "suslik", "EXPERIMENTAL_OF_DATA_DIR": str(tmp_path / "main"),
+           "COMPOSE_PROFILES": "experimental-gamma, experimental-circles"})
+    modules = lambda d: {m for m in d.get("MODULES", "").split(",") if m}  # noqa: E731
+    get = lambda d: lambda k, default="": d.get(k, default)                  # noqa: E731
+    asked = []
+    docker = lambda v: lambda: asked.append(v) or v                         # noqa: E731
+    s = {**good, **on}
+    refused, made = init.front_desk(get(s), modules(s), docker("23.0.10"))
+    assert refused and "CVE-2024-29018" in refused[0] and made == [] and asked == ["23.0.10"]
+    refused, _ = init.front_desk(get({**s, "GATEWAY_GOOGLE_ACTIONS": "on"}), modules(s), docker("27.3.1"))
+    assert any("GATEWAY_GOOGLE_ACTIONS" in r for r in refused)
+    refused, made = init.front_desk(get(s), modules(s), docker("27.3.1"))
+    assert refused == [] and made
+    assert all((tmp_path / "circles" / "keys" / b / "bearer").is_file() for b in init.CIRCLES_BEARERS)
+    # off, either way: nothing refused, nothing made, Docker not asked
+    asked.clear()
+    for off in ({"MODULES": "suslik"}, {"MODULES": "suslik", "COMPOSE_PROFILES": "experimental-circles"},
+                {"MODULES": "suslik", "EXPERIMENTAL_OF_DATA_DIR": "/srv/main", "COMPOSE_PROFILES": "circles,jobs"}):
+        assert init.front_desk(get({**good, **off}), modules(off), docker("23.0.10")) == ([], []), off
+    assert asked == []
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert "\n    refused, made = front_desk(get, modules)\n    if refused:\n" in src[src.index("def main("):]
+
+
 def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(tmp_path):
     piece = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
     for name in DESK_SERVICES:
