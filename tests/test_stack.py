@@ -1859,8 +1859,11 @@ def test_the_asker_site_comes_with_circles_and_a_name_and_forces_its_headers():
     assert "http://ask.example.org {" in ext.splitlines()
     with pytest.raises(ValueError):
         _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": "203-0-113-7.sslip.io"})
-    with pytest.raises(ValueError):
-        _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": "a b"})
+    # what desk-gate refuses to start with, the edge refuses to serve (frontdesk/gate.py HOST_RE): nothing normalised
+    for bad in ("a b", "https://ask.example.org", "ask.example.org:443", "ask.example.org/v1", "Ask.Example.Org",
+                "ask.example.org."):
+        with pytest.raises(ValueError):
+            _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": bad})
 
 
 def test_an_experimental_edge_serves_the_same_asker_routes():

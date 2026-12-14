@@ -71,6 +71,9 @@ NARROW_OPS = frozenset({"asker.revoke", "approver.revoke", "auto_switch.set", "s
 LANG_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}")
 TZ_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}")
 ID_RE = re.compile(r"[A-Za-z0-9_\-:.]{1,80}")
+# The asker host (ASKER_PUBLIC_NAME): a bare DNS name of two labels or more, lowercase. No scheme, port, path or
+# trailing dot: it is the passkeys' RP ID exactly, and the origin is https:// and it, nothing else.
+HOST_RE = re.compile(r"(?=.{1,253}\Z)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+\Z")
 
 
 def now_s() -> float:
@@ -106,11 +109,12 @@ class Config:
                     return f.read().strip()
             except OSError:
                 return ""
-        host = env.get("DESK_ASKER_HOST", "").strip().lower().rstrip(".")
+        host = env.get("DESK_ASKER_HOST", "").strip()
+        host = host if HOST_RE.match(host) else ""
         return cls(circles_dir=env.get("CIRCLES_DIR", "/circles"),
                    queue_dir=env.get("DESK_QUEUE_DIR", "/circles/queue"),
                    key_dir=env.get("DESK_KEY_DIR", "/circles/keys/desk-gate"),
-                   rp_id=host, origin=env.get("DESK_ASKER_ORIGIN") or (f"https://{host}" if host else ""),
+                   rp_id=host, origin=f"https://{host}" if host else "",
                    core_url=env.get("DESK_CORE_URL", ""), core_bearer=read(env.get("DESK_CORE_BEARER_FILE", "")),
                    egress=env.get("DESK_EGRESS", ""), egress_bearer=read(env.get("DESK_EGRESS_BEARER_FILE", "")),
                    push_hosts=[h for h in env.get("DESK_PUSH_HOSTS", "").replace(",", " ").split() if h],
@@ -1244,14 +1248,27 @@ def healthy(queue_dir: str) -> int:
         return 1
 
 
+def asker_host_problem(env=os.environ) -> str:
+    """Why the asker host cannot be served, or "": none set, or not a bare host name."""
+    host = env.get("DESK_ASKER_HOST", "").strip()
+    if not host:
+        return "no asker host set (ASKER_PUBLIC_NAME): desk-gate does not start without one"
+    if not HOST_RE.match(host):
+        return ("the asker host (ASKER_PUBLIC_NAME) is not a bare host name (lowercase letters, digits, dots and "
+                "hyphens; no scheme, port or path): desk-gate does not start")
+    return ""
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    problem = asker_host_problem()
+    if problem:                                        # the healthcheck (--check) fails the same way
+        log(problem)
+        return 2
     cfg = Config.from_env()
     if argv[:1] == ["--check"]:
         return healthy(cfg.queue_dir)
     g = Gate(cfg)
-    if not cfg.rp_id:
-        log("no asker host set (ASKER_PUBLIC_NAME): every route answers 404 until it is")
     if SENDER is None:
         log("the senders' check (frontdesk/sender.py) is missing: no answer will leave")
     for t in workers(g):
