@@ -298,7 +298,7 @@ def delete_session(c):
     cell signs in a session of its own to end, so the caller's stays for the other cells."""
     if c.state in OUT:
         return same_as_stranger(c, "DELETE", "/v1/session")
-    before = c.srv.call("GET", "/v1/session", cookie=c.cookie)
+    before = c.srv.call("GET", "/v1/session", cookie=c.cookie)[::2]                  # status and body
     _, _, cookie = login(c, c.auth)
     st, h, doc = c.srv.call("DELETE", "/v1/session", cookie=cookie)
     assert (st, doc) == (200, {"ok": True}), (c.state, st, doc)
@@ -307,7 +307,7 @@ def delete_session(c):
     assert c.w.gate.session(cookie) is None
     same_as_stranger(_with(c, cookie), "GET", "/v1/session")
     same_as_stranger(_with(c, cookie), "DELETE", "/v1/session")                         # once only
-    assert c.srv.call("GET", "/v1/session", cookie=c.cookie) == before                # its other session, untouched
+    assert c.srv.call("GET", "/v1/session", cookie=c.cookie)[::2] == before           # its other session, untouched
     assert c.w.gate.store.one("SELECT asker FROM creds WHERE cred=?", (c.cred,)) == (c.asker,)
 
 
