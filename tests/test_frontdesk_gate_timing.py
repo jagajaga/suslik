@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Timing (the circles design, jagajaga/suslik#94, §16.3): the holding reply's latency and the page's states are the
 same for allowed, refused, over-budget, held, unconfirmed and unverified asks, and for an ask whose approved answer the
-senders' check refused and desk-core sent again (the refusal notice of PROTOCOL.md §12 goes to desk-core only). desk-gate knows none of these; what
-differs is what desk-core and the chains do around it, so each category is made of that: desk-core slow to take the
+senders' check refused and desk-core sent again (the refusal notice of PROTOCOL.md §12 goes to desk-core only), and for
+one whose answer passed at the fetch and was refused at its slot (taken back, the notice, sent again, refused again).
+desk-gate knows none of these; what differs is what desk-core and the chains do around it, so each category is made of that: desk-core slow to take the
 ask, down, closing it at once, the device pending or unknown. A two-sample (Kolmogorov-Smirnov) test compares each
 category's latencies with the allowed asks'.
 
@@ -24,7 +25,7 @@ import webauthn as W
 from gate_kit import ORIGIN, RP, World
 
 FULL = os.environ.get("GATE_TIMING_FULL") == "1"
-CATEGORIES = ("allowed", "refused", "over_budget", "held", "unconfirmed", "unverified", "reissued")
+CATEGORIES = ("allowed", "refused", "over_budget", "held", "unconfirmed", "unverified", "reissued", "slot")
 
 
 def ks(a: list[float], b: list[float]) -> float:
@@ -53,7 +54,7 @@ class CategoryCore:
 
     def __init__(self, w):
         self.w, self.got, self.items, self.lock = w, [], [], threading.Lock()
-        self.answers, self.notices, self.back_up = {}, [], False
+        self.answers, self.notices, self.back_up, self.slot = {}, [], False, set()
 
     def inbound(self, item):
         if item.get("type") == "refused":
@@ -63,10 +64,12 @@ class CategoryCore:
                     self.items.append(self.answers[item["ask"]])          # sent again, once, with "fresh rows"
             return True
         text = (item.get("ask") or {}).get("text", "")
-        if "[reissued]" in text:
+        if "[reissued]" in text or "[slot]" in text:
             to = {"channel": "link", "asker": item["asker"], "person": "pe_" + item["asker"][3:]}
             answer = self.w.answer(item["ask_id"], item["ask"], to=to)
             with self.lock:
+                if "[slot]" in text:
+                    self.slot.add(item["ask_id"])
                 self.answers[item["ask_id"]] = answer
                 self.items.append(answer)
         if "[over_budget]" in text:
@@ -99,8 +102,13 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
         monkeypatch.setattr(G, "JITTER_S", 0.04)
     monkeypatch.setattr(G, "RATE_MAX", 10 ** 6)
     monkeypatch.setattr(G, "QUEUE_CAP", 10 ** 6)
-    # the senders' check refuses every approved answer: older than the newest head, as after a day signer's run
-    w = World(tmp_path, sender=lambda item, state, ledger, now: {"ok": False, "code": "older_than_head"})
+    # the senders' check refuses every approved answer: older than the newest head, as after a day signer's run; the
+    # slot category's pass at the fetch and are stale at their slot (as past home midnight)
+    def sender(item, state, ledger, now):
+        if item.get("ask") not in core.slot:
+            return {"ok": False, "code": "older_than_head"}
+        return {"ok": True} if getattr(w.gate._snd, "recheck", None) is None else {"ok": False, "code": "stale"}
+    w = World(tmp_path, sender=sender)
     w.gate.core = core = CategoryCore(w)
     w.gate.stop.clear()
     workers = G.workers(w.gate)
@@ -153,15 +161,31 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
         for f in [pool.submit(one, *j) for j in jobs]:
             f.result()
     core.back_up = True                                    # desk-core steady again: the queue drains
+    t0 = w.clock.t
+
+    def notices(code):
+        return sum(x["code"] == code for x in core.notices)
+
+    def fetched():
+        return w.gate.store.one("SELECT COUNT(*) FROM pending")[0]
     deadline = time.monotonic() + 120
-    while len(core.notices) < 2 * n and time.monotonic() < deadline:  # each answer refused, sent again, refused
+    while (notices("older_than_head") < 2 * n or fetched() < n) and time.monotonic() < deadline:
+        time.sleep(0.05)                                   # each answer refused, sent again, refused; the slot's held
+    assert fetched() == n, "the slot category's answers did not pass at the fetch"
+    w.clock.t = t0 + G.SENT_FOR_S + 1                      # before their slots: to the page, like every other category
+    assert all(sorted({a["state"] for a in w.gate.asks({"asker": f"as_{c}"})}) == ["waiting"] for c in CATEGORIES)
+    while notices("stale") < 2 * n and time.monotonic() < deadline:
+        w.clock.t = max(w.clock.t, (w.gate.store.one("SELECT MAX(deliver_at) FROM asks")[0] or 0) + 1)
+        w.gate.tick()                                      # the slots: refused, taken back, the notice, sent again
         time.sleep(0.05)
     srv.shutdown()
     srv.server_close()
     w.gate.stop.set()
-    assert len(core.notices) == 2 * n and {x["code"] for x in core.notices} == {"older_than_head"}
+    assert notices("older_than_head") == 2 * n and notices("stale") == 2 * n
+    assert len(core.notices) == 4 * n
     assert {x["ask"] for x in core.notices} == set(core.answers)
-    assert w.gate.store.q("SELECT * FROM ledger") == []
+    assert w.gate.store.q("SELECT * FROM ledger") == [] and w.gate.store.q("SELECT * FROM pending") == []
+    assert w.gate.store.q("SELECT id FROM asks WHERE delivered=1") == []
 
     for cat in CATEGORIES:
         assert len(lat[cat]) == n and set(codes[cat]) == {(200, ("ask", "state"))}, cat
@@ -179,7 +203,6 @@ def test_the_holding_reply_and_the_states_do_not_depend_on_what_happens_to_the_a
             sess = {"asker": f"as_{cat}"}
             out[cat] = sorted({a["state"] for a in w.gate.asks(sess)})
         return out
-    t0 = w.clock.t
     for at, want in ((t0, ["sent"]), (t0 + G.SENT_FOR_S + 1, ["waiting"]),
                      (t0 + 7 * 86400 + G.SLOT_S + 1, ["closed"])):
         got = states(at)

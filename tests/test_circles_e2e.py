@@ -11,7 +11,9 @@ asker page gets it and checks it (stack/public/asker/lib.js, under node when the
      it sees for a "no": the same states at the same times;
   4. a day signer run that changes nothing, before the owner approves or before the gate fetches the approval (a
      restart), loses nothing: desk-core reads the flag at decision time, and on the gate's refusal notice sends the
-     same signed decision again with fresh rows.
+     same signed decision again with fresh rows;
+  5. at the slot everything is checked again: a slot past home midnight finds the rows stale, and the decision goes
+     again with the new day's; Stop all after the fetch keeps the answer from leaving.
 
 The release store is written by the real day signer and desk-export (frontdesk/daysign.py, frontdesk/export.py), and
 each round runs desk-core's own clock. Needs desk-core, the senders' check and the two writers; skipped without any of
@@ -24,6 +26,7 @@ import http.client
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import threading
@@ -73,6 +76,7 @@ class Front:
     def __init__(self, tmp):
         self.kit = Kit(tmp)
         self.desk = self.kit.desk
+        self.desk.llm = self._parse
         bearer = P.b64u(os.urandom(32))
         self.core_srv = H.serve(R.gate_router(self.desk), "127.0.0.1", 0, bearer, "desk-core")
         key_dir = os.path.join(str(tmp), "keys", "desk-gate")
@@ -235,6 +239,14 @@ class Front:
         (pub,) = self.gate.store.q("SELECT pub FROM creds")[0]
         return pub
 
+    def _parse(self, ask, signature):
+        """The parser stand-in, reading the day an ask names ("the 21st" is 20 to 21 January): asks about different
+        days are different ranges, so desk-core's repeat window (§7.6) does not hold one back as asked twice."""
+        m = re.search(r"the (\d+)(?:st|nd|rd|th)\b", (ask or {}).get("text") or "")
+        to = f"2027-01-{int(m.group(1)):02d}" if m else RANGE["to"]
+        self.kit.parse = {**self.kit.parse, "asks": [{**self.kit.parse["asks"][0], "range": {**RANGE, "to": to}}]}
+        return self.kit.llm(ask, signature)
+
     def ask(self, text):
         ask = {"text": text, "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
         s, c, _ = self.http("POST", "/v1/asks/options", {}, self.cookie)
@@ -298,7 +310,7 @@ def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     front.gate_round()                                     # to desk-core, parsed and drafted
     card, _ = front.kit.card(ask_id)
     assert card["parts"][0]["status"] == "draft" and card["device"] == "confirmed", card
-    (s, out), _ = front.kit.decide(front.kit.decision_leaves(ask_id))
+    (s, out), _ = front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms)
     assert s == 200 and out["results"][0]["state"] == "queued", out
     front.gate_round()                                     # the answer item, through the senders' real check
     row = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
@@ -307,6 +319,7 @@ def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     assert deliver_at * 1000 >= t0 + G.MIN_AFTER_ASK_S * 1000
     assert front.page_asks()[ask_id]["state"] in ("sent", "waiting")    # not before its slot
     front.at(int(deliver_at * 1000) + 1000)
+    front.gate.tick()                                      # the slot: checked again, on the chains as they are now
     item = front.page_asks()[ask_id]
     assert item["state"] == "answered" and item["answer"]["leaf"]["t"] == "decision.page"
     assert item["answer"]["body"]["text"] == card["body"]["text"]
@@ -342,15 +355,67 @@ def test_a_day_signer_run_that_changes_nothing_never_loses_an_approved_answer(fr
         "an approved answer was lost to a day signer run that changed nothing"
 
 
+def _approved_and_fetched(front: Front, text: str):
+    ask_id, _ = front.ask(text)
+    front.gate_round()
+    (s, out), _ = front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms)
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    front.gate.push_inbound()
+    front.gate.poll_outbound(wait_s=0)
+    row = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
+    assert row[0] == 1, "the gate refused the approved answer at its fetch"
+    return ask_id, row[1]
+
+
+def test_an_answer_whose_slot_falls_past_home_midnight_is_refused_stale_and_sent_again(front):
+    """The day signer's rows last until home midnight (their not_after); a slot after it finds them stale, the gate
+    takes the answer back and tells desk-core, which sends the same signed decision with the new day's rows."""
+    _registered(front)
+    midnight = int(dt.datetime(2027, 1, 16, tzinfo=dt.timezone.utc).timestamp() * 1000)
+    front.at(midnight - 8 * 60_000)                         # 23:52: the slot is at least 10 minutes on
+    front.release_store()
+    ask_id, deliver_at = _approved_and_fetched(front, "Is Alex free on the 21st?")
+    assert deliver_at * 1000 > midnight
+    front.at(int(deliver_at * 1000) + 1000)
+    front.gate.tick()
+    assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
+    assert front.page_asks()[ask_id]["state"] == "waiting"
+    assert [json.loads(i)["code"] for (k, i) in front.gate.store.q("SELECT kind, item FROM inbound")
+            if k == "refused"] == ["stale"]
+    front.release_store()                                  # the day signer's first run of the new day
+    front.gate_round()                                     # the notice, the decision sent again, fetched
+    again = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
+    assert again[0] == 1, "the decision sent again was refused (a replay of its own first fetch?)"
+    front.at(int(again[1] * 1000) + 1000)
+    front.gate.tick()
+    assert front.page_asks()[ask_id]["state"] == "answered"
+
+
+def test_stop_all_after_the_gate_fetched_an_answer_keeps_it_from_leaving(front):
+    _registered(front)
+    ask_id, deliver_at = _approved_and_fetched(front, "Is Alex free on the 21st?")
+    leaf = front.kit.owner.change("release", "stop.all", "stop", {"on": True})
+    signed = front.kit.owner.sign("stop.all", [leaf], ts=front.now_ms)
+    status, doc, _ = front.http("POST", "/v1/narrow", {"signed": signed})     # the owner's app, on the direct path
+    assert status == 202 and doc["applied"] == 1, doc
+    front.at(int(deliver_at * 1000) + 1000)
+    front.gate.tick()
+    assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
+    assert not front.gate.store.q("SELECT * FROM ledger WHERE ask=?", (ask_id,))
+    assert front.page_asks()[ask_id]["state"] == "waiting"
+
+
 def _released_once(front: Front):
     """A first ask the owner approves: the person's first answer is never automatic (§19 phase 3)."""
     ask_id, _ = front.ask("Is Alex free on the 20th?")
     front.gate_round()
-    front.kit.decide(front.kit.decision_leaves(ask_id))
+    front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms)
     front.gate_round()
     deliver_at = front.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
     assert deliver_at, "the first, approved answer did not leave"
     front.at(int(deliver_at * 1000) + 1000)
+    front.gate.tick()
+    assert front.gate.store.one("SELECT 1 FROM ledger WHERE ask=?", (ask_id,)), "it was held back at its slot"
 
 
 def _next_release_moment(front: Front) -> int:

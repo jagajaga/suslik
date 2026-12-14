@@ -135,6 +135,7 @@ class Stand(G.Handler):
                 row["body"]["text"] = "Free all week, come over."
                 w.gate.store.q("UPDATE asks SET answer=? WHERE id=?", (json.dumps(row), ask_id))
             w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] + 1
+            w.gate.tick()                                    # the slot: the gate checks it again and lets it out
         elif what == "auto":
             ask_id, ask, received = w.gate.store.one("SELECT id, ask, received FROM asks WHERE delivered=0 "
                                                      "ORDER BY received DESC")
@@ -162,6 +163,7 @@ class Stand(G.Handler):
             out = {"answer": answer, "ask_sha256": h}
         elif what == "advance":
             w.clock.t += float(body.get("seconds", 0))
+            w.gate.tick()
         elif what == "words":
             w.owner.commit("release", "wording.set", "wording:en",
                            {"lang": "en", "templates": {"holding": "Thanks, {owner} will see this soon."}})
@@ -188,9 +190,10 @@ class Stand(G.Handler):
         sender, w.gate.sender = w.gate.sender, AutoYes(body=text)
         try:
             w.gate.accept_auto(w.auto(ask_id, [type(self).switch], at, ask_sha256=parse_for or h, **extra))
+            w.clock.t = at / 1000 + 1
+            w.gate.tick()                                    # the release moment: checked again, then out
         finally:
             w.gate.sender = sender
-        w.clock.t = at / 1000 + 1
         return json.loads(w.gate.store.one("SELECT answer FROM asks WHERE id=?", (ask_id,))[0])
 
     def _reply(self, out: dict):
