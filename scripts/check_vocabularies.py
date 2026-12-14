@@ -511,7 +511,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("stack/public/asker/lib.js", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §12)",
     ("stack/public/asker/app.js", "fmtDate"): "Intl.DateTimeFormat's own option names and values",
     ("stack/public/asker/app.js", "PANELS"): "the page's own element ids",
-    ("stack/public/asker/sw.js", "TEXT"): "interface text shown to the user (i18n output): the notification's title",
+    ("stack/public/asker/sw.js", "TEXT"): "interface text shown to the user (i18n output): the notice's title and text, generated from frontdesk/core_words.json",
     ("stack/public/asker/words.js", "WORDS"): "interface text shown to the user (i18n output): the asker page's words",
 }
 

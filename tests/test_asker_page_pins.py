@@ -5,7 +5,8 @@ date. A browser refuses a file whose pin is stale, and the page then never start
 case below changes one file in a copy of the page and expects the check to fail.
 
 Its words come from one source, frontdesk/core_words.json: every language there is in words.js, every `asker.` key in
-every language, each text byte for byte."""
+every language, each text byte for byte. The service worker's notice (sw.js) is `asker.notify_title` and
+`asker.notify_body` from the same file, in every language."""
 import json
 import os
 import shutil
@@ -34,6 +35,21 @@ def _page_words(root) -> dict:
     return json.loads(js[start:js.index(";\n", start)])
 
 
+def _sw_text(root) -> dict:
+    """TEXT as sw.js ships it (the generated object is JSON)."""
+    js = (root / "stack" / "public" / "asker" / "sw.js").read_text(encoding="utf-8")
+    start = js.index("const TEXT = ") + len("const TEXT = ")
+    return json.loads(js[start:js.index(";\n", start)])
+
+
+def _set_sw_text(root, text: dict) -> None:
+    path = root / "stack" / "public" / "asker" / "sw.js"
+    js = path.read_text(encoding="utf-8")
+    start = js.index("const TEXT = ") + len("const TEXT = ")
+    path.write_text(js[:start] + json.dumps(text, ensure_ascii=False, indent=2) + js[js.index(";\n", start):],
+                    encoding="utf-8")
+
+
 def _core(root) -> dict:
     return json.loads((root / "frontdesk" / "core_words.json").read_text(encoding="utf-8"))
 
@@ -48,6 +64,11 @@ def _matches(root) -> list[str]:
             continue
         why += [f"{lang}.{k}" for k in sorted(set(mine) | set(page[lang])) if page[lang].get(k) != mine.get(k)]
     why += [f"{lang} not in core_words" for lang in page if lang not in core]
+    sw = _sw_text(root)
+    for lang, words in core.items():
+        if sw.get(lang) != [words.get("asker.notify_title"), words.get("asker.notify_body")]:
+            why.append(f"sw.js {lang}")
+    why += [f"sw.js {lang} not in core_words" for lang in sw if lang not in core]
     return why
 
 
@@ -60,13 +81,27 @@ def test_the_pages_words_are_core_words_in_every_language(tmp_path):
     assert all(k == keys[0] for k in keys) and keys[0]                          # every key in every language
 
 
-@pytest.mark.parametrize("change", ["dropped language", "missing key", "edited value", "edited source"])
+@pytest.mark.parametrize("change", ["dropped language", "missing key", "edited value", "edited source",
+                                    "sw.js edited title", "sw.js dropped language", "sw.js source"])
 def test_words_that_drift_from_core_words_are_caught(tmp_path, change):
     """The mutants: a hand edit of words.js (a language dropped, a key removed, a text changed) or a source changed
     without regenerating. The match and the --check both fail."""
     root = _copy(tmp_path)
     js_path = root / "stack" / "public" / "asker" / "words.js"
-    if change == "edited source":
+    if change.startswith("sw.js"):
+        text = _sw_text(root)
+        if change == "sw.js edited title":
+            text["ru"][0] = text["en"][0]
+            _set_sw_text(root, text)
+        elif change == "sw.js dropped language":
+            text.pop("ru")
+            _set_sw_text(root, text)
+        else:
+            p = root / "frontdesk" / "core_words.json"
+            core = json.loads(p.read_text(encoding="utf-8"))
+            core["ru"]["asker.notify_body"] = "Есть новости."
+            p.write_text(json.dumps(core, ensure_ascii=False), encoding="utf-8")
+    elif change == "edited source":
         p = root / "frontdesk" / "core_words.json"
         core = json.loads(p.read_text(encoding="utf-8"))
         core["en"]["asker.send"] = "Send it"
@@ -96,7 +131,7 @@ def test_the_generator_takes_every_language(tmp_path):
     script.write_text(src.replace("for lang, words in core.items()}",
                                   'for lang, words in core.items() if lang == "en"}'), encoding="utf-8")
     subprocess.run([sys.executable, str(script)], check=True)
-    assert _matches(root) == ["ru missing"]
+    assert _matches(root) == ["ru missing", "sw.js ru"]
 
 
 def _check(root):
@@ -112,7 +147,7 @@ def test_the_page_as_committed_matches_its_pins(tmp_path):
         assert f'src="/{name}" integrity="sha256-' in html or f'href="/{name}" integrity="sha256-' in html, name
 
 
-@pytest.mark.parametrize("name", PINNED + ("sw.js", "words.js.in"))
+@pytest.mark.parametrize("name", PINNED + ("sw.js", "words.js.in", "sw.js.in"))
 def test_a_changed_file_fails_the_check(tmp_path, name):
     root = _copy(tmp_path)
     path = root / "stack" / "public" / "asker" / name

@@ -4,13 +4,14 @@
 
 stack/public/asker/words.js is written from words.js.in and frontdesk/core_words.json, the one source of every
 word the apps and the page show: its `asker.<key>` entries, in every language that file has, become the page's
-WORDS (the key without `asker.`), so the page never keeps a copy of its own.
+WORDS (the key without `asker.`), so the page never keeps a copy of its own. sw.js, the service worker, is written
+from sw.js.in the same way: its notice's title and text are `asker.notify_title` and `asker.notify_body`.
 
 stack/public/asker/index.html is written from index.html.in with each script's and the style's sha-256 as its
 `integrity`, so the browser refuses a changed file. SHA256SUMS beside it lists every file the edge serves, which the
 tests and an operator can check against the served copy.
 
-  scripts/asker_page.py           write index.html and SHA256SUMS
+  scripts/asker_page.py           write words.js, sw.js, index.html and SHA256SUMS
   scripts/asker_page.py --check   exit 1 when either is out of date
 """
 import base64
@@ -49,6 +50,19 @@ def words_js() -> bytes:
     return tmpl.replace("@WORDS@", json.dumps(page_words(), ensure_ascii=False, indent=2)).encode()
 
 
+def sw_js() -> bytes:
+    with open(os.path.join(PAGE, "sw.js.in"), encoding="utf-8") as f:
+        tmpl = f.read()
+    if tmpl.count("@TEXT@") != 1:
+        raise SystemExit("asker_page: sw.js.in needs exactly one @TEXT@")
+    text = {}
+    for lang, words in page_words().items():
+        if not isinstance(words.get("notify_title"), str) or not isinstance(words.get("notify_body"), str):
+            raise SystemExit(f"asker_page: core_words.json has no asker.notify_title or asker.notify_body in {lang}")
+        text[lang] = [words["notify_title"], words["notify_body"]]
+    return tmpl.replace("@TEXT@", json.dumps(text, ensure_ascii=False, indent=2)).encode()
+
+
 def sri_of(data: bytes) -> str:
     return "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode()
 
@@ -59,7 +73,7 @@ def sri(name: str) -> str:
 
 
 def render() -> dict[str, bytes]:
-    out = {"words.js": words_js()}
+    out = {"words.js": words_js(), "sw.js": sw_js()}
     with open(os.path.join(PAGE, "index.html.in"), encoding="utf-8") as f:
         html = f.read()
     for name in PINNED:
