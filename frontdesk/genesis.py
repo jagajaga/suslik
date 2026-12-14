@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -102,18 +103,24 @@ def check_bundle(bundle, blob_b64: str, secret: bytes, components: dict) -> tupl
 
 
 def write_anchor(d: str, genesis: bytes, blob: bytes) -> str:
-    """Once only: O_EXCL on genesis.cbor, so a second writer fails rather than replaces."""
+    """Once only, and the first writer's blob with it: genesis.cbor is claimed (a fully written file hard-linked into
+    place, which fails if one is there) before the recovery blob is written, so a second writer touches nothing."""
     a = os.path.join(d, "anchor")
     os.makedirs(a, exist_ok=True)
-    CH.write_atomic(os.path.join(a, "recovery-blob.cbor"), blob)
+    fd, tmp = tempfile.mkstemp(dir=a, prefix=".genesis-")
     try:
-        fd = os.open(os.path.join(a, "genesis.cbor"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError as e:
-        raise GenesisError(409, "anchored", "circles is already set up on this server") from e
-    with os.fdopen(fd, "wb") as f:
-        f.write(genesis)
-        f.flush()
-        os.fsync(f.fileno())
+        with os.fdopen(fd, "wb") as f:
+            f.write(genesis)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        try:
+            os.link(tmp, os.path.join(a, "genesis.cbor"))
+        except FileExistsError as e:
+            raise GenesisError(409, "anchored", "circles is already set up on this server") from e
+    finally:
+        os.unlink(tmp)
+    CH.write_atomic(os.path.join(a, "recovery-blob.cbor"), blob)
     return P.fingerprint(genesis)
 
 

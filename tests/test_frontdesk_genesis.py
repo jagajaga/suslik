@@ -141,8 +141,11 @@ def test_a_second_login_refuses_while_anchored(tmp_path):
     assert G.login(d, say=out.append, ask=lambda q: "yes") == 1
     assert "already set up" in out[0]
     with pytest.raises(G.GenesisError) as e:
-        G.write_anchor(d, P.dcbor(g), P.unb64u(blob))
+        G.write_anchor(d, P.dcbor(g), b"another writer's blob")
     assert e.value.code == "anchored"
+    with open(os.path.join(d, "anchor", "recovery-blob.cbor"), "rb") as f:
+        assert f.read() == P.unb64u(blob)                  # the second writer touched nothing
+    assert sorted(os.listdir(os.path.join(d, "anchor"))) == ["genesis.cbor", "recovery-blob.cbor"]
 
 
 def test_reset_approvers_keeps_the_old_anchor_beside_and_asks_first(tmp_path):
