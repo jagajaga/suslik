@@ -30,8 +30,10 @@ cannot break the server or the apps someone relies on every day.
 Experimental is kept close to `main`, so that a feature which graduates needs little rework and the trial runs
 on today's code:
 
-1. Once a day (and by hand), CI merges `main` into `experimental` in a scratch branch, with a merge commit:
-   never a rebase, never a force push, so the history the features are built on stays put.
+1. About once a day (and by hand), CI merges `main` into `experimental` in a scratch branch, with a merge commit:
+   never a rebase, never a force push, so the history the features are built on stays put. The daily schedule
+   cannot be relied on (GitHub fires it hours late, or not at all), so a green push to `main` starts the merge
+   too, once the oldest commit of `main` that `experimental` lacks is 20 hours old.
 2. If the merge conflicts, nothing moves: an issue names the conflicting files, and someone resolves them in a
    pull request onto `experimental`.
 3. If it merges cleanly, the full test run checks the merged commit, exactly as it checks a pull request.
@@ -46,7 +48,7 @@ on today's code:
 | push to `main` | `test.yml` in full | upstream: the release-draft build as a pre-release `vX.Y.Z` (never latest) |
 | `promote.yml` by hand | nothing is built | stable: an upstream build becomes the full release, latest |
 | push to `experimental` | `test.yml` in full, then `experimental.yml` | experimental: every image of the stack for linux/amd64, scanned and pushed by digest, and a pre-release `exp-N` with `images.lock`, `images.inputs` and `SHA256SUMS` (no setup page, no tarball: nobody installs an experimental build from scratch) |
-| daily | `experimental.yml` | `main` merged into `experimental`, as above |
+| daily, or a green push to `main` once `experimental` lags it by 20 hours | `experimental.yml` | `main` merged into `experimental`, as above |
 
 The experimental images are built for amd64 only and from the build cache, unlike a release's (both
 architectures, from scratch): they run on one known machine and are replaced by the next push. Like an upstream
@@ -134,6 +136,20 @@ never during a live call on the main instance, only with a loaded graph, and onl
 memory left to the main instance hold. Each pass is capped (`CONTOUR_LABEL_RUN_USD`, `CONTOUR_LABEL_DAY_USD`) and is
 quiet when nothing changed. Run it from cron right after `refresh-graph`, and every 10 minutes during the day, so
 that "Suggest my contours" in the apps gets its answer within minutes.
+
+### Circles: the keyring and the sealed contours (phase 5)
+
+With `SUSLIK_KEYRING=on` the instance runs a fourth service, the keyring (`keyring/`, the circles spec §11): no
+network at all, 128 MB, its own master key and sealed keys in this instance's `DATA_DIR/circles/keyring`, and one Unix
+socket per caller under `DATA_DIR/circles/keyring-sock`. `scripts/experimental.py seal`, run from cron right after
+`label`, copies the items of the contours the owner locked away (`separate_storage`) into this instance's own sealed
+store (`DATA_DIR/circles/sealed`), encrypted under their contours' keys, and checks each copy. It never deletes,
+writes or re-encrypts anything in this instance's graph, which is the main instance's snapshot (`GRAPH_READ_ONLY_COPY`;
+the job refuses `--delete`). graph-tools masks the sealed items instead: they are never served from the graph in
+clear, and are read only through the keyring, by what holds a grant. The sealed store survives the nightly refresh,
+since it is keyed by the graph's own ids and the hashes of the texts; a pass after the refresh finds every item
+already sealed. The master key is escrowed to the owner's recovery key once the genesis exists (phase 2); until then
+this instance's keyring has no backup, which is acceptable for a disposable instance.
 
 ### Deploying it
 

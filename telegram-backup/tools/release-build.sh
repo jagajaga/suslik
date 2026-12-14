@@ -19,7 +19,8 @@ mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 GO_IMAGE="$(sed -n 's/^FROM --platform=\$BUILDPLATFORM \(golang:[^ ]*@sha256:[0-9a-f]\{64\}\) AS .*/\1/p' "$HERE/../Dockerfile")"
 [ "$(printf '%s\n' "$GO_IMAGE" | grep -c .)" = 1 ] || { echo "release-build.sh: no single pinned golang image in the Dockerfile" >&2; exit 1; }
 
-docker run --rm ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} -u "$(id -u):$(id -g)" -v "$HERE:/src:ro" -v "$OUT:/out" \
+# In CI named by its job, which removes it by that name however it ends (scripts/dev, cmd_go, says why).
+docker run --rm ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--init --name "go-build-${GITHUB_JOB:-job}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"} -u "$(id -u):$(id -g)" -v "$HERE:/src:ro" -v "$OUT:/out" \
   -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOMODCACHE=/tmp/gomod -e GOFLAGS=-mod=readonly -e CGO_ENABLED=0 \
   "$GO_IMAGE" sh -ec '
     tools="getmedia getcontacts getchatmembers tdl"

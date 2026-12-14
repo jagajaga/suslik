@@ -37,6 +37,7 @@ import { MemoryImport, registerMemoryImport } from './memory-import.js';
 import { Sources, registerSources } from './sources.js';
 import { Contours, registerContours } from './contours.js';
 import { CirclesDesk, registerCircles, pollDeskEvents, deskEventItem } from './circles-proxy.js';
+import { registerTaskProfiles, TaskProfilesError } from './task-profiles.js';
 import { registerLive } from './live.js';
 import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
@@ -203,7 +204,7 @@ function loggerOptions (log) {
   };
 }
 
-export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, contours = null, circlesDesk = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
+export function buildServer ({ config, auth, bridge, store, pairing = null, macTools = null, files = null, authelia = null, avatars = null, folders = null, organiser = null, tidy = null, newThread = null, push = null, inbox = null, vault = null, workspace = null, tts = null, dossiers = null, secure = null, secrets = null, connect = null, setupLinks = null, connectors = null, skills = null, find = null, mentions = null, graphs = null, live = null, memoryImport = null, sources = null, contours = null, circlesDesk = null, taskProfiles = null, idempotency = null, log = false, requestLog = null, heartbeatMs = 30_000 }) {
   // Behind reverse proxies: the client address is the rightmost hop that is not one of config.trustedProxies.
   const proxies = trustedProxies(config.trustedProxies || ['127.0.0.1', '::1']);
   const app = Fastify({ logger: loggerOptions(log), trustProxy: proxies.trust, bodyLimit: 2 * 1024 * 1024 });
@@ -888,6 +889,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     registerContours(api, contours || new Contours({ dir: config.circles?.dir, graphTools: config.graphTools?.url, bearerFile: config.circles?.bearerFile, log: requestLog || (() => {}) }));
     // Asks, approval, circles and askers (src/circles-proxy.js; circles phases 2 and 3): passed to desk-core literally.
     registerCircles(api, theDesk);
+    registerTaskProfiles(api, taskProfiles);
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.
     const needDossiers = () => { if (!dossiers) throw new BridgeError(501, 'Dossiers are not enabled on this server'); return dossiers; };
@@ -1153,13 +1155,17 @@ export async function botNotify ({ inbox, bridge = null, deliver, log = () => {}
   return { id: item.id, created, chatId: chat?.id ?? null, sessionKey: chat?.session_key ?? null };
 }
 
-export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, log = () => {} }) {
+/** graph-tools's route for taking a task-profile claim back (src/task-profiles.js); it takes the circles bearer. */
+export const PROFILES_TAKE_PATH = '/internal/profiles/take';
+
+export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, taskProfiles = null, circlesBearer = () => '', log = () => {} }) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   app.addHook('onRequest', async (req, reply) => {
     const h = req.headers.authorization || '';
     const given = Buffer.from(h.startsWith('Bearer ') ? h.slice(7).trim() : '');
     // The Mac tools' MCP endpoint has a secret of its own (the bot's MCP config holds it, not the bot's skills).
-    const secret = req.url.startsWith(MAC_MCP_PATH) ? macToolsToken : token;
+    // graph-tools takes task-profile claims back with the circles bearer (it holds that one, not the bot's secret).
+    const secret = req.url.startsWith(MAC_MCP_PATH) ? macToolsToken : req.url.startsWith(PROFILES_TAKE_PATH) ? circlesBearer() : token;
     const want = Buffer.from(secret || '');
     if (!secret || given.length !== want.length || !crypto.timingSafeEqual(given, want)) return reply.code(401).send({ error: 'bad token' });
   });
@@ -1229,6 +1235,21 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
   app.post('/internal/memory/claim', async (req) => {
     if (!memoryGate) return { ok: false, reason: 'Memory writes cannot be checked here, so nothing is saved.' };
     return memoryGate.claim(req.body || {});
+  });
+  // Least privilege for the owner's agent (src/task-profiles.js): the plugin's hook claims each memory tool call, and
+  // graph-tools takes the claim back, with its own bearer, for the call it is running.
+  app.post('/internal/profiles/claim', async (req) => {
+    if (!taskProfiles) return { ok: true };
+    return taskProfiles.claim(req.body || {});
+  });
+  app.post('/internal/profiles/take', async (req, reply) => {
+    try {
+      if (!taskProfiles?.enabled) return reply.code(404).send({ error: 'Not found' });
+      return taskProfiles.take(req.body || {});
+    } catch (e) {
+      if (e instanceof TaskProfilesError) return reply.code(e.status).send({ error: e.message });
+      throw e;
+    }
   });
   app.post('/internal/cards/telegram', async (req) => {
     if (!cards) throw new BridgeError(501, 'Cards are not enabled');

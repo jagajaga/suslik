@@ -145,7 +145,8 @@ def dockerfiles(root: str = ROOT) -> list[str]:
     if not names or names == [""]:
         names = [os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs
                  if ".git" not in d.split(os.sep)]
-    return sorted(n for n in names if os.path.basename(n).startswith("Dockerfile")
+    # a Dockerfile's own context filter (<name>.dockerignore, keyring/) is not a Dockerfile
+    return sorted(n for n in names if os.path.basename(n).startswith("Dockerfile") and not n.endswith(".dockerignore")
                   and os.path.exists(os.path.join(root, n)))
 
 

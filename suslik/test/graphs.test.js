@@ -282,3 +282,25 @@ test('a fact fixed from the review of dates: owner only, checked before graph-to
   assert.equal(gone.statusCode, 404);
   assert.match(gone.json().error, /not in memory/);
 });
+
+test('graph-tools is asked with the circles bearer when the gateway has one (task profiles close its plain routes)', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const seen = [];
+  const fetchImpl = async (url, init = {}) => {
+    seen.push(init.headers?.authorization || '');
+    return { ok: true, status: 200, json: async () => ({ text: '', ms: 1, nodes: [], edges: [] }) };
+  };
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'graphs-bearer-')), 'token');
+  fs.writeFileSync(file, 'circles-token\n');
+  const g = new Graphs({ url: 'http://graph-tools:8000', fetchImpl, bearerFile: file });
+  await g.ask('who?', []).catch(() => {});
+  await g.fetchView('circles', new URLSearchParams()).catch(() => {});
+  await g.factAction('f1', 'fine').catch(() => {});
+  assert.ok(seen.length >= 2 && seen.every((h) => h === 'Bearer circles-token'), JSON.stringify(seen));
+  const none = new Graphs({ url: 'http://graph-tools:8000', fetchImpl });
+  seen.length = 0;
+  await none.ask('who?', []).catch(() => {});
+  assert.ok(seen.every((h) => h === ''));
+});

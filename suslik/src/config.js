@@ -122,6 +122,8 @@ export function loadConfig (env = process.env) {
     /** Circles phases 2 and 3 (src/circles-proxy.js): desk-core on `desk` (empty = off: the routes answer 404) and the
      *  gateway's bearer for it (DATA_DIR/circles/keys/suslik-gateway-desk-core/bearer, mounted in DATA_DIR/suslik/keys). */
     desk: { url: env.SUSLIK_DESK_URL || '', bearerFile: env.SUSLIK_DESK_BEARER_FILE || '/keys/desk-core.bearer' },
+    /** Task profiles for the owner's own agent (src/task-profiles.js; docs/CIRCLES.md §12b): on only with circles. */
+    taskProfiles: env.SUSLIK_TASK_PROFILES === 'on',
     /** Characters of meeting context (summaries + transcripts) a chat started from meetings may carry. */
     meetingContextChars: Number(env.SUSLIK_MEETING_CONTEXT_CHARS) || 150_000,
     /** Characters of the context block the bot gets for a message's @-mentions (mentions.js). */

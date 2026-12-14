@@ -17,7 +17,8 @@ make ci            # the three above: what a pull request must pass
 python3 scripts/docs_check.py [--write]   # the docs match the code (part of make test; --write regenerates its tables)
 make guard         # only the guard tests: public-tree export with gitleaks, pins, licences
 make test-clean    # the unit tests on the committed tree in clean python 3.11 and 3.12 containers
-make go            # the Go tools: modules verify, offline build is reproducible
+make go            # the Go tools: modules verify, vet, tests, one amd64 build
+make go-proof      # the Go tools for both architectures, built twice offline: the same bytes (nightly, releases)
 make setup-page    # the setup page: re-check the gate's proofs, build gate.wasm, test and build the page (needs lake, node)
 make e2e           # the from-scratch install test, quick profile (about 15 minutes)
 make e2e-full      # ... with the media, sync and Google modules and domain mode
@@ -40,7 +41,7 @@ alone runs no unit test, only its own tests and a look at it in Chromium at thre
 | | `make test` in eight shards, on Python 3.12, and 3.11 too on `main` and when the locked requirements changed, with a scratch Memgraph | every push and pull request but those of docs and `site/` alone |
 | | `make compose`, `make go`, the `suslik.yml` suites, `make setup-page` (`setup.yml`), the landing page (`site`), the `install.yml` quick install, an amd64 build and Trivy scan of each changed image | pull requests that touch them (`scripts/ci-changes.py`); every push to `main` |
 | | the setup page's screenshots: the screens a change draws | pull requests and pushes to `main` that touch the page |
-| | every screen of the setup page, at every width; `scripts/pins.py verify` (did a pinned tag move upstream?) | nightly |
+| | every screen of the setup page, at every width; `scripts/pins.py verify` (did a pinned tag move upstream?); `make go-proof`, whose tools a release reuses for the same sources | nightly |
 | `install.yml` | `make e2e` | from `test.yml` (above) |
 | | `make e2e-full` | nightly, and on a release tag |
 | `images.yml` | every image the stack builds, for amd64 and arm64, with a Trivy scan | pushes to `main` that touch an image, nightly, release tags |
