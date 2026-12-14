@@ -654,6 +654,10 @@ def test_counted_words_carry_every_plural_form_of_their_language(where, counted)
     assert bases["en"] == bases["ru"] and len(bases["en"]) == counted, bases
     assert not re.search(r"{\w+}", words["en"]["lang"] + words["ru"]["lang"])
     assert "дн." not in json.dumps(words["ru"], ensure_ascii=False)      # full forms, never the abbreviation
+    for k, v in words["ru"].items():          # a name cannot be declined, nor its gender guessed: nominative, first
+        assert "(а)" not in v, f"ru {k}: {v}"
+        assert not re.search(r"(?i)(^|\s)(от|для|у|к|ко|с|со|о|об|при|по|без|про|до|из|за) \{(person|owner)\}", v), \
+            f"ru {k}: a declined name: {v}"
 
 
 def test_the_plural_forms_follow_cldr_and_the_shared_vectors():
