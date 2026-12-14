@@ -1843,7 +1843,7 @@ def test_the_asker_site_comes_with_circles_and_a_name_and_forces_its_headers():
         assert want in snip, want
     assert "script-src 'self'" in snip and "unsafe" not in snip
     # the access log: 7 days on the tmpfs, no query string, no cookie
-    assert "roll_keep_for 168h" in on and "/var/log/asker/access.log" in on and "request>uri regexp \\?.*$ \"\"" in on
+    assert "roll_keep_for 168h" in on and "/var/log/asker/access.log" in on and "request>uri regexp [?#].*$ \"\"" in on
     assert "request>headers>Cookie delete" in on
     assert "tmpfs" in SERVICES["public-edge"] and SERVICES["public-edge"]["tmpfs"][0].startswith("/var/log/asker:")
     assert "./stack/public/asker:/srv/asker:ro" in SERVICES["public-edge"]["volumes"]
