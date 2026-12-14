@@ -169,8 +169,10 @@ Kinds include `card` (desk-core), `slice`, `manifest`, `flags` and `head` (desk-
   `info` is `"suslik-seal-<purpose>-v1"` and `aad` is empty. The sealed value is base64url(enc ‖ ciphertext).
 - **Private keys** are 32-byte seeds. SHAKE256(seed, 96) gives `[0:64]` as ML-KEM-768's d‖z and `[64:96]` as the
   X25519 key. A public key is mlkem_pk (1184 bytes) ‖ x25519_pk (32 bytes).
-- **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`. The keyring escrows its 32-byte
-  master key as `seal(effective_recovery_pub, "keyring", master)` (§4).
+- **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
+  32-byte master key as `seal(effective_recovery_pub, "keyring", master)` (§4). fed-signer escrows its root key the
+  same way as `seal(effective_recovery_pub, "root", root)`, kept in `DATA_DIR/federation/root-sealed` as
+  `{v, fp, root, recovery_sha256, sealed, at}` and backed up.
 - **The recovery code and its keys.** The recovery code is 128 random bits, typed as 26 base32 characters (§4). The
   app keeps the recovery blob on the server: `anchor/recovery-blob.cbor`, written with the genesis and replaced by
   each `recovery.rotate`, as `{v, salt, nonce, ct}`.
