@@ -47,12 +47,15 @@ async function ready(page, mocks) {
   await expect(page.locator('html')).toHaveAttribute('data-gate', 'ready');
 }
 
-// The live background holds still while a test drives the page to a state, and moves again for
-// the pictures. At 1920 px software GL draws ~5 Mpx 30 times a second; under CI load a click then
-// sat 20 s in the renderer, the page's 15 s request timeout fired on the mocked token check ("The
-// provider answered 0."), and the test waited out its 2 minutes for a form that never came
-// (main, 2026-12-01). Held, the page runs as in a background tab, which it supports (flow.spec);
-// the pictures still show the background moving, as users see it.
+// The live background holds still while a test drives the page to a state, runs a few frames before
+// each picture, and holds again. At 1920 px software GL draws ~5 Mpx 30 times a second, and a picture's
+// viewport grows to the page's whole height: under CI load a click then sat 20 s in the renderer, the
+// page's 15 s request timeout fired on the mocked token check ("The provider answered 0."), and the test
+// waited out its 2 minutes for a form that never came (main, 2026-12-01); with the background left
+// running for the pictures, page.setViewportSize waited out the 2 minutes behind its frames at 1920
+// (18 tests, CI run 49265711988, 2026-12-14). Held, the page runs as in a background tab, which it
+// supports (flow.spec). The pictures show a frame of the moving background, as users see it: a frame
+// some way into the motion, drawn by the same code as every other frame.
 async function holdMotion(page) {
   await page.addInitScript(() => {
     const raf = window.requestAnimationFrame.bind(window);
@@ -62,17 +65,30 @@ async function holdMotion(page) {
       held.push(cb);
       return 0;
     };
-    window.__releaseMotion = () => new Promise((resolve) => {
+    // Run what waits for a frame for `frames` frames and at least `ms`, then hold again; resolves once
+    // the last frame is on screen. A frame comes when the renderer is done with the one before, so a
+    // busy box draws the same number of frames, only later.
+    window.__stepMotion = (frames, ms) => new Promise((resolve) => {
       const queued = held ?? [];
       held = null;
       for (const cb of queued) raf(cb);
-      raf(() => raf(() => resolve()));
+      const until = performance.now() + ms;
+      let left = frames;
+      const tick = (now) => {
+        if (--left > 0 || now < until) return raf(tick);
+        held = [];
+        raf(() => raf(() => resolve()));
+      };
+      raf(tick);
     });
   });
 }
 
-async function releaseMotion(page) {
-  await page.evaluate(() => window.__releaseMotion?.());
+// coaurora draws at most 30 frames a second: 8 frames and 250 ms let it draw several, so the picture
+// is a frame of the motion, not the first one. Called again after each change of the viewport's size,
+// which clears the canvas (coaurora's resize sets its width and height).
+async function stepMotion(page) {
+  await page.evaluate(() => window.__stepMotion?.(8, 250));
 }
 
 // Step 1 with an Anthropic key, then step 2 with a name (steps.js). fillAi stops on step 2;
@@ -482,7 +498,7 @@ async function shoot(page, name) {
     const tall = await page.evaluate(() => document.documentElement.scrollHeight);
     if (tall <= page.viewportSize().height) break;
     await page.setViewportSize({ width: size.width, height: tall });
-    await page.waitForTimeout(500);
+    await stepMotion(page);
   }
   // From the top: a field filled at the short viewport scrolled the page, and the page can still
   // be a few pixels taller than the grown viewport (its padding is in vh), so that scroll stayed
@@ -669,7 +685,7 @@ for (const [state, reach] of Object.entries(STATES)) {
       await page.setViewportSize(viewport(width));
       await holdMotion(page);
       await reach(page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       if (browserName === 'chromium') await shoot(page, `${state}-${width}`);
       // Soft: a clipped glyph and a hand-built card are reported together, neither hides the other.
@@ -719,7 +735,7 @@ for (const state of ['progress', 'refused', 'silent', 'signin', 'deleted']) {
       await page.setViewportSize({ width, height: 780 });
       await holdMotion(page);
       await STATES[state](page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       await expect(page.locator('.progress-steps li').first()).toBeVisible();
       if (browserName === 'chromium') await shoot(page, `${state}-steps-${width}`);
@@ -772,7 +788,7 @@ for (const width of [320, 360]) {
       await page.setViewportSize({ width, height: 780 });
       await holdMotion(page);
       await STATES[state](page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       // open every collapsed section, so the paths in it are laid out and measured too
       await page.evaluate(() => { for (const d of document.querySelectorAll('details')) d.open = true; });
@@ -884,7 +900,7 @@ for (const state of ['cloud', 'done']) {
       await page.setViewportSize(viewport(width));
       await holdMotion(page);
       await STATES[state](page);
-      await releaseMotion(page);
+      await stepMotion(page);
       expect(await page.evaluate(() => document.documentElement.scrollHeight), 'a screen longer than the viewport').toBeGreaterThan(viewport(width).height);
       mkdirSync(OUT, { recursive: true });
       for (const [where, png] of Object.entries(await backgroundShots(page))) {
