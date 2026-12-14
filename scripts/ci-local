@@ -198,6 +198,8 @@ def select_pytests(changed: list[str], root: str = ROOT, ci=None, weights: dict 
     tier: dict[str, int] = {t: 0 for t in changed if t in code}
     tree_wide = set(ci.docs_tests([], root))                    # the tests that walk the whole tree
     named = set(ci.docs_tests(docs, root)) - tree_wide if docs else set()     # CI's own choice for docs
+    # the mutant files of what changed: they copy their sources rather than import them (ci-changes MUTANT_TARGETS)
+    named |= set(getattr(ci, "mutant_tests", lambda changed, root: [])(others, root))
     pats = [p for path in others for p in name_patterns(path, root)]
     own = [p for path in others for p in name_patterns(path, root, dirs=False)]
     # helpers of the tests and scripts that name a change: a test that names one of them sees the change too
