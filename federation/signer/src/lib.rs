@@ -19,7 +19,7 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use suslik_fedproto::approval::{check_decision_shape, Approval, DECIDE_OPS};
+use suslik_fedproto::approval::{check_decision_shape, check_page_and_sender, Approval, DECIDE_OPS};
 use suslik_fedproto::chains::{self, HELD_SUSPENDED};
 use suslik_fedproto::crypto::{b64, ed25519_verify, h, root_fingerprint, unb64};
 use suslik_fedproto::frame::{Frame, Kind};
@@ -329,13 +329,9 @@ impl Signer {
                 }
                 let leaf = &a.leaf_of_type("decision.sender").ok_or(Refusal("answer needs the decision's sender leaf".into()))?.leaf;
                 let page = a.leaf_of_type("decision.page").unwrap();
-                let page_hash = hex::encode(suslik_fedproto::approval::leaf_hash(&page.leaf).map_err(|e| Refusal(e.to_string()))?);
-                if leaf.get("page_leaf").and_then(Value::as_str) != Some(page_hash.as_str())
-                    || page.field("body_sha256") != leaf.get("body_sha256")
-                    || page.field("ask_sha256") != leaf.get("ask_sha256")
-                    || page.field("to") != leaf.get("to")
-                {
-                    return no("page and sender leaves disagree");
+                // as sender.py: the page's exact fields, both leaves on one ask, and that ask the one this answers
+                if let Err(code) = check_page_and_sender(&a.env, &page.leaf, leaf, frame.re.as_deref().unwrap_or_default()) {
+                    return no(format!("{code}: the decision's page and sender leaves are not this answer's"));
                 }
                 if leaf.get("do").and_then(Value::as_str) != Some("send") {
                     return no("the decision does not send");

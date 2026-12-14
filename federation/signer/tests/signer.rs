@@ -214,9 +214,9 @@ fn answer_leaves(k: &Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: 
     let body_sha = hex::encode(h(&[&dcbor::encode(&answer.body).unwrap()]));
     let ask_sha = hex::encode(h(&[&ask.encode()]));
     let mut vobj = json!({"v": 1, "k": "verdict", "body_sha256": body_sha, "class": verdict_class, "detail": "", "at": 1});
-    let mut page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask_sha256": ask_sha, "body_sha256": body_sha,
+    let mut page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask": ask.id, "ask_sha256": ask_sha, "body_sha256": body_sha,
                           "to": to, "heads_approvers": k.w.heads["approvers"]});
-    let mut sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
+    let mut sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": ask.id, "ask_sha256": ask_sha, "do": "send",
                             "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
                             "preview_sha256": body_sha, "body": answer.body});
     tweak(&mut page, &mut sender, &mut vobj);
@@ -267,7 +267,15 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
     other.cosig = Some(k.peer_root.sign(&other.cosig_input(&group, std::slice::from_ref(&fp))).to_bytes().to_vec());
     let moved = Frame { re: Some(other.id.clone()), ..answer.clone() };
     let d2 = answer_decision(&mut k, &ask, &moved, "proceed");
-    assert!(refused(k.s.handle(&answer_req(&k, &group, &moved, d2, &other))).contains("another ask"));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &moved, d2, &other))).starts_with("wrong_ask:"), "the leaves name the first ask");
+    // its leaves renamed for the other ask, the first ask's hash still in them
+    let oid = json!(other.id);
+    let (s, p, v) = answer_leaves(&k, &ask, &moved, "proceed", members(&k), move |p: &mut Value, s: &mut Value, _| {
+        p["ask"] = oid.clone();
+        s["ask"] = oid;
+    });
+    let d3 = decide(&mut k, s, p);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &moved, (d3, v), &other))).contains("another ask"));
 
     // a forged inbound ask (not co-signed by the peer's root)
     let mut forged = ask_frame("What are you up to in January?");
@@ -663,16 +671,27 @@ fn an_answer_needs_page_and_sender_leaves_that_agree() {
     let to = members(&k);
     let other_to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana"});
     type Tweak = Box<dyn FnOnce(&mut Value, &mut Value, &mut Value)>;
-    let cases: Vec<(&str, Tweak)> = vec![
-        ("page_leaf names another page", Box::new(|_, s: &mut Value, _| s["page_leaf"] = json!("00".repeat(32)))),
-        ("the page's body differs", Box::new(|p: &mut Value, _, _| p["body_sha256"] = json!("11".repeat(32)))),
-        ("the page's ask differs", Box::new(|p: &mut Value, _, _| p["ask_sha256"] = json!("22".repeat(32)))),
-        ("the page's recipient differs", Box::new(move |p: &mut Value, _, _| p["to"] = other_to)),
+    let later = new_id();
+    let cases: Vec<(&str, &str, Tweak)> = vec![
+        ("page_leaf names another page", "page_leaf_mismatch", Box::new(|_, s: &mut Value, _| s["page_leaf"] = json!("00".repeat(32)))),
+        ("the page's body differs", "page_leaf_mismatch", Box::new(|p: &mut Value, _, _| p["body_sha256"] = json!("11".repeat(32)))),
+        ("the page's ask hash differs", "page_leaf_mismatch", Box::new(|p: &mut Value, _, _| p["ask_sha256"] = json!("22".repeat(32)))),
+        ("the page's recipient differs", "page_leaf_mismatch", Box::new(move |p: &mut Value, _, _| p["to"] = other_to)),
+        ("the page names another ask", "page_leaf_mismatch", Box::new(|p: &mut Value, _, _| p["ask"] = json!("ak_other"))),
+        ("the page's approvers head is another", "page_leaf_mismatch", Box::new(|p: &mut Value, _, _| p["heads_approvers"] = json!("33".repeat(32)))),
+        ("the page has no ask", "bad_leaf", Box::new(|p: &mut Value, _, _| { p.as_object_mut().unwrap().remove("ask"); })),
+        ("the page has a field more", "bad_leaf", Box::new(|p: &mut Value, _, _| p["parts"] = json!(1))),
+        // both leaves agree, on a later ask: the owner's answer may not be moved to it, even with the same words
+        ("both leaves name a later ask", "wrong_ask", Box::new(move |p: &mut Value, s: &mut Value, _| {
+            p["ask"] = json!(later);
+            s["ask"] = json!(later);
+        })),
     ];
-    for (why, tweak) in cases {
+    for (why, code, tweak) in cases {
         let (s, p, v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), tweak);
         let d = decide(&mut k, s, p);
-        assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask))).contains("disagree"), "{why}");
+        let r = refused(k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask)));
+        assert!(r.starts_with(&format!("{code}:")), "{why}: {r}");
     }
     // exactly the two leaves: a third rides along in a plain approval
     let (s, p, v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), |_, _, _| ());
@@ -692,7 +711,11 @@ fn an_answer_replies_to_a_co_signed_ask_and_goes_only_to_its_asker() {
     let to = members(&k);
     // an answer whose `re` is not the inbound ask
     let stray = Frame { re: Some(new_id()), ..answer.clone() };
-    let (s, p, v) = answer_leaves(&k, &ask, &stray, "proceed", to.clone(), |_, _, _| ());
+    let re = json!(stray.re);
+    let (s, p, v) = answer_leaves(&k, &ask, &stray, "proceed", to.clone(), move |p: &mut Value, s: &mut Value, _| {
+        p["ask"] = re.clone();
+        s["ask"] = re;
+    });
     let d = decide(&mut k, s, p);
     assert!(refused(k.s.handle(&answer_req(&k, &group, &stray, (d, v), &ask))).contains("not a reply"));
     // an "answer" to a proposal
