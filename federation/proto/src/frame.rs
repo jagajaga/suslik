@@ -371,6 +371,28 @@ mod tests {
         assert!(Frame::from_value(&held).is_err(), "ask.held needs re");
     }
 
+    /// federation/vectors/cosig.json, made in Python from frontdesk/proto.py (desk-core's side of the check): the
+    /// same bytes to co-sign, and a co-signature over them that verifies here.
+    #[test]
+    fn cosig_input_matches_the_python_vector() {
+        let v: Value = serde_json::from_str(include_str!("../../vectors/cosig.json")).unwrap();
+        let root = crate::crypto::unb64(v["root_pub"].as_str().unwrap()).unwrap();
+        let cases = v["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 2);
+        for c in cases {
+            let mut fv = c["frame"].clone();
+            fv["cosig"] = c["cosig"].clone();
+            let f = Frame::from_value(&fv).unwrap();
+            let group = crate::crypto::unb64(c["group"].as_str().unwrap()).unwrap();
+            let to: Vec<String> = c["to"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_owned()).collect();
+            let input = f.cosig_input(&group, &to);
+            assert_eq!(hex::encode(&input), c["input_hex"].as_str().unwrap());
+            assert!(crate::crypto::ed25519_verify(&root, &input, f.cosig.as_ref().unwrap()));
+            assert!(!crate::crypto::ed25519_verify(&root, &f.cosig_input(&group, &to[..1]), f.cosig.as_ref().unwrap())
+                    || to.len() == 1);
+        }
+    }
+
     #[test]
     fn cosig_input_binds_every_field() {
         let f = ask("x");
