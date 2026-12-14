@@ -7,9 +7,11 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from cpus import usable_cpus
 
 ROOT = Path(__file__).resolve().parent.parent
 FD = ROOT / "frontdesk"
@@ -104,7 +106,7 @@ MUTANTS = [
     ("undo ignored", "gate.py",
      '        if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):', "        if False:"),
     ("a key revoked since signs", "gate.py",
-     "        if not v.state.key_valid(key) or key in self.narrow_revoked_keys():\n"
+     "        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():\n"
      '            raise Refuse("key")                        # valid',
      '        if False:\n            raise Refuse("key")                        # valid'),
     ("a decision's signature unchecked", "gate.py",
@@ -385,12 +387,11 @@ MUTANTS += [(what, file, text, repl, FOLD) for what, file, text, repl in [
     ("an invite whose obj is another asker taken", "gate.py",
      "            if rec.leaf.get(\"obj\") != asker:\n                continue", "            if False:\n                continue"),
     ("a repeated asker.peer lifts the suspension", "gate.py",
-     "            v.revoked_askers.discard(asker)\n        elif op in (\"asker.pending\", \"asker.confirm\"):",
-     "            v.revoked_askers.discard(asker)\n            v.suspended_askers.discard(asker)\n"
-     "        elif op in (\"asker.pending\", \"asker.confirm\"):"),
+     "            v.revoked_askers.discard(asker)\n            peers.add(asker)\n",
+     "            v.revoked_askers.discard(asker)\n            v.suspended_askers.discard(asker)\n            peers.add(asker)\n"),
     ("a repeated asker.peer leaves a whole-asker revoke", "gate.py",
-     "                v.persons[asker] = b[\"person\"]\n            v.revoked_askers.discard(asker)\n        elif op in",
-     "                v.persons[asker] = b[\"person\"]\n        elif op in"),
+     "# and no link of hers from before opens anything\n            v.revoked_askers.discard(asker)\n            peers.add(asker)",
+     "# and no link of hers from before opens anything\n            peers.add(asker)"),
     ("a peer asker unknown to the fold", "gate.py",
      '        asker = rec.leaf.get("obj") if op == "asker.peer" else b.get("asker")', '        asker = b.get("asker")'),
     ("a re-invite lifts the suspension", "gate.py",
@@ -441,7 +442,7 @@ MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
 ]]
 MUTANTS += [(what, file, text, repl, TESTS) for what, file, text, repl in [
     ("a lifted approver revoke still served", "gate.py",
-     "                    if h not in v.lifted]", "                    if True]"),
+     "AND effective IS NULL\") if h not in v.lifted]", "AND effective IS NULL\") if True]"),
 ]]
 MUTANTS.append(('an answer notice to every device of the asker', 'gate.py', '            if cred == ask_cred or (asker, cred) in confirmed:', '            if True:', ACCESS))
 MUTANTS.append(('a registration not one transaction', 'gate.py', "        with self.store.tx():\n            # a key is one asker's", "        with self.store.lock:\n            # a key is one asker's", CHECKS))
@@ -453,6 +454,15 @@ MUTANTS.append(('a device suspended on the direct path signs decisions', 'gate.p
 MUTANTS.append(('a device suspended in the chain signs decisions', 'gate.py', '        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():', '        if not v.state.key_valid(key, narrowing=True) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():', CHECKS))
 MUTANTS.append(('a suspended device signs any narrowing', 'gate.py', '                (key in self.narrow_suspended_keys() and not narrowing):', '                False:', CHECKS))
 MUTANTS.append(('a waiting approver revoke served to the page', 'gate.py', '"SELECT hash, page FROM narrow WHERE op=\'approver.revoke\' AND effective IS NULL")', '"SELECT hash, page FROM narrow WHERE op=\'approver.revoke\'")', CHECKS))
+MUTANTS.append(("an asker's earlier links kept by a re-invite", "gate.py",
+                "            _drop_invites(v, asker)                     # a re-invite cuts off",
+                "            pass  #", CHECKS))
+MUTANTS.append(("a peer keeps her earlier links", "gate.py",
+                "            _drop_invites(v, asker)                     # and no link of hers",
+                "            pass  #", CHECKS))
+MUTANTS.append(("a re-invite cuts off every asker's links", "gate.py",
+                '    for tok, inv in list(v.invites.items()):\n        if inv["asker"] == asker:\n            del v.invites[tok]',
+                '    for tok, inv in list(v.invites.items()):\n        if True:\n            del v.invites[tok]', CHECKS))
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS
@@ -484,19 +494,79 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, COUNT])
-def test_the_unbroken_copy_passes(tmp_path, tests):
-    copy_tree(tmp_path)
-    r = run_copy(tmp_path, tests)
-    assert r.returncode == 0, r.stdout[-3000:]
+UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, COUNT)
+# mutants per test, run side by side, each in its own copy and its own pytest process (as tests/frontdesk_mutants.py
+# runs the release path's): one after another, the whole list outgrew a CI shard's time. And dealt to PARTS files
+# (this one, test_frontdesk_gate_mutants_2.py, _3.py), whole files being what CI deals to its shards: side by side
+# in one file, the list still took 23 minutes on four CPUs, past a shard's 20
+CHUNK = 8
+CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
+PARTS = 3
 
 
-@pytest.mark.parametrize("what, file, text, repl, tests", MUTANTS, ids=[m[0] for m in MUTANTS])
-def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
-    copy_tree(tmp_path)
-    path = tmp_path / "frontdesk" / file
+def part(i: int) -> list:
+    """The chunks of the i-th file, every PARTS-th: each file gets mutants from every part of the table."""
+    return [pytest.param(c, id=f"{c}: {CHUNKS[c][0][0]}") for c in range(i, len(CHUNKS), PARTS)]
+
+
+def _workers(n: int) -> int:
+    return max(1, min(8, usable_cpus(), n))         # the CPUs this job has, never the host's count
+
+
+def _mutate_and_run(dest: Path, mutant) -> tuple[str, int, str]:
+    """('count', n, '') when the text is not in its file exactly once; else ('ran', returncode, output tail)."""
+    what, file, text, repl, tests = mutant
+    dest.mkdir()
+    copy_tree(dest)
+    path = dest / "frontdesk" / file
     src = path.read_text(encoding="utf-8")
-    assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
+    if src.count(text) != 1:
+        return "count", src.count(text), ""
     path.write_text(src.replace(text, repl), encoding="utf-8")
-    r = run_copy(tmp_path, tests)
-    assert r.returncode != 0, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"
+    r = run_copy(dest, tests)
+    shutil.rmtree(dest, ignore_errors=True)
+    return "ran", r.returncode, r.stdout[-2000:]
+
+
+def test_mutant_names_are_unique():
+    assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
+
+
+def test_every_unbroken_copy_passes(tmp_path):
+    def one(i):
+        dest = tmp_path / f"u{i}"
+        dest.mkdir()
+        copy_tree(dest)
+        return run_copy(dest, UNBROKEN[i])
+    with ThreadPoolExecutor(max_workers=_workers(len(UNBROKEN))) as ex:
+        got = list(ex.map(one, range(len(UNBROKEN))))
+    failed = [f"{t}\n{r.stdout[-3000:]}" for t, r in zip(UNBROKEN, got) if r.returncode != 0]
+    assert not failed, "\n\n".join(failed)
+
+
+def test_every_chunk_is_in_exactly_one_part():
+    import glob
+    dealt = sorted(p.values[0] for i in range(PARTS) for p in part(i))
+    assert dealt == list(range(len(CHUNKS)))
+    here = os.path.dirname(os.path.abspath(__file__))
+    files = sorted(os.path.basename(f) for f in glob.glob(os.path.join(here, "test_frontdesk_gate_mutants*.py")))
+    assert files == ["test_frontdesk_gate_mutants.py"] + [f"test_frontdesk_gate_mutants_{i + 1}.py"
+                                                          for i in range(1, PARTS)]
+    for i, f in enumerate(files[1:], 1):
+        with open(os.path.join(here, f), encoding="utf-8") as fh:
+            assert f"G.part({i})" in fh.read(), f
+
+
+def catch(tmp_path, chunk):
+    part = CHUNKS[chunk]
+    with ThreadPoolExecutor(max_workers=_workers(len(part))) as ex:
+        got = list(ex.map(lambda im: _mutate_and_run(tmp_path / f"m{im[0]}", im[1]), enumerate(part)))
+    miscounted = [f"{m[0]} ({m[1]}: {code} times)" for m, (kind, code, _) in zip(part, got) if kind != "ran"]
+    survived = [f"{m[0]}\n{out}" for m, (kind, code, out) in zip(part, got) if kind == "ran" and code == 0]
+    assert not miscounted, "the mutant's text is not in its file exactly once: " + "; ".join(miscounted)
+    assert not survived, "no test caught: " + "\n\n".join(survived)
+
+
+@pytest.mark.parametrize("chunk", part(0))
+def test_mutants_are_caught(tmp_path, chunk):
+    catch(tmp_path, chunk)
