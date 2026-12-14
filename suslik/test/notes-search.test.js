@@ -87,9 +87,7 @@ function bigVault () {
   return root;
 }
 
-/** The fastest of `n` runs of `fn`, in ms, and its last answer. A loaded machine only ever adds time to a run (stalls,
- * other processes), so the fastest run is the closest to what the work itself costs. Stops after 3 s in all: a run
- * that slow has failed already, and many of them would pass the test's own timeout. */
+/** The fastest of `n` runs of `fn`, in ms, and its last answer (SUSLIK_PERF_BUDGETS=1 only). Stops after 3 s in all. */
 function fastest (fn, n = 25) {
   let best = Infinity;
   let r;
@@ -102,56 +100,69 @@ function fastest (fn, n = 25) {
   return { r, ms: best };
 }
 
-/** The rows `fn` reads from the vault's index: a count, the same on any machine. */
-function rowsRead (v, fn) {
+/** What `fn` asks of the vault's index: the SQL of each statement it runs, and the rows those return. Counts, the same
+ * on any machine however busy. */
+function queries (v, fn) {
   let rows = 0;
+  const sql = [];
   const prepare = v.db.prepare;
-  v.db.prepare = (sql) => {
-    const st = prepare.call(v.db, sql);
+  v.db.prepare = (text) => {
+    const st = prepare.call(v.db, text);
     return {
-      get: (...a) => { const r = st.get(...a); if (r) rows++; return r; },
-      all: (...a) => { const r = st.all(...a); rows += r.length; return r; },
+      get: (...a) => { sql.push(text); const r = st.get(...a); if (r) rows++; return r; },
+      all: (...a) => { sql.push(text); const r = st.all(...a); rows += r.length; return r; },
     };
   };
   try { fn(); } finally { delete v.db.prepare; }
-  return rows;
+  return { rows, sql: [...new Set(sql)] };
+}
+
+/** The statements of `sql` that search the full-text index. Each must rank ids and nothing else: an excerpt
+ * (snippet(), highlight()), a text column or a join in it is made for every match before LIMIT cuts the page. */
+function rankedOnly (sql) {
+  const matching = sql.filter((s) => /\bMATCH\b/i.test(s));
+  assert.ok(matching.length >= 1, `no statement searched the index: ${sql.join(' | ')}`);
+  for (const s of matching) {
+    const cols = s.match(/^\s*SELECT\s+([\s\S]*?)\s+FROM\s/i)?.[1] ?? '';
+    assert.match(cols, /^rowid(\s+AS\s+\w+)?$/i, `the search's ranked query returns ids only, not ${cols}: ${s}`);
+    assert.doesNotMatch(s, /\b(snippet|highlight)\s*\(|\bJOIN\b/i, `no excerpt or join for every match: ${s}`);
+    assert.match(s, /\bLIMIT\b/i, `the ranked query stops at a page: ${s}`);
+  }
 }
 
 // What this guards (#9): a search made FTS5's snippet() in the ranked query, an excerpt of every match before LIMIT,
-// tokenizing whole megabyte notes: seconds on the live vault, while ranking alone takes a few ms. It is checked
-// against that ranking on the same index in the same run, not against a wall clock: a page costs about 15 times the
-// ranking (25 ms here), the old query 2000 times (3 s). The bound sits far between the two, so a box stalled to a
-// few times slower still passes (CPU-starved and frozen in turns, its fastest page took 80 ms) and the old query
-// still fails by ten times. Rows read count the rest exactly. The old fixed budgets (300 ms, 100 ms) are kept for
-// a quiet machine: SUSLIK_PERF_BUDGETS=1.
-test('search: a common word over megabyte notes costs about its ranking and reads one page of rows, not an excerpt of every match; a rare one too', async (t) => {
+// tokenizing whole megabyte notes: seconds on the live vault, while ranking alone takes a few ms. It is checked by
+// what the search asks of the index, not by a clock: the statement that matches and ranks returns ids only (no
+// snippet(), highlight(), text or join, each of which is made for every match), and only the page's rows are read
+// to make excerpts. A clock failed on a busy CI box (14 Dec: 358 ms against 1.5 ms of ranking, the box at load 170
+// on 20 cores), however it was compared. Times are printed; the fixed budgets (300 ms, 100 ms) are for a quiet
+// machine: SUSLIK_PERF_BUDGETS=1.
+test('search: a common word over megabyte notes ranks ids only and reads one page of rows, not an excerpt of every match; a rare one too', async (t) => {
   const root = bigVault();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const v = new Vault({ root });
   await v.reindex();
-  const ranking = (q) => () => v.db.prepare('SELECT rowid FROM notes_fts WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts, 0, 5, 1) LIMIT 31').all(`"${q}"*`);
-  v.search('meeting'); // warm the page cache
-  const commonRank = fastest(ranking('meeting'));
-  const common = fastest(() => v.search('meeting'));
-  assert.equal(commonRank.r.length, 31, 'the ranking sees more than a page');
-  assert.equal(common.r.notes.length, 30);
-  assert.equal(common.r.hasMore, true);
-  assert.ok(common.r.notes.every((n) => /«meeting»/.test(n.snippet)), 'each row shows where it matched');
-  const ratio = (x, base) => `${x.ms.toFixed(1)} ms against ${base.ms.toFixed(1)} ms of ranking`;
-  t.diagnostic(`common word: ${ratio(common, commonRank)}`);
-  assert.ok(common.ms < 25 * commonRank.ms + 250, `common word: ${ratio(common, commonRank)}`);
+  const common = v.search('meeting');
+  assert.equal(common.notes.length, 30);
+  assert.equal(common.hasMore, true);
+  assert.ok(common.notes.every((n) => /«meeting»/.test(n.snippet)), 'each row shows where it matched');
   assert.equal(v.search('meeting', { limit: 500 }).notes.length, 100, 'at most 100 a page');
   // Only the page becomes rows with excerpts: the 31 ids ranked, then (at most) a note and a body for each of the 30
   // shown. Excerpts of every match read a row per match: 400 here.
-  const read = rowsRead(v, () => v.search('meeting'));
-  assert.ok(read <= 31 + 30 + 30, `rows read for one page of a word every note has: ${read}`);
-  const rareRank = fastest(ranking('lighthousekeeper'));
-  const rare = fastest(() => v.search('lighthousekeeper'));
-  assert.equal(rare.r.notes.length, 4);
-  t.diagnostic(`rare word: ${ratio(rare, rareRank)}`);
-  assert.ok(rare.ms < 25 * rareRank.ms + 100, `rare word: ${ratio(rare, rareRank)}`);
+  const commonAsked = queries(v, () => v.search('meeting'));
+  rankedOnly(commonAsked.sql);
+  assert.ok(commonAsked.rows <= 31 + 30 + 30, `rows read for one page of a word every note has: ${commonAsked.rows}`);
+  const rare = v.search('lighthousekeeper');
+  assert.equal(rare.notes.length, 4);
+  const rareAsked = queries(v, () => v.search('lighthousekeeper'));
+  rankedOnly(rareAsked.sql);
+  assert.ok(rareAsked.rows <= 4 + 4 + 4, `rows read for a word four notes have: ${rareAsked.rows}`);
+  const once = (fn) => { const t0 = process.hrtime.bigint(); fn(); return Number(process.hrtime.bigint() - t0) / 1e6; };
+  t.diagnostic(`common word: ${once(() => v.search('meeting')).toFixed(1)} ms, rare word: ${once(() => v.search('lighthousekeeper')).toFixed(1)} ms`);
   if (process.env.SUSLIK_PERF_BUDGETS === '1') {
-    assert.ok(common.ms < 300, `common word: ${common.ms.toFixed(1)} ms`);
-    assert.ok(rare.ms < 100, `rare word: ${rare.ms.toFixed(1)} ms`);
+    const c = fastest(() => v.search('meeting'));
+    const r = fastest(() => v.search('lighthousekeeper'));
+    assert.ok(c.ms < 300, `common word: ${c.ms.toFixed(1)} ms`);
+    assert.ok(r.ms < 100, `rare word: ${r.ms.toFixed(1)} ms`);
   }
 });
