@@ -2,7 +2,10 @@
 //! federation: this Suslik's MLS member and, for groups it created, their hub (docs/CIRCLES.md §10).
 #![forbid(unsafe_code)]
 
+pub mod api;
 pub mod mls;
+pub mod service;
+pub mod transport;
 pub mod signer_client;
 pub mod store;
 

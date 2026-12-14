@@ -53,9 +53,21 @@ fn capabilities() -> Capabilities {
     )
 }
 
-pub fn suslik_group_ext(hub_fp: &str, successors: &[String]) -> Extension {
-    let v = json!({"v": 1, "hub": hub_fp, "successors": successors});
+/// `pair`: a group made by pairing is one-to-one for its whole life. Its members refuse any Add, so a hub can
+/// never turn a directed link into a group a third Suslik reads (circle groups, 4b, are created as such).
+pub fn suslik_group_ext(hub_fp: &str, successors: &[String], pair: bool) -> Extension {
+    let v = json!({"v": 1, "hub": hub_fp, "successors": successors, "pair": pair});
     Extension::Unknown(EXT_SUSLIK_GROUP, UnknownExtension(dcbor::encode(&v).expect("subset")))
+}
+
+/// Whether a group's context marks it one-to-one.
+pub fn is_pair(ctx_ext: &Extensions<GroupContext>) -> bool {
+    ctx_ext.iter().any(|e| match e {
+        Extension::Unknown(t, UnknownExtension(b)) if *t == EXT_SUSLIK_GROUP => {
+            dcbor::decode(b).ok().and_then(|v| v.get("pair").and_then(Value::as_bool)).unwrap_or(false)
+        }
+        _ => false,
+    })
 }
 
 /// The hub fingerprint a group's context names.
@@ -155,7 +167,7 @@ pub fn create_group(db: &Db, signer: &dyn RootSigner, approval: &Value) -> Resul
             &[],
             &[CredentialType::Basic],
         )),
-        suslik_group_ext(&leaf.identity.fp(), &[]),
+        suslik_group_ext(&leaf.identity.fp(), &[], true),
     ])
     .map_err(|e| Error::Mls(e.to_string()))?;
     let _g = MlsGroup::builder()
@@ -208,6 +220,9 @@ pub fn hub_add(db: &Db, gid: &[u8], kp: KeyPackage, id: &Identity, how: &str) ->
     let p = db.provider();
     let mut g = load_group(db, gid)?;
     ensure_hub(db, gid)?;
+    if is_pair(g.extensions()) && g.members().count() >= 2 {
+        return Err(Error::Refused("a one-to-one group takes no third member".into()));
+    }
     let sig = own_signer(db, &g)?;
     let epoch = g.epoch().as_u64();
     let (commit, welcome, _gi) = g.add_members(&p, &sig, &[kp]).map_err(|e| Error::Mls(e.to_string()))?;
@@ -402,6 +417,16 @@ fn check_commit(
     }
     if hub_of(sc.group_context().extensions()).as_deref() != Some(hub_fp) && !committer_is_hub {
         return Err(Error::Refused("only the hub hands over its role".into()));
+    }
+    // a one-to-one group stays one-to-one: once both are in, nobody is added, and the mark never comes off
+    if is_pair(g.extensions()) {
+        // a swap (a restored member's fresh leaf for its old one) keeps the count
+        if sc.add_proposals().count() > sc.remove_proposals().count() && g.members().count() >= 2 {
+            return Err(Error::Refused("a one-to-one group takes no third member".into()));
+        }
+        if !is_pair(sc.group_context().extensions()) {
+            return Err(Error::Refused("a one-to-one group cannot become a circle group".into()));
+        }
     }
     for add in sc.add_proposals() {
         let leaf = add.add_proposal().key_package().leaf_node();
@@ -600,4 +625,36 @@ pub fn prune_past_epochs(db: &Db, gid: &[u8]) -> Result<(), Error> {
     let mut g = load_group(db, gid)?;
     g.delete_past_epoch_secrets(&p, PastEpochDeletion::older_than_duration(std::time::Duration::from_secs(3600)).max_past_epochs(MAX_PAST_EPOCHS))
         .map_err(|e| Error::Mls(e.to_string()))
+}
+
+/// After a member's restore: the hub swaps its old leaf for a fresh KeyPackage in one commit (§10.10).
+pub fn hub_swap(db: &Db, gid: &[u8], old_leaf: u32, kp: KeyPackage, id: &Identity) -> Result<(Vec<u8>, Vec<u8>, u32), Error> {
+    ensure_hub(db, gid)?;
+    let p = db.provider();
+    let mut g = load_group(db, gid)?;
+    let old = g.member_at(LeafNodeIndex::new(old_leaf)).ok_or_else(|| Error::NotFound("old leaf".into()))?;
+    let old_id = identity_of(&old.credential)?;
+    if old_id.root != id.root || old_id.endpoint != id.endpoint {
+        return Err(Error::Refused("a rejoin keeps its root and endpoint".into()));
+    }
+    let sig = own_signer(db, &g)?;
+    let epoch = g.epoch().as_u64();
+    let WelcomeCommitMessages { commit, welcome, .. } =
+        g.swap_members(&p, &sig, &[LeafNodeIndex::new(old_leaf)], &[kp]).map_err(|e| Error::Mls(e.to_string()))?;
+    g.merge_pending_commit(&p).map_err(|e| Error::Mls(e.to_string()))?;
+    refresh_members(db, gid, &g)?;
+    let leaf = g.members().find(|m| identity_of(&m.credential).map(|i| i.fp() == id.fp()).unwrap_or(false)).map(|m| m.index.u32());
+    let commit = ser(&commit)?;
+    db.conn.execute("INSERT OR REPLACE INTO hub_commits (gid, epoch, msg) VALUES (?1, ?2, ?3)", params![gid, epoch as i64, commit])?;
+    db.conn.execute("UPDATE members SET how = 'paired' WHERE gid = ?1 AND fp = ?2", params![gid, id.fp()])?;
+    bump_tip(db, gid)?;
+    Ok((commit, ser(&welcome)?, leaf.unwrap_or(old_leaf)))
+}
+
+/// Forget a group's MLS state (a closed group, or before rejoining by a fresh Welcome).
+pub fn delete_group(db: &Db, gid: &[u8]) -> Result<(), Error> {
+    if let Ok(mut g) = load_group(db, gid) {
+        g.delete(db.provider().storage()).map_err(|e| Error::Mls(e.to_string()))?;
+    }
+    Ok(())
 }
