@@ -328,7 +328,7 @@ mod tests {
     fn front_desk_messages_are_all_one_size() {
         let held = Frame { kind: Kind::AskHeld, id: new_id(), re: Some(new_id()), to: None, at: 1, body: json!({}), cosig: None };
         let closed = Frame { kind: Kind::AskClosed, ..held.clone() };
-        let answer = Frame { kind: Kind::Answer, body: json!({"text": "ж".repeat(ANSWER_MAX_CHARS)}), cosig: Some(vec![2; 64]), ..held.clone() };
+        let answer = Frame { kind: Kind::Answer, body: json!({"text": "é".repeat(ANSWER_MAX_CHARS)}), cosig: Some(vec![2; 64]), ..held.clone() };
         // the largest answer: 1,800 four-byte characters still fits
         let big = Frame { body: json!({"text": "𝔸".repeat(ANSWER_MAX_CHARS)}), ..answer.clone() };
         for f in [ask("when are you free?"), held, closed, answer, big] {
@@ -369,6 +369,28 @@ mod tests {
         assert!(Frame::from_value(&ask(&"a".repeat(ASK_MAX_CHARS + 1)).to_value()).is_err());
         let held = json!({"v":1,"type":"ask.held","id":new_id(),"at":1,"body":{}});
         assert!(Frame::from_value(&held).is_err(), "ask.held needs re");
+    }
+
+    /// federation/vectors/cosig.json, made in Python from frontdesk/proto.py (desk-core's side of the check): the
+    /// same bytes to co-sign, and a co-signature over them that verifies here.
+    #[test]
+    fn cosig_input_matches_the_python_vector() {
+        let v: Value = serde_json::from_str(include_str!("../../vectors/cosig.json")).unwrap();
+        let root = crate::crypto::unb64(v["root_pub"].as_str().unwrap()).unwrap();
+        let cases = v["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 2);
+        for c in cases {
+            let mut fv = c["frame"].clone();
+            fv["cosig"] = c["cosig"].clone();
+            let f = Frame::from_value(&fv).unwrap();
+            let group = crate::crypto::unb64(c["group"].as_str().unwrap()).unwrap();
+            let to: Vec<String> = c["to"].as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_owned()).collect();
+            let input = f.cosig_input(&group, &to);
+            assert_eq!(hex::encode(&input), c["input_hex"].as_str().unwrap());
+            assert!(crate::crypto::ed25519_verify(&root, &input, f.cosig.as_ref().unwrap()));
+            assert!(!crate::crypto::ed25519_verify(&root, &f.cosig_input(&group, &to[..1]), f.cosig.as_ref().unwrap())
+                    || to.len() == 1);
+        }
     }
 
     #[test]

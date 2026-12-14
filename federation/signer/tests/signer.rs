@@ -181,6 +181,11 @@ fn a_chain_rolled_back_behind_the_signers_mark_stops_it() {
 
 /// The decision a phase-2 app makes for an owner-written answer to a peer's ask, and draft-check's verdict.
 fn answer_decision(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str) -> (Value, Value) {
+    let to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": [k.peer_fp]});
+    answer_decision_to(k, ask, answer, verdict_class, to)
+}
+
+fn answer_decision_to(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: Value) -> (Value, Value) {
     let body_sha = hex::encode(h(&[&dcbor::encode(&answer.body).unwrap()]));
     let ask_sha = hex::encode(h(&[&ask.encode()]));
     let vobj = json!({"v": 1, "k": "verdict", "body_sha256": body_sha, "class": verdict_class, "detail": "", "at": 1});
@@ -188,7 +193,6 @@ fn answer_decision(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str
     let mut vmsg = b"suslik-draft-check-verdict-v1".to_vec();
     vmsg.extend_from_slice(&h(&[&venc]));
     let verdict = json!({"obj": vobj, "sig": b64(&testkeys::sign(&k.draft_check, &vmsg)), "by": "draft-check"});
-    let to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": [k.peer_fp]});
     let page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask_sha256": ask_sha, "body_sha256": body_sha,
                       "to": to, "heads_approvers": k.w.heads["approvers"]});
     let sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
@@ -241,6 +245,19 @@ fn co_signs_an_owner_answer_only_for_the_ask_it_decides() {
     let (d6, _) = answer_decision(&mut k, &ask, &answer, "proceed");
     let (_, other_verdict) = answer_decision(&mut k, &ask, &Frame { body: json!({"text": "x"}), ..answer.clone() }, "proceed");
     assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d6, other_verdict), &ask))).contains("another verdict"));
+
+    // the recipient as desk-core's card names it, without members: the asker and person bound to that root
+    let plain = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana"});
+    let d7 = answer_decision_to(&mut k, &ask, &answer, "proceed", plain);
+    assert!(k.s.handle(&answer_req(&k, &group, &answer, d7, &ask)).is_ok());
+    for to in [json!({"channel": "group", "asker": "as_other", "person": "pr_dana"}),
+               json!({"channel": "group", "asker": "as_dana", "person": "pr_other"}),
+               json!({"channel": "link", "asker": "as_dana", "person": "pr_dana"}),
+               json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": ["ab".repeat(32)]}),
+               json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": []})] {
+        let d8 = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
+        assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d8, &ask))).contains("recipient"), "{to}");
+    }
 
     // a body desk-core changed after the owner signed
     let d5 = answer_decision(&mut k, &ask, &answer, "proceed");

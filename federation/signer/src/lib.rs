@@ -360,10 +360,19 @@ impl Signer {
                 if leaf.get("ask_sha256").and_then(Value::as_str) != Some(ask_hash.as_str()) {
                     return no("decision is for another ask");
                 }
+                // the owner signed the recipient as desk-core's card names it (docs/CIRCLES.md §14.2): channel group, and
+                // the asker and person the askers chain binds to that peer's root; `members`, when the decision
+                // carries them, must be exactly that root
                 let to = leaf.get("to").cloned().unwrap_or(Value::Null);
+                let bound = st.peer_by_fp(&peer_fp).ok_or(Refusal("asker's Suslik is not bound, or was revoked".into()))?;
+                let members = match to.get("members") {
+                    None => Some(vec![peer_fp.clone()]),
+                    Some(m) => m.as_array().map(|m| m.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()),
+                };
                 if to.get("channel").and_then(Value::as_str) != Some("group")
-                    || to.get("members").and_then(Value::as_array).map(|m| m.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>())
-                        != Some(recipients.clone())
+                    || to.get("asker").and_then(Value::as_str) != Some(bound.asker.as_str())
+                    || to.get("person").and_then(Value::as_str) != Some(bound.person.as_str())
+                    || members != Some(recipients.clone())
                     || recipients != [peer_fp]
                 {
                     return no("recipient is not the asker of that ask");
