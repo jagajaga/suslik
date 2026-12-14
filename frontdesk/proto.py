@@ -17,6 +17,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import struct
 import unicodedata
 
@@ -297,6 +298,13 @@ def merkle_root_from(leaf_h: bytes, index: int, path: list[str]) -> bytes:
 
 ENV_KEYS = {"salt", "id", "op", "ts", "nonce", "key", "ctr", "heads"}
 PAGE_KEYS = frozenset({"t", "salt", "ask", "ask_sha256", "body_sha256", "to", "heads_approvers"})   # §3
+
+
+def cred_ok(cred) -> bool:
+    """A device's `cred_sha256` in an askers record: exactly 64 lowercase hex. Every askers fold reads only such a
+    value as a device; anything else ("", uppercase, 63 chars, a trailing newline, a non-string) names none
+    (PROTOCOL.md §4)."""
+    return isinstance(cred, str) and re.fullmatch(r"[0-9a-f]{64}", cred) is not None
 
 
 def check_env(env: dict) -> None:

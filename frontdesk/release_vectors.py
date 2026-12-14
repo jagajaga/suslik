@@ -331,6 +331,7 @@ def askers_fold_vectors() -> dict:
     device steps, revokes, suspensions, a re-invite, and malformed records that change nothing."""
     kim, lee, pal = "as_kim", "as_lee", "as_pal"
     c1, c2, c3, c4, c5, c6, c7, c8, c9 = (f"c{i}" * 32 for i in range(1, 10))
+    max_, d1, d2 = "as_max", "d1" * 32, "d2" * 32
 
     def dev(op, asker, cred):
         body = {"asker": asker, "cred_sha256": cred}
@@ -437,6 +438,31 @@ def askers_fold_vectors() -> dict:
          batch(("asker.suspend", None, {"asker": pal, "on": True}))),
         ("the peer asker revoked in a batch of decisions: no change",
          batch(("asker.revoke", None, {"asker": pal, "cred_sha256": None}))),
+        # a device is named only by 64 lowercase hex (proto.cred_ok): anything else names none
+        ("another asker's invite", invite(max_, "pe_max", "a6")),
+        ("a device record whose cred is empty changes nothing", dev("asker.pending", max_, "")),
+        ("a device record whose cred is not hex changes nothing", dev("asker.pending", max_, "x")),
+        ("a device record whose cred is uppercase hex changes nothing", dev("asker.pending", max_, d1.upper())),
+        ("a device record whose cred is 63 characters changes nothing", dev("asker.pending", max_, d1[:63])),
+        ("a device record whose cred ends in a newline changes nothing", dev("asker.pending", max_, d1 + "\n")),
+        ("a device record whose cred is not a string changes nothing", dev("asker.pending", max_, 7)),
+        ("a device record with no cred changes nothing", dev("asker.pending", max_, None)),
+        ("a well-formed device registers", dev("asker.pending", max_, d1)),
+        ("its nonce naming it in uppercase changes nothing", dev("asker.nonce", max_, d1.upper())),
+        ("its nonce", dev("asker.nonce", max_, d1)),
+        ("its confirm naming it with a trailing newline changes nothing", dev("asker.confirm", max_, d1 + "\n")),
+        ("a revoke whose cred is not hex revokes the whole asker", ("asker.revoke", None,
+                                                                    {"asker": max_, "cred_sha256": "x"})),
+        ("the asker invited again: back, its device of before stays revoked", invite(max_, "pe_max", "a7")),
+        ("a new device", dev("asker.pending", max_, d2)),
+        ("a revoke naming the new device in uppercase revokes the whole asker, not that device alone",
+         ("asker.revoke", None, {"asker": max_, "cred_sha256": d2.upper()})),
+        ("the asker invited again", invite(max_, "pe_max", "a8")),
+        ("a revoke whose cred is 63 characters revokes the whole asker", ("asker.revoke", None,
+                                                                          {"asker": max_, "cred_sha256": d1[:63]})),
+        ("the asker invited again", invite(max_, "pe_max", "a9")),
+        ("a revoke whose cred is not a string revokes the whole asker", ("asker.revoke", None,
+                                                                         {"asker": max_, "cred_sha256": 7})),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         d = os.path.join(tmp, "circles")
@@ -461,7 +487,10 @@ def askers_fold_vectors() -> dict:
                          "(`asks.decide`) is on the chain and changes nothing (§2). A device that `asker.pending`, "
                          "`asker.nonce` or `asker.confirm` names under two askers is revoked under both, whichever "
                          "came first, and stays so. A peer asker has no devices: an `asker.revoke` naming one revokes "
-                         "the whole peer (PROTOCOL.md §4).",
+                         "the whole peer (PROTOCOL.md §4). A device is named only by a `cred_sha256` of exactly 64 "
+                         "lowercase hex (proto.cred_ok): an `asker.pending`, `asker.nonce` or `asker.confirm` with "
+                         "any other value changes nothing, and an `asker.revoke` carrying one revokes the whole "
+                         "asker.",
                 "genesis_hex": w.genesis_raw.hex(), "steps": out}
 
 

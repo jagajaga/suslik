@@ -18,7 +18,7 @@ import proto as P  # noqa: E402
 
 VECTOR = os.path.join(ROOT, "frontdesk", "vectors", "askers-fold.json")
 # the vector as fd-release made it (wip/askers-fold-on-core at 7748ce82), byte for byte: a re-vendor changes this pin
-VECTOR_SHA256 = "ce683cc7bfb6740d2e6d06de185e312bbccdd423dff1ffbed376b78d71e57897"
+VECTOR_SHA256 = "4388dcb74c054f9724e8257eb32945a570d7c224928c4f4614e5c4235452246c"
 with open(VECTOR, encoding="utf-8") as f:
     VEC = json.load(f)
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import proto as P
 import render as R
 
 # Intent and precision ids are the parser's closed schema, defined once in frontdesk/render.py (§6.3)
@@ -173,7 +174,9 @@ def _askers(v: View, rec) -> None:
     if a is None:
         return
     cred = b.get("cred_sha256")
-    if op in ("asker.pending", "asker.nonce", "asker.confirm") and isinstance(cred, str) and cred:
+    if op in ("asker.pending", "asker.nonce", "asker.confirm"):
+        if not P.cred_ok(cred):   # names no device (not 64 lowercase hex): changes nothing, in every reader
+            return
         named = v.cred_askers.setdefault(cred, set())
         named.add(aid)
         if len(named) > 1:        # one device under two askers (a key re-registered through another's link, §7.1):
@@ -191,8 +194,10 @@ def _askers(v: View, rec) -> None:
     elif op == "asker.confirm" and a.creds.get(cred) == "nonce_sent":
         a.creds[cred] = "confirmed"
     elif op == "asker.revoke":
-        if cred and a.channel != "peer":    # a peer has no devices: any revoke naming it revokes the whole peer, as
-            a.creds[cred] = "revoked"       # peer_binding, check_peer_proof and federation read it (fail closed)
+        # a peer has no devices: any revoke naming it revokes the whole peer, as peer_binding, check_peer_proof and
+        # federation read it; a cred that names no device (not 64 lowercase hex) revokes the whole asker too
+        if P.cred_ok(cred) and a.channel != "peer":
+            a.creds[cred] = "revoked"
         else:
             a.revoked = True
             for c in a.creds:

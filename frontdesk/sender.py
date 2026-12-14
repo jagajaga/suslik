@@ -289,7 +289,9 @@ def _fold_asker(askers: dict, named: dict, rec) -> None:
     if a is None:
         return
     cred = b.get("cred_sha256")
-    if op in ("asker.pending", "asker.nonce", "asker.confirm") and isinstance(cred, str) and cred:
+    if op in ("asker.pending", "asker.nonce", "asker.confirm"):
+        if not P.cred_ok(cred):                          # names no device (not 64 lowercase hex): no change
+            return
         names = named.setdefault(cred, set())
         names.add(b["asker"])
         if len(names) > 1:                               # one device under two askers: cut off under both
@@ -297,7 +299,7 @@ def _fold_asker(askers: dict, named: dict, rec) -> None:
                 if other in askers:
                     askers[other]["creds"][cred] = "revoked"
             return
-    state = a["creds"].get(cred)
+    state = a["creds"].get(cred) if P.cred_ok(cred) else None    # a list or a map is no key, and never hashed
     if op == "asker.pending" and cred and state != "revoked":
         a["creds"][cred] = "revoked" if a["revoked"] else (state or "pending")
     elif op == "asker.nonce" and state in ("pending", "nonce_sent"):
@@ -305,7 +307,8 @@ def _fold_asker(askers: dict, named: dict, rec) -> None:
     elif op == "asker.confirm" and state == "nonce_sent":
         a["creds"][cred] = "confirmed"
     elif op == "asker.revoke":
-        if cred and a["channel"] != "group":            # a peer has no devices: any revoke revokes the whole peer
+        # a peer has no devices, and a cred that names none (not 64 lowercase hex) is no device: the whole asker
+        if P.cred_ok(cred) and a["channel"] != "group":
             a["creds"][cred] = "revoked"
         else:
             a["revoked"] = True
