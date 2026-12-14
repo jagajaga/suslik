@@ -709,7 +709,7 @@ is off.
 
 ## Contours (Memory ▸ Contours; circles phase 1)
 
-The owner's own sensitivity labels on his memory ([docs/CIRCLES.md §5](../../docs/CIRCLES.md#5-contours-personal-to-each-owner)).
+The owner's own sensitivity labels on his memory (the circles design, §5 "Contours", jagajaga/suslik#94).
 Suslik proposes a starter set from his own data; he renames, merges, splits, deletes or adds; contour-label (a job of
 the host, `graph-tools/contour_label.py`) labels every fact and conversation with them, the strictest label winning;
 the review page lets him check and fix labels, set where things come from (source floors), write "things people may

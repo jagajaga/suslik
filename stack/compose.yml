@@ -1367,9 +1367,9 @@ services:
   contour-label:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/graph-tools:${IMAGE_TAG:-latest}
-    # run only (`docker-compose run contour-label`): a profile nothing switches on, so no `up` starts it, here or on an
-    # experimental instance (which runs it through scripts/experimental.py)
-    profiles: ["circles-job"]
+    # run only (`docker-compose run contour-label`), like the feeders: no `up` starts it, here or on an experimental
+    # instance (which runs it through scripts/experimental.py label)
+    profiles: ["feeder"]
     healthcheck:
       disable: true
     user: "${PUID:-1000}:${PGID:-1000}"

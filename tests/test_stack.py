@@ -1700,5 +1700,5 @@ def test_circles_one_writer_per_directory_and_the_assistant_sees_none_of_it():
     assert not [m for m in _mounts("openclaw-gateway") if "circles" in m]
     assert all(m.endswith(":ro") for m in _mounts("graph-tools") if "circles" in m)
     lab = SERVICES["contour-label"]
-    assert set(lab["networks"]) == {"graph", "egress"} and lab["profiles"] == ["circles-job"]
+    assert set(lab["networks"]) == {"graph", "egress"} and lab["profiles"] == ["feeder"]
     assert lab["read_only"] is True and lab["cap_drop"] == ["ALL"] and "ports" not in lab

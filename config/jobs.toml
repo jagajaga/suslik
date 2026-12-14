@@ -108,15 +108,6 @@ run = ["./maps-graph-incremental.sh"]
 runner = "host"
 systemd = "maps-graph"
 
-# Memory ▸ Contours (circles; scripts/contour-label.sh, graph-tools/contour_label.py): sorts the owner's memory into
-# his own contours, newest first, under its own daily budget; proposes his starter set when he asks. Quiet when nothing
-# changed, and a no-op where circles is off.
-[jobs.contour-label]
-module = "core"
-every = "3m"
-run = ["scripts/contour-label.sh"]
-timeout = "55m"
-
 # The memory import's status for the apps (GET /api/v1/memory-import): what is still to send from each source
 # that is on (its feeder's dry run, once a day), what was sent, and whether the owner's cap pauses it.
 # scripts/memory_import.py; the feeders book their passes there themselves.
