@@ -361,7 +361,11 @@ leaves:
     confirmed a held verdict.
   - `parts` is the list of part numbers sent ("Send the parts I can answer"), and any Adjust as `[{n, precision?,
     range?}]`, which only narrows.
-  - `widen` is the hash of a `policy.widen` change leaf in the same envelope (`asks.decide1` only).
+  - `widen` is the hash of a `policy.widen` change leaf in the same envelope (`asks.decide1` only). That widen is for
+    the card's own person and names its ask as `from_ask`; a sender refuses a card whose envelope holds a widen it
+    does not name, or one for another person or ask (`wrong_widen`). A `policy.widen` under `asks.decide1` with no
+    `from_ask` is no Remember, and the fold skips it. The chain keeps change leaves only, so desk-export cannot see
+    the card's person: the sender's check is where a mismatched Remember stops.
 - `asks.undo`: `{ask}`, posted to desk-core and on the direct narrowing path.
 
 **Hashes the leaves bind:**
@@ -425,8 +429,8 @@ leaves:
   `left_out_row`, `outside_manifest`, `trip_not_confirmed`, `quote_not_marked`, `quote_hash`, `quote_not_sent`,
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
-  `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`, and for
-  phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`, `auto_blocked`.
+  `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
+  `wrong_widen`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`, `auto_blocked`.
 - On success the sender records the receipt (§9) in its ledger, and only then delivers.
 
 **Automatic answers (phase 3)** are items no one signed per ask, checked by `sender.check_auto` with the same

@@ -72,6 +72,7 @@ class ReleaseState:
     heads_min: dict = field(default_factory=dict)       # chain -> seq
     askers: dict = field(default_factory=dict)          # asker -> {person, channel, creds, revoked, suspended}
     change_envs: set = field(default_factory=set)       # hex C of every envelope that signed a change record
+    env_widens: dict = field(default_factory=dict)      # hex C of an asks.decide1 -> [{leaf, person, from_ask}]
 
     def contour_ok(self, cid: str, for_fact: bool = False) -> bool:
         c = self.contours.get(cid)
@@ -196,6 +197,11 @@ def release_state(st: CH.State) -> ReleaseState:
                 rs.policies.pop(b["circle"], None)
             elif op == "policy.widen":
                 person, intent, contour = b["person"], b.get("intent"), b.get("contour")
+                if rec.env["op"] == P.DECIDE_ONE:          # a Remember: it names the ask its card answers
+                    if not b.get("from_ask"):
+                        continue
+                    rs.env_widens.setdefault(P.commitment(rec.env).hex(), []).append(
+                        {"leaf": P.leaf_hash(rec.leaf).hex(), "person": person, "from_ask": b["from_ask"]})
                 w = {"person": person, "seq": seq, "intents": {}, "contours": []}
                 if intent is not None:
                     if intent not in R.LADDER or b.get("precision") not in R.LADDER[intent]:
@@ -596,6 +602,10 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
         _need(ledger.envs.get(c_hex) in (None, ask_id), "not_alone")
     to = snd["to"]
     person, asker = _recipient(to, asked, state)
+    widens = rel.env_widens.get(c_hex, [])
+    if widens or snd.get("widen") is not None:     # a Remember: one widen leaf, the one this card names, for its
+        _need(single and len(widens) == 1 and snd.get("widen") == widens[0]["leaf"]       # person and its ask
+              and widens[0]["person"] == person and widens[0]["from_ask"] == ask_id, "wrong_widen")
     base = dict(ask=ask_id, person=person, asker=asker, nonce=nonce, ctr_key=ctr_key, c_hex=c_hex)
     owner = rel.owner
     _need(owner.get("name") and owner.get("lang"), "no_owner_name")
