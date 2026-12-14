@@ -2274,6 +2274,10 @@ covers the cache in the Mac app's repository.
   - a recipient other than the asker of that ask id;
   - a channel mismatch;
   - a total over the released-days budget.
+- **At the delivery slot.** Before an answer becomes visible or is pushed, the sender runs its checks again against the
+  chains as they are then: Stop all, asker or device revocation, a narrowed circle, approver revocation, an undo.
+  Signer heads stay as fetched; a slice past its `not_after` is refused. A refusal clears the stored answer, notifies
+  desk-core, and looks to the asker like any unanswered ask.
 
 ### 16.2 "The front desk's models cannot reach data" (structural tests)
 
