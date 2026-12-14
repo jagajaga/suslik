@@ -561,6 +561,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it;
   - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce` and `narrow`:
     `{items: [{cursor, item}], cursor}`, cursors being integers; the gate keeps the last one and asks after it.
+    Asking after `N` acknowledges every item up to `N`, so desk-gate moves its cursor past an item in the same
+    transaction that stores the item for its slot or queues its refusal notice. Any other item is safe to apply
+    twice. A crash before that commit fetches the item again; one after it never does. A failing database stops
+    the round where it is.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker

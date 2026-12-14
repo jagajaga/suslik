@@ -47,8 +47,6 @@ MUTANTS = [
     ("a bare outbound item taken", "gate.py",
      '                item = entry.get("item") if isinstance(entry, dict) and set(entry) == {"cursor", "item"} else None',
      '                item = entry.get("item", entry) if isinstance(entry, dict) else None'),
-    ("the outbound cursor never kept", "gate.py", '            self.store.set_kv("outbound_cursor", str(new_cursor))',
-     "            pass"),
     ("a question over the limit", "gate.py", "        if len(text) > MAX_TEXT:", "        if False:"),
     ("the holding reply at once", "gate.py", "                time.sleep(wait)", "                pass"),
     ("a close at a fixed time", "gate.py", "            close_at = now + self.cfg.ask_ttl_s + self.rand.uniform(0, SLOT_S)",
@@ -134,8 +132,8 @@ MUTANTS += [(what, file, text, repl, AUTO) for what, file, text, repl in [
 REFUSED = "test_frontdesk_gate_refused.py"
 MUTANTS += [(what, file, text, repl, REFUSED) for what, file, text, repl in [
     ("no refusal notice", "gate.py",
-     '                log(f"outbound refused: {r.why}")\n                self.notify_refused(item, r)',
-     '                log(f"outbound refused: {r.why}")'),
+     '                    log(f"outbound refused: {r.why}")\n                    self.notify_refused(item, r)',
+     '                    log(f"outbound refused: {r.why}")'),
     ("a notice for an item that is not an answer", "gate.py",
      '        ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None',
      '        ask = item.get("ask") if isinstance(item, dict) else None'),
@@ -191,6 +189,27 @@ MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
      "                self._take_back(ask_id, ctx)\n                self.notify_refused(item, r)",
      "                self._take_back(ask_id, ctx)"),
 ]]
+OUTBOUND = "test_frontdesk_gate_outbound.py"
+MUTANTS += [(what, file, text, repl, OUTBOUND) for what, file, text, repl in [
+    ("the cursor moves before the item is handled", "gate.py",
+     "                    self.handle_outbound(item)\n",
+     "                    self._ack_outbound()\n                    self.handle_outbound(item)\n"),
+    ("an answer stored outside one transaction", "gate.py", "        with self.store.tx():                   # the answer",
+     "        with self.store.lock:                   # the answer"),
+    ("the cursor not moved with the stored answer", "gate.py",
+     "            self._ack_outbound()\n            if pin is not None:", "            if pin is not None:"),
+    ("the notice and the cursor apart", "gate.py",
+     '"code": notice_code(r)})\n                self._ack_outbound()', '"code": notice_code(r)})'),
+    ("a failing database taken as a bad item", "gate.py", "                except sqlite3.Error:\n                    raise\n",
+     ""),
+    ("a failing item passed in silence", "gate.py", '                    self.notify_refused(item, Refuse("failed"))',
+     "                    pass"),
+    ("transactions that do not nest", "gate.py", "            if self._depth:", "            if False:"),
+    ("the outbound cursor kept only at the end of a round", "gate.py",
+     '            self.store.set_kv("outbound_cursor", str(c))', "            pass"),
+    ("the cursor left short of desk-core's", "gate.py", '            self.store.set_kv("outbound_cursor", str(new_cursor))',
+     "            pass"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 
 
@@ -200,7 +219,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
 
 
@@ -211,7 +230,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT])
+@pytest.mark.parametrize("tests", [TESTS, AUTO, REFUSED, SLOT, OUTBOUND])
 def test_the_unbroken_copy_passes(tmp_path, tests):
     copy_tree(tmp_path)
     r = run_copy(tmp_path, tests)

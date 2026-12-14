@@ -308,6 +308,7 @@ class Store:
         self.db.execute("PRAGMA secure_delete=ON")
         self.db.executescript(SCHEMA)
         self.lock = threading.RLock()
+        self._depth = 0                         # transactions nest: only the outermost begins and commits
 
     def q(self, sql: str, args=()) -> list:
         with self.lock:
@@ -319,14 +320,24 @@ class Store:
 
     @contextlib.contextmanager
     def tx(self):
-        """One transaction: every statement inside lands, or none does."""
+        """One transaction: every statement inside lands, or none does. One opened inside another joins it."""
         with self.lock:
+            if self._depth:
+                self._depth += 1
+                try:
+                    yield
+                finally:
+                    self._depth -= 1
+                return
             self.db.execute("BEGIN IMMEDIATE")
+            self._depth = 1
             try:
                 yield
             except BaseException:
                 self.db.execute("ROLLBACK")
                 raise
+            finally:
+                self._depth = 0
             self.db.execute("COMMIT")
 
     def kv(self, k: str, default: str = "") -> str:
@@ -637,26 +648,46 @@ class Gate:
         return sent
 
     def poll_outbound(self, wait_s: float = 25) -> int:
+        """desk-core's long poll (PROTOCOL.md §12). Asking for what follows a cursor acknowledges every item up to it,
+        and desk-core then deletes them, so the cursor moves past an item only in the transaction that stored it (an
+        answer for its slot) or queued its refusal notice; any other item is one that can be applied twice. A crash
+        before that commit fetches the item again; one after it never does. A failing database stops the round
+        where it is, to fetch the rest again later."""
         cursor = self.store.kv("outbound_cursor", "")
         got = self.core.outbound(cursor, wait_s)
         if got is None:
             return 0
         items, new_cursor = got
         for entry in items:
+            c = entry.get("cursor") if isinstance(entry, dict) else None
+            self._snd.cursor = c if isinstance(c, int) and not isinstance(c, bool) and c >= 0 else None
+            item = None
             try:
-                # desk-core's long poll: {items: [{cursor, item}], cursor} (PROTOCOL.md §12)
-                item = entry.get("item") if isinstance(entry, dict) and set(entry) == {"cursor", "item"} else None
-                if not isinstance(item, dict):
-                    raise Refuse("unknown item")
-                self.handle_outbound(item)
-            except Refuse as r:
-                log(f"outbound refused: {r.why}")
-                self.notify_refused(item, r)
-            except Exception as e:                       # one bad item never stops the queue
-                log(f"outbound item failed: {type(e).__name__}")
+                try:
+                    item = entry.get("item") if isinstance(entry, dict) and set(entry) == {"cursor", "item"} else None
+                    if not isinstance(item, dict):
+                        raise Refuse("unknown item")
+                    self.handle_outbound(item)
+                except Refuse as r:
+                    log(f"outbound refused: {r.why}")
+                    self.notify_refused(item, r)
+                except sqlite3.Error:
+                    raise
+                except Exception as e:                   # one bad item never stops the queue, and desk-core hears of it
+                    log(f"outbound item failed: {type(e).__name__}")
+                    self.notify_refused(item, Refuse("failed"))
+                self._ack_outbound()
+            finally:
+                self._snd.cursor = None
         if isinstance(new_cursor, int) and not isinstance(new_cursor, bool) and new_cursor >= 0:
             self.store.set_kv("outbound_cursor", str(new_cursor))
         return len(items)
+
+    def _ack_outbound(self) -> None:
+        """Move the outbound cursor past the item being handled; inside that item's own transaction where it has one."""
+        c = getattr(self._snd, "cursor", None)
+        if c is not None:
+            self.store.set_kv("outbound_cursor", str(c))
 
     def notify_refused(self, item, r: Refuse) -> None:
         """Tell desk-core that an answer it sent did not leave, and why, so it can send it again with fresh rows or
@@ -664,7 +695,9 @@ class Gate:
         was on the page, "asking the owner", exactly as for any ask not yet answered."""
         ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None
         if isinstance(ask, str) and 0 < len(ask) <= 64:
-            self.enqueue("refused", {"type": "refused", "ask": ask, "code": notice_code(r)})
+            with self.store.tx():
+                self.enqueue("refused", {"type": "refused", "ask": ask, "code": notice_code(r)})
+                self._ack_outbound()
 
     def handle_outbound(self, item: dict) -> None:
         kind = (item or {}).get("type")
@@ -862,7 +895,8 @@ class Gate:
         receipt = {"v": 1, "k": "receipt", "ask": ask_id, "person": v.persons.get(asker, ""), "asker": asker,
                    "released_days": len(dates), "at": int(now * 1000)}
         signed_receipt = {"obj": receipt, "sig": P.component_sign(self.key, READER, "receipt", receipt), "by": READER}
-        with self.store.lock:
+        with self.store.tx():                   # the answer, its ledger row, its slot and the outbound cursor: together
+            self._ack_outbound()
             if pin is not None:
                 self.store.q("INSERT OR IGNORE INTO moments(at) VALUES(?)", (pin,))
             self.store.q("UPDATE asks SET delivered=1, deliver_at=?, answer=?, visible_until=?, ask=NULL, "
