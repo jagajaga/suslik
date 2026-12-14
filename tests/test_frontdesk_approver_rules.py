@@ -348,7 +348,7 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "ccbe3f16d58248ad7f7de79fb9153d0e63a09a7ec2b514a165e003f6e0e6b605"
+APPROVERS_FOLD_SHA256 = "21eb3955bb0418ede34a798568c25bc3e28a2cd6b9b629c28b11206f33a59178"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):
@@ -370,6 +370,8 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
     names = {v: k for k, v in vec["names"].items()}
     d = str(tmp_path)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
+    for name, pub in vec["published"].items():                     # what a component.add must equal
+        CH.write_atomic(os.path.join(d, "pub", name, "key.pub"), pub.encode())
 
     def settled(now):
         st = CH.verify(d)
@@ -411,11 +413,13 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
                 "recovery_pub": st.effective_recovery_pub(now)}
 
     seen = set()
+    records = []                                   # the approvers records the chain holds, as a reader decoded them
     for step in vec["steps"]:
         try:
             rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
         except P.ProtoError:                       # not dCBOR (a float): no writer signs it, no replay takes it
-            assert (step["verdict"], step["on_replay"]) == ("malformed", False), step["what"]
+            assert (step["verdict"], step["on_replay"], step["refusal_times"]) == ("malformed", False, None), \
+                step["what"]
             path = CH.record_path(d, step["chain"], CH.verify(d).seq(step["chain"]) + 1)
             CH.write_atomic(path, bytes.fromhex(step["record_hex"]))
             with pytest.raises(CH.ChainError):
@@ -437,9 +441,16 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
         if got == "accepted" and not on_replay:
             got = "refused"                        # the writer's append replays the chain with it on, and refuses it
         assert got == step["verdict"], step["what"]
+        # the times desk-core's 422 carries beside the code: its clock, and for ts_order the newest approvers ts
+        times = {"clock": {"server_time": step["now_ms"]},
+                 "ts_order": {"server_time": step["now_ms"], "last_ts": max(
+                     (r["env"]["ts"] for r in records), default=None)}}.get(got)
+        assert step["refusal_times"] == times, step["what"]
         assert on_replay == step["on_replay"], step["what"]
         if step["verdict"] != "accepted":
             os.unlink(path)
+        elif rec["chain"] == "approvers":
+            records.append(rec)
         assert view(settled(step["now_ms"]), step["now_ms"]) == step["state"], step["what"]
         seen.add(step["verdict"])
     # every refusal approver_rule and the writer can give a signed change, and the taken ones

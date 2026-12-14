@@ -159,7 +159,8 @@ opening of the record's committed form.
 reader applies them on replay. desk-core calls the same function with its own clock before it takes an approvers
 change.
 - **Time on the approvers chain.** The chain takes no future `env.ts`: desk-core refuses an approvers change signed
-  more than 2 s after its clock, or more than 10 minutes before it (`clock`). A record signed more than 5 s before
+  more than 2 s after its clock, or more than 10 minutes before it (`clock`). Both bounds are the writer's, at write
+  time: a replay never applies them, however late it runs. A record signed more than 5 s before
   the newest `env.ts` the chain has seen is refused by desk-core (`ts_order`) and by every replay. Each approvers
   record takes effect at that newest `env.ts`, its own included (`State.approvers_at`): every time rule below, its
   waits and its `added_ms` read that time, so a record signed a little earlier never un-settles a wait or cancels

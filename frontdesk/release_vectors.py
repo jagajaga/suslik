@@ -530,6 +530,17 @@ def writer_verdict(st: CH.State, signed: dict, now_ms: int) -> str:
     return "accepted"
 
 
+def refusal_times(st: CH.State, verdict: str, now_ms: int) -> dict | None:
+    """The times desk-core's 422 carries beside its code, so the app can say how far off the device's clock is:
+    `server_time` (its clock) for `clock` and `ts_order`, and for `ts_order` also `last_ts`, the newest approvers
+    env.ts the chain holds (State.approvers_ts). None for every other verdict."""
+    if verdict == "clock":
+        return {"server_time": now_ms}
+    if verdict == "ts_order":
+        return {"server_time": now_ms, "last_ts": st.approvers_ts}
+    return None
+
+
 def approvers_view(st: CH.State, now_ms: int, names: dict) -> dict:
     """The approvers chain's settled state at `now_ms`, as approvers-fold.json names it."""
     def state(k, a):
@@ -578,12 +589,12 @@ def approvers_fold_vectors() -> dict:
         kid = _Labelled(lambda n: P.key_id(P.pub_of(keys[n])))
         out = []
 
-        def step(what, at, chain, op, by, body, obj=None, now=None, expect=None, float_seq=None):
+        def step(what, at, chain, op, by, body, obj=None, now=None, expect=None, float_seq=None, heads=None):
             now = at if now is None else now
             st = w.state()
             if float_seq is not None:                 # the body's seq stands in for a float, which dCBOR refuses
                 body = {**body, "seq": "float-stand-in"}
-            env = w.envelope(op, keys[by], ts=at, heads=dict(st.heads))
+            env = w.envelope(op, keys[by], ts=at, heads=dict(heads or st.heads))   # `heads`: signed against older
             signed = w.sign_leaves(env, [w.change(chain, op, obj or OPS.OPS[op][1](body), body, st)], keys[by])
             seq = st.seq(chain) + 1
             settled = w.state()
@@ -618,8 +629,8 @@ def approvers_fold_vectors() -> dict:
             CH.settle_rotations(after, now)
             names = {kid[n]: n for n in list(keys)}
             out.append({"what": what, "chain": chain, "op": op, "by": by, "ts": at, "now_ms": now,
-                        "verdict": verdict, "on_replay": on_replay, "record_hex": raw.hex(),
-                        "state": approvers_view(after, now, names)})
+                        "verdict": verdict, "refusal_times": refusal_times(settled, verdict, now),
+                        "on_replay": on_replay, "record_hex": raw.hex(), "state": approvers_view(after, now, names)})
             return seq
 
         def add(what, at, by, new, **kw):
@@ -811,13 +822,57 @@ def approvers_fold_vectors() -> dict:
             "late2", expect="accepted")
         cancel("a seasoned device cancels it, signed 3 seconds before the record that settled it: refused, the wait "
                "stays settled", due - 3000, "phone", r_chick3, now=due, expect="bad_cancel")
+        # the 10-minute bound is the writer's alone: a replay hours later still takes a record written in time
+        t9 = due + HOUR
+        add("the phone enrols a device at the writer's clock", t9, "phone", "kept", expect="accepted")
+        step("6 hours later the kept device stops all sending: the replay still takes the enrolment, which a writer "
+             "would now refuse (`clock`), and the device signs", t9 + 6 * HOUR, "release", "stop.all", "kept", {},
+             expect="accepted")
+        # the replay's own ts check holds for every approvers record, a component.add too (approver_rule does not
+        # judge one); desk-gate's published key is the vector's `published`
+        t10 = t9 + 7 * HOUR
+        published = {"desk-gate": P.pub_of(keys["gate"])}
+        for name, pub in published.items():
+            CH.write_atomic(os.path.join(d, "pub", name, "key.pub"), pub.encode())
+        add("the phone enrols kept2", t10, "phone", "kept2", expect="accepted")
+        step("a component.add signed 5 seconds and 1 ms before the newest approvers record: refused, by the replay's "
+             "own ts check too", t10 - BACK - 1, "approvers", "component.add", "phone",
+             {"name": "desk-gate", "pub": published["desk-gate"]}, obj="component:desk-gate", expect="ts_order")
+        step("the same component.add at the newest time: taken", t10, "approvers", "component.add", "phone",
+             {"name": "desk-gate", "pub": published["desk-gate"]}, obj="component:desk-gate", expect="accepted")
+        # a cancelled revocation is cancelled once: a second cancel before its due time is refused too
+        t11 = t10 + W + HOUR
+        r_kept = revoke("the recovery key revokes kept, enrolled more than 72 hours before: it waits", t11,
+                        "recovery3", "kept", expect="accepted")
+        cancel("a seasoned device cancels it before its due time: taken", t11 + HOUR, "phone", r_kept,
+               expect="accepted")
+        cancel("the same revocation cancelled again, still before its due time: refused", t11 + 2 * HOUR, "phone",
+               r_kept, expect="bad_cancel")
+        # a suspended device signing against the approvers head before its own revocation: the writer refuses it at
+        # the head; a replay finds it valid at that head, and approver_rule's own check refuses it there
+        before = dict(w.state().heads)
+        revoke("the recovery key revokes kept2: it waits, kept2 suspended at once", t11 + 3 * HOUR, "recovery3",
+               "kept2", expect="accepted")
+        revoke("kept2 revokes the phone, signed against the approvers head before its own revocation: refused, on "
+               "replay by approver_rule's own check for a suspended signer", t11 + 4 * HOUR, "kept2", "phone",
+               heads=before, expect="suspended")
+        # once a chain has acknowledged the suspension (a record signed against a head that holds it), the suspended
+        # device's widening on that chain is refused, whatever older approvers head it names
+        step("the phone stops all sending, signed at the head: the release chain acknowledges kept2's suspension",
+             t11 + 4 * HOUR, "release", "stop.all", "phone", {}, expect="accepted")
+        step("kept2 widens a policy, signed against the approvers head before its suspension: refused, by the replay "
+             "too (the release chain acknowledged the suspension)", t11 + 5 * HOUR, "release", "policy.set", "kept2",
+             {"circle": "tc_apf", "intents": {"availability": "segments"}}, heads=before, expect="suspended")
         return {"about": "The approvers chain's rules every chain reader applies (docs/CIRCLES.md §8.2; PROTOCOL.md "
                          "§4; frontdesk/chains.py approver_rule). Each step is one signed change, `by` the named "
                          "key, signed at `ts` (its env.ts) and offered to a writer whose clock is `now_ms`. "
                          "`verdict` is the writer's answer (frontdesk/release_vectors.py writer_verdict, the checks "
                          "desk-core's verify_envelope makes, then its append): \"accepted\", or the refusal's code "
                          "(\"malformed\": the record is not dCBOR, here a float, so no writer can sign it and no "
-                         "reader decodes it). Replay the genesis and the records of every accepted step before it "
+                         "reader decodes it). `published` is each component's own published key "
+                         "(pub/<component>/key.pub), which a component.add must equal. `refusal_times` is what desk-core's 422 carries beside the code: "
+                         "{server_time} (its clock, `now_ms`) for `clock`, {server_time, last_ts} for `ts_order`, "
+                         "where `last_ts` is the newest approvers env.ts on the chain; null for every other verdict. Replay the genesis and the records of every accepted step before it "
                          "(chains.verify), settle at `now_ms` (chains.settle_rotations), then: a signer not valid at "
                          "the head or at the approvers head it signed against is `not_approver`; a suspended signer "
                          "of anything but a narrowing (chains.narrows: stop.all, asker.revoke, or asker.suspend whose "
@@ -842,10 +897,12 @@ def approvers_fold_vectors() -> dict:
                          "enrolled (exactly 72 hours is not); a recovery-key revocation waits unless its target is "
                          "not seasoned or revoked another less than 72 hours before; a pending revocation or "
                          "rotation is in effect once effective_ms <= the clock, and then no cancel takes it; a "
-                         "writer refuses ts > now_ms + 2 seconds and ts < now_ms - 10 minutes (`clock`), and ts more "
+                         "writer refuses ts > now_ms + 2 seconds and ts < now_ms - 10 minutes (`clock`; at write "
+                         "time only: a replay never applies either bound, however late it runs), and ts more "
                          "than 5 seconds before the newest approvers record (`ts_order`). Every seq a record names is "
                          "a real integer: not a bool (true is not 1), a string or a float; a key is a string.",
-                "genesis_hex": w.genesis_raw.hex(), "names": {n: kid[n] for n in sorted(keys)}, "steps": out}
+                "genesis_hex": w.genesis_raw.hex(), "published": published,
+                "names": {n: kid[n] for n in sorted(keys)}, "steps": out}
 
 
 def vectors() -> dict:

@@ -1145,6 +1145,9 @@ until then a later `component.add` is unpinned in the app.
   1795620000000, "last_ts": 1795620004000}`, where `last_ts` is that record's `env.ts` and `error` is
   `approvers.refused.ts_order` in the owner's language. A device whose clock is behind signs again once its clock is
   right.
+- Apps sign approver changes at send time and never queue a signed approver record offline. On a 422 `clock`, the
+  app re-signs once with a time based on `server_time` and sends again. If that also fails, it shows the owner's
+  words from `error`. The 10-minute and 2-second bounds are desk-core's, at write time: a replay never applies them.
 - The other refusals answer 422 with `approver_rule`'s code: `bad_body`,
   `not_approver` (the signer is gone, through a revocation or a rotation that took effect), `not_recovery` (a
   rotation not signed by the recovery key), `unknown_key`, `recovery_approver`, `pending`, `provisional`,
