@@ -54,6 +54,8 @@ NET = os.environ.get("CIRCLES_LIVE_NET", "10.213.250")
 # the front desk's own base image (frontdesk/Dockerfile), and the edge's Caddy (the experimental overlay)
 BASE = re.search(r"^FROM (\S+)", open(os.path.join(ROOT, "frontdesk", "Dockerfile")).read(), re.M).group(1)
 FRONT = ("desk-gate", "desk-core", "desk-llm", "desk-llm-proxy")
+# phase 4: federation, on `desk` (its local interface, for desk-core) and desk-public (its public listener)
+FED = ("federation",)
 TARGETS = ("memgraph", "graph-tools", "embedder", "suslik-gateway")
 PUSH = "fcm.googleapis.com"
 PROVIDER = "api.anthropic.com"
@@ -126,7 +128,7 @@ def project(tmp: str, bearers: dict[str, str]) -> dict:
     cap = {"mem_limit": "96m", "memswap_limit": "96m", "cpus": 0.25, "pids_limit": 64, "cap_drop": ["ALL"],
            "security_opt": ["no-new-privileges:true"], "read_only": True, "tmpfs": ["/tmp:size=4m"],
            "user": "65534:65534", "labels": {"suslik.test": "circles-isolation"}}
-    for name in FRONT + TARGETS:
+    for name in FRONT + FED + TARGETS:
         svc = real["services"][name]
         nets = svc["networks"]
         used |= set(nets)
@@ -161,8 +163,9 @@ def stack(tmp_path_factory):
             f.write(text)
         os.chmod(os.path.join(tmp, name), 0o644)
     bearers = {}
-    for client in ("desk-gate", "desk-llm-proxy"):
-        d = os.path.join(tmp, "circles", "keys", f"{client}-desk-egress")
+    for client, key in (("desk-gate", "desk-gate-desk-egress"), ("desk-llm-proxy", "desk-llm-proxy-desk-egress"),
+                        ("federation", "desk-egress-federation")):
+        d = os.path.join(tmp, "circles", "keys", key)
         os.makedirs(d, mode=0o755)
         bearers[client] = secrets.token_hex(32)
         with open(os.path.join(d, "bearer"), "w") as f:
@@ -177,7 +180,7 @@ def stack(tmp_path_factory):
     base = ["docker", "compose", "-p", name, "--project-directory", ROOT, "-f", path]
     try:
         sh(*base, "up", "-d", "--quiet-pull", env=env, timeout=600)
-        ids = {s: sh(*base, "ps", "-q", s, env=env).stdout.strip() for s in (*FRONT, *TARGETS, "desk-egress",
+        ids = {s: sh(*base, "ps", "-q", s, env=env).stdout.strip() for s in (*FRONT, *FED, *TARGETS, "desk-egress",
                                                                             "desk-edge", "client")}
         port = sh(*base, "port", "desk-edge", "8080", env=env).stdout.strip().rsplit(":", 1)[1]
         addr = {}
@@ -262,7 +265,7 @@ def test_desk_gate_and_desk_core_reach_no_graph_and_no_internet(stack):
 # ── the host itself: no front-desk container reaches a service of this machine through its networks' gateways ──
 def test_no_front_desk_container_reaches_the_host_through_a_gateway(stack):
     real = yaml.safe_load(open(os.path.join(ROOT, "stack", "compose.yml")))
-    for name in FRONT:
+    for name in FRONT + FED:
         for net in real["services"][name]["networks"]:
             for gw in stack["gateways"].get(net, []):
                 for port in ("22", "2375", "80", "443"):
@@ -293,10 +296,37 @@ def test_desk_egress_takes_desk_llm_proxy_only_to_the_provider(stack):
         assert probe(proxy, "tcp", ip, port).startswith("fail"), (ip, port)
 
 
+# ── federation (phase 4): desk-core's side of `desk`, and out only through desk-egress with its own bearer ──
+def test_federation_reaches_desk_core_s_side_and_desk_egress_only(stack):
+    fed, b = stack["ids"]["federation"], stack["bearers"]
+    # what `desk` and desk-public open to it, each behind a bearer it does not hold (desk-core's owner listener, the
+    # gateway's owner routes) or its own (desk-egress): the design's paths, and the only ones
+    assert probe(fed, "tcp", f"{NET}.227", "8791") == "ok"
+    assert probe(fed, "tcp", f"{NET}.226", "8080") == "ok"
+    assert probe(fed, "tcp", f"{NET}.236", "3128") == "ok"
+    # desk-core polls federation's local interface; desk-gate, on desk-public only, cannot
+    assert probe(stack["ids"]["desk-core"], "tcp", f"{NET}.228", "8461") == "ok"
+    assert probe(stack["ids"]["desk-gate"], "tcp", f"{NET}.228", "8461").startswith("fail")
+    for target, port in (("memgraph", "7687"), ("graph-tools", "8765"), ("embedder", "8000"), ("desk-llm", "8793"),
+                         ("desk-llm-proxy", "8794")):
+        for ip in [target, *every_address(stack, target)]:
+            assert probe(fed, "tcp", ip, port).startswith("fail"), (target, ip, port)
+    for ip, port in ((f"{NET}.243", "8792"), (f"{NET}.162", "8080"), ("1.1.1.1", "443"), ("8.8.8.8", "53"),
+                     ("169.254.169.254", "80"), (f"{NET}.253", "3128")):
+        assert probe(fed, "tcp", ip, port).startswith("fail"), (ip, port)
+    # desk-egress: any public host with its bearer, nothing private or of the stack, and nothing without it
+    me = basic("federation", b["federation"])
+    assert probe(fed, "connect", f"{NET}.236:3128", "example.com:443", me).startswith("ok")
+    for target in (f"{NET}.227:8791", f"{NET}.237:8460", "10.0.0.1:443", "169.254.169.254:80", "127.0.0.1:3128",
+                   "192.168.0.1:443", "example.com:80"):
+        assert probe(fed, "connect", f"{NET}.236:3128", target, me).startswith("fail"), target
+    assert probe(fed, "connect", f"{NET}.236:3128", "example.com:443").startswith("fail")
+
+
 # ── DNS: no front-desk container resolves an outside name (CVE-2024-29018 and internal networks) ──
 def test_no_front_desk_container_resolves_an_outside_name(stack):
     version = sh("docker", "version", "--format", "{{.Server.Version}}").stdout.strip()
-    for name in FRONT:
+    for name in FRONT + FED:
         for host in ("example.com", PROVIDER, PUSH):
             got = probe(stack["ids"][name], "dns", host)
             assert got.startswith("fail"), (name, host, got, version)
