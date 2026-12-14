@@ -398,3 +398,44 @@ def test_the_look_the_layout_the_suite_and_main_picture_every_screen():
         assert plan(f)["visual"] == "all", f
     assert plan("setup/src/mac.js", "setup/style.css")["visual"] == "all"
     assert cc.plan(None, IMAGES)["visual"] == "all"
+
+
+def test_a_push_is_checked_from_the_branch_s_last_passing_push_run(tmp_path):
+    """scripts/ci-push-base.sh: the head of the newest passing push run when HEAD descends from it, else BEFORE."""
+    repo, stub = tmp_path / "repo", tmp_path / "bin"
+    repo.mkdir(), stub.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    shas = []
+    for n in range(3):
+        (repo / "f").write_text(str(n))
+        git("add", "f")
+        git("commit", "-q", "-m", str(n))
+        shas.append(git("rev-parse", "HEAD"))
+    passed, cancelled, head = shas            # the run of `cancelled` was cancelled by the push of `head`
+    git("checkout", "-q", "--orphan", "other")
+    (repo / "f").write_text("other")
+    git("add", "f")
+    git("commit", "-q", "-m", "other")
+    unrelated = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+
+    def base(answer, before=cancelled):
+        (stub / "gh").write_text(f"#!/bin/sh\n{answer}\n")
+        (stub / "gh").chmod(0o755)
+        env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": "main"}
+        return subprocess.run([os.path.join(ROOT, "scripts", "ci-push-base.sh"), before], cwd=repo, env=env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    assert base(f"echo {passed}") == passed               # the cancelled run's commit is checked again
+    assert base(f"echo {head}") == head
+    assert base("exit 1") == cancelled                     # GitHub not answering: the push's own before
+    assert base("echo") == cancelled                       # no passing run yet
+    assert base(f"echo {unrelated}") == cancelled         # not an ancestor of HEAD (history rewritten)
+    assert base("echo 0123456789abcdef0123456789abcdef01234567") == cancelled   # unknown here
+    assert base("echo '; rm -rf /'") == cancelled

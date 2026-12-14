@@ -562,6 +562,27 @@ def test_the_guard_job_checks_the_shrink_only_tables_against_the_merge_base():
     assert shrink["env"]["SHRINK_BASE"] == "${{ github.event.pull_request.base.sha || github.event.before }}"
 
 
+# A newer push replaces the run of the one before on main and experimental too (14 Dec: two full runs of main stacked
+# while pull requests waited for runners); the nightly run is never cancelled. What a cancelled run would have checked,
+# the newer one checks: every check of "what is new" in a push starts from the branch's last passing push run.
+def test_a_newer_push_replaces_a_running_one_and_checks_everything_since_the_last_pass():
+    wf = _load("test.yml")
+    assert wf["concurrency"] == {"group": "test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}",
+                                 "cancel-in-progress": "${{ github.event_name != 'schedule' }}"}
+    jobs = wf["jobs"]
+    users = {"changes": next(s for s in jobs["changes"]["steps"] if s.get("id") == "plan"),
+             "guard": next(s for s in jobs["guard"]["steps"] if "-k shrink" in s.get("run", "")),
+             "history": _step(wf, "gitleaks on the new commits")}
+    for job, step in users.items():
+        var = {"changes": "PUSH_BASE", "guard": "SHRINK_BASE", "history": "BASE"}[job]
+        first = step["run"].strip().splitlines()[0]
+        assert first.startswith('if [ "$GITHUB_EVENT_NAME" = push ]; then ') and \
+            f'{var}="$(scripts/ci-push-base.sh "${var}")"' in first, job
+        assert step["env"]["GH_TOKEN"] == "${{ github.token }}", job
+        assert jobs[job]["permissions"] == {"contents": "read", "actions": "read"}, job
+    assert {j for j, s in jobs.items() for st in s.get("steps", []) if "ci-push-base.sh" in st.get("run", "")} == set(users)
+
+
 def test_a_pull_request_scans_its_images_like_a_release_and_writes_no_cache():
     pr = _load("test.yml")["jobs"]["image"]
     assert pr["if"].startswith(GUARD + " && (github.event_name == 'pull_request' || inputs.base != '')")

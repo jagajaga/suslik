@@ -10,9 +10,9 @@
 # that read its docs, in one job), the suslik/ suites (suslik.yml), `make compose`, `make go`, the landing page
 # (site), the setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and
 # scan of each changed image.
-# A push to main runs all of it but the images and the setup page, which it runs only when its own diff changed the
-# page's inputs (and then pictures the screens that diff draws): the browsers suite is the longest job, and the box
-# runs two at a time. The nightly run runs the page whole, pictures every screen, and stops and starts again
+# A push to main runs all of it but the images and the setup page, which it runs only when its diff (since the
+# branch's last passing push run) changed the page's inputs (and then pictures the screens that diff draws): the
+# browsers suite is the longest job, and the box runs two at a time. The nightly run runs the page whole, pictures every screen, and stops and starts again
 # whenever a pull request's run waits for a slot (setup.yml). images.yml builds and scans the images on main,
 # nightly and on tags, for both architectures.
 #
@@ -42,11 +42,14 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels the run of the one before; main runs every commit. The nightly run has
-# a group of its own: in main's it would hold the pushes after it queued until it ends.
+# A new push cancels the run of the one before, on a pull request and on main and experimental alike: the newer
+# run checks everything since the branch's last passing push run (scripts/ci-push-base.sh), so no commit goes
+# unchecked. (Until 14 Dec main ran every commit, and two full runs stacked behind each other held the box's
+# runners while pull requests waited.) The nightly run has a group of its own, never cancelled: in main's it
+# would hold the pushes after it queued until it ends.
 concurrency:
   group: test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 # setup-python's builds find their libpython only under GitHub's path (their rpath): a tool's own
 # python3 child (a test's fake CLI, with a clean environment) fails anywhere else.
@@ -63,6 +66,9 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 15         # 5 normally; a cold pull of the heal image may take longer
+    permissions:
+      contents: read
+      actions: read             # scripts/ci-push-base.sh: the branch's last passing push run
     outputs:
       pythons: ${{ steps.plan.outputs.pythons }}
       shards: ${{ steps.plan.outputs.shards }}
@@ -96,7 +102,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
           PUSH_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then PUSH_BASE="$(scripts/ci-push-base.sh "$PUSH_BASE")"; fi
           python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --push-base "$PUSH_BASE" \
             --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
 
@@ -138,6 +146,9 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read             # scripts/ci-push-base.sh: the branch's last passing push run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,7 +183,10 @@ jobs:
         env:
           SHRINK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q -p no:cacheprovider tests/test_extension_standard.py -k shrink
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then SHRINK_BASE="$(scripts/ci-push-base.sh "$SHRINK_BASE")"; export SHRINK_BASE; fi
+          python -m pytest -q -p no:cacheprovider tests/test_extension_standard.py -k shrink
       - name: make guard (public-tree export with its gitleaks scan, pins, licences)
         run: make guard
         env:
@@ -338,6 +352,9 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read             # scripts/ci-push-base.sh: the branch's last passing push run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -346,7 +363,9 @@ jobs:
       - name: gitleaks on the new commits
         env:
           BASE: ${{ github.event.pull_request.base.sha || inputs.base || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then BASE="$(scripts/ci-push-base.sh "$BASE")"; fi
           # A new branch (no "before") or an unknown base: only the last commit (the tree scan covers the rest).
           if [ -n "$BASE" ] && ! echo "$BASE" | grep -q '^0*$' && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             range="$BASE..HEAD"
