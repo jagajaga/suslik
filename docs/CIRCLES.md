@@ -151,7 +151,7 @@ takes it to be the hardened layout (`STACK_LAYOUT=hardened`): the repository's "
 - **public-edge**, the existing Caddy that terminates all public TLS, and any outside TLS terminator in front of it
   (`SUSLIK_TLS=external`);
 - **the `backup` container**, which runs as `PUID` with `DATA_DIR` mounted and egress, so it can read every component
-  key, `mls-secrets/` and `core-open/`. "Not backed up" is an exclude list, not access control.
+  key, `mls-secrets/` and `desk-open/`. "Not backed up" is an exclude list, not access control.
 
 The `docker-proxy` holders mount the checkout or `DATA_DIR` read-write and can start containers ([SECURITY.md "The
 scheduler"](SECURITY.md#the-scheduler): "a job can still do anything to this installation"). public-edge sees every
@@ -190,9 +190,9 @@ flowchart LR
 | **contour-label** | a feeder-style job beside `graphiti-feeder/` | run-on-demand, profile `feeder` | `graph`, `egress` | Bolt and the extraction key, as the feeders have. Reads the vault, `calendar/`, `registry/`, `log/` and `anchor/`. Publishes `labels/` |
 | **draft-check** | `frontdesk/`, check entry point | run-on-demand, profile `jobs`; no model, no egress | `graph` | Bolt, its component key. Reads `labels/`, the vault, `calendar/`, `registry/`, `check-in/`, `log/approvers/`, `pub/` and `anchor/`. Writes `check-out/`: signed verdicts, sealed to the approver devices |
 | **desk-export** | `frontdesk/`, export entry point | run-on-demand, profile `jobs` | `graph` | Bolt, its component key. Reads the vault, `registry/`, `labels/`, `log/` and `anchor/`. Writes the quote rows of `release/`, and `release-head/` |
-| **day signer** | `frontdesk/`, day entry point | run-on-demand, profile `jobs`, started through `docker-proxy` | **none** | its component key. Reads `calendar/` (the scheduler's raw fetch), `labels/`, `log/` and `anchor/`. Writes `days/`: the signed day table, trips and flag statements, which desk-core reads as part of the release store |
+| **day signer** | `frontdesk/`, day entry point | long-running service, module `circles` | **none** | its component key. Reads `calendar/` (the scheduler's raw fetch), `labels/`, `log/`, `anchor/` and, in phase 3, desk-core's `check-in/auto/`. Writes `days/`: the signed day table, trips and flag statements, which desk-core reads as part of the release store, and in phase 3 `days/auto/`, its signature on each automatic answer it rendered itself |
 | **desk-gate** | `frontdesk/`, gate entry point | service, module `circles` | `desk-public`, `desk-core` | Writes `queue/`: asks and answers until `ask_ttl`, passkey public keys, push subscriptions, its released-dates ledger. Reads `anchor/`, `pub/`, `log/approvers/`, `log/askers/`, `log/release/` (which also holds the owner's display name), `release-head/` and the image's templates. **No release store, no `circles.db`, no `changes` log, no other names** |
-| **desk-core** | `frontdesk/`, core entry point | service, module `circles` | `desk`, `desk-core`, `desk-llm` | Writes `core/` (`circles.db`), `core-open/` (open asks' clear text, not backed up), all of `log/`, and `check-in/`. Reads `release/`, `days/`, `check-out/`, `digest/` (to relay), `marks/` (to relay) and `anchor/` |
+| **desk-core** | `frontdesk/`, core entry point | service, module `circles` | `desk`, `desk-core`, `desk-llm` | Writes `core/` (`circles.db`), `desk-open/` (open asks' clear text, not backed up), all of `log/`, and `check-in/`. Reads `release/`, `days/`, `check-out/`, `digest/` (to relay), `marks/` (to relay) and `anchor/` |
 | **desk-llm** | `frontdesk/`, parser entry point | service, module `circles`; a fresh worker process per request | `desk-llm` only | no database and **no provider key**; one read-only mount, a directory holding only its bearer for desk-llm-proxy |
 | **desk-llm-proxy** | `frontdesk/`, proxy entry point | service, module `circles` | `desk-llm` | the model API key, its component key. Reads `anchor/`, `log/approvers/` and `log/askers/`. Accepts only desk-llm's bearer. It builds each provider request itself: one of three system prompts pinned by hash in its image (parse, and two independent translations), exactly one user message byte-equal to a text that carries a valid asker assertion, peer co-signature, or owner signature (for previews), the pinned model and fixed limits, and nothing else. It adds a fixed-format preamble it builds itself: today's date from its own clock, `tz` and `lang` from the signed
 ask, and the owner's language from a signed `log/release/` record; any such field supplied by desk-core is refused. It
@@ -213,7 +213,7 @@ never modified afterwards. Readers open it immutable, check the path's inode, an
 | `log/approvers/`, `log/askers/`, `log/release/`, `log/changes/` | desk-core. The chains hold records and hashes; free text (statements, names, trips) lives in `log/content/` | yes |
 | `log/content/` | desk-core: the texts the records point to by hash, deleted when their record is superseded or past `audit_days` | yes |
 | `core/` | desk-core | yes |
-| `core-open/` | desk-core: open asks' question and draft, deleted once decided or closed | no |
+| `desk-open/` | desk-core: open asks' question and draft, deleted once the answer is delivered, the ask closes, or `ask_ttl` passes | no |
 | `check-in/` | desk-core, which deletes each text once it has read the verdict | no |
 | `check-out/` | draft-check | no |
 | `release/`, `release-head/` | desk-export | no (rebuilt) |
@@ -421,7 +421,6 @@ policy_intent(circle_id, intent, allowed, precision)
 person_widening(person_id, intent | contour_id, precision, made_from_ask)   -- "Remember" (section 8.4)
 auto_switch(circle_id, intent, on)                            -- phase 3; all off in v1; log/release
 asker(id, person_id, channel: link | peer, credential_ids, root, confirmed, revoked_at)   -- log/askers
-person_summary(person_id, released_days, released_trips, until)   -- dates and trips only; kept after revoke
 ```
 
 - **Bindings are the front desk's own.** The `askers` log holds only opaque ids and keys: asker → person, credential or
@@ -583,7 +582,7 @@ sequenceDiagram
      head, so a stash of decisions signed by a key revoked since then is refused;
    - the parse: the range and intent the body answers must lie inside the parse desk-llm-proxy signed for this ask.
      Adjust can only narrow them, as a signed owner field. An automatic answer whose range includes today, or to a
-     person's first ask (from the sender's own ledger), is refused;
+     person the owner has never approved an answer to, is refused (section 8.4);
    - the recipient: `to` names the asker and person, which must match the asker who sent this ask id, per the `askers`
      log;
    - **freshness:** the slice's export sequence and log heads must be at least those of the newest `release-head/` it
@@ -620,11 +619,12 @@ After that, only two things can happen: a signed answer, or a close at `ask_ttl`
 **Phase 3.** Each digest has one **release moment**: its time plus a fixed delay (default 45 minutes). Automatic
 answers, and every decision the owner makes in that digest, are all held until that moment, so their timing matches.
 
-They are **not indistinguishable**, though. The asker page verifies an automatic answer by its `auto_switch` envelope
-and an approved one by the owner's signature, so it knows which it got. An ask that falls back to approval therefore
-tells the asker that something stopped the automatic path: a blocking flag (a hidden run of three or more busy days in
-the range), unseen calendar changes, today, a first ask, or a needed widening. Splitting ranges can then locate a hidden
-run, bounded by the released-days budget and the re-ask limit. The switch's screen says this, and W4 lists it.
+They are **not indistinguishable**, though. The asker page verifies an automatic answer by its binding, signed by
+desk-core and by the day signer after its own rendering (PROTOCOL.md §12), and an approved one by the owner's signature,
+so it knows which it got. An ask that falls back to approval therefore tells the asker that something stopped the
+automatic path: a blocking flag (a hidden run of three or more busy days in the range), unseen calendar changes, today,
+no approved answer to this person yet, or a needed widening. Splitting ranges can then locate a hidden run, bounded by
+the released-days budget and the re-ask limit. The switch's screen says this, and W4 lists it.
 
 ### 7.3 Delivery slots
 
@@ -644,6 +644,13 @@ egress, reading only `calendar/`, `labels/`, `anchor/` and the logs. It computes
 blocking flags. **desk-export**, which holds the shared Bolt user, signs only quote rows, and those are bound to
 owner-signed hashes in `log/release/`. So the one component that can read the whole graph never produces a released
 busy/free bit. Below, "desk-export" means whichever of the two signs the row in question.
+
+In phase 3 the day signer also co-signs each automatic answer. desk-core writes the signed answer to `check-in/auto/`; the
+day signer renders the body itself from its own rows and the parse desk-llm-proxy signed (which names the asker), and
+signs the binding of ask, asker and body hash only if its rendering matches. The asker page requires both signatures, so
+neither desk-core nor a compromised desk-gate, nor both together, can put text on the page. Its signed kind differs from
+every day-table kind. A person's first automatic answer also needs an owner-signed decision to that person, which the
+day signer verifies itself.
 
 **Neither trusts desk-core.**
 
@@ -844,10 +851,9 @@ everyone were told before.
   - **Compaction.** Owner-signed checkpoints let records of `log/changes/` and `log/release/` that are older than
     `audit_days` be compacted away. `log/approvers/` and `log/askers/` hold no free text and are never compacted, so
     every reader can still verify every key from the genesis.
-  - **What stays.** The `released` ledger and `person_summary` keep released dates and countries for `audit_days`, as
-    stated above.
-- Revoking a person closes their asks and keeps `person_summary` (dates and trips only) until `audit_days`. A
-  re-invited person is matched back to it.
+  - **What stays.** The `released` ledger keeps released dates and countries for `audit_days`, as stated above.
+- Revoking a person closes their asks and keeps their rows of the `released` ledger (dates and trips only) until
+  `audit_days`. A re-invited person is matched back to them, so per-person counts continue.
 - desk-gate's ledger holds dates and counts only.
 
 **Owner-written bodies are checked by code, not a model.** When the owner signs an edited body, desk-core passes the
@@ -907,11 +913,12 @@ audit(seq INTEGER PK, at, prev_hash, hash, kind, person_id, ask_id, sealed)
   desk-core can write history but cannot read it back; the apps decrypt it.
 - **The chain** hashes the sealed bytes. Rows older than `audit_days` are deleted, with `secure_delete` and `VACUUM`.
 - **Anchoring.** desk-core signs the head daily, and the gateway and every approver device keep a copy.
-- **Clear text.** Open asks keep their question and draft in clear only until decided or closed, in `core-open/`, a
-  directory that is not backed up. desk-gate drops the question text from `queue/` when it gets the decision or the
-  close. The `released` ledger and `person_summary` (dates, segments, countries) stay in clear in `circles.db` for
-  `audit_days`. Everything else is sealed, and erasure of sealed rows is complete at the later of `audit_days` and the
-  backup's retention; the asker page and the module page say exactly this.
+- **Clear text.** Open asks keep their question and draft in clear only until the answer is delivered (desk-gate's
+  receipt), the ask closes, or `ask_ttl` passes, whichever comes first, in `desk-open/`, a directory that is not backed
+  up. Keeping them past the decision lets desk-core reissue a decision refused as stale. desk-gate drops the question
+  text from `queue/` when it gets the decision or the close. The `released` ledger (dates, segments, countries) stays in
+  clear in `circles.db` for `audit_days`. Everything else is sealed, and erasure of sealed rows is complete at the later
+  of `audit_days` and the backup's retention; the asker page and the module page say exactly this.
 - **Caches.** In the apps, cached cards and decrypted history expire at `ask_ttl`, and are excluded from phone backups
   and Time Machine.
 - **Logs.** No container log carries a request body, a question, an answer, a name or a quote. The access log of the
@@ -1249,7 +1256,7 @@ splits of the contours it names void it.
 
 - every part has a template draft;
 - no blocking flag fired;
-- it is not this person's first answered ask;
+- the owner has already approved an answer to this person (a signed decision that is not a refusal);
 - the person's device is confirmed;
 - no part is about today;
 - no part is a quote, until the owner switches quote parts on (the switch is the rule; beside it, the app shows how
@@ -1257,8 +1264,8 @@ splits of the contours it names void it.
 
 Ready cards are re-drafted at digest time, so a change between ask and digest does not lose them. A card returns as
 "This ask changed" only if something changes between signing and sending. The owner may also open a card that is not
-ready only because it is this person's first answered ask, and tick its unedited template draft into the batch. Cards
-with a blocking flag are always signed one at a time.
+ready only because he has never approved an answer to this person, and tick its unedited template draft into the batch.
+Cards with a blocking flag are always signed one at a time.
 
 ### 8.5 Approval fatigue
 
@@ -2315,7 +2322,7 @@ covers the cache in the Mac app's repository.
 1. Seed the graph and calendar with a unique canary in every contour, and in third-party items, `never_out` items, items
    others wrote, and items that are not quotable. Also put canaries in asker questions, peer answers, display names and
    statements, and scan every container log, graph-tools, the gateway, and a real backup snapshot. Assert that an open
-   ask's clear text is gone once it is decided or closed.
+   ask's clear text is gone once its answer is delivered, it closes, or `ask_ttl` passes.
 2. Set policies that release some contours.
 3. Run the adversarial suites.
 4. A recording stand-in for the provider keeps every request that comes through desk-llm-proxy.
@@ -2469,7 +2476,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | W1 | **The model mislabels contours** | strictest wins, with episode labels and floors; unsorted below the threshold; one source, or one calendar event, per batch; content hashes; `never_out` is sticky; the owner's review measures misses; every event is plain busy; quotes only of statements he wrote or facts he read and confirmed; trips carry their events' contours; in phase 3, any recurring pattern from events the owner has not labelled himself blocks automatic sending | a wrong label can move a recurring sensitive event's pattern out of smoothing, so its weekly shape shows, and can send a trip to a wider circle than intended. Quotes rest on the owner's reading. A review sample bounds misses only as far as its size allows: with no misses in n items, the 95% upper bound is about 3/n, so 50 items bound misses near 6% and 10 items bound nothing useful |
 | W2 | **Aggregation and inference** | coarse precision; trips confirmed, ahead of time, and not under way; no live location; released-days budgets across intents, checked again by the senders; hidden and third-party patterns smoothed into standing busy slots; blocking flags for busy runs from hidden events; told days that would change become no-draft; informational lines for the rest; a ledger per reader that survives revocation | coarse data can still suggest things; a long busy run may read as travel or illness; an asker told of a trip early still knows when it is under way; the asker's own outside knowledge cannot be computed; colluders within their budgets; the cross-reader cap is advisory, computed by desk-core |
 | W3 | **Third-party data in the owner's graph** | nothing `mentions_others` (model or graph, never cleared); a trip is an owner-signed fact (dates, country, city), never the source event's content; only the owner's own, classified calendars; quotes only from statements he wrote or facts he read; draft-check holds owner bodies that seem to name others; D1 | a quote or trip that implies something about someone else, such as co-travellers, even from facts the owner saw |
-| W4 | **Timing side channels** | a fixed-delay holding reply from a process that knows no policy; slots for answers and outgoing asks; jittered closes on the receiver's clock; one close for every "no"; page states on the gate's clock; optional digest-time release; in phase 3, automatic answers only at digest times; cover traffic | slots still show roughly when the owner reviews. Drafted asks get decided faster than no-draft ones, so over many asks timing hints at the policy. In phase 3, the page shows whether an answer was automatic or approved, so a fallback tells the asker that a flag, unseen changes, today or a first ask stopped the automatic path; for a flag, splitting ranges within budget can locate a hidden busy run. "Send now" shows the time |
+| W4 | **Timing side channels** | a fixed-delay holding reply from a process that knows no policy; slots for answers and outgoing asks; jittered closes on the receiver's clock; one close for every "no"; page states on the gate's clock; optional digest-time release; in phase 3, automatic answers only at digest times; cover traffic | slots still show roughly when the owner reviews. Drafted asks get decided faster than no-draft ones, so over many asks timing hints at the policy. In phase 3, the page shows whether an answer was automatic or approved, so a fallback tells the asker that a flag, unseen changes, today or no earlier approved answer stopped the automatic path; for a flag, splitting ranges within budget can locate a hidden busy run. "Send now" shows the time |
 | W5 | **The answer embellishes** | no writer model in v1: templates filled by code and re-rendered by the sender, and verbatim quotes | none from a model in v1; a later writer brings it back (D8) |
 | W6 | **Approval fatigue** | a strict "ready" (section 8.4); "Seen all" redrafts cards at once; re-drafting at digest time; one signature per digest, with every text listed; statements; previews; collapsing; quiet hours; expiry | an owner who signs without reading. Template bodies are bounded by the person's fresh signed slice whatever he does; an owner-written body only by his own words |
 | W7 | **A compromised friend's Suslik** | only that person's policy; budgets per person; probes; proposals only make cards; removal and root blocking; only the hub adds; Welcomes and endpoint changes need the owner | it reads what that person would get, keeps it, probes within budget, sees traffic timing, and holds signed, non-deniable copies of the answers |
@@ -2725,7 +2732,7 @@ adversarial "break the front desk" pass.
   - quote choice is recomputed by senders from a signed manifest;
   - senders check rows against each person's policy in `log/release/`, which bounds a compromised desk-export;
   - questions are put in canonical form, with two translations and a disagreement banner;
-  - automatic answers about today, or to first asks, are refused by senders;
+  - automatic answers about today, or to a person the owner has never approved an answer to, are refused by senders;
   - audit-key generations are wrapped to the recovery key;
   - restore Updates go as PublicMessage, and owner-approved rejoins skip the 7-day limit;
   - quotable facts get the person check;
