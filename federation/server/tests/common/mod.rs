@@ -85,6 +85,8 @@ pub struct Net {
     pub sent: Mutex<Vec<Sent>>,
     /// how long each request takes on the wire, in milliseconds (0: no time at all)
     pub latency_ms: std::sync::atomic::AtomicU64,
+    /// how many of the next replies the network loses after the receiver has handled the request
+    pub lose_replies: std::sync::atomic::AtomicU64,
 }
 
 impl Transport for Net {
@@ -113,6 +115,10 @@ impl Transport for Net {
             let status = resp.status().as_u16();
             let bytes = http_body_util::BodyExt::collect(resp.into_body()).await.unwrap().to_bytes();
             self.log.lock().unwrap().push((req.endpoint.clone(), req.path.clone(), status, bytes.len()));
+            let lose = &self.lose_replies;
+            if lose.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return Err(Error::Net("reply lost".into()));
+            }
             let body = if bytes.iter().all(|c| c.is_ascii_whitespace()) { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
             Ok(Reply { status, body })
         })

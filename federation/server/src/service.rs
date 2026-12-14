@@ -611,18 +611,28 @@ impl Fed {
         ok.map(|_| ()).ok_or_else(|| Error::NotFound("token".into()))
     }
 
-    /// One inbound MLS message for a group (from `/deliver`).
+    /// One inbound MLS message for a group (from `/deliver`). Idempotent: a byte-identical copy of a message this side
+    /// already accepted (the sender's retry after a lost 202, or anyone replaying it with the token) gets the same
+    /// 202 and is dropped, with no mismatch notice; only a message MLS cannot process tells the sender.
     pub fn deliver(&self, gid: &[u8], msg: &[u8]) -> Result<(), Error> {
         let (g2, _epoch, pm) = mls::header(msg)?;
         if g2 != gid {
             return Err(Error::Bad("group".into()));
         }
+        let wire = sha_hex(msg);
         let res = self.with_db(|db| {
+            let seen: Option<i64> =
+                db.conn.query_row("SELECT 1 FROM seen_wire WHERE gid = ?1 AND h = ?2", params![gid, wire], |r| r.get(0)).optional()?;
+            if seen.is_some() {
+                db.count("deliver.duplicate")?;
+                return Ok(());
+            }
             let state: String = db.conn.query_row("SELECT state FROM groups WHERE gid = ?1", params![gid], |r| r.get(0))?;
             if !matches!(state.as_str(), "active" | "receive_only" | "quarantined") {
                 return Err(Error::Refused(format!("group is {state}")));
             }
             let processed = mls::process(db, gid, pm)?;
+            db.conn.execute("INSERT INTO seen_wire (gid, h, at) VALUES (?1, ?2, ?3)", params![gid, wire, now_s() as i64])?;
             let (role, n): (String, i64) = db.conn.query_row(
                 "SELECT role, (SELECT COUNT(*) FROM members m WHERE m.gid = ?1) FROM groups WHERE gid = ?1",
                 params![gid],
@@ -672,11 +682,25 @@ impl Fed {
     }
 
     fn on_frame(&self, db: &Db, gid: &[u8], sender_fp: &str, sender_root: &[u8; 32], f: Frame) -> Result<(), Error> {
-        // replays of a message id are dropped (MLS already refuses reused generations)
-        if db.conn.execute("INSERT OR IGNORE INTO seen_msgs (gid, id, at) VALUES (?1, ?2, ?3)", params![gid, f.id, now_s() as i64])? == 0 {
-            db.count("frames.replayed")?;
+        // a frame id seen before: the same frame again is dropped; different content under that id is the sender
+        // equivocating, dropped too, and the owner is told
+        let fh = sha_hex(&f.encode());
+        let prior: Option<String> =
+            db.conn.query_row("SELECT h FROM seen_frames WHERE gid = ?1 AND id = ?2", params![gid, f.id], |r| r.get(0)).optional()?;
+        if let Some(prior) = prior {
+            if prior == fh {
+                db.count("frames.replayed")?;
+            } else {
+                db.count("frames.equivocation")?;
+                db.log("frames.equivocation", Some(gid), sender_fp)?;
+                db.conn.execute(
+                    "INSERT OR REPLACE INTO cards (id, kind, gid, peer_fp, created_at, payload) VALUES (?1, 'equivocation', ?2, ?3, ?4, '{}')",
+                    params![format!("equivocation-{}", b64(gid)), gid, sender_fp, now_s() as i64],
+                )?;
+            }
             return Ok(());
         }
+        db.conn.execute("INSERT INTO seen_frames (gid, id, h, at) VALUES (?1, ?2, ?3, ?4)", params![gid, f.id, fh, now_s() as i64])?;
         if f.to.as_deref().is_some_and(|t| t != self.fp) {
             return Ok(()); // a directed message for another member (circle groups)
         }
@@ -1069,7 +1093,10 @@ impl Fed {
             let ttl = self.cfg.ask_ttl_s as i64;
             db.conn.execute("DELETE FROM inbox WHERE received_at < ?1", params![now_s() as i64 - ttl])?;
             db.conn.execute("DELETE FROM outgoing_asks WHERE sent_at < ?1", params![now_s() as i64 - 2 * ttl])?;
-            db.conn.execute("DELETE FROM seen_msgs WHERE at < ?1", params![now_s() as i64 - 2 * ttl])?;
+            // the seen-sets outlive any retry of what they hold: the sender retries for retry_for_s, asks live ask_ttl
+            let keep = (self.cfg.retry_for_s + self.cfg.ask_ttl_s) as i64;
+            db.conn.execute("DELETE FROM seen_wire WHERE at < ?1", params![now_s() as i64 - keep])?;
+            db.conn.execute("DELETE FROM seen_frames WHERE at < ?1", params![now_s() as i64 - keep])?;
             db.conn.execute("DELETE FROM meta_log WHERE at < ?1", params![now_s() as i64 - 30 * 86400])?;
             db.conn.execute("DELETE FROM invites WHERE expires < ?1", params![now_s() as i64 - 86400])?;
             Ok(())
