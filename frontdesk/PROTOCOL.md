@@ -182,7 +182,140 @@ Vectors: `vectors/asker.json`.
 then an `approver.add` of a second device (signed by the first) and a `policy.set` signed by the second. A reader
 that writes the files out and replays them must reach `heads` and `valid_keys`.
 
-## 9. Still to come in this file (phase 2)
+## 9. Release objects (signed by components)
 
-Cards, slices and manifests, flag statements, draft-check verdicts, the body canonical form, template rendering and
-the senders' checks, each with vectors (`render.json`, `canonical.json`, `sender-checks.json`).
+Every object below is signed with §5's component signature (`kind` named per object). The JSON wire form is
+`{obj, sig, by}`, where `by` is the component's name. Every object carries `v: 1`. Freshness fields shared by the
+release objects:
+
+- `export_seq` is the signer's run counter, which never goes down;
+- `heads` holds the four chain heads the signer verified;
+- `not_after` is epoch ms, 2 hours after signing.
+
+**Who signs what** (§7.4: the two signers, neither of them desk-core):
+
+| Object | kind | Signer | Directory |
+|---|---|---|---|
+| day row, trip row, flag statement, days head | `row`, `row`, `flags`, `head` | `day-signer` | `days/` |
+| quote row, manifest, release head | `row`, `manifest`, `head` | `desk-export` | `release/`, `release-head/` |
+| parse | `parse` | `desk-llm-proxy` | (returned to desk-core) |
+| verdict | `verdict` | `draft-check` | `check-out/` |
+| card, audit head | `card`, `audit` | `desk-core` | `core/` |
+| delivery receipt | `receipt` | `desk-gate` (later `fed-signer`) | `queue/` |
+| reader mark | `mark` | every reader | `marks/<reader>/mark.cbor` |
+| digest question | `digest` | `day-signer`, `desk-export` | `digest/horizon/`, `digest/export/` |
+
+**The objects**:
+
+- **Day row**: `{v, k: "day", id: "d:<person>:<YYYY-MM-DD>", person, precision, date, state, segs, export_seq,
+  heads, not_after}`.
+  - `precision` is the person's availability precision.
+  - `state` is `free | busy | travel`, with `travel` only at `free_busy_travel_day` or finer and only where this
+    person may receive the trip. At `segments`, `state` is the day's coarsest state.
+  - `segs` is `{morning, afternoon, evening}` at `segments`, otherwise `null`.
+- **Trip row**: `{v, k: "trip", id: "t:<person>:<trip id>", person, precision, trip, from, to, country, city,
+  record, export_seq, heads, not_after}`.
+  - `city` is non-null only at whereabouts `city`.
+  - `record` is the hash of the owner's `trip.confirm` record.
+- **Quote row**: `{v, k: "quote", id: "q:<person>:<statement or fact id>", person, kind: "statement" | "fact", text,
+  sha256, mark, export_seq, heads, not_after}`.
+  - `mark` is the hash of the `statement.mark` or `quote.mark` record that confirmed it for this person.
+  - `sha256` is the hash that mark binds: the salted content hash for a statement, or hex(H(UTF-8 text)) for a fact.
+- **Manifest**: `{v, k: "manifest", person, export_seq, heads, not_after, from, to, trips, quotes, quote_stats}`.
+  - `from` and `to` bound the days this person has rows for.
+  - `trips` and `quotes` list ids; a left-out row shows.
+- **Flag statement**: `{v, k: "flags", person, from, to, flag: bool, export_seq, heads, not_after}`.
+  - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the next run answers.
+  - `flag: false` is an explicit "no flag".
+- **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
+- **Parse**: `{v, k: "parse", ask_sha256, parse, translations: [{lang, text}] (0–2), model, at}`.
+  - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
+    null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
+  - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with
+    the same shape.
+- **Verdict**: `{v, k: "verdict", body_sha256, class: "proceed" | "held" | "failed", detail, at}`.
+  - `detail` is sealed (§6, purpose `verdict`) to the approver devices' audit key.
+- **Receipt**: `{v, k: "receipt", ask, person, asker, released_days, at}`. This is the sender's own ledger entry. The
+  app uses "a receipt exists for this person" as "not the first answered ask" (§15.2).
+- **Reader mark**: `{v, k: "mark", reader, seqs: {chain: n}, heads, at}`.
+
+## 10. The card and the decision
+
+**The card** (kind `card`, signed by desk-core):
+
+```
+{ v, k: "card", id: "cd_…", ask: "ak_…", channel: "link", asker, person, circle,
+  question: { ask: {text, owner_only, lang, tz}, ask_sha256, assertion: Assertion },
+  parse: {obj, sig, by} | null,
+  parts: [ { n, intent, range, slot, precision, status: "draft" | "no_draft", reason, rows: [ids], quotes: [ids] } ],
+  body: { kind: "template", text, lang, preview, preview_lang } | null,
+  flag: {obj, sig, by} | null,
+  device: "pending" | "confirmed",
+  first: bool,
+  widen: Widen | null,
+  risk: [ { code, dates: [YYYY-MM-DD], blocking: bool } ],
+  ready: bool, ready_reason, state: "open" | "sent" | "closed" | "changed",
+  received_at, expires_at, heads, export_seq }
+```
+
+- `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
+  `stale`, `no_calendar`, `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
+  `about_other`, `other`, `owner_only`.
+- **Card words.** Risk lines and `ready_reason` are codes. The words for them, and for intents and precisions, are
+  the app's (§15.2), from `vectors/words.json`.
+- **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.*`.
+- **The assertion** is WebAuthn's own fields, base64url: `{cred, authenticatorData, clientDataJSON, signature,
+  gate_nonce, ts}`. The app verifies it against the credential key in the `askers` chain.
+- `card_sha256` is hex(H(dCBOR(card))).
+
+**A decision** is §3's envelope with op `asks.decide`. Its leaves:
+
+- **page:** `{t: "decision.page", salt, ask_sha256, body_sha256, to: {channel, asker, person}, heads_approvers}`.
+- **sender:** `{t: "decision.sender", salt, ask, ask_sha256, do: "send", kind: "template" | "owner" | "refusal",
+  card_sha256, to, body_sha256, preview_sha256, page_leaf, body?, check?, widen?, parts?, second?}`.
+  - `kind: "owner"` carries `body: {text}` and `check`: the verdict's hash, plus `second: true` when the owner
+    confirmed a held verdict.
+  - `parts` is the list of part numbers sent ("Send the parts I can answer"), and any Adjust as `[{n, precision?,
+    range?}]`, which only narrows.
+  - `widen` is the hash of a `policy.widen` change leaf in the same envelope (one card only).
+- `asks.undo`: `{ask}`, posted to desk-core and on the direct narrowing path.
+
+**The sender's checks** (desk-gate now, fed-signer in phase 4) are in `frontdesk/sender.py`, with
+`vectors/sender-checks.json` (§7.1 step 9). The outbound item from desk-core:
+
+```
+{ type: "answer", ask, decision: {C, env, page: {leaf, index, path}, sender: {leaf, index, path}, sig},
+  rows: [{obj, sig, by}], manifest: {obj, sig, by}, flag: {obj, sig, by} | null, parse: {obj, sig, by} | null,
+  verdict: {obj, sig, by} | null, slot_at }
+```
+
+The asker page receives `{C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body}`, plus the approver
+chain from `GET /v1/approvers`.
+
+## 11. Bodies: the canonical form and the templates
+
+- **The canonical form** (§8.2) is `frontdesk/canonical.py`, with `vectors/canonical.json`, which also lists the
+  refusals.
+- **Templates** live in `frontdesk/lang/<lang>.json`. The owner's wording is in `wording.set` records in `release`.
+- **Rendering** is `frontdesk/render.py`, `render(parts, values, lang, wording, owner_name, asker_tz, owner_tz)`, which
+  returns the body and the owner-language preview. Its vectors are `vectors/render.json`, byte for byte.
+
+## 12. Services and their APIs
+
+Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `scripts/stack-init.py`.
+
+- **desk-gate (public).** On the asker host, under `/v1/` (§14.2):
+  - `POST /v1/webauthn/register/options`, `POST /v1/webauthn/register`, `POST /v1/webauthn/login/options`,
+    `POST /v1/webauthn/login`;
+  - `POST /v1/asks/options` returns `{gate_nonce, ts}` for the next ask's challenge;
+  - `POST /v1/asks`, `GET /v1/asks`, `GET /v1/approvers?head=`, `GET /v1/nonce`, `POST /v1/push`, `POST /v1/narrow`.
+- **desk-core ← desk-gate** on `desk-core`:
+  - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`;
+  - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`;
+  - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`.
+- **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of docs/CIRCLES.md §14.1, behind the
+  gateway's bearer. Request and response bodies pass through unchanged.
+- **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
+  assertion or the owner's `preview` envelope. It returns `{obj, sig, by}` (the parse).
+- **desk-core → desk-llm** on `desk-llm`: `POST /v1/parse` with the same body. desk-llm forwards it to the proxy in a
+  fresh worker per request.
