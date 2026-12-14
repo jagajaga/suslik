@@ -462,3 +462,31 @@ async fn a_pre_signed_revocation_closes_the_peers_groups_and_a_forged_one_does_n
     assert_eq!(post(&net, &a.side.endpoint, "/notice", None, notice).await, 202);
     assert_eq!(counter(&a, "revocations"), 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_suspended_askers_answer_is_held_and_goes_once_lifted() {
+    // desk-core's suspension, at the second line: fed-signer holds the co-signature, federation answers 409
+    // asker_suspended, nothing is queued and the ask stays open; asks still come in; once lifted the same decision goes
+    let (_net, mut a, mut b, _) = two().await;
+    let sent = ask(&mut b, &a, "Lunch on Friday?").await;
+    let got = inbox(&a);
+    a.side.chains.append("askers", "asker.suspend", "as_pr_b", json!({"on": true}));
+    let ans = json!({"text": "Friday works."});
+    let (d, verdict) = answer_decision(&mut a, &got[0]["frame"], &ans, "pr_b");
+    let req = json!({"peer": b.side.fp, "frame": {"type": "answer", "re": sent["id"], "body": ans}, "decision": d, "verdict": verdict});
+    match a.fed.send(&req) {
+        Err(federation::Error::Held(m)) => assert!(m.starts_with("asker_suspended:"), "{m}"),
+        other => panic!("expected a hold, got {other:?}"),
+    }
+    let open: i64 = a.side.db().conn.query_row("SELECT COUNT(*) FROM open_asks WHERE answered = 0", [], |r| r.get(0)).unwrap();
+    let queued: i64 = a.side.db().conn.query_row("SELECT COUNT(*) FROM pending_frames", [], |r| r.get(0)).unwrap();
+    assert_eq!((open, queued), (1, 0), "the ask stays open and nothing is queued");
+    // a suspended asker's Suslik may still ask
+    ask(&mut b, &a, "And Saturday?").await;
+    assert_eq!(inbox(&a).iter().filter(|i| i["frame"]["type"] == "ask").count(), 2);
+    // lifted: the very same request goes
+    a.side.chains.append("askers", "asker.suspend", "as_pr_b", json!({"on": false}));
+    a.fed.send(&req).unwrap();
+    a.fed.flush().await;
+    assert!(inbox(&b).iter().any(|i| i["frame"]["type"] == "answer" && i["frame"]["body"] == ans));
+}

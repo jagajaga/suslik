@@ -290,6 +290,28 @@ def test_send_answer_goes_to_the_peer_that_asked(fed, ctx):
     assert sent["decision"]["sender"]["leaf"]["kind"] == "owner" and sent["verdict"] == {"obj": {}}
 
 
+def test_a_suspended_askers_answer_is_a_retryable_409_and_nothing_is_recorded(fed, ctx, monkeypatch):
+    # fed-signer holds the co-signature (federation answers 409 asker_suspended): desk-core sees desk-core's own code,
+    # a hold it can retry once the owner lifts the suspension, and no answer is audited as sent
+    fed.inbox = [_item(1, {"type": "ask", "id": ASK_ID, "body": {"text": "Free?"}})]
+    peers.poll_once(ctx)
+    real = fed.call
+
+    def held(method, path, body=None, timeout=30):
+        if path == "/v1/send":
+            raise peers.FedError(409, {"error": "asker_suspended", "detail": "held: asker_suspended: suspended"})
+        return real(method, path, body, timeout)
+
+    monkeypatch.setattr(fed, "call", held)
+    audited = len(ctx.audits)
+    with pytest.raises(peers.HttpError) as e:
+        peers.send_answer(ctx, _answer_item())
+    assert (e.value.status, e.value.code) == (409, "asker_suspended")
+    assert len(ctx.audits) == audited
+    monkeypatch.setattr(fed, "call", real)
+    assert peers.send_answer(ctx, _answer_item())["send_at"] == 5      # lifted: the same item goes
+
+
 def test_the_client_maps_federation_errors():
     def refusing(req, timeout):
         raise urllib.error.HTTPError(req.full_url, 403, "no", {}, io.BytesIO(json.dumps({"error": "refused"}).encode()))

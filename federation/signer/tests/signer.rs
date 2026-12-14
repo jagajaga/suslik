@@ -876,3 +876,41 @@ fn a_statement_is_within_exactly_ten_minutes_of_now() {
         }
     }
 }
+
+/// desk-core's suspension, as the second line holds it: a hold on new answers, checked after every other reason, given
+/// back (the same signed decision goes once lifted), outlasting a repeated asker.peer, never hiding a revoke.
+#[test]
+fn a_suspended_askers_answer_is_held_last_and_goes_once_lifted() {
+    let mut k = kit();
+    let group = [8u8; 32];
+    let (ask, answer) = ask_and_answer(&k, &group);
+    let to = members(&k);
+    let suspend = |k: &mut Kit, on: bool| {
+        k.w.append("askers", "asker.suspend", "as_dana", json!({"on": on}));
+    };
+    suspend(&mut k, true);
+    // held, with its code, and the decision is not used up
+    let d = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
+    let r = refused(k.s.handle(&answer_req(&k, &group, &answer, d.clone(), &ask)));
+    assert!(r.starts_with("asker_suspended:"), "{r}");
+    // every other reason still shows while suspended: a held verdict without the second step, another recipient
+    let d2 = answer_decision_to(&mut k, &ask, &answer, "held", to.clone());
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d2, &ask))).contains("second confirmation"));
+    let d3 = answer_decision_to(&mut k, &ask, &answer, "proceed", json!({"channel": "group", "asker": "as_other", "person": "pr_dana"}));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d3, &ask))).contains("recipient"));
+    // a repeated asker.peer keeps the suspension
+    k.w.append("askers", "asker.peer", "as_dana", json!({"person": "pr_dana", "root": k.peer_fp}));
+    let d4 = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, d4, &ask))).starts_with("asker_suspended:"));
+    // lifted: the very decision that was held is co-signed now
+    suspend(&mut k, false);
+    let ok = k.s.handle(&answer_req(&k, &group, &answer, d, &ask)).unwrap();
+    assert!(ed25519_verify(&k.s.root_pub(), &answer.cosig_input(&group, &[k.peer_fp.clone()]),
+                           &unb64(ok["cosig"].as_str().unwrap()).unwrap()));
+    // suspended and revoked: the revoke is the reason
+    suspend(&mut k, true);
+    k.w.append("askers", "asker.revoke", "as_dana", json!({}));
+    let d5 = answer_decision_to(&mut k, &ask, &answer, "proceed", to.clone());
+    let r5 = refused(k.s.handle(&answer_req(&k, &group, &answer, d5, &ask)));
+    assert!(r5.contains("revoked") && !r5.contains("asker_suspended"), "{r5}");
+}

@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use suslik_fedproto::approval::{check_decision_shape, Approval, DECIDE_OPS};
-use suslik_fedproto::chains;
+use suslik_fedproto::chains::{self, HELD_SUSPENDED};
 use suslik_fedproto::crypto::{b64, ed25519_verify, h, root_fingerprint, unb64};
 use suslik_fedproto::frame::{Frame, Kind};
 use suslik_fedproto::identity::{cert_tbs, valid_endpoint, LEAF_MAX_SECS};
@@ -399,6 +399,12 @@ impl Signer {
                     || recipients != [peer_fp]
                 {
                     return no("recipient is not the asker of that ask");
+                }
+                // last, after every other reason (desk-core's order): a suspended asker holds new answers. A hold, not a
+                // refusal of the decision: its nonce is given back, so the same signed decision goes once he lifts it
+                if bound.suspended {
+                    self.ledger.used.remove(&format!("{}:{}", a.key(), a.nonce()));
+                    return no(format!("{HELD_SUSPENDED}: the asker's Suslik is suspended; the answer waits until the owner lifts it"));
                 }
             }
             _ => return no("this type is not co-signed"),

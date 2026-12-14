@@ -23,6 +23,10 @@ pub enum Error {
     Mls(String),
     #[error("signer: {0}")]
     Signer(String),
+    /// fed-signer held a co-signature: the asker is suspended (chains::HELD_SUSPENDED). Retry once the owner lifts it;
+    /// nothing was queued and the ask stays open.
+    #[error("held: {0}")]
+    Held(String),
     #[error("network: {0}")]
     Net(String),
     #[error("store: {0}")]

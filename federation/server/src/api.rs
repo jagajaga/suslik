@@ -16,6 +16,7 @@ use axum::Router;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
+use suslik_fedproto::chains::HELD_SUSPENDED;
 use suslik_fedproto::crypto::unb64;
 use suslik_fedproto::{dcbor, strict_json};
 
@@ -166,6 +167,7 @@ fn err(e: Error) -> Response {
         Error::Bad(_) => (StatusCode::BAD_REQUEST, "bad_request"),
         Error::Refused(_) | Error::As(_) => (StatusCode::FORBIDDEN, "refused"),
         Error::Signer(_) => (StatusCode::FORBIDDEN, "signer_refused"),
+        Error::Held(_) => (StatusCode::CONFLICT, HELD_SUSPENDED),
         Error::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         Error::Net(_) => (StatusCode::BAD_GATEWAY, "unreachable"),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),

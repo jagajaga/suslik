@@ -6,6 +6,7 @@ use crate::Error;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
+use suslik_fedproto::chains::HELD_SUSPENDED;
 use suslik_fedproto::crypto::{b64, unb64};
 use suslik_fedproto::identity::Identity;
 
@@ -59,7 +60,10 @@ impl<T: Call> RootSigner for T {
     fn cosign(&self, req: Value) -> Result<Vec<u8>, Error> {
         let mut req = req;
         req["op"] = json!("cosign");
-        let r = self.call(req)?;
+        let r = self.call(req).map_err(|e| match e {
+            Error::Signer(m) if m.starts_with(&format!("{HELD_SUSPENDED}:")) => Error::Held(m),
+            e => e,
+        })?;
         r["cosig"].as_str().and_then(unb64).ok_or_else(|| Error::Signer("cosig".into()))
     }
 

@@ -84,7 +84,15 @@ pub struct PeerBinding {
     pub person: String,
     pub root_fp: String,
     pub revoked: bool,
+    /// `asker.suspend {on: true}`: a hold on new answers, not a revoke. The binding stays and asks still come in; only
+    /// `asker.suspend {on: false}` lifts it (a repeated `asker.peer` keeps it), as desk-core's fold
+    /// (frontdesk/vectors/askers-fold.json).
+    pub suspended: bool,
 }
+
+/// The refusal code of a co-signature held because the asker is suspended (desk-core's SUSPENDED): retryable once the
+/// owner lifts it, never a failed answer.
+pub const HELD_SUSPENDED: &str = "asker_suspended";
 
 #[derive(Debug, Clone)]
 pub struct State {
@@ -431,18 +439,32 @@ fn apply_approver(st: &mut State, rec: &Record, circles_dir: &Path) -> Result<()
 
 fn derive_peers(st: &mut State) {
     let recs = st.records["askers"].clone();
+    // per asker id, whatever kind of asker: a suspension may come before the asker is a peer, and outlives a revoke
+    let mut suspended: HashMap<String, bool> = HashMap::new();
     for r in &recs {
         match r.op() {
             "root.pin" => st.root_pin = Some(r.obj().to_owned()),
             "asker.peer" => {
                 let b = r.body();
                 if let (Some(person), Some(fp)) = (b["person"].as_str(), b["root"].as_str()) {
-                    st.peers.insert(r.obj().into(), PeerBinding { asker: r.obj().into(), person: person.into(), root_fp: fp.into(), revoked: false });
+                    let held = suspended.get(r.obj()).copied().unwrap_or(false);
+                    st.peers.insert(r.obj().into(), PeerBinding { asker: r.obj().into(), person: person.into(), root_fp: fp.into(),
+                                                                  revoked: false, suspended: held });
                 }
             }
+            // any revoke of a peer's asker, a single device's too, unbinds the whole peer (fail-closed, as desk-core)
             "asker.revoke" => {
                 if let Some(p) = st.peers.get_mut(r.obj()) {
                     p.revoked = true;
+                }
+            }
+            // only a boolean `on` counts: without one the record changes nothing (PROTOCOL.md §4)
+            "asker.suspend" => {
+                if let Some(on) = r.body()["on"].as_bool() {
+                    suspended.insert(r.obj().to_owned(), on);
+                    if let Some(p) = st.peers.get_mut(r.obj()) {
+                        p.suspended = on;
+                    }
                 }
             }
             _ => {}
@@ -702,6 +724,37 @@ mod tests {
         assert_eq!(st.peer_by_fp("fp-dana").unwrap().person, "pr_1");
         w.append("askers", "asker.revoke", "as_1", json!({}));
         assert!(verify(&d).unwrap().peer_by_fp("fp-dana").is_none());
+    }
+
+    #[test]
+    fn a_suspension_holds_a_peer_until_lifted_and_outlasts_a_re_peer_and_a_revoke() {
+        let d = tmp();
+        let mut w = Writer::new(&d);
+        let peer = |w: &mut Writer| w.append("askers", "asker.peer", "as_1", json!({"person": "pr_1", "root": "fp-dana"}));
+        let held = |d: &Path| verify(d).unwrap().peers["as_1"].suspended;
+        w.append("askers", "asker.suspend", "as_1", json!({"on": true}));      // before it is a peer
+        peer(&mut w);
+        assert!(held(&d), "suspended before it was a peer");
+        w.append("askers", "asker.suspend", "as_1", json!({"on": false}));
+        assert!(!held(&d), "lifted");
+        w.append("askers", "asker.suspend", "as_1", json!({"on": true}));
+        assert!(held(&d));
+        for bad in [json!({}), json!({"on": "false"}), json!({"on": 0})] {
+            w.append("askers", "asker.suspend", "as_1", bad.clone());
+            assert!(held(&d), "{bad} changes nothing");
+        }
+        peer(&mut w);
+        assert!(held(&d), "a repeated asker.peer keeps the suspension");
+        assert!(verify(&d).unwrap().peer_by_fp("fp-dana").is_some(), "suspended is still bound");
+        w.append("askers", "asker.revoke", "as_1", json!({}));
+        assert!(verify(&d).unwrap().peer_by_fp("fp-dana").is_none());
+        peer(&mut w);
+        let st = verify(&d).unwrap();
+        assert!(st.peer_by_fp("fp-dana").is_some() && st.peers["as_1"].suspended, "back after the revoke, still suspended");
+        w.append("askers", "asker.suspend", "as_2", json!({"on": true}));      // another asker's suspension
+        assert!(verify(&d).unwrap().peers["as_1"].suspended);
+        w.append("askers", "asker.suspend", "as_1", json!({"on": false}));
+        assert!(!held(&d));
     }
 
     #[test]
