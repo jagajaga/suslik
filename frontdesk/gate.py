@@ -79,6 +79,7 @@ CHALLENGE_TTL_S = 300
 OPEN_CHALLENGES, SIGNED_IN_CHALLENGES = 100_000, 100_000
 OPEN_KINDS = frozenset({"register", "login"})
 SESSION_S = 30 * 86400
+COUNT_REPORT_S = 86400                  # a passkey's refused sign count reaches desk-core once a day at most
 NONCE_AFTER_REGISTER_S = 7 * 86400
 RATE_WINDOW_S, RATE_MAX = 600, 120      # one fixed limit per session, above every budget: it reveals no policy
 COOKIE = "__Host-desk"
@@ -350,7 +351,8 @@ def _dir_sig(circles_dir: str) -> tuple:
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS creds (cred_id TEXT PRIMARY KEY, cred TEXT NOT NULL, asker TEXT NOT NULL,
-  pub TEXT NOT NULL, at REAL NOT NULL);
+  pub TEXT NOT NULL, at REAL NOT NULL, sign_count INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS count_reports (cred TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS invites_used (token_sha256 TEXT PRIMARY KEY, asker TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (id_sha256 TEXT PRIMARY KEY, asker TEXT NOT NULL, cred_id TEXT NOT NULL,
   expires REAL NOT NULL, hits TEXT NOT NULL DEFAULT '[]');
@@ -382,6 +384,9 @@ class Store:
         # a store from before the narrowings kept their signed time: its rows keep ts NULL, which nothing lifts
         if "ts" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             self.db.execute("ALTER TABLE narrow ADD COLUMN ts INTEGER")
+        # a store from before the sign count: each credential's starts at 0, as a new one's does
+        if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
+            self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
         self.lock = threading.RLock()
         self._depth = 0                         # transactions nest: only the outermost begins and commits
 
@@ -614,21 +619,53 @@ class Gate:
 
     def login(self, body: dict) -> tuple[str, str]:
         c = self.take_challenge(body.get("nonce"), "login")
-        row = self.store.one("SELECT asker, pub, cred FROM creds WHERE cred_id=?", (body.get("id"),)) \
+        row = self.store.one("SELECT asker, cred FROM creds WHERE cred_id=?", (body.get("id"),)) \
             if isinstance(body.get("id"), str) else None
         v = self.view()
         if c is None or row is None or v.state is None:
             raise Refuse("link")
-        asker, pub, cred = row
+        asker, cred = row
         if self.cut_off(v, asker, cred):
             raise Refuse("link")
-        try:
-            W.verify_assertion(P.unb64u(pub), P.unb64u(body.get("authenticatorData", "")),
-                               P.unb64u(body.get("clientDataJSON", "")), P.unb64u(body.get("signature", "")),
-                               P.unb64u(body["nonce"]), self.cfg.origin, self.cfg.rp_id)
-        except (W.WebAuthnError, P.ProtoError, TypeError) as e:
-            raise Refuse("link") from e
+        self.verify_passkey(body["id"], body, P.unb64u(body["nonce"]), "link")
         return self.new_session(asker, body["id"]), asker
+
+    def verify_passkey(self, cred_id: str, a: dict, challenge: bytes, why: str) -> None:
+        """The one check of a passkey assertion, at a sign-in and at each request's own: this credential's signature
+        over `challenge` (frontdesk/webauthn.py), then its sign count (check_count). Any failure is `why`, the words of
+        every other failure there."""
+        pub, cred = self.store.one("SELECT pub, cred FROM creds WHERE cred_id=?", (cred_id,))
+        try:
+            count = W.verify_assertion(P.unb64u(pub), P.unb64u(a.get("authenticatorData", "")),
+                                       P.unb64u(a.get("clientDataJSON", "")), P.unb64u(a.get("signature", "")),
+                                       challenge, self.cfg.origin, self.cfg.rp_id)
+        except (W.WebAuthnError, P.ProtoError, TypeError, KeyError) as e:
+            raise Refuse(why) from e
+        self.check_count(cred_id, cred, count, why)
+
+    def check_count(self, cred_id: str, cred: str, count: int, why: str) -> None:
+        """PROTOCOL.md §7, WebAuthn L3 §6.1.1 and §7.2: when either the highest count this credential has sent or the new
+        one is non-zero, the new one must be greater, or it may be a copy of the key: refused, and desk-core told. A
+        passkey that has always sent 0 (a synced one) passes every time. Called only once the assertion verified, and
+        under the store's lock, so two assertions with one count never both pass and the count only goes up."""
+        with self.store.lock:
+            kept = self.store.one("SELECT sign_count FROM creds WHERE cred_id=?", (cred_id,))[0]
+            if (kept or count) and count <= kept:
+                self.report_count(cred)
+                raise Refuse(why)
+            self.store.q("UPDATE creds SET sign_count=? WHERE cred_id=?", (count, cred_id))
+
+    def report_count(self, cred: str) -> None:
+        """desk-core hears of a refused count as the key's hash and nothing else, once per COUNT_REPORT_S at most, so a
+        copied key signing in a loop cannot fill the queue."""
+        now = self.clock()
+        last = self.store.one("SELECT at FROM count_reports WHERE cred=?", (cred,))
+        if last and last[0] > now - COUNT_REPORT_S:
+            return
+        log("a passkey's sign count did not go up: refused, desk-core told")
+        with self.store.tx():
+            self.store.q("INSERT OR REPLACE INTO count_reports(cred, at) VALUES(?,?)", (cred, now))
+            self.enqueue("cred_count", {"type": "cred_count", "cred_sha256": cred})
 
     def cut_off(self, v: View, asker: str, cred: str, registered: float | None = None) -> bool:
         """Whether this device may no longer act for this asker: the asker or the device revoked in the chain, on the
@@ -678,14 +715,11 @@ class Gate:
         c = self.take_challenge(a.get("gate_nonce"), kind)
         if c is None or c.get("session") != sess["id"] or a.get("ts") != c["ts"] or a.get("cred") != sess["cred_id"]:
             raise Refuse("assertion")
-        pub = self.store.one("SELECT pub FROM creds WHERE cred_id=?", (sess["cred_id"],))[0]
         try:
             chal = P.webauthn_challenge(a["gate_nonce"], a["ts"], obj_sha256)
-            W.verify_assertion(P.unb64u(pub), P.unb64u(a.get("authenticatorData", "")),
-                               P.unb64u(a.get("clientDataJSON", "")), P.unb64u(a.get("signature", "")),
-                               chal, self.cfg.origin, self.cfg.rp_id)
-        except (W.WebAuthnError, P.ProtoError, TypeError, KeyError) as e:
+        except (P.ProtoError, TypeError, KeyError) as e:
             raise Refuse("assertion") from e
+        self.verify_passkey(sess["cred_id"], a, chal, "assertion")
 
     # ── asks ──
     def ask(self, sess: dict, body: dict) -> dict:
@@ -1365,6 +1399,7 @@ class Gate:
                      (now - VISIBLE_S, now))
         self.store.q("DELETE FROM seen WHERE at<=?", (now - 2 * VISIBLE_S,))
         self.store.q("DELETE FROM sessions WHERE expires<=?", (now,))
+        self.store.q("DELETE FROM count_reports WHERE at<=?", (now - COUNT_REPORT_S,))
         self.store.q("DELETE FROM nonces WHERE at<=?", (now - NONCE_AFTER_REGISTER_S,))
         self.store.q("DELETE FROM ledger WHERE at<=?", (now - 400 * 86400,))
         self.store.q("DELETE FROM moments WHERE at<=?", (int((now - 2 * 86400) * 1000),))

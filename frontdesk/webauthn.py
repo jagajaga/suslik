@@ -8,6 +8,11 @@ authenticator data of a registration is read; its attestation statement is ignor
 WebAuthn's own objects are CBOR with byte strings and integer map keys, which the protocol's dCBOR does not allow, so
 this module has a small reader of its own for them (definite lengths only, as every authenticator writes them).
 Pure functions, no I/O.
+
+Why not py_webauthn: the front desk image is the stdlib and cryptography only (requirements.in); it would add
+webauthn, cbor2, pyOpenSSL, pyasn1 and pyasn1-modules, and seven attestation formats nothing here reads. It is also looser where
+this is strict (it never refuses crossOrigin, reads it with bool(), and ignores topOrigin). Its sign count rule
+(verify_authentication_response.py, the "either is non-zero" test) is the one desk-gate keeps (gate.check_count).
 """
 from __future__ import annotations
 

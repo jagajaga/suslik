@@ -225,6 +225,12 @@ Kinds include `card` (desk-core), `slice`, `manifest`, `flags` and `head` (desk-
 - **The canonical ask** is `{text, owner_only, lang, tz}`, with `text` in NFC. `ask_sha256` = hex(H(dCBOR(ask))).
 - **The WebAuthn challenge** is H(gate_nonce (16 bytes) ‖ ts (8 bytes, big-endian ms) ‖ ask_sha256 (32 bytes)).
 - **Passkeys** must be ES256. A credential's key hash is hex(H(SEC1)).
+- **The sign count.** desk-gate keeps, next to each credential's key, the highest sign count it has sent in an
+  assertion that verified (0 until its first). When either that count or the new one is non-zero, the new one must be
+  strictly greater (WebAuthn L3 §6.1.1, §7.2), or the sign-in or the request fails as any other failure does. A passkey
+  that has always sent 0, as synced passkeys do, passes every time. A refused count reaches desk-core as
+  `{type: "cred_count", cred_sha256}` (§12), once per credential a day at most. desk-core keeps no count of its own: it
+  never verifies a sign-in, and every assertion it gets with an ask is one desk-gate has already verified and counted.
 - **The confirmation code** is the first 8 bytes of H(credential SEC1 ‖ asker id (UTF-8) ‖ the owner's 64-bit
   nonce), read big-endian, mod 10^6, as six digits.
 
@@ -632,6 +638,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     and 16 characters of upper-case base32 (80 random bits), the only form desk-core takes for a link ask;
   - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`: `cred` is the credential id (base64url), the one each
     assertion's `cred` names; `cred_pub` the SEC1 key, whose hash (§7) desk-core computes itself;
+  - `POST /v1/inbound {type: "cred_count", cred_sha256}`: a passkey sent a sign count that did not go up (§7), so its
+    key may have been copied. Only the key hash, once per credential a day at most; desk-core tells the owner;
   - `POST /v1/inbound {type: "sent", ask}`: an answer or automatic answer passed its slot's check and is now the
     page's to show. desk-gate queues it in the transaction that releases the answer, so it goes once, and never for
     one taken back. desk-core then drops the ask's question and card. It answers `{ok, state: "sent" | "unknown"}`;
