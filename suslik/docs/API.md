@@ -1416,8 +1416,11 @@ only at the circle's own precision, to a confirmed device, never to a first ask,
 ordinary card on any blocking flag or other reason (the card's `ready_reason` says which).
 
 ```json
-AutoSummary = {"day": "YYYY-MM-DD", "sent": [{"ask": "ak_…", "person": "pe_…", "intent", "body": "<as sent>"}],
-               "fell_back": [{"ask", "person", "reason": "<code>"}], "line": "<one sentence>"}
+AutoSummary = {"day": "YYYY-MM-DD", "sent": 2, "fell_back": 1,      // counts
+               "sealed": ["<base64url>"]}
+// one part per release run, sealed to the audit key (PROTOCOL.md §6, purpose "digest"); the app opens each and
+// merges them: dCBOR({v: 1, k: "auto_summary", day, sent: [{ask: "ak_…", person: "pe_…", intent, body: "<as sent>"}],
+//                     fell_back: [{ask, person, reason: "<code>"}]})
 Learned = {"prefill": true, "ticked": true, "from": ["ak_…"], "suggest_widen": Widen | null,
            "line": "<'Filled in from your last 3 answers to Dana'>"}
 ```

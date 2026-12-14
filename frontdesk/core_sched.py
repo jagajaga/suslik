@@ -55,6 +55,7 @@ def drop_sent(desk: Desk, now: int) -> None:
                        "AND d.slot_at <= ? AND d.slot_at > ?", now - D.REISSUE_WINDOW_MS,
                        now - D.REISSUE_WINDOW_MS - 2 * DAY_MS):
         desk.drop_open(r["id"])
+    D.drop_acked(desk, now)
 
 
 def _expire(desk: Desk, now: int) -> None:
@@ -143,20 +144,30 @@ def auto_release(desk: Desk, release_at: int) -> list:
                      json.dumps(values), release_at)
         desk.audit.append("message.sent", r["person"], r["id"], {"auto": card["body"]["text"]}, now_ms=desk.clock())
         sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"]})
-    day = desk.today(desk.home_tz()).isoformat()
-    prev = read_summary(desk, day) or {"day": day, "sent": [], "fell_back": []}
-    prev["sent"] += sent
-    prev["fell_back"] += fell
-    CH.write_atomic(_summary_path(desk, day), json.dumps(prev, ensure_ascii=False).encode(), mode=0o600)
+    add_summary(desk, desk.today(desk.home_tz()).isoformat(), sent, fell)
     return sent
 
 
+def add_summary(desk: Desk, day: str, sent: list, fell: list) -> None:
+    """Who got what automatically, and what fell back: each release run's part is sealed (PROTOCOL.md §6, purpose
+    "digest") to the newest effective audit key, which only the approver devices can open; desk-core keeps the
+    sealed parts and their counts, never the clear text, in desk-open/summary/ for two days."""
+    if not sent and not fell:
+        return
+    part = {"v": 1, "k": "auto_summary", "day": day, "sent": sent, "fell_back": fell}
+    prev = read_summary(desk, day) or {"day": day, "sent": 0, "fell_back": 0, "sealed": []}
+    prev["sent"] += len(sent)
+    prev["fell_back"] += len(fell)
+    prev["sealed"].append(P.seal(desk.state().audit_pub, "digest", P.dcbor(part)))
+    CH.write_atomic(_summary_path(desk, day), json.dumps(prev).encode(), mode=0o600)
+
+
 def _summary_path(desk: Desk, day: str) -> str:
-    """Who got what automatically (bodies as sent): clear text, so in desk-open/, never in circles.db."""
     return os.path.join(desk.open_dir, "summary", f"{dt.date.fromisoformat(day).isoformat()}.json")
 
 
 def read_summary(desk: Desk, day: str) -> dict | None:
+    """The day's AutoSummary as the digest carries it: {day, sent, fell_back (counts), sealed: [part]}."""
     try:
         with open(_summary_path(desk, day), encoding="utf-8") as f:
             return json.load(f)

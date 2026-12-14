@@ -558,6 +558,7 @@ def gate_router(desk: Desk) -> Router:
 
     def outbound(req):
         cursor = int(req["query"].get("after") or 0)
+        D.ack_outbound(desk, cursor)
         deadline = time.time() + min(LONG_POLL_S, float(req["query"].get("wait") or LONG_POLL_S))
         while True:
             out = D.outbound_after(desk, cursor)

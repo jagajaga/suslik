@@ -350,7 +350,10 @@ release objects:
   desk-core redrafts it as soon as the day signer writes the statement it asked for. At decision time the item's
   flag (like its rows and manifest) is read from the store again; if what it says (`flag`, `auto`, `from`, `to`)
   differs from the card's, or there is none, the decision answers `changed`. A decided link ask's text and card
-  stay in `desk-open/` until 15 minutes after its slot (for an undo or a re-issue), then go.
+  stay in `desk-open/` until 15 minutes after its slot (for an undo or a re-issue), then go. desk-core's own summary
+  of automatic answers (who got what, and what fell back) is never kept in clear: each release run's part,
+  dCBOR(`{v, k: "auto_summary", day, sent: [{ask, person, intent, body}], fell_back: [{ask, person, reason}]}`), is
+  sealed (§6, purpose `digest`) to the newest effective audit key, and kept for two days beside its counts.
 - **Card words.** Risk lines and `ready_reason` are codes. The words for them, and for intents and precisions, are
   the app's (§15.2), from `vectors/words.json`.
 - **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.*`.
@@ -529,7 +532,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
     other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
     owner gets the event `changed`. It answers `{ok, state: "reissued" | "changed" | "unknown"}`;
-  - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`.
+  - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`. desk-gate
+    stores the cursor only once it has handled the items up to it, so `after` acknowledges them: desk-core then
+    deletes their clear text, except an answer that a stale refusal could still re-queue (until its slot has passed
+    by 15 minutes). No item's clear text is kept longer than two days, acknowledged or not.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker

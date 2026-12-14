@@ -578,12 +578,12 @@ def preview(desk: Desk, person: str, signed: dict, ask) -> dict:
 
 # ------------------------------------------------------------------------------------------------ outbound
 
-OUTBOUND_KEEP_MS = 2 * DAY_MS                  # an answer item's clear text waits this long for desk-gate, then goes
+OUTBOUND_KEEP_MS = 2 * DAY_MS                  # the most an item's clear text waits for desk-gate, acknowledged or not
 
 
 def put_outbound(desk: Desk, db, item: dict) -> int:
-    """An answer item holds bodies and rows in clear: it lives in desk-open/out/ (never backed up, pruned after
-    OUTBOUND_KEEP_MS); circles.db keeps only its cursor, type and ask."""
+    """An answer item holds bodies and rows in clear: it lives in desk-open/out/ (never backed up, gone once desk-gate
+    has acknowledged it and at the latest after OUTBOUND_KEEP_MS); circles.db keeps only its cursor, type and ask."""
     cur = db.x("INSERT INTO outbound(item, at) VALUES(?, ?)",
                json.dumps({"type": item["type"], "ask": item["ask"], "open": True}), desk.clock())
     CH.write_atomic(_out_path(desk, cur), json.dumps(item).encode(), mode=0o600)
@@ -615,6 +615,31 @@ def prune_outbound(desk: Desk, now: int) -> None:
         except FileNotFoundError:
             pass
     desk.db.x("DELETE FROM outbound WHERE at < ?", now - OUTBOUND_KEEP_MS)
+
+
+def ack_outbound(desk: Desk, after: int) -> None:
+    """desk-gate stores its cursor only once it has handled the items up to it, so asking for what follows `after`
+    acknowledges everything up to `after` (PROTOCOL.md §12)."""
+    if after > int(desk.db.meta("outbound_acked", 0)):
+        desk.db.set_meta("outbound_acked", after)
+    drop_acked(desk, desk.clock())
+
+
+def drop_acked(desk: Desk, now: int) -> None:
+    """Acknowledged items go, with their clear text, except an answer desk-gate may still refuse as stale: its decision
+    is queued and its slot has not passed by the re-issue window, and `refused` re-queues it from this copy
+    (core_sched.drop_sent's tick takes it after that)."""
+    acked = int(desk.db.meta("outbound_acked", 0))
+    keep = {json.loads(d["payload"] or "{}").get("cursor") for d in
+            desk.db.q("SELECT payload FROM decisions WHERE state='queued' AND slot_at > ?", now - REISSUE_WINDOW_MS)}
+    for r in desk.db.q("SELECT cursor FROM outbound WHERE cursor <= ?", acked):
+        if r["cursor"] in keep:
+            continue
+        try:
+            os.unlink(_out_path(desk, r["cursor"]))
+        except FileNotFoundError:
+            pass
+        desk.db.x("DELETE FROM outbound WHERE cursor=?", r["cursor"])
 
 
 def outbound_after(desk: Desk, cursor: int, limit: int = 100) -> dict:

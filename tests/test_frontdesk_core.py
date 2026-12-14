@@ -273,6 +273,19 @@ def another_day(kit, day="2027-01-22", text="And on the 22nd?"):
     return ask_id
 
 
+def opened_summary(kit, day=None):
+    """The day's automatic-answer summary as the owner's app opens it: every sealed part, merged."""
+    day = day or kit.desk.today(kit.desk.home_tz()).isoformat()
+    s = S.read_summary(kit.desk, day)
+    if s is None:
+        return None
+    parts = [P.dcbor_decode(P.open_sealed(kit.owner.audit_seed, "digest", x)) for x in s["sealed"]]
+    assert all(x["k"] == "auto_summary" and x["day"] == day for x in parts)
+    out = {"sent": [y for x in parts for y in x["sent"]], "fell_back": [y for x in parts for y in x["fell_back"]]}
+    assert (len(out["sent"]), len(out["fell_back"])) == (s["sent"], s["fell_back"])
+    return out
+
+
 def sender_state(kit, ask_id):
     import sender as SND
     st = CH.verify(kit.dir)
@@ -614,8 +627,7 @@ def test_an_automatic_answer_falls_back_when_the_day_signer_holds_it(kit):
          {"circle": kit.circle, "intent": "availability", "on": True})]))
     assert s == 200, out
     assert S.auto_release(kit.desk, NOW + 3600_000) == []
-    day = kit.desk.today(kit.desk.home_tz()).isoformat()
-    assert [x["reason"] for x in S.read_summary(kit.desk, day)["fell_back"]] == ["auto_blocked"]
+    assert [x["reason"] for x in opened_summary(kit)["fell_back"]] == ["auto_blocked"]
     assert kit.card(second)[0] is not None
 
 

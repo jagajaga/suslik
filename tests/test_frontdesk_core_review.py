@@ -8,7 +8,7 @@ import pytest
 import core_decide as D
 import core_sched as S
 from frontdesk_core_kit import NOW, Kit
-from test_frontdesk_core import another_day, answers, ready_ask
+from test_frontdesk_core import another_day, answers, opened_summary, ready_ask
 
 
 @pytest.fixture
@@ -99,8 +99,7 @@ def test_a_hold_raised_after_the_digest_stops_the_automatic_answer(kit):
     auto_on(kit)
     kit.desk._alert(kit.person, "sweep")
     assert S.auto_release(kit.desk, NOW + 3600_000) == []
-    day = kit.desk.today(kit.desk.home_tz()).isoformat()
-    assert [x["reason"] for x in S.read_summary(kit.desk, day)["fell_back"]] == ["hold"]
+    assert [x["reason"] for x in opened_summary(kit)["fell_back"]] == ["hold"]
 
 
 # ------------------------------------------------------------------------------------------------ the ledger (§7.4)
@@ -208,10 +207,92 @@ def test_answer_items_and_the_daily_summary_never_sit_in_circles_db(kit):
     assert [x["ask"] for x in sent] == [second]
     body = sent[0]["body"]
     assert body.encode() not in _raw_db(kit) and b'"day-signer"' not in _raw_db(kit)
-    assert S.read_summary(kit.desk, kit.desk.today(kit.desk.home_tz()).isoformat())["sent"][0]["body"] == body
+    assert opened_summary(kit)["sent"][0]["body"] == body
     kit.clock.t = NOW + D.OUTBOUND_KEEP_MS + 3600_000 + 1
     S._prune(kit.desk, kit.clock())
     assert answers(kit, a) == [] and not os.listdir(os.path.join(kit.desk.open_dir, "out"))
+
+
+def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit):
+    """A day with an owner's own words and an automatic answer, desk-gate acknowledging what it handled, and the slots
+    past by the re-issue window: no question, body or owner's word sits in clear anywhere under DATA_DIR/circles, and
+    who got what automatically is readable only with the audit key."""
+    import os
+    import compkey
+    import chains as CH
+    import proto as P
+    q1, q2 = "Is Alex free for the Quillfeather picnic?", "And the Brindlemoor fair on the 22nd?"
+    a = ready_ask(kit, text=q1)
+    canon = "Sorry, I am away with Jordan Placeholder then."
+    sha = P.dhash({"text": canon})
+    kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": NOW}
+    CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
+        compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
+    S.tick(kit.desk)
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=canon,
+                                                 extra={"body": {"text": canon}, "check": P.dhash(verdict)}))
+    assert out["results"][0]["state"] == "queued", out
+    second = another_day(kit, text=q2)
+    auto_on(kit)
+    release_at = NOW + 3600_000
+    (sent,) = S.auto_release(kit.desk, release_at)
+    assert sent["ask"] == second
+    day = kit.desk.today(kit.desk.home_tz()).isoformat()
+    with open(os.path.join(kit.desk.open_dir, "summary", f"{day}.json"), "rb") as f:
+        on_disk = f.read()
+    assert sent["body"].encode() not in on_disk and kit.person.encode() not in on_disk and second.encode() not in on_disk
+    assert opened_summary(kit)["sent"] == [{"ask": second, "person": kit.person, "intent": "availability",
+                                            "body": sent["body"]}]
+    _poll(kit, _poll(kit, 0)["cursor"])                       # desk-gate has handled both
+    kit.clock.t = max(out["results"][0]["slot_at"], release_at) + D.REISSUE_WINDOW_MS
+    S.tick(kit.desk)
+    secrets = [q1, q2, canon, "Jordan Placeholder", "Quillfeather", "Brindlemoor", sent["body"]]
+    found = []
+    for root, _dirs, files in os.walk(kit.dir):
+        for n in files:
+            with open(os.path.join(root, n), "rb") as f:
+                raw = f.read()
+            found += [(os.path.relpath(os.path.join(root, n), kit.dir), x) for x in secrets if x.encode() in raw]
+    assert found == []
+
+
+def _poll(kit, after):
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": str(after), "wait": "0"}, router=kit.gate)
+    assert s == 200, ob
+    return ob
+
+
+def test_an_item_desk_gate_has_acknowledged_loses_its_clear_text(kit):
+    """desk-gate asks for what follows a cursor only once it has handled the items up to it. An acknowledged answer
+    stays only while a stale refusal could still re-queue it (its decision queued, its slot not past the re-issue
+    window); any other acknowledged item, a superseded answer included, goes at once. OUTBOUND_KEEP_MS (above) is the
+    most any item waits."""
+    import os
+    import sender as SND
+    from test_frontdesk_core import sender_state
+    out_dir = os.path.join(kit.desk.open_dir, "out")
+    a = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    slot = out["results"][0]["slot_at"]
+    first = _poll(kit, 0)["cursor"]
+    _poll(kit, first)
+    assert os.listdir(out_dir) == [f"{first}.json"]            # held: desk-gate may still refuse it as stale
+    kit.release_run()
+    (old,) = answers(kit, a)
+    code = SND.check_outbound(old, sender_state(kit, a), SND.Ledger(), NOW).code
+    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": code}, router=kit.gate)
+    assert r["state"] == "reissued", r                        # from the acknowledged copy
+    second = _poll(kit, first)["cursor"]
+    _poll(kit, second)
+    assert os.listdir(out_dir) == [f"{second}.json"]          # the superseded one went at the acknowledgement
+    assert kit.desk.db.one("SELECT count(*) n FROM outbound WHERE cursor=?", first)["n"] == 0
+    kit.clock.t = slot + D.REISSUE_WINDOW_MS - 1
+    S.tick(kit.desk)
+    assert os.listdir(out_dir) == [f"{second}.json"]
+    kit.clock.t = slot + D.REISSUE_WINDOW_MS
+    S.tick(kit.desk)
+    assert os.listdir(out_dir) == [] and kit.desk.db.one("SELECT count(*) n FROM outbound")["n"] == 0
 
 
 # ------------------------------------------------------------------------------------------------ the asker's assertion
