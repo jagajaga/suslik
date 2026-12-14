@@ -219,10 +219,23 @@ class Kit:
         return h
 
     def _accept_heads(self) -> None:
-        """A first run finds no marks; the owner's app signs the current heads once (PROTOCOL.md §4)."""
+        """A first run finds no marks; the owner's app signs the current heads once (PROTOCOL.md §4), after the
+        readers found them missing. The clock moves to it: desk-core takes no change signed before it."""
         st = self.owner.state()
+        self.clock.t = max(self.clock.t, self._restored_at() + 1)
         self.owner.commit("release", "heads.accept", "heads.accept",
-                          {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}}, ts=self.clock() + 1)
+                          {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}}, ts=self.clock())
+
+    def _restored_at(self) -> int:
+        """When the first reader found its marks missing (marks/<reader>/restored.json), or 0."""
+        at = 0
+        for name in ("day-signer", "desk-export"):
+            try:
+                with open(os.path.join(self.dir, "marks", name, "restored.json"), encoding="utf-8") as f:
+                    at = max(at, int(json.load(f)["at"]))
+            except FileNotFoundError:
+                pass
+        return at
 
     def release_run(self, at: int | None = None) -> None:
         """One day-signer run and one desk-export run at `at` (default now), as their timers start them."""

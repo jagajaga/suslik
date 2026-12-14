@@ -949,7 +949,10 @@ reads come from the cache).
 - **Refusals of a signed write:** `400 {error, code: "bad_envelope" | "bad_leaf" | "bad_content" | "op_not_here"}`;
   `403 {error, code: "not_approver"}` (the key is not a valid approver at the head it signed, or is revoked, suspended
   or provisional for this op); `409 {error, code: "stale", versions: {"<chain>:<obj>": n}}` (a `base_version` is not
-  current: replay the logs and sign again); `409 {error, code: "heads"}` (a head in `env.heads` is not in its chain);
+  current: replay the logs and sign again); `409 {error, code: "heads"}` (a head in `env.heads` is not in its chain;
+  or, with the current `heads` and `seqs`, a change signed before the newest `heads.accept`, by its `ts` or against an
+  older `release` head: re-sign it against the returned heads and send it again, as for `stale`. A decision queued
+  offline from before a restore that carries a change leaf is signed again the same way);
   `409 {error, code: "replay"}` (a reused `(key, ctr)`, nonce or envelope id); `422 {error, code, ...}` with the
   route's own codes. A refusal changes nothing; nothing in a refused envelope is applied.
 - **Ids** are made by the app, never derived from a name and never shown: people `pe_`, trust circles `tc_`, askers
@@ -1145,7 +1148,9 @@ until then a later `component.add` is unpinned in the app.
   its clock is. `error` is desk-core's words in the owner's language (`approvers.refused.clock`).
 - desk-core judges every time rule at the change's signed time and at its own clock. When the two outcomes differ
   (for example, a cancel signed just before a revocation's due time and sent after it), it answers the same 422
-  `clock` with `server_time`: the app re-signs at the server's time.
+  `clock` with `server_time`: the app re-signs at the server's time. A device's clock need not be wrong for this, and
+  after that one retry the change gets the rule's own outcome at the server's time (for that cancel, `bad_cancel`:
+  the revocation has taken effect), not `clock` again.
 - An approvers change signed more than 5 seconds before the newest approvers record is refused: 422 `{"error":
   "This device's clock is behind. Set its time automatically, then try again.", "code": "ts_order", "server_time":
   1795620000000, "last_ts": 1795620004000}`, where `last_ts` is that record's `env.ts` and `error` is
@@ -1442,7 +1447,9 @@ After a restore, readers release nothing until the app signs `heads.accept` with
 alone, within 30 seconds before desk-core's clock and 2 seconds after it (422 `clock` with `server_time`, as for
 approvers changes), and names every chain's current head and seq: otherwise `409 {error, code: "heads", heads, seqs}`
 with the current ones, to check and sign again. A reader takes only one naming the heads at its own position, so an
-older one never vouches for a rolled-back chain.
+older one never vouches for a rolled-back chain. A change signed before the newest `heads.accept` (queued offline,
+or from a second device) is refused with 409 `heads` rather than taken, so one `heads.accept` after a restore is
+enough: re-signed at the returned heads, the change is taken and every reader resumes.
 
 ### Ops: what each signed leaf holds
 

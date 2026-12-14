@@ -2,6 +2,7 @@
 """desk-core against the independent review of feat/circles-core: each finding as the rule it breaks, held by a test
 (and, in tests/test_frontdesk_core_mutants.py, a mutant that breaks the rule). Invented names and data only."""
 import json
+import os
 
 import pytest
 
@@ -146,6 +147,12 @@ def test_an_approval_only_peer_op_is_recent_and_spent_once(kit):
     with pytest.raises(HttpError) as e:
         ctx.verify_envelope(json.loads(json.dumps(signed)), {"peer.ask"})
     assert e.value.code == "replay"
+    # signed before a heads.accept, by its ts and its release head: never appended, so it never stops one vouching
+    early = approval(NOW - 1)
+    st = kit.owner.state()
+    kit.owner.commit("release", "heads.accept", "heads.accept",
+                     {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}}, ts=NOW)
+    assert ctx.verify_envelope(early, {"peer.ask"})["changes"]
 
 
 def test_desk_core_verifies_a_peers_cosignature_itself(kit):
@@ -381,7 +388,7 @@ def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
     card, _ = kit.card(a)
     assert got["bind"]["obj"] == {"v": 1, "k": "auto", "ask": a, "ask_sha256": P.ask_sha256(kit.desk.read_open(a)["ask"]),
                                   "to": {"channel": "link", "asker": kit.asker, "person": kit.person},
-                                  "body_sha256": P.dhash({"text": card["body"]["text"]}), "at": NOW}
+                                  "body_sha256": P.dhash({"text": card["body"]["text"]}), "at": kit.clock()}
     assert r["received_at"] <= got["bind"]["obj"]["at"] <= got["item"]["slot_at"]
     assert set(got["bind"]["obj"]) == P.BIND_FIELDS
     pub = P.pub_of(kit.owner.comp_keys["desk-core"])
@@ -476,7 +483,7 @@ def test_desk_core_signs_no_bind_that_disagrees(kit, what):
     elif what == "late":
         slot = NOW - 1
     else:
-        r["received_at"] = NOW + 1
+        r["received_at"] = kit.clock() + 1
     assert S.sign_bind(kit.desk, r, card, mat, slot) is None
 
 
@@ -778,9 +785,8 @@ def test_desk_core_takes_a_heads_accept_only_fresh_alone_and_at_the_current_head
         s, out = post(current(), ts)
         assert (s, out) == (422, {"code": "clock", "server_time": now,
                                   "error": RT.words("en")["approvers.refused.clock"]}), (ts - now, out)
-    for ts in (now - CH.APPROVER_SKEW_MS, now + CH.APPROVER_AHEAD_MS):
-        s, out = post(current(), ts)
-        assert s == 200, (ts - now, out)
+    s, out = post(current(), now - CH.APPROVER_SKEW_MS)
+    assert s == 200, out
     stale = current()
     assert post(stale)[0] == 200
     s, out = post(stale)                                       # the heads before the last record
@@ -789,7 +795,114 @@ def test_desk_core_takes_a_heads_accept_only_fresh_alone_and_at_the_current_head
     assert (s, out["code"]) == (409, "heads"), out
     s, out = post(current(), more=[("release", "stop.all", "stop", {})])
     assert (s, out["code"]) == (400, "bad_envelope"), out
+    s, out = post(current(), now + CH.APPROVER_AHEAD_MS)
+    assert s == 200, out
     assert kit.owner.state().versions[("release", "heads.accept")] == 3
+
+
+def _accept_now(kit):
+    """The owner's app signs the current heads through desk-core, at its clock: (the heads.accept's record)."""
+    import proto as P
+    st = kit.owner.state()
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "heads.accept", "heads.accept", {
+        "heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}})]))
+    assert s == 200, out
+    return kit.owner.state().records["release"][-1]
+
+
+def _setting(kit, value, **kw):
+    return kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("changes", "settings.set", "settings:tone", {"key": "tone", "value": value})], **kw))
+
+
+def test_desk_core_refuses_a_change_signed_before_the_newest_heads_accept(kit):
+    """A change signed before the newest heads.accept, by its release head or by its ts, would stop that heads.accept
+    vouching for the chains, and every reader whose mark is missing would stay stopped: 409 `heads` with the current
+    heads and seqs, so the app signs it again. Signed at the heads.accept's own head and time, it is taken."""
+    import proto as P
+    before = kit.owner.state().heads["release"]
+    kit.clock.t += 60_000
+    acc = _accept_now(kit)
+    t = acc.env["ts"]
+    # its release head: the one before the heads.accept is refused, the heads.accept's own is taken
+    s, out = _setting(kit, "a", heads={**kit.owner.state().heads, "release": before}, ts=t)
+    st = kit.owner.state()
+    assert (s, out["code"], out["heads"], out["seqs"]) == (
+        409, "heads", dict(st.heads), {c: st.seq(c) for c in P.CHAINS}), out
+    s, out = _setting(kit, "b", heads={**kit.owner.state().heads, "release": acc.hash}, ts=t)
+    assert s == 200, out
+    # its ts: 1 ms before the heads.accept is refused, at it is taken
+    s, out = _setting(kit, "c", ts=t - 1)
+    assert (s, out["code"]) == (409, "heads"), out
+    s, out = _setting(kit, "d", ts=t)
+    assert s == 200, out
+    # a newer heads.accept moves the bound with it
+    kit.clock.t += 1000
+    acc2 = _accept_now(kit)
+    s, out = _setting(kit, "e", heads={**kit.owner.state().heads, "release": acc.hash}, ts=acc2.env["ts"])
+    assert (s, out["code"]) == (409, "heads"), out
+
+
+def test_after_a_restore_a_late_change_is_signed_again_and_every_reader_resumes(kit):
+    """A restore: every reader finds its marks missing and releases nothing until the owner's app signs the heads. A
+    change signed before that heads.accept (queued offline) and sent after it is refused (409 `heads`), so it never
+    stops the heads.accept vouching; signed again at the returned heads it is taken, and every reader resumes with no
+    new heads.accept."""
+    import shutil
+    import reader as RD
+    readers = ("day-signer", "desk-export", "draft-check")
+
+    def ready():
+        out = {}
+        for name in readers:
+            try:
+                RD.open_logs(kit.dir, name, kit.clock())
+                out[name] = True
+            except RD.NotReady:
+                out[name] = False
+        return out
+    kit.setup_person()
+    shutil.rmtree(os.path.join(kit.dir, "marks"), ignore_errors=True)          # the restore: no marks
+    assert ready() == {n: False for n in readers}
+    kit.clock.t += 60_000
+    queued = kit.signed([("changes", "settings.set", "settings:tone", {"key": "tone", "value": "warm"})])
+    kit.clock.t += 60_000
+    _accept_now(kit)
+    s, out = kit.call("POST", "/v1/circles/changes", queued)
+    assert (s, out["code"]) == (409, "heads"), out
+    assert out["heads"] == kit.owner.state().heads
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("changes", "settings.set", "settings:tone", {"key": "tone", "value": "warm"})], heads=out["heads"]))
+    assert s == 200, out
+    assert ready() == {n: True for n in readers}
+    assert sum(r.op == "heads.accept" for r in kit.owner.state().records["release"]) == 1
+
+
+def test_a_retry_after_a_clock_straddle_gets_the_rules_outcome(kit):
+    """A cancel signed just before a waited revocation falls due and sent after it is refused `clock`, on a correct
+    clock too; the one retry the app makes, signed at `server_time`, gets the rule's outcome there (`bad_cancel`: the
+    revocation has taken effect), never `clock` again."""
+    import proto as P
+    mac, found = P.new_key(), P.new_key()
+    kid = lambda k: P.key_id(P.pub_of(k))                                     # noqa: E731
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([("approvers", "approver.add", f"approver:{kid(mac)}", {
+        "key": kid(mac), "pub": P.pub_of(mac), "kind": "hardware"})]))
+    assert s == 200, out
+    kit.clock.t += 4 * 86400_000
+    s, out = kit.call("DELETE", f"/v1/approvers/{kid(mac)}", kit.signed([
+        ("approvers", "approver.revoke", f"approver:{kid(mac)}", {"key": kid(mac)})], key=kit.owner.recovery))
+    assert s == 200, out
+    s, out = kit.call("GET", "/v1/approvers")
+    (rev,) = out["revocations"]
+    kit.clock.t = rev["effective_at"]
+
+    def cancel(ts):
+        return kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+            ("approvers", "recovery.cancel", "recovery", {"seq": rev["seq"]})], ts=ts))
+    s, out = cancel(rev["effective_at"] - 1)
+    assert (s, out["code"], out["server_time"]) == (422, "clock", kit.clock()), out
+    s, out = cancel(out["server_time"])
+    assert (s, out["code"]) == (422, "bad_cancel"), out
 
 
 def test_a_decision_signed_before_its_ask_expired_and_sent_after_is_refused(kit):
@@ -1537,7 +1650,6 @@ def test_an_automatic_answer_carries_the_newest_send_the_owner_signed_to_that_pe
                                                      preview_text=rb["preview"]))
     assert out["results"][0]["state"] == "queued", out
     (newest,) = answers(kit, second)
-    kit.clock.t = NOW
     kit.days(kit.person, "2027-01-20", 5)
     b = another_day(kit, day="2027-01-23", text="And on the 23rd?")
     auto_on(kit)

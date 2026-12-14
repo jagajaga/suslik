@@ -157,6 +157,19 @@ class Desk:
             raise HttpError(409, "heads", "a heads.accept names the chains' current heads: replay the logs and sign "
                             "again", heads=heads, seqs=seqs)
 
+    def _after_accept_ok(self, env: dict, st: CH.State) -> None:
+        """A change signed before the newest heads.accept, by its ts or against a `release` head older than it (an
+        offline queue, a second device), would stop that heads.accept vouching for the chains (chains.
+        _names_its_heads): after a restore every reader would stay stopped. 409 `heads`, with the current heads and
+        seqs, so the app signs it again at them; one signed at the heads.accept itself or later is taken."""
+        for rec in reversed(st.records["release"]):
+            if rec.op != "heads.accept" or rec.in_batch:
+                continue
+            if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"]:
+                raise HttpError(409, "heads", "signed before the newest heads.accept: replay the logs and sign again",
+                                heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})
+            return
+
     def _approver_refused(self, e: CH.ApproverRefused, st: CH.State) -> HttpError:
         """The 422 for a refused approvers change. `clock` and `ts_order` carry desk-core's time (`server_time`), and
         `ts_order` the newest approvers time (`last_ts`), so the app can say how far off the device's clock is; both
@@ -240,6 +253,8 @@ class Desk:
             raise HttpError(400, "op_not_here", "the envelope's op")
         if out["changes"] and not decision and env["op"] != out["changes"][0]["leaf"]["op"]:
             raise HttpError(400, "bad_envelope", "an envelope's op is its first leaf's op")
+        if any(it["leaf"]["op"] not in OPS.NEVER_APPENDED for it in out["changes"]):
+            self._after_accept_ok(env, st)
         out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
         out["items"] = leaves
         return out
