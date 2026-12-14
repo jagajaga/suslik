@@ -509,3 +509,167 @@ def test_the_nightly_run_waits_for_a_manual_one_and_a_manual_one_never_waits(tmp
     real(other, fcntl.LOCK_EX)
     h.save_status({"running_since": 1.0})    # a nightly run holds it: the second one exits as before
     assert h.take_lock(open(h.LOCK_FILE, "w"), manual=False, wait_s=0) is False
+
+
+# ----------------------------------------------------------------------------- disk space (2026-12-14: ENOSPC)
+
+def _scratch(h):
+    os.makedirs(os.path.join(h.RESTORE_DIR, "x"), exist_ok=True)
+    with open(os.path.join(h.RESTORE_DIR, "x", "secrets.env"), "w") as f:
+        f.write("restored")
+
+
+def test_the_restore_tests_scratch_goes_once_its_result_is_recorded_passed_failed_or_crashed(tmp_path, monkeypatch):
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    monkeypatch.setattr(h, "ensure_dirs", lambda: None)
+    res = {"snapshot_id": "", "problems": []}
+
+    def passed():
+        _scratch(h)
+        return dict(res)
+
+    def problems():
+        _scratch(h)
+        return {**res, "problems": ["bad"]}
+
+    def crashed():
+        _scratch(h)
+        raise OSError(28, "No space left on device")
+    for test, rc, result in ((passed, 0, "ok"), (problems, 1, "failed"), (crashed, 1, "failed")):
+        monkeypatch.setattr(h, "do_restore_test", test)
+        assert h.cmd_run(only_restore=True) == rc
+        assert h.load_status()["last_restore_result"] == result, test.__name__
+        assert not os.path.exists(h.RESTORE_DIR), test.__name__
+
+
+def test_a_killed_restore_tests_scratch_goes_with_the_next_run_or_the_recovery(tmp_path, monkeypatch):
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    monkeypatch.setattr(h, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(h, "do_backup", lambda st, weekday, manual=False: {})
+    _scratch(h)
+    assert h.main(["run", "--manual"]) == 0 and not os.path.exists(h.RESTORE_DIR)   # a run that tests no restore
+    _scratch(h)
+    os.makedirs(os.path.join(h.STAGING, "sqlite"))
+    assert h.cmd_recover() == 0
+    assert not os.path.exists(h.RESTORE_DIR) and not os.path.exists(os.path.join(h.STAGING, "sqlite"))
+
+
+def _backup_step(h, tmp_path, monkeypatch, restic_rc=0):
+    """do_backup with a busy graph (the previous snapshot stays), one live SQLite database and the watermarks."""
+    os.makedirs(h.STATE_DIR, exist_ok=True)
+    os.makedirs(os.path.join(h.STAGING, "memgraph"))
+    with open(os.path.join(h.STAGING, "memgraph", h.MEMGRAPH_SNAPSHOT), "wb") as f:
+        f.write(b"last night's graph")
+    with open(os.path.join(h.STAGING, "manifest.json"), "w") as f:
+        json.dump({"graph_counts": {"nodes": 3}}, f)
+    os.makedirs(os.path.join(h.STAGING, "sqlite"))                  # a killed run's copies
+    with open(os.path.join(h.STAGING, "sqlite", "gone.db"), "w") as f:
+        f.write("old")
+    db = str(tmp_path / "live" / "people.db")
+    _mkdb(db).close()
+    monkeypatch.setattr(h, "wait_for_quiet", lambda max_wait=0: ["telegram-incremental"])
+    monkeypatch.setattr(h, "find_sqlite", lambda roots, ex: [db])
+    monkeypatch.setattr(h, "feeder_state_bytes", lambda: 0)
+
+    def watermarks(out):
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "shard-1.json"), "w") as f:
+            f.write("{}")
+    monkeypatch.setattr(h, "stage_feeder_state", watermarks)
+    monkeypatch.setattr(h, "MIRROR", None)
+    at_upload = []
+
+    class R:
+        returncode, stderr = restic_rc, "boom"
+        stdout = json.dumps({"message_type": "summary", "snapshot_id": "ab12"})
+
+    def fake_restic(args, **kw):
+        if args[0] == "backup":
+            at_upload.append(sorted(os.listdir(h.STAGING)))
+            at_upload.append(sorted(os.listdir(os.path.join(h.STAGING, "sqlite"))))
+        r = R()
+        if args[0] == "stats":
+            r.stdout = "{}"
+        return r
+    monkeypatch.setattr(h, "restic", fake_restic)
+    return at_upload
+
+
+def test_staging_keeps_only_the_graph_snapshot_and_manifest_once_restic_holds_the_copies(tmp_path, monkeypatch):
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    at_upload = _backup_step(h, tmp_path, monkeypatch)
+    stats = h.do_backup({}, 2, manual=True)
+    assert at_upload == [["feeder-state", "manifest.json", "memgraph", "sqlite"], [h.staged_name(str(tmp_path / "live" / "people.db"))]]
+    assert sorted(os.listdir(h.STAGING)) == ["manifest.json", "memgraph"]
+    # what the next night needs when its graph writers are busy: the snapshot and its counts
+    assert open(os.path.join(h.STAGING, "memgraph", h.MEMGRAPH_SNAPSHOT), "rb").read() == b"last night's graph"
+    assert stats["graph_counts"] == {"nodes": 3}
+
+
+def test_staging_is_cleared_when_the_upload_fails_too(tmp_path, monkeypatch):
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    _backup_step(h, tmp_path, monkeypatch, restic_rc=1)
+    import pytest
+    with pytest.raises(RuntimeError, match="restic backup failed"):
+        h.do_backup({}, 2)
+    assert sorted(os.listdir(h.STAGING)) == ["manifest.json", "memgraph"]
+
+
+def test_a_backup_without_room_for_its_copies_fails_plainly_before_copying(tmp_path, monkeypatch):
+    import collections
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    at_upload = _backup_step(h, tmp_path, monkeypatch)
+    monkeypatch.setattr(h, "sqlite_bytes", lambda dbs: 30 * 1024 ** 3)
+    monkeypatch.setattr(h, "feeder_state_bytes", lambda: 1024 ** 3)
+    usage = collections.namedtuple("usage", "total used free")
+    monkeypatch.setattr(h.shutil, "disk_usage", lambda p: usage(400 * 1024 ** 3, 380 * 1024 ** 3, 20 * 1024 ** 3))
+    staged = []
+    monkeypatch.setattr(h, "stage_sqlite", lambda dbs, out: staged.append(dbs) or os.makedirs(out) or {})
+    monkeypatch.setattr(h, "ensure_dirs", lambda: None)
+    monkeypatch.setattr(h, "do_backup", h.do_backup)
+    assert h.cmd_run(manual=True) == 1
+    st = h.load_status()
+    assert st["last_backup_error"].startswith("NotEnoughSpace: not enough disk space for the backup: need 33.0 GB, "
+                                              "20.0 GB free"), st["last_backup_error"]
+    assert staged == [] and at_upload == [] and st["consecutive_failures"] == 1
+    monkeypatch.setattr(h.shutil, "disk_usage", lambda p: usage(400 * 1024 ** 3, 300 * 1024 ** 3, 100 * 1024 ** 3))
+    assert h.cmd_run(manual=True) == 0 and staged and h.load_status()["consecutive_failures"] == 0
+
+
+def test_a_restore_test_without_room_fails_plainly_instead_of_filling_the_disk(tmp_path, monkeypatch):
+    import collections
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    monkeypatch.setattr(h, "ensure_dirs", lambda: None)
+    os.makedirs(h.STATE_DIR)
+    h.save_status({"last_backup_stats": {"staging_bytes": 30 * 1024 ** 3}})
+    usage = collections.namedtuple("usage", "total used free")
+    monkeypatch.setattr(h.shutil, "disk_usage", lambda p: usage(400 * 1024 ** 3, 380 * 1024 ** 3, 20 * 1024 ** 3))
+    restored = []
+    monkeypatch.setattr(h, "restic", lambda args, **kw: restored.append(args) or type(
+        "R", (), {"stdout": json.dumps([{"id": "ab", "short_id": "ab", "time": "t"}])})())
+    assert h.cmd_run(only_restore=True) == 1
+    assert "not enough disk space for the backup" in h.load_status()["last_restore_test"]["error"]
+    assert [a[0] for a in restored] == ["snapshots"] and not os.path.exists(h.RESTORE_DIR)
+
+
+def test_a_feeder_waiting_out_the_memory_cap_does_not_keep_the_graph_out_of_the_backup(tmp_path, monkeypatch):
+    """2026-12-14: telegram- and gmail-incremental waited days for the week's cap, their jobs running, so every
+    night skipped the graph and backed up the same old snapshot."""
+    h, *_ = _hardened(tmp_path, monkeypatch)
+    sched = os.path.join(h.STATE_DIR, "scheduler")
+    os.makedirs(sched)
+    now = h.time.time()
+    for job, paused in (("telegram-incremental", now + 2 * 86400), ("gmail-incremental", now + 60),
+                        ("link-people", None)):
+        with open(os.path.join(sched, f"{job}.json"), "w") as f:
+            json.dump({"running": True}, f)
+        if paused:
+            with open(os.path.join(sched, f"{job}.paused"), "w") as f:
+                json.dump({"until": int(paused), "why": "the feeders used 0.30 of the week (cap 0.30)"}, f)
+    with open(os.path.join(sched, "notes-incremental.paused"), "w") as f:
+        f.write("not json")
+    monkeypatch.setattr(h, "GRAPH_WRITER_JOBS", ("telegram-incremental", "gmail-incremental", "link-people",
+                                                 "notes-incremental"))
+    monkeypatch.setattr(h, "run", lambda cmd, **kw: type("R", (), {"stdout": "", "returncode": 0})())
+    # waiting for days: quiet; about to go on within the margin: busy, as is a job that is not paused
+    assert h.busy_graph_writers() == ["gmail-incremental", "link-people"]
