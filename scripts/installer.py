@@ -774,6 +774,13 @@ MODULES: dict[str, dict] = {
                 "(install-cli, ./install module login logins, scripts/logins check); ./install doctor logins checks "
                 "it. Read docs/modules/logins.md before scripts/logins enable",
     },
+    "circles": {
+        "what": "the front desk: people you invite ask through a page with a passkey; answers leave only after "
+                "the rules you signed",
+        "secrets": [], "requires": ["suslik"],
+        "next": "Set ASKER_PUBLIC_NAME to the asker page's own host name and point it at this machine; the model key "
+                "is ./install secret DESK_LLM_API_KEY. Read docs/modules/circles.md before inviting anyone",
+    },
 }
 
 
@@ -829,6 +836,9 @@ STATES: dict[str, tuple[str, str]] = {
     "logins": ("experimental", "never run by the test: proven on the first host only, with fake password managers "
                                "and a test site. Filling logins needs the older layout for now: here the module "
                                "sets the password manager up and checks it, and scripts/logins enable refuses"),
+    "circles": ("experimental", "never run by the test with a real asker: passkeys, the gate and the release are "
+                                "tested with a virtual authenticator and stand-ins; it refuses the hardened layout, "
+                                "Google actions and a Docker older than the DNS fix"),
 }
 
 

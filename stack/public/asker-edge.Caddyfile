@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The asker host on an experimental instance (docs/CHANNELS.md "Circles"), where public-edge is off: the machine's own
+# Caddy terminates TLS for the asker name and proxies it to this edge on the loopback (EXPERIMENTAL_ASKER_PORT). Plain
+# HTTP, no certificate, no log of its own (the machine's Caddy keeps the 7-day access log). The routes are public-edge's
+# asker site exactly (stack/public/Caddyfile.tmpl, snippet asker_page; tests/test_stack.py keeps them equal).
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+(asker_page) {
+	handle /v1/* {
+		reverse_proxy desk-gate:8790 {
+			header_down Content-Type application/json
+			header_down X-Content-Type-Options nosniff
+			header_down Content-Security-Policy "sandbox; default-src 'none'"
+			header_down Cache-Control no-store
+			header_down -Service-Worker-Allowed
+			header_down -Server
+		}
+	}
+	@page path / /index.html /style.css /lib.js /words.js /app.js /sw.js
+	handle @page {
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Cross-Origin-Opener-Policy same-origin
+			Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+			Strict-Transport-Security "max-age=31536000"
+			Cache-Control no-cache
+			-Server
+		}
+		root * /srv/asker
+		file_server
+	}
+	handle {
+		respond 404
+	}
+	handle_errors {
+		header Content-Type application/json
+		header X-Content-Type-Options nosniff
+		header Content-Security-Policy "sandbox; default-src 'none'"
+		respond `{"error":"down"}` 503
+	}
+}
+
+:8080 {
+	request_body {
+		max_size 64KB
+	}
+	import asker_page
+}

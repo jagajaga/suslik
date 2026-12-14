@@ -12,6 +12,17 @@
 x-off: &off
   profiles: !override ["experimental-off"]
 
+# Circles (phases 2 and 3: the front desk), off unless the instance's own settings switch it on deliberately with
+# COMPOSE_PROFILES=experimental-circles (scripts/stack takes only `experimental-*` profiles from it, and only here).
+# What it costs when on (docs/CHANNELS.md "Circles"): memory caps of about 1.5 GB in all with no swap (desk-gate 256m,
+# desk-core 512m, desk-llm 192m, desk-llm-proxy 256m, desk-egress 128m, desk-edge 64m), CPU caps of 2.75 cores, a few
+# MB of disk in this instance's own DATA_DIR/circles, and model calls on DESK_LLM_API_KEY (one parse per question that
+# allows it; none without the key). Nothing lives in this instance's Memgraph. The run-on-demand jobs (desk-export,
+# the day signer, draft-check) keep their `jobs` profile: no `up` starts them here either.
+x-circles: &circles
+  profiles: !override ["experimental-circles"]
+  oom_score_adj: 1000
+
 services:
   # The main instance's graph, loaded from its newest snapshot: the snapshot directory is mounted read-only, and
   # this Memgraph writes no durability file at all (no write-ahead log, no periodic snapshot, none on exit), so its
@@ -74,3 +85,41 @@ services:
   connectors-proxy: *off
   public-edge: *off
   setup-status: *off
+
+  desk-gate: *circles
+  desk-core: *circles
+  desk-llm: *circles
+  desk-llm-proxy: *circles
+  desk-egress: *circles
+
+  # The asker host's edge, here only: public-edge is off, so the machine's own Caddy terminates TLS for the asker name
+  # and proxies it to this port on the loopback; this serves the static page and forces the headers on /v1/*
+  # (stack/public/asker-edge.Caddyfile). EXPERIMENTAL_ASKER_PORT: the loopback port, set on the machine.
+  desk-edge:
+    image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+    profiles: ["experimental-circles"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      XDG_CONFIG_HOME: /tmp/config
+      XDG_DATA_HOME: /tmp/data
+    volumes:
+      - ./stack/public/asker-edge.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./stack/public/asker:/srv/asker:ro
+    tmpfs:
+      - /tmp:size=4m
+    ports:
+      - "127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"
+    cap_drop:
+      - ALL
+    mem_limit: 64m
+    memswap_limit: 64m
+    oom_score_adj: 1000
+    cpus: 0.25
+    # desk-public to reach desk-gate; `public` because Docker publishes no port from an internal network alone
+    networks:
+      - desk-public
+      - public

@@ -76,7 +76,7 @@ for containers the scheduler starts).
 | `scheduler` | core | egress, control, addonmail |
 | `docker-proxy` | core | control |
 | `edge` | `auth` | gateway, edge |
-| `public-edge` | `public` | public |
+| `public-edge` | `public` | public, desk-public |
 | `setup-status` | `public` | public |
 | `authelia` | `authelia` | edge |
 | `secrets-panel` | `auth` | edge |
@@ -85,10 +85,18 @@ for containers the scheduler starts).
 | `bridge` | `sync` | sync |
 | `media-proxy` | `media` | edge, egress |
 | `meeting-sync` | `meetings` | edge, egress, suslik |
-| `suslik-gateway` | `suslik` | suslik, public, connect |
+| `suslik-gateway` | `suslik` | suslik, public, connect, desk |
 | `suslik-connect` | `suslik` | connect, control, egress, addonmail |
 | `cx-egress` | `suslik` | cx-sandbox, egress |
 | `connectors-proxy` | `suslik` | mcp |
+| `desk-gate` | `circles` | desk-public, desk-core |
+| `desk-core` | `circles` | desk, desk-core, desk-llm |
+| `desk-llm` | `circles` | desk-llm |
+| `desk-llm-proxy` | `circles` | desk-llm |
+| `desk-egress` | `circles` | desk-public, desk-llm, egress |
+| `desk-export` | `jobs` | graph |
+| `day-signer` | `jobs` | — |
+| `draft-check` | `jobs` | graph |
 | `ts-openclaw` | `tailnet` | browser |
 | `google-actions` | `google` | mcp, egress, contacts, addonmail |
 | `selfadmin` | `selfadmin` | egress, control |
