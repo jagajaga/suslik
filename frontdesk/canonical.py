@@ -20,8 +20,8 @@ owner-written body, a statement or a quote cannot carry anything the owner did n
    composed letter already carries (its NFD);
 7. refuses URLs, looked for in the text folded by NFKC (and the ideographic full stops as "."), so fullwidth and
    other look-alike dots, colons and slashes count: a scheme and "//", "www.", a dot between a letter or digit and two
-   letters (a host name), a dotted IPv4 address, and the schemes that need no "//" (`mailto:`, `javascript:`,
-   `vbscript:`, `file:/`, `data:` with a media type);
+   letters (a host name), a dotted IPv4 address, and the schemes that need no "//" (`mailto:`, `tel:` with no
+   space after it, `javascript:`, `vbscript:`, `file:/`, `data:` with a media type);
 8. refuses an empty text and one longer than MAX_CHARS code points.
 
 A refusal raises Refused(code, char) and names the offending character ("U+200B ZERO WIDTH SPACE"). Every check is
@@ -173,8 +173,8 @@ _URL = (
     re.compile(r"(?<![^\W_])www\.", re.IGNORECASE),                 # www.
     re.compile(r"(?<=[^\W_])\.(?=[^\W\d_]{2})"),                    # a host name: x.ab
     re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d])"),       # a dotted IPv4 address
-    re.compile(r"(?<![^\W_])(?:mailto|javascript|vbscript):|(?<![^\W_])file:/|(?<![^\W_])data:[a-z]+/",
-               re.IGNORECASE),                                       # schemes without "//"
+    re.compile(r"(?<![^\W_])(?:mailto|javascript|vbscript):|(?<![^\W_])tel:(?!\s)|(?<![^\W_])file:/"
+               r"|(?<![^\W_])data:[a-z]+/", re.IGNORECASE),           # schemes without "//"
 )
 _DOTS = str.maketrans({"\u3002": ".", "\uFF61": ".", "\uFE12": "."})     # ideographic full stops NFKC keeps
 

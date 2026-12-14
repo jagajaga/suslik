@@ -38,6 +38,7 @@ CANONICAL_PASSES = [
     ("Price €20, ½ off №5", ["en"], "currency, fractions and symbols are Common"),
     ("\U0001FAE0 melting", ["en"], "an emoji of Unicode 14.0"),
     ("Sí, mañana", ["en"], "Latin with diacritics is always allowed"),
+    ("The hotel: fine.", ["en"], "a scheme name inside a word is no scheme"),
 ]
 
 # (input, langs, code, the offending character as U+XXXX)
@@ -69,6 +70,8 @@ CANONICAL_REFUSALS = [
     ("see example\u2024com", ["en"], "url", "U+2024"),
     ("go https\uff1a\uff0f\uff0fx", ["en"], "url", "U+0068"),
     ("write to mailto:dana", ["en"], "url", "U+006D"),
+    ("call tel:+15550100", ["en"], "url", "U+0074"),
+    ("call Tel:5550100", ["en"], "url", "U+0054"),
     ("run javascript:alert", ["en"], "url", "U+006A"),
     ("open file:/etc/hosts", ["en"], "url", "U+0066"),
     ("see data:text/plain,hi", ["en"], "url", "U+0064"),

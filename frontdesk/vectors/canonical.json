@@ -127,6 +127,15 @@
    ],
    "out": "S\u00ed, ma\u00f1ana",
    "why": "Latin with diacritics is always allowed"
+  },
+  {
+   "body_sha256": "ce19e934e6ef75b2b4fa5de97443f31ed1e33bf829eefe768cc63b9a3c61be1a",
+   "in": "The hotel: fine.",
+   "langs": [
+    "en"
+   ],
+   "out": "The hotel: fine.",
+   "why": "a scheme name inside a word is no scheme"
   }
  ],
  "refusals": [
@@ -343,6 +352,22 @@
    "char": "U+006D",
    "code": "url",
    "in": "write to mailto:dana",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0074",
+   "code": "url",
+   "in": "call tel:+15550100",
+   "langs": [
+    "en"
+   ]
+  },
+  {
+   "char": "U+0054",
+   "code": "url",
+   "in": "call Tel:5550100",
    "langs": [
     "en"
    ]
