@@ -207,9 +207,9 @@ pub fn answer_decision(n: &mut Node, ask_frame: &Value, answer_body: &Value, per
     let verdict = json!({"obj": vobj, "sig": b64(&testkeys::sign(&testkeys::approver(50), &vmsg)), "by": "draft-check"});
     // as desk-core's card names the recipient (feat/circles-core): the asker and person bound to the peer's root
     let to = json!({"channel": "group", "asker": format!("as_{person}"), "person": person});
-    let page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask_sha256": ask_sha, "body_sha256": body_sha,
+    let page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask": ask_frame["id"], "ask_sha256": ask_sha, "body_sha256": body_sha,
                       "to": to, "heads_approvers": n.side.chains.heads["approvers"]});
-    let sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
+    let sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": ask_frame["id"], "ask_sha256": ask_sha, "do": "send",
                         "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
                         "preview_sha256": body_sha, "page_leaf": hex::encode(suslik_fedproto::approval::leaf_hash(&page).unwrap()),
                         "body": answer_body, "check": hex::encode(h(&[&venc]))});

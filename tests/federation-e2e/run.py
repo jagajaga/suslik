@@ -256,9 +256,9 @@ def answer_decision(side: Side, ask_frame: dict, answer_body: dict, person: str,
     verdict = {"obj": vobj, "sig": P.component_sign(o.comp_keys["draft-check"], "draft-check", "verdict", vobj),
                "by": "draft-check"}
     to = {"channel": "group", "asker": asker, "person": person}
-    page = {"t": "decision.page", "salt": P.salt(), "ask_sha256": ask_sha, "body_sha256": body_sha, "to": to,
+    page = {"t": "decision.page", "salt": P.salt(), "ask": ask_frame["id"], "ask_sha256": ask_sha, "body_sha256": body_sha, "to": to,
             "heads_approvers": o.state().heads["approvers"]}
-    sender = {"t": "decision.sender", "salt": P.salt(), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
+    sender = {"t": "decision.sender", "salt": P.salt(), "ask": ask_frame["id"], "ask_sha256": ask_sha, "do": "send",
               "kind": "owner", "card_sha256": "00" * 32, "to": to, "body_sha256": body_sha, "preview_sha256": body_sha,
               "page_leaf": P.leaf_hash(page).hex(), "body": answer_body, "check": P.dhash(vobj)}
     w = o.sign("asks.decide1", [page, sender], ts=now_ms())      # one card's decision: page leaf 0, sender leaf 1

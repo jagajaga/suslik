@@ -124,6 +124,37 @@ pub fn merkle_root_from(leaf_h: [u8; 32], index: u32, path: &[[u8; 32]]) -> Resu
     Ok(cur)
 }
 
+/// A `decision.page` leaf's exact fields (PROTOCOL.md §3, frontdesk/proto.py `PAGE_KEYS`).
+pub const PAGE_KEYS: [&str; 7] = ["t", "salt", "ask", "ask_sha256", "body_sha256", "to", "heads_approvers"];
+
+/// One decision's page and sender leaves, as frontdesk/sender.py `check_decision` and its `wrong_ask` hold them; the
+/// error is sender.py's refusal code. The page has exactly its fields, the sender names it by hash, both name the same
+/// ask, ask hash, body hash and recipient, the page's approvers head is the envelope's, and the sender's ask is the
+/// item's: so a relay cannot move an owner's answer to another ask, not even to a later identical one.
+pub fn check_page_and_sender(env: &Map<String, Value>, page: &Value, sender: &Value, item_ask: &str) -> Result<(), &'static str> {
+    let po = page.as_object().ok_or("bad_leaf")?;
+    if po.get("t").and_then(Value::as_str) != Some("decision.page") || sender.get("t").and_then(Value::as_str) != Some("decision.sender") {
+        return Err("bad_leaf");
+    }
+    if po.len() != PAGE_KEYS.len() || !PAGE_KEYS.iter().all(|k| po.contains_key(*k)) {
+        return Err("bad_leaf");
+    }
+    let page_hash = hex::encode(leaf_hash(page).map_err(|_| "bad_leaf")?);
+    if sender.get("page_leaf").and_then(Value::as_str) != Some(page_hash.as_str()) {
+        return Err("page_leaf_mismatch");
+    }
+    if ["ask", "ask_sha256", "body_sha256", "to"].iter().any(|k| sender.get(*k) != Some(&po[*k])) {
+        return Err("page_leaf_mismatch");
+    }
+    if Some(&po["heads_approvers"]) != env.get("heads").and_then(|hd| hd.get("approvers")) {
+        return Err("page_leaf_mismatch");
+    }
+    if sender.get("ask").and_then(Value::as_str) != Some(item_ask) {
+        return Err("wrong_ask");
+    }
+    Ok(())
+}
+
 /// What a decision may carry under its op, as frontdesk/sender.py `_check` and `_check_verdict` hold it; the error is
 /// sender.py's refusal code. An owner-written body, and a held verdict's second step, are valid only on one card
 /// signed alone (`asks.decide1`, page leaf 0, sender leaf 1); a `failed` verdict is never sent.
@@ -387,6 +418,62 @@ mod tests {
             }
         }
         assert!(decisions >= 20 && refused >= 3, "{decisions} decisions, {refused} refused: the vectors lost their op cases");
+    }
+
+    /// The page and sender leaves against sender.py's own cases: every case it refuses as bad_leaf,
+    /// page_leaf_mismatch or wrong_ask is refused with that code here, and every other decision passes this check.
+    #[test]
+    fn page_and_sender_leaves_are_held_to_sender_py_on_its_own_vectors() {
+        let v: Value = serde_json::from_str(include_str!("../../../frontdesk/vectors/sender-checks.json")).unwrap();
+        const OURS: [&str; 3] = ["bad_leaf", "page_leaf_mismatch", "wrong_ask"];
+        let (mut decisions, mut refused) = (0, Vec::new());
+        for c in v["cases"].as_array().unwrap() {
+            let Some(d) = c["item"].get("decision") else { continue };
+            decisions += 1;
+            let (name, code) = (c["name"].as_str().unwrap(), c["code"].as_str().unwrap());
+            let got = check_page_and_sender(d["env"].as_object().unwrap(), &d["page"]["leaf"], &d["sender"]["leaf"],
+                                            c["item"]["ask"].as_str().unwrap());
+            if OURS.contains(&code) {
+                assert_eq!(got, Err(code), "{name}");
+                refused.push(code);
+            } else {
+                assert_eq!(got, Ok(()), "{name}: sender.py refuses it with {code}, later");
+            }
+        }
+        assert!(decisions >= 20 && refused.contains(&"page_leaf_mismatch") && refused.contains(&"wrong_ask"),
+                "{decisions} decisions, refused {refused:?}: the vectors lost their ask cases");
+    }
+
+    /// What the vectors do not show: each of the page's fields missing or one too many, and each agreement on its own.
+    #[test]
+    fn a_page_leaf_has_exactly_its_fields_and_agrees_with_its_sender() {
+        let env = json!({"heads": {"approvers": "aa"}}).as_object().unwrap().clone();
+        let page = json!({"t": "decision.page", "salt": crate::crypto::b64(&[1; 16]), "ask": "ak_1", "ask_sha256": "a", "body_sha256": "b",
+                          "to": {"channel": "group"}, "heads_approvers": "aa"});
+        let sender_of = |p: &Value| json!({"t": "decision.sender", "ask": p["ask"], "ask_sha256": p["ask_sha256"],
+                                            "body_sha256": p["body_sha256"], "to": p["to"],
+                                            "page_leaf": leaf_hash(p).map(hex::encode).unwrap_or_default()});
+        assert_eq!(check_page_and_sender(&env, &page, &sender_of(&page), "ak_1"), Ok(()));
+        for k in PAGE_KEYS.iter().filter(|k| **k != "t") {
+            let mut p = page.clone();
+            p.as_object_mut().unwrap().remove(*k);
+            assert_eq!(check_page_and_sender(&env, &p, &sender_of(&p), "ak_1"), Err("bad_leaf"), "without {k}");
+        }
+        let mut extra = page.clone();
+        extra["parts"] = json!(1);
+        assert_eq!(check_page_and_sender(&env, &extra, &sender_of(&extra), "ak_1"), Err("bad_leaf"), "a field more");
+        for k in ["ask", "ask_sha256", "body_sha256", "to"] {
+            let mut s = sender_of(&page);
+            s[k] = json!("other");
+            assert_eq!(check_page_and_sender(&env, &page, &s, "ak_1"), Err("page_leaf_mismatch"), "{k} differs");
+        }
+        let mut s = sender_of(&page);
+        s["page_leaf"] = json!("00".repeat(32));
+        assert_eq!(check_page_and_sender(&env, &page, &s, "ak_1"), Err("page_leaf_mismatch"), "another page leaf");
+        let mut moved = page.clone();
+        moved["heads_approvers"] = json!("bb");
+        assert_eq!(check_page_and_sender(&env, &moved, &sender_of(&moved), "ak_1"), Err("page_leaf_mismatch"), "another approvers head");
+        assert_eq!(check_page_and_sender(&env, &page, &sender_of(&page), "ak_2"), Err("wrong_ask"), "the item is another ask");
     }
 
     /// What the vectors do not show: a single card's leaves out of place, another leaf beside them, `failed`,
