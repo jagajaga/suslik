@@ -1074,6 +1074,11 @@ mod tests {
         bad.push(("a kind that is not text", app(&two_devices, 2, "kind", json!(5))));
         bad.push(("two recovery approvers", app(&two_devices, 2, "kind", json!("recovery"))));
         bad.push(("an approver with a fourth field", app(&genesis(), 0, "note", json!("x"))));
+        for missing in ["key", "pub"] {
+            let mut g = app(&genesis(), 0, "id", json!("x"));
+            g["approvers"][0].as_object_mut().unwrap().remove(missing);
+            bad.push((if missing == "key" { "an approver without a key id" } else { "an approver without a key" }, g));
+        }
         bad.push(("a key id that is not its key's", app(&genesis(), 0, "key", json!("0".repeat(32)))));
         bad.push(("an approver key off the curve", app(&genesis(), 0, "pub", json!(b64(&[4u8; 65])))));
         for (why, g) in bad {
