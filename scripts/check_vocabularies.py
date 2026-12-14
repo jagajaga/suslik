@@ -245,6 +245,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/third-party-licenses.py", "PYPI"): "service, module, package or step ids",
     ("scripts/third-party-licenses.py", "PROGRAMS"): "service, module, package or step ids",
     ("scripts/third-party-licenses.py", "DEBIAN"): "service, module, package or step ids",
+    ("scripts/third-party-licenses.py", "CRATES"): "service, module, package or step ids",
     ("scripts/third-party-licenses.py", "COPYLEFT"): "SPDX licence identifiers",
     ("scripts/update-check.py", "components"): "service, module, package or step ids",
     ("scripts/update-check.py", "components.own"): "service, module, package or step ids",
