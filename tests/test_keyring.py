@@ -165,6 +165,21 @@ def test_an_escrow_from_another_keyring_is_refused(kr, tmp_path):
         k2.restore(other.escrow(P.xwing_pub(seed)), seed)
 
 
+def _accept(owner):
+    """The owner's app signs the current heads (heads.accept), as after first run or a restore: after the reader found
+    its marks missing."""
+    time.sleep(0.005)
+    owner.now_ms = int(time.time() * 1000) + 5
+    st = owner.state()
+    owner.commit("release", "heads.accept", "heads", {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in st.heads}})
+
+
+def _first_run(kr, owner, cdir):
+    krchain.sync(kr, cdir, lambda m: None)                 # finds its marks missing: nothing counts yet
+    _accept(owner)
+    return krchain.sync(kr, cdir, print)
+
+
 def _grant(owner, principal, contour, unwrap=True, op="keyring.grant"):
     body = {"principal": principal, "contour": contour} | ({"unwrap": unwrap} if op == "keyring.grant" else {})
     return owner.commit("release", op, f"keyring:{principal}:{contour}", body)
@@ -177,7 +192,7 @@ def test_grants_come_from_the_signed_release_chain_once_there_is_a_genesis(kr, t
     cdir = str(tmp_path / "circles")
     owner = Owner(cdir)
     logs = []
-    st = krchain.sync(kr, cdir, logs.append)
+    st = _first_run(kr, owner, cdir)
     assert kr.genesis and st is not None
     with pytest.raises(KeyringError):
         kr.open("component:desk-export", "edge:g", env)   # the host's grants no longer count
@@ -201,7 +216,7 @@ def test_a_chain_that_does_not_verify_leaves_no_grant(kr, tmp_path):
     rogue = P.new_key()                                     # desk-core signing a grant of its own
     with pytest.raises(Exception):  # noqa: B017 - chains.ChainError from append
         owner.commit("release", "keyring.grant", "keyring:x", {"principal": "profile:x", "contour": H, "unwrap": True}, key=rogue)
-    krchain.sync(kr, cdir, print)
+    _first_run(kr, owner, cdir)
     assert kr.open("component:desk-export", "edge:f", env) == CANARY
     # a record file changed under the keyring: nothing counts any more
     path = os.path.join(cdir, "log", "release", "0000000001.cbor")
@@ -215,22 +230,20 @@ def test_a_chain_that_does_not_verify_leaves_no_grant(kr, tmp_path):
         kr.open("component:desk-export", "edge:f", env)
 
 
-def test_after_a_restore_nothing_counts_until_the_heads_are_accepted(kr, tmp_path, monkeypatch):
+def test_after_a_restore_nothing_counts_until_the_app_accepts_the_heads(kr, tmp_path):
     kr.set_grant("component:contour-seal", H, False)
     env = kr.seal("component:contour-seal", "edge:m", [H], CANARY)
     cdir = str(tmp_path / "circles")
     owner = Owner(cdir)
     _grant(owner, "component:desk-export", H)
-    krchain.sync(kr, cdir, print)
+    _first_run(kr, owner, cdir)
     assert kr.open("component:desk-export", "edge:m", env) == CANARY
     shutil.rmtree(os.path.join(cdir, "marks"))             # marks are never backed up
     logs = []
     krchain.sync(kr, cdir, logs.append)
-    krchain.sync(kr, cdir, logs.append)                    # and it stays so: the marks are not written meanwhile
+    krchain.sync(kr, cdir, logs.append)                    # and it stays so: an old heads.accept does not count
     assert kr.grants() == {} and len(logs) == 2
-    monkeypatch.setenv("KEYRING_DIR", kr.dir)
-    monkeypatch.setenv("CIRCLES_DIR", cdir)
-    assert krcli.main(["accept-heads"]) == 0
+    _accept(owner)
     krchain.sync(kr, cdir, print)
     assert kr.open("component:desk-export", "edge:m", env) == CANARY
 

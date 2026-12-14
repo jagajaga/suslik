@@ -8,8 +8,8 @@ leaves in the `release` chain, which the keyring verifies itself from the genesi
     keyring.grant   body {principal: "component:<name>" | "profile:<id>", contour: "ct_…", unwrap: bool}
     keyring.revoke  body {principal, contour}
 
-The keyring keeps its own high-water mark (`marks/keyring/`), so a chain rolled back below it is refused, and it
-escrows its master key to the newest *effective* recovery public key the approvers chain names.
+The keyring keeps its own high-water marks (`marks/keyring/`), so a chain rolled back below them is refused, and after
+a restore (marks missing) nothing counts until the owner's app signs a `heads.accept`. It escrows its master key to the newest *effective* recovery public key the approvers chain names.
 
 Fail closed: with a genesis but a chain that does not verify, or behind the mark, **no** grant counts, and a host
 grant never counts once a genesis exists.
@@ -48,30 +48,21 @@ def replay(changes) -> list:
     return [{"principal": p, "contour": c, "unwrap": u} for (p, c), u in sorted(held.items())]
 
 
-def verified_state(circles_dir: str, keyring_dir: str = ""):
-    """The chains, verified from the genesis and checked against the keyring's mark (which then moves up). Marks are
-    never backed up; the keyring's own directory is, and remembers that it had marks: so after a restore (marks gone,
-    `marked` still there) nothing counts until the host accepts the current heads (krcli.py accept-heads), once the
-    owner's app has checked them (§8.2)."""
+def verified_state(circles_dir: str, now_ms: int | None = None):
+    """The chains, verified from the genesis and checked against the keyring's own marks, which then move up. Marks
+    are never backed up: with any missing (a restore, or the first start) nothing counts until the owner's app signs
+    a `heads.accept` after that moment (frontdesk/chains.py check_marks; PROTOCOL.md §4)."""
     try:
         import chains
         st = chains.verify(circles_dir)
-        marks = chains.check_marks(circles_dir, READER, st, write=False)
+        marks = chains.check_marks(circles_dir, READER, st, write=True, now_ms=now_ms)
     except ImportError as e:
         raise ChainUnavailable("no chain verifier") from e
     except Exception as e:  # noqa: BLE001 - chains.ChainError and anything else: nothing counts
         raise ChainUnavailable(f"the chains do not verify ({type(e).__name__}: {e})") from e
-    if any(v == "missing" for v in marks.values()) and _was_marked(keyring_dir):
-        raise ChainUnavailable("a mark is missing: an approver must sign the current heads after a restore")
-    try:
-        chains.check_marks(circles_dir, READER, st, write=True)
-    except Exception as e:  # noqa: BLE001
-        raise ChainUnavailable(f"the mark cannot be moved ({type(e).__name__})") from e
+    if any(v != "ok" for v in marks.values()):
+        raise ChainUnavailable("waiting for the owner's app to accept the current heads (heads.accept)")
     return st
-
-
-def _was_marked(keyring_dir: str) -> bool:
-    return bool(keyring_dir) and os.path.exists(os.path.join(keyring_dir, "marked"))
 
 
 def chain_grants(st) -> list:
@@ -85,17 +76,13 @@ def sync(kr, circles_dir: str, log=print, state=None) -> object | None:
     if not kr.genesis:
         return None
     try:
-        st = state if state is not None else verified_state(circles_dir, kr.dir)
+        st = state if state is not None else verified_state(circles_dir)
         grants = chain_grants(st)
     except ChainUnavailable as e:
         log(f"keyring: no grants count: {e}")
         kr.replace_chain_grants([])
         return None
     kr.replace_chain_grants(grants)
-    try:
-        open(os.path.join(kr.dir, "marked"), "a").close()
-    except OSError:
-        pass
     return st
 
 

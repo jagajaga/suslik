@@ -12,8 +12,6 @@ need no signature; what they may do is still narrow:
                                             recovery public key of the approvers chain
     restore --seed-file F                   take the master key back from escrow.json into a restored keyring, with
                                             the recovery key's 32-byte seed (hex)
-    accept-heads                            after a restore: let the chains' current heads count again, once the
-                                            owner's app has checked them (§8.2)
     dev-recovery --out F                    a throwaway recovery seed, for tests and dev instances without a genesis
                                             only: a real instance escrows to the recovery key its genesis made
 
@@ -52,7 +50,7 @@ def recovery_public(kr: Keyring, state=None) -> str | None:
     if kr.genesis:
         if state is None:
             try:
-                state = krchain.verified_state(circles_dir(), kr.dir)
+                state = krchain.verified_state(circles_dir())
             except krchain.ChainUnavailable:
                 return None
         return krchain.recovery_pub(state)
@@ -105,7 +103,6 @@ def main(argv=None) -> int:
     sub.add_parser("escrow")
     rs = sub.add_parser("restore")
     rs.add_argument("--seed-file", required=True)
-    sub.add_parser("accept-heads")
     dv = sub.add_parser("dev-recovery")
     dv.add_argument("--out", required=True)
     a = ap.parse_args(argv)
@@ -145,12 +142,6 @@ def main(argv=None) -> int:
             with open(escrow_path(), "rb") as f:
                 kr.restore(f.read(), seed)
             print("restored")
-        elif a.cmd == "accept-heads":
-            try:
-                os.unlink(os.path.join(kr.dir, "marked"))
-            except FileNotFoundError:
-                pass
-            print("the current heads count from the next check")
         elif a.cmd == "dev-recovery":
             if kr.genesis:
                 print("This instance has a genesis: its recovery key is the one to escrow to.", file=sys.stderr)
