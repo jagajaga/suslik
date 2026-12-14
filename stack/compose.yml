@@ -1045,7 +1045,7 @@ services:
       CIRCLES_DIR: /circles
       DESK_QUEUE_DIR: /circles/queue
       DESK_KEY_DIR: /circles/keys/desk-gate
-      # the passkeys' RP ID, exactly; set on the host only (empty: every route answers 404)
+      # the passkeys' RP ID, exactly; set on the host only. Empty or not a bare host name: desk-gate does not start
       DESK_ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
       DESK_GATE_LISTEN: ${STACK_NET:-10.213.7}.235:8790
       DESK_CORE_URL: http://${STACK_NET:-10.213.7}.243:8792

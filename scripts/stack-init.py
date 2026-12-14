@@ -149,12 +149,12 @@ def public_caddyfile(values: dict[str, str], modules: frozenset = frozenset()) -
         sites = f"http://{name}"
     else:
         sites = f"{name}, {fallback}" if fallback else name
-    asker = (values.get("ASKER_PUBLIC_NAME") or "").strip().lower().rstrip(".")
+    asker = (values.get("ASKER_PUBLIC_NAME") or "").strip()      # as desk-gate reads it: nothing normalised
     on = set()
     if "circles" in modules and asker and mode == "full":
         if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+", asker) \
                 or asker == name.lower():
-            raise ValueError(f"ASKER_PUBLIC_NAME must be a host name of its own (got {asker!r})")
+            raise ValueError(f"ASKER_PUBLIC_NAME must be a bare lowercase host name of its own (got {asker!r})")
         on.add("circles")
     with open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8") as f:
         return render_template(f.read(), {"SITE_ADDRESSES": sites, "PUBLIC_EDGE_MODE": mode,

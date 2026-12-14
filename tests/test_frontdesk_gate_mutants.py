@@ -18,6 +18,13 @@ TESTS = "test_frontdesk_gate.py"
 
 # (what breaks, file, text, replacement)
 MUTANTS = [
+    ("desk-gate starts without an asker host", "gate.py", "    if problem:                                        # the",
+     "    if False:                                          # the"),
+    ("an asker host with a scheme or path", "gate.py", "    if not HOST_RE.match(host):\n        return (",
+     "    if not host.replace('.', ''):\n        return ("),
+    ("a host taken as it comes", "gate.py", '        host = host if HOST_RE.match(host) else ""', "        pass"),
+    ("an origin from elsewhere", "gate.py", '                   rp_id=host, origin=f"https://{host}" if host else "",',
+     '                   rp_id=host, origin=env.get("DESK_ASKER_ORIGIN") or f"https://{host}",'),
     ("a passkey from another origin", "webauthn.py", '    if cd.get("origin") != origin:', "    if False:"),
     ("a passkey for another RP ID", "webauthn.py",
      '    if ad["rp_id_hash"] != hashlib.sha256(rp_id.encode("ascii")).digest():', "    if False:"),

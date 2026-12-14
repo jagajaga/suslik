@@ -674,3 +674,44 @@ def test_no_answer_leaves_sooner_than_ten_minutes_after_its_ask(w):
     received = w.gate.store.one("SELECT received FROM asks WHERE id=?", (ask_id,))[0]
     w.gate.accept_answer(w.answer(ask_id, ask))
     assert w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] >= received + G.MIN_AFTER_ASK_S
+
+
+# ── the asker host: no host, no desk-gate; the origin is https:// and the host, nothing else ──
+def test_without_an_asker_host_desk_gate_does_not_start(monkeypatch, tmp_path):
+    started = []
+    monkeypatch.setattr(G, "serve", lambda g: started.append(g))
+    monkeypatch.setattr(G, "Gate", lambda cfg: started.append(cfg))
+    monkeypatch.setenv("DESK_QUEUE_DIR", str(tmp_path))
+    (tmp_path / "heartbeat").write_text("1")
+    for value in (None, "", "   "):
+        if value is None:
+            monkeypatch.delenv("DESK_ASKER_HOST", raising=False)
+        else:
+            monkeypatch.setenv("DESK_ASKER_HOST", value)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            assert G.main([]) != 0, value
+            assert G.main(["--check"]) != 0, value        # the healthcheck shows it too, heartbeat or not
+        assert "no asker host" in err.getvalue()
+    assert started == []
+
+
+def test_an_asker_host_with_a_scheme_port_path_or_junk_is_refused(monkeypatch):
+    monkeypatch.setattr(G, "Gate", lambda cfg: pytest.fail("desk-gate started with a bad asker host"))
+    for bad in ("https://ask.example.test", "ask.example.test:443", "ask.example.test/v1", "ask.example.test.",
+                "Ask.Example.Test", "ask.example.test?x=1", "ask.example.test#x", "ask..example.test",
+                "-ask.example.test", "ask_example.test", "ask", "ask.example.test x", "user@ask.example.test"):
+        monkeypatch.setenv("DESK_ASKER_HOST", bad)
+        assert G.asker_host_problem() != "", bad
+        assert G.Config.from_env({"DESK_ASKER_HOST": bad}).rp_id == "", bad
+        with redirect_stderr(io.StringIO()):
+            assert G.main([]) != 0, bad
+    for good in ("ask.example.test", "a-1.b2.example.org"):
+        assert G.asker_host_problem({"DESK_ASKER_HOST": good}) == "", good
+        assert G.Config.from_env({"DESK_ASKER_HOST": good}).rp_id == good
+
+
+def test_the_origin_is_https_and_the_asker_host_and_nothing_else():
+    cfg = G.Config.from_env({"DESK_ASKER_HOST": "ask.example.test", "DESK_ASKER_ORIGIN": "https://other.example.org"})
+    assert (cfg.rp_id, cfg.origin) == ("ask.example.test", "https://ask.example.test")
+    assert G.Config.from_env({}).origin == ""
