@@ -268,6 +268,19 @@ class Kit:
     def budget(self, scope, **limits):
         self.owner.commit("release", "budgets.set", f"budgets:{scope}", {"scope": scope, **limits})
 
+    def cosign(self, mutate=None):
+        """The day signer's half of each automatic answer waiting in check-in/auto/ (§12): it signs desk-core's bind
+        object as it is (or as `mutate` returns it) under kind "bind" into days/auto/, and desk-core collects it."""
+        import core_sched as S
+        d = os.path.join(self.dir, "check-in", "auto")
+        for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                obj = json.load(f)["bind"]["obj"]
+            obj = mutate(obj) if mutate else obj
+            CH.write_atomic(os.path.join(self.dir, "days", "auto", n), json.dumps(
+                compkey.sign_obj(self.owner.comp_keys["day-signer"], "day-signer", "bind", obj)).encode())
+        S.collect_cosigns(self.desk, self.clock())
+
     def flag(self, person, rng, at=None):
         """desk-core's flag request for a range, and the day signer's next run answering it (`flag`, `auto`)."""
         CH.write_atomic(os.path.join(self.dir, "check-in", "flags", f"{person}_{rng['from']}_{rng['to']}"), b"")

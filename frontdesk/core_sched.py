@@ -8,6 +8,7 @@ import json
 import os
 
 import chains as CH
+import compkey
 import core_decide as D
 import core_fold as F
 import proto as P
@@ -26,6 +27,7 @@ def tick(desk: Desk) -> None:
     _expire(desk, now)
     desk.refresh_flags()
     drop_sent(desk, now)
+    collect_cosigns(desk, now)
     for c in desk.db.q("SELECT * FROM checks WHERE state='checking'"):    # the owner body leaves check-in/ at once
         D._collect_verdict(desk, c["ask"], c)
     v = desk.view()
@@ -109,6 +111,7 @@ def auto_release(desk: Desk, release_at: int) -> list:
     v = desk.view()
     st = desk.state()
     sent, fell = [], []
+    release_at = max(release_at, desk.clock())         # the bind's `at` is never after the slot (§12)
     for r in desk.db.q("SELECT * FROM asks WHERE state='open' AND channel='link'"):     # never to a peer, in v1
         lc = desk.load_card(r["id"])
         if lc is None:
@@ -132,21 +135,106 @@ def auto_release(desk: Desk, release_at: int) -> list:
         # "no flag" row and the proxy's parse; the sender renders the body itself, so no card goes with it
         item = {"type": "auto", "ask": r["id"], "switches": switches, "rows": list(mat["rows"].values()),
                 "manifest": mat["manifest"], "flag": mat["flag"], "parse": card["parse"], "slot_at": release_at}
+        bind = sign_bind(desk, r, card, mat, release_at)
+        if bind is None:
+            fell.append({"ask": r["id"], "person": r["person"], "reason": "changed"})
+            continue
+        # the day signer checks the item itself and co-signs the same bind (§12); until then nothing goes out
+        CH.write_atomic(_cosign_in(desk, r["id"]), json.dumps({"item": item, "bind": bind}).encode(), mode=0o600)
         with desk.db.tx() as db:
-            cur = D.put_outbound(desk, db, item)
             db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), r["id"])
             db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
-                 "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", r["id"], "auto", json.dumps({"cursor": cur}), "queued",
+                 "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", r["id"], "auto", json.dumps({"cursor": None}), "cosign",
                  release_at, desk.clock(), "auto", r["person"], json.dumps(sorted(set(intents))), 0)
             values = desk._values(mat["rows"])          # told, like an owner's send: told-changed, first ask, budgets
             for p in card["parts"]:
                 db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                      "VALUES(?,?,?,?,?,?,?)", r["id"], r["person"], p["intent"], "[]", json.dumps(p["rows"] + p["quotes"]),
                      json.dumps(values), release_at)
-        desk.audit.append("message.sent", r["person"], r["id"], {"auto": card["body"]["text"]}, now_ms=desk.clock())
         sent.append({"ask": r["id"], "person": r["person"], "intent": ",".join(intents), "body": card["body"]["text"]})
-    add_summary(desk, desk.today(desk.home_tz()).isoformat(), sent, fell)
-    return sent
+    add_summary(desk, desk.today(desk.home_tz()).isoformat(), [], fell)
+    collect_cosigns(desk, desk.clock())                 # a day signer that was quick
+    return sent                                         # handed to the day signer; each goes once co-signed
+
+
+AUTO_COSIGN_WAIT_MS = 30 * 60_000      # an automatic answer the day signer has not co-signed by then falls back
+
+
+def sign_bind(desk: Desk, r, card: dict, mat: dict, slot: int) -> dict | None:
+    """desk-core's half of an automatic answer's binding (PROTOCOL.md §12): this ask, this asker and person, and the
+    body the senders will render, signed under kind "bind" (never "card"). None when anything disagrees."""
+    b = desk.render_body(mat["parse"], None, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"], mat["rel"], r)
+    parse = (card.get("parse") or {}).get("obj") or {}
+    at = desk.clock()
+    if b is None or b["text"] != (card.get("body") or {}).get("text"):
+        return None
+    if parse.get("asker") != r["asker"] or parse.get("ask_sha256") != r["ask_sha256"]:
+        return None
+    if not r["received_at"] <= at <= slot:
+        return None
+    bind = {"v": 1, "k": "auto", "ask": r["id"], "ask_sha256": r["ask_sha256"],
+            "to": {"channel": "link", "asker": r["asker"], "person": r["person"]},
+            "body_sha256": D.body_sha256(b["text"]), "at": at}
+    return compkey.sign_obj(desk.priv, "desk-core", "bind", bind)
+
+
+def _cosign_in(desk: Desk, ask_id: str) -> str:
+    return os.path.join(desk.dir, "check-in", "auto", f"{ask_id}.json")
+
+
+def _cosign_out(desk: Desk, ask_id: str) -> str:
+    return os.path.join(desk.dir, "days", "auto", f"{ask_id}.json")
+
+
+def collect_cosigns(desk: Desk, now: int) -> None:
+    """The day signer's co-signature over desk-core's bind, from days/auto/<ask>.json: verified with its key from the
+    owner's chain, then the item goes to desk-gate with both. Not co-signed in AUTO_COSIGN_WAIT_MS: a card again."""
+    pub = desk.state().components.get("day-signer")
+    for d in desk.db.q("SELECT * FROM decisions WHERE state='cosign'"):
+        a = d["ask"]
+        try:
+            with open(_cosign_in(desk, a), encoding="utf-8") as f:
+                mine = json.load(f)
+        except (OSError, ValueError):
+            mine = None
+        cosig = None
+        try:
+            with open(_cosign_out(desk, a), encoding="utf-8") as f:
+                got = json.load(f)
+            if mine is not None and pub and isinstance(got, dict) and got.get("obj") == mine["bind"]["obj"] \
+                    and compkey.verify_obj(got, "day-signer", "bind", pub):
+                cosig = {"sig": got["sig"], "by": "day-signer"}
+        except (OSError, ValueError):
+            pass
+        if cosig is not None:
+            item = {**mine["item"], "bind": mine["bind"], "cosig": cosig}
+            with desk.db.tx() as db:
+                cur = D.put_outbound(desk, db, item)
+                db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?", json.dumps({"cursor": cur}), a)
+            _unlink(_cosign_in(desk, a))
+            body = ((desk.load_card(a) or [{}])[0].get("body") or {}).get("text")
+            desk.audit.append("message.sent", d["person"], a, {"auto": body}, now_ms=now)
+            add_summary(desk, desk.today(desk.home_tz()).isoformat(), [
+                {"ask": a, "person": d["person"], "intent": ",".join(json.loads(d["intents"])), "body": body}], [])
+            with desk._wake:
+                desk._wake.notify_all()
+        elif mine is None or now > d["slot_at"] + AUTO_COSIGN_WAIT_MS:
+            with desk.db.tx() as db:
+                db.x("UPDATE decisions SET state='changed' WHERE ask=?", a)
+                db.x("DELETE FROM released WHERE ask_id=?", a)
+                db.x("UPDATE asks SET state='open', decided_at=NULL WHERE id=?", a)
+            _unlink(_cosign_in(desk, a))
+            desk.draft_and_sign(a)
+            r = desk.db.one("SELECT person FROM asks WHERE id=?", a)
+            add_summary(desk, desk.today(desk.home_tz()).isoformat(), [],
+                        [{"ask": a, "person": r["person"] if r else None, "reason": "no_cosign"}])
+
+
+def _unlink(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
 
 
 def add_summary(desk: Desk, day: str, sent: list, fell: list) -> None:

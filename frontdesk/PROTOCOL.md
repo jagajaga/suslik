@@ -191,7 +191,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 msg = "suslik-<component>-<kind>-v1" ‖ H(dCBOR(obj))        sig = raw r‖s
 ```
 
-Kinds include `card` (desk-core), `slice`, `manifest`, `flags` and `head` (desk-export and the day signer), `verdict`
+Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `slice`, `manifest`, `flags` and `head` (desk-export and the day signer), `verdict`
 (draft-check), `parse` (desk-llm-proxy), `mark` (every reader), and `digest`. Vectors: `vectors/component.json`.
 
 ## 6. Sealing
@@ -454,7 +454,7 @@ leaves:
 vectors (`type: "auto"` cases):
 
 ```
-{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, slot_at }
+{ type: "auto", ask, switches: [auto_switch.set record hash], rows, manifest, flag, parse, slot_at, bind, cosig }
 ```
 
 The sender sends one only when all of these hold:
@@ -468,6 +468,25 @@ The sender sends one only when all of these hold:
 - no part tells today (every day is after the day manifest's `from`, which is today in the home zone), a verified
   flag statement with `flag: false` and `auto: true` covers every day it tells, the slices are fresh, and the budgets
   hold.
+
+**The bind and its co-signature.** desk-core queues an automatic answer only once the day signer has co-signed what
+it is about to send:
+
+```
+bind = { v: 1, k: "auto", ask, ask_sha256, to: { channel: "link", asker, person }, body_sha256, at }
+```
+
+- `body_sha256` = dhash(`{text}`) over the body the asker reads (in the asker's language, never the owner's preview),
+  and `at` is when desk-core signed. desk-core signs `bind` with kind `bind`, never `card`, and only when the
+  proxy-signed parse names this asker (`parse.asker == to.asker`) and this ask (`parse.ask_sha256 == ask_sha256`),
+  the body it renders again is the card's, and `received_at ≤ at ≤ slot_at`. Otherwise the ask falls back to a card.
+- desk-core writes `check-in/auto/<ask>.json` = `{item, bind: {obj, sig, by: "desk-core"}}` (mode 0600) and keeps
+  the decision in state `cosign`. The day signer, having run its own checks, signs the same `obj` with kind `bind`
+  and writes `days/auto/<ask>.json` = `{obj, sig, by: "day-signer"}`.
+- desk-core takes the co-signature only when its `obj` is byte for byte its own bind and the signature verifies under
+  the day signer's key; it then queues the item with `bind` = desk-core's `{obj, sig, by}` and `cosig` =
+  `{sig, by: "day-signer"}`. With no co-signature 30 minutes after `slot_at`, the answer falls back: the ask is open
+  again with a fresh card, and the day's summary counts it under `fell_back` with the reason `no_cosign`.
 
 The sender's ledger keeps each automatic answer, `{ask, person, intents, days, at}`. `sender.publish_summary` writes
 the day's summary to `digest/summary/<from>.cbor` as dCBOR(`{obj, sig, by, sealed}`), signed by the sender with kind

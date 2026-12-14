@@ -20,7 +20,7 @@ from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_M
 from fdhttp import HttpError
 
 OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes", "slot_at",
-                 "switches", "signed", "asker", "nonce"}
+                 "switches", "signed", "asker", "nonce", "bind", "cosig"}
 
 
 def body_sha256(text: str) -> str:

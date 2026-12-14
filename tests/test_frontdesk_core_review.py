@@ -205,6 +205,7 @@ def test_answer_items_and_the_daily_summary_never_sit_in_circles_db(kit):
     auto_on(kit)
     sent = S.auto_release(kit.desk, NOW + 3600_000)
     assert [x["ask"] for x in sent] == [second]
+    kit.cosign()
     body = sent[0]["body"]
     assert body.encode() not in _raw_db(kit) and b'"day-signer"' not in _raw_db(kit)
     assert opened_summary(kit)["sent"][0]["body"] == body
@@ -238,6 +239,7 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     release_at = NOW + 3600_000
     (sent,) = S.auto_release(kit.desk, release_at)
     assert sent["ask"] == second
+    kit.cosign()
     day = kit.desk.today(kit.desk.home_tz()).isoformat()
     with open(os.path.join(kit.desk.open_dir, "summary", f"{day}.json"), "rb") as f:
         on_disk = f.read()
@@ -348,6 +350,125 @@ def test_desk_gate_saying_an_answer_went_drops_its_question_card_and_copy(kit):
     assert r["state"] == "unknown"
     s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": "../x"}, router=kit.gate)
     assert s == 400
+
+
+# ------------------------------------------------------------------------------------------------ §12: the bind
+
+def _auto_waiting(kit):
+    """An automatic answer handed to the day signer: (ask, the check-in/auto file desk-core wrote)."""
+    import os
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [a]
+    with open(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"), encoding="utf-8") as f:
+        return a, json.load(f)
+
+
+def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
+    """desk-core's bind names this ask, its hash, the link asker and person, the body the senders render, and when it
+    signed; it is signed under kind "bind", which a card signature can never pass for, nor it for a card."""
+    import proto as P
+    a, got = _auto_waiting(kit)
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    card, _ = kit.card(a)
+    assert got["bind"]["obj"] == {"v": 1, "k": "auto", "ask": a, "ask_sha256": P.ask_sha256(kit.desk.read_open(a)["ask"]),
+                                  "to": {"channel": "link", "asker": kit.asker, "person": kit.person},
+                                  "body_sha256": P.dhash({"text": card["body"]["text"]}), "at": NOW}
+    assert r["received_at"] <= got["bind"]["obj"]["at"] <= got["item"]["slot_at"]
+    pub = P.pub_of(kit.owner.comp_keys["desk-core"])
+    assert got["bind"]["by"] == "desk-core"
+    assert P.component_verify(pub, "desk-core", "bind", got["bind"]["obj"], got["bind"]["sig"])
+    assert not P.component_verify(pub, "desk-core", "card", got["bind"]["obj"], got["bind"]["sig"])
+    signed_card = kit.desk.load_card(a)
+    assert not P.component_verify(pub, "desk-core", "bind", signed_card[0], signed_card[1])
+    assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at"}
+
+
+def test_the_bind_hashes_the_body_the_asker_reads_not_the_owners_preview(kit):
+    """An answer rendered in the asker's language: the bind covers that text, never the owner's preview of it."""
+    import os
+    import proto as P
+    first = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(first))
+    kit.parse = dict(kit.parse, lang="ru")
+    a = another_day(kit)
+    auto_on(kit)
+    assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [a]
+    card, _ = kit.card(a)
+    assert card["body"]["lang"] == "ru" and card["body"]["text"] != card["body"]["preview"]
+    with open(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"), encoding="utf-8") as f:
+        got = json.load(f)
+    assert got["bind"]["obj"]["body_sha256"] == P.dhash({"text": card["body"]["text"]})
+
+
+def test_an_automatic_answer_goes_only_with_the_day_signers_cosignature(kit):
+    import os
+    import compkey
+    import proto as P
+    a, got = _auto_waiting(kit)
+    assert answers(kit, a) == []
+    S.collect_cosigns(kit.desk, kit.clock())                  # nothing from the day signer yet: it waits
+    assert answers(kit, a) == [] and kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "cosign"
+    kit.cosign(mutate=lambda o: dict(o, at=o["at"] + 1))      # a co-signature over anything else is no co-signature
+    out = os.path.join(kit.dir, "days", "auto", f"{a}.json")
+    other = compkey.sign_obj(P.new_key(), "day-signer", "bind", got["bind"]["obj"])
+    with open(out, "w", encoding="utf-8") as f:              # nor one by another key
+        json.dump(other, f)
+    S.collect_cosigns(kit.desk, kit.clock())
+    assert answers(kit, a) == []
+    kit.cosign()
+    s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
+    (it,) = [i["item"] for i in ob["items"] if i["item"].get("ask") == a]
+    assert it["bind"] == got["bind"] and it["cosig"]["by"] == "day-signer"
+    assert P.component_verify(P.pub_of(kit.owner.comp_keys["day-signer"]), "day-signer", "bind", got["bind"]["obj"],
+                              it["cosig"]["sig"])
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"))
+    assert [x["ask"] for x in opened_summary(kit)["sent"]] == [a]
+
+
+def test_an_automatic_answer_never_cosigned_is_a_card_again(kit):
+    a, got = _auto_waiting(kit)
+    S.collect_cosigns(kit.desk, got["item"]["slot_at"] + S.AUTO_COSIGN_WAIT_MS)
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "cosign"
+    S.collect_cosigns(kit.desk, got["item"]["slot_at"] + S.AUTO_COSIGN_WAIT_MS + 1)
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and kit.card(a)[0] is not None
+    assert kit.desk.db.q("SELECT 1 FROM released WHERE ask_id=?", a) == []
+    assert [x["reason"] for x in opened_summary(kit)["fell_back"]] == ["no_cosign"]
+    kit.cosign()                                              # too late: nothing goes
+    assert answers(kit, a) == []
+
+
+def test_a_release_run_late_still_signs_at_or_before_the_slot(kit):
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    kit.clock.t = NOW + 3600_000 + 5_000                      # the tick runs after the release moment
+    assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [a]
+    with open(f"{kit.dir}/check-in/auto/{a}.json", encoding="utf-8") as f:
+        got = json.load(f)
+    assert got["bind"]["obj"]["at"] == got["item"]["slot_at"] == kit.clock()
+
+
+@pytest.mark.parametrize("what", ["asker", "ask_sha256", "body", "late", "early"])
+def test_desk_core_signs_no_bind_that_disagrees(kit, what):
+    import proto as P
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    r = dict(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+    card, _ = kit.card(a)
+    mat = D.material(kit.desk, None, kit.desk.read_open(a), card)
+    slot = NOW + 3600_000
+    assert S.sign_bind(kit.desk, r, card, mat, slot) is not None
+    if what == "asker":
+        card = dict(card, parse=dict(card["parse"], obj=dict(card["parse"]["obj"], asker="as_ZZZZZZZZ")))
+    elif what == "ask_sha256":
+        card = dict(card, parse=dict(card["parse"], obj=dict(card["parse"]["obj"], ask_sha256=P.dhash({"x": 1}))))
+    elif what == "body":
+        card = dict(card, body=dict(card["body"], text=card["body"]["text"] + " "))
+    elif what == "late":
+        slot = NOW - 1
+    else:
+        r["received_at"] = NOW + 1
+    assert S.sign_bind(kit.desk, r, card, mat, slot) is None
 
 
 def _poll(kit, after):

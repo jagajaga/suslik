@@ -574,7 +574,7 @@ def test_bits_out_of_desk_core(kit):
             for k in ("manifest", "flag", "parse", "verdict"):
                 assert it[k] is None or set(it[k]) == {"obj", "sig", "by"}
     assert D.OUTBOUND_KEYS == {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes",
-                               "slot_at", "switches", "signed", "asker", "nonce"}
+                               "slot_at", "switches", "signed", "asker", "nonce", "bind", "cosig"}
 
 
 def test_the_mount_for_federation(kit):
@@ -678,9 +678,13 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     state.asks[second]["cred"] = AS.cred_sha256(kit.cred_pub)
     sent = S.auto_release(kit.desk, NOW + 3600_000)
     assert [x["ask"] for x in sent] == [second]
+    assert answers(kit, second) == [] and not [i for i in kit.call("GET", "/v1/outbound", query={
+        "after": "0", "wait": "0"}, router=kit.gate)[1]["items"] if i["item"]["type"] == "auto"]   # not co-signed yet
+    kit.cosign()
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     (it,) = [i["item"] for i in ob["items"] if i["item"]["type"] == "auto"]
-    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at"} and set(it) <= D.OUTBOUND_KEYS
+    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "bind", "cosig", "slot_at"} \
+        and set(it) <= D.OUTBOUND_KEYS
     ledger = SND.Ledger(receipts={kit.person: 1})
     res = SND.check_outbound(it, state, ledger, NOW)
     assert res.ok, res.code

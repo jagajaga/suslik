@@ -162,6 +162,48 @@ MUTANTS = [
      'if obj.get("ask_lang") != ask["lang"] or obj.get("ask_tz")', 'if obj.get("ask_tz")', LLM, "someone_or"),
     ("desk-core takes a parse in another zone", "core_desk.py", ' or obj.get("ask_tz") != ask["tz"]:', ":", LLM,
      "someone_or"),
+    # §12: desk-core's bind, field by field, its kind, its checks, and the day signer's co-signature
+    ("the bind's version", "core_sched.py", 'bind = {"v": 1, "k": "auto"', 'bind = {"v": 2, "k": "auto"', REVIEW, "binds"),
+    ("the bind's k", "core_sched.py", 'bind = {"v": 1, "k": "auto"', 'bind = {"v": 1, "k": "card"', REVIEW, "binds"),
+    ("the bind names another ask", "core_sched.py", '"ask": r["id"], "ask_sha256": r["ask_sha256"]',
+     '"ask": r["asker"], "ask_sha256": r["ask_sha256"]', REVIEW, "binds"),
+    ("the bind's ask hash", "core_sched.py", '"ask": r["id"], "ask_sha256": r["ask_sha256"]',
+     '"ask": r["id"], "ask_sha256": r["card_sha"]', REVIEW, "binds"),
+    ("the bind's channel", "core_sched.py", '"to": {"channel": "link"', '"to": {"channel": "group"', REVIEW, "binds"),
+    ("the bind's asker", "core_sched.py", '"asker": r["asker"], "person": r["person"]}',
+     '"asker": r["person"], "person": r["person"]}', REVIEW, "binds"),
+    ("the bind's person", "core_sched.py", '"asker": r["asker"], "person": r["person"]}',
+     '"asker": r["asker"], "person": r["asker"]}', REVIEW, "binds"),
+    ("the bind's body hash is the preview's", "core_sched.py", '"body_sha256": D.body_sha256(b["text"])',
+     '"body_sha256": D.body_sha256(b["preview"])', REVIEW, "not_the_owners_preview"),
+    ("the bind's at is the slot", "core_sched.py", '"body_sha256": D.body_sha256(b["text"]), "at": at}',
+     '"body_sha256": D.body_sha256(b["text"]), "at": slot}', REVIEW, "binds"),
+    ("the bind signed as a card", "core_sched.py", 'compkey.sign_obj(desk.priv, "desk-core", "bind", bind)',
+     'compkey.sign_obj(desk.priv, "desk-core", "card", bind)', REVIEW, "binds"),
+    ("a bind over another body", "core_sched.py", 'if b is None or b["text"] != (card.get("body") or {}).get("text"):',
+     "if b is None:", REVIEW, "disagrees"),
+    ("a bind under a parse of another asker", "core_sched.py",
+     'if parse.get("asker") != r["asker"] or parse.get("ask_sha256")', 'if parse.get("ask_sha256")', REVIEW,
+     "disagrees"),
+    ("a bind under a parse of another ask", "core_sched.py", ' or parse.get("ask_sha256") != r["ask_sha256"]:', ":",
+     REVIEW, "disagrees"),
+    ("a bind signed after the slot", "core_sched.py", 'if not r["received_at"] <= at <= slot:',
+     'if not r["received_at"] <= at:', REVIEW, "disagrees"),
+    ("a bind signed before the ask", "core_sched.py", 'if not r["received_at"] <= at <= slot:', "if not at <= slot:",
+     REVIEW, "disagrees"),
+    ("a late release run signs after the slot", "core_sched.py",
+     "    release_at = max(release_at, desk.clock())         #", "    pass         #", REVIEW, "run_late"),
+    ("a co-signature over another object", "core_sched.py",
+     'got.get("obj") == mine["bind"]["obj"] \\', 'True \\', REVIEW, "cosignature"),
+    ("a co-signature by any key", "core_sched.py", '\n                    and compkey.verify_obj(got, "day-signer", "bind", pub):',
+     ":", REVIEW, "cosignature"),
+    ("an automatic answer goes without the co-signature", "core_sched.py", "        if cosig is not None:",
+     "        if mine is not None:", REVIEW, "cosignature"),
+    ("an uncosigned answer waits for ever", "core_sched.py",
+     'elif mine is None or now > d["slot_at"] + AUTO_COSIGN_WAIT_MS:', "elif mine is None:", REVIEW, "never_cosigned"),
+    ("an uncosigned answer falls back early", "core_sched.py",
+     'elif mine is None or now > d["slot_at"] + AUTO_COSIGN_WAIT_MS:',
+     'elif mine is None or now >= d["slot_at"] + AUTO_COSIGN_WAIT_MS:', REVIEW, "never_cosigned"),
     ("an owner body waits in check-in/ for the app", "core_sched.py", "        D._collect_verdict(desk, c[\"ask\"], c)",
      "        pass", REVIEW, "never_sit"),
     ("the replay key is the signature's bytes", "assertion.py",
@@ -229,6 +271,9 @@ def copy_tree(tmp_path):
     os.makedirs(tmp_path / "tests", exist_ok=True)
     os.makedirs(tmp_path / "scripts", exist_ok=True)
     shutil.copy(ROOT / "scripts" / "qr_text.py", tmp_path / "scripts" / "qr_text.py")     # the genesis draws its QR
+    os.makedirs(tmp_path / "connectors" / "platform" / "circles", exist_ok=True)          # the backup exclude test
+    shutil.copy(ROOT / "connectors" / "platform" / "circles" / "connector.json",
+                tmp_path / "connectors" / "platform" / "circles" / "connector.json")
     for k in KITS:
         shutil.copy(ROOT / "tests" / k, tmp_path / "tests" / k)
 
