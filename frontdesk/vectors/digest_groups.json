@@ -1,0 +1,26 @@
+{
+ "about": "Every card ready_reason (PROTOCOL.md §10) and the digest group it is counted in: the digest's counts and lines (GET /v1/asks/digest) and the apps' Asks row both group cards by this one table. ready: ready to send; held: held (a hold, over budget, a suspension); needs_answer: no template draft at all; review: a full template draft the owner checks before it goes.",
+ "v": 1,
+ "groups": [
+  "ready",
+  "held",
+  "needs_answer",
+  "review"
+ ],
+ "reasons": {
+  "blocking": "review",
+  "checking": "review",
+  "first_ask": "review",
+  "hold": "held",
+  "no_approval": "review",
+  "no_draft": "needs_answer",
+  "over_budget": "held",
+  "owner_only": "needs_answer",
+  "quote": "review",
+  "ready": "ready",
+  "stale": "review",
+  "suspended": "held",
+  "today": "review",
+  "unconfirmed": "review"
+ }
+}

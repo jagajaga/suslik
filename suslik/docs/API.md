@@ -925,12 +925,12 @@ reads come from the cache).
   `lang`, the language actually served (English when the owner's is not there). The app picks the form for `lang` and
   `n` and fills the placeholders; `frontdesk/plural_vectors.json` holds the cases every reader must give, and
   `frontdesk/plural.py` is the server's. Below, such a word is listed by its bare key: `sendReady`, `line.asks`,
-  `summary.line`, `learned.line`, `auto.line`, `collapsed.line`, `lines.expiring`, `lines.held`, `lines.no_draft` and
-  the asker page's `asker.counter`.
+  `summary.line`, `summary.fell_back`, `learned.line`, `auto.line`, `collapsed.line`, `lines.expiring`, `lines.held`,
+  `lines.no_draft`, `lines.review` and the asker page's `asker.counter`.
 - **`Words` keys** on the circles screens (each answer carries the ones its screen uses): `send`, `sendReady`
   ("Send {n} ready"), `edit`, `deny`, `remember`, `more`, `politeNo`, `later`, `undo`, `adjust`, `addSentence`,
-  `writeOwn`, `draftAbove`, `sendPartsICan`, `sendAtPrecisionOnce`, `dismissNoDraft`, `releaseHold`, `revoke`,
-  `review`, `noAi`, `checking`, `checkFailed`, `held`, `confirmHeld`, `noOverlap`, `touches`, `namesSomeone`,
+  `writeOwn`, `draftAbove`, `sendPartsICan`, `sendAtPrecisionOnce`, `dismissNoDraft`, `releaseHold`, `liftSuspension`,
+  `revoke`, `review`, `noAi`, `checking`, `checkFailed`, `held`, `confirmHeld`, `noOverlap`, `touches`, `namesSomeone`,
   `willSendOnline`, `decideAgain`, `askChanged`, `expiresTomorrow`, `answerSeenOn` ("{person} sees 'No answer' on
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `sendAgain`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
@@ -1154,8 +1154,11 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
 GET /api/v1/asks/digest → {
   "title", "text", "words": Words,
   "at": 1795620000, "next_at": 1795663200, "release_at": 1795622700 | null,
-  "ready": ["cd_…"], "counts": {"ready": 3, "no_draft": 2, "held": 1, "expiring": 1},
-  "lines": [{"id": "expiring" | "no_draft" | "held" | "unsorted", "text": "<one sentence>"}],
+  "ready": ["cd_…"], "counts": {"ready": 3, "no_draft": 2, "review": 2, "held": 1, "expiring": 1},
+  // each open card counts in the group frontdesk/vectors/digest_groups.json gives its ready_reason: ready, held,
+  // needs_answer (counts.no_draft: no template draft at all) or review (a full template draft to check first); the
+  // apps' Asks row groups by the same table
+  "lines": [{"id": "expiring" | "no_draft" | "review" | "held" | "unsorted", "text": "<one sentence>"}],
   "expiring": ["cd_…"],
   "questions": [{"id", "from": "day-signer" | "desk-export", "item": {"obj", "sig", "by"}, "sealed": "<base64url>"}],
   // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9; the app signs the `change`

@@ -622,7 +622,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
-@pytest.mark.parametrize("where, counted", [("core_words.json", 10), ("vectors/words.json", 2)])
+@pytest.mark.parametrize("where, counted", [("core_words.json", 12), ("vectors/words.json", 2)])
 def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
     """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare
     key, only "<key>#<form>" for exactly its language's CLDR forms, each with the count in it; each language's map

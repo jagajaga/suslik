@@ -41,6 +41,9 @@ def canonical(desk: Desk, text: str, langs: tuple) -> str:
 
 
 RELEASE_DELAY_MS = 45 * 60_000                 # a digest's automatic answers go this long after it (§7.2)
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "digest_groups.json"),
+          encoding="utf-8") as _f:
+    DIGEST_GROUPS = json.load(_f)                  # ready_reason -> the digest group, shared with the apps
 
 
 def release_moment(desk: Desk, v: F.View) -> int | None:
@@ -803,18 +806,17 @@ def digest(desk: Desk) -> dict:
     last = max([m for m in moments if m <= now], default=None)
     nxt = min([m for m in moments if m > now], default=None)
     cards = desk.db.q("SELECT id, expires_at FROM asks WHERE state='open'")
-    ready, expiring, no_draft, held = [], [], 0, 0
+    ready, expiring, by = [], [], {g: 0 for g in DIGEST_GROUPS["groups"]}
     for c in cards:
         lc = desk.load_card(c["id"])
         if lc is None:
             continue
         card = lc[0]
-        if card["ready"]:
+        group = DIGEST_GROUPS["reasons"].get(card["ready_reason"], "review")    # the apps' Asks row groups alike
+        if group == "ready":
             ready.append(card["id"])
-        elif card["ready_reason"] in ("hold", "over_budget"):
-            held += 1
         else:
-            no_draft += 1
+            by[group] += 1
         if c["expires_at"] - now < DAY_MS:
             expiring.append(card["id"])
     questions = []
@@ -833,6 +835,7 @@ def digest(desk: Desk) -> dict:
                     continue
     return {"at": last // 1000 if last else None, "next_at": nxt // 1000 if nxt else None,
             "release_at": (last + 45 * 60_000) // 1000 if last else None, "ready": ready,
-            "counts": {"ready": len(ready), "no_draft": no_draft, "held": held, "expiring": len(expiring)},
+            "counts": {"ready": len(ready), "no_draft": by["needs_answer"], "review": by["review"], "held": by["held"],
+                       "expiring": len(expiring)},
             "expiring": expiring, "questions": questions, "marks": desk.marks(),
             "summary": _summary(desk, today.isoformat())}

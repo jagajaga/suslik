@@ -241,7 +241,8 @@ def owner_router(desk: Desk) -> Router:
         out = D.digest(desk)
         w = words(_lang(desk))
         out["lines"] = [{"id": k, "text": PL.counted(w, f"lines.{k}", out["counts"][key])}
-                        for k, key in (("expiring", "expiring"), ("no_draft", "no_draft"), ("held", "held"))
+                        for k, key in (("expiring", "expiring"), ("no_draft", "no_draft"), ("review", "review"),
+                                       ("held", "held"))
                         if out["counts"][key]]
         return 200, page(desk, "digest", out)
     add("GET", "/v1/asks/digest", digest)

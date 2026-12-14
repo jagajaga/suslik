@@ -1128,6 +1128,92 @@ def test_a_suspension_holds_the_answer_and_nothing_else(kit):
     assert kit.decide(kit.decision_leaves(a))[0][1]["results"][0]["state"] == "queued"
 
 
+def test_the_digest_groups_cards_by_the_shared_table(kit):
+    """frontdesk/vectors/digest_groups.json is the one grouping of ready_reason: the digest's counts and lines use it,
+    and so do the apps' Asks row. A first answer is to review, not "your own answer"; a suspended card is held."""
+    a = ready_ask(kit)
+
+    def digest():
+        s, out = kit.call("GET", "/v1/asks/digest")
+        assert s == 200, out
+        return out
+    out = digest()
+    assert kit.card(a)[0]["ready_reason"] == "first_ask"
+    assert out["counts"] == {"ready": 0, "no_draft": 0, "review": 1, "held": 0, "expiring": 0}
+    assert [x["id"] for x in out["lines"]] == ["review"] and out["lines"][0]["text"] == "1 to review"
+    (s, r), _ = kit.decide(kit.decision_leaves(a))
+    assert r["results"][0]["state"] == "queued", r
+    b = another_day(kit)
+    kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": "2027-01-21", "to": "2027-01-21"})])
+    c, s, r = kit.ask(text="Please answer this one yourself.", owner_only=True)
+    assert s == 200, r
+    kit.desk.process_pending()
+    assert [kit.card(x)[0]["ready_reason"] for x in (b, c)] == ["ready", "owner_only"]
+    out = digest()
+    assert out["ready"] == [kit.card(b)[0]["id"]]
+    assert out["counts"] == {"ready": 1, "no_draft": 1, "review": 0, "held": 0, "expiring": 0}
+    assert [x["text"] for x in out["lines"]] == ["1 needs your own answer"]
+    _suspend(kit, True)
+    assert [kit.card(x)[0]["ready_reason"] for x in (b, c)] == ["suspended", "suspended"]
+    out = digest()
+    assert out["ready"] == [] and out["counts"] == {"ready": 0, "no_draft": 0, "review": 0, "held": 2, "expiring": 0}
+    assert [x["text"] for x in out["lines"]] == ["2 are held"]
+
+
+def test_every_ready_reason_has_one_digest_group():
+    """The guard: every reason _ready_reason can return (read from its code, not listed by hand) is in the shared
+    table, in one of its four groups, and the table names nothing else."""
+    import ast
+    import inspect
+    import os
+    import textwrap
+
+    from core_desk import Desk
+    with open(os.path.join(os.path.dirname(D.__file__), "vectors", "digest_groups.json"), encoding="utf-8") as f:
+        vec = json.load(f)
+    assert vec["groups"] == ["ready", "held", "needs_answer", "review"] and vec == D.DIGEST_GROUPS
+    fn = ast.parse(textwrap.dedent(inspect.getsource(Desk._ready_reason)))
+    returned = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.If) and isinstance(node.test, ast.Compare) and isinstance(node.test.ops[0], ast.In) \
+                and any(isinstance(x, ast.Return) and not isinstance(x.value, ast.Constant) for x in node.body):
+            returned |= {e.value for e in node.test.comparators[0].elts}          # `if held in (...): return held`
+        if isinstance(node, ast.Return):
+            if isinstance(node.value, ast.Constant):
+                returned.add(node.value.value)
+            else:
+                assert any(isinstance(n, ast.If) and node in n.body and isinstance(n.test, ast.Compare)
+                           for n in ast.walk(fn)), ast.unparse(node)              # no other computed reason
+    assert returned and returned == set(vec["reasons"]), returned ^ set(vec["reasons"])
+    assert set(vec["reasons"].values()) <= set(vec["groups"])
+    assert {r for r, g in vec["reasons"].items() if g == "ready"} == {"ready"}
+
+
+def test_the_card_and_digest_words_read_as_agreed():
+    """The words the apps vendor for a suspended card, its More item, the fell-back group and the review line."""
+    import os
+    root = os.path.dirname(D.__file__)
+    with open(os.path.join(root, "core_words.json"), encoding="utf-8") as f:
+        core = json.load(f)
+    with open(os.path.join(root, "vectors", "words.json"), encoding="utf-8") as f:
+        apps = json.load(f)["langs"]
+    assert [apps[lang][k] for lang in ("en", "ru") for k in ("ready.suspended", "reason.suspended")] == [
+        "Held: suspended", "Answers wait until you lift the suspension.",
+        "Задержано: доступ приостановлен", "Ответы ждут, пока вы не снимете приостановку."]
+    assert "{person}" not in "".join(apps[lang][k] for lang in ("en", "ru") for k in ("ready.suspended",
+                                                                                      "reason.suspended"))
+    assert (core["en"]["liftSuspension"], core["ru"]["liftSuspension"]) == ("Lift suspension", "Снять приостановку")
+    assert {k: v for k, v in core["en"].items() if k.startswith(("summary.fell_back#", "lines.review#"))} == {
+        "summary.fell_back#one": "{n} ask came back to you instead:",
+        "summary.fell_back#other": "{n} asks came back to you instead:",
+        "lines.review#one": "{n} to review", "lines.review#other": "{n} to review"}
+    assert {k: v for k, v in core["ru"].items() if k.startswith(("summary.fell_back#", "lines.review#"))} == {
+        "summary.fell_back#one": "{n} вопрос вернулся к вам:", "summary.fell_back#few": "{n} вопроса вернулись к вам:",
+        "summary.fell_back#many": "{n} вопросов вернулись к вам:",
+        "summary.fell_back#other": "{n} вопроса вернулись к вам:",
+        **{f"lines.review#{f}": "Проверить: {n}" for f in ("one", "few", "many", "other")}}
+
+
 def test_no_automatic_answer_goes_to_a_suspended_asker(kit):
     import os
     first, a = first_then_another(kit)
