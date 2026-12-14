@@ -15,7 +15,7 @@
 </head>
 <body>
 <main>
-  <h1 data-w="intro"></h1>
+  <h1 id="intro" data-w="intro" hidden></h1>
 
   <section id="message" class="card notice" hidden><p></p></section>
   <section id="holding" class="card" hidden><p></p></section>
@@ -35,7 +35,7 @@
   <section id="nopasskey" class="card notice" hidden>
     <p data-w="no_passkeys"></p>
     <p data-w="open_browser"></p>
-    <p><a id="android" hidden data-w="open_android"></a></p>
+    <p id="android-row" hidden><a id="android" data-w="open_android"></a></p>
   </section>
 
   <section id="signin" class="card" hidden>

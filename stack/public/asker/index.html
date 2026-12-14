@@ -11,11 +11,11 @@
 <link rel="stylesheet" href="/style.css" integrity="sha256-aHbIWjOS3K4qSJNu3iG7i472JHf3B1rbbMa1e9jUo4g=">
 <script type="module" src="/lib.js" integrity="sha256-ZMdadf7/PDflLwLHBZCp1WAo8sD8yex0qhOmtM+Tzkc="></script>
 <script type="module" src="/words.js" integrity="sha256-1Cuc5nR0pHyF5oHERm4njpMSkLX4qXBpqSAQOR3Co8k="></script>
-<script type="module" src="/app.js" integrity="sha256-dl3rzJEKShO8bJs5vt9pE5D1MSftuNzqjCjxUZciUPg="></script>
+<script type="module" src="/app.js" integrity="sha256-9j8Rbjew4jGKm0940nR2wS9Tkms4K6vX0UvM393IshQ="></script>
 </head>
 <body>
 <main>
-  <h1 data-w="intro"></h1>
+  <h1 id="intro" data-w="intro" hidden></h1>
 
   <section id="message" class="card notice" hidden><p></p></section>
   <section id="holding" class="card" hidden><p></p></section>
@@ -35,7 +35,7 @@
   <section id="nopasskey" class="card notice" hidden>
     <p data-w="no_passkeys"></p>
     <p data-w="open_browser"></p>
-    <p><a id="android" hidden data-w="open_android"></a></p>
+    <p id="android-row" hidden><a id="android" data-w="open_android"></a></p>
   </section>
 
   <section id="signin" class="card" hidden>

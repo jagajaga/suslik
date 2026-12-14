@@ -37,7 +37,7 @@ async function life(env = {}, shoot = false) {
   const open = async (fragment) => {
     await page.goto("about:blank");             // a new load: from the page itself a link is only a fragment change
     await page.goto(`${stand.base}/${fragment}`);
-    await page.locator("h1").waitFor();
+    await page.locator("h1").waitFor({ state: "attached" });
     await page.waitForLoadState("networkidle");     // the page has fetched what it shows: the rest are checks
   };
   // a check, not a wait the run depends on: false when it does not show in time

@@ -25,9 +25,9 @@ const MUTANTS = [
   ["answers matched by the gate's ask hash too", "(x) => x.id === item.id)",
    "(x) => x.id === item.id || x.h === item.ask_sha256)"],
   ["the gate's ask hash checked against itself", "askSha256: mine?.h,", "askSha256: item.ask_sha256,"],
-  ["the session's asker taken over the invite's", '  $("ask").hidden = false;\n  $("question").focus();',
+  ["the session's asker taken over the invite's", '  $("ask").hidden = false;\n',
    '  if (store.asker && session.asker !== store.asker) store.asker = session.asker;\n' +
-   '  $("ask").hidden = false;\n  $("question").focus();'],
+   '  $("ask").hidden = false;\n'],
   ["the owner's answer matched by its ask hash alone (lib.js)", "  if (l.ask !== askId || l.ask_sha256 !== askSha256)",
    "  if (l.ask_sha256 !== askSha256)", "lib.js"],
 ];

@@ -298,7 +298,8 @@ async function send() {
 // A dead link and a front desk that can't be reached end the page: their words alone, with no owner name (§9.1).
 const FINAL = new Set(["link_dead", "down"]);
 // The page's panels, each shown by the state it belongs to.
-const PANELS = ["signin", "ask", "device", "history", "nopasskey", "reset", "other", "newdevice", "notify-box"];
+const PANELS = ["intro", "signin", "ask", "device", "history", "nopasskey", "reset", "other", "newdevice",
+                "notify-box"];
 // The line for a failed request: the front desk unreachable, or a rate limit, the edge's and desk-gate's alike (both
 // answer 429 {"error":"rate"}, and the page shows one line for both, §9.1); otherwise the caller's own.
 function why(status, otherwise) {
@@ -308,7 +309,6 @@ function why(status, otherwise) {
 function fail(key) {
   if (FINAL.has(key)) {
     for (const id of PANELS) $(id).hidden = true;
-    document.querySelector("h1").hidden = true;
   }
   show("message", say(key));
 }
@@ -463,7 +463,7 @@ async function start() {
     if (/Android/i.test(navigator.userAgent)) {
       const a = $("android");
       a.href = `intent://${location.host}/#Intent;scheme=https;package=com.android.chrome;end`;
-      a.hidden = false;
+      $("android-row").hidden = false;           // the paragraph, so no empty one keeps its margin
     }
     return;
   }
@@ -498,7 +498,10 @@ async function start() {
   words();
   // the asker id is pinned from the invite link alone: a session for another asker changes nothing here, and its
   // answers then never verify (they are shown as unchecked)
+  // the heading asks for a question, so it stands only over the form that takes one: every other state (signed out,
+  // another invite, a reset, no passkeys, a dead link) shows its own card alone
   $("ask").hidden = false;
+  $("intro").hidden = false;
   $("question").focus();
   await device();
   await refresh();
