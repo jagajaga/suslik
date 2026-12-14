@@ -70,6 +70,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tower::ServiceExt;
 
+/// One request as sent: (endpoint, path, bearer, body).
+pub type Sent = (String, String, Option<String>, Option<Value>);
+
 /// Every Suslik's public router, by endpoint: requests go straight in, as through desk-egress and public-edge.
 #[derive(Default)]
 pub struct Net {
@@ -78,7 +81,7 @@ pub struct Net {
     pub down: RwLock<std::collections::HashSet<String>>,
     pub log: Mutex<Vec<(String, String, u16, usize)>>,
     /// every request as sent: (endpoint, path, bearer, body)
-    pub sent: Mutex<Vec<(String, String, Option<String>, Option<Value>)>>,
+    pub sent: Mutex<Vec<Sent>>,
 }
 
 impl Transport for Net {

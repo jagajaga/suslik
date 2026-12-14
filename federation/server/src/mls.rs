@@ -313,7 +313,8 @@ pub fn encrypt(db: &Db, gid: &[u8], f: &Frame) -> Result<Vec<u8>, Error> {
 }
 
 pub enum Processed {
-    App { sender: Identity, frame: Frame },
+    /// boxed: both are far larger than the other variants
+    App { sender: Box<Identity>, frame: Box<Frame> },
     /// a frame of a type this release does not know: dropped and counted
     Unknown,
     Commit { epoch: u64, removed_self: bool },
@@ -351,7 +352,7 @@ pub fn process(db: &Db, gid: &[u8], pm: ProtocolMessage) -> Result<Processed, Er
             let bytes = a.into_bytes();
             bump_tip(db, gid)?;
             match frame::unpad(&bytes) {
-                Ok(f) => Ok(Processed::App { sender, frame: f }),
+                Ok(f) => Ok(Processed::App { sender: Box::new(sender), frame: Box::new(f) }),
                 Err(frame::FrameError::UnknownType) => {
                     db.count("frames.unknown")?;
                     Ok(Processed::Unknown)

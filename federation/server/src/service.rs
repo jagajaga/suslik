@@ -555,7 +555,7 @@ impl Fed {
         if let Err(e) = self.with_db(|db| self.seal_due(db)) {
             tracing::warn!("seal: {e}");
         }
-        let due: Vec<(i64, Option<Vec<u8>>, String, String, Vec<u8>, i64, i64)> = match self.db.lock() {
+        let due: Vec<OutboxRow> = match self.db.lock() {
             Ok(db) => {
                 let r = db.conn.prepare(
                     "SELECT id, gid, dest, path, body, attempts, created_at FROM outbox WHERE next_at <= ?1 ORDER BY id LIMIT 64",
@@ -625,7 +625,7 @@ impl Fed {
             )?;
             match processed {
                 mls::Processed::App { sender, frame } => {
-                    self.on_frame(db, gid, &sender.fp(), &sender.root, frame)?;
+                    self.on_frame(db, gid, &sender.fp(), &sender.root, *frame)?;
                     if role == "hub" && n > 2 {
                         self.queue_to_members(db, gid, "/deliver", msg, Some(&sender.fp()), "relay")?;
                     }
@@ -1327,6 +1327,9 @@ impl Fed {
                   "counters": counters, "outbox": outbox}))
     }
 }
+
+/// One outbox row as `flush` reads it: id, group, destination ("fp endpoint"), path, body, attempts, created_at.
+type OutboxRow = (i64, Option<Vec<u8>>, String, String, Vec<u8>, i64, i64);
 
 fn b64v_ref(v: &Value) -> Option<Vec<u8>> {
     b64v(v)
