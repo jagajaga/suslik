@@ -1038,6 +1038,33 @@ def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     assert suspended() is False
 
 
+ASKERS_FOLD_SHA256 = "0e1fc7aaa1fce6b723003aae64d29fe76245f523867af112c65f955f5c19442f"
+
+
+def test_the_askers_fold_is_the_shared_vector(tmp_path):
+    """frontdesk/vectors/askers-fold.json, the same file the senders and desk-gate replay: desk-core's own fold
+    (core_fold) gives each asker's person, revoked, suspended and device states the vector names after every step."""
+    import hashlib
+    import os
+    import chains as CH
+    import core_fold as F
+    import proto as P
+    with open(os.path.join(os.path.dirname(__file__), "..", "frontdesk", "vectors", "askers-fold.json"), "rb") as f:
+        raw = f.read()
+    assert hashlib.sha256(raw).hexdigest() == ASKERS_FOLD_SHA256          # vendored byte for byte, never edited here
+    vec = json.loads(raw)
+    d = str(tmp_path)
+    CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
+    assert len(vec["steps"]) >= 30
+    for step in vec["steps"]:
+        rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
+        assert rec["chain"] == "askers"
+        CH.write_atomic(CH.record_path(d, rec["chain"], rec["seq"]), bytes.fromhex(step["record_hex"]))
+        got = F.fold(CH.verify(d)).askers
+        assert {a: {"person": v.person, "revoked": v.revoked, "suspended": v.suspended, "creds": v.creds}
+                for a, v in got.items()} == step["askers"], step["what"]
+
+
 def test_after_a_reset_no_device_of_the_old_genesis_counts(kit):
     """§9.1: after --reset-approvers the chains start again from a new genesis; a device confirmed under the old
     one is not named by the new chain, so its asks are refused until it is invited and registered again, and then
