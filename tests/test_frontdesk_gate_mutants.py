@@ -443,6 +443,10 @@ MUTANTS += [(what, file, text, repl, TESTS) for what, file, text, repl in [
     ("a lifted approver revoke still served", "gate.py",
      "                    if h not in v.lifted]", "                    if True]"),
 ]]
+MUTANTS.append(('an answer notice to every device of the asker', 'gate.py', '            if cred == ask_cred or (asker, cred) in confirmed:', '            if True:', ACCESS))
+MUTANTS.append(('a registration not one transaction', 'gate.py', "        with self.store.tx():\n            # a key is one asker's", "        with self.store.lock:\n            # a key is one asker's", CHECKS))
+MUTANTS.append(('an older signed head replaces the newest', 'gate.py', '                if good(doc, signer) and (signer not in out or', '                if good(doc, signer) and (True or', CHECKS))
+MUTANTS.append(("a head not signed by its signer's key kept", 'gate.py', 'P.component_verify(comps[signer], signer, "head", doc["obj"], doc["sig"])', 'True', CHECKS))
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS

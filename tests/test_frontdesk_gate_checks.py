@@ -93,6 +93,20 @@ def test_a_passkey_registers_once(w):
     assert w.register(token=tok)[1]["asker"] == "as_eli"
 
 
+
+def test_a_registration_that_fails_midway_leaves_nothing_and_the_invite_usable(w, monkeypatch):
+    """register in one transaction (the #131 review's L7): a failure after the passkey is written (here, queueing
+    the item for desk-core) takes the passkey and the used-up invite back with it, and the same link registers later."""
+    def down(*a, **k):
+        raise OSError("disk full")
+    tok = w.invite()
+    monkeypatch.setattr(w.gate, "enqueue", down)
+    with pytest.raises(OSError):
+        w.register(token=tok)
+    assert w.gate.store.q("SELECT 1 FROM creds") == [] and w.gate.store.q("SELECT 1 FROM invites_used") == []
+    monkeypatch.undo()
+    assert w.register(token=tok)[1]["asker"] == "as_eli"
+
 def test_a_session_ends_after_its_time(w):
     auth, sess, cookie = w.register()
     w.clock.t += G.SESSION_S - 1
@@ -396,3 +410,29 @@ def test_a_device_record_naming_no_key_hash_changes_nothing(w, cred):
         assert getattr(v, f) == getattr(before, f), f
     w.owner.commit("askers", "asker.revoke", "as_dana", {"asker": "as_dana", "cred_sha256": cred})
     assert "as_dana" in w.gate.view().revoked_askers
+
+
+def test_the_newest_signed_head_is_kept_whatever_the_file_says_later(w):
+    """signed_heads on its own (the #131 review's L9): a head put back to an older export_seq, or one not signed by the
+    key the approver chain enrolled for its signer, never replaces the newest kept one; a newer one does."""
+    d = os.path.join(w.circles, "days-head")
+    os.makedirs(d, exist_ok=True)
+
+    def publish(seq, key=None):
+        obj = {"v": 1, "k": "head", "signer": "day-signer", "export_seq": seq, "heads": dict(w.owner.state().heads),
+               "at": int(w.clock() * 1000), "not_after": int(w.clock() * 1000) + 3_600_000}
+        doc = {"obj": obj, "sig": P.component_sign(key or w.owner.comp_keys["day-signer"], "day-signer", "head", obj),
+               "by": "day-signer"}
+        with open(os.path.join(d, "head.json"), "w") as f:
+            json.dump(doc, f)
+
+    def seq():
+        return w.gate.signed_heads()["day-signer"]["obj"]["export_seq"]
+    publish(5)
+    assert seq() == 5
+    publish(3)
+    assert seq() == 5
+    publish(9, key=P.new_key())
+    assert seq() == 5
+    publish(7)
+    assert seq() == 7

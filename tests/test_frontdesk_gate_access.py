@@ -419,6 +419,27 @@ def test_a_code_ready_notice_goes_only_to_the_device_whose_code_it_is(tmp_path):
     assert [s["endpoint"] for s in w.push.sent] == [f"https://a.push.example.test/{creds[1][1]}"]
 
 
+
+def test_an_answer_notice_goes_only_to_the_devices_that_can_read_it(tmp_path):
+    """The #131 review's L5: an answer's notice goes to the device that sent the ask, confirmed or not, and to the
+    asker's confirmed devices, never to her other unconfirmed ones (which do not see the ask, C §14.2)."""
+    w = World(tmp_path)
+    devices = {}
+    for name, tok in (("sender", w.token), ("confirmed", w.invite(asker="as_dana", person="pe_dana")),
+                      ("unconfirmed", w.invite(asker="as_dana", person="pe_dana"))):
+        auth, sess, _ = w.register(token=tok)
+        w.gate.store.q("INSERT INTO push(cred, asker, sub, at) VALUES(?,?,?,?)",
+                       (sess["cred"], "as_dana", json.dumps({"endpoint": f"https://a.push.example.test/{name}"}), 0))
+        devices[name] = (auth, sess)
+    _confirm(w, "as_dana", devices["confirmed"][1]["cred"])
+    _confirm(w, "as_dana", devices["unconfirmed"][1]["cred"], confirm=False)
+    doc, ask = w.ask(*devices["sender"])
+    w.gate.accept_answer(w.answer(doc["ask"], ask))
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (doc["ask"],))[0] + 1
+    w.push.sent.clear()
+    w.gate.tick()
+    assert sorted(s["endpoint"].rsplit("/", 1)[1] for s in w.push.sent) == ["confirmed", "sender"]
+
 def test_a_stranger_post_leaves_the_connection_in_step(tmp_path):
     """The 404 for a session route comes before the body is used, but the body is read first all the same: the next
     request on the same keep-alive connection is answered as itself."""

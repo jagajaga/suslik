@@ -631,13 +631,16 @@ class Gate:
         cid, cred = P.b64u(cred_id), W.cred_sha256(sec1)
         if self.narrowed_out(inv["asker"], cred):
             raise Refuse("link")                       # revoked on the direct path: the invite is not used up
-        # a key is one asker's: the same key under another asker's link (an intercepted one) is refused, whether the
-        # gate holds it or the chain names it, so no key confirmed for one asker ever reads as another's device
-        if v.known_creds.get(cred, inv["asker"]) != inv["asker"] or \
-                self.store.one("SELECT 1 FROM creds WHERE cred=? AND asker!=?", (cred, inv["asker"])):
+        if v.known_creds.get(cred, inv["asker"]) != inv["asker"]:
             raise Refuse("link")
-        with self.store.lock:
-            if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (inv["token_sha256"],)) or \
+        # one transaction, its checks inside it: the passkey, the invite used up and the item for desk-core land
+        # together or not at all, and two registrations at once cannot both pass a check before either writes (the
+        # #131 review's L7)
+        with self.store.tx():
+            # a key is one asker's: the same key under another asker's link (an intercepted one) is refused, whether
+            # the gate holds it or the chain names it, so no key confirmed for one asker reads as another's device
+            if self.store.one("SELECT 1 FROM creds WHERE cred=? AND asker!=?", (cred, inv["asker"])) or \
+                    self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (inv["token_sha256"],)) or \
                     self.store.one("SELECT 1 FROM creds WHERE cred_id=?", (cid,)):
                 raise Refuse("link")
             self.store.q("INSERT INTO creds(cred_id, cred, asker, pub, at, genesis) VALUES(?,?,?,?,?,?)",
@@ -1410,8 +1413,26 @@ class Gate:
         return out
 
     def signed_heads(self) -> dict:
-        """{signer: {obj, sig, by}}: the heads the day signer and desk-export publish (dCBOR or JSON files)."""
-        out = {}
+        """{signer: {obj, sig, by}}: the newest head each of the day signer and desk-export has published (dCBOR or
+        JSON files), by its export_seq. desk-gate keeps the newest it has seen, so a head file put back to an older
+        one (a restore, a stale copy) never moves the senders' check back (the #131 review's L9). A head counts only
+        signed by the component key the approver chain enrolled for its signer; the ones kept are checked again on
+        each read (a rotated key drops them) and start over with a new genesis."""
+        v = self.view()
+        comps = v.state.components if v.state is not None else {}
+        fp = v.state.fingerprint if v.state is not None else ""
+
+        def good(doc, signer):
+            return isinstance(doc, dict) and set(doc) == {"obj", "sig", "by"} and doc["by"] == signer and \
+                isinstance(doc["obj"], dict) and isinstance(doc["obj"].get("export_seq"), int) and \
+                not isinstance(doc["obj"]["export_seq"], bool) and isinstance(comps.get(signer), str) and \
+                isinstance(doc["sig"], str) and _json_safe(doc) and \
+                P.component_verify(comps[signer], signer, "head", doc["obj"], doc["sig"])
+        try:
+            kept = json.loads(self.store.kv("signed_heads", "{}"))
+        except ValueError:
+            kept = {}
+        out = {s: d for s, d in (kept.get("heads") or {}).items() if kept.get("genesis") == fp and good(d, s)}
         for signer, sub in (("day-signer", "days-head"), ("desk-export", "release-head")):
             d = os.path.join(self.cfg.circles_dir, sub)
             try:
@@ -1425,19 +1446,22 @@ class Gate:
                     doc = P.dcbor_decode(raw) if n.endswith(".cbor") else json.loads(raw)
                 except (OSError, ValueError, P.ProtoError):
                     continue
-                if isinstance(doc, dict) and doc.get("by") == signer:
+                if good(doc, signer) and (signer not in out or
+                                          doc["obj"]["export_seq"] > out[signer]["obj"]["export_seq"]):
                     out[signer] = doc
+        if out != kept.get("heads") or kept.get("genesis") != fp:
+            self.store.set_kv("signed_heads", json.dumps({"genesis": fp, "heads": out}))
         return out
 
     # ── the clock's work: deliveries' notices, closes, pruning ──
     def tick(self) -> None:
         self.release_due()
         now = self.clock()
-        for ask_id, asker in self.store.q("SELECT id, asker FROM asks WHERE delivered=1 AND deliver_at<=? AND "
-                                          "id NOT IN (SELECT k FROM seen) AND id NOT IN (SELECT ask FROM pending)",
-                                          (now,)):
+        for ask_id, asker, cred in self.store.q(
+                "SELECT id, asker, cred FROM asks WHERE delivered=1 AND deliver_at<=? AND "
+                "id NOT IN (SELECT k FROM seen) AND id NOT IN (SELECT ask FROM pending)", (now,)):
             self.store.q("INSERT OR IGNORE INTO seen(k, at) VALUES(?, ?)", (ask_id, now))
-            self.notify(asker)
+            self.notify_answer(asker, cred)
         # closed asks lose their text at once; their row stays until the page could have seen the close
         self.store.q("UPDATE asks SET ask=NULL, assertion=NULL WHERE delivered=0 AND close_at<=?", (now,))
         self.store.q("DELETE FROM asks WHERE (delivered=0 AND close_at<=?) OR (delivered=1 AND visible_until<=?)",
@@ -1455,6 +1479,14 @@ class Gate:
                             (asker, cred) if cred else (asker,))
         for (sub,) in rows:
             self.push.send(json.loads(sub))
+
+    def notify_answer(self, asker: str, ask_cred: str) -> None:
+        """An answer's notice goes only to the devices that can read it (asks): the asker's confirmed devices, and the
+        device that sent the ask, confirmed or not (the #131 review's L5)."""
+        confirmed = self.view().confirmed
+        for cred, sub in self.store.q("SELECT cred, sub FROM push WHERE asker=?", (asker,)):
+            if cred == ask_cred or (asker, cred) in confirmed:
+                self.push.send(json.loads(sub))
 
     # ── push subscriptions ──
     def subscribe(self, sess: dict, body: dict) -> None:
@@ -1490,6 +1522,15 @@ class Gate:
                     if h not in v.lifted]
         return {"genesis": P.b64u(genesis), "records": records, "words": v.words, "narrowed": narrowed,
                 "vapid": P.pub_of(self.vapid) if self.cfg.push_hosts and self.cfg.egress else None}
+
+
+def _json_safe(doc) -> bool:
+    """Whether `doc` can be kept as JSON (a dCBOR file may carry bytes, which no head has)."""
+    try:
+        json.dumps(doc)
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _field(res, name: str):
