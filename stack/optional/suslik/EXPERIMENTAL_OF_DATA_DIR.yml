@@ -119,7 +119,10 @@ services:
     memswap_limit: 64m
     oom_score_adj: 1000
     cpus: 0.25
-    # desk-public to reach desk-gate; `public` because Docker publishes no port from an internal network alone
+    # desk-public to reach desk-gate; `public` because Docker publishes no port from an internal network alone.
+    # desk-public is a /29 with every address named: this edge takes public-edge's .234, which is off here, so the
+    # two can never both hold it, and Docker's lowest-free pick can never move it onto another service's address.
     networks:
-      - desk-public
-      - public
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.234
+      public:

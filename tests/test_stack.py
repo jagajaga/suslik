@@ -1926,6 +1926,10 @@ def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(t
     assert edge["profiles"] == ["experimental-circles"] and edge["ports"] == ["127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"]
     assert edge["read_only"] is True and edge["cap_drop"] == ["ALL"] and edge["mem_limit"] == edge["memswap_limit"]
     assert edge["image"] == SERVICES["public-edge"]["image"] and set(edge["networks"]) == {"desk-public", "public"}
+    # a fixed address in the full /29: public-edge's own, which the overlay switches off
+    edge_ip = edge["networks"]["desk-public"]["ipv4_address"]
+    assert edge_ip == SERVICES["public-edge"]["networks"]["desk-public"]["ipv4_address"] == "${STACK_NET:-10.213.7}.234"
+    assert piece["public-edge"]["profiles"] == ["experimental-off"]
     text = open(os.path.join(ROOT, "stack", "optional", "suslik", f"{EXPERIMENTAL}.yml"), encoding="utf-8").read()
     assert "1.5 GB" in text and "Circles" in open(os.path.join(ROOT, "docs", "CHANNELS.md"), encoding="utf-8").read()
     # scripts/stack: the experimental-* profiles of COMPOSE_PROFILES, only on an experimental instance
