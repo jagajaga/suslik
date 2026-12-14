@@ -73,6 +73,11 @@ QUEUE_CAP = 1000                        # asks waiting for desk-core while it is
 MAX_TEXT = 1000
 MAX_BODY = 64 * 1024
 CHALLENGE_TTL_S = 300
+# Outstanding challenges, in two tables: the open one (passkey ceremonies, which anyone may start) drops its oldest when
+# full, so a flood from strangers delays sign-ins at worst and never touches the signed-in one (asks, subscriptions),
+# which only sessions fill, each within RATE_MAX.
+OPEN_CHALLENGES, SIGNED_IN_CHALLENGES = 100_000, 100_000
+OPEN_KINDS = frozenset({"register", "login"})
 SESSION_S = 30 * 86400
 NONCE_AFTER_REGISTER_S = 7 * 86400
 RATE_WINDOW_S, RATE_MAX = 600, 120      # one fixed limit per session, above every budget: it reveals no policy
@@ -450,7 +455,8 @@ class Gate:
         self._view_lock = threading.Lock()
         self._snd = threading.local()          # the senders' inputs at a fetch, and the ones a slot's re-check reuses
         self._slot_lock = threading.Lock()     # one slot check at a time: each answer is released or taken back once
-        self._challenges: dict[str, dict] = {}
+        self._challenges: dict[str, dict] = {}          # signed-in: ask, push
+        self._open_challenges: dict[str, dict] = {}     # anyone: register, login
         self._chal_lock = threading.Lock()
         self.core = core or CoreClient(cfg.core_url, cfg.core_bearer)
         self.push = push or Pusher(cfg, self.vapid)
@@ -488,20 +494,25 @@ class Gate:
         ceremony, where it is the WebAuthn challenge itself."""
         nonce = P.b64u(os.urandom(size))
         ts = int(self.clock() * 1000)
+        table = self._open_challenges if kind in OPEN_KINDS else self._challenges
         with self._chal_lock:
             now = self.clock()
-            for k in [k for k, c in self._challenges.items() if c["exp"] < now]:
-                del self._challenges[k]
-            if len(self._challenges) > 100_000:
+            # oldest first (one TTL for all): the expired ones are at the front
+            while table and next(iter(table.values()))["exp"] < now:
+                del table[next(iter(table))]
+            if table is self._open_challenges:
+                while len(table) >= OPEN_CHALLENGES:
+                    del table[next(iter(table))]
+            elif len(table) >= SIGNED_IN_CHALLENGES:
                 raise Refuse("busy")
-            self._challenges[nonce] = {"kind": kind, "ts": ts, "exp": now + CHALLENGE_TTL_S, **bind}
+            table[nonce] = {"kind": kind, "ts": ts, "exp": now + CHALLENGE_TTL_S, **bind}
         return {"nonce": nonce, "ts": ts}
 
     def take_challenge(self, nonce, kind: str) -> dict | None:
         if not isinstance(nonce, str):
             return None
         with self._chal_lock:
-            c = self._challenges.pop(nonce, None)
+            c = (self._open_challenges if kind in OPEN_KINDS else self._challenges).pop(nonce, None)
         if c is None or c["kind"] != kind or c["exp"] < self.clock():
             return None
         return c
@@ -1596,7 +1607,11 @@ class Handler(BaseHTTPRequestHandler):
             if not g.rate_ok(sess):
                 self._send(429, {"error": "rate"})
                 return 429
-            c = g.challenge("ask" if route == "/v1/asks/options" else "push", session=sess["id"])
+            try:
+                c = g.challenge("ask" if route == "/v1/asks/options" else "push", session=sess["id"])
+            except Refuse as r:
+                self._send(ERRORS.get(r.why, 400), {"error": r.why if r.why in ERRORS else "refused"})
+                return ERRORS.get(r.why, 400)
             self._send(200, {"gate_nonce": c["nonce"], "ts": c["ts"]})
             return 200
         if route == "/v1/asks":

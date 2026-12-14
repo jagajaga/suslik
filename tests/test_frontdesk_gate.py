@@ -668,6 +668,34 @@ def test_the_holding_reply_comes_after_two_to_three_seconds_whatever_happens(w, 
     assert all(G.HOLD_S <= t < G.HOLD_S + G.JITTER_S + 0.5 for t in times), times
 
 
+def test_strangers_starting_sign_ins_never_lock_out_signed_in_askers(w, srv, monkeypatch):
+    """Anyone may ask for a sign-in challenge. A flood of them only pushes the oldest out of their own table: the
+    newest still signs in, and a signed-in asker's ask and subscription challenges are untouched (review P7)."""
+    monkeypatch.setattr(G, "OPEN_CHALLENGES", 50)
+    auth, sess, cookie = w.register()
+    first = w.gate.challenge("login", size=32)["nonce"]
+    for _ in range(60):
+        st, _, doc = srv.call("POST", "/v1/webauthn/login/options", {"x": 1})
+        assert st == 200
+    assert len(w.gate._open_challenges) == 50 and first not in w.gate._open_challenges
+    assert w.gate.take_challenge(first, "login") is None                      # the oldest went first
+    x = auth.assert_(P.unb64u(doc["nonce"]))                                  # the newest still works
+    assert w.gate.login({"id": x["cred"], "nonce": doc["nonce"], **x})[1] == "as_dana"
+    st, _, c = srv.call("POST", "/v1/asks/options", {"x": 1}, cookie=cookie)
+    assert st == 200 and c["gate_nonce"] in w.gate._challenges
+
+
+def test_a_full_table_of_signed_in_challenges_answers_busy(w, srv, monkeypatch):
+    """Only sessions fill it, each within RATE_MAX; were it full, the asker still gets an answer: 503 `busy`."""
+    monkeypatch.setattr(G, "SIGNED_IN_CHALLENGES", 3)
+    _, sess, cookie = w.register()
+    got = [srv.call("POST", "/v1/asks/options", {"x": 1}, cookie=cookie)[0] for _ in range(4)]
+    assert got == [200, 200, 200, 503]
+    assert srv.call("POST", "/v1/asks/options", {"x": 1}, cookie=cookie)[2] == {"error": "busy"}
+    w.clock.t += G.CHALLENGE_TTL_S + 1                                         # expired ones leave
+    assert srv.call("POST", "/v1/asks/options", {"x": 1}, cookie=cookie)[0] == 200
+
+
 def test_the_approvers_doc_is_for_signed_in_askers_only(w, srv):
     """The doc names the owner and carries his chain: a stranger, or a cookie no session has, gets the same 404 (status,
     body and headers) as any unknown path, and the doc comes only with a session (CIRCLES.md §7.1 step 1)."""
