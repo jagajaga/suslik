@@ -232,8 +232,9 @@ Both apps sign in to a Suslik gateway, have the same features or say why not (`s
   Android app). The Mac app's CI runs on the project's Mac builder (labels `suslik-light`, `suslik-pr`, `suslik-main`). No
   GitHub-hosted runners while the repositories are private, and no self-hosted job runs for a fork's
   pull request (`scripts/check_workflows.py`).
-- **One check.** A pull request waits for one required check, **CI verdict**, which passes when
-  every job that ran passed. `scripts/ci-changes.py` picks the jobs from the files a change touches.
+- **One check.** A pull request waits for one required check, **CI verdict**, the full tier (run on
+  ready for review or the label `full-ci`), which passes when every job that ran passed; a push to
+  it runs the fast tier only (**fast verdict**: lint, guards, the unit tests of the changed paths). `scripts/ci-changes.py` picks the jobs from the files a change touches.
 - **Isolation on shared runners.** Each job keeps its buildx builder, virtualenv, pip cache,
   Playwright browsers, elan and zbar in its own `RUNNER_TEMP`, never in the runners' shared home;
   `tests/test_workflows.py` and `tests/test_ci_containers.py` fail when a workflow does otherwise.

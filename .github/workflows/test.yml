@@ -10,9 +10,9 @@
 # that read its docs, in one job), the suslik/ suites (suslik.yml), `make compose`, `make go`, the landing page
 # (site), the setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and
 # scan of each changed image.
-# A push to main runs all of it but the images and the setup page, which it runs only when its own diff changed the
-# page's inputs (and then pictures the screens that diff draws): the browsers suite is the longest job, and the box
-# runs two at a time. The nightly run runs the page whole, pictures every screen, and stops and starts again
+# A push to main runs all of it but the images and the setup page, which it runs only when its diff (since the
+# branch's last passing push run) changed the page's inputs (and then pictures the screens that diff draws): the
+# browsers suite is the longest job, and the box runs two at a time. The nightly run runs the page whole, pictures every screen, and stops and starts again
 # whenever a pull request's run waits for a slot (setup.yml). images.yml builds and scans the images on main,
 # nightly and on tags, for both architectures.
 #
@@ -21,13 +21,24 @@
 # Docker daemon is shared: jobs name their containers by run and prune nothing, and every job keeps
 # its tools and caches in its own RUNNER_TEMP (tests/test_workflows.py, tests/test_ci_containers.py). Each job
 # carries the owner guard: this repository's branches only, never a fork's pull request
-# (scripts/check_workflows.py).
+# (scripts/check_workflows.py). Four short jobs of every run, a minute or two each (what changed, lint,
+# gitleaks on the new commits, the verdict) run on three runners of their own (label suslik-quick), so a run's
+# plan and its verdict never queue behind the pool's long jobs: on 14 Dec those two waited 5.7 minutes of a pull
+# request's critical path at the median and 19.1 at p90, with every runner of the pool busy.
 name: test
 
 on:
   push:
     branches: [main, experimental]
+  # Two tiers (owner, 14 Dec 2026). A push to a pull request (opened, synchronize, reopened) runs the fast tier:
+  # what changed, lint, the guards, gitleaks and the unit tests of the paths the push changed, on the quick
+  # runners; its check is "fast verdict". The full tier, everything the change needs (check "CI verdict"), runs
+  # when the pull request is marked ready for review or given the label full-ci, and on every push to main and
+  # experimental, the nightly run and a manual run. A push to the pull request takes the label off again, so a
+  # "CI verdict" is always the full verdict of the head it ran on; a pull request merges on a green "CI verdict"
+  # of its head (gh pr merge --match-head-commit). Any other label starts no run.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
     inputs:
       # Plans the run like a pull request against this base (scripts/ci-changes.py), images included:
@@ -42,11 +53,15 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels the run of the one before; main runs every commit. The nightly run has
-# a group of its own: in main's it would hold the pushes after it queued until it ends.
+# A new push cancels the run of the one before, on a pull request and on main and experimental alike: the newer
+# run checks everything since the branch's last passing push run (scripts/ci-push-base.sh), so no commit goes
+# unchecked. (Until 14 Dec main ran every commit, and two full runs stacked behind each other held the box's
+# runners while pull requests waited.) The nightly run has a group of its own, never cancelled: in main's it
+# would hold the pushes after it queued until it ends.
+# A label other than full-ci starts a run that does nothing: a group of its own, so it cancels no run.
 concurrency:
-  group: test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 # setup-python's builds find their libpython only under GitHub's path (their rpath): a tool's own
 # python3 child (a test's fake CLI, with a clean environment) fails anywhere else.
@@ -60,10 +75,15 @@ env:
 jobs:
   changes:
     name: what changed, what to run
-    runs-on: [self-hosted, suslik-linux]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     timeout-minutes: 15         # 5 normally; a cold pull of the heal image may take longer
+    permissions:
+      contents: read
+      actions: read             # scripts/ci-push-base.sh: the branch's last passing push run
+      pull-requests: write      # a push to a pull request takes its label full-ci off
     outputs:
+      tier: ${{ steps.tier.outputs.tier }}
       pythons: ${{ steps.plan.outputs.pythons }}
       shards: ${{ steps.plan.outputs.shards }}
       pytests: ${{ steps.plan.outputs.pytests }}
@@ -92,18 +112,45 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0          # the diff against the pull request's base
+      # fast: a push to a pull request; full: everything else (see "on" above)
+      - id: tier
+        env:
+          ACTION: ${{ github.event.action }}
+          HAS_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tier=full
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            case "$ACTION" in
+              ready_for_review|labeled) ;;
+              synchronize) tier=fast ;;
+              *) [ "$HAS_FULL" = true ] || tier=fast ;;
+            esac
+          fi
+          if [ "$ACTION" = synchronize ] && [ "$HAS_FULL" = true ]; then
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR/labels/full-ci" >/dev/null || true
+            echo "A push took the label full-ci off: label the pull request again for its full verdict." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "tier=$tier" | tee -a "$GITHUB_OUTPUT"
       - id: plan
         env:
+          TIER: ${{ steps.tier.outputs.tier }}
+          FAST_SINCE: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
           BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
           PUSH_BASE: ${{ github.event_name == 'push' && github.event.before || '' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then PUSH_BASE="$(scripts/ci-push-base.sh "$PUSH_BASE")"; fi
           python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --push-base "$PUSH_BASE" \
+            --tier "$TIER" --fast-since "$FAST_SINCE" --pr-head "$PR_HEAD" \
             --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
 
   lint:
     name: lint (pins, ruff, shellcheck, actionlint)
-    runs-on: [self-hosted, suslik-linux]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,9 +182,12 @@ jobs:
   # The publish guards, on every change: they need gitleaks, not a graph.
   guard:
     name: publish guards (gitleaks on the exported tree, pins, licences)
-    runs-on: [self-hosted, suslik-linux]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read             # scripts/ci-push-base.sh: the branch's last passing push run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -172,7 +222,10 @@ jobs:
         env:
           SHRINK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python -m pytest -q -p no:cacheprovider tests/test_extension_standard.py -k shrink
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then SHRINK_BASE="$(scripts/ci-push-base.sh "$SHRINK_BASE")"; export SHRINK_BASE; fi
+          python -m pytest -q -p no:cacheprovider tests/test_extension_standard.py -k shrink
       - name: make guard (public-tree export with its gitleaks scan, pins, licences)
         run: make guard
         env:
@@ -233,7 +286,8 @@ jobs:
   unit:
     name: unit tests (python ${{ matrix.python }}, shard ${{ matrix.shard }})
     needs: changes
-    runs-on: [self-hosted, suslik-linux]
+    # the fast tier's on the quick runners, the full tier's on the pool
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:
@@ -335,9 +389,12 @@ jobs:
   # secret committed and removed again in the same branch still fails (history is kept now).
   history:
     name: secrets in the new commits (gitleaks)
-    runs-on: [self-hosted, suslik-linux]
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read             # scripts/ci-push-base.sh: the branch's last passing push run
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -346,7 +403,9 @@ jobs:
       - name: gitleaks on the new commits
         env:
           BASE: ${{ github.event.pull_request.base.sha || inputs.base || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then BASE="$(scripts/ci-push-base.sh "$BASE")"; fi
           # A new branch (no "before") or an unknown base: only the last commit (the tree scan covers the rest).
           if [ -n "$BASE" ] && ! echo "$BASE" | grep -q '^0*$' && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             range="$BASE..HEAD"
@@ -640,11 +699,14 @@ jobs:
         run: scripts/ci-images.sh remove "scan/$NAME:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   # The one check a merge waits for: every job that ran passed, and the ones every change needs ran.
+  # One verdict job, named for its tier: "fast verdict" on a fast-tier run, "CI verdict" on a full one. A fast run
+  # has no job named "CI verdict" at all, not even a skipped one: a skipped required check counts as passed, and
+  # "CI verdict" is the one a merge needs. (Nor has a run started by another label, whose verdict is skipped.)
   verdict:
-    name: CI verdict
-    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always()
+    name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (needs.changes.outputs.tier == 'fast' && 'fast verdict') || 'CI verdict' }}
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     needs: [changes, lint, guard, harness, history, unit, compose, go, go-proof, site, suslik, setup, install, image]
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     timeout-minutes: 5
     steps:
       - name: Every job that ran passed
