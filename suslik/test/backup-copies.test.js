@@ -22,7 +22,6 @@ import { shapeOverview, shapeCopy } from '../src/extensions.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 
 const SECRET = Buffer.from('12345678901234567890');
-const step = () => Math.floor(Date.now() / 30_000);
 const TOKEN = 'c'.repeat(64);
 const CODE = 'invented-oauth-code-77';
 const STATE = 'Invented_State-1234';
@@ -87,14 +86,19 @@ async function setup (opts = {}) {
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex') });
   const db = openDb(':memory:');
   const store = new Store(db);
-  const auth = new Auth({ db, config });
+  // One instant for the whole setup: the codes below and the server's check of them read the same clock. Read from the
+  // wall clock at each use, a 30 s step could pass between taking the first code and its sign-in on a busy CI box, and
+  // the server's window (its step and one either side) had moved past it: 401, "Wrong password or code" (main, 14 Dec,
+  // run 49265603346, at load 180).
+  const now = Date.now();
+  const auth = new Auth({ db, config, clock: () => now });
   auth.setPassword('owner password 123');
   auth.setTotpSecret(SECRET);
   const panel = new LocalPanel({ client, auth, dataDir: dir, log: (l) => logs.push(l) });
   const secrets = new Secrets({ panel, waitMs: 50, pollMs: 5, sleep: async () => {}, notify, log: (l) => logs.push(l), forget: () => 'x', applyConnector: (op, args) => connectorOp(client, op, args) });
   const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
   const app = buildServer({ config, auth, bridge, store, secrets, connect, requestLog: (line) => logs.push(line) });
-  let code = step() - 2;         // three uses, each its own code within the accepted window
+  let code = Math.floor(now / 30_000) - 2;   // three uses, each its own code within the window: step - 1, step, step + 1
   const login = async (deviceName) => {
     code += 1;          // each sign-in spends its own authenticator code
     const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, code), deviceName } });
@@ -104,6 +108,11 @@ async function setup (opts = {}) {
   };
   const phone = await login('Pixel 9');
   const laptop = await login('MacBook');
+  // The frozen clock lets no other code in: one outside its window and the one just spent are refused.
+  for (const stale of [Math.floor(now / 30_000) + 3, code]) {   // ahead of the window, so only the window refuses it
+    const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, stale), deviceName: 'X' } });
+    assert.equal(r.statusCode, 401, `code of step ${stale} refused`);
+  }
   const call = (method, u, payload, who = phone, headers = {}) => app.inject({ method, url: u, headers: { authorization: who.authorization, ...headers }, ...(payload !== undefined ? { payload } : {}) });
   const key = new DeviceKey();
   code += 1;

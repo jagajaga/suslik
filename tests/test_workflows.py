@@ -268,11 +268,37 @@ def test_no_other_workflow_can_push_an_image_or_write_packages():
     assert exp["uses"] == "./.github/workflows/images.yml" and exp["with"]["release"] == "exp-${{ github.run_number }}"
 
 
+# GitHub fires this repository's schedules hours late or not at all (none on 14 Dec 2026), so a green push to main
+# starts the sync too, once main's oldest commit that experimental lacks has waited MIN_LAG_HOURS: about one merge
+# (and one full test run of it) a day, not one per push.
+@pytest.mark.parametrize("oldest_hours_ago, action", [(21, "sync"), (1, "none"), (None, "none")])
+def test_a_green_push_to_main_syncs_experimental_once_main_has_waited(tmp_path, oldest_hours_ago, action):
+    import datetime
+    wf = _load("experimental.yml")
+    step = wf["jobs"]["plan"]["steps"][0]
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    oldest = "" if oldest_hours_ago is None else (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=oldest_hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (bindir / "gh").write_text(f"#!/bin/sh\ncase \"$*\" in *compare/experimental...main*) echo '{oldest}';; *) exit 1;; esac\n")
+    (bindir / "gh").chmod(0o755)
+    out, summary = tmp_path / "out", tmp_path / "summary"
+    env = {"PATH": f"{bindir}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary),
+           "GITHUB_REPOSITORY": "o/r", "EVENT": "workflow_run", "RUN_BRANCH": "main", "RUN_EVENT": "push",
+           "RUN_RESULT": "success", "RUN_REPO": "o/r", "RUN_SHA": "a" * 40, "MIN_LAG_HOURS": step["env"]["MIN_LAG_HOURS"]}
+    subprocess.run(["bash", "-c", step["run"]], env=env, check=True)
+    assert f"action={action}\n" in out.read_text()
+    assert step["env"]["MIN_LAG_HOURS"] == "20"
+    # main's runs wait in a group of their own: one waiting run per group, and theirs must never cancel a waiting build
+    group = wf["concurrency"]["group"]
+    assert group.startswith("experimental${{") and "head_branch == 'main' && '-after-main'" in group
+
+
 def test_experimental_follows_main_only_through_a_green_merge_and_publishes_only_exp_pre_releases():
     wf, text = _load("experimental.yml"), _text("experimental.yml")
     jobs = wf["jobs"]
     assert wf["on"]["workflow_run"] == {"workflows": ["test"], "types": ["completed"],
-                                        "branches": ["experimental", "experimental-sync"]}
+                                        "branches": ["experimental", "experimental-sync", "main"]}
     plan = jobs["plan"]["steps"][0]["run"]
     # only this repository's own green runs; a push to experimental builds, the tested merge advances
     assert '[ "$RUN_REPO" = "$GITHUB_REPOSITORY" ] && [ "$RUN_RESULT" = success ]' in plan
@@ -919,7 +945,7 @@ def test_the_telegram_tools_are_reused_only_from_the_same_sources():
     assert "grep -E '^FROM --platform=.BUILDPLATFORM golang:' telegram-backup/Dockerfile" in key
     restore = next(s for s in steps if s.get("id") == "cache")
     assert restore["uses"].startswith("actions/cache/restore@") and restore["if"] == "inputs.upstream"
-    assert restore["with"] == {"path": "${{ runner.temp }}/telegram-tools-cache", "key": "${{ steps.key.outputs.key }}"}
+    assert restore["with"] == {"path": ".ci-cache/telegram-tools", "key": "${{ steps.key.outputs.key }}"}
     build = _step(wf, "Build the Telegram backup's Go tools (both architectures, reproducibly)")
     assert build["if"] == "steps.cache.outputs.cache-hit != 'true'"
     assert "sha256sum -- *-linux-* > SHA256SUMS" in build["run"]
@@ -1102,3 +1128,123 @@ def test_no_two_jobs_of_one_run_upload_an_artifact_of_the_same_name():
     sys.path.insert(0, os.path.join(ROOT, "scripts"))
     import pins
     assert "reused" not in {i["name"] for i in pins.build_matrix(ROOT)}
+
+
+# `make go` (12 minutes) ran on every change to CI's own files, and passed 20 minutes on a busy box for a pull request
+# that changed no Go (#128). It runs once per set of inputs: main keeps a mark per key, any run finds it and skips; the
+# key covers everything `make go` reads, and the nightly run always runs it.
+# `make go` on pull requests and main is quick: verify, vet, tests and one amd64 build in the same container. The full
+# proof (both architectures, built twice offline from a cold cache: 8 minutes quiet, past the go job's 20 on a busy box,
+# 14 Dec) runs nightly and for a release only, and the nightly one keeps its tools where the release's tools job finds
+# them for the same sources. It must not quietly leave the nightly run, nor come back to pull requests.
+# GitHub fires this repository's schedules hours late or not at all (none on 14 Dec 2026), so no release may rest on the
+# nightly proof having run. A release publishes the Go tools only from its own tools job, and that job either runs the
+# full proof (release-build.sh: both architectures, built twice, the same bytes or it fails) or reuses tools kept under
+# a key of exactly the proof's inputs, and they are kept only by a step after the proof passed in the same job.
+def test_a_release_publishes_only_go_tools_proven_for_their_inputs():
+    wf = _load("release-draft.yml")
+    jobs = wf["jobs"]
+    assets = jobs["assets"]
+    assert "tools" in assets["needs"] and "needs.tools.result == 'success'" in assets["if"]
+    steps = jobs["tools"]["steps"]
+    key = next(st for st in steps if st.get("id") == "key")["run"]
+    # the key is what release-build.sh reads: the tools' tree (their sources and the script) and the golang image
+    assert "$(git rev-parse HEAD:telegram-backup/tools)" in key and "^FROM --platform=.BUILDPLATFORM golang:" in key
+    with open(os.path.join(ROOT, "telegram-backup", "tools", "release-build.sh"), encoding="utf-8") as f:
+        rb = f.read()
+    assert "set -euo pipefail" in rb and '"$HERE/../Dockerfile"' in rb
+    assert 'cmp /tmp/1.sum /tmp/2.sum || { echo "release-build.sh: two builds gave different bytes" >&2; exit 1; }' in rb
+    restore = next(st for st in steps if st.get("id") == "cache")
+    build = next(st for st in steps if "release-build.sh" in st.get("run", ""))
+    assert build["if"] == "steps.cache.outputs.cache-hit != 'true'" and "continue-on-error" not in build
+    reused = next(st for st in steps if st.get("if") == "steps.cache.outputs.cache-hit == 'true'" and "run" in st)
+    assert "sha256sum -c SHA256SUMS" in reused["run"]
+    hand = next(st for st in steps if str(st.get("uses", "")).startswith("actions/upload-artifact@"))
+    assert hand["with"]["name"] == "release-telegram-tools" and "if" not in hand
+    # the artifact holds only what the build step wrote or the checked reuse copied: nothing else writes there
+    writers = [st.get("name") for st in steps if "telegram-tools" in st.get("run", "") and "$RUNNER_TEMP" in st.get("run", "")]
+    assert set(writers) == {build["name"], reused["name"]}, writers
+    # every keeper of these tools, in any workflow, saves them after release-build.sh passed in its job, under the key
+    # this release restores
+    keepers = []
+    for name in sorted(os.listdir(WF)):
+        if not name.endswith(".yml"):
+            continue
+        for job, spec in _load(name)["jobs"].items():
+            st = spec.get("steps", [])
+            for i, s in enumerate(st):
+                if str(s.get("uses", "")).startswith("actions/cache/save@") and s["with"]["path"] == restore["with"]["path"]:
+                    keepers.append((name, job))
+                    before = [b for b in st[:i] if "release-build.sh" in b.get("run", "")]
+                    assert before and "always()" not in str(s.get("if", "")) and "continue-on-error" not in s, (name, job)
+                    assert all("continue-on-error" not in b for b in before), (name, job)
+                    assert s["with"]["key"] == restore["with"]["key"], (name, job)
+                    keyrun = next(b for b in st if b.get("id") == "key")["run"]
+                    assert keyrun == key, (name, job)
+    assert sorted(keepers) == [("release-draft.yml", "tools"), ("test.yml", "go-proof")], keepers
+
+
+def test_the_full_go_proof_runs_nightly_and_for_a_release_and_not_on_pull_requests():
+    with open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8") as f:
+        dev = f.read()
+    go = re.search(r"^cmd_go\(\) \{$\n(.*?)^\}$", dev, re.S | re.M).group(1)
+    assert "release-build.sh" not in go and "arm64" not in go and "GOARCH=amd64 go build -o /dev/null ." in go
+    assert go.count("docker run") == 1                      # the build reuses what vet and the tests compiled
+    proof = re.search(r"^cmd_go_proof\(\) \{$\n(.*?)^\}$", dev, re.S | re.M).group(1)
+    assert 'telegram-backup/tools/release-build.sh "$out"' in proof and "go-proof) cmd_go_proof ;;" in dev
+    with open(os.path.join(ROOT, "telegram-backup", "tools", "release-build.sh"), encoding="utf-8") as f:
+        rb = f.read()
+    assert "for run in 1 2; do" in rb and "for arch in amd64 arm64; do" in rb and "GOPROXY=off" in rb
+    assert "cmp /tmp/1.sum /tmp/2.sum" in rb
+    # who runs the full proof: the nightly job and the release's tools job, nothing else
+    proof_run = re.compile(r"release-build\.sh|\bmake go-proof\b|scripts/dev go-proof")
+    runs = {(n, j) for n in sorted(os.listdir(WF)) if n.endswith(".yml")
+            for j, spec in _load(n)["jobs"].items() if any(proof_run.search(st.get("run", "")) for st in spec.get("steps", []))}
+    assert runs == {("test.yml", "go-proof"), ("release-draft.yml", "tools")}, runs
+    jobs = _load("test.yml")["jobs"]
+    nightly = jobs["go-proof"]
+    assert nightly["if"] == GUARD + " && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.base == ''))"
+    assert nightly["timeout-minutes"] >= 30 and "go-proof" in jobs["verdict"]["needs"]
+    assert "\n  schedule:\n" in _text("test.yml")
+    steps = nightly["steps"]
+    build = next(st for st in steps if "release-build.sh" in st.get("run", ""))
+    assert "if" not in build                                 # every night, whatever is kept already
+    assert "sha256sum -- *-linux-* > SHA256SUMS" in build["run"]
+    # kept under the very key and path the release's tools job restores
+    tools = _load("release-draft.yml")["jobs"]["tools"]["steps"]
+    assert next(st for st in steps if st.get("id") == "key")["run"] == next(st for st in tools if st.get("id") == "key")["run"]
+    restore = next(st for st in tools if st.get("id") == "cache")
+    save = next(st for st in steps if str(st.get("uses", "")).startswith("actions/cache/save@"))
+    assert save["with"] == restore["with"] and steps.index(build) < steps.index(save)
+    kept = next(st for st in steps if st.get("id") == "kept")
+    assert kept["with"] == {**restore["with"], "lookup-only": True} and save["if"] == "github.event_name != 'pull_request' && steps.kept.outputs.cache-hit != 'true'"
+    # a cache's version is a hash of its path as written: under runner.temp (a path of each runner's own) it was
+    # found only on the runner that kept it, so what one job keeps for another lives in the workspace
+    for st in steps + tools + jobs["go"]["steps"]:
+        if str(st.get("uses", "")).startswith(("actions/cache@", "actions/cache/restore@", "actions/cache/save@")):
+            assert "runner.temp" not in st["with"]["path"] and not st["with"]["path"].startswith("/"), st
+
+
+def test_the_go_check_runs_once_for_the_same_inputs():
+    steps = _load("test.yml")["jobs"]["go"]["steps"]
+    key = next(s for s in steps if s.get("id") == "key")["run"]
+    for read in ("git rev-parse HEAD:telegram-backup/tools", "sed -n '/^cmd_go() {$/,/^}$/p' scripts/dev",
+                 "grep -E '^GO_IMAGE=' scripts/dev", "grep -E '^go:' Makefile",
+                 "grep -E '^FROM --platform=.BUILDPLATFORM golang:' telegram-backup/Dockerfile"):
+        assert read in key, read
+    checked = next(s for s in steps if s.get("id") == "checked")
+    assert checked["uses"].startswith("actions/cache/restore@") and checked["if"] == "github.event_name != 'schedule'"
+    assert checked["with"] == {"path": ".ci-marks/go-checked", "key": "${{ steps.key.outputs.key }}", "lookup-only": True}
+    run = next(s for s in steps if s.get("run") == "make go")
+    assert run["if"] == "steps.checked.outputs.cache-hit != 'true'"
+    save = next(s for s in steps if str(s.get("uses", "")).startswith("actions/cache/save@"))
+    assert save["with"] == {"path": ".ci-marks/go-checked", "key": "${{ steps.key.outputs.key }}"}
+    assert save["if"].startswith("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'")
+    assert steps.index(run) < steps.index(save)          # only after `make go` passed in this job
+    # the function the key reads is the whole of cmd_go: it begins and ends where the sed range says
+    with open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8") as f:
+        dev = f.read()
+    body = re.search(r"^cmd_go\(\) \{$\n(.*?)^\}$", dev, re.S | re.M)
+    assert body and "go vet" in body.group(1) and "\n}\n" not in body.group(1)
+    with open(os.path.join(ROOT, "telegram-backup", "tools", "release-build.sh"), encoding="utf-8") as f:
+        assert "$HERE/../Dockerfile" in f.read()          # the golang image it builds with: in the key above
