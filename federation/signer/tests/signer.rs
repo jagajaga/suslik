@@ -4,8 +4,8 @@
 use ed25519_dalek::{Signer as _, SigningKey};
 use fed_signer::{Config, Signer};
 use serde_json::{json, Value};
-use std::path::PathBuf;
-use suslik_fedproto::approval::leaf_hash;
+use std::path::{Path, PathBuf};
+use suslik_fedproto::approval::{leaf_hash, testsign, CHAINS};
 use suslik_fedproto::chains::testchains::Writer;
 use suslik_fedproto::crypto::{b64, ed25519_verify, h, root_fingerprint, testkeys, unb64};
 use suslik_fedproto::dcbor;
@@ -186,23 +186,40 @@ fn answer_decision(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str
 }
 
 fn answer_decision_to(k: &mut Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: Value) -> (Value, Value) {
+    let (sender, page, verdict) = answer_leaves(k, ask, answer, verdict_class, to, |_, _, _| ());
+    (decide(k, sender, page), verdict)
+}
+
+/// The sender and page leaves and draft-check's verdict for an answer. `tweak` may change the page, the sender leaf
+/// or the verdict object first; the sender's `page_leaf` and `check` then name them unless it set those itself.
+fn answer_leaves(k: &Kit, ask: &Frame, answer: &Frame, verdict_class: &str, to: Value,
+                 tweak: impl FnOnce(&mut Value, &mut Value, &mut Value)) -> (Value, Value, Value) {
     let body_sha = hex::encode(h(&[&dcbor::encode(&answer.body).unwrap()]));
     let ask_sha = hex::encode(h(&[&ask.encode()]));
-    let vobj = json!({"v": 1, "k": "verdict", "body_sha256": body_sha, "class": verdict_class, "detail": "", "at": 1});
+    let mut vobj = json!({"v": 1, "k": "verdict", "body_sha256": body_sha, "class": verdict_class, "detail": "", "at": 1});
+    let mut page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask_sha256": ask_sha, "body_sha256": body_sha,
+                          "to": to, "heads_approvers": k.w.heads["approvers"]});
+    let mut sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
+                            "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
+                            "preview_sha256": body_sha, "body": answer.body});
+    tweak(&mut page, &mut sender, &mut vobj);
     let venc = dcbor::encode(&vobj).unwrap();
+    if sender.get("page_leaf").is_none() {
+        sender["page_leaf"] = json!(hex::encode(leaf_hash(&page).unwrap()));
+    }
+    if sender.get("check").is_none() {
+        sender["check"] = json!(hex::encode(h(&[&venc])));
+    }
     let mut vmsg = b"suslik-draft-check-verdict-v1".to_vec();
     vmsg.extend_from_slice(&h(&[&venc]));
     let verdict = json!({"obj": vobj, "sig": b64(&testkeys::sign(&k.draft_check, &vmsg)), "by": "draft-check"});
-    let page = json!({"t": "decision.page", "salt": b64(&[1; 16]), "ask_sha256": ask_sha, "body_sha256": body_sha,
-                      "to": to, "heads_approvers": k.w.heads["approvers"]});
-    let sender = json!({"t": "decision.sender", "salt": b64(&[2; 16]), "ask": "ak_1", "ask_sha256": ask_sha, "do": "send",
-                        "kind": "owner", "card_sha256": "00".repeat(32), "to": to, "body_sha256": body_sha,
-                        "preview_sha256": body_sha, "page_leaf": hex::encode(leaf_hash(&page).unwrap()),
-                        "body": answer.body, "check": hex::encode(h(&[&venc]))});
+    (sender, page, verdict)
+}
+
+/// The decision, as desk-core's outbound item carries it.
+fn decide(k: &mut Kit, sender: Value, page: Value) -> Value {
     let w = k.w.sign_leaves("asks.decide", &[sender, page]);
-    // as desk-core's outbound item carries it
-    let d = json!({"env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]});
-    (d, verdict)
+    json!({"env": w["env"], "sender": w["leaves"][0], "page": w["leaves"][1], "sig": w["sig"]})
 }
 
 fn answer_req(k: &Kit, group: &[u8], answer: &Frame, d: (Value, Value), ask: &Frame) -> Value {
@@ -329,4 +346,359 @@ fn a_device_gets_the_one_revocation_wrapped_to_the_key_it_signed_for() {
     assert!(refused(k.s.handle(&json!({"op": "revocation", "approval": a}))).contains("already used"));
     let other = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
     assert!(refused(k.s.handle(&json!({"op": "revocation", "approval": other}))).contains("peer.revocation"));
+}
+
+fn cfg(dir: &Path) -> Config {
+    Config { key_dir: dir.join("key"), circles_dir: dir.join("circles"), endpoint: EP.into(), sealed_dir: None }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+const HOUR_MS: i64 = 3600 * 1000;
+const DAY_S: u64 = 24 * 3600;
+
+/// An approval the owner's device signed at `ts` (ms) against the current heads; `id` replaces the envelope's id.
+fn approval_at(k: &Kit, op: &str, body: Value, ts: i64, id: Option<&str>) -> Value {
+    let hs = CHAINS.map(|c| k.w.heads[c].clone());
+    let mut env = testsign::env(&k.w.approver, op, [&hs[0], &hs[1], &hs[2], &hs[3]], ts, 1);
+    if let Some(id) = id {
+        env.insert("id".into(), json!(id));
+    }
+    testsign::sign(&k.w.approver, &env, &[testsign::change("changes", op, "pr_dana", 0, body)])
+}
+
+/// Change fed-signer's ledger on its volume, then start it again.
+fn edit_ledger(k: &mut Kit, f: impl FnOnce(&mut Value)) {
+    let p = k.dir.join("key/ledger.json");
+    let mut l: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    f(&mut l);
+    std::fs::write(&p, serde_json::to_vec(&l).unwrap()).unwrap();
+    k.s = Signer::open(cfg(&k.dir)).unwrap();
+}
+
+fn nonce_key(a: &Value) -> String {
+    format!("{}:{}", a["env"]["key"].as_str().unwrap(), a["env"]["nonce"].as_str().unwrap())
+}
+
+#[test]
+fn an_approval_counts_from_five_minutes_ahead_to_a_day_old() {
+    let mut k = kit();
+    let t = now_ms();
+    let inv = |k: &Kit, ts| approval_at(k, "peer.invite", json!({}), ts, None);
+    k.s.handle(&leaf_req(&[1; 32], inv(&k, t - 23 * HOUR_MS))).unwrap();
+    k.s.handle(&leaf_req(&[2; 32], inv(&k, t + 60_000))).unwrap();
+    assert!(refused(k.s.handle(&leaf_req(&[3; 32], inv(&k, t - 25 * HOUR_MS)))).contains("expired"));
+    assert!(refused(k.s.handle(&leaf_req(&[4; 32], inv(&k, t + 6 * 60_000)))).contains("future"));
+}
+
+#[test]
+fn a_used_approval_stays_used_across_restarts_for_two_days() {
+    let mut k = kit();
+    let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    k.s.handle(&leaf_req(&[1; 32], a.clone())).unwrap();
+    k.s = Signer::open(cfg(&k.dir)).unwrap();
+    assert!(refused(k.s.handle(&leaf_req(&[1; 32], a))).contains("already used"));
+    // a nonce used 47 hours ago is still remembered; one used 49 hours ago is forgotten
+    let b = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    let c = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    let t = now_ms();
+    edit_ledger(&mut k, |l| {
+        l["used"][nonce_key(&b)] = json!(t - 47 * HOUR_MS);
+        l["used"][nonce_key(&c)] = json!(t - 49 * HOUR_MS);
+    });
+    assert!(refused(k.s.handle(&leaf_req(&[2; 32], b))).contains("already used"));
+    k.s.handle(&leaf_req(&[3; 32], c)).unwrap();
+}
+
+#[test]
+fn a_root_key_that_cannot_be_read_is_never_replaced() {
+    let dir = std::env::temp_dir().join(format!("fed-signer-{}", rand::random::<u64>()));
+    let first = Signer::open(cfg(&dir)).unwrap().fp();
+    assert_eq!(Signer::open(cfg(&dir)).unwrap().fp(), first, "the same root on every start");
+    std::fs::remove_file(dir.join("key/root.key")).unwrap();
+    std::fs::create_dir_all(dir.join("key/root.key")).unwrap();
+    assert!(Signer::open(cfg(&dir)).is_err());
+    let made: Vec<_> = std::fs::read_dir(dir.join("key")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(made.iter().all(|n| n != "root.tmp"), "no fresh key was written: {made:?}");
+}
+
+#[test]
+fn a_leaf_certificate_may_run_exactly_thirty_days() {
+    let mut k = kit();
+    let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    let mut req = leaf_req(&[1; 32], a);
+    req["not_after"] = json!(now() + 30 * DAY_S);
+    k.s.handle(&req).unwrap();
+}
+
+#[test]
+fn one_approval_certifies_one_group() {
+    let mut k = kit();
+    let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    let id = a["env"]["id"].as_str().unwrap().to_owned();
+    k.s.handle(&leaf_req(&[1; 32], a)).unwrap();
+    // another envelope the owner signed under the same approval id: the same group again, never another
+    let same = approval_at(&k, "peer.invite", json!({}), now_ms(), Some(&id));
+    k.s.handle(&leaf_req(&[1; 32], same)).unwrap();
+    let other = approval_at(&k, "peer.invite", json!({}), now_ms(), Some(&id));
+    assert!(refused(k.s.handle(&leaf_req(&[2; 32], other))).contains("another group"));
+    // a group certified under one approval is not certified again under another, except by a rejoin
+    let g1 = b64(&[1; 32]);
+    let acc = k.w.approval("changes", "peer.accept", "pr_dana", json!({"group": g1}));
+    assert!(refused(k.s.handle(&leaf_req(&[1; 32], acc))).contains("already certified"));
+    let rej = k.w.approval("changes", "peer.rejoin", "pr_dana", json!({"group": g1}));
+    k.s.handle(&leaf_req(&[1; 32], rej)).unwrap();
+}
+
+#[test]
+fn a_renewal_comes_seven_days_after_the_last_certificate() {
+    let mut k = kit();
+    let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    k.s.handle(&leaf_req(&[1; 32], a)).unwrap();
+    let g = b64(&[1; 32]);
+    let t = now();
+    edit_ledger(&mut k, |l| l["groups"][&g]["issued"] = json!([t - 7 * DAY_S + 120]));
+    assert!(refused(k.s.handle(&leaf_req(&[1; 32], Value::Null))).contains("7 days"));
+    edit_ledger(&mut k, |l| l["groups"][&g]["issued"] = json!([t - 7 * DAY_S - 5]));
+    k.s.handle(&leaf_req(&[1; 32], Value::Null)).unwrap();
+    assert!(refused(k.s.handle(&leaf_req(&[1; 32], Value::Null))).contains("7 days"));
+}
+
+fn statement_body(group: &str, nonce: &str) -> Value {
+    json!({"group": group, "old_leaf": 1, "ts": now_ms(), "nonce": nonce})
+}
+
+#[test]
+fn only_an_approved_rejoin_lets_one_rejoin_statement_follow_within_ten_minutes() {
+    let mut k = kit();
+    let g = b64(&[1; 32]);
+    let rejoin = |g: &str, n: &str| json!({"op": "statement", "kind": "rejoin", "body": statement_body(g, n)});
+    // a certificate from an invite is not a rejoin
+    let a = k.w.approval("changes", "peer.invite", "pr_dana", json!({}));
+    k.s.handle(&leaf_req(&[1; 32], a)).unwrap();
+    assert!(refused(k.s.handle(&rejoin(&g, "n1"))).contains("no approved rejoin"));
+    let r = k.w.approval("changes", "peer.rejoin", "pr_dana", json!({"group": g}));
+    k.s.handle(&leaf_req(&[1; 32], r)).unwrap();
+    // it does not let any other statement through without an approval
+    let welcome = json!({"op": "statement", "kind": "welcome", "body": statement_body(&g, "n2")});
+    assert!(refused(k.s.handle(&welcome)).contains("approval"));
+    let out = k.s.handle(&rejoin(&g, "n3")).unwrap();
+    let msg = suslik_fedproto::labels::with_label("suslik-statement-rejoin-v1", &dcbor::encode(&out["statement"]).unwrap());
+    assert!(ed25519_verify(&k.s.root_pub(), &msg, &unb64(out["sig"].as_str().unwrap()).unwrap()));
+    assert!(refused(k.s.handle(&rejoin(&g, "n4"))).contains("no approved rejoin"), "once");
+    // and not after ten minutes
+    let r = k.w.approval("changes", "peer.rejoin", "pr_dana", json!({"group": g}));
+    k.s.handle(&leaf_req(&[1; 32], r)).unwrap();
+    let t = now();
+    edit_ledger(&mut k, |l| l["groups"][&g]["rejoin_at"] = json!(t - 700));
+    assert!(refused(k.s.handle(&rejoin(&g, "n5"))).contains("no approved rejoin"));
+    let r = k.w.approval("changes", "peer.rejoin", "pr_dana", json!({"group": g}));
+    k.s.handle(&leaf_req(&[1; 32], r)).unwrap();
+    edit_ledger(&mut k, |l| l["groups"][&g]["rejoin_at"] = json!(t - 500));
+    k.s.handle(&rejoin(&g, "n6")).unwrap();
+}
+
+#[test]
+fn every_statement_kind_is_signed_under_its_own_approval() {
+    let mut k = kit();
+    let ep2 = "https://fed2.alex.example/federation/v1";
+    let g = b64(&[1; 32]);
+    for (kind, op, approved, label) in [
+        ("endpoint.moved", "peer.endpoint", json!({"endpoint": ep2}), "suslik-statement-endpoint-moved-v1"),
+        ("welcome", "peer.add", json!({"group": g}), "suslik-statement-welcome-v1"),
+        ("keypackage.request", "peer.add", json!({"group": g}), "suslik-statement-keypackage-request-v1"),
+    ] {
+        let a = k.w.approval("changes", op, "pr_dana", approved.clone());
+        let mut body = approved.clone();
+        body["ts"] = json!(now_ms());
+        body["nonce"] = json!(kind);
+        let out = k.s.handle(&json!({"op": "statement", "kind": kind, "approval": a, "body": body})).unwrap();
+        let msg = suslik_fedproto::labels::with_label(label, &dcbor::encode(&out["statement"]).unwrap());
+        assert!(ed25519_verify(&k.s.root_pub(), &msg, &unb64(out["sig"].as_str().unwrap()).unwrap()), "{kind}");
+        // another op's approval does not do
+        let wrong = k.w.approval("changes", "peer.rejoin", "pr_dana", approved);
+        assert!(refused(k.s.handle(&json!({"op": "statement", "kind": kind, "approval": wrong, "body": body}))).contains("approval is for"));
+    }
+}
+
+#[test]
+fn a_statement_is_fresh_and_has_a_nonce() {
+    let mut k = kit();
+    let g = b64(&[1; 32]);
+    let t = now_ms();
+    for (ts, nonce, ok) in [(t - 5 * 60_000, Some("a"), true), (t + 5 * 60_000, Some("b"), true), (t - 11 * 60_000, Some("c"), false),
+                            (t + 11 * 60_000, Some("d"), false), (t, None, false)] {
+        let a = k.w.approval("changes", "peer.add", "pr_dana", json!({"group": g}));
+        let mut body = json!({"group": g, "ts": ts});
+        if let Some(n) = nonce {
+            body["nonce"] = json!(n);
+        }
+        let r = k.s.handle(&json!({"op": "statement", "kind": "welcome", "approval": a, "body": body}));
+        if ok {
+            r.unwrap();
+        } else {
+            assert!(refused(r).contains("fresh ts"), "{body}");
+        }
+    }
+}
+
+#[test]
+fn an_ask_names_its_peer_and_a_reply_its_proposal() {
+    let mut k = kit();
+    let group = [4u8; 32];
+    let peer = k.peer_fp.clone();
+    let req = |f: &Frame, a: Value| json!({"op": "cosign", "group": b64(&group), "frame": f.to_value(), "recipients": [peer], "approval": a});
+    let approve = |k: &mut Kit, f: &Frame, extra: Value| {
+        let mut b = json!({"peer": k.peer_fp, "type": f.kind.as_str(), "body_sha256": hex::encode(h(&[&dcbor::encode(&f.body).unwrap()]))});
+        for (x, v) in extra.as_object().unwrap() {
+            b[x] = v.clone();
+        }
+        k.w.approval("changes", "peer.ask", "pr_dana", b)
+    };
+    // `to`, when set, is the approved peer
+    let f = Frame { to: Some(peer.clone()), ..ask_frame("Lunch on Friday?") };
+    let a = approve(&mut k, &f, json!({}));
+    k.s.handle(&req(&f, a)).unwrap();
+    let f = Frame { to: Some("ab".repeat(32)), ..ask_frame("Lunch on Friday?") };
+    let a = approve(&mut k, &f, json!({}));
+    assert_eq!(refused(k.s.handle(&req(&f, a))), "to");
+    // an ask may follow up an earlier message without the approval naming it
+    let f = Frame { re: Some(new_id()), ..ask_frame("And on Saturday?") };
+    let a = approve(&mut k, &f, json!({}));
+    k.s.handle(&req(&f, a)).unwrap();
+    // a proposal reply answers exactly the proposal the owner approved it for
+    let p = new_id();
+    let reply = Frame { kind: Kind::ProposalReply, id: new_id(), re: Some(p.clone()), to: None, at: 29_000_000,
+                        body: json!({"slots": [[29_000_100, 60]]}), cosig: None };
+    let a = approve(&mut k, &reply, json!({"re": p}));
+    k.s.handle(&req(&reply, a)).unwrap();
+    let a = approve(&mut k, &reply, json!({"re": new_id()}));
+    assert_eq!(refused(k.s.handle(&req(&reply, a))), "re");
+}
+
+/// An inbound ask, co-signed by the peer's root, and an owner-written answer to it.
+fn ask_and_answer(k: &Kit, group: &[u8]) -> (Frame, Frame) {
+    let mut ask = ask_frame("What are you up to in January?");
+    ask.cosig = Some(k.peer_root.sign(&ask.cosig_input(group, &[k.s.fp()])).to_bytes().to_vec());
+    let answer = Frame { kind: Kind::Answer, id: new_id(), re: Some(ask.id.clone()), to: None, at: 29_000_100,
+                         body: json!({"text": "Skiing, mostly."}), cosig: None };
+    (ask, answer)
+}
+
+fn members(k: &Kit) -> Value {
+    json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": [k.peer_fp]})
+}
+
+#[test]
+fn an_answer_needs_page_and_sender_leaves_that_agree() {
+    let mut k = kit();
+    let group = [8u8; 32];
+    let (ask, answer) = ask_and_answer(&k, &group);
+    let to = members(&k);
+    let other_to = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana"});
+    type Tweak = Box<dyn FnOnce(&mut Value, &mut Value, &mut Value)>;
+    let cases: Vec<(&str, Tweak)> = vec![
+        ("page_leaf names another page", Box::new(|_, s: &mut Value, _| s["page_leaf"] = json!("00".repeat(32)))),
+        ("the page's body differs", Box::new(|p: &mut Value, _, _| p["body_sha256"] = json!("11".repeat(32)))),
+        ("the page's ask differs", Box::new(|p: &mut Value, _, _| p["ask_sha256"] = json!("22".repeat(32)))),
+        ("the page's recipient differs", Box::new(move |p: &mut Value, _, _| p["to"] = other_to)),
+    ];
+    for (why, tweak) in cases {
+        let (s, p, v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), tweak);
+        let d = decide(&mut k, s, p);
+        assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask))).contains("disagree"), "{why}");
+    }
+    // exactly the two leaves: a third rides along in a plain approval
+    let (s, p, v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), |_, _, _| ());
+    let extra = json!({"t": "decision.sender", "salt": b64(&[3; 16])});
+    let plain = k.w.sign_leaves("asks.decide", &[s.clone(), p.clone(), extra]);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (plain, v.clone()), &ask))).contains("exactly"));
+    // the same two leaves as a plain approval are fine
+    let plain = k.w.sign_leaves("asks.decide", &[s, p]);
+    k.s.handle(&answer_req(&k, &group, &answer, (plain, v), &ask)).unwrap();
+}
+
+#[test]
+fn an_answer_replies_to_a_co_signed_ask_and_goes_only_to_its_asker() {
+    let mut k = kit();
+    let group = [8u8; 32];
+    let (ask, answer) = ask_and_answer(&k, &group);
+    let to = members(&k);
+    // an answer whose `re` is not the inbound ask
+    let stray = Frame { re: Some(new_id()), ..answer.clone() };
+    let (s, p, v) = answer_leaves(&k, &ask, &stray, "proceed", to.clone(), |_, _, _| ());
+    let d = decide(&mut k, s, p);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &stray, (d, v), &ask))).contains("not a reply"));
+    // an "answer" to a proposal
+    let mut prop = Frame { kind: Kind::Proposal, body: json!({"slots": [[29_000_100, 60]]}), ..ask_frame("x") };
+    prop.cosig = Some(k.peer_root.sign(&prop.cosig_input(&group, &[k.s.fp()])).to_bytes().to_vec());
+    let to_prop = Frame { re: Some(prop.id.clone()), ..answer.clone() };
+    let (s, p, v) = answer_leaves(&k, &prop, &to_prop, "proceed", to.clone(), |_, _, _| ());
+    let d = decide(&mut k, s, p);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &to_prop, (d, v), &prop))).contains("not a reply"));
+    // recipients and members agreeing on someone other than the asker
+    let stranger = "ab".repeat(32);
+    let to_stranger = json!({"channel": "group", "asker": "as_dana", "person": "pr_dana", "members": [stranger]});
+    let d = answer_decision_to(&mut k, &ask, &answer, "proceed", to_stranger);
+    let mut req = answer_req(&k, &group, &answer, d, &ask);
+    req["recipients"] = json!([stranger]);
+    assert!(refused(k.s.handle(&req)).contains("recipient"));
+}
+
+#[test]
+fn draft_checks_verdict_is_its_own_and_a_held_one_needs_a_second_yes() {
+    let mut k = kit();
+    let group = [8u8; 32];
+    let (ask, answer) = ask_and_answer(&k, &group);
+    let to = members(&k);
+    // held, and the owner confirmed a second time
+    let (s, p, v) = answer_leaves(&k, &ask, &answer, "held", to.clone(), |_, s: &mut Value, _| s["second"] = json!(true));
+    let d = decide(&mut k, s, p);
+    k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask)).unwrap();
+    // a verdict not by draft-check
+    let (s, p, mut v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), |_, _, _| ());
+    v["by"] = json!("desk-core");
+    let d = decide(&mut k, s, p);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask))).contains("not a draft-check verdict"));
+    // a draft-check object that is not a verdict, signed and named
+    let (s, p, v) = answer_leaves(&k, &ask, &answer, "proceed", to.clone(), |_, _, o: &mut Value| o["k"] = json!("note"));
+    let d = decide(&mut k, s, p);
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &answer, (d, v), &ask))).contains("not a draft-check verdict"));
+}
+
+#[test]
+fn the_socket_answers_line_by_line_and_bounds_requests() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = std::env::temp_dir().join(format!("fed-signer-{}", rand::random::<u64>()));
+    let s = std::sync::Mutex::new(Signer::open(cfg(&dir)).unwrap());
+    let fp = s.lock().unwrap().fp();
+    let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+    let t = std::thread::spawn(move || fed_signer::serve_conn(&s, a));
+    let mut r = BufReader::new(b.try_clone().unwrap());
+    let mut w = b;
+    let mut ask = |w: &mut std::os::unix::net::UnixStream, line: &str| {
+        w.write_all(line.as_bytes()).unwrap();
+        let mut out = String::new();
+        r.read_line(&mut out).unwrap();
+        serde_json::from_str::<Value>(&out).unwrap()
+    };
+    let out = ask(&mut w, "{\"op\":\"identity\"}\n");
+    assert_eq!((out["ok"].clone(), out["result"]["fp"].clone()), (json!(true), json!(fp)));
+    assert_eq!(ask(&mut w, "not json\n")["error"], json!("not JSON"));
+    assert_eq!(ask(&mut w, "{\"op\":\"x\"}\n")["error"], json!("unknown op"));
+    // several large requests on one connection, together over 256 KiB
+    for _ in 0..3 {
+        let big = format!("{}\n", json!({"op": "identity", "pad": "x".repeat(100_000)}));
+        assert_eq!(ask(&mut w, &big)["ok"], json!(true));
+    }
+    // one request over 256 KiB: refused, and the connection closes
+    let mut huge = vec![b' '; fed_signer::MAX_REQUEST + 10];
+    huge.push(b'\n');
+    let _ = w.write_all(&huge);
+    let mut out = String::new();
+    r.read_line(&mut out).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["error"], json!("request too large"));
+    t.join().unwrap();
 }
