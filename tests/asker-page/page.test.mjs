@@ -54,6 +54,8 @@ test("invite, passkey, code, ask, holding reply, a verified answer", { skip }, a
   assert.ok(await page.locator("#device").isHidden());
 
   await page.locator("#question").fill("Are you free on Friday evening?");
+  // a word that counts, in its plural form (lib.js plural, words.js "counter#<form>")
+  assert.equal(await page.locator("#counter").textContent(), `${"Are you free on Friday evening?".length} of 1000`);
   const t0 = Date.now();
   await page.getByRole("button", { name: "Send" }).click();
   await page.locator("#holding").getByText("I'll check with Alex.").waitFor();

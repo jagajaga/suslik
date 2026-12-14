@@ -4,7 +4,9 @@
 
 stack/public/asker/words.js is written from words.js.in and frontdesk/core_words.json, the one source of every
 word the apps and the page show: its `asker.<key>` entries, in every language that file has, become the page's
-WORDS (the key without `asker.`), so the page never keeps a copy of its own. sw.js, the service worker, is written
+WORDS (the key without `asker.`), so the page never keeps a copy of its own. A word that counts ({n}) comes as
+`<key>#<form>`, one per plural form of its language (CLDR cardinal: en one/other, ru one/few/many/other), never as a
+bare key; each language's own `lang` entry goes with it, and lib.js's plural() picks the form. sw.js, the service worker, is written
 from sw.js.in the same way: its notice's title and text are `asker.notify_title` and `asker.notify_body`.
 
 stack/public/asker/index.html is written from index.html.in with each script's and the style's sha-256 as its
@@ -35,7 +37,8 @@ def page_words() -> dict[str, dict[str, str]]:
     """{lang: {key: text}}: every `asker.` entry of core_words.json, in every language it has, keys sorted."""
     with open(CORE_WORDS, encoding="utf-8") as f:
         core = json.load(f)
-    out = {lang: {k[len(PREFIX):]: v for k, v in sorted(words.items()) if k.startswith(PREFIX)}
+    out = {lang: {**{k[len(PREFIX):]: v for k, v in sorted(words.items()) if k.startswith(PREFIX)},
+                  **({"lang": words["lang"]} if "lang" in words else {})}
            for lang, words in core.items()}
     if not out.get("en"):
         raise SystemExit("asker_page: core_words.json has no English asker words")

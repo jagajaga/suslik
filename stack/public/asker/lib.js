@@ -11,6 +11,22 @@ export const MERKLE_DEPTH = 8;
 
 export class ProtoError extends Error {}
 
+// ── words that count ──
+/** The plural form of a count n in a language (CLDR cardinal rules, integers): a word that counts comes as
+ *  "<key>#<form>" (scripts/asker_page.py). en: one, other; ru: one, few, many. A language this page has no rule for,
+ *  or no language, is "other"; it never throws. */
+export function plural(lang, n) {
+  if (!Number.isSafeInteger(n) || n < 0) return "other";
+  if (lang === "en") return n === 1 ? "one" : "other";
+  if (lang === "ru") {
+    const d = n % 10, h = n % 100;
+    if (d === 1 && h !== 11) return "one";
+    if (d >= 2 && d <= 4 && !(h >= 12 && h <= 14)) return "few";
+    return "many";
+  }
+  return "other";
+}
+
 // ── text encodings ──
 const B64U = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 

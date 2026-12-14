@@ -37,7 +37,9 @@ function owner() {
   return ownerName || W.owner_fallback;
 }
 function say(key, vars = {}) {
-  return fill(W[key], { owner: owner(), max: MAX, tz, ...vars });
+  // a word that counts has a form per plural category, picked by the count's own language rule
+  const text = typeof vars.n === "number" ? W[`${key}#${L.plural(W.lang, vars.n)}`] ?? W[`${key}#other`] : W[key];
+  return fill(text, { owner: owner(), max: MAX, tz, ...vars });
 }
 function el(tag, cls, text) {
   const e = document.createElement(tag);

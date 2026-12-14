@@ -59,6 +59,8 @@ def _matches(root) -> list[str]:
     page, core, why = _page_words(root), _core(root), []
     for lang, words in core.items():
         mine = {k[len("asker."):]: v for k, v in words.items() if k.startswith("asker.")}
+        if "lang" in words:
+            mine["lang"] = words["lang"]
         if lang not in page:
             why.append(f"{lang} missing")
             continue
@@ -77,8 +79,51 @@ def test_the_pages_words_are_core_words_in_every_language(tmp_path):
     assert _matches(root) == []
     core = _core(root)
     assert set(_page_words(root)) == set(core) and len(core) >= 2              # English and Russian at least
-    keys = [{k for k in w if k.startswith("asker.")} for w in core.values()]
-    assert all(k == keys[0] for k in keys) and keys[0]                          # every key in every language
+    keys = [{k.split("#")[0] for k in w if k.startswith("asker.")} for w in core.values()]
+    assert all(k == keys[0] for k in keys) and keys[0]          # every key in every language (plural forms differ)
+
+
+FORMS = {"en": {"one", "other"}, "ru": {"one", "few", "many", "other"}}      # CLDR cardinal categories
+
+
+def _counting(root) -> list[str]:
+    """Why a word that counts ({n}) is not in plural forms: each language names itself in `lang`, and such a word
+    comes only as "<key>#<form>", every form of that language's and no other, never as a bare key."""
+    why = []
+    for lang, words in _core(root).items():
+        if words.get("lang") != lang:
+            why.append(f"{lang}: lang")
+        mine = {k: v for k, v in words.items() if k.startswith("asker.")}
+        for k, v in mine.items():
+            if "{n}" in v and "#" not in k:
+                why.append(f"{lang}.{k}: bare")
+        for base in {k.split("#")[0] for k in mine if "#" in k}:
+            if {k.split("#")[1] for k in mine if "#" in k and k.split("#")[0] == base} != FORMS[lang]:
+                why.append(f"{lang}.{base}: forms")
+    return why
+
+
+def test_words_that_count_come_in_plural_forms(tmp_path):
+    root = _copy(tmp_path)
+    assert _counting(root) == []
+    assert _page_words(root)["ru"]["counter#few"] and _page_words(root)["en"]["lang"] == "en"
+
+
+@pytest.mark.parametrize("change", ["bare key", "form missing", "form of another language", "no lang"])
+def test_a_word_that_counts_without_its_forms_is_caught(tmp_path, change):
+    root = _copy(tmp_path)
+    p = root / "frontdesk" / "core_words.json"
+    core = json.loads(p.read_text(encoding="utf-8"))
+    if change == "bare key":
+        core["ru"]["asker.counter"] = core["ru"]["asker.counter#other"]
+    elif change == "form missing":
+        core["ru"].pop("asker.counter#few")
+    elif change == "form of another language":
+        core["en"]["asker.counter#few"] = core["en"]["asker.counter#other"]
+    else:
+        core["en"].pop("lang")
+    p.write_text(json.dumps(core, ensure_ascii=False), encoding="utf-8")
+    assert _counting(root) != []
 
 
 @pytest.mark.parametrize("change", ["dropped language", "missing key", "edited value", "edited source",

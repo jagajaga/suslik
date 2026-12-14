@@ -15,7 +15,8 @@ export const WORDS = {
     "confirm_code": "Send this code to {owner}:",
     "confirm_wait": "Waiting for {owner} to confirm this device.",
     "confirm_why": "{owner} types it in to confirm this device is yours. Until then, questions get no answers.",
-    "counter": "{n} of {max}",
+    "counter#one": "{n} of {max}",
+    "counter#other": "{n} of {max}",
     "create_passkey": "Create a passkey",
     "create_why": "A passkey keeps this page yours. It stays on this device, and nobody else can ask in your name.",
     "down": "This Suslik can't be reached; try later.",
@@ -53,7 +54,8 @@ export const WORDS = {
     "tz_note": "Your time zone ({tz}) is sent with your question, so times are shown in yours.",
     "unchecked": "An answer arrived that this page could not check, so it is not shown.",
     "waiting": "Waiting for {owner}.",
-    "you_asked": "You asked"
+    "you_asked": "You asked",
+    "lang": "en"
   },
   "ru": {
     "ai_note": "Вопросы читает ИИ-сервис, чтобы рассортировать их для {owner}.",
@@ -65,7 +67,10 @@ export const WORDS = {
     "confirm_code": "Отправьте этот код {owner}:",
     "confirm_wait": "Ждём, пока {owner} подтвердит это устройство.",
     "confirm_why": "{owner} введёт его, чтобы подтвердить, что это устройство ваше. До этого на вопросы ответов не будет.",
-    "counter": "{n} из {max}",
+    "counter#few": "{n} из {max}",
+    "counter#many": "{n} из {max}",
+    "counter#one": "{n} из {max}",
+    "counter#other": "{n} из {max}",
     "create_passkey": "Создать ключ доступа",
     "create_why": "Ключ доступа хранится на этом устройстве: никто другой не сможет спросить от вашего имени.",
     "down": "Этот Суслик сейчас недоступен; попробуйте позже.",
@@ -103,7 +108,8 @@ export const WORDS = {
     "tz_note": "Вместе с вопросом отправляется ваш часовой пояс ({tz}), чтобы время было указано по-вашему.",
     "unchecked": "Пришёл ответ, который эта страница не смогла проверить, поэтому он не показан.",
     "waiting": "Ждём ответа от {owner}.",
-    "you_asked": "Вы спросили"
+    "you_asked": "Вы спросили",
+    "lang": "ru"
   }
 };
 
