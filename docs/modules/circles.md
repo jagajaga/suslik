@@ -1,0 +1,33 @@
+# Module `circles`: the front desk
+
+People you invite ask your Suslik through a web page, signed in with a passkey on their own phone or laptop. Your
+Suslik drafts an answer from what you allowed for that person's circle, and an answer leaves only after the rules you
+signed in the app allow it. The wire format, the chains and what each side checks:
+[frontdesk/PROTOCOL.md](../../frontdesk/PROTOCOL.md).
+
+Needs module `suslik`, and refuses to start without these:
+
+- `STACK_LAYOUT=hardened` (the legacy layout is not supported);
+- `GATEWAY_GOOGLE_ACTIONS` not `on`;
+- a Docker daemon that keeps `internal` networks from resolving names through the host (26.0.0, 25.0.5 or 23.0.11
+  and later, CVE-2024-29018). Otherwise a front-desk container could send data out in DNS names.
+
+```bash
+./install module add circles
+./install secret DESK_LLM_API_KEY      # the model key that reads questions; only desk-llm-proxy holds it
+```
+
+Set `ASKER_PUBLIC_NAME` to a host name of its own (not `SUSLIK_PUBLIC_NAME`) and point it at this machine: the
+public edge then serves the asker page there, with its own headers on `/v1/*`. Without the name there is no asker
+site.
+
+What it adds: desk-gate (passkeys, asks, the last check before an answer leaves), desk-core (policy and cards),
+desk-llm (reads a question; no data, no key), desk-llm-proxy (adds the key), desk-egress (the only way out: Web Push
+hosts and the model's API host), on four internal networks of their own. The run-on-demand jobs desk-export, the day
+signer and draft-check run in the `jobs` profile. Their directories live under `DATA_DIR/circles/`, one writer each;
+backups leave out what is rebuilt, the open asks' clear text, the marks and the component keys
+(`connectors/platform/circles`).
+
+**State: experimental.** Checked by the tests: passkeys and the page in Chromium with a virtual authenticator, the
+gate's checks against stand-ins for desk-core and the senders, the holding reply's timing, and the compose wiring.
+Not checked: a real asker on a real phone, a live model, and Web Push to a real browser.

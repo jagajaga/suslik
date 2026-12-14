@@ -510,6 +510,11 @@ services:
     volumes:
       - ${STATE_DIR:-./state}/public/Caddyfile:/etc/caddy/Caddyfile:ro
       - ${DATA_DIR}/public-edge:/data
+      # circles: the static asker page, served as it is in the checkout (hash-pinned, scripts/asker_page.py)
+      - ./stack/public/asker:/srv/asker:ro
+    # the asker site's access log: 7 days, never on disk, so never in a backup
+    tmpfs:
+      - /var/log/asker:size=64m,mode=0700
     ports:
       - "${PUBLIC_HTTP_BIND:-80}:80"
       - "${PUBLIC_HTTPS_BIND:-443}:443"
@@ -518,7 +523,9 @@ services:
     cap_add:
       - NET_BIND_SERVICE
     networks:
-      - public
+      public:
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.234
 
   # The setup status endpoint (contract §3): the page polls it through public-edge (/setup/*) to
   # show progress and collect the result. It reads the setup directory, holds no secrets of its own
@@ -876,6 +883,9 @@ services:
         ipv4_address: ${STACK_NET:-10.213.7}.162
       public:
       connect:
+      # circles: desk-core's owner routes (its bearer in DATA_DIR/suslik/keys/desk-core.token)
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.226
 
   # ── suslik: the connector, what ./install does for the apps (scripts/connector.py) ──────
   # Settings ▸ Connections and Settings ▸ Secrets of a server nobody opens a terminal on: sets a
@@ -1002,6 +1012,370 @@ services:
         aliases:
           - slack-mcp-proxy
       egress: {}
+
+  # ── circles: the front desk (the circles design, jagajaga/suslik#94, §4, §13) ─────────────────────────────────
+  # Module `circles` (requires `suslik`; scripts/stack-init.py refuses it with GATEWAY_GOOGLE_ACTIONS=on, outside the
+  # hardened layout, or on a Docker daemon whose embedded DNS forwards lookups from internal networks). One image
+  # (frontdesk/Dockerfile), one entry point per component. Every directory below DATA_DIR/circles has one writer;
+  # readers mount it read-only. None publishes a port; each internal API binds to its own address on its own network
+  # and takes its own bearer (DATA_DIR/circles/keys/<client>-<server>/bearer, made by stack-init.py).
+  # Cost while on: memory caps 1.4 GB in all (gate 256m, core 512m, llm 192m, proxy 256m, egress 128m), CPU caps
+  # 2.5 cores, a few MB of disk; money: one model call per question that allows it (desk-llm-proxy's key).
+
+  # The public process: passkeys, asks, the holding reply, the senders' check, delivery at slots, Web Push.
+  desk-gate:
+    <<: *hardening
+    build:
+      context: ./frontdesk
+      labels: *image-labels
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    environment:
+      CIRCLES_DIR: /circles
+      DESK_QUEUE_DIR: /circles/queue
+      DESK_KEY_DIR: /circles/keys/desk-gate
+      # the passkeys' RP ID, exactly; set on the host only (empty: every route answers 404)
+      DESK_ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
+      DESK_GATE_LISTEN: ${STACK_NET:-10.213.7}.235:8790
+      DESK_CORE_URL: http://${STACK_NET:-10.213.7}.243:8792
+      DESK_CORE_BEARER_FILE: /circles/keys/desk-gate-desk-core/bearer
+      DESK_EGRESS: ${STACK_NET:-10.213.7}.236:3128
+      DESK_EGRESS_BEARER_FILE: /circles/keys/desk-gate-desk-egress/bearer
+      # the Web Push hosts its notices may reach: a setting, never a list in code (empty: no notices)
+      DESK_PUSH_HOSTS: ${DESK_PUSH_HOSTS:-}
+      DESK_ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+    volumes:
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
+      - ${DATA_DIR}/circles/log/askers:/circles/log/askers:ro
+      - ${DATA_DIR}/circles/log/release:/circles/log/release:ro
+      - ${DATA_DIR}/circles/release-head:/circles/release-head:ro
+      - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/desk-gate:/circles/pub/desk-gate
+      - ${DATA_DIR}/circles/keys/desk-gate:/circles/keys/desk-gate
+      - ${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro
+      - ${DATA_DIR}/circles/keys/desk-gate-desk-egress:/circles/keys/desk-gate-desk-egress:ro
+      - ${DATA_DIR}/circles/marks/desk-gate:/circles/marks/desk-gate
+      - ${DATA_DIR}/circles/queue:/circles/queue
+    networks:
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.235
+      desk-core:
+        ipv4_address: ${STACK_NET:-10.213.7}.242
+    command: ["/app/gate.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/gate.py", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # The policy, the cards, the ledger, the logs' one writer. Never on graph, egress, suslik or public.
+  desk-core:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777,noexec
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.5
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    environment:
+      CIRCLES_DIR: /circles
+      DESK_CORE_LISTEN_GATEWAY: ${STACK_NET:-10.213.7}.227:8791
+      DESK_CORE_LISTEN_GATE: ${STACK_NET:-10.213.7}.243:8792
+      DESK_LLM_URL: http://${STACK_NET:-10.213.7}.251:8793
+      DESK_ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+      TZ: ${OWNER_TZ:-UTC}
+    volumes:
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log
+      - ${DATA_DIR}/circles/desk:/circles/desk
+      - ${DATA_DIR}/circles/desk-open:/circles/desk-open
+      - ${DATA_DIR}/circles/check-in:/circles/check-in
+      - ${DATA_DIR}/circles/check-out:/circles/check-out:ro
+      - ${DATA_DIR}/circles/release:/circles/release:ro
+      - ${DATA_DIR}/circles/release-head:/circles/release-head:ro
+      - ${DATA_DIR}/circles/days:/circles/days:ro
+      - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
+      - ${DATA_DIR}/circles/digest:/circles/digest:ro
+      - ${DATA_DIR}/circles/marks:/circles/marks:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/desk-core:/circles/pub/desk-core
+      - ${DATA_DIR}/circles/keys/desk-core:/circles/keys/desk-core
+      - ${DATA_DIR}/circles/keys/gateway-desk-core:/circles/keys/gateway-desk-core:ro
+      - ${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro
+    networks:
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.227
+      desk-core:
+        ipv4_address: ${STACK_NET:-10.213.7}.243
+      desk-llm:
+        ipv4_address: ${STACK_NET:-10.213.7}.250
+    command: ["/app/core.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/core.py", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # The parser: no data, no key, a fresh worker per request. Exactly one mount (its bearer for the proxy) and one
+  # network; it writes nothing, so it runs as nobody.
+  desk-llm:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec
+    mem_limit: 192m
+    memswap_limit: 192m
+    cpus: 0.5
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    environment:
+      DESK_LLM_LISTEN: ${STACK_NET:-10.213.7}.251:8793
+      DESK_LLM_PROXY_URL: http://${STACK_NET:-10.213.7}.252:8794
+      DESK_LLM_BEARER_FILE: /bearer/bearer
+    volumes:
+      - ${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy:/bearer:ro
+    networks:
+      desk-llm:
+        ipv4_address: ${STACK_NET:-10.213.7}.251
+    command: ["/app/llm.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/llm.py", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # The only holder of the front desk's model key (its own scope, desk-llm.env): pinned prompts, one signed text,
+  # out only through desk-egress to the provider's host.
+  desk-llm-proxy:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777,noexec
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    env_file:
+      - path: ${STATE_DIR:-./state}/secrets/desk-llm.env
+        required: false
+    environment:
+      CIRCLES_DIR: /circles
+      DESK_LLM_PROXY_LISTEN: ${STACK_NET:-10.213.7}.252:8794
+      DESK_LLM_BEARER_FILE: /circles/keys/desk-llm-desk-llm-proxy/bearer
+      DESK_LLM_HOST: ${DESK_LLM_HOST:-api.anthropic.com}
+      DESK_EGRESS: ${STACK_NET:-10.213.7}.253:3128
+      DESK_EGRESS_BEARER_FILE: /circles/keys/desk-llm-proxy-desk-egress/bearer
+      DESK_ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+    volumes:
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
+      - ${DATA_DIR}/circles/log/askers:/circles/log/askers:ro
+      - ${DATA_DIR}/circles/log/release:/circles/log/release:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/desk-llm-proxy:/circles/pub/desk-llm-proxy
+      - ${DATA_DIR}/circles/keys/desk-llm-proxy:/circles/keys/desk-llm-proxy
+      - ${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy:/circles/keys/desk-llm-desk-llm-proxy:ro
+      - ${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/circles/keys/desk-llm-proxy-desk-egress:ro
+      - ${DATA_DIR}/circles/marks/desk-llm-proxy:/circles/marks/desk-llm-proxy
+      - ${DATA_DIR}/circles/llm-proxy:/circles/llm-proxy
+    networks:
+      desk-llm:
+        ipv4_address: ${STACK_NET:-10.213.7}.252
+    command: ["/app/llm_proxy.py"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/llm_proxy.py", "--check"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  # desk-egress: stack/cxegress/proxy.py in its static mode. A bearer per client, each with its own hosts: desk-gate the
+  # push hosts of DESK_PUSH_HOSTS, desk-llm-proxy the provider's API host. After DNS, pinned; never a private, stack or
+  # own address. The scheduler image, with only the files the proxy imports mounted, as cx-egress.
+  desk-egress:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
+    profiles: ["circles"]
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CX_EGRESS_REFUSE: ${CX_EGRESS_REFUSE:-}
+      DESK_PUSH_HOSTS: ${DESK_PUSH_HOSTS:-}
+      DESK_LLM_HOST: ${DESK_LLM_HOST:-api.anthropic.com}
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    working_dir: /app
+    volumes:
+      - ./stack/cxegress/proxy.py:/app/stack/cxegress/proxy.py:ro
+      - ./selfadmin/domains.py:/app/selfadmin/domains.py:ro
+      - ./connectors/engine:/app/connectors/engine:ro
+      - ./connectors/schema.json:/app/connectors/schema.json:ro
+      - ${DATA_DIR}/circles/keys/desk-gate-desk-egress:/bearers/desk-gate:ro
+      - ${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro
+    cap_drop:
+      - ALL
+    networks:
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.236
+      desk-llm:
+        ipv4_address: ${STACK_NET:-10.213.7}.253
+      egress:
+    # each setting becomes the --allow list of its client; a client with no host is left out (no notices: no push)
+    command: ["sh", "-c", 'set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy $$DESK_LLM_HOST; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; exec python3 stack/cxegress/proxy.py --static --listen 0.0.0.0:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    tmpfs:
+      - /tmp:size=1m
+    healthcheck:
+      test: ["CMD", "python3", "stack/cxegress/proxy.py", "--check", "/tmp/heartbeat"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # The jobs (profile `jobs`: run on demand, never part of `up`, no healthcheck). desk-export and draft-check hold the
+  # shared Bolt user (x-graph-env), as the feeders do; the day signer has no network at all.
+  desk-export:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    environment:
+      <<: *graph-env
+      CIRCLES_DIR: /circles
+    volumes:
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/registry:/circles/registry:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/desk-export:/circles/pub/desk-export
+      - ${DATA_DIR}/circles/keys/desk-export:/circles/keys/desk-export
+      - ${DATA_DIR}/circles/marks/desk-export:/circles/marks/desk-export
+      - ${DATA_DIR}/circles/release:/circles/release
+      - ${DATA_DIR}/circles/release-head:/circles/release-head
+      - ${DATA_DIR}/circles/digest/export:/circles/digest/export
+    networks:
+      - graph
+    command: ["/app/export.py"]
+
+  day-signer:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    network_mode: none
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    environment:
+      CIRCLES_DIR: /circles
+    volumes:
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
+      - ${DATA_DIR}/circles/check-in:/circles/check-in:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/day-signer:/circles/pub/day-signer
+      - ${DATA_DIR}/circles/keys/day-signer:/circles/keys/day-signer
+      - ${DATA_DIR}/circles/marks/day-signer:/circles/marks/day-signer
+      - ${DATA_DIR}/circles/days:/circles/days
+      - ${DATA_DIR}/circles/days-head:/circles/days-head
+      - ${DATA_DIR}/circles/digest/horizon:/circles/digest/horizon
+    command: ["/app/daysign.py"]
+
+  draft-check:
+    <<: *hardening
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    healthcheck:
+      disable: true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 64
+    cap_drop:
+      - ALL
+    environment:
+      <<: *graph-env
+      CIRCLES_DIR: /circles
+    volumes:
+      - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
+      - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
+      - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
+      - ${DATA_DIR}/circles/labels:/circles/labels:ro
+      - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
+      - ${DATA_DIR}/circles/registry:/circles/registry:ro
+      - ${DATA_DIR}/circles/check-in:/circles/check-in:ro
+      - ${DATA_DIR}/circles/pub:/circles/pub:ro
+      - ${DATA_DIR}/circles/pub/draft-check:/circles/pub/draft-check
+      - ${DATA_DIR}/circles/keys/draft-check:/circles/keys/draft-check
+      - ${DATA_DIR}/circles/check-out:/circles/check-out
+    networks:
+      - graph
+    command: ["/app/draftcheck.py"]
 
   # ── tailnet: browser-only egress through a Tailscale exit node ─────────────────────
   ts-openclaw:
@@ -1591,6 +1965,31 @@ networks:
     ipam:
       config:
         - subnet: ${STACK_NET:-10.213.7}.144/28
+  # circles (the circles design, §13): four /29s in the free .224/27, all internal, always defined (switching circles on
+  # needs no new network on a running edge). The gateway and desk-core (and federation, phase 4):
+  desk:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.224/29
+  # The edges, desk-gate, desk-egress (and federation's public listener).
+  desk-public:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.232/29
+  # desk-gate and desk-core, nothing else.
+  desk-core:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.240/29
+  # desk-core, the parser, its proxy and desk-egress.
+  desk-llm:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${STACK_NET:-10.213.7}.248/29
   # Outbound internet for the services that call APIs. Members cannot reach each other.
   egress:
     driver_opts:

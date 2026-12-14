@@ -34,6 +34,9 @@
     "telegram": [
       "TG_API_ID",
       "TG_API_HASH"
+    ],
+    "desk-llm": [
+      "DESK_LLM_API_KEY"
     ]
   },
   "services": {
@@ -56,7 +59,10 @@
       "selfadmin"
     ],
     "whatsapp": [],
-    "telegram": []
+    "telegram": [],
+    "desk-llm": [
+      "desk-llm-proxy"
+    ]
   },
   "rendered": {
     "default": {
@@ -68,7 +74,8 @@
         "google: 4 key(s)",
         "selfadmin: 1 key(s)",
         "whatsapp: 2 key(s)",
-        "telegram: 2 key(s)"
+        "telegram: 2 key(s)",
+        "desk-llm: 1 key(s)"
       ],
       "changed": [
         "gateway",
@@ -78,9 +85,17 @@
         "google",
         "selfadmin",
         "whatsapp",
-        "telegram"
+        "telegram",
+        "desk-llm"
       ],
       "files": {
+        "desk-llm.env": {
+          "keys": [
+            "DESK_LLM_API_KEY"
+          ],
+          "sha256": "be2390ca3a92589d2dcd4fd9bee84e3d225433bc3e87e8b642bd090fca0b27a7",
+          "mode": "0o600"
+        },
         "gateway.env": {
           "keys": [
             "ANTHROPIC_API_KEY",
@@ -167,7 +182,8 @@
         "google: 4 key(s)",
         "selfadmin: 1 key(s)",
         "whatsapp: 2 key(s)",
-        "telegram: 2 key(s)"
+        "telegram: 2 key(s)",
+        "desk-llm: 1 key(s)"
       ],
       "changed": [
         "gateway",
@@ -177,9 +193,17 @@
         "google",
         "selfadmin",
         "whatsapp",
-        "telegram"
+        "telegram",
+        "desk-llm"
       ],
       "files": {
+        "desk-llm.env": {
+          "keys": [
+            "DESK_LLM_API_KEY"
+          ],
+          "sha256": "be2390ca3a92589d2dcd4fd9bee84e3d225433bc3e87e8b642bd090fca0b27a7",
+          "mode": "0o600"
+        },
         "gateway.env": {
           "keys": [
             "ANTHROPIC_API_KEY",
