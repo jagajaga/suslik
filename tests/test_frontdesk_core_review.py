@@ -245,6 +245,9 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     assert opened_summary(kit)["sent"] == [{"ask": second, "person": kit.person, "intent": "availability",
                                             "body": sent["body"]}]
     _poll(kit, _poll(kit, 0)["cursor"])                       # desk-gate has handled both
+    for x in (a, second):                                     # and sent them
+        s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": x}, router=kit.gate)
+        assert r["state"] == "sent", r
     kit.clock.t = max(out["results"][0]["slot_at"], release_at) + D.REISSUE_WINDOW_MS
     S.tick(kit.desk)
     secrets = [q1, q2, canon, "Jordan Placeholder", "Quillfeather", "Brindlemoor", sent["body"]]
@@ -277,6 +280,50 @@ def test_a_decision_is_good_for_24_hours_up_to_its_slot(kit):
     kit.clock.t = slot
     res = SND.check_outbound(it, sender_state(kit, a), SND.Ledger(), slot)
     assert res.ok, res.code
+
+
+def test_a_refusal_after_the_copy_has_gone_puts_the_card_back(kit):
+    """desk-gate may refuse late (it was down at the slot, or could not read the chains): with the queued copy gone,
+    the ask is open again with a fresh card and the owner is told, never lost as "unknown"."""
+    import os
+    a = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    slot = out["results"][0]["slot_at"]
+    _poll(kit, _poll(kit, 0)["cursor"])
+    kit.clock.t = slot + D.REISSUE_WINDOW_MS + 1
+    S.tick(kit.desk)
+    assert not os.listdir(os.path.join(kit.desk.open_dir, "out"))           # the copy has gone
+    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": "stale"}, router=kit.gate)
+    assert r["state"] == "changed", r
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert kit.desk.load_card(a) is not None
+    assert any(e["kind"] == "changed" for e in kit.desk.events_after(0))
+
+
+def test_a_refusal_after_the_question_has_gone_closes_the_ask_and_says_so(kit):
+    a = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    kit.clock.t = out["results"][0]["slot_at"] + D.OUTBOUND_KEEP_MS
+    S.tick(kit.desk)
+    assert kit.desk.read_open(a) is None
+    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": "stale"}, router=kit.gate)
+    assert r["state"] == "changed", r
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "closed"
+    assert any(e["kind"] == "changed" for e in kit.desk.events_after(0))
+
+
+def test_desk_gate_saying_an_answer_went_drops_its_question_card_and_copy(kit):
+    import os
+    a = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": a}, router=kit.gate)
+    assert r["state"] == "sent", r
+    assert kit.desk.read_open(a) is None and kit.desk.load_card(a) is None
+    assert not os.listdir(os.path.join(kit.desk.open_dir, "out")) and answers(kit, a) == []
+    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": a}, router=kit.gate)
+    assert r["state"] == "unknown"
+    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": "../x"}, router=kit.gate)
+    assert s == 400
 
 
 def _poll(kit, after):

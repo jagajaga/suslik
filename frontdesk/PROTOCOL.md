@@ -350,7 +350,9 @@ release objects:
   desk-core redrafts it as soon as the day signer writes the statement it asked for. At decision time the item's
   flag (like its rows and manifest) is read from the store again; if what it says (`flag`, `auto`, `from`, `to`)
   differs from the card's, or there is none, the decision answers `changed`. A decided link ask's text and card
-  stay in `desk-open/` until 15 minutes after its slot (for an undo or a re-issue), then go. desk-core's own summary
+  stay in `desk-open/` until desk-gate says the answer went (`{type: "sent", ask}`, §12), and at most two days after
+  its slot: a refusal that comes later than the queued copy (desk-gate down at the slot) still puts the card back in
+  front of the owner. A refusal after even the question has gone closes the ask, and he is told. desk-core's own summary
   of automatic answers (who got what, and what fell back) is never kept in clear: each release run's part,
   dCBOR(`{v, k: "auto_summary", day, sent: [{ask, person, intent, body}], fell_back: [{ask, person, reason}]}`), is
   sealed (§6, purpose `digest`) to the newest effective audit key, and kept for two days beside its counts.
@@ -532,6 +534,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
     other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
     owner gets the event `changed`. It answers `{ok, state: "reissued" | "changed" | "unknown"}`;
+  - `POST /v1/inbound {type: "sent", ask}` once desk-gate has delivered an answer: desk-core drops its question, card
+    and queued copy at once. It answers `{ok, state: "sent" | "unknown"}`;
   - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`. desk-gate
     stores the cursor only once it has handled the items up to it, so `after` acknowledges them: desk-core then
     deletes their clear text, except an answer that a stale refusal could still re-queue (until its slot has passed

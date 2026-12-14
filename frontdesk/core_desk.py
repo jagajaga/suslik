@@ -308,6 +308,9 @@ class Desk:
         if body.get("type") == "refused":
             import core_decide as D
             return D.refused(self, body)
+        if body.get("type") == "sent":
+            import core_decide as D
+            return D.delivered(self, body)
         raise HttpError(400, "bad_type")
 
     def _register(self, b: dict) -> dict:
