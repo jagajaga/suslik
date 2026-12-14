@@ -312,6 +312,11 @@ jobs:
       # every file sync waited seconds (scripts/ci-tmpfs.sh).
       - name: Scratch files and a home of this job, in memory
         run: scripts/ci-tmpfs.sh make "unit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}" >> "$GITHUB_ENV"
+      # An artifact's name cannot hold the shard's slash: 1/8 is named 1-of-8.
+      - name: The name of this shard's measured times
+        env:
+          PYTEST_SHARD: ${{ matrix.shard }}
+        run: echo "SHARD_TAG=${PYTEST_SHARD/\//-of-}" >> "$GITHUB_ENV"
       - name: make test
         run: make test
         env:
@@ -319,10 +324,20 @@ jobs:
           # A home of this job: the CI box's runners share one user, and tests keep state under ~.
           HOME: ${{ env.CI_HOME }}
           PYTEST_SHARD: ${{ matrix.shard }}
+          # Each test file's measured time (tests/conftest.py), for scripts/shard-weights.py --run RUN_ID.
+          SHARD_DURATIONS: ${{ runner.temp }}/shard-durations.json
           # Name every result in the log, failures last; never P, A or X: they print captured output.
           # Then the test files to run, when the plan names them (empty: the whole suite).
           PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped ${{ needs.changes.outputs.pytests }}"
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
+      - name: Upload this shard's measured times (tests/shard-weights.json is refreshed from them)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-durations-py${{ matrix.python }}-${{ env.SHARD_TAG }}
+          path: ${{ runner.temp }}/shard-durations.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Remove the scratch files
         if: always()
         run: scripts/ci-tmpfs.sh remove
