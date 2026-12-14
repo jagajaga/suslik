@@ -246,6 +246,10 @@ def for_push(p: dict, pushed: list[str] | None) -> dict:
 FAST_ALL = {"tests/conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg"} | PYTHON_FILES
 FAST_FILES_PER_SHARD = 12      # the 24 files every run takes (the tree-wide tests) ran 3.4 min in one job
 FAST_SHARDS = 4
+# the jobs the fast tier keeps when the change needs them: cheap ones (make compose, every profile combination: 10 s
+# on 14 Dec), run on the quick runners; every other job (Docker builds, Go, the setup page's gate and browsers, the
+# landing page, the install) waits for the full tier
+FAST_KEEP = {"compose"}
 
 
 def fast_tests(changed: list[str], root: str = None) -> list[str] | None:
@@ -266,9 +270,10 @@ def fast_tests(changed: list[str], root: str = None) -> list[str] | None:
 
 def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     """A fast-tier run's plan from the full one: the unit tests of the changed paths, nothing long."""
-    # every job the plan turns on or off (the suites of suslik/, compose, Go, the setup page, its harness, the landing
-    # page, the install): off; and no images
-    out = {**p, **{k: False for k, v in p.items() if isinstance(v, bool)}, "images": [], "pythons": PYTHONS[-1:]}
+    # every job the plan turns on or off (the suites of suslik/, Go, the setup page, its harness, the landing page, the
+    # install): off but the cheap ones (FAST_KEEP); and no images
+    out = {**p, **{k: False for k, v in p.items() if isinstance(v, bool) and k not in FAST_KEEP}, "images": [],
+           "pythons": PYTHONS[-1:]}
     if not p["shards"]:
         return out                                          # no Python test reads what changed
     tests = None if changed is None else fast_tests(changed, root)

@@ -469,7 +469,8 @@ jobs:
     name: compose config (every profile combination)
     needs: changes
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.compose == 'true'
-    runs-on: [self-hosted, suslik-linux]
+    # seconds long, so the fast tier keeps it (scripts/ci-changes.py FAST_KEEP), on the quick runners
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     timeout-minutes: 15
     steps:
       # First and with no condition, so it is said whenever this job runs, whatever the steps after it do.
