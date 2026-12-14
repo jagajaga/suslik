@@ -74,7 +74,9 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   card's decision: its page leaf at index 0, its sender leaf at 1, then the `change` leaves that card brings (a
   Remember's `policy.widen`, a `parse.substitute`). The padding hides how many leaves an envelope has, so only the op
   tells a batch from one card: every reader (the fold, desk-export, the senders) applies a `change` leaf only from an
-  `asks.decide1` envelope or an ordinary change envelope, never from `asks.decide`.
+  `asks.decide1` envelope or an ordinary change envelope, never from `asks.decide`. This holds on every chain: an
+  `approver.add`, an `asker.confirm`, a `calendar.classify` or a `heads.accept` signed in a batch is on its chain and
+  counts for nothing (`chains.Record.in_batch`).
 
 **On the wire** (JSON): `{env, leaves: [{leaf, index, path}], sig}`. A party that must not see the envelope gets
 `{C, key, op, heads_approvers, leaf, index, path, sig}`.

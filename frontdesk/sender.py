@@ -165,7 +165,7 @@ def release_state(st: CH.State) -> ReleaseState:
     member_since: dict = {}
     for rec in st.records["release"]:
         op, b, seq, obj = rec.op, rec.body, rec.seq, rec.leaf["obj"]
-        if rec.env["op"] == P.DECIDE_BATCH:
+        if rec.in_batch:
             continue                     # a change leaf rides only with one card's decision (asks.decide1), never a batch
         rs.current[obj] = rec.hash
         try:
@@ -254,6 +254,8 @@ def release_state(st: CH.State) -> ReleaseState:
             rs.person_circle[p] = (circle, seq)
     for rec in st.records["askers"]:
         b, op = rec.body, rec.op
+        if rec.in_batch:
+            continue
         try:
             if op in ("asker.invite", "asker.peer"):
                 a = rs.askers.setdefault(rec.leaf["obj"], {"creds": {}, "revoked": False, "suspended": False})
