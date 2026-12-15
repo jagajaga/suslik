@@ -1,0 +1,9 @@
+{
+  "id": "circles", "kind": "platform", "version": 1, "title": "Circles",
+  "blurb": "Who may ask your Suslik what, and what it has answered.",
+  "icon": {"sf": "person.2.circle", "material": "group_work"},
+  "stores": [{"name": "circles", "what": "The signed chains, the front desk's database, its peers and its keys", "at": "data:circles"}],
+  "backup": {"stores": ["circles"], "consistency": "sqlite", "schedule": "daily",
+             "exclude": [{"store": "circles", "glob": "desk-open"}, {"store": "circles", "glob": "enrol"},
+                         {"store": "circles", "glob": "enrol-in"}, {"store": "circles", "glob": "enrol-app"}]}
+}

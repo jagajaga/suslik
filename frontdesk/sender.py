@@ -258,32 +258,64 @@ def release_state(st: CH.State) -> ReleaseState:
     for p, (circle, seq) in member_since.items():
         if p in rs.members.get(circle, set()):
             rs.person_circle[p] = (circle, seq)
+    named: dict = {}                     # cred_sha256 -> every asker the chain names it under
     for rec in st.records["askers"]:
-        b, op = rec.body, rec.op
-        if rec.in_batch:
-            continue
-        try:
-            if op in ("asker.invite", "asker.peer"):
-                a = rs.askers.setdefault(rec.leaf["obj"], {"creds": {}, "revoked": False, "suspended": False})
-                a.update(person=b["person"], channel="link" if op == "asker.invite" else "group")
-                if op == "asker.peer":
-                    a["root"] = b.get("root")
-            elif op in ("asker.pending", "asker.confirm"):
-                a = rs.askers[b["asker"]]
-                if a["creds"].get(b["cred_sha256"]) != "revoked":
-                    a["creds"][b["cred_sha256"]] = "confirmed" if op == "asker.confirm" else \
-                        a["creds"].get(b["cred_sha256"], "pending")
-            elif op == "asker.revoke":
-                a = rs.askers[b["asker"]]
-                if b.get("cred_sha256"):
-                    a["creds"][b["cred_sha256"]] = "revoked"
-                else:
-                    a["revoked"] = True
-            elif op == "asker.suspend":
-                rs.askers[b["asker"]]["suspended"] = bool(b.get("on", True))
-        except (KeyError, TypeError):
-            continue
+        if not rec.in_batch:
+            try:
+                _fold_asker(rs.askers, named, rec)
+            except (KeyError, TypeError):
+                continue
     return rs
+
+
+def _fold_asker(askers: dict, named: dict, rec) -> None:
+    """One askers record, the fold every reader shares (vectors/askers-fold.json; desk-core's core_fold): a device
+    goes pending, nonce_sent, confirmed, one record each and in that order; a whole-asker revoke revokes its devices,
+    and one registered while it is revoked is revoked; a re-invite or a repeated `asker.peer` clears `revoked` and
+    keeps every device and the suspension; a device named under two askers is revoked under both."""
+    b, op = rec.body, rec.op
+    if op in ("asker.invite", "asker.peer"):
+        aid = rec.leaf["obj"]
+        if op == "asker.invite" and aid != b.get("asker"):
+            return                                       # malformed (PROTOCOL.md §4): nothing changes
+        old = askers.get(aid) or {"creds": {}, "suspended": False}
+        a = {"creds": old["creds"], "revoked": False, "suspended": old["suspended"], "person": b["person"],
+             "channel": "link" if op == "asker.invite" else "group"}
+        if op == "asker.peer":
+            a["root"] = b.get("root")
+        askers[aid] = a
+        return
+    a = askers.get(b.get("asker"))
+    if a is None:
+        return
+    cred = b.get("cred_sha256")
+    if op in ("asker.pending", "asker.nonce", "asker.confirm"):
+        if not P.cred_ok(cred):                          # names no device (not 64 lowercase hex): no change
+            return
+        names = named.setdefault(cred, set())
+        names.add(b["asker"])
+        if len(names) > 1:                               # one device under two askers: cut off under both
+            for other in names:
+                if other in askers:
+                    askers[other]["creds"][cred] = "revoked"
+            return
+    state = a["creds"].get(cred) if P.cred_ok(cred) else None    # a list or a map is no key, and never hashed
+    if op == "asker.pending" and cred and state != "revoked":
+        a["creds"][cred] = "revoked" if a["revoked"] else (state or "pending")
+    elif op == "asker.nonce" and state in ("pending", "nonce_sent"):
+        a["creds"][cred] = "nonce_sent"
+    elif op == "asker.confirm" and state == "nonce_sent":
+        a["creds"][cred] = "confirmed"
+    elif op == "asker.revoke":
+        # a peer has no devices, and a cred that names none (not 64 lowercase hex) is no device: the whole asker
+        if P.cred_ok(cred) and a["channel"] != "group":
+            a["creds"][cred] = "revoked"
+        else:
+            a["revoked"] = True
+            for c in a["creds"]:
+                a["creds"][c] = "revoked"
+    elif op == "asker.suspend" and isinstance(b.get("on"), bool):     # without a boolean `on`: no change
+        a["suspended"] = b["on"]
 
 
 # ------------------------------------------------------------------------------------------------ the ledger
@@ -546,9 +578,9 @@ def check_decision(dec: dict, rel: ReleaseState, now: int, auto: bool = False,
         leaves[side] = it["leaf"]
     page, snd = leaves["page"], leaves["sender"]
     _need(page.get("t") == "decision.page" and snd.get("t") == "decision.sender", "bad_leaf")
-    _need(set(page) == {"t", "salt", "ask_sha256", "body_sha256", "to", "heads_approvers"}, "bad_leaf")
+    _need(set(page) == P.PAGE_KEYS, "bad_leaf")
     _need(snd.get("page_leaf") == P.leaf_hash(page).hex(), "page_leaf_mismatch")
-    for k in ("ask_sha256", "body_sha256", "to"):
+    for k in ("ask", "ask_sha256", "body_sha256", "to"):
         _need(page[k] == snd.get(k), "page_leaf_mismatch")
     _need(page["heads_approvers"] == env["heads"]["approvers"], "page_leaf_mismatch")
     _need(snd.get("do") == "send" and snd.get("kind") in ("template", "owner", "refusal"), "bad_leaf")

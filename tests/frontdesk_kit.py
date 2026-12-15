@@ -20,6 +20,7 @@ class Owner:
         self.comp_keys = {c: P.new_key() for c in components}
         self.ctr = {}
         self.now_ms = now_ms or int(time.time() * 1000)
+        self.clock = None                 # a test's clock, when it has one: envelopes are signed at its time
         self.secret = os.urandom(16)
         g = {"v": 1,
              "approvers": [{"key": P.key_id(P.pub_of(self.phone)), "pub": P.pub_of(self.phone), "kind": "hardware"},
@@ -27,7 +28,7 @@ class Owner:
                             "kind": "recovery"}],
              "audit_pub": P.xwing_pub(self.audit_seed), "recovery_pub": P.xwing_pub(self.recovery_seed),
              "components": {c: P.pub_of(k) for c, k in self.comp_keys.items()},
-             "blob_sha256": "00" * 32, "ts": self.now_ms, "hmac": ""}
+             "blob_sha256": "00" * 32, "ts": self.now_ms, "salt": P.salt(), "hmac": ""}
         g["hmac"] = P.genesis_mac(self.secret, g)
         self.genesis = g
         CH.write_atomic(os.path.join(circles_dir, "anchor", "genesis.cbor"), P.dcbor(g))
@@ -44,7 +45,7 @@ class Owner:
         key = key or self.phone
         kid = P.key_id(P.pub_of(key))
         self.ctr[kid] = self.ctr.get(kid, 0) + 1
-        return {"salt": P.salt(), "id": os.urandom(10).hex(), "op": op, "ts": ts or self.now_ms,
+        return {"salt": P.salt(), "id": os.urandom(10).hex(), "op": op, "ts": ts or (self.clock() if self.clock else self.now_ms),
                 "nonce": P.salt(), "key": kid, "ctr": self.ctr[kid] if ctr is None else ctr,
                 "heads": heads or dict(self.state().heads)}
 

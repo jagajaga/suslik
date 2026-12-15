@@ -443,6 +443,12 @@ def _format_problem(key: str, value: str) -> str:
     return secret_formats.problem(key, value)
 
 
+def _host_only(key: str) -> bool:
+    sys.path.insert(0, ROOT)
+    from selfadmin import secret_formats
+    return key in secret_formats.HOST_ONLY
+
+
 def code_ok(code) -> tuple[bool, str]:
     sys.path.insert(0, ROOT)
     from selfadmin import approval
@@ -510,6 +516,9 @@ def _run() -> None:
             if not KEY_RE.match(key):
                 audit("reject", f"bad key name: {key}")
                 raise _Reject(f"bad key name {key[:60]}")
+            if _host_only(key):                           # never staged, not even cleared (§13 "Secrets")
+                audit("reject", f"{key}: host only")
+                raise _Reject(f"{key}: set it on the server itself with ./install secret {key}")
             if val is None:
                 clean[key] = None
                 continue

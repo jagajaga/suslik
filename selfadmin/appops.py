@@ -317,6 +317,8 @@ def _run(ops, op: str, a: dict, by: str, rid: str, device: str = "") -> str:
             value = secret_formats.normalise(key, a.get("value")) if op == "secret.set" else None
             if op == "secret.set" and key.startswith("GOOGLE_REFRESH_TOKEN_"):
                 raise ValueError("a Google account's token is made by signing in with Google (Connect / Re-login)")
+            if key in secret_formats.HOST_ONLY:          # set on the server only, never app-staged (not even cleared)
+                raise ValueError(secret_formats.HOST_ONLY_WHY.format(key=key))
             if not KEY_RE.match(key) or not (key in _schema_keys() or SLACK_KEY_RE.match(key) or key in _wa_phone_keys()):
                 raise ValueError("no such secret")
             if op == "secret.set" and (not isinstance(value, str) or not value or len(value) > MAX_VALUE_LEN

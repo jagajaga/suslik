@@ -1,0 +1,36 @@
+{
+ "en": {
+  "0": "other",
+  "1": "one",
+  "2": "other",
+  "3": "other",
+  "4": "other",
+  "5": "other",
+  "11": "other",
+  "12": "other",
+  "14": "other",
+  "21": "other",
+  "22": "other",
+  "25": "other",
+  "101": "other",
+  "111": "other",
+  "1001": "other"
+ },
+ "ru": {
+  "0": "many",
+  "1": "one",
+  "2": "few",
+  "3": "few",
+  "4": "few",
+  "5": "many",
+  "11": "many",
+  "12": "many",
+  "14": "many",
+  "21": "one",
+  "22": "few",
+  "25": "many",
+  "101": "one",
+  "111": "many",
+  "1001": "one"
+ }
+}

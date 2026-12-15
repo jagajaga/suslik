@@ -375,6 +375,30 @@ def test_every_test_file_lands_in_exactly_one_shard():
     assert [f"{i}/{total}" for i in range(1, total + 1)] == cc.SHARD_SPECS
 
 
+
+def unweighted_mutant_files(weights: dict) -> list:
+    """The mutant files (tests/test_*mutants*.py, each part file too) with no measured time in tests/shard-weights.json.
+    The planner counts such a file as 1 s, so a mutant list that grows past a shard's 20 minutes lands beside a full
+    shard's worth of other files and the job times out: #140's shard 1, its 311 core mutants counted as 1 s."""
+    files = glob.glob(os.path.join(ROOT, "tests", "test_*mutants*.py"))
+    return sorted(f for f in (os.path.relpath(p, ROOT).replace(os.sep, "/") for p in files) if f not in weights)
+
+
+def test_every_mutant_file_has_a_measured_weight():
+    with open(os.path.join(ROOT, "tests", "shard-weights.json"), encoding="utf-8") as f:
+        weights = json.load(f)
+    assert unweighted_mutant_files(weights) == []
+
+
+def test_the_weight_guard_fails_when_an_entry_is_deleted():
+    with open(os.path.join(ROOT, "tests", "shard-weights.json"), encoding="utf-8") as f:
+        weights = json.load(f)
+    mutant_files = [f for f in weights if re.fullmatch(r"tests/test_.*mutants.*\.py", f)]
+    assert len(mutant_files) >= 15, mutant_files
+    for f in mutant_files:
+        assert unweighted_mutant_files({k: v for k, v in weights.items() if k != f}) == [f]
+
+
 # The setup page's pictures (setup/e2e/visual.spec.mjs): a pull request pictures the screens its changes draw, plus the
 # smoke screens; the look, the layout, the suite and anything not mapped picture every screen; the nightly run all.
 def _states():

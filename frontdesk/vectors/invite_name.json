@@ -1,0 +1,297 @@
+{
+ "about": "The invite link's owner name (PROTOCOL.md, the invite link, field n): clean(input) is output, null meaning the field is left out, and n is base64url (no padding) of its UTF-8. decode: what a reader makes of an n value, cleaning again on read. Static, checked by the page (tests/asker-page) and both apps.",
+ "max_clusters": 64,
+ "max_bytes": 512,
+ "max_n_chars": 4096,
+ "cases": [
+  {
+   "why": "plain Latin",
+   "input": "Alex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "Cyrillic",
+   "input": "\u0421\u0430\u0448\u0430",
+   "output": "\u0421\u0430\u0448\u0430",
+   "n": "0KHQsNGI0LA"
+  },
+  {
+   "why": "right-to-left letters stay",
+   "input": "\u0639\u0644\u064a",
+   "output": "\u0639\u0644\u064a",
+   "n": "2LnZhNmK"
+  },
+  {
+   "why": "inner spaces stay",
+   "input": "Alex  Lee",
+   "output": "Alex  Lee",
+   "n": "QWxleCAgTGVl"
+  },
+  {
+   "why": "bidi control U+200E dropped",
+   "input": "Al\u200eex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+200F dropped",
+   "input": "Al\u200fex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+061C dropped",
+   "input": "Al\u061cex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+202A dropped",
+   "input": "Al\u202aex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+202B dropped",
+   "input": "Al\u202bex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+202C dropped",
+   "input": "Al\u202cex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+202D dropped",
+   "input": "Al\u202dex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+202E dropped",
+   "input": "Al\u202eex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+2066 dropped",
+   "input": "Al\u2066ex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+2067 dropped",
+   "input": "Al\u2067ex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+2068 dropped",
+   "input": "Al\u2068ex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "bidi control U+2069 dropped",
+   "input": "Al\u2069ex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "an override hiding a reversed tail",
+   "input": "Alex\u202etxt.exe",
+   "output": "Alextxt.exe",
+   "n": "QWxleHR4dC5leGU"
+  },
+  {
+   "why": "C0 control NUL dropped",
+   "input": "Al\u0000ex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "C0 control BEL dropped",
+   "input": "Al\u0007ex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "C0 tab and newline dropped before the trim",
+   "input": "\tAlex\n",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "C1 control NEL (U+0085) dropped",
+   "input": "Al\u0085ex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "C1 control CSI (U+009B) dropped",
+   "input": "Al\u009bex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "DEL (U+007F) dropped",
+   "input": "Al\u007fex",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "line separator U+2028 dropped",
+   "input": "Alex\u2028Lee",
+   "output": "AlexLee",
+   "n": "QWxleExlZQ"
+  },
+  {
+   "why": "paragraph separator U+2029 dropped",
+   "input": "Alex\u2029Lee",
+   "output": "AlexLee",
+   "n": "QWxleExlZQ"
+  },
+  {
+   "why": "leading and trailing spaces trimmed",
+   "input": "  Alex  ",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "no-break and ideographic spaces trimmed (White_Space)",
+   "input": "\u00a0Alex\u3000",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "a dropped control does not shield a space from the trim",
+   "input": "\u202e Alex \u200f",
+   "output": "Alex",
+   "n": "QWxleA"
+  },
+  {
+   "why": "ZWJ stays",
+   "input": "A\u200db",
+   "output": "A\u200db",
+   "n": "QeKAjWI"
+  },
+  {
+   "why": "BOM U+FEFF is not White_Space: it stays",
+   "input": "\ufeffAlex",
+   "output": "\ufeffAlex",
+   "n": "77u_QWxleA"
+  },
+  {
+   "why": "zero-width space U+200B is not White_Space: it stays",
+   "input": "Alex\u200b",
+   "output": "Alex\u200b",
+   "n": "QWxleOKAiw"
+  },
+  {
+   "why": "a ZWJ family is one cluster",
+   "input": "Alex \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "output": "Alex \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "n": "QWxleCDwn5Go4oCN8J-RqeKAjfCfkafigI3wn5Gm"
+  },
+  {
+   "why": "a ZWJ family kept whole as the 64th cluster",
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66b",
+   "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "n": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh8J-RqOKAjfCfkanigI3wn5Gn4oCN8J-Rpg"
+  },
+  {
+   "why": "a ZWJ family past the 64th cluster dropped whole",
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "n": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ"
+  },
+  {
+   "why": "combining marks kept with their base as the 64th cluster",
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae\u0301\u0302z",
+   "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaae\u0301\u0302",
+   "n": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhZcyBzII"
+  },
+  {
+   "why": "a combining mark joins the 64th cluster",
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u0301b",
+   "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u0301",
+   "n": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYcyB"
+  },
+  {
+   "why": "65 letters cut to 64",
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "n": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ"
+  },
+  {
+   "why": "64 letters kept",
+   "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "n": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ"
+  },
+  {
+   "why": "over 512 bytes: whole clusters dropped from the end",
+   "input": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "output": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "n": "8J-RqOKAjfCfkanigI3wn5Gn4oCN8J-RpvCfkajigI3wn5Gp4oCN8J-Rp-KAjfCfkabwn5Go4oCN8J-RqeKAjfCfkafigI3wn5Gm8J-RqOKAjfCfkanigI3wn5Gn4oCN8J-RpvCfkajigI3wn5Gp4oCN8J-Rp-KAjfCfkabwn5Go4oCN8J-RqeKAjfCfkafigI3wn5Gm8J-RqOKAjfCfkanigI3wn5Gn4oCN8J-RpvCfkajigI3wn5Gp4oCN8J-Rp-KAjfCfkabwn5Go4oCN8J-RqeKAjfCfkafigI3wn5Gm8J-RqOKAjfCfkanigI3wn5Gn4oCN8J-RpvCfkajigI3wn5Gp4oCN8J-Rp-KAjfCfkabwn5Go4oCN8J-RqeKAjfCfkafigI3wn5Gm8J-RqOKAjfCfkanigI3wn5Gn4oCN8J-RpvCfkajigI3wn5Gp4oCN8J-Rp-KAjfCfkabwn5Go4oCN8J-RqeKAjfCfkafigI3wn5Gm8J-RqOKAjfCfkanigI3wn5Gn4oCN8J-RpvCfkajigI3wn5Gp4oCN8J-Rp-KAjfCfkabwn5Go4oCN8J-RqeKAjfCfkafigI3wn5Gm8J-RqOKAjfCfkanigI3wn5Gn4oCN8J-RpvCfkajigI3wn5Gp4oCN8J-Rp-KAjfCfkaY"
+  },
+  {
+   "why": "empty",
+   "input": "",
+   "output": null,
+   "n": null
+  },
+  {
+   "why": "spaces only",
+   "input": "   ",
+   "output": null,
+   "n": null
+  },
+  {
+   "why": "all removed",
+   "input": "\u200e\u202e \u0007\u2028",
+   "output": null,
+   "n": null
+  }
+ ],
+ "decode": [
+  {
+   "why": "not base64url",
+   "n": "A*B",
+   "output": null
+  },
+  {
+   "why": "padding is not base64url",
+   "n": "QWxleA=",
+   "output": null
+  },
+  {
+   "why": "invalid UTF-8",
+   "n": "QcMo",
+   "output": null
+  },
+  {
+   "why": "a lone surrogate's bytes are invalid UTF-8",
+   "n": "7aCA",
+   "output": null
+  },
+  {
+   "why": "a link that skipped the clean: cleaned on read",
+   "n": "ICDigK5BbGV4ByA",
+   "output": "Alex"
+  },
+  {
+   "why": "over 4096 characters: ignored unread",
+   "n": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+   "output": null
+  },
+  {
+   "why": "cleaned to nothing: absent",
+   "n": "4oCOIOKAqQ",
+   "output": null
+  }
+ ]
+}

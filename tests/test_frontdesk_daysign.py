@@ -615,7 +615,7 @@ def test_a_calendar_class_signed_in_a_batch_never_counts(cal):
     st = w.state()
     env = w.envelope(P.DECIDE_BATCH, heads=dict(st.heads))
     h = DS.calendar_hash(MINE)
-    leaves = [{"t": "decision.page", "salt": w.b64("pg"), "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
+    leaves = [{"t": "decision.page", "salt": w.b64("pg"), "ask": "ak_x", "ask_sha256": "ab" * 32, "body_sha256": "ab" * 32,
                "to": {"channel": "link", "asker": "as_x", "person": PERSON}, "heads_approvers": st.heads["approvers"]},
               w.change("changes", "calendar.classify", f"calendar:{h}", {"calendar": h, "class": "mine"}, st)]
     CH.append(w.dir, w.sign_leaves(env, leaves), st)
