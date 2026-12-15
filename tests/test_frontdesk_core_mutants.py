@@ -353,23 +353,26 @@ MUTANTS = [
      '            self._after_accept_ok(env, st)\n',
      '            pass\n', REVIEW, "newest_heads_accept or late_change"),
     ('desk-core takes a change signed against a release head before the heads.accept', 'core_desk.py',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"]:',
-     'if env["ts"] < rec.env["ts"]:', REVIEW, "newest_heads_accept"),
+     'if st.positions["release"][env["heads"]["release"]] < rec.seq:',
+     'if False:', REVIEW, "newest_heads_accept"),
     ("desk-core refuses a change signed against the heads.accept's own head", 'core_desk.py',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"]:',
-     'if st.positions["release"][env["heads"]["release"]] <= rec.seq or env["ts"] < rec.env["ts"]:', REVIEW, "newest_heads_accept"),
+     'if st.positions["release"][env["heads"]["release"]] < rec.seq:',
+     'if st.positions["release"][env["heads"]["release"]] <= rec.seq:', REVIEW, "newest_heads_accept"),
     ('desk-core takes a change signed against the head just before the heads.accept', 'core_desk.py',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"]:',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq - 1 or env["ts"] < rec.env["ts"]:', REVIEW, "newest_heads_accept"),
+     'if st.positions["release"][env["heads"]["release"]] < rec.seq:',
+     'if st.positions["release"][env["heads"]["release"]] < rec.seq - 1:', REVIEW, "newest_heads_accept"),
     ('desk-core takes a change dated before the heads.accept', 'core_desk.py',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"]:',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq:', REVIEW, "newest_heads_accept"),
+     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused()\n',
+     '', REVIEW, "newest_heads_accept or minute_slow"),
     ('desk-core refuses a change dated at the heads.accept', 'core_desk.py',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"]:',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] <= rec.env["ts"]:', REVIEW, "newest_heads_accept"),
+     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused()\n',
+     '            if env["ts"] <= rec.env["ts"]:\n                raise self.clock_refused()\n', REVIEW, "newest_heads_accept"),
     ('desk-core takes a change dated 1 ms before the heads.accept', 'core_desk.py',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"]:',
-     'if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"] - 1:', REVIEW, "newest_heads_accept"),
+     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused()\n',
+     '            if env["ts"] < rec.env["ts"] - 1:\n                raise self.clock_refused()\n', REVIEW, "newest_heads_accept"),
+    ('desk-core answers a slow clock after a heads.accept with 409 heads', 'core_desk.py',
+     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused()\n',
+     '            if env["ts"] < rec.env["ts"]:\n                raise HttpError(409, "heads", "signed before the newest heads.accept")\n', REVIEW, "newest_heads_accept or minute_slow"),
     ('desk-core holds a change to the oldest heads.accept', 'core_desk.py',
      '        for rec in reversed(st.records["release"]):\n            if rec.op != "heads.accept" or rec.in_batch:',
      '        for rec in st.records["release"]:\n            if rec.op != "heads.accept" or rec.in_batch:', REVIEW, "newest_heads_accept"),
@@ -379,6 +382,18 @@ MUTANTS = [
     ('desk-core gives a late change no current heads', 'core_desk.py',
      '"signed before the newest heads.accept: replay the logs and sign again",\n                                heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})',
      '"signed before the newest heads.accept: replay the logs and sign again")', REVIEW, "newest_heads_accept or late_change"),
+    ('desk-core appends without verifying the envelope again', 'core_desk.py',
+     '                self.verify_envelope(signed, *checked["verified_as"])\n',
+     '', REVIEW, "again_where_it_appends or again_at_its_clock"),
+    ("desk-core appends without the route's own checks again", 'core_desk.py',
+     '                if recheck is not None:\n                    recheck()\n',
+     '', REVIEW, "two_invites"),
+    ('the invite route gives apply no checks to run again', 'core_routes.py',
+     '        rules()\n        out = desk.apply(b, checked, recheck=rules)\n        first =',
+     '        rules()\n        out = desk.apply(b, checked)\n        first =', REVIEW, "two_invites"),
+    ("a decision runs without its person's lock", 'core_decide.py',
+     '    with desk.person_lock(r["person"] if r else None):\n        return _decide_one(',
+     '    if True:\n        return _decide_one(', REVIEW, "two_decisions"),
     ("an ask's expiry is judged at the decision's signed ts", "core_decide.py",
      '    if r["expires_at"] <= desk.clock():', '    if r["expires_at"] <= env["ts"]:', REVIEW,
      "before_its_ask_expired or past_its_life"),
@@ -876,17 +891,28 @@ def run_copy(tmp_path, tests, k=None):
 
 
 UNBROKEN = (CORE, PEERS, GEN, REVIEW, ENTRY, RULES)
-# mutants per test, run side by side, each in its own copy and its own pytest process, and their chunks dealt to
-# PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its shards: one
-# after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py likewise)
+# mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
+# runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its
+# shards: one after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py
+# likewise). Each file holds one control run (a whole test file in the copy); the two largest (HEAVY: on CI's box
+# the review file's took 206 s alone, the core file's 46 s) take no mutants, so every part stays under
+# scripts/ci-local's 300 s a step (measured there: 46 s to 206 s).
 CHUNK = 8
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
-PARTS = 3
+PARTS = len(UNBROKEN)
+HEAVY = (CORE, REVIEW)
+_LIGHT = [i for i, t in enumerate(UNBROKEN) if t not in HEAVY]
 
 
 def part(i: int) -> list:
-    """The chunks of the i-th file, every PARTS-th: each file gets mutants from every part of the table."""
-    return [pytest.param(c, id=f"{c}: {CHUNKS[c][0][0]}") for c in range(i, len(CHUNKS), PARTS)]
+    """The chunks of the i-th file: dealt in turn to the files whose control run is light, so each gets mutants from
+    every part of the table."""
+    return [pytest.param(c, id=f"{c}: {CHUNKS[c][0][0]}") for c in range(len(CHUNKS)) if _LIGHT[c % len(_LIGHT)] == i]
+
+
+def unbroken(i: int) -> list:
+    """The control run of the i-th file: the unbroken copy passes that whole test file."""
+    return [pytest.param(UNBROKEN[i], id=UNBROKEN[i])]
 
 
 def _workers(n: int) -> int:
@@ -912,29 +938,30 @@ def test_mutant_names_are_unique():
     assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
 
 
-def test_every_unbroken_copy_passes(tmp_path):
-    def one(i):
-        dest = tmp_path / f"u{i}"
-        dest.mkdir()
-        copy_tree(dest)
-        return run_copy(dest, UNBROKEN[i])
-    with ThreadPoolExecutor(max_workers=_workers(len(UNBROKEN))) as ex:
-        got = list(ex.map(one, range(len(UNBROKEN))))
-    failed = [f"{t}\n{r.stdout[-3000:]}" for t, r in zip(UNBROKEN, got) if r.returncode != 0]
-    assert not failed, "\n\n".join(failed)
+def unbroken_passes(tmp_path, tests):
+    copy_tree(tmp_path)
+    r = run_copy(tmp_path, tests)
+    assert r.returncode == 0, r.stdout[-3000:]
+
+
+@pytest.mark.parametrize("tests", unbroken(0))
+def test_the_unbroken_copy_passes(tmp_path, tests):
+    unbroken_passes(tmp_path, tests)
 
 
 def test_every_chunk_is_in_exactly_one_part():
     import glob
     dealt = sorted(p.values[0] for i in range(PARTS) for p in part(i))
     assert dealt == list(range(len(CHUNKS)))
+    assert sorted(p.values[0] for i in range(PARTS) for p in unbroken(i)) == sorted(UNBROKEN)
     here = os.path.dirname(os.path.abspath(__file__))
     files = sorted(os.path.basename(f) for f in glob.glob(os.path.join(here, "test_frontdesk_core_mutants*.py")))
     assert files == ["test_frontdesk_core_mutants.py"] + [f"test_frontdesk_core_mutants_{i + 1}.py"
                                                           for i in range(1, PARTS)]
     for i, f in enumerate(files[1:], 1):
         with open(os.path.join(here, f), encoding="utf-8") as fh:
-            assert f"C.part({i})" in fh.read(), f
+            text = fh.read()
+            assert f"C.part({i})" in text and f"C.unbroken({i})" in text, f
 
 
 def catch(tmp_path, chunk):
