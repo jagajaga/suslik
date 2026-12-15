@@ -105,6 +105,13 @@ graph and are deselected by `pytest.ini`. A few tests skip themselves when what 
 with is not there (a real `config/instance.env`, a scratch Memgraph named by
 `PEOPLE_GRAPH_TEST_BOLT`); `make test-clean` and CI provide the Memgraph.
 
+CI splits the unit tests into shards by each file's seconds (`tests/conftest.py`). The nightly
+full run times every file. Every later run deals by the median of the last three complete
+nights, which the plan reads once and hands to every shard (`scripts/ci-weights.py`). Where
+a file has no measured time (a new file, a fork, a laptop), `tests/shard-weights.json`
+gives it. The nightly run's summary lists the files that are more than 30% off that json:
+refresh the json from it now and then.
+
 Write paths relative to the checkout and container names through `COMPOSE_PROJECT_NAME`; an
 installation's own values belong in `config/instance.env`, not in tracked code.
 

@@ -534,7 +534,8 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     verdict = jobs["verdict"]
     assert verdict["name"] == VERDICT_NAME
     assert verdict["if"] == GUARD + " && always() && " + FULL_CI + " && !contains(needs.*.result, 'cancelled')"
-    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream"}
+    # (file-times: the nightly run's unit test times, kept for the shard weights; it judges nothing)
+    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream", "file-times"}
     # the upstream build: only after a green verdict of a push to main, one at a time, never for a pull request
     up = jobs["upstream"]
     assert up["needs"] == "verdict" and "needs.verdict.result == 'success'" in up["if"]
@@ -1404,7 +1405,11 @@ def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
     names = [s.get("name", s.get("uses", "")) for s in steps]
     key = steps[names.index("What this shard checks")]
     assert "git rev-parse 'HEAD^{tree}'" in key["run"]
-    assert key["env"]["SPEC"] == "${{ matrix.python }} ${{ matrix.shard }} ${{ needs.changes.outputs.pytests }}"
+    # the tree, Python, shard, test list and the plan's weights (scripts/ci-weights.py passed_key: the weights deal
+    # the shard its files, tests/test_ci_weights.py)
+    assert key["env"] == {"PYTHON_VERSION": "${{ matrix.python }}", "SHARD": "${{ matrix.shard }}",
+                          "PYTESTS": "${{ needs.changes.outputs.pytests }}", "WEIGHTS": "${{ needs.changes.outputs.weights }}"}
+    assert 'scripts/ci-weights.py passed-key "$(git rev-parse \'HEAD^{tree}\')" "$PYTHON_VERSION" "$SHARD" "$PYTESTS" "$WEIGHTS"' in key["run"]
     look = steps[names.index("Passed before for exactly this")]
     assert look["with"]["lookup-only"] is True and look["if"] == "github.event_name != 'schedule'"
     first = names.index("Passed before for exactly this")
