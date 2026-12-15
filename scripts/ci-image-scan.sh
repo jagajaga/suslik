@@ -12,7 +12,7 @@ mkdir -p scan trivy-cache
 # As the runner's own user (with the socket's group): on a self-hosted runner a root-owned cache in
 # the workspace would be left behind for the next job's checkout, which cannot delete it.
 trivy() {
-  docker run --rm ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" -e HOME=/tmp \
+  docker run --rm ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} --user "$(id -u):$(id -g)" --group-add "$(stat -c %g /var/run/docker.sock)" -e HOME=/tmp \
     -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/trivy-cache:/cache" -e TRIVY_CACHE_DIR=/cache \
     -v "$PWD/scan:/scan" "$TRIVY_IMAGE" "$@"
 }

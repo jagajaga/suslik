@@ -107,7 +107,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 1 --name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -436,7 +436,7 @@ jobs:
           # The CI box's daemon is shared: a name of this job, a free port of the host's choosing.
           name="scratch-memgraph-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}"
           echo "MEMGRAPH=$name" >> "$GITHUB_ENV"
-          docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$name" -p 127.0.0.1::7687 \
+          docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 2 --name "$name" -p 127.0.0.1::7687 \
             -e MEMGRAPH_USER=pgtest -e MEMGRAPH_PASSWORD=pgtestpassword \
             "$IMAGE" --telemetry-enabled=false --storage-properties-on-edges=true
           echo "PEOPLE_GRAPH_TEST_BOLT=bolt://$(docker port "$name" 7687/tcp | head -1)" >> "$GITHUB_ENV"
@@ -606,7 +606,11 @@ jobs:
     needs: changes
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.go == 'true'
     runs-on: [self-hosted, suslik-linux]
-    timeout-minutes: 20
+    # its build on 6 cores, plus up to an hour waiting for a build slot
+    timeout-minutes: 80
+    permissions:
+      contents: read
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -637,9 +641,22 @@ jobs:
           path: .ci-marks/go-checked
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
+      # One of the CI box's build slots (scripts/ci-slot.sh; docs/DEVELOPMENT.md, "Runners"), held to the end of the job
+      - name: Wait for one of the box's build slots
+        if: steps.checked.outputs.cache-hit != 'true'
+        timeout-minutes: 62
+        env:
+          RANK: ${{ github.event_name == 'pull_request' && '5' || github.event_name == 'schedule' && '7' || '3' }}
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-slot.sh take build 3 3600 1200 "$RANK" >> "$GITHUB_ENV"
       - name: make go
         if: steps.checked.outputs.cache-hit != 'true'
+        timeout-minutes: 20
         run: make go
+      - name: Give the build slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
       - name: Say that it was checked before
         if: steps.checked.outputs.cache-hit == 'true'
         env:
@@ -768,7 +785,7 @@ jobs:
         timeout-minutes: 5
         run: |
           docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "site-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --cgroup-parent ghr-browsers.slice --cpus 2 --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            --cgroup-parent ghr-browsers.slice --cpus 2 -e LP_NUM_THREADS=2 --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$PWD:/work" -w /work "$PLAYWRIGHT_IMAGE" node site/test/browser.mjs site/dist site/test-results
       - name: Remove the Playwright container
         if: always()
@@ -803,6 +820,7 @@ jobs:
     permissions:
       contents: read
       actions: read   # install.yml's sweep asks whether a leftover container's run is finished
+      pull-requests: read   # install.yml's build slot: a merged or closed pull request's run takes none
     uses: ./.github/workflows/install.yml
 
   # The images a pull request changes: built for amd64 from main's layer cache, scanned with the
@@ -812,7 +830,11 @@ jobs:
     needs: changes
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'pull_request' || inputs.base != '') && needs.changes.outputs.images != '[]'
     runs-on: [self-hosted, suslik-linux]
-    timeout-minutes: 60
+    # plus up to an hour waiting for a build slot
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
     strategy:
       fail-fast: false
       matrix:
@@ -823,11 +845,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # One of the CI box's build slots (scripts/ci-slot.sh; docs/DEVELOPMENT.md, "Runners"), held to the end of the job
+      - name: Wait for one of the box's build slots
+        timeout-minutes: 62
+        env:
+          RANK: ${{ github.event_name == 'pull_request' && '5' || github.event_name == 'schedule' && '7' || '3' }}
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-slot.sh take build 3 3600 3600 "$RANK" >> "$GITHUB_ENV"
       # its own builder, never the shared ~/.docker's current one (images.yml says why)
       - id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           use: false
+          # Named by the job, so the box's janitor (scripts/ci-janitor.sh) can tell a killed job's builder from others';
+          # at most 6 of the box's cores. Docker puts it in system.slice whatever it is asked (buildx sets a cgroup
+          # parent only on a cgroupfs daemon; the CI box's is systemd), so only the cap holds it.
+          name: suslik-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.image.name }}
+          driver-opts: |
+            cpu-period=100000
+            cpu-quota=600000
           # Docker Hub allows 100 anonymous pulls an hour per address, and the CI server's 20 runners share
           # one; a fresh builder per job has no cache of its own, so a busy run got 429 on the base
           # images. Google's Docker Hub mirror first, Docker Hub when it misses; images are pinned
@@ -873,6 +910,9 @@ jobs:
         if: always()
         timeout-minutes: 2
         run: scripts/ci-images.sh remove "scan/$NAME:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Give the build slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
 
   # The one check a merge waits for: every job that ran passed, and the ones every change needs ran.
   # One verdict job, named for its tier: "fast verdict" on a fast-tier run, "CI verdict" on a full one. A fast run

@@ -6,8 +6,11 @@
 # (tests/test_ci_containers.py); a job removes its own when it ends, and this removes what a killed or
 # cancelled job could not: anything with that label older than MAX_AGE_HOURS (default 6, longer than any
 # job may run), by its exact ID. Never a prune, never anything without our label, never a builder
-# (suslik.ci=builder, buildx_buildkit_*, suslik-ci-buildkit-*, suslik-ship-*). Then it fails, so the run
-# shows red, when the daemon's disk has less than MIN_FREE_GB (default 100) free.
+# (suslik.ci=builder, buildx_buildkit_*, suslik-ci-buildkit-*, suslik-ship-*) but one: a job's own buildx builder
+# (images.yml, test.yml: buildx_buildkit_suslik-ci-<run>-<attempt>-<image>0, named by the job, which cannot carry a
+# label), with its state volume, once it is older than MAX_AGE_HOURS: a killed job leaves it running (24 of them, 6 to
+# 11 days old, on 14 Dec). Then it fails, so the run shows red, when the daemon's disk has less than MIN_FREE_GB
+# (default 100) free.
 #
 #   scripts/ci-janitor.sh [--dry-run]
 set -uo pipefail
@@ -30,6 +33,14 @@ while IFS=$'\t' read -r id label name; do
   older "$(dk inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
   act "container $name ($id, run $label)" rm -f -v "$id"
 done < <(dk ps -a --filter label=suslik.ci --format $'{{.ID}}\t{{.Label "suslik.ci"}}\t{{.Names}}')
+
+# A job's own builder, by its exact name (the pattern a job gives it), and its state volume.
+while IFS=$'\t' read -r id name; do
+  [[ "$name" =~ ^buildx_buildkit_suslik-ci-[0-9]+-[0-9]+-[a-z0-9-]+0$ ]] || continue
+  older "$(dk inspect -f '{{.Created}}' "$id" 2>/dev/null)" || continue
+  act "builder $name ($id)" rm -f -v "$id"
+  dk volume inspect "${name}_state" >/dev/null 2>&1 && act "volume ${name}_state" volume rm "${name}_state"
+done < <(dk ps -a --filter name=^buildx_buildkit_suslik-ci- --format $'{{.ID}}\t{{.Names}}')
 
 while IFS=$'\t' read -r name label created; do
   [ -n "$name" ] || continue
