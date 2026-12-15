@@ -31,7 +31,11 @@
   "/srv/bot/data/circles/keyring/master.key*",
   "/srv/bot/data/circles/keyring-sock",
   "/srv/bot/data/circles/keys/keyring",
-  "/srv/bot/data/circles/marks/keyring"
+  "/srv/bot/data/circles/marks/keyring",
+  "/srv/bot/data/circles/desk-open",
+  "/srv/bot/data/circles/enrol",
+  "/srv/bot/data/circles/enrol-in",
+  "/srv/bot/data/circles/enrol-app"
  ],
  "samples": [
   [

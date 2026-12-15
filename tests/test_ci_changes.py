@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """What a pull request's CI runs (scripts/ci-changes.py) and the shards of the unit tests
 (tests/conftest.py): nothing a change can break is skipped, and every test runs in one shard."""
+import ast
 import contextlib
+import fnmatch
 import glob
 import io
 import json
@@ -373,6 +375,30 @@ def test_every_test_file_lands_in_exactly_one_shard():
     assert [f"{i}/{total}" for i in range(1, total + 1)] == cc.SHARD_SPECS
 
 
+
+def unweighted_mutant_files(weights: dict) -> list:
+    """The mutant files (tests/test_*mutants*.py, each part file too) with no measured time in tests/shard-weights.json.
+    The planner counts such a file as 1 s, so a mutant list that grows past a shard's 20 minutes lands beside a full
+    shard's worth of other files and the job times out: #140's shard 1, its 311 core mutants counted as 1 s."""
+    files = glob.glob(os.path.join(ROOT, "tests", "test_*mutants*.py"))
+    return sorted(f for f in (os.path.relpath(p, ROOT).replace(os.sep, "/") for p in files) if f not in weights)
+
+
+def test_every_mutant_file_has_a_measured_weight():
+    with open(os.path.join(ROOT, "tests", "shard-weights.json"), encoding="utf-8") as f:
+        weights = json.load(f)
+    assert unweighted_mutant_files(weights) == []
+
+
+def test_the_weight_guard_fails_when_an_entry_is_deleted():
+    with open(os.path.join(ROOT, "tests", "shard-weights.json"), encoding="utf-8") as f:
+        weights = json.load(f)
+    mutant_files = [f for f in weights if re.fullmatch(r"tests/test_.*mutants.*\.py", f)]
+    assert len(mutant_files) >= 15, mutant_files
+    for f in mutant_files:
+        assert unweighted_mutant_files({k: v for k, v in weights.items() if k != f}) == [f]
+
+
 # The setup page's pictures (setup/e2e/visual.spec.mjs): a pull request pictures the screens its changes draw, plus the
 # smoke screens; the look, the layout, the suite and anything not mapped picture every screen; the nightly run all.
 def _states():
@@ -498,7 +524,10 @@ def test_the_fast_tier_takes_the_tests_of_the_changed_paths_and_nothing_long(tmp
     fast = cc.for_fast(full, ["scripts/tool.py"], str(tmp_path))
     assert fast["images"] == [] and fast["pythons"] == cc.PYTHONS[-1:]
     switches = [k for k, v in full.items() if isinstance(v, bool)]
-    assert len(switches) >= 8 and not any(fast[k] for k in switches)
+    assert len(switches) >= 8 and not any(fast[k] for k in switches if k not in cc.FAST_KEEP)
+    assert cc.FAST_KEEP == {"compose"} and fast["compose"] == full["compose"]    # seconds long: kept when needed
+    with_compose = cc.plan(["stack/docker-compose.yml", "scripts/tool.py"], IMAGES, IMAGES)
+    assert with_compose["compose"] and cc.for_fast(with_compose, ["scripts/tool.py"], str(tmp_path))["compose"]
     assert fast["shards"] == ["1/1"] and fast["pytests"] == "tests/test_reads_tool.py tests/test_walks.py"
     assert cc.for_fast(full, ["tests/conftest.py"], str(tmp_path))["shards"] == cc.SHARD_SPECS   # all, as usual
     many = [f"tests/test_m{i}.py" for i in range(30)]
@@ -511,6 +540,16 @@ def test_the_fast_tier_takes_the_tests_of_the_changed_paths_and_nothing_long(tmp
     assert cc.for_fast(full, many + more, str(tmp_path))["shards"] == cc.SHARD_SPECS   # past FAST_SHARDS jobs: all
     site = cc.plan(["site/index.html"], IMAGES, IMAGES)
     assert site["shards"] == [] and cc.for_fast(site, ["site/index.html"], str(tmp_path))["shards"] == []
+    # test.yml puts a fast run's unit jobs on the quick runners when its pytests are set, on the pool otherwise:
+    # set means at most FAST_SHARDS jobs, unset with jobs means the whole suite
+    docs = cc.plan(["docs/DEVELOPMENT.md"], IMAGES, IMAGES)
+    for base, changed in ((full, ["scripts/tool.py"]), (full, ["tests/conftest.py"]), (full, many), (full, many + more),
+                          (site, ["site/index.html"]), (docs, ["docs/DEVELOPMENT.md"])):
+        fast = cc.for_fast(base, changed, str(tmp_path))
+        if fast["pytests"]:
+            assert 1 <= len(fast["shards"]) <= cc.FAST_SHARDS, changed
+        else:
+            assert fast["shards"] in ([], cc.SHARD_SPECS), changed
 
 
 def test_the_fast_tier_takes_what_this_push_changed(tmp_path, monkeypatch):
@@ -547,3 +586,59 @@ def test_the_fast_tier_takes_what_this_push_changed(tmp_path, monkeypatch):
     assert run("--tier", "fast", "--fast-since", "f" * 40, "--pr-head", head)["pytests"] == "tests/test_b.py tests/test_c.py"
     full = run()
     assert full["pytests"] == "" and json.loads(full["shards"]) == cc.SHARD_SPECS   # the full tier: everything
+
+
+# The mutant harnesses copy what they break instead of importing it: the planner knows their sources from
+# MUTANT_TARGETS, and every mutant file of the tree must be there, with every source it breaks under one of its prefixes.
+def test_every_mutant_file_names_its_sources_for_the_planner():
+    mutants = sorted(os.path.relpath(p, cc.ROOT).replace(os.sep, "/") for p in glob.glob(os.path.join(cc.ROOT, cc.MUTANT_FILES)))
+    assert mutants, "no mutant file: the pattern is stale"
+    for rel in mutants:
+        entries = [k for k in cc.MUTANT_TARGETS if fnmatch.fnmatchcase(rel, k)]
+        assert len(entries) == 1, (rel, entries)
+        prefixes = cc.MUTANT_TARGETS[entries[0]]
+        for t in prefixes:
+            assert os.path.exists(os.path.join(cc.ROOT, t.rstrip("/"))), (rel, t)
+        names = {}
+        for node in ast.walk(ast.parse(open(os.path.join(cc.ROOT, rel), encoding="utf-8").read())):
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                with contextlib.suppress(ValueError, TypeError, SyntaxError):
+                    names[node.targets[0].id] = ast.literal_eval(node.value)
+        # what it breaks: MUTANTS' file names (relative to the tree it copies), or the paths it copies
+        sources = {m[1] for m in names.get("MUTANTS", []) if re.fullmatch(r"[\w./-]+\.py", str(m[1]))}
+        sources |= set(names.get("COPIED", ()))
+        assert sources or names.get("TESTS"), rel
+        for src in sources:
+            assert any(t.rstrip("/") == src or t.endswith("/" + src) or src.startswith(t)
+                       or (t.endswith("/") and os.path.exists(os.path.join(cc.ROOT, t, src))) for t in prefixes), (rel, src)
+
+
+def test_a_change_to_what_a_mutant_file_breaks_takes_that_file(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "frontdesk").mkdir()
+    for name in ("test_frontdesk_mutants.py", "test_frontdesk_release_mutants_sender.py", "test_keyring_mutants.py",
+                 "test_other.py"):
+        (tmp_path / "tests" / name).write_text("pass\n")
+    (tmp_path / "tests" / "shard-weights.json").write_text(json.dumps(
+        {"tests/test_frontdesk_mutants.py": 40.0, "tests/test_frontdesk_release_mutants_sender.py": 400.0}))
+    assert cc.mutant_tests(["frontdesk/gate.py"], str(tmp_path)) == [
+        "tests/test_frontdesk_mutants.py", "tests/test_frontdesk_release_mutants_sender.py"]
+    assert cc.mutant_tests(["keyring/krstore.py"], str(tmp_path)) == ["tests/test_keyring_mutants.py"]
+    assert cc.mutant_tests(["keyringx/a.py", "frontdesk.md"], str(tmp_path)) == []            # a prefix is a path
+    # the fast tier takes the short ones and leaves the long ones to the full tier
+    assert cc.fast_mutants(["frontdesk/gate.py"], str(tmp_path)) == (
+        ["tests/test_frontdesk_mutants.py"], ["tests/test_frontdesk_release_mutants_sender.py"])
+    assert "tests/test_frontdesk_mutants.py" in cc.fast_tests(["frontdesk/gate.py"], str(tmp_path))
+    assert "tests/test_frontdesk_release_mutants_sender.py" not in cc.fast_tests(["frontdesk/gate.py"], str(tmp_path))
+    # a short mutant file alone gets as many jobs as its seconds need
+    many = {f"tests/test_frontdesk_release_mutants_{i}.py": 170.0 for i in range(5)}
+    for f in many:
+        (tmp_path / f).write_text("pass\n")
+    (tmp_path / "tests" / "shard-weights.json").write_text(json.dumps(many))
+    taken, left = cc.fast_mutants(["frontdesk/gate.py"], str(tmp_path))
+    # (the two unweighted at 60 s, two of 170 s: three jobs' worth, the fourth job for the other tests; the rest wait)
+    assert len(taken) == 4 and len(left) == 3 and all(many.get(t) == 170.0 for t in left)
+    full = cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES)
+    assert cc.for_fast(full, ["frontdesk/gate.py"], str(tmp_path))["shards"] == ["1/2", "2/2"]   # 342 s by the weights the shards use (1 s unweighted)
+    # the full tier runs every shard for such a change
+    assert cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES)["shards"] == cc.SHARD_SPECS

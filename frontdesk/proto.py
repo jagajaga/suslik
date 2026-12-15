@@ -17,6 +17,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import struct
 import unicodedata
 
@@ -296,6 +297,14 @@ def merkle_root_from(leaf_h: bytes, index: int, path: list[str]) -> bytes:
 # ---------------------------------------------------------------------------------------------------- envelopes
 
 ENV_KEYS = {"salt", "id", "op", "ts", "nonce", "key", "ctr", "heads"}
+PAGE_KEYS = frozenset({"t", "salt", "ask", "ask_sha256", "body_sha256", "to", "heads_approvers"})   # §3
+
+
+def cred_ok(cred) -> bool:
+    """A device's `cred_sha256` in an askers record: exactly 64 lowercase hex. Every askers fold reads only such a
+    value as a device; anything else ("", uppercase, 63 chars, a trailing newline, a non-string) names none
+    (PROTOCOL.md §4)."""
+    return isinstance(cred, str) and re.fullmatch(r"[0-9a-f]{64}", cred) is not None
 
 
 def check_env(env: dict) -> None:
@@ -388,7 +397,7 @@ def component_verify(pub: str, component: str, kind: str, obj, sig: str) -> bool
 
 # ---------------------------------------------------------------------------------------------------- the genesis
 
-GENESIS_KEYS = {"v", "approvers", "audit_pub", "recovery_pub", "components", "blob_sha256", "ts", "hmac"}
+GENESIS_KEYS = {"v", "approvers", "audit_pub", "recovery_pub", "components", "blob_sha256", "ts", "salt", "hmac"}
 
 
 def genesis_mac(secret: bytes, bundle: dict) -> str:
@@ -396,9 +405,18 @@ def genesis_mac(secret: bytes, bundle: dict) -> str:
     return b64u(hmac.new(secret, b"suslik-genesis-v1" + dcbor(body), hashlib.sha256).digest())
 
 
+def genesis_committed(g: dict) -> dict:
+    """The genesis as everyone without its opening sees it (the asker page): `ts` and its `salt` replaced by
+    C = hex(sha256(dCBOR({salt, ts}))), so it does not say when circles was set up (PROTOCOL.md §4)."""
+    out = {k: v for k, v in g.items() if k not in ("ts", "salt")}
+    out["C"] = hx(dcbor({"salt": g["salt"], "ts": g["ts"]}))
+    return out
+
+
 def fingerprint(genesis_bytes: bytes) -> str:
-    """What the terminal, the app and an invite link show and pin: hex(sha256(anchor/genesis.cbor))."""
-    return hx(genesis_bytes)
+    """What the terminal, the app and an invite link show and pin, and the first head of every chain:
+    hex(sha256(dCBOR(the committed genesis))), never of the file, which keeps the time as its opening."""
+    return hx(dcbor(genesis_committed(dcbor_decode(genesis_bytes))))
 
 
 def short_fingerprint(fp_hex: str) -> str:
@@ -501,3 +519,7 @@ def confirmation_code(cred_pub_b64u: str, asker_id: str, nonce_b64u: str) -> str
         raise ProtoError("the confirmation nonce is 64 bits")
     d = H(unb64u(cred_pub_b64u) + asker_id.encode("utf-8") + nonce)
     return f"{int.from_bytes(d[:8], 'big') % 1_000_000:06d}"
+
+
+OPEN_DIR = "desk-open"  # desk-core's open asks' clear text, never backed up (CIRCLES.md §4, §7.6)
+BIND_FIELDS = frozenset({"v", "k", "ask", "ask_sha256", "to", "body_sha256", "at"})  # PROTOCOL.md §10: the bound obj

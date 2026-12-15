@@ -157,6 +157,8 @@ export function apnsMessage (data) {
   } });
   if (data.kind === 'message') return alert('New reply');
   if (data.kind === 'test') return alert('Test notification: Apple push works');
+  // Circles (§8.1): fixed, content-free words; the app opens Asks directly.
+  if (data.kind === 'asks') return alert('Someone asked your Suslik');
   return { pushType: 'background', priority: 5, payload: { aps: { 'content-available': 1 }, ...data } };
 }
 

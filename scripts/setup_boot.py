@@ -285,6 +285,16 @@ def sentence_of(text: str) -> str:
     return (t[:1].upper() + t[1:] + ".") if t else ""
 
 
+def setup_origin(cloud_server: bool, system: str | None = None) -> str:
+    """Where this server was set up (SETUP_ORIGIN in config/instance.env): "cloud" (a server the setup page made),
+    "mac" (the Mac app, on the Mac itself) or "linux" (setup.sh on a machine of the owner's). Circles reads it: only
+    cloud and mac servers, which have no terminal the owner uses, may take the circles genesis from the app (trust on
+    first use, frontdesk/genesis.py). Never from the answers: the page cannot choose it."""
+    if cloud_server:
+        return "cloud"
+    return "mac" if (system or platform.system()) == "Darwin" else "linux"
+
+
 def merge_answers(given: dict[str, str], public_name: str, page_origin: str) -> dict[str, str]:
     # SUSLIK_NAME_PREFIX is already in the public name; it is not a setting of its own.
     out = {k: v for k, v in given.items()
@@ -856,6 +866,7 @@ class Boot:
                 self.public_name = given.get("SUSLIK_PUBLIC_NAME") or self.server_name
             merged = merge_answers(given, self.public_name,
                                    given.get("SETUP_PAGE_ORIGIN") or default_origin())
+            merged["SETUP_ORIGIN"] = setup_origin(self.cloud_server)
             if self.server_name and merged.get("SUSLIK_TLS") != "external":
                 # The certificate step decided the served name (R18): the gateway's origin, its /pair
                 # links and server_url must all be the name that has a certificate, and the installer

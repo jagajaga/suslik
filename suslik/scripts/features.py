@@ -51,11 +51,15 @@ STATUSES = ("done", "partial", "missing", "platform_specific")
 HAS = ("done", "partial")
 GAP = ("missing", "partial")
 ID_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$")
-KEYS = ({"id", "title", "notes", "gateway", "platform_specific", "android_screen_in_fork"} | set(PLATFORMS)
+KEYS = ({"id", "title", "notes", "gateway", "direct", "platform_specific", "android_screen_in_fork"} | set(PLATFORMS)
         | {"%s_%s" % (p, k) for p in PLATFORMS for k in ("notes", "deferred")})
 REPO = {"android": "jagajaga/suslik-android", "mac": "jagajaga/suslik-mac", "ios": "jagajaga/suslik-mac"}
 ISSUE_RE = re.compile(r"\b(jagajaga/suslik(?:-android|-mac)?)#(\d+)\b")
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "*")
+# The apps' calls that do not go through the gateway (the circles design §14.1): the narrowing path straight to desk-gate
+# on the asker host, and to federation on its public name. `direct: "METHOD origin:/path, ..."`, origin one of these.
+DIRECT_ORIGINS = ("asker", "federation")
+DIRECT_RE = re.compile(r"^(GET|POST|PUT|PATCH|DELETE) (asker|federation):(/[A-Za-z0-9_./:-]*)$")
 # A marker is a comment line: `// feature: a.b`, `// feature: a.b, c.d`, also inside /* */ or # comments.
 MARKER_RE = re.compile(r"^\s*(?://+|/\*+|\*|#)\s*feature:\s*([^\n*]+?)\s*(?:\*/)?\s*$")
 CODE_EXT = (".kt", ".java", ".swift")
@@ -183,6 +187,10 @@ def lint(features, path, internal=()):
         for e in gateway_entries(ft):
             if not entry_ok(e):
                 errors.append("%s: %s: gateway entry %r is not `METHOD /path`" % (where, fid, e))
+        for e in direct_entries(ft):
+            if not DIRECT_RE.match(e):
+                errors.append("%s: %s: direct entry %r is not `METHOD origin:/path` (origin: %s)"
+                              % (where, fid, e, " | ".join(DIRECT_ORIGINS)))
     for text, n, _ in internal:
         if not entry_ok(text):
             errors.append("%s:%d: gateway_internal entry %r is not `METHOD /path`" % (path, n, text))
@@ -225,6 +233,11 @@ def reasons(ft, where, fid):
 
 def gateway_entries(ft):
     return [e.strip() for e in (ft.get("gateway") or "").split(",") if e.strip()]
+
+
+def direct_entries(ft):
+    """The feature's calls that bypass the gateway (`direct:`), as `METHOD origin:/path`."""
+    return [e.strip() for e in (ft.get("direct") or "").split(",") if e.strip()]
 
 
 def entry_ok(e):
@@ -500,8 +513,15 @@ def check_calls(features, internal, platform, path):
     mapped = route_map(features, internal)
     by_id = {ft.get("id"): ft for ft in features}
     called = set()
+    directs = {e: ft.get("id") for ft in features for e in direct_entries(ft)}
     for e, n in calls:
         where = "%s:%d" % (path, n)
+        if DIRECT_RE.match(e):
+            if e not in directs:
+                errors.append("%s: %s is a direct call no feature names in `direct:`" % (where, e))
+            else:
+                called.add(directs[e])
+            continue
         if not entry_ok(e) or split_entry(e)[0] == "*":
             errors.append("%s: %r is not `METHOD /path`" % (where, e))
             continue

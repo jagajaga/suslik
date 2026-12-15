@@ -73,6 +73,13 @@
     "digest.seen_all": "Seen all",
     "digest.lapsed": "A quote no longer matches its fact and stopped: {key}",
     "digest.lapsed_ok": "OK",
-    "digest.untitled": "(no title)"
+    "digest.untitled": "(no title)",
+    "digest.trip": "Is this a trip? {place}, {from} – {to}",
+    "digest.trip_detail#one": "From {count} event in your calendar.",
+    "digest.trip_detail#other": "From {count} events in your calendar.",
+    "digest.trip_yes": "Yes, a trip",
+    "digest.trip_no": "No",
+    "digest.event": "New in your calendar: {title}, {date} {when}",
+    "digest.event_seen": "Seen"
   }
 }
