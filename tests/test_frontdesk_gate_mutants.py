@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parent.parent
 FD = ROOT / "frontdesk"
 FILES = ("proto.py", "chains.py", "webauthn.py", "gate.py")
 KIT = ("frontdesk_kit.py", "gate_kit.py")
+# what copy_tree copies besides the tests, for the CI planner (scripts/ci-changes.py MUTANT_TARGETS); each part file
+# says it again, a literal the planner's test reads
+COPIED = ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py", "stack/public/asker-edge.Caddyfile",
+          "connectors/")
 TESTS = "test_frontdesk_gate.py"
 
 # (what breaks, file, text, replacement)
@@ -555,6 +559,7 @@ def test_every_chunk_is_in_exactly_one_part():
     for i, f in enumerate(files[1:], 1):
         with open(os.path.join(here, f), encoding="utf-8") as fh:
             assert f"G.part({i})" in fh.read(), f
+        assert __import__(f[:-3]).COPIED == COPIED, f
 
 
 def catch(tmp_path, chunk):

@@ -285,6 +285,8 @@ MUTANT_TARGETS = {
     "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
+    "tests/test_frontdesk_gate_mutants*.py": ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py",
+                                              "stack/public/asker-edge.Caddyfile", "connectors/"),
     "tests/test_keyring_mutants.py": ("keyring/", "graph-tools/contour_seal.py", "graph-tools/profiles.py"),
 }
 MUTANT_FILES = "tests/test_*mutant*.py"

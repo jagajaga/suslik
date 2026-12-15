@@ -5,6 +5,10 @@ import pytest
 
 import test_frontdesk_gate_mutants as G
 
+# what G.copy_tree copies, for the CI planner (scripts/ci-changes.py MUTANT_TARGETS): G's own, as its guard checks
+COPIED = ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py", "stack/public/asker-edge.Caddyfile",
+          "connectors/")
+
 
 @pytest.mark.parametrize("chunk", G.part(1))
 def test_mutants_are_caught(tmp_path, chunk):
