@@ -226,16 +226,15 @@ jobs:
           node setup/build.mjs --commit "$GITHUB_SHA" --release v0.0.0 \
             --setup-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
             --setup-url https://github.com/jagajaga/suslik/releases/download/v0.0.0/setup.sh --out "$RUNNER_TEMP/harness-release-page/index.html"
-      # The harness draws the same page in Chromium on software GL, four scenarios at once: it takes the box's one
-      # browsers slot (scripts/ci-slot.sh). (2026-12-14, two slots: two suites at once got 4.2 cores each of their 8,
-      # the box at a load of 120 with our own work, and webkit's clicks and the harness's screenshots ran out of time.)
-      - name: Wait for the box's browsers slot
+      # The harness draws the same page in Chromium on software GL, four scenarios at once: it takes one of the
+      # browsers slots (scripts/ci-slot.sh), two on the box.
+      - name: Wait for one of the box's browsers slots
         timeout-minutes: 92
         # rank 1: the harness holds the slot two or three minutes; it goes before the browser suites
         env:
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-slot.sh take setup-browsers 1 5400 900 1 >> "$GITHUB_ENV"
+        run: scripts/ci-slot.sh take setup-browsers 2 5400 900 1 >> "$GITHUB_ENV"
       # Its Chromium runs in the Playwright image (the same version as tests/setup-e2e's lock), in the browsers' slice
       # with 4 CPUs of its own. On the runner itself it had the CPU weight of one runner beside the browsers' and the
       # emulators' slices (20 times more each): at a load of 100 every screenshot ran out of its 30 s and main went
@@ -317,10 +316,10 @@ jobs:
       # shared: the container is named by run and attempt, removed on exit, nothing is pruned.
       - run: npm ci
       # Held until the end of the job (the last step gives it back; a cancelled job's leftover processes are
-      # ended by the runner, and with them the hold); at most 150 min, the suite step's own time limit. (The hold
-      # once ended at 70 min while the step ran on to 150: on 14 Dec suites slowed past 70 minutes went on
-      # without a slot, four at once, two of them for over two hours.)
-      - name: Wait for the box's browsers slot (one suite at a time)
+      # ended by the runner, and with them the hold); at most 150 min (9000 s), the suite step's own time limit, so a
+      # slow suite never runs on without its slot (the hold once ended at 70 min while the step ran on: on 14 Dec,
+      # suites slowed past 70 minutes went on without a slot, four at once, two of them for over two hours).
+      - name: Wait for one of the box's browsers slots (two suites at a time)
         working-directory: .
         timeout-minutes: 92
         # a pull request's suite pictures a few screens (rank 2, minutes) and goes before every screen (rank 6, the
@@ -329,7 +328,7 @@ jobs:
           RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-slot.sh take setup-browsers 1 5400 9000 "$RANK" >> "$GITHUB_ENV"
+        run: scripts/ci-slot.sh take setup-browsers 2 5400 9000 "$RANK" >> "$GITHUB_ENV"
       # The nightly full run (every screen, rank 6) never keeps a pull request waiting: while it holds a slot it looks every
       # 10 s for a waiter of a lower rank (scripts/ci-slot.sh outranked), and when one waits it stops its suite, gives
       # the slot back, waits its turn again and starts over. Six times at most, then it finishes regardless.
@@ -369,7 +368,7 @@ jobs:
                 wait "$suite" || true
                 scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
                 CI_SLOT_PID=
-                slot="$(scripts/ci-slot.sh take setup-browsers 1 5400 9000 "$RANK")"
+                slot="$(scripts/ci-slot.sh take setup-browsers 2 5400 9000 "$RANK")"
                 export "${slot?}"
                 echo "$slot" >> "$GITHUB_ENV"     # for the step that gives it back
                 break

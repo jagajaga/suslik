@@ -589,17 +589,17 @@ def test_every_screen_is_pictured_nightly_and_a_full_run_stands_aside_for_shorte
     run = _step(_load("setup.yml"), "npx playwright test (in the Playwright image)")
     assert run["env"]["RANK"] == "${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}"
     assert 'scripts/ci-slot.sh outranked setup-browsers "$RANK"' in run["run"] and '[ "$RANK" -ge 6 ]' in run["run"]
-    # one suite at a time, with 8 of the box's 20 CPUs (three, with the emulators, ran the box at a load of 87; two got
-    # 4.2 cores each of their 8 at a load of 120, and webkit's clicks ran out of time, 14 Dec), and the harness takes
-    # the same one slot
-    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 1 5400 9000 "$RANK"' in run["run"]
-    # a suite's slot is held as long as the suite may run, or a slow suite runs on without one (14 Dec: four at once)
-    for step in (_step(_load("setup.yml"), "Wait for the box's browsers slot (one suite at a time)"), run):
-        hold = int(re.search(r"take setup-browsers \d+ \d+ (\d+) ", step["run"]).group(1))
-        assert hold >= run["timeout-minutes"] * 60, (step["name"], hold)
+    # two suites at a time, 8 of the box's 20 CPUs each (three, with the emulators, ran the box at a load of 87)
+    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 2 5400 9000 "$RANK"' in run["run"]
+    # a suite's slot is held as long as its step may run, or a slow suite runs on without one (14 Dec: four at once);
+    # the first take and the take again after standing aside alike
+    takes = [s for _j, s in _steps(_load("setup.yml")) if "ci-slot.sh take setup-browsers" in s.get("run", "")
+             and '"$RANK"' in s["run"]]
+    holds = [int(h) for s in takes for h in re.findall(r"take setup-browsers \d+ \d+ (\d+) ", s["run"])]
+    assert len(holds) == 2 and all(h >= run["timeout-minutes"] * 60 for h in holds), (holds, run["timeout-minutes"])
     assert "--cpus 8 " in run["run"]
-    takes = [s["run"] for _j, s in _steps(_load("setup.yml")) if "ci-slot.sh take setup-browsers" in s.get("run", "")]
-    assert len(takes) == 3 and all("take setup-browsers 1 " in r for r in takes)   # the harness, the suite, a suite that stood aside
+    assert all("take setup-browsers 2 " in s["run"] for _j, s in _steps(_load("setup.yml"))
+               if "ci-slot.sh take setup-browsers" in s.get("run", ""))
 
 
 def test_the_publish_guards_run_on_every_pull_request():
@@ -1373,7 +1373,7 @@ def test_the_page_jobs_harness_runs_in_the_browsers_slice():
     assert '--user "$(id -u):$(id -g)"' in run["run"] and run["run"].count("node tests/setup-e2e/bin/run.mjs --dry ") == 2
     assert not any("playwright install" in s.get("run", "") or "ms-playwright" in str(s) for s in steps)
     names = [s.get("name") for s in steps]
-    assert names.index("Wait for the box's browsers slot") < names.index(run["name"])
+    assert names.index("Wait for one of the box's browsers slots") < names.index(run["name"])
     # the harness's own Playwright (npm ci'd on the host, mounted) is the image's version
     version = re.search(r"playwright:v([\d.]+)-", wf["env"]["PLAYWRIGHT_IMAGE"]).group(1)
     with open(os.path.join(ROOT, "tests", "setup-e2e", "package.json"), encoding="utf-8") as f:
