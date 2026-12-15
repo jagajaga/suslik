@@ -97,6 +97,7 @@ jobs:
       install: ${{ steps.plan.outputs.install }}
       images: ${{ steps.plan.outputs.images }}
       visual: ${{ steps.plan.outputs.visual }}
+      weights: ${{ steps.weights.outputs.weights }}
     steps:
       # A setup browsers run from before it ran as the runner's uid left root-owned files in the
       # shared workspace, which actions/checkout cannot delete. The first job of every run gives
@@ -166,6 +167,21 @@ jobs:
             fi
           fi
           echo "tier=$tier" | tee -a "$GITHUB_OUTPUT"
+      # The shard weights this run deals by, read once here and handed to every shard (scripts/ci-weights.py): the
+      # median of the last three complete nightly runs' times, which the nightly run keeps in the cache; none there
+      # (a fork, a cold cache, fewer nights), tests/shard-weights.json. The plan's log says which.
+      - name: The measured shard weights
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-weights/measured.json
+          key: shard-weights-measured-none
+          restore-keys: shard-weights-measured-
+      - id: weights
+        run: |
+          python3 scripts/ci-weights.py snapshot .ci-weights/measured.json > "$RUNNER_TEMP/weights.out"
+          cat "$RUNNER_TEMP/weights.out" >> "$GITHUB_OUTPUT"
+          cut -d= -f2- "$RUNNER_TEMP/weights.out" > "$RUNNER_TEMP/shard-weights.json"
+          echo "SHARD_WEIGHTS=$RUNNER_TEMP/shard-weights.json" >> "$GITHUB_ENV"
       - id: plan
         env:
           TIER: ${{ steps.tier.outputs.tier }}
@@ -337,14 +353,27 @@ jobs:
       # pip's cache and the interpreter's site-packages of this job alone: the CI server's runners share one
       # HOME and one /opt/hostedtoolcache, and a job installing other versions into the shared
       # interpreter pulled pytest out from under another ("No module named '_pytest.mark.structures'").
+      # The plan's shard weights: every shard of the run deals the files by the same snapshot (tests/conftest.py).
+      - name: The plan's shard weights
+        env:
+          WEIGHTS: ${{ needs.changes.outputs.weights }}
+        run: |
+          printf '%s\n' "${WEIGHTS:-"{}"}" > "$RUNNER_TEMP/shard-weights.json"
+          echo "SHARD_WEIGHTS=$RUNNER_TEMP/shard-weights.json" >> "$GITHUB_ENV"
       # Skip what already passed: a push run of main or experimental that passed this shard for exactly this tree,
-      # Python, shard and test list left a mark (actions/cache, which a pull request reads and never writes: a
-      # merged pull request's tree is often main's next one). The nightly run always runs.
+      # Python, shard, test list and weights left a mark (actions/cache, which a pull request reads and never
+      # writes: a merged pull request's tree is often main's next one). The weights deal the shard its files, so
+      # they are in the key: a mark is never read for files that did not pass. The nightly run always runs.
       - name: What this shard checks
         id: passed-key
         env:
-          SPEC: ${{ matrix.python }} ${{ matrix.shard }} ${{ needs.changes.outputs.pytests }}
-        run: echo "key=unit-passed-$(printf '%s %s' "$(git rev-parse 'HEAD^{tree}')" "$SPEC" | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+          PYTHON_VERSION: ${{ matrix.python }}
+          SHARD: ${{ matrix.shard }}
+          PYTESTS: ${{ needs.changes.outputs.pytests }}
+          WEIGHTS: ${{ needs.changes.outputs.weights }}
+        run: |
+          key="$(python3 scripts/ci-weights.py passed-key "$(git rev-parse 'HEAD^{tree}')" "$PYTHON_VERSION" "$SHARD" "$PYTESTS" "$WEIGHTS")"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Passed before for exactly this
         id: passed
         if: github.event_name != 'schedule'
@@ -436,6 +465,16 @@ jobs:
           # Then the test files to run, when the plan names them (empty: the whole suite).
           PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped ${{ needs.changes.outputs.pytests }}"
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
+          # the nightly run times every file, for the measured shard weights (the job file-times below)
+          PYTEST_FILE_TIMES: ${{ github.event_name == 'schedule' && format('{0}/unit-times.json', runner.temp) || '' }}
+      - name: Keep this shard's times (the nightly run)
+        if: steps.passed.outputs.cache-hit != 'true' && success() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-times-${{ matrix.python }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/unit-times.json
+          if-no-files-found: error
+          retention-days: 3
       - name: Remove the scratch files
         if: always()
         run: scripts/ci-tmpfs.sh remove
@@ -459,6 +498,51 @@ jobs:
         with:
           path: .ci-marks/unit-passed
           key: ${{ steps.passed-key.outputs.key }}
+
+  # The nightly run's unit test times, kept for the measured shard weights (scripts/ci-weights.py): when every
+  # shard passed and kept its times, this night's times and their median with the two complete nights before
+  # (the snapshot every later run's plan deals by, in the cache); the files over 30% off tests/shard-weights.json
+  # in the summary, for a refresh of the json by hand. An incomplete night keeps nothing.
+  file-times:
+    name: unit test times (nightly)
+    needs: [changes, unit]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && github.event_name == 'schedule' && needs.unit.result != 'skipped'
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read            # the nights before: their runs and artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unit-times-*
+          path: ${{ runner.temp }}/unit-times
+      - id: times
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNIT: ${{ needs.unit.result }}
+          PYTHONS: ${{ needs.changes.outputs.pythons }}
+          SHARDS: ${{ needs.changes.outputs.shards }}
+        run: |
+          # every shard of every Python passed and kept its times, or the night is incomplete
+          expected=$(python3 -c 'import json, os; e = os.environ
+          print(len(json.loads(e["PYTHONS"])) * len(json.loads(e["SHARDS"])) if e["UNIT"] == "success" else -1)')
+          python3 scripts/ci-weights.py night "$RUNNER_TEMP/unit-times" --expected "$expected" --out .ci-weights >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.times.outputs.kept == 'true'
+        with:
+          name: unit-file-times
+          path: .ci-weights/night.json
+          if-no-files-found: error
+          retention-days: 35
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && steps.times.outputs.snapshot == 'true'
+        with:
+          path: .ci-weights/measured.json
+          key: shard-weights-measured-${{ github.run_id }}
 
   # The tree is scanned by make guard; this scans the commits a push or pull request adds, so a
   # secret committed and removed again in the same branch still fails (history is kept now).
