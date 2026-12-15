@@ -102,6 +102,15 @@ def decide(desk: Desk, signed: dict) -> dict:
 
 
 def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict) -> dict:
+    """One card's decision, under its person's lock (Desk.person_lock): another decision for the same person (the
+    same ask included), or a hold raised or lifted, waits until this one's checks and writes are done."""
+    ask_id = s["leaf"].get("ask")
+    r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id) if isinstance(ask_id, str) else None
+    with desk.person_lock(r["person"] if r else None):
+        return _decide_one(desk, env, s, pages, checked, batch, signed)
+
+
+def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict) -> dict:
     sl = s["leaf"]
     ask_id = sl.get("ask")
 
@@ -586,9 +595,10 @@ def release_hold(desk: Desk, ask_id: str, signed: dict) -> dict:
     r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)
     if r is None or [i["leaf"]["body"].get("person") for i in checked["changes"]] != [r["person"]]:
         raise HttpError(400, "bad_leaf", "the hold named is not this ask's person")
-    desk.db.x("DELETE FROM holds WHERE person=?", r["person"])
-    desk.db.x("UPDATE asks SET collapsed=0 WHERE person=? AND state='open'", r["person"])
-    applied = desk.apply(signed, checked)
+    with desk.person_lock(r["person"]):              # never between a decision's checks and its writes
+        desk.db.x("DELETE FROM holds WHERE person=?", r["person"])
+        desk.db.x("UPDATE asks SET collapsed=0 WHERE person=? AND state='open'", r["person"])
+        applied = desk.apply(signed, checked)
     released = [x["id"] for x in desk.db.q("SELECT id FROM asks WHERE person=? AND state='open'", r["person"])]
     for a in released:                  # held, they never reached the parser: now they do, and are drafted
         desk.ensure_parsed(a)

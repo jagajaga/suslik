@@ -305,3 +305,34 @@ def test_peer_revocation_names_the_devices_agreement_key_and_is_never_appended(k
         PeerCtx(kit.desk).append(signed, checked)
     assert e.value.status == 422
     assert not any(r.op == "peer.revocation" for r in kit.owner.state().records["changes"])
+
+
+def test_a_device_revoke_checked_before_the_peer_is_bound_is_refused_where_it_appends(kit):
+    """A revoke naming a device, checked while its asker id is not yet anything, and the owner's binding of that id
+    as a peer appended in between: the leaf's base version is checked again under the write lock (409 stale), so
+    the peer is neither revoked nor unbound. Twice there, by apply's verify_envelope and by chains.append: a mutant
+    of either one alone leaves the other, so this test has none of its own."""
+    import threading
+    peer = Peer()
+    kit.setup_person()
+    kit.owner.commit("askers", "root.pin", "ab" * 32, {})
+    real, inside, go = kit.desk.apply, threading.Event(), threading.Event()
+
+    def paused(signed, checked, recheck=None):
+        if threading.current_thread().name == "revoke" and not inside.is_set():
+            inside.set()
+            go.wait(10)
+        return real(signed, checked, recheck=recheck)
+    kit.desk.apply = paused
+    revoke = kit.signed([("askers", "asker.revoke", PEER_ASKER, {"asker": PEER_ASKER, "cred_sha256": "cd" * 32})])
+    got = {}
+    t = threading.Thread(target=lambda: got.setdefault("revoke", kit.call("DELETE", f"/v1/askers/{PEER_ASKER}",
+                                                                           revoke)), name="revoke")
+    t.start()
+    assert inside.wait(10)                                   # past the route's own check, before the append
+    kit.owner.commit("askers", "asker.peer", PEER_ASKER, {"person": kit.person, "root": peer.fp})
+    go.set()
+    t.join(10)
+    s, out = got["revoke"]
+    assert (s, out["code"]) == (409, "stale"), out
+    assert not kit.desk.view().askers[PEER_ASKER].revoked and kit.desk.peer_binding(peer.fp) is not None

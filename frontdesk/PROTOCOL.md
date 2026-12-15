@@ -249,8 +249,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     signed after it found the mark missing names the heads at its own position (`chains._names_its_heads`): on
     `release` its own predecessor, and on every other chain a head after which each record was signed against a
     `release` head at or after the `heads.accept`, with `seqs` their positions. An older or rolled-back head needs a
-    fresh one. The reader then writes its mark. So that one `heads.accept` is enough, desk-core refuses (409 `heads`)
-    any change signed before the newest one, by `env.ts` or against an older `release` head.
+    fresh one. The reader then writes its mark. So that one `heads.accept` is enough, desk-core refuses any change
+    signed before the newest one: against an older `release` head 409 `heads`, dated before it 422 `clock`.
 - `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 

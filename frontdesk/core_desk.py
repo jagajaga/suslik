@@ -78,6 +78,7 @@ class Desk:
         self.audit = Audit(self.db, self._audit_pub, self.priv, os.path.join(circles_dir, "desk"))
         self._st, self._st_key = None, None
         self._lock = threading.RLock()
+        self._person_locks, self._person_locks_guard = {}, threading.Lock()
         self._wake = threading.Condition()
         self.canonical = _try_import("canonical")
         self.peers = None                                   # a mounted federation module (core_routes.mount_peers)
@@ -150,24 +151,31 @@ class Desk:
         now = self.clock()
         if not now - CH.APPROVER_SKEW_MS <= env["ts"] <= now + CH.APPROVER_AHEAD_MS:
             raise self.clock_refused()
-        heads, seqs = dict(st.heads), {c: st.seq(c) for c in P.CHAINS}
         if len(leaves) != 1:
             raise HttpError(400, "bad_envelope", "a heads.accept is signed alone")
+        self._names_current_heads(body, st)
+
+    def _names_current_heads(self, body: dict, st: CH.State) -> None:
+        """409 `heads`, with the current heads and seqs, unless a heads.accept's body names exactly them."""
+        heads, seqs = dict(st.heads), {c: st.seq(c) for c in P.CHAINS}
         if body != {"heads": heads, "seqs": seqs}:
             raise HttpError(409, "heads", "a heads.accept names the chains' current heads: replay the logs and sign "
                             "again", heads=heads, seqs=seqs)
 
     def _after_accept_ok(self, env: dict, st: CH.State) -> None:
-        """A change signed before the newest heads.accept, by its ts or against a `release` head older than it (an
-        offline queue, a second device), would stop that heads.accept vouching for the chains (chains.
-        _names_its_heads): after a restore every reader would stay stopped. 409 `heads`, with the current heads and
-        seqs, so the app signs it again at them; one signed at the heads.accept itself or later is taken."""
+        """A change signed against a `release` head older than the newest heads.accept (an offline queue, a second
+        device) would stop that heads.accept vouching for the chains (chains._names_its_heads): after a restore every
+        reader would stay stopped. 409 `heads`, with the current heads and seqs, so the app signs it again at them.
+        One signed at the heads.accept's head but dated before it is a device clock behind: 422 `clock` with
+        `server_time`, so the app's one retry signs at the server's time. At its head and time or later: taken."""
         for rec in reversed(st.records["release"]):
             if rec.op != "heads.accept" or rec.in_batch:
                 continue
-            if st.positions["release"][env["heads"]["release"]] < rec.seq or env["ts"] < rec.env["ts"]:
+            if st.positions["release"][env["heads"]["release"]] < rec.seq:
                 raise HttpError(409, "heads", "signed before the newest heads.accept: replay the logs and sign again",
                                 heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})
+            if env["ts"] < rec.env["ts"]:
+                raise self.clock_refused()
             return
 
     def _approver_refused(self, e: CH.ApproverRefused, st: CH.State) -> HttpError:
@@ -257,7 +265,15 @@ class Desk:
             self._after_accept_ok(env, st)
         out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
         out["items"] = leaves
+        out["verified_as"] = (frozenset(ops), frozenset(text_ops), decision)   # apply() checks it again, as it was
         return out
+
+    def person_lock(self, person) -> threading.RLock:
+        """One lock per person: a decision's checks and its writes (the ask still open, budgets, holds, suspension),
+        and a hold raised or lifted, never interleave with another's for the same person. Taken before the write
+        lock, never inside it."""
+        with self._person_locks_guard:
+            return self._person_locks.setdefault(person, threading.RLock())
 
     def _content(self, signed: dict, changes: list) -> list:
         pending = []
@@ -294,8 +310,10 @@ class Desk:
             db.x("INSERT INTO seen_env(id, key, ctr, nonce, until) VALUES(?,?,?,?,?)", env["id"], env["key"],
                  env["ctr"], env["nonce"], until)
 
-    def apply(self, signed: dict, checked: dict) -> dict:
-        """Append the change leaves (one writer: desk-core), write their content rows, audit, and answer `applied`."""
+    def apply(self, signed: dict, checked: dict, recheck=None) -> dict:
+        """Append the change leaves (one writer: desk-core), write their content rows, audit, and answer `applied`.
+        Under the write lock it verifies the envelope again, and runs the route's own checks of mutable state
+        (`recheck`), at the state it appends to: anything appended since the route's checks is seen."""
         if any(it["leaf"]["op"] in OPS.NEVER_APPENDED for it in checked["changes"]):
             raise HttpError(422, "refused", "an approval that is never appended")
         recs = []
@@ -304,9 +322,16 @@ class Desk:
                 if not os.path.exists(path):
                     CH.write_atomic(path, raw)
             if checked["changes"]:
+                # the envelope again, at the state it appends to: a caller that did not hold writing() since
+                # verify_envelope (a federation module's verify, then append) may have let another append in between
+                # (a heads.accept, a revocation, a change after which this heads.accept's heads are stale)
+                self.verify_envelope(signed, *checked["verified_as"])
+                if recheck is not None:
+                    recheck()
+                st = self.state()
                 try:
                     recs = CH.append(self.dir, {"env": signed["env"], "leaves": checked["changes"],
-                                                "sig": signed["sig"]}, self.state())
+                                                "sig": signed["sig"]}, st)
                 except CH.ChainError as e:
                     msg = str(e)
                     if "stale" in msg:
@@ -587,10 +612,11 @@ class Desk:
         if r is None or o is None:
             return
         v = self.view()
-        held = self._budget_or_probe(r, v)
-        if held:
-            self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"], self.clock(),
-                      held) if held == "hold" else None
+        with self.person_lock(r["person"]):          # never between a decision's checks and its writes
+            held = self._budget_or_probe(r, v)
+            if held:
+                self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"],
+                          self.clock(), held) if held == "hold" else None
         if not held:                     # an ask over budget or under a hold never reaches the parser (§7.6)
             o = self.ensure_parsed(ask_id) or o
         self.db.x("UPDATE asks SET state='open', collapsed=? WHERE id=?", 1 if held else 0, ask_id)

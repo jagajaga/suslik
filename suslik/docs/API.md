@@ -950,9 +950,10 @@ reads come from the cache).
   `403 {error, code: "not_approver"}` (the key is not a valid approver at the head it signed, or is revoked, suspended
   or provisional for this op); `409 {error, code: "stale", versions: {"<chain>:<obj>": n}}` (a `base_version` is not
   current: replay the logs and sign again); `409 {error, code: "heads"}` (a head in `env.heads` is not in its chain;
-  or, with the current `heads` and `seqs`, a change signed before the newest `heads.accept`, by its `ts` or against an
-  older `release` head: re-sign it against the returned heads and send it again, as for `stale`. A decision queued
-  offline from before a restore that carries a change leaf is signed again the same way);
+  or, with the current `heads` and `seqs`, a change signed against a `release` head older than the newest
+  `heads.accept`: re-sign it against the returned heads and send it again, as for `stale`. A decision queued offline
+  from before a restore that carries a change leaf is signed again the same way. One signed at that head but dated
+  before the `heads.accept` is a clock behind: 422 `clock` with `server_time`, and the one retry signs at it);
   `409 {error, code: "replay"}` (a reused `(key, ctr)`, nonce or envelope id); `422 {error, code, ...}` with the
   route's own codes. A refusal changes nothing; nothing in a refused envelope is applied.
 - **Ids** are made by the app, never derived from a name and never shown: people `pe_`, trust circles `tc_`, askers
@@ -1449,7 +1450,8 @@ approvers changes), and names every chain's current head and seq: otherwise `409
 with the current ones, to check and sign again. A reader takes only one naming the heads at its own position, so an
 older one never vouches for a rolled-back chain. A change signed before the newest `heads.accept` (queued offline,
 or from a second device) is refused with 409 `heads` rather than taken, so one `heads.accept` after a restore is
-enough: re-signed at the returned heads, the change is taken and every reader resumes.
+enough: re-signed at the returned heads, the change is taken and every reader resumes. A change dated before it on a
+clock behind gets 422 `clock` with `server_time` instead, and its one retry, signed at that time, is taken.
 
 ### Ops: what each signed leaf holds
 

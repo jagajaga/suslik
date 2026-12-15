@@ -391,16 +391,20 @@ def owner_router(desk: Desk) -> Router:
         b = _body(req)
         checked = desk.verify_envelope(b, frozenset({"asker.invite"}))
         st = desk.state()
-        # one live link asker per person (circles design §9.1): a re-invite names the person's asker id again; a new
-        # id is refused while the person's link asker is not revoked as a whole. A peer asker is another channel.
-        live = {a.person: a.id for a in desk.view().askers.values() if a.channel == "link" and not a.revoked}
-        for i in checked["changes"]:
-            body = i["leaf"]["body"]
-            if body.get("fingerprint") != st.fingerprint or not isinstance(body.get("expires_at"), int):
-                raise HttpError(422, "bad_invite", "the invite pins another genesis")
-            if live.setdefault(body.get("person"), body.get("asker")) != body.get("asker"):
-                raise HttpError(422, "person_has_asker", words(_lang(desk))["invite.refused.person_has_asker"])
-        out = desk.apply(b, checked)
+
+        def rules():
+            # one live link asker per person (circles design §9.1): a re-invite names the person's asker id again; a
+            # new id is refused while the person's link asker is not revoked as a whole. A peer asker is another
+            # channel. Again under the write lock (apply): a concurrent invite for the same person is seen.
+            live = {a.person: a.id for a in desk.view().askers.values() if a.channel == "link" and not a.revoked}
+            for i in checked["changes"]:
+                body = i["leaf"]["body"]
+                if body.get("fingerprint") != st.fingerprint or not isinstance(body.get("expires_at"), int):
+                    raise HttpError(422, "bad_invite", "the invite pins another genesis")
+                if live.setdefault(body.get("person"), body.get("asker")) != body.get("asker"):
+                    raise HttpError(422, "person_has_asker", words(_lang(desk))["invite.refused.person_has_asker"])
+        rules()
+        out = desk.apply(b, checked, recheck=rules)
         first = checked["changes"][0]["leaf"]["body"]
         return 200, {"asker": first["asker"], "host": desk.host, "fingerprint": st.fingerprint,
                      "expires_at": first["expires_at"], "applied": out}
@@ -436,6 +440,8 @@ def owner_router(desk: Desk) -> Router:
         checked = desk.verify_envelope(b, frozenset({"asker.revoke"}))
         if [i["leaf"]["body"].get("asker") for i in checked["changes"]] != [req["params"]["id"]]:
             raise HttpError(400, "bad_leaf", "the leaf names another asker")
+        # an asker's channel is set where it is created and never changes; one created between this check and the
+        # append has moved the leaf's base version, which apply checks again under its lock (409 stale)
         a = desk.view().askers.get(req["params"]["id"])
         if a is not None and a.channel == "peer" and checked["changes"][0]["leaf"]["body"].get("cred_sha256"):
             raise HttpError(400, "peer_device", "a peer asker has no devices: revoke the whole peer")

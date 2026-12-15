@@ -831,9 +831,10 @@ def test_desk_core_refuses_a_change_signed_before_the_newest_heads_accept(kit):
         409, "heads", dict(st.heads), {c: st.seq(c) for c in P.CHAINS}), out
     s, out = _setting(kit, "b", heads={**kit.owner.state().heads, "release": acc.hash}, ts=t)
     assert s == 200, out
-    # its ts: 1 ms before the heads.accept is refused, at it is taken
+    # its ts, at the heads.accept's head: 1 ms before it is a device clock behind (422 `clock`, with desk-core's
+    # time to sign again at), at it is taken
     s, out = _setting(kit, "c", ts=t - 1)
-    assert (s, out["code"]) == (409, "heads"), out
+    assert (s, out["code"], out["server_time"]) == (422, "clock", kit.clock()), out
     s, out = _setting(kit, "d", ts=t)
     assert s == 200, out
     # a newer heads.accept moves the bound with it
@@ -841,6 +842,127 @@ def test_desk_core_refuses_a_change_signed_before_the_newest_heads_accept(kit):
     acc2 = _accept_now(kit)
     s, out = _setting(kit, "e", heads={**kit.owner.state().heads, "release": acc.hash}, ts=acc2.env["ts"])
     assert (s, out["code"]) == (409, "heads"), out
+
+
+def test_desk_core_checks_the_heads_again_where_it_appends(kit):
+    """verify_envelope and apply run outside one lock: a request appended between them is seen again under it. A change
+    verified before a heads.accept and appended after it is refused (409 `heads`), and so is a heads.accept verified
+    before a change and appended after it (its heads are no longer current): never a 200 that stops readers."""
+    import core_ops as OPS
+    from fdhttp import HttpError
+    import proto as P
+    kit.clock.t += 60_000
+    stale = kit.signed([("changes", "settings.set", "settings:tone", {"key": "tone", "value": "warm"})])
+    checked = kit.desk.verify_envelope(stale, OPS.CHANGES_ROUTE)
+    _accept_now(kit)
+    with pytest.raises(HttpError) as e:
+        kit.desk.apply(stale, checked)
+    assert (e.value.status, e.value.code) == (409, "heads")
+    kit.clock.t += 60_000
+    st = kit.owner.state()
+    accept = kit.signed([("release", "heads.accept", "heads.accept",
+                          {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}})])
+    checked = kit.desk.verify_envelope(accept, OPS.CHANGES_ROUTE)
+    s, out = _setting(kit, "cool")
+    assert s == 200, out
+    with pytest.raises(HttpError) as e:
+        kit.desk.apply(accept, checked)
+    assert (e.value.status, e.value.code, e.value.extra["heads"]) == (409, "heads", kit.owner.state().heads)
+    assert sum(r.op == "heads.accept" for r in kit.owner.state().records["release"]) == 1
+
+
+def test_a_device_a_minute_slow_gets_its_change_in_on_its_one_retry(kit):
+    """After a heads.accept, a phone whose clock is 60 seconds behind signs a change dated before it: 422 `clock` with
+    `server_time`, and its one retry, signed at that time against the same heads, is taken."""
+    kit.clock.t += 60_000
+    _accept_now(kit)
+    s, out = _setting(kit, "warm", ts=kit.clock() - 60_000)
+    assert (s, out["code"], out["server_time"]) == (422, "clock", kit.clock()), out
+    s, out = _setting(kit, "warm", ts=out["server_time"])
+    assert s == 200, out
+
+
+def test_desk_core_judges_an_approvers_change_again_at_its_clock_where_it_appends(kit):
+    """A cancel verified just before a waited revocation falls due and appended after it: apply judges the rules again
+    at desk-core's clock, and the outcome differs (422 `clock`), as if it had arrived then."""
+    import core_ops as OPS  # noqa: F401
+    from fdhttp import HttpError
+    import proto as P
+    mac = P.new_key()
+    kid = P.key_id(P.pub_of(mac))
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([("approvers", "approver.add", f"approver:{kid}", {
+        "key": kid, "pub": P.pub_of(mac), "kind": "hardware"})]))
+    assert s == 200, out
+    kit.clock.t += 4 * 86400_000
+    s, out = kit.call("DELETE", f"/v1/approvers/{kid}", kit.signed([
+        ("approvers", "approver.revoke", f"approver:{kid}", {"key": kid})], key=kit.owner.recovery))
+    assert s == 200, out
+    (rev,) = kit.call("GET", "/v1/approvers")[1]["revocations"]
+    kit.clock.t = rev["effective_at"] - 5000
+    signed = kit.signed([("approvers", "recovery.cancel", "recovery", {"seq": rev["seq"]})])
+    checked = kit.desk.verify_envelope(signed, frozenset({"recovery.cancel"}))
+    kit.clock.t = rev["effective_at"]
+    with pytest.raises(HttpError) as e:
+        kit.desk.apply(signed, checked)
+    assert (e.value.status, e.value.code, e.value.extra["server_time"]) == (422, "clock", kit.clock())
+
+
+def test_two_invites_for_one_person_at_once_leave_one_link_asker(kit):
+    """Two invites with new asker ids for one person, each checked before the other is appended: the one appended
+    second is checked again under the write lock and refused (422 person_has_asker)."""
+    import threading
+    kit.setup_person()
+    person = "pe_" + "Q" * 8
+    real, inside, go = kit.desk.apply, threading.Event(), threading.Event()
+
+    def paused(signed, checked, recheck=None):
+        if not inside.is_set():
+            inside.set()
+            go.wait(10)
+        return real(signed, checked, recheck=recheck)
+    kit.desk.apply = paused
+    got = {}
+    first = threading.Thread(target=lambda: got.setdefault("first", _invite(kit, "as_" + "F" * 8, person=person)))
+    first.start()
+    assert inside.wait(10)
+    got["second"] = _invite(kit, "as_" + "G" * 8, person=person)
+    go.set()
+    first.join(10)
+    assert got["second"][0] == 200, got
+    assert (got["first"][0], got["first"][1]["code"]) == (422, "person_has_asker"), got
+    live = [a for a in kit.desk.view().askers.values() if a.person == person and not a.revoked]
+    assert [a.id for a in live] == ["as_" + "G" * 8]
+
+
+def test_two_decisions_for_one_ask_at_once_queue_one(kit):
+    """Two devices decide the same card at once: the person's lock keeps the second's checks until the first has
+    written, so it finds the ask decided (refused `decided`) and only one answer is queued."""
+    import threading
+    a = ready_ask(kit)
+    one, two = kit.decision_leaves(a), kit.decision_leaves(a)
+    real, inside, go = kit.desk.load_card, threading.Event(), threading.Event()
+
+    def paused(ask_id):
+        if threading.current_thread().name == "first" and not inside.is_set():
+            inside.set()
+            go.wait(10)
+        return real(ask_id)
+    kit.desk.load_card = paused
+    got = {}
+    first = threading.Thread(target=lambda: got.setdefault("first", kit.decide(one)[0]), name="first")
+    first.start()
+    assert inside.wait(10)                               # past its checks, before its writes
+    second = threading.Thread(target=lambda: got.setdefault("second", kit.decide(two)[0]), name="second")
+    second.start()
+    second.join(0.5)
+    assert second.is_alive()                             # waiting on the person's lock
+    go.set()
+    first.join(10)
+    second.join(10)
+    states = sorted(x[1]["results"][0]["state"] for x in got.values())
+    assert states == ["queued", "refused"], got
+    assert got["second"][1]["results"][0]["code"] == "decided", got
+    assert len(kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a)) == 1
 
 
 def test_after_a_restore_a_late_change_is_signed_again_and_every_reader_resumes(kit):
