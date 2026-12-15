@@ -26,11 +26,16 @@ async function rateLife(stand, shoot = false) {
   const bad = [];
   const { base, fragment, control } = stand;
   const { ctx, page } = await pageWithAuthenticator(browser, WIDTHS[0]);
-  const line = async () => (await page.locator("#message").textContent()).trim();
+  // the line a request ended on: the message card's, or a dead link's or a lost front desk's heading, which end
+  // the page with no card (app.js fail)
+  const ENDED = "#message:not([hidden]), #intro-note[data-w=link_dead_note], #intro-note[data-w=down_note]";
+  const settled = () => page.locator(ENDED).filter({ hasText: /\S/ }).first().waitFor({ timeout: 10000 });
+  const line = async () => (await page.locator("#message").isVisible() ? await page.locator("#message").textContent()
+    : await page.locator("h1").textContent()).trim();
   const ask = async (text) => {
     await page.locator("#question").fill(text);
     await page.getByRole("button", { name: "Send" }).click();
-    await page.locator("#message").filter({ hasText: /\S/ }).waitFor({ timeout: 10000 });
+    await settled();
   };
   try {
     await page.goto(`${base}/${fragment}`);
@@ -69,7 +74,7 @@ async function rateLife(stand, shoot = false) {
     await control("edge_rate", { paths: ["/v1/webauthn/login"] });
     try {
       await page.getByRole("button", { name: "Sign in with your passkey" }).click();
-      await page.locator("#message").filter({ hasText: /\S/ }).waitFor({ timeout: 10000 });
+      await settled();
     } finally {
       await control("edge_rate", { paths: [] });
     }
@@ -81,7 +86,7 @@ async function rateLife(stand, shoot = false) {
     try {
       await page.reload();
       // the page settles on a line, or (wrongly) on the sign-in as if there were no session
-      await page.locator("#message:not([hidden]), #signin:not([hidden])").first().waitFor({ timeout: 10000 });
+      await page.locator(`${ENDED}, #signin:not([hidden])`).first().waitFor({ timeout: 10000 });
     } finally {
       await control("edge_rate", { paths: [] });
     }

@@ -93,9 +93,11 @@ test("the invite fragment", () => {
 test("a name that opens a sentence starts with a capital, and nowhere else", async () => {
   const { WORDS, fill } = await import("../../stack/public/asker/words.js");
   const owner = WORDS.en.owner_fallback;
-  assert.equal(fill(WORDS.en.intro, { owner }), "Ask the owner a question. The owner sees it and decides what to answer.");
-  assert.equal(fill(WORDS.en.intro, { owner: "Alex" }), "Ask Alex a question. Alex sees it and decides what to answer.");
-  assert.equal(fill(WORDS.ru.intro, { owner: WORDS.ru.owner_fallback }), "Задайте вопрос: владелец увидит его и решит, что ответить.");
+  assert.equal(fill(WORDS.en.intro, { owner }), "Ask the owner a question");
+  assert.equal(fill(WORDS.en.intro_note, { owner }), "The owner sees it and decides what to answer.");
+  assert.equal(fill(WORDS.en.intro, { owner: "Alex" }), "Ask Alex a question");
+  assert.equal(fill(WORDS.en.intro_note, { owner: "Alex" }), "Alex sees it and decides what to answer.");
+  assert.equal(fill(WORDS.ru.intro_note, { owner: WORDS.ru.owner_fallback }), "Владелец увидит его и решит, что ответить.");
   assert.equal(fill("{owner} waits.", { owner: "the owner" }), "The owner waits.");
   assert.equal(fill("{missing} stays", {}), "{missing} stays");
 });
@@ -103,8 +105,9 @@ test("a name that opens a sentence starts with a capital, and nowhere else", asy
 test("a line as an element's children: the owner's name in its own run, the rest plain text", async () => {
   const { WORDS, fill, fillParts } = await import("../../stack/public/asker/words.js");
   const run = (s) => ({ run: s });
-  assert.deepEqual(fillParts(WORDS.en.intro, { owner: "alex" }, { owner: run }),
-                   ["Ask ", { run: "alex" }, " a question. ", { run: "Alex" }, " sees it and decides what to answer."]);
+  assert.deepEqual(fillParts(WORDS.en.intro, { owner: "alex" }, { owner: run }), ["Ask ", { run: "alex" }, " a question"]);
+  assert.deepEqual(fillParts(WORDS.en.intro_note, { owner: "alex" }, { owner: run }),
+                   [{ run: "Alex" }, " sees it and decides what to answer."]);
   assert.deepEqual(fillParts("{owner}", { owner: "\u05d0\u05dc\u05db\u05e1" }, { owner: run }),
                    [{ run: "\u05d0\u05dc\u05db\u05e1" }]);
   assert.deepEqual(fillParts("{n} of {max}, {missing}", { n: 3, max: 1000 }, { owner: run }),

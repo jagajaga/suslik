@@ -101,7 +101,7 @@ async function life(env = {}, shoot = false) {
     if ((await asker(page)) !== "as_dana") bad.push(`a fresh token re-pinned ${await asker(page)} before registering`);
     if (await shows(create)) {
       await create.click();
-      await page.getByText("This link no longer works; ask for a new one.").waitFor();
+      await page.getByText("This link no longer works", { exact: true }).waitFor();
     } else bad.push("signed out: a fresh token offered no passkey");
     if ((await asker(page)) !== "as_dana") bad.push(`a refused registration re-pinned ${await asker(page)}`);
 

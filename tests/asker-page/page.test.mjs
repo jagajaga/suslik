@@ -98,7 +98,7 @@ test("a used invite in another browser gets the dead-link words", { skip }, asyn
     page.getByRole("button", { name: "Create a passkey" })).first().waitFor();
   // this context has no passkey: the invite is used, so creating one fails with the same words as a dead link
   await page.getByRole("button", { name: "Create a passkey" }).click();
-  await page.getByText("This link no longer works; ask for a new one.").waitFor();
+  await page.getByText("This link no longer works", { exact: true }).waitFor();
   await shot(page, "6-link-dead");
   await ctx.close();
 });

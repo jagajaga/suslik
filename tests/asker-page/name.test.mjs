@@ -130,11 +130,14 @@ async function signedName(stand, shoot = false) {
       await stand.control("owner_name", { name: signed });
       await page.reload();
       await page.locator("#device p", { hasText: "to confirm this device." }).waitFor();     // the chain is in
-      const h1 = page.locator("h1");
-      const want = `Ask ${shown} a question. ${shown} sees it and decides what to answer.`;
-      if ((await h1.textContent()) !== want) bad.push(`heading: ${await h1.textContent()}`);
-      const runs = await h1.locator("bdi").allTextContents();
-      if (JSON.stringify(runs) !== JSON.stringify([shown, shown])) bad.push(`isolated runs: ${JSON.stringify(runs)}`);
+      // the heading and the note under it, each name in its own isolated run
+      for (const [sel, want] of [["h1", `Ask ${shown} a question`],
+                                 ["#intro-note", `${shown} sees it and decides what to answer.`]]) {
+        const line = page.locator(sel);
+        if ((await line.textContent()) !== want) bad.push(`${sel}: ${await line.textContent()}`);
+        const runs = await line.locator("bdi").allTextContents();
+        if (JSON.stringify(runs) !== JSON.stringify([shown])) bad.push(`${sel} isolated runs: ${JSON.stringify(runs)}`);
+      }
       const line = page.locator("#device p", { hasText: "to confirm this device." });
       if ((await line.textContent()) !== `Waiting for ${shown} to confirm this device.`)
         bad.push(`device line: ${await line.textContent()}`);
@@ -182,13 +185,14 @@ test("each mutant of the page's handling of the signed name is caught", { skip }
   }
 });
 
-// [what, text in app.js (exactly once), replacement]
+// [what, text in app.js (exactly once), replacement]. None takes the link's name for the owner's (ownerName ||
+// store.inviteName): the link's name is kept only until a session, and no word shown before one names the owner (the
+// invite's and the sign-in's headings name nobody), so such a mutant changes nothing on screen; the check that the
+// heading never shows the link's name stays
 const MUTANTS = [
   ["the link's name left up after sign-in", '  linkName(null);\n  if ("inviteName" in store) {',
    '  if ("inviteName" in store) {'],
   ["the link's name as markup", "  b.textContent = name;", "  b.innerHTML = name;"],
-  ["the link's name taken for the owner's", "return ownerName || W.owner_fallback;",
-   "return ownerName || store.inviteName || W.owner_fallback;"],
   ["the link's name not isolated", 'document.createElement("bdi")', 'document.createElement("span")'],
   ["the link's name sent to desk-gate", '"/v1/webauthn/register", { invite: token,',
    '"/v1/webauthn/register", { name: store.inviteName, invite: token,'],

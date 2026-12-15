@@ -97,9 +97,10 @@ test("every state of the asker page, at a phone's and a desktop's width", { skip
   await control("down", { on: true });
   try {
     await page.reload();
-    await visible("This Suslik can't be reached; try later.");
+    await visible("This Suslik can't be reached");
+    await visible("Try again later.");
     assert.ok(!(await page.locator("body").innerText()).includes("Alex"), "no owner name while the front desk is down");
-    assert.equal(await page.locator("h1").isVisible(), false);
+    assert.equal(await page.locator("h1").textContent(), "This Suslik can't be reached");     // its own heading
     await shots(page, "states-10-down");
   } finally {
     await control("down", { on: false });
@@ -111,7 +112,8 @@ test("every state of the asker page, at a phone's and a desktop's width", { skip
   const other = await pageWithAuthenticator(browser, WIDTHS[0]);
   await other.page.goto(`${base}/${fragment}`);
   await other.page.getByRole("button", { name: "Create a passkey" }).click();
-  await other.page.getByText("This link no longer works; ask for a new one.").waitFor();
+  await other.page.getByText("This link no longer works", { exact: true }).waitFor();
+  await other.page.getByText("Ask for a new one.").waitFor();
   assert.ok(!(await other.page.locator("body").innerText()).includes("Alex"), "a dead link names nobody");
   assert.equal(await other.page.getByRole("button", { name: "Create a passkey" }).isVisible(), false);
   await shots(other.page, "states-09-link-dead");

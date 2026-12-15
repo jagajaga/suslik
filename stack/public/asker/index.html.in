@@ -16,6 +16,7 @@
 <body>
 <main>
   <h1 id="intro" data-w="intro" hidden></h1>
+  <p id="intro-note" class="muted" data-w="intro_note" hidden></p>
 
   <section id="message" class="card notice" hidden><p></p></section>
   <section id="holding" class="card" hidden><p></p></section>
