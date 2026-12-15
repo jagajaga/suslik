@@ -1163,8 +1163,13 @@ def test_the_senders_askers_fold_is_the_shared_vector(tmp_path):
         rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
         CH.write_atomic(CH.record_path(d, "askers", rec["seq"]), bytes.fromhex(step["record_hex"]))
         got = S.release_state(CH.verify(d)).askers
+        # the senders open no invite link, so they keep no token: every other field must match, and the vector's
+        # token_sha256 is set aside here by name, not skipped unseen
+        want = {a: {k: v for k, v in x.items() if k != "token_sha256"} for a, x in step["askers"].items()}
+        assert all(set(x) == {"person", "revoked", "suspended", "creds", "token_sha256"}
+                   for x in step["askers"].values()), step["what"]
         assert {a: {k: v[k] for k in ("person", "revoked", "suspended", "creds")} for a, v in got.items()} \
-            == step["askers"], step["what"]
+            == want, step["what"]
 
 
 def sign_in_batch(w, chain, op, obj, body):

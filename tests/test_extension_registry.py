@@ -347,8 +347,7 @@ def test_the_public_copy_is_the_same_v2_document(registry):
 
 
 # ── the platform's own parts ─────────────────────────────────────────────────────────────────────
-PLATFORM_IDS = {"graph", "vault", "vault-history", "suslik", "assistant", "media", "connectors", "backup",
-                "circles"}
+PLATFORM_IDS = {"graph", "vault", "vault-history", "suslik", "assistant", "media", "connectors", "backup", "circles"}
 
 
 def _platform():

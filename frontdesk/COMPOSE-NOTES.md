@@ -135,3 +135,68 @@ file, desk-core or desk-llm-proxy as `PUID` and desk-llm as nobody (65534, §13)
 group (`group_add: ["${PGID}"]`). Its only mounts are those two files (`/keys/core.bearer`, `/keys/proxy.bearer`), so
 the group reaches nothing else; no other service mounts them but desk-core and the proxy (read-only), and no other user
 on the host can read them.
+
+# Compose notes: desk-core, desk-llm and desk-llm-proxy (feat/circles-core)
+
+Long-running services of the front-desk image, profile `circles` (off by default), with the same hardening as the jobs
+above: `read_only: true`, `/tmp` as a `noexec` tmpfs, `cap_drop: [ALL]`, `no-new-privileges`, user `${PUID}:${PGID}`,
+no `ports`, `restart: unless-stopped`. `C` is `DATA_DIR/circles`. None of them gets the Bolt password or any other
+secret but its own.
+
+## desk-core (`python core.py`)
+
+Each of desk-core, desk-llm and desk-llm-proxy reads exactly what its module's `SETTINGS` table lists (env names,
+required or default, and the key files it reads); the env rows below are that table.
+
+| | |
+|---|---|
+| networks | `desk` (the gateway calls it), `desk-core` (desk-gate calls it), `desk-llm` (it calls desk-llm); phase 4: `federation` |
+| env | `CIRCLES_DIR=/circles`, `DESK_LISTEN=<its address on desk>:8790`, `DESK_GATE_LISTEN=<its address on desk-core>:8793` (each its own interface address: unset or a wildcard address stops it), `DESK_LLM_URL=http://desk-llm:8791`, `ASKER_HOST` (the asker site's name, the passkeys' RP ID), `ASK_TTL_DAYS=7`, `AUDIT_DAYS=365`; phase 4: `FRONTDESK_PEERS=peers` |
+| read-only | `C/anchor`, `C/pub`, `C/marks`, `C/days`, `C/release`, `C/release-head`, `C/digest`, `C/check-out`, `C/enrol` (the pending component, `enrol/component.json`) |
+| read-write | `C/log` (it is the logs' only writer), `C/desk` (circles.db, the sealed audit and its signed head, `heads.json`, `recovery/`; phase 4 `peers.db`), `C/desk-open` (open asks' clear text and cards: tmpfs-like, never backed up), `C/check-in`, `C/keys/desk-core`, `C/pub/desk-core` |
+| bearers | `C/keys/suslik-gateway-desk-core/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/desk-core.bearer`), `C/keys/desk-gate-desk-core/bearer`, `C/keys/desk-core-desk-llm/bearer` |
+| healthcheck | `python core.py --check`: exit 0 when every listener it has answers HTTP (401 without the bearer is enough), 1 when one does not; it starts nothing |
+| limits | 256 MB, 1 CPU, 64 processes |
+| cost | idle: one Python process (~40 MB); per ask a few ms plus one desk-llm call; no money of its own |
+
+The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.bearer`, the gateway on
+`desk` too. desk-core publishes `C/desk/heads.json` after every append and every 30 s, the `desk-dirty` trigger above.
+
+## desk-llm (`python llm.py`)
+
+| | |
+|---|---|
+| networks | `desk-llm` only (desk-core calls it, it calls the proxy) |
+| mounts | exactly one: `C/keys/desk-llm` read-only at `/keys`, holding `core.bearer` (desk-core's bearer to it, the same bytes as `C/keys/desk-core-desk-llm/bearer`) and `proxy.bearer` (its bearer to the proxy, the same bytes as `C/keys/desk-llm-desk-llm-proxy/bearer`) |
+| env | `DESK_LLM_KEYS=/keys`, `LLM_LISTEN=<its address on desk-llm>:8791` (unset or a wildcard address stops it), `PROXY_URL=http://desk-llm-proxy:8792` |
+| healthcheck | `python llm.py --check` |
+| limits | 128 MB, 0.5 CPU, 32 processes (one fresh `python -I` worker per request) |
+| cost | idle: one Python process; per parse one worker for the length of the provider call |
+
+## desk-llm-proxy (`python llmproxy.py`)
+
+| | |
+|---|---|
+| networks | `desk-llm` (desk-llm calls it) and `desk-egress` (its only way out: CONNECT to `api.anthropic.com:443`) |
+| secrets | `DESK_LLM_API_KEY`, its own scope, to add with the stack: `stack-init.py` `SCOPES["desk-llm"] = ["DESK_LLM_API_KEY"]`, `SCOPE_SERVICES["desk-llm"] = ["desk-llm-proxy"]` (tests/test_extension_scopes.py's goldens move with it). Set on the server only; refused on every staged path already (selfadmin/secret_formats.py `HOST_ONLY`) |
+| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8792` (unset or a wildcard address stops it), `PROXY_STATE=/state`, `DESK_EGRESS=desk-egress:<port>` |
+| read-only | `C/anchor`, `C/log` (it verifies the askers chain and the owner's `preview` envelopes itself), `C/keys/desk-llm-desk-llm-proxy`, `C/keys/desk-llm-proxy-desk-egress` |
+| read-write | `C/keys/desk-llm-proxy`, `C/pub/desk-llm-proxy`, and its served-texts record at `/state` (`C/desk-llm-proxy`: hashes only, pruned after the ask TTL) |
+| healthcheck | `python llmproxy.py --check` |
+| desk-egress | client `desk-llm-proxy`, bearer file `C/keys/desk-llm-proxy-desk-egress/bearer`, `--allow desk-llm-proxy api.anthropic.com`; it sends `Proxy-Authorization: Basic base64("desk-llm-proxy:" + bearer)` |
+| limits | 128 MB, 0.5 CPU |
+| cost | Claude Haiku 5.5 per ask: one parse (about 1.5k input and 300 output tokens) plus two translations when the asker's language is not the owner's; well under a cent per ask at the published price; budgets cap asks per person (5 a day and 10 in the first week, then 10 a day and 40 a month) |
+
+## Directories and keys to create (`scripts/stack-init.py`)
+
+`desk/`, `desk-open/` (mode 700), `check-in/`, `enrol/`, `desk-llm-proxy/`, `keys/desk-llm/` (with `core.bearer` and
+`proxy.bearer` copied from the two pair bearers), and the bearers above, each generated like `connect.token` when
+missing. Component keys are made by each component on its first start (`compkey.load_or_make`) or by
+`./install module login circles`. Backed up: everything under `C` except `desk-open/`, `enrol/`, `enrol-in/` and
+`enrol-app/` (connectors/platform/circles), on top of the release path's exclusions above.
+
+## The genesis (`./install module login circles`)
+
+Runs `python3 frontdesk/genesis.py login` in suslik-connect's image (`stack run --rm --no-deps suslik-connect`, with
+`CIRCLES_DIR=$DATA_DIR/circles`). suslik-connect's `GET/POST /v1/logins/circles` reads `SETUP_ORIGIN` from
+`config/instance.env` (written by `scripts/setup_boot.py`): on `cloud` and `mac` it writes `anchor/` itself, once.

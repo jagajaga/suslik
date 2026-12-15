@@ -51,7 +51,10 @@
   "/srv/bot/data/circles/log/names",
   "/srv/bot/data/circles/marks",
   "/srv/bot/data/circles/keys",
-  "/srv/bot/data/circles/bearer"
+  "/srv/bot/data/circles/bearer",
+  "/srv/bot/data/circles/enrol",
+  "/srv/bot/data/circles/enrol-in",
+  "/srv/bot/data/circles/enrol-app"
  ],
  "samples": [
   [

@@ -1,8 +1,8 @@
 {
   "id": "circles", "kind": "platform", "version": 1, "title": "Circles",
-  "blurb": "The front desk: its signed logs, policy and published keys. What is rebuilt, open, private or a mark stays out.",
-  "icon": {"sf": "person.3", "material": "groups"},
-  "stores": [{"name": "circles", "what": "The front desk's directories, one writer each", "at": "data:circles"}],
+  "blurb": "Who may ask your Suslik what, and what it has answered.",
+  "icon": {"sf": "person.2.circle", "material": "group_work"},
+  "stores": [{"name": "circles", "what": "The signed chains, the front desk's database, its peers and its keys", "at": "data:circles"}],
   "backup": {"stores": ["circles"], "consistency": "sqlite", "schedule": "daily",
              "exclude": [{"store": "circles", "glob": "desk-open"}, {"store": "circles", "glob": "check-in"},
                          {"store": "circles", "glob": "check-out"}, {"store": "circles", "glob": "release"},
@@ -11,5 +11,7 @@
                          {"store": "circles", "glob": "registry"}, {"store": "circles", "glob": "queue"},
                          {"store": "circles", "glob": "llm-proxy"}, {"store": "circles", "glob": "digest"},
                          {"store": "circles", "glob": "log/names"}, {"store": "circles", "glob": "marks"},
-                         {"store": "circles", "glob": "keys"}, {"store": "circles", "glob": "bearer"}]}
+                         {"store": "circles", "glob": "keys"}, {"store": "circles", "glob": "bearer"},
+                         {"store": "circles", "glob": "enrol"}, {"store": "circles", "glob": "enrol-in"},
+                         {"store": "circles", "glob": "enrol-app"}]}
 }

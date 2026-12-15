@@ -153,3 +153,34 @@ def test_a_suggestion_looks_only_in_the_slots_week_and_shows_times_only_with_whe
     wider = {**sug, "range": {"from": "2027-01-12", "to": "2027-01-24"}}
     with pytest.raises(R.RenderError):
         R.render([wider], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_dana")
+
+
+def test_every_digest_question_kind_has_its_words_in_both_languages():
+    """Each kind desk_digest.KINDS can ask (read from the code, not listed here) has its question word
+    `digest.<kind>` in every language pack, with the same placeholders, and a counted digest word carries exactly
+    its language's plural forms (frontdesk/plural.py), so no app invents a question's words."""
+    import desk_digest as DG
+    import plural as PL
+    packs = {lang: R.pack(lang)["t"] for lang in PL.FORMS}
+    assert {"calendar", "trip", "event", "seen", "lapsed"} <= set(DG.KINDS)
+    for kind in DG.KINDS:
+        for lang, t in packs.items():
+            assert f"digest.{kind}" in t, f"{lang}: no words for the {kind} question"
+    for lang, t in packs.items():
+        bases = {k.split("#")[0] for k in t if k.startswith("digest.")}
+        assert bases == {k.split("#")[0] for k in packs["en"] if k.startswith("digest.")}, lang
+        for base in bases:
+            forms = {k.split("#")[1] for k in t if k.startswith(base + "#")}
+            assert not forms or forms == set(PL.FORMS[lang]), f"{lang} {base}: forms {sorted(forms)}"
+            assert set().union(*(re.findall(r"{\w+}", v) for k, v in t.items() if k.split("#")[0] == base)) == \
+                set().union(*(re.findall(r"{\w+}", v) for k, v in packs["en"].items() if k.split("#")[0] == base)), \
+                f"{lang} {base}: other placeholders than en"
+
+
+def test_an_english_asker_gets_english_and_a_russian_owner_reads_russian():
+    """§8.5: one render call makes the asker's body and the owner's preview, each in its own language."""
+    cases = [c for c in RV["cases"] if (c["lang"], c["owner_lang"]) == ("en", "ru")]
+    assert {c["parts"][0]["intent"] for c in cases} >= {"availability", "plans"}
+    for c in cases:
+        assert re.search(r"[A-Za-z]{4}", c["body"]) and not re.search(r"[а-яё]", c["body"])
+        assert re.search(r"[а-яё]{4}", c["preview"])

@@ -1,5 +1,5 @@
 {
- "about": "The askers chain's fold, the same in every reader (the senders' release_state, desk-core's core_fold, desk-gate's fold): replay the genesis and the records up to each step (chains.verify), fold, and each asker's person, `revoked`, `suspended` and device states must be the step's `askers`. A device goes pending, nonce_sent, confirmed, one record each and in that order. A whole-asker revoke revokes its devices; one registered while it is revoked is revoked; a re-invite, or a repeated `asker.peer`, clears `revoked` and keeps every device as it was and the suspension. Each record's `obj` is the bare asker id (core_ops.OPS); an `asker.invite` whose leaf `obj` is not its body's `asker` is malformed and changes nothing. `asker.suspend` needs a boolean `on`: without one the record changes nothing, for a peer asker too. A record signed in a batch of decisions (`asks.decide`) is on the chain and changes nothing (\u00a72). A device that `asker.pending`, `asker.nonce` or `asker.confirm` names under two askers is revoked under both, whichever came first, and stays so. A peer asker has no devices: an `asker.revoke` naming one revokes the whole peer (PROTOCOL.md \u00a74). A device is named only by a `cred_sha256` of exactly 64 lowercase hex (proto.cred_ok): an `asker.pending`, `asker.nonce` or `asker.confirm` with any other value changes nothing, and an `asker.revoke` carrying one revokes the whole asker.",
+ "about": "The askers chain's fold, the same in every reader (the senders' release_state, desk-core's core_fold, desk-gate's fold): replay the genesis and the records up to each step (chains.verify), fold, and each asker's person, `revoked`, `suspended` and device states must be the step's `askers`. A device goes pending, nonce_sent, confirmed, one record each and in that order. A whole-asker revoke revokes its devices; one registered while it is revoked is revoked; a re-invite, or a repeated `asker.peer`, clears `revoked` and keeps every device as it was and the suspension. Each record's `obj` is the bare asker id (core_ops.OPS); an `asker.invite` whose leaf `obj` is not its body's `asker` is malformed and changes nothing. `asker.suspend` needs a boolean `on`: without one the record changes nothing, for a peer asker too. A record signed in a batch of decisions (`asks.decide`) is on the chain and changes nothing (\u00a72). A device that `asker.pending`, `asker.nonce` or `asker.confirm` names under two askers is revoked under both, whichever came first, and stays so. A peer asker has no devices: an `asker.revoke` naming one revokes the whole peer (PROTOCOL.md \u00a74). A device is named only by a `cred_sha256` of exactly 64 lowercase hex (proto.cred_ok): an `asker.pending`, `asker.nonce` or `asker.confirm` with any other value changes nothing, and an `asker.revoke` carrying one revokes the whole asker. `token_sha256` is the hash of the one invite token that opens the asker's link: the newest `asker.invite`'s (a re-invite replaces it, so no earlier link opens anything), and null for a peer asker, also once `asker.peer` names a link asker. A reader that keeps no token (it opens no link) says so in its replay rather than skip the field.",
  "genesis_hex": "a96176016274731b000001a2697b068064686d6163782b4b61424f6977524d7537744d4953522d4338624c754a6d4c5a48756e6d4f6378685f4753614f724b3676776473616c7476756c77566937786276734d6148474a313072345a6c7769617070726f7665727382a3636b6579782036663432353834613733313437396162366235616638376563653031333939386370756278574246684259754155614833566a534a4c30703732527a4545766a675977665f6f5576365a6e42434264447662642d706949656b6f6e6e64677167394e6b5058395848334d35352d66754e714a59537543326931536b4851646b696e64686861726477617265a3636b657978206630343232616531356137343933323939653737613734336665346636326433637075627857424c37576849554b6d4f446a4b2d785a4970734e6a43336f6b7245496e32314c7074622d7174694e764e5336695262786a6935696f476946684e353648616e757759644b4e77616f6a4d50316274657867474b73485f51646b696e64687265636f766572796961756469745f7075627906566c46454577534633767a67513449757667644d7951305778574672426350456233684353495471793036553977464148454453467259636b6d5241477852514235494e497a7865324d4443747549785263756b36655373514964677750676c624267786b7162426130476f5a4c41524259635657496871593831757a63626b5a367464456c56476c32796f5661686e4d32437861645945676c776f41415a55467979794c6a726c61414c5976414d4b44527a56496345413873544177614242524a356c346b72584564324570325251623331524e665f78664e416f433167744f387554485a316d796f436b7339534b683467634845616c7831584b58664f6d5234456f367852716d654c562d5174674d64634d7752594942506549544a33673344596e4e7859466c7541713236704e4650756c687442792d426b5a70736a4e726b4949533036737a724266415059454454485849786a7156726e595a6a7247517a57777930496b7774796c3136774b4d4b6b6246794f576255715967394e4c4b636941386646754537376b786f6574785f2d46774e55452d4b4c4e6a4837624939534f515a315a3674707556544669565a6178436d6170592d6662487175756c426a4135357544463350784f6f615937306278596d54696453485a545a6e61487747473068706f744e7345504a446754305a6c30547a7876324563473739624f47756c2d447161644f2d75677071747570636465697263584c58514d4b7747617a304a304253715472515a6e34355a63476f6b627a797771423745344b61466f7753615a7634654a4e44524b424461664b374f55304150464d5169575a4e6d5a526f415a51695570706b526e7053444b59586c303071695f4c38426d7a4d4f6b727145562d346b627459676c6a41774c6c5471394d584b4b725076414c704541624b735a4478575232324643436b6f336d5f6b4c625566506e386f33444841747a68464c75715665616d75375532466f2d614f2d3269434c3070454d66386b6c743149396d5055555f6c6c76616278466f784a745245716b4a507339476368554136617769634e3351766f6b7a346b6d54484d703951536c6b3071516f7170454231696950716474532d4152315a794a7a4d70574e63544b66594132376447644a47764556375341324d674262515a78584d7546327677706f576d556369636764596c45426364496472556d5272465044786851617a51724256537a7168616a4c614f353637554f6b67514b34544548646a635f43534b3641666e4152774d6e486a684550794530326e6e4156306c5153694e59746e6b5f55737162393964696f58795667517537684e435357527244306952754a75785969486b4f552d74766b41655933766c6743625450516a475372434f42504852374e536152354a4a4779616c5a33556250514e4a30394356304d526b6c6f62704b36724e4b53726b71344b76434c4f473258564b466e387075646d63794b66413443524f6b484355577063515959656c4765786767354f5241505f59526358496179486450394a6366354f69775f624b417747613663757767694d735061584a4c31474774797570713632656b3459796474326b794d6e65666c4945316a4e4d496241774a5552426869627642416d777a45675149625479436651644e7a496357364c6c466b3152555f4f457a7a677334676c70355f6e75516775653436796d6d634a4634686b694949525271524c75326d36684f743541516c586b39566e45576352426b79774a2d4434697a2d57673449797349384e4668586141766357536269466f4e52416838486b516146724e4e575052706f736f7957346b68736c786b4c304d4f5a455973442d63513658514333547151304b67685163566d305a4e7a656c4f2d624e526d69736f425864634f666e744c4b634f51586d4946753474384c4c677850706d4165694277376b514c67415753666a536258776b6366315450704b634449386b73697370304563594245656f317a6e574f6568567079484a3765784772724841686a704136302d794a5a354956336d6a44556d484168475845794b72484762504b4c646e473876473578534164465474793465525a724869424561796257725a2d516a334b4e396f6b414e4769692d6673765a72773246304e366378446a7972535f46795a59787a6c4e5050364f41496a5f3075366c4c6d2d6b7955307075384d5137654b6a6742753446676251785a6b576753745a516a636f6d706f6e656e7473a6696465736b2d636f72657857424b64375f497a6e364d7836774b6e794462304361585a6f32634b735547776245697836534b5f57624b6d6c5f6c795137583774624550564a675a78737361367937614f35354669665f4b6e304c62684d793352385f73696465736b2d67617465785742465868624f35354c754362354151744a6264456146396a63695573497a6559394a546b357641766767703954415f695f346c52774b5141564b6f774d5779585a31695341345054376d594f4a6c66427142416c46526f6a6461792d7369676e657278574248506c50385a43503648515833726b784b396c624b646f785644633650344d3132786f38532d436a6373526f38705a373646535961765875756e4c452d4d332d3968644a52766843657a4243786866494f6e423876416b6465736b2d6578706f727478574248414a4d4d725552775655706f677a39314d6f6c6b43464c6c615a6d517647614753706b6e573642336c4d7547397a4b4f36783134727161306a324733584e5a7a74765a5174734d4843784150546c453668795452676b64726166742d636865636b7857424977495f4e6d30766864414f37586578515834536f544e4b3368516f4676537a5a74516555614833506b6179545f53476274757349394351735a525f476b3576657571316557325245746c4b66724f374459766642736e6465736b2d6c6c6d2d70726f787978574247416876386d3638775156355870357348566d7a65576e4647775f306d6f335a77595f566945523353517335754131784b69714d775f396f52644941687268424376697378504c6a6d2d4562344f73615951704741776b626c6f625f7368613235367840653565356535653565356535653565356535653565356535653565356535653565356535653565356535653565356535653565356535653565356535653565356c7265636f766572795f7075627906566b4d4c4d694f655a42346650514d49454a30743053346f536e6452616e69437252324f4f704b504e55727178744a653266645a7a67374b6f47794f5837427368576f624d4d794d4341534f30466279564777426a7433715035544678773351624f69716342707844474d785678476c696752516a7a646b586a71676248686d5062596b3842716d7a4d366d564631776e787475656b697941515955444b4f4e554f71634b4967784a694f57414639653876667a45595f576444574232346c4444364c4b2d2d6d6e4c70684961376841585751593646324f384574737a78437035544e594634575147465f6a4f51514d717a76676d63556366526f5a49624a736338527579303864375f53764f43466b7155307176345f692d504761356e557754467643384572695069524b67625f6a4a614a4f4f6b62644c544d646c49764644566d5747505448494244744255524e6d4a5564365536467161794e43316c5763545467425553706e6b6370546b4f4330755775474e6a6f41704d437867617773774941364b31425245494b345832596e45624e396851437a6b67454a61556431464c4f576c6f5a4e7272644f495a7950634b70502d68577135686f47697a525456654f4a316e694b544b715f30467067496d6749735352383438444c616143325853795f546c746e5a4c49445848424f70535a46645975766b7573394743655f303367335f657a4e7a774d624135493368487046626266445a6357567336596c655056784832416174676132477363776c75592d667469416b2d524534636534764172424c31512d674d773973376332714f704a6b326855536d63726656504a49636a4756714d7a794e4f344a6c4b446c32427147374748597943744d6e67476b707144737450486e67433645694b74566c6572302d716c4f5077416946785855636647716a694d46666f724b4b6d38535f41626b3367326236765052674f5a4b2d6c414948794c6f54433052634951452d6b53577457654939616f49467a484f746871584e4b6345426775706d4e35325f4e4774725a7875694e6c6e35494c4246737373587648356d71566c4f7450766a57785749794958696f6a644d472d43777979437070644f6953337a634e6b6261733647334f694c4a4f65663873744278634e6d4b54475a3765366c4d70533659744d71504977364653645974534e6f4d567133655631616e484d74644e447674677078704244796d6f58624c6752784c47596367534957624a426662504452746d5453476765753953706a37676b394679673848494d3357465f7035736a5732673556664a4f546a7753386b75464c4b4637635959534d48554d757971635661714a5a3047475f5664684659573639635764657264553677786c49794168326b6b413741556b787650416a4359507a5473736f6f69696344655346644a6f526a686d38455755574d74514a754f77666a65716d707862414265457947674f36784f526e3775433677736979536943534b5a73345643565f4a73444e385737354f5a6e687345677055566444565a73496871526a644b396f4742793257753377666f5f4f5075317a7379386955494266357a5074557a4a347a70696d4275374a32494a6e7a734e524377564a7268797a5469794a63755873426b755161577a31425643714157467a376d473432462d4671792d676774576e6f7768382d716635694e723045764f51695a734f386f4a4e7877646f6a434b7437704a4c354f4858644e445734564c4e326c2d396b594a676f4a514a484d784d6b7358314e794547384f7773395a6543644b6b394279536c48656b5537635964646a433069536f73736f3850344c4b624a41303359414c737178754e6370444530466b37566d463035534a35464d4c6e6561345f68694634636731717046507266427a6854775f41544d376e55494a476a4f4877646b61474673345966716e65734b6433475748486243474272514731506173616b4b7248344e4a416f4568584474766a38454d6c6a4934494873794a4d47692d70534c6f485547394e61512d2d584d6b646545466971507a424571466f655f413059685934575f787a414371534e68796f416353325249576a65464b594c4244764954734e46796868696c47392d6763465a7471426e714a6370705f58494c5652415468504a33795830664e443555786e37587a5f5f524b354b485a49427931444244724242797535556a356b2d6570746442386c56355867",
  "steps": [
   {
@@ -8,7 +8,8 @@
      "creds": {},
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     }
    },
    "op": "asker.invite",
@@ -21,13 +22,15 @@
      "creds": {},
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.invite",
@@ -42,13 +45,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.pending",
@@ -63,13 +68,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.confirm",
@@ -84,13 +91,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.nonce",
@@ -105,13 +114,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.confirm",
@@ -127,13 +138,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.pending",
@@ -149,13 +162,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.nonce",
@@ -171,13 +186,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.revoke",
@@ -193,13 +210,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.nonce",
@@ -215,13 +234,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.confirm",
@@ -237,13 +258,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.pending",
@@ -259,13 +282,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.nonce",
@@ -281,13 +306,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.suspend",
@@ -303,13 +330,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.suspend",
@@ -325,13 +354,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.suspend",
@@ -347,13 +378,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.suspend",
@@ -369,13 +402,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.suspend",
@@ -391,13 +426,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.suspend",
@@ -413,13 +450,15 @@
      },
      "person": "pe_kim",
      "revoked": true,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.revoke",
@@ -436,13 +475,15 @@
      },
      "person": "pe_kim",
      "revoked": true,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.pending",
@@ -459,13 +500,15 @@
      },
      "person": "pe_kim",
      "revoked": true,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.invite",
@@ -482,13 +525,15 @@
      },
      "person": "pe_kim",
      "revoked": true,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.invite",
@@ -505,13 +550,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.invite",
@@ -528,13 +575,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.pending",
@@ -551,13 +600,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.nonce",
@@ -574,13 +625,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.confirm",
@@ -597,13 +650,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.pending",
@@ -620,13 +675,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.nonce",
@@ -643,13 +700,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.confirm",
@@ -667,13 +726,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.pending",
@@ -691,13 +752,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.nonce",
@@ -715,13 +778,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.confirm",
@@ -739,13 +804,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     }
    },
    "op": "asker.suspend",
@@ -763,19 +830,22 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {},
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.peer",
@@ -793,13 +863,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -807,7 +879,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -825,13 +898,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -839,7 +914,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.nonce",
@@ -857,13 +933,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -871,7 +949,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.confirm",
@@ -889,13 +968,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -903,7 +984,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -921,13 +1003,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -935,7 +1019,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.peer",
@@ -953,13 +1038,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -967,7 +1054,8 @@
      },
      "person": "pe_pal",
      "revoked": true,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.revoke",
@@ -985,13 +1073,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -999,7 +1089,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.peer",
@@ -1017,13 +1108,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1031,7 +1124,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -1049,13 +1143,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1064,7 +1160,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -1082,13 +1179,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1097,7 +1196,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.nonce",
@@ -1115,13 +1215,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1130,7 +1232,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.confirm",
@@ -1148,13 +1251,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1163,7 +1268,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -1181,13 +1287,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1196,7 +1304,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -1215,13 +1324,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1230,7 +1341,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -1249,13 +1361,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1264,7 +1378,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.nonce",
@@ -1283,13 +1398,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1298,7 +1415,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.confirm",
@@ -1317,13 +1435,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1332,7 +1452,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -1351,13 +1472,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1366,7 +1489,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.revoke",
@@ -1385,13 +1509,15 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {},
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1400,7 +1526,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.confirm",
@@ -1419,7 +1546,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1427,7 +1555,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1436,7 +1565,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -1456,7 +1586,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1464,7 +1595,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1473,7 +1605,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -1493,7 +1626,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1502,7 +1636,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1511,7 +1646,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -1531,7 +1667,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1540,7 +1677,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1549,7 +1687,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.nonce",
@@ -1569,7 +1708,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1578,7 +1718,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1587,7 +1728,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.nonce",
@@ -1607,7 +1749,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1616,7 +1759,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1625,7 +1769,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.confirm",
@@ -1645,7 +1790,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1654,7 +1800,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1663,7 +1810,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.confirm",
@@ -1683,7 +1831,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1692,7 +1841,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1701,7 +1851,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -1721,7 +1872,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1730,7 +1882,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1739,7 +1892,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -1759,7 +1913,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1768,7 +1923,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1777,7 +1933,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -1797,7 +1954,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1806,7 +1964,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1815,7 +1974,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": true
+     "suspended": true,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -1835,7 +1995,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1844,7 +2005,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1853,7 +2015,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -1873,7 +2036,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1882,7 +2046,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1891,7 +2056,8 @@
      },
      "person": "pe_pal",
      "revoked": true,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.revoke",
@@ -1911,7 +2077,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1920,7 +2087,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1929,7 +2097,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.peer",
@@ -1949,7 +2118,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1958,7 +2128,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -1967,7 +2138,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.suspend",
@@ -1987,7 +2159,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -1996,7 +2169,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_pal": {
      "creds": {
@@ -2005,7 +2179,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.revoke",
@@ -2025,7 +2200,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2034,13 +2210,15 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {},
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2049,7 +2227,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.invite",
@@ -2069,7 +2248,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2078,13 +2258,15 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {},
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2093,7 +2275,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -2113,7 +2296,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2122,13 +2306,15 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {},
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2137,7 +2323,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -2157,7 +2344,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2166,13 +2354,15 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {},
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2181,7 +2371,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -2201,7 +2392,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2210,13 +2402,15 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {},
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2225,7 +2419,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -2245,7 +2440,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2254,13 +2450,15 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {},
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2269,7 +2467,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -2289,7 +2488,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2298,13 +2498,15 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {},
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2313,7 +2515,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -2333,7 +2536,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2342,13 +2546,15 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {},
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2357,7 +2563,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -2377,7 +2584,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2386,7 +2594,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2394,7 +2603,8 @@
      },
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2403,7 +2613,8 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
@@ -2423,7 +2634,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2432,7 +2644,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2440,7 +2653,8 @@
      },
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2449,12 +2663,13 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
-   "op": "asker.nonce",
-   "record_hex": "a961760163656e76a8626964743239303739393931383639303361363663383961626f706b61736b65722e6e6f6e63656274731b000001a303c2e000636374721850636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74763136376c323253384a6336456371616d503352325051656865616473a46661736b657273784062626433393934363336663135336562626332653065646261656533653133363866623961373232623165346637643435623639303931316136323535663961676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365767963556b6b3648576a4f377362504a695a73424c6b5163736571185063736967785655436241783638306e314a4f462d5753355a374157654d637462734138384f467a326a7a416f315554646a336e45506d6845714f78726c36526d754e6d55373643645f51734366317141566d5746646347784b566267646c656166a76174666368616e6765626f706b61736b65722e6e6f6e6365636f626a6661735f6d617864626f6479a46274731b000001a303c2e0006561736b65726661735f6d6178656e6f6e63656e626d3975593256756232356a5a516b637265645f7368613235367840443144314431443144314431443144314431443144314431443144314431443144314431443144314431443144314431443144314431443144314431443144316473616c74764c385079377551594c5f50777a32367478467553567765636861696e6661736b6572736c626173655f76657273696f6e09647061746888784038323463353262316633313261333037343939643038653036393135383164363030376262353331373661643531653865626133383334346366366338363233784033306665346162313262303662393062613133633937633835373034643864663331373437663063316466386661386338626662656336633636616565343333784039303034303433363837353737356437623633323633326537343737383666326534343433363763633661333430396532626666366530313637396634643532784038376662643662303165633337386464353736316162316238343837396564616237646163383461636632373364343437633339333165636361656637373238784039663335323263386361313433646530653364383362376165353936643339663336653936623832313832623662356131653066393036646533646365633838784033366261626138396162313365313737663031323536356231643131643832633065386432393735613630663732396135333232353033616433366130333335784063343362636332313838363863633233313162363438323561646162646461326665383664306539353731336531633937643261626530383830613630313336784031623234623437343632323631663131323461306433373838346335366532663233313466333266343238323762363064653462333034663565366335633132647072657678406262643339393436333666313533656262633265306564626165653365313336386662396137323262316534663764343562363930393131613632353566396165636861696e6661736b65727365696e64657800",
-   "what": "its nonce naming it in uppercase changes nothing"
+   "op": "asker.pending",
+   "record_hex": "a961760163656e76a8626964743239303739393931383639303361363663383961626f706d61736b65722e70656e64696e676274731b000001a303c2e000636374721850636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74763136376c323253384a6336456371616d503352325051656865616473a46661736b657273784062626433393934363336663135336562626332653065646261656533653133363866623961373232623165346637643435623639303931316136323535663961676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365767963556b6b3648576a4f377362504a695a73424c6b5163736571185063736967785651765053366675494d4c496a4939616c44504650425832444e5f5f6e72444841482d5f5676385655517053545f6b36317649686c5844386d364f545232733779564e783570385746764b62506c733774326f79734b67646c656166a76174666368616e6765626f706d61736b65722e70656e64696e67636f626a6661735f6c656564626f6479a26561736b65726661735f6c65656b637265645f73686132353661786473616c74764c385079377551594c5f50777a32367478467553567765636861696e6661736b6572736c626173655f76657273696f6e05647061746888784038323463353262316633313261333037343939643038653036393135383164363030376262353331373661643531653865626133383334346366366338363233784033306665346162313262303662393062613133633937633835373034643864663331373437663063316466386661386338626662656336633636616565343333784039303034303433363837353737356437623633323633326537343737383666326534343433363763633661333430396532626666366530313637396634643532784038376662643662303165633337386464353736316162316238343837396564616237646163383461636632373364343437633339333165636361656637373238784039663335323263386361313433646530653364383362376165353936643339663336653936623832313832623662356131653066393036646533646365633838784033366261626138396162313365313737663031323536356231643131643832633065386432393735613630663732396135333232353033616433366130333335784063343362636332313838363863633233313162363438323561646162646461326665383664306539353731336531633937643261626530383830613630313336784031623234623437343632323631663131323461306433373838346335366532663233313466333266343238323762363064653462333034663565366335633132647072657678406262643339393436333666313533656262633265306564626165653365313336386662396137323262316534663764343562363930393131613632353566396165636861696e6661736b65727365696e64657800",
+   "what": "the same malformed cred named under another asker changes nothing for either (a well-formed one would be revoked under both)"
   },
   {
    "askers": {
@@ -2469,7 +2684,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2478,7 +2694,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2486,7 +2703,8 @@
      },
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2495,11 +2713,12 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.nonce",
-   "record_hex": "a961760163656e76a8626964743262343064646364303035633939366639613564626f706b61736b65722e6e6f6e63656274731b000001a303c2e000636374721851636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c747669786a6a4a3279314b4d7757466c6c2d4c3942465351656865616473a46661736b657273784033306530333661323231346666626433623238316631343863396530323830303832623537663462366233643761323564323235303832613664653563633132676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e63657639474f4f50307a47386d6153453535334c35436e42516373657118516373696778564330556c56655663484954657a33395543624d683474787655706565524d4a6e5778517633597848553236766a6951347259422d3362726a486b697a4244585a6e7541586574795f6836636276437744665f67625f77646c656166a76174666368616e6765626f706b61736b65722e6e6f6e6365636f626a6661735f6d617864626f6479a46274731b000001a303c2e0006561736b65726661735f6d6178656e6f6e63656e626d3975593256756232356a5a516b637265645f7368613235367840643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316473616c74763055647931693051726172302d574c4d6b727162656765636861696e6661736b6572736c626173655f76657273696f6e0a647061746888784032306464666266303931383232313837656263373639363236373734313335353834343735373631313661643136303937633666313037373766636561613039784038616261396465333566303037643933626535666365373733363737373965616238616231353030373334313166396461633839613036623937623262356434784062663834626565346362366662316363323430323362653363343339353439343735663638356262363664343765336234366630303335313235646637623437784038353934396431363564343165663334666365376236643936336532646337396537386433656661643133346162383062613664656338313837393937356164784064313565366666653464613837356235636438363662363666623736313563313866326439653635623465376630343032396264626238303765363132343864784037383334303366333633656636396333373665346364633962656137646537386635343832323131653531653861633136316466313234346366353137386366784037326430643362373463303137356434383535316563653463393565366333383062303739633630396133366238353037383531343532323863363037666531784033616133323334313761653632366336393635623964393764366434613539366566636332636461626632313337336162366361643435383864336466353532647072657678403330653033366132323134666662643362323831663134386339653032383030383262353766346236623364376132356432323530383261366465356363313265636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964743262343064646364303035633939366639613564626f706b61736b65722e6e6f6e63656274731b000001a303c2e000636374721851636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c747669786a6a4a3279314b4d7757466c6c2d4c3942465351656865616473a46661736b657273784064366364363237326138646236383364626334393435386233396337616333373166376334643232316536613432613438333736663565326230646162656635676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e63657639474f4f50307a47386d6153453535334c35436e4251637365711851637369677856376f6d4f35774378614653747068434b426669456678654a68366b744f706a6c7864774a5470546231503779353033386b4e4b685734627a4e566356516a7a2d4b4c736a4d6352544f6843434f445a4b496e6b787951646c656166a76174666368616e6765626f706b61736b65722e6e6f6e6365636f626a6661735f6d617864626f6479a46274731b000001a303c2e0006561736b65726661735f6d6178656e6f6e63656e626d3975593256756232356a5a516b637265645f7368613235367840643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316473616c74763055647931693051726172302d574c4d6b727162656765636861696e6661736b6572736c626173655f76657273696f6e09647061746888784032306464666266303931383232313837656263373639363236373734313335353834343735373631313661643136303937633666313037373766636561613039784038616261396465333566303037643933626535666365373733363737373965616238616231353030373334313166396461633839613036623937623262356434784062663834626565346362366662316363323430323362653363343339353439343735663638356262363664343765336234366630303335313235646637623437784038353934396431363564343165663334666365376236643936336532646337396537386433656661643133346162383062613664656338313837393937356164784064313565366666653464613837356235636438363662363666623736313563313866326439653635623465376630343032396264626238303765363132343864784037383334303366333633656636396333373665346364633962656137646537386635343832323131653531653861633136316466313234346366353137386366784037326430643362373463303137356434383535316563653463393565366333383062303739633630396133366238353037383531343532323863363037666531784033616133323334313761653632366336393635623964393764366434613539366566636332636461626632313337336162366361643435383864336466353532647072657678406436636436323732613864623638336462633439343538623339633761633337316637633464323231653661343261343833373666356532623064616265663565636861696e6661736b65727365696e64657800",
    "what": "its nonce"
   },
   {
@@ -2515,7 +2734,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2524,7 +2744,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2532,7 +2753,8 @@
      },
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2541,12 +2763,13 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
-   "op": "asker.confirm",
-   "record_hex": "a961760163656e76a8626964743866646538653134383932663330383464626461626f706d61736b65722e636f6e6669726d6274731b000001a303c2e000636374721852636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c7476656a334c5f662d7465424f527a447262386f79647351656865616473a46661736b657273784039326134656139386335623139333336313638613434633933336336306631383232376631666430363733636238313862616338376365363836646435343764676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e636576644953514769373135582d2d4b4e556f6a4a716d5551637365711852637369677856506b715430706b5f795a5a464d6b4251585a43384f75453177372d4b444a5147633453595a312d307452456751324972417874744d534e742d6234444634384d595a4948594c4d666d2d5668733467784b3858773751646c656166a76174666368616e6765626f706d61736b65722e636f6e6669726d636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f7368613235367841643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164310a6473616c74766c417a543444524c6570544834524344394334504d4165636861696e6661736b6572736c626173655f76657273696f6e0b647061746888784063383366386563663062333230366537363465396338383833653737376539323736616466666263343434623932383130346438666532393763343937316261784037333137316631373632393163663864363335666265623264376164623136666635343839633133303132653738313234313632323238653730383832663432784061373933646536623430313033613166633865623137393863636337663165643035393063616361373961343962373233623534313161643735343132316239784036616635343535363632303464326434376666313862383166663938383339313338323865636665353963393566346237383563643636656137306230643832784036616261366134646130366661303136333965303833373136623933373266386361346330353364663434353437393233616232633763643131333434633734784066396565343436326236313830323839333161373465363464306530656334393564643464653933333462623037613935613531633930636239316164353861784035386537653831633562326461393735323231303035376161373266643061346330653963396462356131666434663537356163383531363662643237623965784034653165663231646566633831356164366464396565653366623130623137333465363732326266633133353962663630343961356138646534346335666133647072657678403932613465613938633562313933333631363861343463393333633630663138323237663166643036373363623831386261633837636536383664643534376465636861696e6661736b65727365696e64657800",
-   "what": "its confirm naming it with a trailing newline changes nothing"
+   "op": "asker.pending",
+   "record_hex": "a961760163656e76a8626964743866646538653134383932663330383464626461626f706d61736b65722e70656e64696e676274731b000001a303c2e000636374721852636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c7476656a334c5f662d7465424f527a447262386f79647351656865616473a46661736b657273784065343431346163343233643661373939613036336336663265396332383530386538333237666637663835356338636133383130663733336334643536623330676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e636576644953514769373135582d2d4b4e556f6a4a716d55516373657118526373696778564d6b4d6a415f7063486f784b7843674c4e6b46563259574f306e6d3979745563747247764d33636e5237564b57426c303373676d56485878724459724b4e6e6579526f4f5734314e45434752315661543370334d6a51646c656166a76174666368616e6765626f706d61736b65722e70656e64696e67636f626a6661735f6b696d64626f6479a26561736b65726661735f6b696d6b637265645f7368613235367840443144314431443144314431443144314431443144314431443144314431443144314431443144314431443144314431443144314431443144314431443144316473616c74766c417a543444524c6570544834524344394334504d4165636861696e6661736b6572736c626173655f76657273696f6e182a647061746888784063383366386563663062333230366537363465396338383833653737376539323736616466666263343434623932383130346438666532393763343937316261784037333137316631373632393163663864363335666265623264376164623136666635343839633133303132653738313234313632323238653730383832663432784061373933646536623430313033613166633865623137393863636337663165643035393063616361373961343962373233623534313161643735343132316239784036616635343535363632303464326434376666313862383166663938383339313338323865636665353963393566346237383563643636656137306230643832784036616261366134646130366661303136333965303833373136623933373266386361346330353364663434353437393233616232633763643131333434633734784066396565343436326236313830323839333161373465363464306530656334393564643464653933333462623037613935613531633930636239316164353861784035386537653831633562326461393735323231303035376161373266643061346330653963396462356131666434663537356163383531363662643237623965784034653165663231646566633831356164366464396565653366623130623137333465363732326266633133353962663630343961356138646534346335666133647072657678406534343134616334323364366137393961303633633666326539633238353038653833323766663766383535633863613338313066373333633464353662333065636861696e6661736b65727365696e64657800",
+   "what": "the uppercase cred named under another asker changes nothing for either"
   },
   {
    "askers": {
@@ -2561,7 +2784,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2570,7 +2794,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2578,7 +2803,8 @@
      },
      "person": "pe_max",
      "revoked": true,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6"
     },
     "as_pal": {
      "creds": {
@@ -2587,11 +2813,12 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.revoke",
-   "record_hex": "a961760163656e76a8626964743639353266663963646363346161666331353134626f706c61736b65722e7265766f6b656274731b000001a303c2e000636374721853636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c7476765a434649656658577a797775525a31433130436877656865616473a46661736b657273784062373635646361663136663839336363396363373233363966623830383662303162663832343665323631623963316332663761333034313863336665393139676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365765f6d4c4e6158546e6172385f7a4b566d572d6b6b72776373657118536373696778565561752d5132746e457730706e48504669536174456b6b454f546a45634d745534734f38333846345a3264457377473862577762504758564d474271414d654277754a67313249753442596a4d30555138704f7a7241646c656166a76174666368616e6765626f706c61736b65722e7265766f6b65636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f73686132353661786473616c7476792d7a33343357356d7a344c6b624172635a6766625165636861696e6661736b6572736c626173655f76657273696f6e0c647061746888784039646531626261363532316533343930346537616266663732626139633138633662643163386132623762656661316362323762303364356437623564303032784062383334313839376431646333383832656138336539613561306638396263666363336664623561373032316564666166323030303965316265616533623263784066343539383536616536363161396431613337353937373461346464386333393564656530396139306463633839656565623634643636666263363232616362784066346262623564306535373232306663343863663935666361616465643766323631303834383361613962323734383662666230393338633162613434323364784031633435383362313636373463363364623263643331623566346234623735633535396566613432356564363033363465626166366264616234313161393664784062646232323834646661376137636630646234366564313764383738343166386134636563373031663866646138363635356364663164366239383663613662784030346338383537333337646635663066356431353361393039323161353733396133393634383235383766343463326361363133363037386330336666356561784062346132613630663032316265666238393235333833326364633039343735383639333163616435323664333639643930343739333561623537303261626363647072657678406237363564636166313666383933636339636337323336396662383038366230316266383234366532363162396331633266376133303431386333666539313965636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964743639353266663963646363346161666331353134626f706c61736b65722e7265766f6b656274731b000001a303c2e000636374721853636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c7476765a434649656658577a797775525a31433130436877656865616473a46661736b657273784033313661333335663465636666333830333234376532346435653038613565346531383833316366363939386333613766373463626435313830616530326562676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365765f6d4c4e6158546e6172385f7a4b566d572d6b6b72776373657118536373696778563659612d482d334138694a516c7866564f5736315864684855454846524644634973426b784e5a797864537a70796c42415157776332445256447276364f737239786c5551756237716561577645334a337454417441646c656166a76174666368616e6765626f706c61736b65722e7265766f6b65636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f73686132353661786473616c7476792d7a33343357356d7a344c6b624172635a6766625165636861696e6661736b6572736c626173655f76657273696f6e0a647061746888784039646531626261363532316533343930346537616266663732626139633138633662643163386132623762656661316362323762303364356437623564303032784062383334313839376431646333383832656138336539613561306638396263666363336664623561373032316564666166323030303965316265616533623263784066343539383536616536363161396431613337353937373461346464386333393564656530396139306463633839656565623634643636666263363232616362784066346262623564306535373232306663343863663935666361616465643766323631303834383361613962323734383662666230393338633162613434323364784031633435383362313636373463363364623263643331623566346234623735633535396566613432356564363033363465626166366264616234313161393664784062646232323834646661376137636630646234366564313764383738343166386134636563373031663866646138363635356364663164366239383663613662784030346338383537333337646635663066356431353361393039323161353733396133393634383235383766343463326361363133363037386330336666356561784062346132613630663032316265666238393235333833326364633039343735383639333163616435323664333639643930343739333561623537303261626363647072657678403331366133333566346563666633383033323437653234643565303861356534653138383331636636393938633361376637346362643531383061653032656265636861696e6661736b65727365696e64657800",
    "what": "a revoke whose cred is not hex revokes the whole asker"
   },
   {
@@ -2607,7 +2834,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2616,7 +2844,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2624,7 +2853,8 @@
      },
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
     },
     "as_pal": {
      "creds": {
@@ -2633,11 +2863,12 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.invite",
-   "record_hex": "a961760163656e76a8626964746134303932636662313563656230316265646137626f706c61736b65722e696e766974656274731b000001a303c2e000636374721854636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74766e4b797a435f355256386b694158643472744c6a5541656865616473a46661736b657273784062373565336365313839306433343165306332336538636239346664376562323366656463666164393963343264393533363334383932656461303362316333676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e63657673364d397255725f4b756e4b33504353784b48456d776373657118546373696778566470435f6c637270466942366c325432546b346c42734a755835704d623773543344574c785254793857416b4b6c62684d6b394c764a316d75305a38384d755a3259555259564a5f4c37755046573770376b6c706c41646c656166a76174666368616e6765626f706c61736b65722e696e76697465636f626a6661735f6d617864626f6479a56561736b65726661735f6d617866706572736f6e6670655f6d61786a657870697265735f61741b000001a3280652806b66696e6765727072696e747840626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626c746f6b656e5f7368613235367840613761376137613761376137613761376137613761376137613761376137613761376137613761376137613761376137613761376137613761376137613761376473616c74763369744850324d683631614e4a59685463775a66396765636861696e6661736b6572736c626173655f76657273696f6e0d647061746888784038333532633830316230653565643635663565643131366339366438353431613365336431303839383131663431336535623636323434346463313033353635784036326161333131386365336261383233666531363931306661613732313662313338656264636463303132653239353465383037376532666638663430386262784064366163613839373637313061343062363131656336313435653638653638393137313761323762376332626365666261626633346365653161643536303665784034313735646431353630393133356630353836366263373234616565343332653232646364346637643534653162363661656466386564643864653534636138784030386531656436353663373739396439626133383234383430323738326431366466633835353534653832373664633461353835303030366330336361396437784066326239363733663034333263316434323365313733393363303536393330356665663834633733633134643161343537343934663337336139333366633363784032306363393437323465383162386437363439366630303834303632336164613164616238643036376566376561636633363761396166313034343331663136784033363033363332396237666437363434616266646336666664323136633161376633373063343538636532363362333533656162313761636338353564633130647072657678406237356533636531383930643334316530633233653863623934666437656232336665646366616439396334326439353336333438393265646130336231633365636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964746134303932636662313563656230316265646137626f706c61736b65722e696e766974656274731b000001a303c2e000636374721854636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74766e4b797a435f355256386b694158643472744c6a5541656865616473a46661736b657273784037636330356130396136613664356638303866653362323931643766356535396531633734653962636161326563663261323566656631386465373736666239676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e63657673364d397255725f4b756e4b33504353784b48456d77637365711854637369677856677a6c4f54644e555467646b354d33325f3832674e4b614439746f5141444e4a6777315765756668466c415246515f45775656344d626d373149555a3165782d453945647a6472657a4a4c49594b7a6b6c65704f6951646c656166a76174666368616e6765626f706c61736b65722e696e76697465636f626a6661735f6d617864626f6479a56561736b65726661735f6d617866706572736f6e6670655f6d61786a657870697265735f61741b000001a3280652806b66696e6765727072696e747840626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626c746f6b656e5f7368613235367840613761376137613761376137613761376137613761376137613761376137613761376137613761376137613761376137613761376137613761376137613761376473616c74763369744850324d683631614e4a59685463775a66396765636861696e6661736b6572736c626173655f76657273696f6e0b647061746888784038333532633830316230653565643635663565643131366339366438353431613365336431303839383131663431336535623636323434346463313033353635784036326161333131386365336261383233666531363931306661613732313662313338656264636463303132653239353465383037376532666638663430386262784064366163613839373637313061343062363131656336313435653638653638393137313761323762376332626365666261626633346365653161643536303665784034313735646431353630393133356630353836366263373234616565343332653232646364346637643534653162363661656466386564643864653534636138784030386531656436353663373739396439626133383234383430323738326431366466633835353534653832373664633461353835303030366330336361396437784066326239363733663034333263316434323365313733393363303536393330356665663834633733633134643161343537343934663337336139333366633363784032306363393437323465383162386437363439366630303834303632336164613164616238643036376566376561636633363761396166313034343331663136784033363033363332396237666437363434616266646336666664323136633161376633373063343538636532363362333533656162313761636338353564633130647072657678403763633035613039613661366435663830386665336232393164376635653539653163373465396263616132656366326132356665663138646537373666623965636861696e6661736b65727365696e64657800",
    "what": "the asker invited again: back, its device of before stays revoked"
   },
   {
@@ -2653,7 +2884,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2662,7 +2894,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2671,7 +2904,8 @@
      },
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
     },
     "as_pal": {
      "creds": {
@@ -2680,11 +2914,12 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.pending",
-   "record_hex": "a961760163656e76a8626964746135626132393465343133306436666234306538626f706d61736b65722e70656e64696e676274731b000001a303c2e000636374721855636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c747663764c79537a4b43657730454366527253756a715567656865616473a46661736b657273784061346630613033356338383332653232656132656633636665623130386634633861636533663363316338326338643636393361623665353137636361346230676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365763162797935704b3874544a62756c5955643738436c516373657118556373696778566950546648756a68797a3246713579786135425a43706371735f7977325a75336372484d56347a7536595550624b3251514e79704d7a794247715054363039736366564f53494c67764f634a33644c66617572545f51646c656166a76174666368616e6765626f706d61736b65722e70656e64696e67636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f7368613235367840643264326432643264326432643264326432643264326432643264326432643264326432643264326432643264326432643264326432643264326432643264326473616c74764e616c52613166485557614b414d4336366e444c326765636861696e6661736b6572736c626173655f76657273696f6e0e647061746888784035383365616364653033333437306462396533623862643339316161633130663138303236623532376536396630316436333338653335313138356661333965784035366265373536393635303363333532376464613239376533363934656263613139346630396462666565396366633663643161386139326430303666326432784037333438636430366438393331333537376231663461643266363130393162363338376562663935333038613961316136666438376632303135303935393235784066353438643938373262363736306539666432653564383766656635323639343136323234336263626639383033323835386235316264613931383533376639784036343330666134653231616633323466376130363536316136393938643334303661323333373632623265336261386165366339366432316364643236303266784037636533343763383663336364666533343861643961343630376234326138393762363133316662363763373665633561353936393539386630626231333331784039356561626563363061383361376431666337363232323862613461373138356363303363353939373432383066636563336431363864326131393939383161784031303338623064613763613966383135326539653532393930363837633335643666626661346338353335313432373233363766363665363564313463343564647072657678406134663061303335633838333265323265613265663363666562313038663463386163653366336331633832633864363639336162366535313763636134623065636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964746135626132393465343133306436666234306538626f706d61736b65722e70656e64696e676274731b000001a303c2e000636374721855636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c747663764c79537a4b43657730454366527253756a715567656865616473a46661736b657273784037643463353439343132363535303762616231663631343935356166396430326664316131376563633361373733393363383538313934383636653865306635676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365763162797935704b3874544a62756c5955643738436c516373657118556373696778565a5751492d31704634543951334d576b7835313444464f3068483036646f625f39585a576a365a385a33774f6831345a6c647356455a334a55695f594b717a5f3674635554783776424436314162354d454b324b6667646c656166a76174666368616e6765626f706d61736b65722e70656e64696e67636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f7368613235367840643264326432643264326432643264326432643264326432643264326432643264326432643264326432643264326432643264326432643264326432643264326473616c74764e616c52613166485557614b414d4336366e444c326765636861696e6661736b6572736c626173655f76657273696f6e0c647061746888784035383365616364653033333437306462396533623862643339316161633130663138303236623532376536396630316436333338653335313138356661333965784035366265373536393635303363333532376464613239376533363934656263613139346630396462666565396366633663643161386139326430303666326432784037333438636430366438393331333537376231663461643266363130393162363338376562663935333038613961316136666438376632303135303935393235784066353438643938373262363736306539666432653564383766656635323639343136323234336263626639383033323835386235316264613931383533376639784036343330666134653231616633323466376130363536316136393938643334303661323333373632623265336261386165366339366432316364643236303266784037636533343763383663336364666533343861643961343630376234326138393762363133316662363763373665633561353936393539386630626231333331784039356561626563363061383361376431666337363232323862613461373138356363303363353939373432383066636563336431363864326131393939383161784031303338623064613763613966383135326539653532393930363837633335643666626661346338353335313432373233363766363665363564313463343564647072657678403764346335343934313236353530376261623166363134393535616639643032666431613137656363336137373339336338353831393438363665386530663565636861696e6661736b65727365696e64657800",
    "what": "a new device"
   },
   {
@@ -2700,7 +2935,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2709,7 +2945,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2718,7 +2955,8 @@
      },
      "person": "pe_max",
      "revoked": true,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
     },
     "as_pal": {
      "creds": {
@@ -2727,11 +2965,12 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.revoke",
-   "record_hex": "a961760163656e76a8626964743964306361613765383135323663343136353932626f706c61736b65722e7265766f6b656274731b000001a303c2e000636374721856636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74764a513170475a364b4a444f56376c57484b4c74674441656865616473a46661736b657273784061353938373763643163353435383238356335373966633264353965613162393930336330306637653733633563613638303065393438626363386163376430676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365767967456c6b6e35495961644975736847454c645a6a51637365711856637369677856665f5972706570714c384e765f6241432d467a626b72716a53454d4976794c7a6d726474417a45304d6a6c667256666e7a335f4442306379313763787647304934456248434e6b415269556258327a6c513169362d51646c656166a76174666368616e6765626f706c61736b65722e7265766f6b65636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f7368613235367840443244324432443244324432443244324432443244324432443244324432443244324432443244324432443244324432443244324432443244324432443244326473616c747639685a6c557738306a7431573555695844545f62337765636861696e6661736b6572736c626173655f76657273696f6e0f647061746888784038366365633566326133616165393134303465386338613861356335313262346432343136313761666239656163626633663138383031313831316332646139784030656335383361366231306132303934343432646661653937383237393033353561346530353134303462366137643563343838343231396234663838613233784066353036666138633534323330333464623165613934316530636537626564356662633361303763663138303639326639666166653331353564353133613162784063323463633031396266316565653732326432313831626335366566313639633162383539323565353938363133666661623735653634386666363639383031784064656365373439636233616539626339343332373837333230633065616137373334376331633666323338613365643638343035393763346163373566353233784035323235386463386265393966623364373234336466303036643337646630333031333332373232346466346330303036386166313634323338643439663361784063613738646538313133613663306336626236653563623263333664363032643962363438653531653832663730356638343936393936343866616634313836784062653161613433393031353866666333353861653839396331333732383365383261626634326464346135366236623236633335373031336161336436633133647072657678406135393837376364316335343538323835633537396663326435396561316239393033633030663765373363356361363830306539343862636338616337643065636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964743964306361613765383135323663343136353932626f706c61736b65722e7265766f6b656274731b000001a303c2e000636374721856636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74764a513170475a364b4a444f56376c57484b4c74674441656865616473a46661736b657273784034346662613165393061656462323039313731663163333434303838313062366166313830663765363539313330313563373838373639626662313533663630676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365767967456c6b6e35495961644975736847454c645a6a51637365711856637369677856486c6e675554725848386e6e76726c4c7978396a52396644445f46366f646451636e36474e54684a625561644243334451333037524f5f7035634e72776c587463584a6f7654536e796f773766675544577138555641646c656166a76174666368616e6765626f706c61736b65722e7265766f6b65636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f7368613235367840443244324432443244324432443244324432443244324432443244324432443244324432443244324432443244324432443244324432443244324432443244326473616c747639685a6c557738306a7431573555695844545f62337765636861696e6661736b6572736c626173655f76657273696f6e0d647061746888784038366365633566326133616165393134303465386338613861356335313262346432343136313761666239656163626633663138383031313831316332646139784030656335383361366231306132303934343432646661653937383237393033353561346530353134303462366137643563343838343231396234663838613233784066353036666138633534323330333464623165613934316530636537626564356662633361303763663138303639326639666166653331353564353133613162784063323463633031396266316565653732326432313831626335366566313639633162383539323565353938363133666661623735653634386666363639383031784064656365373439636233616539626339343332373837333230633065616137373334376331633666323338613365643638343035393763346163373566353233784035323235386463386265393966623364373234336466303036643337646630333031333332373232346466346330303036386166313634323338643439663361784063613738646538313133613663306336626236653563623263333664363032643962363438653531653832663730356638343936393936343866616634313836784062653161613433393031353866666333353861653839396331333732383365383261626634326464346135366236623236633335373031336161336436633133647072657678403434666261316539306165646232303931373166316333343430383831306236616631383066376536353931333031356337383837363962666231353366363065636861696e6661736b65727365696e64657800",
    "what": "a revoke naming the new device in uppercase revokes the whole asker, not that device alone"
   },
   {
@@ -2747,7 +2986,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2756,7 +2996,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2765,7 +3006,8 @@
      },
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8"
     },
     "as_pal": {
      "creds": {
@@ -2774,11 +3016,12 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.invite",
-   "record_hex": "a961760163656e76a8626964746362653133646232646230343233356434626461626f706c61736b65722e696e766974656274731b000001a303c2e000636374721857636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74766a566b5333453571612d504b32355036476239496d51656865616473a46661736b657273784065343665376564313162353963303765636261326439303537306661353037326431323361633634393038643632353538616634323639633162366263656331676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365766b684d4174424f5f4674673377737536695137695641637365711857637369677856414a313967566555617954666c4861394630563443675a5f53444c7530304e717a59326449353958716567656f6d52454a4979557a7733505736726871626248324f3846716965475457684c6931352d374f36586f67646c656166a76174666368616e6765626f706c61736b65722e696e76697465636f626a6661735f6d617864626f6479a56561736b65726661735f6d617866706572736f6e6670655f6d61786a657870697265735f61741b000001a3280652806b66696e6765727072696e747840626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626c746f6b656e5f7368613235367840613861386138613861386138613861386138613861386138613861386138613861386138613861386138613861386138613861386138613861386138613861386473616c74763830575a4a51436d6e6d5177334d336e69513566386765636861696e6661736b6572736c626173655f76657273696f6e10647061746888784033353632643966663131663830373463343662383466623165383832656439316332316634346137323766303133636632616133613233306161656537343331784062646535656331656136656362633936643737363463666135353031326561356363356431343231643066336664356361333733323565343936333165643334784034376665333262303230666239656564643331613263383763653436663062303361643563656639366563316336636330623439623662396536343963353339784033343761383832636165346432376637633530363732666330393331653838383961356631386666336366353662323764396462373232333132386266326162784032336632653465356537323539353162383163336230663462633337353563363761643339616433373931616164323936623535623030396664653763326534784037373238653238336139663065323337343435653332313763663835663063663332626338373364386432663735616166383932303863323835646439646464784030613838653962363866663064613939636436353131616634313333323935623038343233336535383133613839383537653861323937306466663766323835784063306130653562333666303263316532636566633831313339376233386261396565336638663262366534653437643537356365313865303735383266633937647072657678406534366537656431316235396330376563626132643930353730666135303732643132336163363439303864363235353861663432363963316236626365633165636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964746362653133646232646230343233356434626461626f706c61736b65722e696e766974656274731b000001a303c2e000636374721857636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74766a566b5333453571612d504b32355036476239496d51656865616473a46661736b657273784066366363306634373433616130623135656332633166653835616337333738323238633234383734363330303262363539313765643662326432666563366431676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365766b684d4174424f5f467467337773753669513769564163736571185763736967785669526c3132556f684c323846327a6976555f2d634f6a637144573364547651577a4d6d66763941426a77375853617a68765879454279754d537159473844664d735544416c626d776d78664845694f3077356f4b5877646c656166a76174666368616e6765626f706c61736b65722e696e76697465636f626a6661735f6d617864626f6479a56561736b65726661735f6d617866706572736f6e6670655f6d61786a657870697265735f61741b000001a3280652806b66696e6765727072696e747840626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626c746f6b656e5f7368613235367840613861386138613861386138613861386138613861386138613861386138613861386138613861386138613861386138613861386138613861386138613861386473616c74763830575a4a51436d6e6d5177334d336e69513566386765636861696e6661736b6572736c626173655f76657273696f6e0e647061746888784033353632643966663131663830373463343662383466623165383832656439316332316634346137323766303133636632616133613233306161656537343331784062646535656331656136656362633936643737363463666135353031326561356363356431343231643066336664356361333733323565343936333165643334784034376665333262303230666239656564643331613263383763653436663062303361643563656639366563316336636330623439623662396536343963353339784033343761383832636165346432376637633530363732666330393331653838383961356631386666336366353662323764396462373232333132386266326162784032336632653465356537323539353162383163336230663462633337353563363761643339616433373931616164323936623535623030396664653763326534784037373238653238336139663065323337343435653332313763663835663063663332626338373364386432663735616166383932303863323835646439646464784030613838653962363866663064613939636436353131616634313333323935623038343233336535383133613839383537653861323937306466663766323835784063306130653562333666303263316532636566633831313339376233386261396565336638663262366534653437643537356365313865303735383266633937647072657678406636636330663437343361613062313565633263316665383561633733373832323863323438373436333030326236353931376564366232643266656336643165636861696e6661736b65727365696e64657800",
    "what": "the asker invited again"
   },
   {
@@ -2794,7 +3037,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2803,7 +3047,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2812,7 +3057,8 @@
      },
      "person": "pe_max",
      "revoked": true,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8a8"
     },
     "as_pal": {
      "creds": {
@@ -2821,11 +3067,12 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.revoke",
-   "record_hex": "a961760163656e76a8626964743537373436393539383261373430633139633566626f706c61736b65722e7265766f6b656274731b000001a303c2e000636374721858636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c7476334d785f77594e4b654f475957656334527472456e67656865616473a46661736b657273784035613039316363646261636661393235383234313835616264336661353633656333636465363936633264613932613531316462643764313562383762396332676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e636576765337734878474b3067562d646d756a6243307a5767637365711858637369677856444f416e724f54464974643948745f5f70397a37306d725133747051617234364e46302d7051304e795f56546b77365174714e30396b6c6d4733727451344b474f7739676a66687148647a6974315a34486e6e373177646c656166a76174666368616e6765626f706c61736b65722e7265766f6b65636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f736861323536783f6431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431646473616c7476376435526634554579767364686d786c79334279487765636861696e6661736b6572736c626173655f76657273696f6e11647061746888784033313834353062373036646463353332356434356333646231633737353838366166306362313035643135613762393532376463366366343762303236626630784064653037306432646538363761623731356662643236353831646665663364626535323438373135366562663035633430313337613633386632646338393633784030336531616563323638626665326161356535663239333133393861623061393933613666346435643237643132633732333432353733306335653736383930784066623833383064316432663963373462663562313335353462303131393366613230313639623939653532303633363531306434376361623966393937303339784036353163666361626163363333616664386165323335386232613364353235343764616666313638376461623765336263366435646564303336316637303236784066333963623236613532333239316262326362666136666637376565333233623733633133613535396139373137326236646466356664616132653736663736784062636366393466356437336464343664323262303634323336616136383231336365353666336263333634363434306537346533343432666237653861386365784039363965323335663762396365653036656236383061613336643831336531613966623261333363373532623262656134386234393866666632653932323939647072657678403561303931636364626163666139323538323431383561626433666135363365633363646536393663326461393261353131646264376431356238376239633265636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964743537373436393539383261373430633139633566626f706c61736b65722e7265766f6b656274731b000001a303c2e000636374721858636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c7476334d785f77594e4b654f475957656334527472456e67656865616473a46661736b657273784038616364633465646636393831386337643061363833376162366638633161653237306231666530376664633132666363646433613438363336396263383561676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e636576765337734878474b3067562d646d756a6243307a57676373657118586373696778565a35497337395f33716273443633413669442d76755f5654484b2d7654425377355a525053386959425f6a2d71724532446e75426341385a756a36736e3350366662366e782d4c6967416151646f7977424f72553051646c656166a76174666368616e6765626f706c61736b65722e7265766f6b65636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f736861323536783f6431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431643164316431646473616c7476376435526634554579767364686d786c79334279487765636861696e6661736b6572736c626173655f76657273696f6e0f647061746888784033313834353062373036646463353332356434356333646231633737353838366166306362313035643135613762393532376463366366343762303236626630784064653037306432646538363761623731356662643236353831646665663364626535323438373135366562663035633430313337613633386632646338393633784030336531616563323638626665326161356535663239333133393861623061393933613666346435643237643132633732333432353733306335653736383930784066623833383064316432663963373462663562313335353462303131393366613230313639623939653532303633363531306434376361623966393937303339784036353163666361626163363333616664386165323335386232613364353235343764616666313638376461623765336263366435646564303336316637303236784066333963623236613532333239316262326362666136666637376565333233623733633133613535396139373137326236646466356664616132653736663736784062636366393466356437336464343664323262303634323336616136383231336365353666336263333634363434306537346533343432666237653861386365784039363965323335663762396365653036656236383061613336643831336531613966623261333363373532623262656134386234393866666632653932323939647072657678403861636463346564663639383138633764306136383337616236663863316165323730623166653037666463313266636364643361343836333639626338356165636861696e6661736b65727365696e64657800",
    "what": "a revoke whose cred is 63 characters revokes the whole asker"
   },
   {
@@ -2841,7 +3088,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2850,7 +3098,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2859,7 +3108,8 @@
      },
      "person": "pe_max",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9"
     },
     "as_pal": {
      "creds": {
@@ -2868,11 +3118,12 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.invite",
-   "record_hex": "a961760163656e76a8626964746166363334353765616139616632613663663531626f706c61736b65722e696e766974656274731b000001a303c2e000636374721859636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74767a4851534b5762426e334b61514755346a6977333667656865616473a46661736b657273784038653661636136646534343362656465316131633737313133656339313530376537336236623266336164336438393834656132326463623839316563623866676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e636576734b35594663787472657a667352716d643936414a516373657118596373696778565152336c774867454d46616b623370654135525a39797132356e4259454e666d6a6b70696a4333676a752d41675a7a6b68427631594e4b32714e796c4f635152503735516943456e794b7743515172694e3879614d41646c656166a76174666368616e6765626f706c61736b65722e696e76697465636f626a6661735f6d617864626f6479a56561736b65726661735f6d617866706572736f6e6670655f6d61786a657870697265735f61741b000001a3280652806b66696e6765727072696e747840626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626c746f6b656e5f7368613235367840613961396139613961396139613961396139613961396139613961396139613961396139613961396139613961396139613961396139613961396139613961396473616c74764748734e4d486a68526c4f4c5033773069714d76686765636861696e6661736b6572736c626173655f76657273696f6e12647061746888784032353738386664353233626563393337616665353331363535363466333333353031383233616530363536313734353030333938396131653432303765316163784065336533666430656235636132336335653839396331623537343263656535376161323536623134376565623838663832303530376634666637346661643931784064626563376563366230343662353662383638366530616231626234633562333663316330376535333135343331633032363838313330653031383662636331784035386238353134356137616666636438386137643631396530643732616439666561646634343537663535373063663731623831323436306338643334653132784063363232356265303236376435643634356537343663353533386561653939306665353066313934363363353130326234643135393830303364613466313665784065623530376630316663346666346631383235303034643861626164623966373133313434313935316134656437303031626536386163343761366165623937784032386134346233353633396531366336316631616137363164623831633465313838316336323936313330343834666537626161616366323037623633386161784061316464323930616266613032643162343164643337393630636664386338323264666230353030393239336331616230343561656336666165653962376235647072657678403865366163613664653434336265646531613163373731313365633931353037653733623662326633616433643839383465613232646362383931656362386665636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964746166363334353765616139616632613663663531626f706c61736b65722e696e766974656274731b000001a303c2e000636374721859636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74767a4851534b5762426e334b61514755346a6977333667656865616473a46661736b657273784038613931313832346462643730373563326432363733313438623731613930303561643538333236656165666631306165623930666232643438376232653635676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e636576734b35594663787472657a667352716d643936414a51637365711859637369677856544a633652464e3668774a355935575f3562744a4c71375f4e774977685477305f4379366c63737475775644397449677a3659366674576b51537157794a75625467677162336d557a35597342414a65336271765367646c656166a76174666368616e6765626f706c61736b65722e696e76697465636f626a6661735f6d617864626f6479a56561736b65726661735f6d617866706572736f6e6670655f6d61786a657870697265735f61741b000001a3280652806b66696e6765727072696e747840626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626c746f6b656e5f7368613235367840613961396139613961396139613961396139613961396139613961396139613961396139613961396139613961396139613961396139613961396139613961396473616c74764748734e4d486a68526c4f4c5033773069714d76686765636861696e6661736b6572736c626173655f76657273696f6e10647061746888784032353738386664353233626563393337616665353331363535363466333333353031383233616530363536313734353030333938396131653432303765316163784065336533666430656235636132336335653839396331623537343263656535376161323536623134376565623838663832303530376634666637346661643931784064626563376563366230343662353662383638366530616231626234633562333663316330376535333135343331633032363838313330653031383662636331784035386238353134356137616666636438386137643631396530643732616439666561646634343537663535373063663731623831323436306338643334653132784063363232356265303236376435643634356537343663353533386561653939306665353066313934363363353130326234643135393830303364613466313665784065623530376630316663346666346631383235303034643861626164623966373133313434313935316134656437303031626536386163343761366165623937784032386134346233353633396531366336316631616137363164623831633465313838316336323936313330343834666537626161616366323037623633386161784061316464323930616266613032643162343164643337393630636664386338323264666230353030393239336331616230343561656336666165653962376235647072657678403861393131383234646264373037356332643236373331343862373161393030356164353833323665616566663130616562393066623264343837623265363565636861696e6661736b65727365696e64657800",
    "what": "the asker invited again"
   },
   {
@@ -2888,7 +3139,8 @@
      },
      "person": "pe_kim",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
     },
     "as_lee": {
      "creds": {
@@ -2897,7 +3149,8 @@
      },
      "person": "pe_lee",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
     },
     "as_max": {
      "creds": {
@@ -2906,7 +3159,8 @@
      },
      "person": "pe_max",
      "revoked": true,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": "a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9"
     },
     "as_pal": {
      "creds": {
@@ -2915,12 +3169,115 @@
      },
      "person": "pe_pal",
      "revoked": false,
-     "suspended": false
+     "suspended": false,
+     "token_sha256": null
     }
    },
    "op": "asker.revoke",
-   "record_hex": "a961760163656e76a8626964743137323561646263656563656130656533633534626f706c61736b65722e7265766f6b656274731b000001a303c2e00063637472185a636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74764d686c4f6c415a3255556e494e755455486250796477656865616473a46661736b657273784064663432383136306437653362633931336261333434306132366164383931306163373938303639396332633062333061316139363235313130646534346338676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365766339664b717557497a33666743534c51774f5451385163736571185a6373696778567761737870304d4b3177695f4876385a4e5832707a6a37573649304a76344b593350535f4e664f516451387050523759484c66306a6d7a306974567448416442426d6533306f4f6454754476343842724f3279315977646c656166a76174666368616e6765626f706c61736b65722e7265766f6b65636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f736861323536076473616c74765366493561586c62445f30457159443074744175635165636861696e6661736b6572736c626173655f76657273696f6e13647061746888784066323438303562306634613332633865393138313632393061393637356561623237386635363561333165346432386534323965343964346436386133373639784036633165323332613363353832316633636266366265663565336133363563363766323234363839626138636265333361613562343532326633623833653031784032633066303734326364613363313037366138633865323163646236333534623938336631386362323365323163316361663763313935333962366330303532784062346231353535656133303662343131323630393832366230646134643035663561643761383865343033656233613061323139386331363761333562356130784061376364633462323535356435633932633339666566326238306139383832356431353738663966303266353632653538313632653231323632336565343662784031343436653135363230393634646139633639626338313132303139613238396435356133666561383361306638376565313232636562356166636336663331784030376264396234353166643565313365646639373364613862636433653661356466616363636466363630303439306234396634636339653738376335336361784065343565363832363263373734323438633066326339653333303061343735353662636534613031623832643537643561383839636663346132316536393737647072657678406466343238313630643765336263393133626133343430613236616438393130616337393830363939633263306233306131613936323531313064653434633865636861696e6661736b65727365696e64657800",
+   "record_hex": "a961760163656e76a8626964743137323561646263656563656130656533633534626f706c61736b65722e7265766f6b656274731b000001a303c2e00063637472185a636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c74764d686c4f6c415a3255556e494e755455486250796477656865616473a46661736b657273784030333034636436363866623862363366323461306134333564643635393533613030336339306662386262356433383232643466333765653138393566323533676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365766339664b717557497a33666743534c51774f5451385163736571185a637369677856575656376138786331784d436d7268775857493470476c595f47793846624a4d756c4353656d38385a764d345a593049335f66345f68614978347a4852334a526b325362443170577058414a4b42386d4b414f5f7977646c656166a76174666368616e6765626f706c61736b65722e7265766f6b65636f626a6661735f6d617864626f6479a26561736b65726661735f6d61786b637265645f736861323536076473616c74765366493561586c62445f30457159443074744175635165636861696e6661736b6572736c626173655f76657273696f6e11647061746888784066323438303562306634613332633865393138313632393061393637356561623237386635363561333165346432386534323965343964346436386133373639784036633165323332613363353832316633636266366265663565336133363563363766323234363839626138636265333361613562343532326633623833653031784032633066303734326364613363313037366138633865323163646236333534623938336631386362323365323163316361663763313935333962366330303532784062346231353535656133303662343131323630393832366230646134643035663561643761383865343033656233613061323139386331363761333562356130784061376364633462323535356435633932633339666566326238306139383832356431353738663966303266353632653538313632653231323632336565343662784031343436653135363230393634646139633639626338313132303139613238396435356133666561383361306638376565313232636562356166636336663331784030376264396234353166643565313365646639373364613862636433653661356466616363636466363630303439306234396634636339653738376335336361784065343565363832363263373734323438633066326339653333303061343735353662636534613031623832643537643561383839636663346132316536393737647072657678403033303463643636386662386236336632346130613433356464363539353361303033633930666238626235643338323264346633376565313839356632353365636861696e6661736b65727365696e64657800",
    "what": "a revoke whose cred is not a string revokes the whole asker"
+  },
+  {
+   "askers": {
+    "as_kim": {
+     "creds": {
+      "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1": "revoked",
+      "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2": "revoked",
+      "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3": "revoked",
+      "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4": "confirmed",
+      "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8": "revoked",
+      "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9": "revoked"
+     },
+     "person": "pe_kim",
+     "revoked": false,
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+    },
+    "as_lee": {
+     "creds": {
+      "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8": "revoked",
+      "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9": "revoked"
+     },
+     "person": "pe_lee",
+     "revoked": false,
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+    },
+    "as_max": {
+     "creds": {
+      "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1": "revoked",
+      "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2": "revoked"
+     },
+     "person": "pe_max",
+     "revoked": false,
+     "suspended": false,
+     "token_sha256": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+    },
+    "as_pal": {
+     "creds": {
+      "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6": "revoked",
+      "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7": "revoked"
+     },
+     "person": "pe_pal",
+     "revoked": false,
+     "suspended": false,
+     "token_sha256": null
+    }
+   },
+   "op": "asker.invite",
+   "record_hex": "a961760163656e76a8626964743363636233343330613431626366316134633464626f706c61736b65722e696e766974656274731b000001a303c2e00063637472185b636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c7476515a736234485165675a765953333364423957766241656865616473a46661736b657273784065373631626236376431626662326334343764663034383337393332323262343038353039333963646237353530623239363935623663386463613633333139676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e636576687a7a74417378484275784b306273476c786673637763736571185b6373696778563253394d5668714d62745732356e304e445f796c774966395932726d4c3566754e5562376a74524d4f69733461377448344554385179366764385057466f49312d365774644d34477232304438755359494164317051646c656166a76174666368616e6765626f706c61736b65722e696e76697465636f626a6661735f6d617864626f6479a56561736b65726661735f6d617866706572736f6e6670655f6d61786a657870697265735f61741b000001a3280652806b66696e6765727072696e747840626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626c746f6b656e5f7368613235367840623162316231623162316231623162316231623162316231623162316231623162316231623162316231623162316231623162316231623162316231623162316473616c74766a4a70576542576f70566575324a664b58666177385165636861696e6661736b6572736c626173655f76657273696f6e12647061746888784064663764333338346531663562353034306363633139343637613739616133303763333465396636656134666338303230323263623934313962393336623032784035353938343438323666346537363433343431303066393835343562323961386531653433323061656236663234323466393764386132376133636265663837784035333166666136656539393932353463633066333439646434643663393835343230646232623730396532626536363932386665373165393265633130313866784064316130396465313166623230623163633539313133653862663933643633343534356462343537363734386662313635313833393637653430636433393231784035366666666563303632633764313435373337306336623931633531626233303431653538666536663039386266373361366138366634356133626464343236784064343066613162633531366163626232626465383662343834633036323931613339343733303865373161333033663965376664363265393466653261623530784030656238366331666563366138623361623532353739386238396337393563303938663965383735653866386632656361626535333738623539363066373130784030356565393561613734373761396337353163363337353038643836306164326138393666663239396166663835656262623361356138373339653637653663647072657678406537363162623637643162666232633434376466303438333739333232326234303835303933396364623735353062323936393562366338646361363333313965636861696e6661736b65727365696e64657800",
+   "what": "a re-invite replaces the token: the link of every earlier invite opens nothing"
+  },
+  {
+   "askers": {
+    "as_kim": {
+     "creds": {
+      "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1": "revoked",
+      "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2": "revoked",
+      "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3": "revoked",
+      "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4": "confirmed",
+      "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8": "revoked",
+      "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9": "revoked"
+     },
+     "person": "pe_kim",
+     "revoked": false,
+     "suspended": false,
+     "token_sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+    },
+    "as_lee": {
+     "creds": {
+      "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8": "revoked",
+      "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9": "revoked"
+     },
+     "person": "pe_lee",
+     "revoked": false,
+     "suspended": false,
+     "token_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+    },
+    "as_max": {
+     "creds": {
+      "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1": "revoked",
+      "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2": "revoked"
+     },
+     "person": "pe_max",
+     "revoked": false,
+     "suspended": false,
+     "token_sha256": null
+    },
+    "as_pal": {
+     "creds": {
+      "c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6": "revoked",
+      "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7": "revoked"
+     },
+     "person": "pe_pal",
+     "revoked": false,
+     "suspended": false,
+     "token_sha256": null
+    }
+   },
+   "op": "asker.peer",
+   "record_hex": "a961760163656e76a8626964743732633261316261316466366432346238383463626f706a61736b65722e706565726274731b000001a303c2e00063637472185c636b6579782036663432353834613733313437396162366235616638376563653031333939386473616c7476616a364a677a6b4f334c385a7653776a547252784867656865616473a46661736b657273784038323739636665326466383966313638393164646163333666396164373866356536366230393235663332336339626530336561336634643562326163646436676368616e6765737840396433356634623738643965623830623263646662343537623662616434323132393062393863633662323233633938633662663038653639346431653135346772656c6561736578403964333566346237386439656238306232636466623435376236626164343231323930623938636336623232336339386336626630386536393464316531353469617070726f76657273784039643335663462373864396562383062326364666234353762366261643432313239306239386363366232323363393863366266303865363934643165313534656e6f6e6365764b685848317a5a546c41344973575f6468337548696763736571185c637369677856394c66786268727553554a78346c63646662476f70635f336f7a6250314673426a75665f475a3653476446564d4e6a566c32526f2d67714e6d4d5558324a44797838306d324f7536783656316b446a4963454c543477646c656166a76174666368616e6765626f706a61736b65722e70656572636f626a6661735f6d617864626f6479a264726f6f7478406162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616266706572736f6e6670655f6d61786473616c74765f4f32514d72445a5630674c514538355a6d775f636765636861696e6661736b6572736c626173655f76657273696f6e13647061746888784030666139633638376330326162306261376132373335653534303136346532313331623463653563383365663231646165343132303464303261303765343261784039623065666434616561656566326636366162666333653237643761313839656661373838376235613435333532353861393732623966333563326562396361784032393831613834346133643539633732646438326535636431353133383931376337313732313337363561386234356334363331303361323962323861386464784035383763323237346334643535653733376338343663316135383336383633393665656564656332366664636264636463366166636238353762636436663735784062643735633135636135626366363732333237343632386263313034616533623732336332336538383739663562316435643936343564383366633638643838784038303062636133393062343439376135316330376439623466326166663432353937643561633936383338363064616263363632613131626234313833613034784032656337636431656135343037626331653331613764343462316236346662393231393538613639373533393533656663393534313237333466373832653431784064666263616335663232653233363161343565376561376561396631343664373235613836333336643730323662613035636431306463636534633863626434647072657678403832373963666532646638396631363839316464616333366639616437386635653636623039323566333233633962653033656133663464356232616364643665636861696e6661736b65727365696e64657800",
+   "what": "asker.peer for the same asker clears its token: no invite link opens it"
   }
  ]
 }

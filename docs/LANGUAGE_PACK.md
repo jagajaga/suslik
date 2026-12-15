@@ -91,6 +91,10 @@ Its tests (`suslik/test/`, `suslik/meetings/server/tests/`) are treated like `te
 (dates, day states, trips, the polite no), beside the English pack. A body goes out in the asker's language
 when there is a pack for it, with a preview in the owner's.
 
+`frontdesk/core_words.json` (the circles' shared words: the owner apps' circles screens and the asker page's, which
+are generated from it) and `frontdesk/vectors/words.json` (the few words the apps keep themselves) are language packs
+too, each holding English and Russian.
+
 ## Tests
 
 Files under `tests/` use an invented Russian- and English-speaking cast (the owner is "Alex
