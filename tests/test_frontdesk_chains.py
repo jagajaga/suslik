@@ -156,6 +156,70 @@ def test_no_mark_releases_nothing_until_the_owner_accepts_the_heads(owner):
     assert not os.path.exists(os.path.join(owner.dir, "marks", "desk-gate", "restored.json"))
 
 
+def accept_named(owner, ts, **named):
+    """A heads.accept naming the current heads and seqs, but for the chains in `named` (chain: a past state)."""
+    st = owner.state()
+    heads, seqs = dict(st.heads), {c: st.seq(c) for c in P.CHAINS}
+    for c, past in named.items():
+        heads[c], seqs[c] = past.heads[c], past.seq(c)
+    owner.commit("release", "heads.accept", "heads", {"heads": heads, "seqs": seqs}, ts=ts)
+
+
+def accepted(owner, t0):
+    return set(CH.check_marks(owner.dir, "desk-gate", owner.state(), write=False, now_ms=t0).values()) == {"ok"}
+
+
+def test_a_heads_accept_vouches_only_for_the_heads_at_its_own_position(owner):
+    """A heads.accept vouches for the heads the chains had when it was written, never for older ones in them: on
+    release its own predecessor; on every other chain a head after which every record was signed against a release
+    head at or after the heads.accept; and `seqs` naming the same positions (PROTOCOL.md §4)."""
+    owner.commit("release", "policy.set", "tc_a", {})
+    owner.commit("changes", "settings.set", "settings:a", {})
+    t0 = owner.now_ms
+    past = owner.state()
+    owner.commit("release", "policy.set", "tc_b", {})
+    accept_named(owner, t0 + 1, release=past)                  # release's head before a record it never saw
+    assert not accepted(owner, t0)
+    accept_named(owner, t0 + 2)                                # a fresh one at the current heads
+    assert accepted(owner, t0)
+    past = owner.state()
+    owner.commit("changes", "settings.set", "settings:b", {})
+    accept_named(owner, t0 + 3, changes=past)                  # another chain's head before a record it never saw
+    assert not accepted(owner, t0)
+    st = owner.state()
+    owner.commit("release", "heads.accept", "heads", {"heads": dict(st.heads), "seqs": {
+        c: st.seq(c) - (c == "changes") for c in P.CHAINS}}, ts=t0 + 4)    # the right heads, a seq off by one
+    assert not accepted(owner, t0)
+    accept_named(owner, t0 + 5)
+    assert accepted(owner, t0)
+    # a record signed after it (against the release head that holds it) leaves it standing
+    before = owner.state().records["release"][-2].hash
+    owner.commit("changes", "settings.set", "settings:c", {})
+    assert accepted(owner, t0)
+    # one appended after it but signed before it (against the release head before it) was never seen: refused
+    owner.commit("changes", "settings.set", "settings:d", {}, heads={**owner.state().heads, "release": before})
+    assert not accepted(owner, t0)
+    accept_named(owner, t0 + 6)
+    assert accepted(owner, t0)
+    # one signed against a release head the chain never had: refused
+    owner.commit("changes", "settings.set", "settings:e", {}, heads={**owner.state().heads, "release": "ee" * 32})
+    assert not accepted(owner, t0)
+
+
+def test_a_rolled_back_chain_needs_a_fresh_heads_accept(owner):
+    """Marks missing, a heads.accept at the current heads: once a chain is rolled back below them, it vouches for
+    nothing, and only a fresh one at the rolled-back heads does."""
+    owner.commit("changes", "settings.set", "settings:a", {})
+    owner.commit("changes", "settings.set", "settings:b", {})
+    t0 = owner.now_ms
+    accept_named(owner, t0 + 1)
+    assert accepted(owner, t0)
+    os.unlink(CH.record_path(owner.dir, "changes", owner.state().seq("changes")))
+    assert not accepted(owner, t0)
+    accept_named(owner, t0 + 2)
+    assert accepted(owner, t0)
+
+
 def marked(owner, reader):
     CH.check_marks(owner.dir, reader, owner.state(), now_ms=owner.now_ms)
     accept_heads(owner, owner.now_ms + 10)

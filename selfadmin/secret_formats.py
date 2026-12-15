@@ -61,8 +61,16 @@ def normalise(key: str, value):
     return value
 
 
+# Keys set only on the server (`./install secret KEY`), never through the app, the web panel or a staged change: circles'
+# parser key, which only desk-llm-proxy reads (the circles design, jagajaga/suslik#94, §13 "Secrets").
+HOST_ONLY = frozenset({"DESK_LLM_API_KEY"})
+HOST_ONLY_WHY = "set it on the server itself: ./install secret {key} (it never goes through the app or a web page)"
+
+
 def problem(key: str, value: str) -> str:
     """'' when the value may go in; otherwise why not, without the value."""
+    if key in HOST_ONLY:
+        return HOST_ONLY_WHY.format(key=key)
     v = value.strip()
     if is_whatsapp_key(key):
         return "" if re.fullmatch(r"[0-9a-fA-F]{64}", re.sub(r"[\s-]", "", v)) else \

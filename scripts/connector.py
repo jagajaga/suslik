@@ -1718,6 +1718,31 @@ class Connector:
             self.logins[conn] = login
             return dict(login)
 
+    # Circles: the genesis (frontdesk/genesis.py; suslik/docs/API.md "The state, and the genesis"). The terminal path
+    # relays the app's bundle to the login waiting on the host; the app path (SETUP_ORIGIN cloud or mac: no terminal
+    # the owner uses) writes anchor/ itself, once. Neither resets nor deletes it.
+    def _genesis(self):
+        if getattr(self, "_genesis_mod", None) is None:
+            self._genesis_mod = _load("suslik_genesis", "frontdesk/genesis.py")
+        return self._genesis_mod
+
+    def _circles_where(self) -> tuple[str, str]:
+        s = self.host.settings()
+        data = s.get("DATA_DIR", "")
+        if not data:
+            raise Refused(503, "no_data_dir", "This server's data folder is not set up yet")
+        return os.path.join(data, "circles"), s.get("SETUP_ORIGIN", "linux")
+
+    def circles_genesis(self, method: str, body) -> dict:
+        g = self._genesis()
+        d, origin = self._circles_where()
+        try:
+            if method == "GET":
+                return g.app_get(d, origin)
+            return g.app_post(d, origin, body)
+        except g.GenesisError as e:
+            raise Refused(e.status, e.code, str(e)) from None
+
     def login(self, conn: str) -> dict:
         with self.lock:
             if conn not in self.logins:
@@ -2864,6 +2889,8 @@ def make_handler(conn: Connector, token: callable):
                     if why:
                         raise Refused(409, "unavailable", why)
                     return self._send(200, conn.switch(parts[2], b["on"]))
+                if parts == ["v1", "logins", "circles"] and method in ("GET", "POST"):
+                    return self._send(200, conn.circles_genesis(method, self._body() if method == "POST" else None))
                 if parts[:2] == ["v1", "logins"] and len(parts) in (3, 4):
                     c = parts[2]
                     if len(parts) == 4 and parts[3] == "input" and method == "POST":

@@ -24,6 +24,8 @@
 #   gateway   the routes it uses, "METHOD /path, METHOD /path" (:name for a parameter; the meetings service behind
 #             the gateway's proxy is /api/v1/meetings/<its path>). CI: every route the gateway serves is named by a
 #             feature or in gateway_internal, and every named route exists.
+#   direct    the calls an app makes that bypass the gateway, "METHOD origin:/path" with origin `asker` (desk-gate on
+#             the asker host) or `federation` (its public name): the circles narrowing path (docs/API.md "Circles")
 #   notes, android_notes, mac_notes, ios_notes   optional, one line each
 #   <platform>_deferred        the open issue for a missing or partial platform
 #   android_screen_in_fork     the Telegram X files (under app/src/main/java/org/thunderdog/challegram/) that draw the
@@ -1222,6 +1224,199 @@ features:
     mac: done
     ios: done
     gateway: "GET /api/v1/statements, POST /api/v1/statements, PATCH /api/v1/statements/:id, DELETE /api/v1/statements/:id"
+  - id: asks.list
+    title: "Asks: the questions people asked, each a verified card (the question, the draft and its preview, risk lines, the person's previous ask), and the closed ones"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/asks"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: asks.decide
+    title: "Asks: Send, Edit (an empty editor, Adjust, Add a sentence), Remember, Send the parts I can answer, Send at this detail once, the polite no; one biometric per batch, owner-written answers checked first"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/asks/decisions, POST /api/v1/asks/:id/check, GET /api/v1/asks/:id/check"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: asks.dismiss
+    title: "Asks: Deny, and Dismiss all without a draft (nothing is sent)"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/asks/dismiss"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: asks.digest
+    title: "Asks: the digest: Send N ready (every ready text and its recipient), the calendar, trip and new-event questions, expiring asks, today's automatic answers"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/asks/digest"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: asks.release_hold
+    title: "Asks: release a probe hold on a person's questions"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/asks/:id/release-hold"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: asks.undo
+    title: "Asks: Undo a sent answer until its delivery slot, also posted straight to the asker page"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/asks/:id/undo"
+    direct: "POST asker:/v1/narrow"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: circles.edit
+    title: "Settings ▸ Circles: circles, their members and policy (what they can ask, where trips and quotes may come from), presets, limits, and the automatic-answer switch per circle and kind of question"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/trust-circles, POST /api/v1/trust-circles, PATCH /api/v1/trust-circles/:id, DELETE /api/v1/trust-circles/:id, PUT /api/v1/trust-circles/:id/members, PUT /api/v1/trust-circles/:id/policy, GET /api/v1/trust-circles/:id/auto, PUT /api/v1/trust-circles/:id/auto"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: circles.preview
+    title: "People ▸ a person: What would they get for…? (nothing is sent, nothing counts)"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/circles/people/:id/preview"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: circles.calendars
+    title: "Settings ▸ Circles: calendars (mine, shared, not mine), the home time zone and parts of the day, and Seen all"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/circles-settings, POST /api/v1/circles/changes"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: circles.trips
+    title: "Settings ▸ Circles: trips (confirm, edit, add) and trip lead days"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/circles-settings, POST /api/v1/circles/changes"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: circles.settings
+    title: "Settings ▸ Circles: the name askers see, digest times, quiet hours, delivery, the urgent circle, wording, the asker address"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/circles-settings, POST /api/v1/circles/changes"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: askers.invite
+    title: "People ▸ Invite someone new, and Can ask my Suslik: a link and a QR"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/circles/people, POST /api/v1/askers/invites"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: askers.confirm
+    title: "People ▸ a person: confirm a new device by the code the asker reads out (commit before reveal)"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/askers/:id/nonce, POST /api/v1/askers/:id/confirm"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: askers.revoke
+    title: "People ▸ a person: revoke an asker or one device, also posted straight to the asker page"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "DELETE /api/v1/askers/:id"
+    direct: "POST asker:/v1/narrow"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: askers.reinvite
+    title: "Settings ▸ Circles: Re-invite everyone (a reset or a changed address)"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/askers/reinvite-all"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: askers.list
+    title: "Settings ▸ Circles ▸ People who can ask: everyone the front desk knows, with invites and devices"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/askers"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: people.asks_history
+    title: "People ▸ a person: their questions and answers (sealed history, opened on the device)"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/circles/people/:id/asks"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: approvers.manage
+    title: "Settings ▸ Circles: enrol this device (the terminal's code, or trust on first use), approving devices, add a device both ways, remove one"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/circles/state, GET /api/v1/circles/genesis, POST /api/v1/circles/genesis, GET /api/v1/approvers, POST /api/v1/approvers, DELETE /api/v1/approvers/:key, GET /api/v1/approvers/pending, POST /api/v1/approvers/pending, GET /api/v1/approvers/pending/pins, POST /api/v1/approvers/pending/pins, GET /api/v1/circles/components/pending"
+    direct: "POST asker:/v1/narrow"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: approvers.recovery
+    title: "Settings ▸ Circles: the recovery code: recover on a new device, New recovery code, cancel a rotation"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/approvers/recovery, POST /api/v1/approvers/recovery/rotate, POST /api/v1/approvers/recovery/cancel"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: circles.stop_all
+    title: "Settings ▸ Circles and the probe alert: Stop all release (and lift it), also posted straight to the asker page"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "POST /api/v1/circles/changes"
+    direct: "POST asker:/v1/narrow"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: logs.verify
+    title: "Circles: the app verifies the signed logs and the readers' marks itself, and alarms when the server is behind"
+    android: done
+    mac: done
+    ios: partial
+    gateway: "GET /api/v1/logs"
+    notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
+    ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: notify.push
     title: "Notifications for new replies"
     android: done

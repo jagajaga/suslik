@@ -26,7 +26,7 @@ import render as R
 import sender as S
 
 MAX_SEEN = 200
-KINDS = ("calendar", "trip", "event", "seen", "lapsed")
+KINDS = ("calendar", "trip", "event", "seen", "lapsed")   # no builder makes "trip" or "event" questions yet: known gaps
 
 
 def question(kind: str, text: str, detail: str, answers: list) -> dict:

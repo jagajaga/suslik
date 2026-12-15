@@ -324,8 +324,15 @@ def _slack_token_kind(value: str) -> str:
     return _SLACK_KIND.get(m.group(1), _SLACK_OTHER) if m else ""
 
 
+# Keys set only on the server (selfadmin/secret_formats.py HOST_ONLY, the same list and words)
+HOST_ONLY = frozenset({"DESK_LLM_API_KEY"})
+HOST_ONLY_WHY = "set it on the server itself: ./install secret {key} (it never goes through the app or a web page)"
+
+
 def format_problem(key: str, value: str) -> str:
     """'' when the value may go in; otherwise why not, without the value."""
+    if key in HOST_ONLY:
+        return HOST_ONLY_WHY.format(key=key)
     v = value.strip()
     if key.startswith("SLACK_USER_TOKEN_"):
         where = "a User OAuth Token starts with xoxp- (Slack app → OAuth & Permissions)"
@@ -1022,8 +1029,8 @@ class Handler(BaseHTTPRequestHandler):
         for field, vals in form.items():
             if field.startswith("clr__"):
                 key = field[5:]
-                if (vals or [""])[0] == "1" and (key in allowed or KEY_RE.match(key)):
-                    staged[key] = None        # explicit clear
+                if (vals or [""])[0] == "1" and (key in allowed or KEY_RE.match(key)) and key not in HOST_ONLY:
+                    staged[key] = None        # explicit clear (a host-only key is not even cleared from here)
                     touched.append(key)
         for field, vals in form.items():
             if field.startswith("val__"):

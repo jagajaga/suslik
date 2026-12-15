@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import { nowSec } from './db.js';
 
 const KINDS = /^[a-z][a-z0-9_.-]{0,31}$/;
-const TARGET = /^(suslik:\/\/(chats|chat\/\d+(\?message=\d+)?|meeting\/[^/?#\s]+|connector-proposal\/p[a-f0-9]{16}|person\/[^/?#\s]+|note\/[^?#\s]+|inbox(\/[^/?#\s]+)?|settings(\/[a-z0-9-]{1,40})?)|https:\/\/\S+)$/;
+const TARGET = /^(suslik:\/\/(chats|chat\/\d+(\?message=\d+)?|meeting\/[^/?#\s]+|connector-proposal\/p[a-f0-9]{16}|person\/[^/?#\s]+|note\/[^?#\s]+|inbox(\/[^/?#\s]+)?|asks|settings(\/[a-z0-9-]{1,40})?)|https:\/\/\S+)$/;
 
 export class InboxError extends Error {
   constructor (status, message) { super(message); this.status = status; }
@@ -22,10 +22,13 @@ export class Inbox {
    * not imported, because cards.js → bridge.js → inbox.js would be an import cycle). Without it a card is refused.
    * checkEmoji: one emoji or null (naming.js oneEmoji).
    */
-  constructor ({ db, clock = () => Date.now(), limits = { minute: 6, hour: 40 }, checkCard = null, checkEmoji = null }) {
+  constructor ({ db, clock = () => Date.now(), limits = { minute: 6, hour: 40 }, asksLimits = { minute: 10, hour: 60 }, checkCard = null, checkEmoji = null }) {
     this.db = db;
     this.clock = clock;
     this.limits = limits;
+    /** Circles' `asks` items (desk-core's digests, urgent asks, devices, checks, security) have a limit of their own,
+     *  outside the shared count, so the bot's notifications can never crowd them out, nor they the bot's (§8.1). */
+    this.asksLimits = asksLimits;
     this.checkCard = checkCard;
     this.checkEmoji = checkEmoji;
     db.exec(`CREATE TABLE IF NOT EXISTS inbox (
@@ -91,9 +94,10 @@ export class Inbox {
         AND (expires_at IS NULL OR expires_at > ?) AND created_at > ? ORDER BY created_at DESC LIMIT 1`).get(userId, dedupeKey, now, now - 86_400);
       if (existing) return { item: this.json(existing), created: false, chat: null };
     }
-    const lastMinute = this.db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id = ? AND created_at > ?').get(userId, now - 60).n;
-    const lastHour = this.db.prepare('SELECT COUNT(*) AS n FROM inbox WHERE user_id = ? AND created_at > ?').get(userId, now - 3600).n;
-    if (lastMinute >= this.limits.minute || lastHour >= this.limits.hour) throw new InboxError(429, 'too many notifications; try later or bundle them');
+    const asks = kind === 'asks';
+    const lim = asks ? this.asksLimits : this.limits;
+    const count = (since) => this.db.prepare(`SELECT COUNT(*) AS n FROM inbox WHERE user_id = ? AND created_at > ? AND kind ${asks ? '=' : '!='} 'asks'`).get(userId, since).n;
+    if (count(now - 60) >= lim.minute || count(now - 3600) >= lim.hour) throw new InboxError(429, 'too many notifications; try later or bundle them');
     const id = 'n' + crypto.randomBytes(9).toString('base64url');
     this.db.prepare(`INSERT INTO inbox (id, user_id, title, body, kind, priority, target, actions, dedupe_key, created_at, expires_at, card)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, userId, title, body, kind, priority, target, JSON.stringify(cleanActions), dedupeKey, now, expiresAt,

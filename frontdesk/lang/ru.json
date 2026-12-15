@@ -73,6 +73,15 @@
     "digest.seen_all": "Всё просмотрено",
     "digest.lapsed": "Цитата больше не совпадает с фактом и отключена: {key}",
     "digest.lapsed_ok": "Понятно",
-    "digest.untitled": "(без названия)"
+    "digest.untitled": "(без названия)",
+    "digest.trip": "Это поездка? {place}, {from} – {to}",
+    "digest.trip_detail#one": "Событий в календаре: {count}",
+    "digest.trip_detail#few": "Событий в календаре: {count}",
+    "digest.trip_detail#many": "Событий в календаре: {count}",
+    "digest.trip_detail#other": "Событий в календаре: {count}",
+    "digest.trip_yes": "Да, поездка",
+    "digest.trip_no": "Нет",
+    "digest.event": "Новое в календаре: {title}, {date} {when}",
+    "digest.event_seen": "Просмотрено"
   }
 }
