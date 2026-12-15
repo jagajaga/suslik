@@ -211,15 +211,18 @@ def test_the_install_test_first_sweeps_leftovers_of_finished_runs_only():
 # Every container a workflow starts by name is removed by that name in an always() step of the
 # same job, through the helper. The chown containers run for seconds in the foreground with --rm.
 ALWAYS_REMOVED = {
-    ("install.yml", "e2e"): ('docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$MIRROR"', 'remove-own "$MIRROR"'),
+    ("install.yml", "e2e"): ('--name "$MIRROR"', 'remove-own "$MIRROR"'),
     ("setup.yml", "browsers"): ('--name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
                                 'remove-own "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'),
+    ("setup.yml", "page"): ('--name "setup-harness-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
+                            'remove-own "setup-harness-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'),
     ("setup-e2e.yml", "e2e"): ('--name "$name"', 'remove-own "$name"'),
-    ("test.yml", "unit"): ('docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$name"', 'remove-own "$MEMGRAPH"'),
+    ("test.yml", "unit"): ('--name "$name"', 'remove-own "$MEMGRAPH"'),
     ("test.yml", "site"): ('--name "site-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"',
                            'remove-own "site-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"'),
 }
-SECONDS_LONG = re.compile(r'docker run --rm (?:--label "suslik\.ci=\$GITHUB_RUN_ID" )?--name "(?:setup|test)-chown-[\w-]+-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT"')
+SECONDS_LONG = re.compile(r'docker run --rm (?:--label "suslik\.ci=\$GITHUB_RUN_ID" )?(?:--cgroup-parent ghr-jobs\.slice --cpus 1 )?'
+                          r'--name "(?:setup|test)-chown-[\w-]+-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT"')
 
 
 def test_every_named_container_of_a_workflow_is_removed_by_name_however_the_job_ends():
@@ -282,8 +285,9 @@ def test_a_go_build_is_removed_by_name_however_its_job_ends():
         assert runs, script
         job_part = "-${GITHUB_JOB:-job}" if prefix == "go-build" else ""
         for c in runs:
-            assert f'${{GITHUB_RUN_ID:+--init --name "{prefix}{job_part}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"}}' in c, \
-                (script, c.strip())
+            # in the runners' job slice with its cap, and named and run under an init, in one expansion: CI only
+            assert (f'${{GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 6 --init --name '
+                    f'"{prefix}{job_part}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"}}') in c, (script, c.strip())
         callers = set()
         for name in NAMES:
             for job, spec in _load(name)["jobs"].items():
@@ -317,7 +321,8 @@ def test_the_dind_container_removes_itself_once_it_exits_unless_kept():
     with open(os.path.join(ROOT, "scripts/e2e-install-test.sh"), encoding="utf-8") as f:
         text = f.read()
     assert 'rm_on_exit=--rm; [ "${E2E_KEEP:-0}" = 1 ] && rm_on_exit=' in text
-    assert re.search(r'docker run -d \$\{rm_on_exit:\+"\$rm_on_exit"\} \$\{GITHUB_RUN_ID:\+--label "suslik\.ci=\$GITHUB_RUN_ID"\} --privileged --name "\$NAME"', text)
+    assert re.search(r'docker run -d \$\{rm_on_exit:\+"\$rm_on_exit"\} \$\{GITHUB_RUN_ID:\+--label "suslik\.ci=\$GITHUB_RUN_ID"\} '
+                     r'\$\{GITHUB_RUN_ID:\+--cgroup-parent ghr-jobs\.slice --cpus 6\} \\\n\s+--privileged --name "\$NAME"', text)
 
 
 # ---- the helper itself, against a stand-in docker and gh -------------------------------------
@@ -687,3 +692,93 @@ def test_every_attestation_pushed_to_a_registry_reads_its_jobs_own_login():
                     home = str(step.get("env", {}).get("HOME", "")).split("#")[0].strip()
                     assert home == "${{ runner.temp }}/home", f"{name}:{job}: {step.get('name')}"
     assert seen == 2
+
+
+# Every container a CI job starts on the box's daemon runs in one of the runners' own slices (ghr-jobs.slice, or
+# ghr-browsers.slice for a browser; the kept BuildKit in ghr.slice) with a cap on its cores (docs/DEVELOPMENT.md,
+# "Runners"). In Docker's default place, system.slice, none of the runners' weights or limits held: on 14 Dec the go
+# tools' build kept 55 threads runnable and the install test's nested daemon 22, on the box's 20 cores.
+SLICED = re.compile(r'--cgroup-parent (?:ghr-(?:jobs|browsers)\.slice|"\$CGROUP_PARENT")[\s}]')
+CAPPED = re.compile(r'--cpus (?:[1-8]\b|"\$CPUS")')
+
+
+def test_every_container_ci_starts_runs_in_a_runners_slice_with_a_cap_on_its_cores():
+    found = browsers = 0
+    for where, text in _sources():
+        for line in _commands(text):
+            code = line.split("#", 1)[0] if not line.lstrip().startswith("#") else ""
+            if not re.search(r"(?<![\w-])docker\s+(run|create)\b", code):
+                continue
+            # `inside docker ...` and the e2e's deny probes run in the install test's nested daemon, not the box's
+            if re.search(r"\binside\s+(sh -c\s+')?docker|^deny ", code.strip()):
+                continue
+            found += 1
+            assert SLICED.search(code) and CAPPED.search(code), (where, code.strip())
+            # a browser's software GL (Mesa's llvmpipe) starts a thread per core of the box in every browser, whatever
+            # the cap: one setup suite kept 55 threads runnable on 3 cores (14 Dec)
+            if "ghr-browsers.slice" in code:
+                browsers += 1
+                assert "-e LP_NUM_THREADS=2 " in code, (where, code.strip())
+    assert found >= 18 and browsers == 4
+    with open(os.path.join(ROOT, "scripts", "ci-buildkit.sh"), encoding="utf-8") as f:
+        text = f.read()
+    assert "\nCGROUP_PARENT=ghr.slice\n" in text and re.search(r"\nCPUS=[1-8]\n", text)
+
+
+# A job's buildx builder: buildx sets a cgroup parent only on a cgroupfs daemon (the box's is systemd), so the builder
+# lands in system.slice whatever it is asked; a CPU quota holds it to 6 cores. Named by the job, so the janitor can
+# remove what a killed job left (24 builders, 6 to 11 days old, on 14 Dec), and nothing of anyone else's.
+def test_every_jobs_builder_is_capped_and_named_by_the_job():
+    builders = 0
+    for where, steps in _buildx_jobs():
+        for step in steps:
+            if "docker/setup-buildx-action" not in step.get("uses", ""):
+                continue
+            builders += 1
+            w = step["with"]
+            assert w["name"] == "suslik-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.image.name }}", where
+            opts = set(w["driver-opts"].split())
+            assert opts == {"cpu-period=100000", "cpu-quota=600000"}, where
+    assert builders == 2
+    with open(os.path.join(ROOT, "scripts", "ci-janitor.sh"), encoding="utf-8") as f:
+        text = f.read()
+    rule = re.search(r'\[\[ "\$name" =~ (\S+) \]\]', text).group(1)
+    for name, ours in (("buildx_buildkit_suslik-ci-49239058572-1-telegram-backup0", True),
+                       ("buildx_buildkit_suslik-ci-49239058572-2-suslik-gateway0", True),
+                       ("buildx_buildkit_builder-26bcc9a8-29b4-4374-82a0-889a272f12a40", False),
+                       ("buildx_buildkit_suslik-ship-4505dbee0", False), ("suslik-ci-buildkit-1e8a591ef0", False),
+                       ("buildx_buildkit_suslik-ci-x-1-a0", False)):
+        r = subprocess.run(["bash", "-c", f'name="$1"; [[ "$name" =~ {rule} ]]', "_", name])
+        assert (r.returncode == 0) == ours, name
+
+
+JANITOR_DOCKER = r"""#!/usr/bin/env bash
+echo "$*" >> "$CALLS"
+case "$1 $2" in
+  "ps -a")
+    case "$*" in
+      *name=^buildx_buildkit_suslik-ci-*) printf 'old1\tbuildx_buildkit_suslik-ci-100-1-backup0\nnew1\tbuildx_buildkit_suslik-ci-200-1-backup0\nodd1\tbuildx_buildkit_suslik-ci-x0\n' ;;
+    esac ;;
+  "inspect -f")
+    case "$4" in old1) echo 2020-01-01T00:00:00Z ;; *) date -u +%Y-%m-%dT%H:%M:%SZ ;; esac ;;
+  "volume inspect") [ "$3" = buildx_buildkit_suslik-ci-100-1-backup0_state ] ;;
+  "info -f") echo /var/lib/docker ;;
+esac
+exit 0
+"""
+
+
+def test_the_janitor_removes_a_killed_jobs_old_builder_and_its_state_only(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "docker").write_text(JANITOR_DOCKER)
+    (bin_dir / "docker").chmod(0o755)
+    (bin_dir / "df").write_text("#!/bin/sh\necho 'Filesystem 1G-blocks Used Available'\necho '/dev/x 900G 100G 800G'\n")
+    (bin_dir / "df").chmod(0o755)
+    calls = tmp_path / "calls"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CALLS": str(calls)}
+    r = subprocess.run([os.path.join(ROOT, "scripts", "ci-janitor.sh")], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    done = calls.read_text().splitlines()
+    assert "rm -f -v old1" in done and "volume rm buildx_buildkit_suslik-ci-100-1-backup0_state" in done
+    assert not any(c.startswith("rm") and ("new1" in c or "odd1" in c) for c in done), done
