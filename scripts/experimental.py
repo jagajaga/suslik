@@ -305,7 +305,9 @@ def refresh_graph(until: str | None, dry_run: bool) -> int:
     if why:
         log(f"skipped, and this graph stays stopped until the next refresh: {why}")
         return 2
-    discard_text_indexes(data)                   # rebuilt from this snapshot alone: none from an older one is kept
+    if why := discard_text_indexes(data):        # rebuilt from this snapshot alone: none from an older one is kept
+        log(f"failed, and this graph stays stopped: {why}")
+        return 1
     started = time.time()
     stack("up", "-d", "--no-deps", "memgraph")
     if not wait_healthy("memgraph", 3600):
@@ -333,14 +335,22 @@ def text_indexes(data: str) -> str:
 def discard_text_indexes(data: str) -> None:
     """They hold every text of the copy as loaded, sealed ones included (an index keeps a deleted text in its files
     until it merges them): deleted before every load, and after a failed one, so they never hold more than the main
-    snapshot they were built from, which is on this machine anyway."""
-    shutil.rmtree(text_indexes(data), ignore_errors=True)
+    snapshot they were built from, which is on this machine anyway. Returns why they are still there, or None."""
+    where = text_indexes(data)
+    try:
+        shutil.rmtree(where)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        return f"the text indexes in {where} could not be deleted: {e}"
+    return f"the text indexes in {where} are still there" if os.path.lexists(where) else None
 
 
 def failed_load(data: str) -> int:
     """A load that failed: this Memgraph is stopped and its text indexes deleted. graph-tools stays stopped."""
     stack("stop", "graph-tools", "memgraph", check=False)
-    discard_text_indexes(data)
+    if why := discard_text_indexes(data):
+        log(f"failed, and this graph stays stopped: {why}")
     return 1
 
 
