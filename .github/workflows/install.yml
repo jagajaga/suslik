@@ -41,10 +41,12 @@ jobs:
     name: from-scratch install (${{ (github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/v') || inputs.full) && 'full' || 'quick' }})
     runs-on: [self-hosted, suslik-linux]
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    timeout-minutes: 90
+    # plus up to an hour waiting for one of the box's build slots
+    timeout-minutes: 150
     permissions:
       contents: read
       actions: read   # the sweep asks GitHub whether a leftover container's run is finished
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
     env:
       E2E_NAME: suslik-e2e-${{ github.run_id }}-${{ github.run_attempt }}
       FULL: ${{ (github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/v') || inputs.full) && '1' || '0' }}
@@ -63,7 +65,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-containers.sh sweep-e2e 90 .github/workflows/install.yml .github/workflows/test.yml
+        run: scripts/ci-containers.sh sweep-e2e 150 .github/workflows/install.yml .github/workflows/test.yml
 
       - name: Disk space (the images need about 10 GB)
         run: df -h / | tail -n 1
@@ -96,7 +98,7 @@ jobs:
             upstream="http://$gw:5050"
           fi
           echo "Docker Hub upstream: $upstream"
-          docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$MIRROR" --user "$(id -u):$(id -g)" -v "$MIRROR_DIR:/var/lib/registry" \
+          docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 1 --name "$MIRROR" --user "$(id -u):$(id -g)" -v "$MIRROR_DIR:/var/lib/registry" \
             -e REGISTRY_PROXY_REMOTEURL="$upstream" \
             registry:3.1.2@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8
           ip="$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$MIRROR")"
@@ -110,9 +112,22 @@ jobs:
         timeout-minutes: 5
         run: scripts/ci-buildkit.sh ensure >> "$GITHUB_ENV"
 
+      # One of the CI box's build slots (scripts/ci-slot.sh; docs/DEVELOPMENT.md, "Runners"), held through the test
+      - name: Wait for one of the box's build slots
+        timeout-minutes: 62
+        env:
+          RANK: ${{ github.event_name == 'pull_request' && '5' || github.event_name == 'schedule' && '7' || '3' }}
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-slot.sh take build 3 3600 5400 "$RANK" >> "$GITHUB_ENV"
+
       - name: make e2e
+        timeout-minutes: 85
         run: |
           if [ "$FULL" = 1 ]; then make e2e-full; else make e2e; fi
+      - name: Give the build slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
 
       # The script removes its container on exit, but a cancelled run never lets it exit: the runner
       # stops only the step's shell and later SIGKILLs the orphaned make and script, so no trap runs

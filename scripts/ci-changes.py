@@ -285,11 +285,17 @@ def mutant_tests(changed: list[str], root: str = None) -> list[str]:
 
 
 def _weights(root: str) -> dict:
+    """The seconds the unit job deals by (tests/conftest.py weights()): the run's measured snapshot (SHARD_WEIGHTS)
+    over tests/shard-weights.json."""
     try:
         with open(os.path.join(root, "tests", "shard-weights.json"), encoding="utf-8") as f:
-            return json.load(f)
+            out = json.load(f)
     except (OSError, ValueError):
-        return {}
+        out = {}
+    if os.environ.get("SHARD_WEIGHTS"):
+        with open(os.environ["SHARD_WEIGHTS"], encoding="utf-8") as f:
+            out.update(json.load(f))
+    return out
 
 
 def fast_mutants(changed: list[str], root: str = None) -> tuple[list[str], list[str]]:

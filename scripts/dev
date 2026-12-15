@@ -55,6 +55,9 @@ LOCKS=("requirements-dev.in:$PY311_IMAGE" "graph-tools/requirements.in:$PY312_IM
        "embedder/requirements.in:$PY312_IMAGE" "stack/scheduler/requirements.in:$PY312_IMAGE"
        "stack/gateway/requirements.in:$PY311_IMAGE")
 
+# In CI (GITHUB_RUN_ID set) every container below runs in the runners' slice on the CI box, ghr-jobs.slice, with a cap
+# on its cores: in Docker's default place (system.slice) it was outside every limit of the runners, and the go tools'
+# build alone kept 55 threads runnable on the box's 20 cores (14 Dec). docs/DEVELOPMENT.md, "Runners".
 PYTHON="${PYTHON:-python3}"
 if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else COMPOSE=(docker-compose); fi
 step() { printf '\n== %s ==\n' "$*"; }
@@ -83,7 +86,7 @@ cmd_lint() {
   if command -v shellcheck >/dev/null 2>&1 && [ "${DEV_TOOLS:-}" != docker ]; then
     shellcheck -S warning "${files[@]}"
   else
-    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -v "$ROOT:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" shellcheck -S warning "${files[@]}"
+    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} --rm -v "$ROOT:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" shellcheck -S warning "${files[@]}"
   fi
   echo "shellcheck: ${#files[@]} files clean"
   if [ -d .github/workflows ]; then
@@ -91,7 +94,7 @@ cmd_lint() {
     if command -v actionlint >/dev/null 2>&1 && [ "${DEV_TOOLS:-}" != docker ]; then
       actionlint
     else
-      docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -v "$ROOT:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
+      docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} --rm -v "$ROOT:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
     fi
     echo "actionlint: $(find .github/workflows -name '*.yml' | wc -l) workflows clean"
     step "workflows: no fork's pull request reaches a self-hosted runner (scripts/check_workflows.py)"
@@ -128,7 +131,7 @@ cmd_test_clean() {
   docker network create "$net" >/dev/null
   # shellcheck disable=SC2064  # expand now: the names are local to this function
   trap "docker rm -f -v $net-memgraph >/dev/null 2>&1; docker network rm $net >/dev/null 2>&1; rm -f $tree" EXIT
-  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} -d --name "$net-memgraph" --network "$net" --network-alias memgraph \
+  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} -d --name "$net-memgraph" --network "$net" --network-alias memgraph \
     -e MEMGRAPH_USER=pgtest -e MEMGRAPH_PASSWORD=pgtestpassword \
     "$(python3 scripts/pins.py image memgraph)" --telemetry-enabled=false --storage-properties-on-edges=true >/dev/null
   for _ in $(seq 1 60); do
@@ -138,7 +141,7 @@ cmd_test_clean() {
   for v in "${versions[@]}"; do
     case "$v" in 3.11) image="$PY311_IMAGE" ;; 3.12) image="$PY312_IMAGE" ;; *) echo "dev: no pinned image for python $v" >&2; exit 2 ;; esac
     step "unit tests on the public tree, clean python $v, no instance settings"
-    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -i --network "$net" -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 4} --rm -i --network "$net" -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
       -e PEOPLE_GRAPH_TEST_BOLT=bolt://memgraph:7687 -e PEOPLE_GRAPH_TEST_PASSWORD=pgtestpassword "$image" sh -ec '
       apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git >/dev/null 2>&1
       useradd -m dev && mkdir /src && tar -x -C /src && chown -R dev /src && cd /src
@@ -262,7 +265,7 @@ cmd_go() {
   # In CI the container is named by its job, and the go job removes it by that name however it ends (test.yml): a job
   # killed at its time limit kills this client, not the container, and --rm never fires: four such builds, each on
   # every core, still ran after their jobs had ended (14 Dec). --init: a signal the client passes on stops it.
-  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--init --name "go-check-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"} --rm -v "$ROOT/telegram-backup/tools:/src:ro" -e HOME=/tmp -e GOFLAGS=-mod=readonly -e CGO_ENABLED=0 "$GO_IMAGE" sh -ec '
+  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 6 --init --name "go-check-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"} --rm -v "$ROOT/telegram-backup/tools:/src:ro" -e HOME=/tmp -e GOFLAGS=-mod=readonly -e CGO_ENABLED=0 "$GO_IMAGE" sh -ec '
     for tool in getmedia getcontacts getchatmembers tdl; do
       cd /src/$tool && go mod download && go mod verify && go vet ./... && go test -count=1 ./...
       GOOS=linux GOARCH=amd64 go build -o /dev/null .
@@ -289,7 +292,7 @@ cmd_reuse() {
   trap "rm -f $tree" RETURN
   scripts/publish-export.sh --tar > "$tree"
   step "reuse lint on the exported tree"
-  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -i -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY312_IMAGE" sh -ec '
+  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} --rm -i -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY312_IMAGE" sh -ec '
     apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends libmagic1 >/dev/null 2>&1
     mkdir /src && tar -x -C /src && cd /src
     pip install -q --require-hashes -r requirements-reuse.txt
@@ -324,7 +327,7 @@ cmd_lock() {
     # An index the .in file names (embedder: PyTorch's CPU wheels) is used for resolving but not for
     # the hashes unless it is on the command line too (pip-tools 7.5).
     idx="$(sed -n 's/^--extra-index-url[ =]*\(.*\)$/--extra-index-url \1/p' "$in" | tr '\n' ' ')"
-    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -v "$ROOT:/src" -w /src -e HOME=/tmp -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 4} --rm -v "$ROOT:/src" -w /src -e HOME=/tmp -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
       -e CUSTOM_COMPILE_COMMAND="make lock" "$image" sh -ec "
         pip install -q $PIP_TOOLS
         pip-compile -q $idx--generate-hashes --allow-unsafe --strip-extras --no-annotate ${DEV_LOCK_UPGRADE:+--upgrade} -o '$out' '$in'

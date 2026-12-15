@@ -97,6 +97,7 @@ jobs:
       install: ${{ steps.plan.outputs.install }}
       images: ${{ steps.plan.outputs.images }}
       visual: ${{ steps.plan.outputs.visual }}
+      weights: ${{ steps.weights.outputs.weights }}
     steps:
       # A setup browsers run from before it ran as the runner's uid left root-owned files in the
       # shared workspace, which actions/checkout cannot delete. The first job of every run gives
@@ -105,7 +106,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 1 --name "test-chown-changes-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,6 +167,21 @@ jobs:
             fi
           fi
           echo "tier=$tier" | tee -a "$GITHUB_OUTPUT"
+      # The shard weights this run deals by, read once here and handed to every shard (scripts/ci-weights.py): the
+      # median of the last three complete nightly runs' times, which the nightly run keeps in the cache; none there
+      # (a fork, a cold cache, fewer nights), tests/shard-weights.json. The plan's log says which.
+      - name: The measured shard weights
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-weights/measured.json
+          key: shard-weights-measured-none
+          restore-keys: shard-weights-measured-
+      - id: weights
+        run: |
+          python3 scripts/ci-weights.py snapshot .ci-weights/measured.json > "$RUNNER_TEMP/weights.out"
+          cat "$RUNNER_TEMP/weights.out" >> "$GITHUB_OUTPUT"
+          cut -d= -f2- "$RUNNER_TEMP/weights.out" > "$RUNNER_TEMP/shard-weights.json"
+          echo "SHARD_WEIGHTS=$RUNNER_TEMP/shard-weights.json" >> "$GITHUB_ENV"
       - id: plan
         env:
           TIER: ${{ steps.tier.outputs.tier }}
@@ -337,14 +353,27 @@ jobs:
       # pip's cache and the interpreter's site-packages of this job alone: the CI server's runners share one
       # HOME and one /opt/hostedtoolcache, and a job installing other versions into the shared
       # interpreter pulled pytest out from under another ("No module named '_pytest.mark.structures'").
+      # The plan's shard weights: every shard of the run deals the files by the same snapshot (tests/conftest.py).
+      - name: The plan's shard weights
+        env:
+          WEIGHTS: ${{ needs.changes.outputs.weights }}
+        run: |
+          printf '%s\n' "${WEIGHTS:-"{}"}" > "$RUNNER_TEMP/shard-weights.json"
+          echo "SHARD_WEIGHTS=$RUNNER_TEMP/shard-weights.json" >> "$GITHUB_ENV"
       # Skip what already passed: a push run of main or experimental that passed this shard for exactly this tree,
-      # Python, shard and test list left a mark (actions/cache, which a pull request reads and never writes: a
-      # merged pull request's tree is often main's next one). The nightly run always runs.
+      # Python, shard, test list and weights left a mark (actions/cache, which a pull request reads and never
+      # writes: a merged pull request's tree is often main's next one). The weights deal the shard its files, so
+      # they are in the key: a mark is never read for files that did not pass. The nightly run always runs.
       - name: What this shard checks
         id: passed-key
         env:
-          SPEC: ${{ matrix.python }} ${{ matrix.shard }} ${{ needs.changes.outputs.pytests }}
-        run: echo "key=unit-passed-$(printf '%s %s' "$(git rev-parse 'HEAD^{tree}')" "$SPEC" | sha256sum | cut -c1-40)" >> "$GITHUB_OUTPUT"
+          PYTHON_VERSION: ${{ matrix.python }}
+          SHARD: ${{ matrix.shard }}
+          PYTESTS: ${{ needs.changes.outputs.pytests }}
+          WEIGHTS: ${{ needs.changes.outputs.weights }}
+        run: |
+          key="$(python3 scripts/ci-weights.py passed-key "$(git rev-parse 'HEAD^{tree}')" "$PYTHON_VERSION" "$SHARD" "$PYTESTS" "$WEIGHTS")"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Passed before for exactly this
         id: passed
         if: github.event_name != 'schedule'
@@ -407,7 +436,7 @@ jobs:
           # The CI box's daemon is shared: a name of this job, a free port of the host's choosing.
           name="scratch-memgraph-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ strategy.job-index }}"
           echo "MEMGRAPH=$name" >> "$GITHUB_ENV"
-          docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --name "$name" -p 127.0.0.1::7687 \
+          docker run -d --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 2 --name "$name" -p 127.0.0.1::7687 \
             -e MEMGRAPH_USER=pgtest -e MEMGRAPH_PASSWORD=pgtestpassword \
             "$IMAGE" --telemetry-enabled=false --storage-properties-on-edges=true
           echo "PEOPLE_GRAPH_TEST_BOLT=bolt://$(docker port "$name" 7687/tcp | head -1)" >> "$GITHUB_ENV"
@@ -436,6 +465,16 @@ jobs:
           # Then the test files to run, when the plan names them (empty: the whole suite).
           PYTEST_ADDOPTS: "-rpsxfE --no-fold-skipped ${{ needs.changes.outputs.pytests }}"
           PEOPLE_GRAPH_TEST_PASSWORD: pgtestpassword
+          # the nightly run times every file, for the measured shard weights (the job file-times below)
+          PYTEST_FILE_TIMES: ${{ github.event_name == 'schedule' && format('{0}/unit-times.json', runner.temp) || '' }}
+      - name: Keep this shard's times (the nightly run)
+        if: steps.passed.outputs.cache-hit != 'true' && success() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-times-${{ matrix.python }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/unit-times.json
+          if-no-files-found: error
+          retention-days: 3
       - name: Remove the scratch files
         if: always()
         run: scripts/ci-tmpfs.sh remove
@@ -459,6 +498,51 @@ jobs:
         with:
           path: .ci-marks/unit-passed
           key: ${{ steps.passed-key.outputs.key }}
+
+  # The nightly run's unit test times, kept for the measured shard weights (scripts/ci-weights.py): when every
+  # shard passed and kept its times, this night's times and their median with the two complete nights before
+  # (the snapshot every later run's plan deals by, in the cache); the files over 30% off tests/shard-weights.json
+  # in the summary, for a refresh of the json by hand. An incomplete night keeps nothing.
+  file-times:
+    name: unit test times (nightly)
+    needs: [changes, unit]
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && github.event_name == 'schedule' && needs.unit.result != 'skipped'
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read            # the nights before: their runs and artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unit-times-*
+          path: ${{ runner.temp }}/unit-times
+      - id: times
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNIT: ${{ needs.unit.result }}
+          PYTHONS: ${{ needs.changes.outputs.pythons }}
+          SHARDS: ${{ needs.changes.outputs.shards }}
+        run: |
+          # every shard of every Python passed and kept its times, or the night is incomplete
+          expected=$(python3 -c 'import json, os; e = os.environ
+          print(len(json.loads(e["PYTHONS"])) * len(json.loads(e["SHARDS"])) if e["UNIT"] == "success" else -1)')
+          python3 scripts/ci-weights.py night "$RUNNER_TEMP/unit-times" --expected "$expected" --out .ci-weights >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.times.outputs.kept == 'true'
+        with:
+          name: unit-file-times
+          path: .ci-weights/night.json
+          if-no-files-found: error
+          retention-days: 35
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'pull_request' && steps.times.outputs.snapshot == 'true'
+        with:
+          path: .ci-weights/measured.json
+          key: shard-weights-measured-${{ github.run_id }}
 
   # The tree is scanned by make guard; this scans the commits a push or pull request adds, so a
   # secret committed and removed again in the same branch still fails (history is kept now).
@@ -523,7 +607,11 @@ jobs:
     needs: changes
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.go == 'true'
     runs-on: [self-hosted, suslik-linux]
-    timeout-minutes: 20
+    # its build on 6 cores, plus up to an hour waiting for a build slot
+    timeout-minutes: 80
+    permissions:
+      contents: read
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -554,9 +642,22 @@ jobs:
           path: .ci-marks/go-checked
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
+      # One of the CI box's build slots (scripts/ci-slot.sh; docs/DEVELOPMENT.md, "Runners"), held to the end of the job
+      - name: Wait for one of the box's build slots
+        if: steps.checked.outputs.cache-hit != 'true'
+        timeout-minutes: 62
+        env:
+          RANK: ${{ github.event_name == 'pull_request' && '5' || github.event_name == 'schedule' && '7' || '3' }}
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-slot.sh take build 3 3600 1200 "$RANK" >> "$GITHUB_ENV"
       - name: make go
         if: steps.checked.outputs.cache-hit != 'true'
+        timeout-minutes: 20
         run: make go
+      - name: Give the build slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
       - name: Say that it was checked before
         if: steps.checked.outputs.cache-hit == 'true'
         env:
@@ -676,7 +777,7 @@ jobs:
         timeout-minutes: 5
         run: |
           docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "site-browser-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-            --cgroup-parent ghr-browsers.slice --cpus 2 --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            --cgroup-parent ghr-browsers.slice --cpus 2 -e LP_NUM_THREADS=2 --user "$(id -u):$(id -g)" -e HOME=/tmp \
             -v "$PWD:/work" -w /work "$PLAYWRIGHT_IMAGE" node site/test/browser.mjs site/dist site/test-results
       - name: Remove the Playwright container
         if: always()
@@ -711,6 +812,7 @@ jobs:
     permissions:
       contents: read
       actions: read   # install.yml's sweep asks whether a leftover container's run is finished
+      pull-requests: read   # install.yml's build slot: a merged or closed pull request's run takes none
     uses: ./.github/workflows/install.yml
 
   # The images a pull request changes: built for amd64 from main's layer cache, scanned with the
@@ -720,7 +822,11 @@ jobs:
     needs: changes
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'pull_request' || inputs.base != '') && needs.changes.outputs.images != '[]'
     runs-on: [self-hosted, suslik-linux]
-    timeout-minutes: 60
+    # plus up to an hour waiting for a build slot
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
     strategy:
       fail-fast: false
       matrix:
@@ -731,11 +837,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # One of the CI box's build slots (scripts/ci-slot.sh; docs/DEVELOPMENT.md, "Runners"), held to the end of the job
+      - name: Wait for one of the box's build slots
+        timeout-minutes: 62
+        env:
+          RANK: ${{ github.event_name == 'pull_request' && '5' || github.event_name == 'schedule' && '7' || '3' }}
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-slot.sh take build 3 3600 3600 "$RANK" >> "$GITHUB_ENV"
       # its own builder, never the shared ~/.docker's current one (images.yml says why)
       - id: buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           use: false
+          # Named by the job, so the box's janitor (scripts/ci-janitor.sh) can tell a killed job's builder from others';
+          # at most 6 of the box's cores. Docker puts it in system.slice whatever it is asked (buildx sets a cgroup
+          # parent only on a cgroupfs daemon; the CI box's is systemd), so only the cap holds it.
+          name: suslik-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.image.name }}
+          driver-opts: |
+            cpu-period=100000
+            cpu-quota=600000
           # Docker Hub allows 100 anonymous pulls an hour per address, and the CI server's 20 runners share
           # one; a fresh builder per job has no cache of its own, so a busy run got 429 on the base
           # images. Google's Docker Hub mirror first, Docker Hub when it misses; images are pinned
@@ -773,6 +894,9 @@ jobs:
         if: always()
         timeout-minutes: 2
         run: scripts/ci-images.sh remove "scan/$NAME:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Give the build slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
 
   # The one check a merge waits for: every job that ran passed, and the ones every change needs ran.
   # One verdict job, named for its tier: "fast verdict" on a fast-tier run, "CI verdict" on a full one. A fast run

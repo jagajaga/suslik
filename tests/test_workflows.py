@@ -534,7 +534,8 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     verdict = jobs["verdict"]
     assert verdict["name"] == VERDICT_NAME
     assert verdict["if"] == GUARD + " && always() && " + FULL_CI + " && !contains(needs.*.result, 'cancelled')"
-    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream"}
+    # (file-times: the nightly run's unit test times, kept for the shard weights; it judges nothing)
+    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream", "file-times"}
     # the upstream build: only after a green verdict of a push to main, one at a time, never for a pull request
     up = jobs["upstream"]
     assert up["needs"] == "verdict" and "needs.verdict.result == 'success'" in up["if"]
@@ -1316,6 +1317,64 @@ def test_the_go_check_runs_once_for_the_same_inputs():
         assert "$HERE/../Dockerfile" in f.read()          # the golang image it builds with: in the key above
 
 
+# The box's heavy builds (the go tools, the install test, every image build) take one of its three `build` slots
+# (scripts/ci-slot.sh), held to the end of the build and given back however the job ends: on 14 Dec, from two pull
+# requests and main at once, the go tools' build alone kept 55 threads runnable and the install test's nested daemon 22,
+# beside image builds of 20, on the box's 20 cores (a load of 100 to 170). Main's and a release's builds go first (rank
+# 3), then pull requests' (5), the nightly ones last (7). A job's limit covers an hour of waiting on top of its work.
+BUILD_SLOT_JOBS = {("test.yml", "go"), ("test.yml", "image"), ("install.yml", "e2e"), ("images.yml", "build")}
+BUILD_RANK = "${{ github.event_name == 'pull_request' && '5' || github.event_name == 'schedule' && '7' || '3' }}"
+
+
+def test_the_heavy_builds_share_the_boxs_build_slots_main_first():
+    seen = set()
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            steps = spec.get("steps", [])
+            takes = [i for i, s in enumerate(steps) if "ci-slot.sh take build " in s.get("run", "")]
+            if not takes:
+                continue
+            seen.add((name, job))
+            assert len(takes) == 1, (name, job)
+            take = steps[takes[0]]
+            m = re.fullmatch(r'scripts/ci-slot\.sh take build 3 3600 (\d+) "\$RANK" >> "\$GITHUB_ENV"', take["run"])
+            assert m and take["env"]["RANK"] == BUILD_RANK, (name, job)
+            assert 60 < take["timeout-minutes"] <= 65
+            # the job's limit is the hour of waiting plus the hold (the work's own limit), and no step outlasts the hold
+            assert spec["timeout-minutes"] * 60 == 3600 + int(m.group(1)), (name, job)
+            assert all(s.get("timeout-minutes", 0) * 60 <= int(m.group(1)) for s in steps[takes[0] + 1:]), (name, job)
+            gives = [s for s in steps[takes[0] + 1:]
+                     if s.get("if") == "always()" and s.get("run") == 'scripts/ci-slot.sh give "${CI_SLOT_PID:-}"']
+            assert len(gives) == 1, (name, job)
+            if "CI_SLOT_PR" in take["env"]:
+                assert take["env"]["CI_SLOT_PR"] == "${{ github.event.pull_request.number }}"
+                assert spec["permissions"].get("pull-requests") == "read", (name, job)
+    assert seen == BUILD_SLOT_JOBS
+    # install.yml is called by test.yml: the caller grants what its slot needs
+    assert _load("test.yml")["jobs"]["install"]["permissions"]["pull-requests"] == "read"
+
+
+# The setup page's e2e harness draws four scenarios at once in Chromium on software GL. On the runner itself it had the
+# CPU weight of one runner (100) beside the browsers' and the emulators' slices (2000 each): at a load of 100 every
+# screenshot ran out of its 30 s and main went red (14 Dec, run 49233335359). Its Chromium runs in the Playwright image
+# now, in the browsers' slice with 4 CPUs of its own, and in no Chromium of the runner's.
+def test_the_page_jobs_harness_runs_in_the_browsers_slice():
+    import json
+    wf = _load("setup.yml")
+    steps = wf["jobs"]["page"]["steps"]
+    run = _step(wf, "The e2e harness drives a pre-release and a release build of this page")
+    assert "--cgroup-parent ghr-browsers.slice --cpus 4" in run["run"] and '"$PLAYWRIGHT_IMAGE" sh -ec' in run["run"]
+    assert '--name "setup-harness-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in run["run"] and "--rm" in run["run"]
+    assert '--user "$(id -u):$(id -g)"' in run["run"] and run["run"].count("node tests/setup-e2e/bin/run.mjs --dry ") == 2
+    assert not any("playwright install" in s.get("run", "") or "ms-playwright" in str(s) for s in steps)
+    names = [s.get("name") for s in steps]
+    assert names.index("Wait for one of the box's browsers slots") < names.index(run["name"])
+    # the harness's own Playwright (npm ci'd on the host, mounted) is the image's version
+    version = re.search(r"playwright:v([\d.]+)-", wf["env"]["PLAYWRIGHT_IMAGE"]).group(1)
+    with open(os.path.join(ROOT, "tests", "setup-e2e", "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["dependencies"]["@playwright/test"] == version
+
+
 # Two tiers (owner, 14 Dec 2026): a push to a pull request runs the fast tier ("fast verdict": what changed, lint, the
 # guards, gitleaks, the unit tests of the changed paths, all on the quick runners); ready_for_review, the label full-ci,
 # main, experimental, the nightly and a manual run the full tier ("CI verdict"). A push takes full-ci off again.
@@ -1405,7 +1464,11 @@ def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
     names = [s.get("name", s.get("uses", "")) for s in steps]
     key = steps[names.index("What this shard checks")]
     assert "git rev-parse 'HEAD^{tree}'" in key["run"]
-    assert key["env"]["SPEC"] == "${{ matrix.python }} ${{ matrix.shard }} ${{ needs.changes.outputs.pytests }}"
+    # the tree, Python, shard, test list and the plan's weights (scripts/ci-weights.py passed_key: the weights deal
+    # the shard its files, tests/test_ci_weights.py)
+    assert key["env"] == {"PYTHON_VERSION": "${{ matrix.python }}", "SHARD": "${{ matrix.shard }}",
+                          "PYTESTS": "${{ needs.changes.outputs.pytests }}", "WEIGHTS": "${{ needs.changes.outputs.weights }}"}
+    assert 'scripts/ci-weights.py passed-key "$(git rev-parse \'HEAD^{tree}\')" "$PYTHON_VERSION" "$SHARD" "$PYTESTS" "$WEIGHTS"' in key["run"]
     look = steps[names.index("Passed before for exactly this")]
     assert look["with"]["lookup-only"] is True and look["if"] == "github.event_name != 'schedule'"
     first = names.index("Passed before for exactly this")
