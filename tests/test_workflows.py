@@ -485,11 +485,31 @@ def test_the_licence_regeneration_runs_only_for_dependabot_and_none_of_the_branc
     assert "inputs.base != ''" in test["jobs"]["image"]["if"]
 
 
+def cla_switched_on(text):
+    """cla.yml as switching the check on makes it: its commented pull_request_target trigger restored."""
+    on = "  # pull_request_target:\n  #   types: [opened, closed, synchronize]\n"
+    assert text.count(on) == 1, "cla.yml no longer holds its pull_request_target trigger, commented out"
+    return text.replace(on, "  pull_request_target:\n    types: [opened, closed, synchronize]\n")
+
+
 def test_the_cla_check_is_dormant_and_runs_no_contributed_code():
     wf = _load("cla.yml")
     assert wf["jobs"]["cla"]["if"].startswith("vars.CLA_CHECK == 'on' && ")
-    assert "pull_request_target" in wf["on"]
     assert all("actions/checkout" not in step.get("uses", "") and "run" not in step for _, step in _steps(wf))
+
+
+# GitHub refuses pull_request_target on a public repository unless the owner allows it in an Actions policy, and a
+# workflow listing it then fails at startup on every pull request (cla.yml, until 14 Dec 2026). Dormant, the check
+# lists no such trigger; the comment above the trigger says what switching it on takes, and restoring the trigger
+# gives the check its pull request events back, guarded as before.
+def test_the_dormant_cla_check_lists_no_trigger_github_refuses():
+    text = _text("cla.yml")
+    assert "pull_request_target" not in yaml.load(text, Loader=yaml.BaseLoader)["on"]
+    assert "Settings -> Actions -> Policies" in text
+    on = yaml.load(cla_switched_on(text), Loader=yaml.BaseLoader)
+    assert on["on"]["pull_request_target"] == {"types": ["opened", "closed", "synchronize"]}
+    assert on["jobs"]["cla"]["if"] == _load("cla.yml")["jobs"]["cla"]["if"]
+    assert "github.event_name == 'pull_request_target'" in on["jobs"]["cla"]["if"]
 
 
 def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
