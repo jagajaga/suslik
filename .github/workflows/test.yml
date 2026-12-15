@@ -723,6 +723,9 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # four at a time: a change to many images queued 13 of these at once on the box's 15 general runners, and every
+      # other job of every run waited behind them (image jobs waited p90 35 min, 14 Dec); four keep the rest moving
+      max-parallel: 4
       matrix:
         image: ${{ fromJSON(needs.changes.outputs.images) }}
     env:

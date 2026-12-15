@@ -221,6 +221,7 @@ jobs:
       attestations: write
     strategy:
       fail-fast: false
+      max-parallel: 4        # four at a time on the general runners, as test.yml's image job: a release's dozen don't hold the box
       matrix:
         image: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
