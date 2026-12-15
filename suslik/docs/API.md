@@ -1451,7 +1451,8 @@ with the current ones, to check and sign again. A reader takes only one naming t
 older one never vouches for a rolled-back chain. A change signed before the newest `heads.accept` (queued offline,
 or from a second device) is refused with 409 `heads` rather than taken, so one `heads.accept` after a restore is
 enough: re-signed at the returned heads, the change is taken and every reader resumes. A change dated before it on a
-clock behind gets 422 `clock` with `server_time` instead, and its one retry, signed at that time, is taken.
+clock behind gets 422 `clock` with `server_time` instead (never earlier than the `heads.accept`'s own time, which may
+be up to 2 seconds ahead of desk-core's clock), and its one retry, signed at that time, is taken.
 
 ### Ops: what each signed leaf holds
 

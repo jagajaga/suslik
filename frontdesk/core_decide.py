@@ -90,23 +90,38 @@ def decide(desk: Desk, signed: dict) -> dict:
     desk._replay_check(env, now + NONCE_KEEP_MS)
     results, items = [], []
     batch = not one
-    for s in senders:
-        res = _one(desk, env, s, pages, checked, batch, signed)
-        results.append(res)
+    applied = None
+    if checked["changes"]:
+        # one card's decision with its change leaves (a Remember, a substitute, a slot): one write, all or nothing.
+        # Under its person's lock and then the write lock (the allowed order) the envelope is verified again before
+        # anything is written, so nothing appended in between can make apply refuse the changes after the answer is
+        # queued: never an answer queued without its change, nor a change appended without its answer
+        with desk.person_lock(_person_of(desk, senders[0])), desk._lock:
+            desk.verify_envelope(signed, *checked["verified_as"])
+            results.append(_decide_one(desk, env, senders[0], pages, checked, batch, signed))
+            if results[0]["state"] == "queued":
+                applied = desk.apply(signed, checked)
+    else:
+        for s in senders:
+            results.append(_one(desk, env, s, pages, checked, batch, signed))
     for person in sorted({r["person"] for r in (desk.db.one("SELECT person FROM asks WHERE id=?", x["ask"])
                                                  for x in results if x["state"] == "queued") if r}):
         redraft_unproved(desk, person)
-    applied = desk.apply(signed, checked) if checked["changes"] and results[0]["state"] == "queued" else \
-        {"records": [], "heads": dict(desk.state().heads), "marks": desk.marks()}
+    if applied is None:
+        applied = {"records": [], "heads": dict(desk.state().heads), "marks": desk.marks()}
     return {"results": results, "applied": applied}
+
+
+def _person_of(desk: Desk, s: dict):
+    ask_id = s["leaf"].get("ask")
+    r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id) if isinstance(ask_id, str) else None
+    return r["person"] if r else None
 
 
 def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict) -> dict:
     """One card's decision, under its person's lock (Desk.person_lock): another decision for the same person (the
     same ask included), or a hold raised or lifted, waits until this one's checks and writes are done."""
-    ask_id = s["leaf"].get("ask")
-    r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id) if isinstance(ask_id, str) else None
-    with desk.person_lock(r["person"] if r else None):
+    with desk.person_lock(_person_of(desk, s)):
         return _decide_one(desk, env, s, pages, checked, batch, signed)
 
 

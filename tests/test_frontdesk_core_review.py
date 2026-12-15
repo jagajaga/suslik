@@ -635,6 +635,45 @@ def test_a_widening_in_the_decision_is_sent_at_its_precision(kit, once):
     _sender_ok(kit, a)
 
 
+def test_a_remember_refused_where_it_appends_leaves_its_card_open_for_the_retry(kit):
+    """A Remember (decide1 with its widen) checked just before a heads.accept from another device lands, and written
+    after it: refused (409 `heads`) before anything is written, so the card is still open, nothing is queued and no
+    widen appended; the app's re-signed retry is queued with its widen and the senders take it."""
+    import threading
+    kit.setup_person(intents={"whereabouts": "country"})
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    body = {"person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
+            "from_ask": a, "once": False, "void": False}
+    real, inside, go = kit.desk._replay_check, threading.Event(), threading.Event()
+
+    def paused(env, until):                              # after decide's own checks, before its writes
+        real(env, until)
+        if threading.current_thread().name == "remember" and not inside.is_set():
+            inside.set()
+            go.wait(10)
+    kit.desk._replay_check = paused
+    w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability", body)
+    got = {}
+    t = threading.Thread(target=lambda: got.setdefault("first", _decide_with(kit, a, w)[0]), name="remember")
+    t.start()
+    assert inside.wait(10)
+    _accept_now(kit)
+    go.set()
+    t.join(10)
+    s, out = got["first"]
+    assert (s, out["code"]) == (409, "heads"), out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a) == [] and answers(kit, a) == []
+    assert not any(r.op == "policy.widen" for r in kit.owner.state().records["release"])
+    w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability", body)
+    (s, out), _ = _decide_with(kit, a, w)
+    assert out["results"][0]["state"] == "queued", out
+    _sender_ok(kit, a)
+
+
 @pytest.mark.parametrize("wrong", ["unnamed", "another_person", "another_ask"])
 def test_a_remember_is_the_widen_its_card_names_for_its_person_and_ask(kit, wrong):
     """As the senders check (wrong_widen): desk-core refuses a Remember its sender leaf does not name, or one for
@@ -882,6 +921,22 @@ def test_a_device_a_minute_slow_gets_its_change_in_on_its_one_retry(kit):
     assert s == 200, out
 
 
+def test_a_slow_device_s_one_retry_is_taken_after_a_heads_accept_from_a_fast_one(kit):
+    """A heads.accept from a phone 2 seconds fast (the most desk-core takes), then a change from one 60 seconds slow:
+    422 `clock` with `server_time` no earlier than the heads.accept, so the retry signed at it is taken at once."""
+    import proto as P
+    kit.clock.t += 60_000
+    st = kit.owner.state()
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "heads.accept", "heads.accept", {
+        "heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}})], ts=kit.clock() + 2_000))
+    assert s == 200, out
+    s, out = _setting(kit, "warm", ts=kit.clock() - 60_000)
+    assert (s, out["code"], out["server_time"]) == (422, "clock", kit.clock() + 2_000), out
+    kit.clock.t += 300
+    s, out = _setting(kit, "warm", ts=out["server_time"])
+    assert s == 200, out
+
+
 def test_desk_core_judges_an_approvers_change_again_at_its_clock_where_it_appends(kit):
     """A cancel verified just before a waited revocation falls due and appended after it: apply judges the rules again
     at desk-core's clock, and the outcome differs (422 `clock`), as if it had arrived then."""
@@ -963,6 +1018,51 @@ def test_two_decisions_for_one_ask_at_once_queue_one(kit):
     assert states == ["queued", "refused"], got
     assert got["second"][1]["results"][0]["code"] == "decided", got
     assert len(kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a)) == 1
+
+
+def _lift(kit, a):
+    return kit.call("POST", f"/v1/asks/{a}/release-hold", kit.signed([
+        ("changes", "hold.lift", f"hold:{kit.person}", {"person": kit.person})]))
+
+
+def test_a_hold_lifted_while_a_new_ask_is_held_releases_that_ask_too(kit):
+    """An ask arriving under a hold is found held, and the owner lifts the hold before it is opened: the lift waits on
+    the person's lock until the ask is opened and drafted as held, then releases it with the others. Never a hold
+    raised again after the lift, nor an ask left collapsed with a held card."""
+    import threading
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    kit.desk._alert(kit.person, "sweep")
+    first = kit.ask()[0]
+    kit.desk.process_pending()
+    second = kit.ask(text="And the 22nd?")[0]
+    real, inside, go = kit.desk._budget_or_probe, threading.Event(), threading.Event()
+
+    def paused(r, v):
+        out = real(r, v)
+        if threading.current_thread().name == "process" and not inside.is_set():
+            inside.set()
+            go.wait(10)
+        return out
+    kit.desk._budget_or_probe = paused
+    proc = threading.Thread(target=kit.desk.process_pending, name="process")
+    proc.start()
+    assert inside.wait(10)                               # the new ask found held, not yet opened
+    got = {}
+    lift = threading.Thread(target=lambda: got.setdefault("lift", _lift(kit, first)))
+    lift.start()
+    lift.join(0.5)
+    assert lift.is_alive()                               # waiting on the person's lock
+    go.set()
+    proc.join(10)
+    lift.join(10)
+    s, out = got["lift"]
+    assert s == 200 and sorted(out["released"]) == sorted([first, second]), out
+    assert kit.desk.db.q("SELECT 1 FROM holds WHERE person=?", kit.person) == []
+    for a in (first, second):
+        assert kit.desk.db.one("SELECT collapsed FROM asks WHERE id=?", a)["collapsed"] == 0
+        assert kit.card(a)[0]["ready_reason"] != "hold", kit.card(a)[0]
 
 
 def test_after_a_restore_a_late_change_is_signed_again_and_every_reader_resumes(kit):

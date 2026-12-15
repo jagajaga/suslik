@@ -137,11 +137,12 @@ class Desk:
 
     # ---------------------------------------------------------------------------------------------- envelopes
 
-    def clock_refused(self) -> HttpError:
-        """422 `clock`: a signed ts desk-core's clock refuses, with its time (`server_time`) so the app re-signs at
-        it, in the owner's words."""
+    def clock_refused(self, at_least: int = 0) -> HttpError:
+        """422 `clock`: a signed ts desk-core's clock refuses, with its time (`server_time`, or `at_least` if that is
+        later) so the app re-signs at it, in the owner's words."""
         from core_routes import _lang, words
-        return HttpError(422, "clock", words(_lang(self))["approvers.refused.clock"], server_time=self.clock())
+        return HttpError(422, "clock", words(_lang(self))["approvers.refused.clock"],
+                         server_time=max(self.clock(), at_least))
 
     def _heads_accept_ok(self, env: dict, body: dict, st: CH.State, leaves: list) -> None:
         """A `heads.accept` vouches, after a restore, for the heads the chains have at its position (chains.
@@ -167,7 +168,8 @@ class Desk:
         device) would stop that heads.accept vouching for the chains (chains._names_its_heads): after a restore every
         reader would stay stopped. 409 `heads`, with the current heads and seqs, so the app signs it again at them.
         One signed at the heads.accept's head but dated before it is a device clock behind: 422 `clock` with
-        `server_time`, so the app's one retry signs at the server's time. At its head and time or later: taken."""
+        `server_time`, so the app's one retry signs at the server's time, or at the heads.accept's own if that is
+        later (signed up to APPROVER_AHEAD_MS ahead): the retry is taken. At its head and time or later: taken."""
         for rec in reversed(st.records["release"]):
             if rec.op != "heads.accept" or rec.in_batch:
                 continue
@@ -175,7 +177,7 @@ class Desk:
                 raise HttpError(409, "heads", "signed before the newest heads.accept: replay the logs and sign again",
                                 heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})
             if env["ts"] < rec.env["ts"]:
-                raise self.clock_refused()
+                raise self.clock_refused(rec.env["ts"])
             return
 
     def _approver_refused(self, e: CH.ApproverRefused, st: CH.State) -> HttpError:
@@ -612,15 +614,21 @@ class Desk:
         if r is None or o is None:
             return
         v = self.view()
-        with self.person_lock(r["person"]):          # never between a decision's checks and its writes
+        # under the person's lock: a decision's checks and writes, or a hold lifted (release_hold), never in between.
+        # A held ask is opened and drafted as held inside it, so a lift that waited on it finds it open and releases
+        # it; never a hold raised again, nor an ask left collapsed, after the owner lifted it
+        with self.person_lock(r["person"]):
             held = self._budget_or_probe(r, v)
             if held:
-                self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"],
-                          self.clock(), held) if held == "hold" else None
+                if held == "hold":
+                    self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"],
+                              self.clock(), held)
+                self.db.x("UPDATE asks SET state='open', collapsed=1 WHERE id=?", ask_id)
+                self.draft_and_sign(ask_id, held=held)
         if not held:                     # an ask over budget or under a hold never reaches the parser (§7.6)
             o = self.ensure_parsed(ask_id) or o
-        self.db.x("UPDATE asks SET state='open', collapsed=? WHERE id=?", 1 if held else 0, ask_id)
-        self.draft_and_sign(ask_id, held=held)
+            self.db.x("UPDATE asks SET state='open', collapsed=0 WHERE id=?", ask_id)
+            self.draft_and_sign(ask_id)
         urgent = self._is_urgent(r, v, o)
         if urgent:
             self.db.x("UPDATE asks SET urgent=1 WHERE id=?", ask_id)
