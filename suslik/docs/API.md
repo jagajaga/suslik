@@ -1188,7 +1188,8 @@ CardItem = {
   "partial": null | {"parts": [{"n": 0}], "text", "preview"},
   "learned": null | Learned,
   "names": {"person": "<hint>", "circle": "<hint>" | null},
-  "decided": null | {"state": "queued" | "sent" | "undone", "slot_at": 1795620000000 | null, "line": "<one sentence>"} }
+  "decided": null | {"state": "queued" | "sent" | "undone" | "refused", "slot_at": 1795620000000 | null,
+             "line": "<one sentence>"} }
 Collapsed = {"person": "pe_…", "count": 14, "asks": ["ak_…"], "line": "<'Dana sent 14 more'>", "held": true}
 ```
 

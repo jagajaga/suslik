@@ -8,6 +8,7 @@ import datetime as dt
 import json
 import os
 import re
+import threading
 import unicodedata
 
 import chains as CH
@@ -757,12 +758,27 @@ def put_peer_out(desk: Desk, item: dict) -> None:
     CH.write_atomic(_peer_out_path(desk, item["decision"]["C"]), json.dumps(item).encode(), mode=0o600)
 
 
+PEER_RETRY_MS = 30_000             # a hand-off that failed for now (unreachable, 5xx, a timeout): again after this,
+PEER_RETRY_MAX_MS = 60 * 60_000    # doubling up to an hour, until the answer's 24 hours are over (DECISION_VALID_MS)
+PEER_HANDOFF_S = 30.0              # a module that has not answered by then is taken as failed for now (the tick goes on)
+
+
+def peer_refusal_is_final(e: Exception) -> bool:
+    """The peers module's or federation's 4xx (400 bad_item, 403, 404, 409: the ask was answered or closed, the peer
+    is gone, the item is wrong) is final: retrying gives the same answer. Anything else (unreachable, 5xx, a timeout,
+    408 and 429) may pass later."""
+    status = getattr(e, "status", None)
+    return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)
+
+
 def send_peer_answers(desk: Desk) -> int:
     """Hand each queued peer answer to the peers module, outside every desk lock (the decision's, the person's and
     the write lock): from decide once its writes are done, and from the scheduler's tick for one a crash or a failed
     hand-off left. A row is done only once the module has taken it, so one taken just before a crash is handed over
     again with the same decision commitment (item.decision.C): the module takes an answer once per C, and answers a
-    repeat as it answered the first. Its send_at becomes the decision's slot."""
+    repeat as it answered the first. Its send_at becomes the decision's slot. A final refusal is recorded at once
+    (the decision `refused`, with the module's reason); one that may pass later is tried again with a doubling wait,
+    until the answer's 24 hours are over."""
     if getattr(desk, "peers", None) is None:
         return 0
     from core_routes import PeerCtx
@@ -772,32 +788,105 @@ def send_peer_answers(desk: Desk) -> int:
     if not desk._peer_out_lock.acquire(blocking=False):
         return 0
     try:
-        for row in desk.db.q("SELECT id, ask FROM peer_out WHERE done=0 ORDER BY at"):
+        now = desk.clock()
+        for row in desk.db.q("SELECT id, ask, at, tries FROM peer_out WHERE done=0 AND next_at <= ? ORDER BY at", now):
             path = _peer_out_path(desk, row["id"])
             try:
                 with open(path, encoding="utf-8") as f:
                     item = json.load(f)
             except FileNotFoundError:
-                item = None
-            if item is not None:
-                try:
-                    out = desk.peers.send_answer(PeerCtx(desk), item)
-                except Exception:              # noqa: BLE001 - the module's failure: left for the next tick
-                    continue
-                send_at = (out or {}).get("send_at")
+                _peer_refused(desk, row, "lost", "the answer was not kept")
+                n += 1
+                continue
+            gone = _peer_answer_gone(desk, row, item, now)
+            if gone is not None:
+                _peer_refused(desk, row, *gone)
+                n += 1
+                continue
+            try:
+                out = _hand_off(desk, PeerCtx(desk), item)
+            except Exception as e:             # noqa: BLE001 - the module's failure, final or for now
+                if peer_refusal_is_final(e):
+                    _peer_refused(desk, row, str(getattr(e, "code", "") or "refused"),
+                                  str(getattr(e, "detail", "") or e))
+                    n += 1
+                else:
+                    wait = min(PEER_RETRY_MS << min(row["tries"], 20), PEER_RETRY_MAX_MS)
+                    desk.db.x("UPDATE peer_out SET tries=tries+1, next_at=? WHERE id=?", now + wait, row["id"])
+                continue
+            send_at = (out or {}).get("send_at")
             with desk.db.tx() as db:
-                if item is not None and isinstance(send_at, int):
+                if isinstance(send_at, int):
                     db.x("UPDATE decisions SET slot_at=? WHERE ask=? AND state='queued'", send_at, row["ask"])
                     db.x("UPDATE released SET sent_at=? WHERE ask_id=?", send_at, row["ask"])
-                db.x("UPDATE peer_out SET done=1 WHERE id=?", row["id"])
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
+                db.x("UPDATE peer_out SET done=1, outcome='sent' WHERE id=?", row["id"])
+            _unlink(path)
             n += 1
     finally:
         desk._peer_out_lock.release()
     return n
+
+
+def _peer_answer_gone(desk: Desk, row, item: dict, now: int) -> tuple | None:
+    """What a later hand-off checks again first, each a final refusal as the senders give it for a queued link answer:
+    the answer's 24 hours over (`expired`, or `unreachable` after failed tries), Stop all release on (`stopped`), the
+    peer asker revoked (`recipient`)."""
+    ts = ((item.get("decision") or {}).get("env") or {}).get("ts")
+    if not isinstance(ts, int) or now > ts + DECISION_VALID_MS:
+        return ("unreachable", "the Suslik could not be reached") if row["tries"] else \
+            ("expired", "the answer is more than 24 hours old")
+    v = desk.view()
+    if v.stopped:
+        return "stopped", "Stop all release is on"
+    r = desk.db.one("SELECT asker FROM asks WHERE id=?", row["ask"])
+    a = v.askers.get(r["asker"]) if r else None
+    if a is None or a.revoked:
+        return "recipient", "the Suslik was removed"
+    return None
+
+
+def _hand_off(desk: Desk, ctx, item: dict):
+    """The module's send_answer, given PEER_HANDOFF_S: one that hangs (federation slow or down) is a failure for now,
+    and the tick, which shares desk-core's worker with new asks, goes on. Should it answer later, the next try
+    repeats the same C, which it takes once."""
+    box = {}
+
+    def run():
+        try:
+            box["out"] = desk.peers.send_answer(ctx, item)
+        except BaseException as e:             # noqa: BLE001 - handed back to the caller
+            box["err"] = e
+    t = threading.Thread(target=run, name="peer-hand-off", daemon=True)
+    t.start()
+    t.join(PEER_HANDOFF_S)
+    if t.is_alive():
+        raise TimeoutError("the peers module did not answer in time")
+    if "err" in box:
+        raise box["err"]
+    return box.get("out")
+
+
+def _peer_refused(desk: Desk, row, code: str, detail: str) -> None:
+    """A peer answer that will not go: the decision is `refused` with the reason, shown where the closed ask shows
+    its decision (decided.line), and nothing counts as released. The owner is told, as for any changed decision."""
+    reason = {"code": code[:40], "detail": detail[:200]}
+    with desk.db.tx() as db:
+        db.x("UPDATE peer_out SET done=1, outcome='refused', reason=? WHERE id=?", json.dumps(reason), row["id"])
+        d = db.one("SELECT payload FROM decisions WHERE ask=? AND state='queued'", row["ask"])
+        if d is not None:
+            db.x("UPDATE decisions SET state='refused', payload=? WHERE ask=?",
+                 json.dumps({**json.loads(d["payload"] or "{}"), "refused": reason}), row["ask"])
+            db.x("DELETE FROM released WHERE ask_id=?", row["ask"])
+    _unlink(_peer_out_path(desk, row["id"]))
+    desk.audit.append("message.sent", None, row["ask"], {"refused": reason["code"]}, now_ms=desk.clock())
+    desk.event("changed", f"changed:{row['ask']}:{desk.clock()}", through_quiet=False)
+
+
+def _unlink(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
 
 
 def _out_path(desk: Desk, cur: int) -> str:

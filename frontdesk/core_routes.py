@@ -214,10 +214,8 @@ def owner_router(desk: Desk) -> Router:
         for x in rows:
             lc = desk.load_card(x["id"])
             if lc is None:                     # decided or closed: its question and card are gone (§7.6)
-                d = desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", x["id"])
-                items.append({"card": None, "ask": x["id"], "state": x["state"],
-                              "decided": {"state": d["state"], "slot_at": d["slot_at"],
-                                          "line": w.get(f"decided.{d['state']}", "")} if d else None})
+                d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", x["id"])
+                items.append({"card": None, "ask": x["id"], "state": x["state"], "decided": _decided(w, d)})
                 continue
             card, sig, sha = lc
             if state == "open" and x["collapsed"] and card["ready_reason"] in ("hold", "over_budget"):
@@ -228,7 +226,7 @@ def owner_router(desk: Desk) -> Router:
                 if c["count"] > 1:
                     continue
             chk = D.check_get(desk, x["id"])
-            d = desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", x["id"])
+            d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", x["id"])
             prev = desk.db.one("SELECT id FROM asks WHERE person=? AND received_at < ? AND state='decided' "
                                "ORDER BY received_at DESC LIMIT 1", x["person"], x["received_at"])
             items.append({"card": {"obj": card, "sig": sig, "by": "desk-core"}, "card_sha256": sha,
@@ -237,8 +235,7 @@ def owner_router(desk: Desk) -> Router:
                                                                          "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
                           "learned": S.learned(desk, card),
-                          "decided": {"state": d["state"], "slot_at": d["slot_at"],
-                                      "line": w.get(f"decided.{d['state']}", "")} if d else None})
+                          "decided": _decided(w, d)})
         for c in collapsed.values():
             c["line"] = PL.counted(w, "collapsed.line", c["count"] - 1)
         return 200, page(desk, "asks", {"banner": None, "cards": items,
@@ -658,6 +655,18 @@ class PeerCtx:
         d = os.path.join(self._desk.open_dir, "peers")
         os.makedirs(d, mode=0o700, exist_ok=True)
         return d
+
+
+def _decided(w: dict, d) -> dict | None:
+    """An ask's decision for the Asks list: its state, slot and line; a refused one (a peer answer that will not go)
+    with the reason it was given."""
+    if d is None:
+        return None
+    line = w.get(f"decided.{d['state']}", "")
+    if d["state"] == "refused":
+        reason = (json.loads(d["payload"] or "{}").get("refused") or {})
+        line = line.replace("{reason}", reason.get("detail") or reason.get("code") or "")
+    return {"state": d["state"], "slot_at": d["slot_at"], "line": line}
 
 
 def mount_peers(router: Router, desk: Desk, module) -> int:

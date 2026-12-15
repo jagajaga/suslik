@@ -257,7 +257,7 @@ def test_a_peer_answer_is_handed_over_with_every_desk_lock_let_go(kit):
 @pytest.mark.parametrize("crash", ["before_the_hand_off", "after_the_module_took_it"])
 def test_a_crash_between_the_decision_and_the_hand_off_sends_the_answer_once(kit, monkeypatch, crash):
     """The decision and its peer_out row are one write; the hand-off follows. A crash before it, or after the module
-    took the answer but before desk-core marked it, leaves the row queued: the next tick hands it over again with the
+    took the answer but before desk-core marked it, leaves the row queued: a later tick hands it over again with the
     same decision commitment, and the module, keyed by it, takes the answer once."""
     import core_decide as D
     import core_sched
@@ -271,11 +271,173 @@ def test_a_crash_between_the_decision_and_the_hand_off_sends_the_answer_once(kit
     assert kit.desk.db.one("SELECT done FROM peer_out")["done"] == 0
     monkeypatch.undo()
     core_sched.tick(kit.desk)
+    kit.clock.t += 30_000                                # a crash looks like a failure for now: after its wait
+    core_sched.tick(kit.desk)
+    kit.clock.t += 60_000
     core_sched.tick(kit.desk)
     assert len(mod.sent) == 1 and len(set(mod.calls)) == 1, mod.calls
     assert len(mod.calls) == (1 if crash == "before_the_hand_off" else 2)
     assert kit.desk.db.one("SELECT done FROM peer_out")["done"] == 1
     assert kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", ask)["slot_at"] == NOW + 60_000
+
+
+class RefusingPeers(OncePeers):
+    """The peers module answering with `errors` in turn (an HttpError, or None for taking the answer)."""
+
+    def __init__(self, errors):
+        super().__init__()
+        self.errors = list(errors)
+
+    def send_answer(self, ctx, item):
+        self.calls.append(item["decision"]["C"])
+        e = self.errors.pop(0) if self.errors else None
+        if e is not None:
+            raise e
+        self.calls.pop()
+        return super().send_answer(ctx, item)
+
+
+def test_a_final_refusal_of_a_peer_answer_is_tried_once_and_shown(kit):
+    """The peers module refuses for good (403: the ask was answered or closed): the hand-off is not tried again, the
+    decision is `refused` and the closed ask's line gives the module's reason; nothing counts as released."""
+    import core_sched
+    from fdhttp import HttpError
+    peer, ask, card, sha = _group_card(kit)
+    mod = RefusingPeers([HttpError(403, "closed", "that ask was answered or closed")])
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    (s, out), _ = kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert s == 200, out
+    for _ in range(3):
+        kit.clock.t += 2 * 60 * 60_000
+        core_sched.tick(kit.desk)
+    assert len(mod.calls) == 1 and mod.sent == [], mod.calls
+    row = kit.desk.db.one("SELECT done, outcome, reason FROM peer_out")
+    assert (row["done"], row["outcome"], json.loads(row["reason"])["code"]) == (1, "refused", "closed")
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "refused"
+    assert kit.desk.db.q("SELECT 1 FROM released WHERE ask_id=?", ask) == []
+    s, page = kit.call("GET", "/v1/asks", query={"state": "closed"})
+    (item,) = [c for c in page["cards"] if c["ask"] == ask]
+    assert item["decided"]["state"] == "refused"
+    assert item["decided"]["line"] == "Not sent: that ask was answered or closed", item
+
+
+def test_a_peer_answer_that_fails_for_now_is_tried_again_later_and_goes(kit):
+    """Unreachable, then a 502: tried again after 30 s, then after a minute (never sooner, never on every tick),
+    and taken on the third try; the decision stays queued throughout and gets the module's send_at."""
+    import core_sched
+    from fdhttp import HttpError
+    peer, ask, card, sha = _group_card(kit)
+    mod = RefusingPeers([HttpError(503, "unreachable", "OSError"), HttpError(502, "federation", "")])
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    (s, out), _ = kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert s == 200 and len(mod.calls) == 1, (out, mod.calls)
+    core_sched.tick(kit.desk)
+    kit.clock.t += 29_000
+    core_sched.tick(kit.desk)
+    assert len(mod.calls) == 1                              # within its first wait: not again
+    kit.clock.t += 1_000
+    core_sched.tick(kit.desk)
+    assert len(mod.calls) == 2
+    kit.clock.t += 59_000
+    core_sched.tick(kit.desk)
+    assert len(mod.calls) == 2                              # the wait doubled
+    kit.clock.t += 1_000
+    core_sched.tick(kit.desk)
+    assert len(mod.calls) == 3 and len(mod.sent) == 1, mod.calls
+    assert kit.desk.db.one("SELECT done, outcome FROM peer_out")[:] == (1, "sent")
+    d = kit.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", ask)
+    assert (d["state"], d["slot_at"]) == ("queued", NOW + 60_000)
+
+
+def test_a_peer_unreachable_for_the_answers_whole_life_is_given_up(kit):
+    """A peer down for good: the waits grow to an hour and stop there, and once the answer's 24 hours are over the
+    hand-off is given up as `unreachable`, shown like any refusal."""
+    import core_sched
+    from fdhttp import HttpError
+    peer, ask, card, sha = _group_card(kit)
+    mod = RefusingPeers([HttpError(503, "unreachable", "OSError")] * 1000)
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    for _ in range(26 * 60):                               # a tick a minute for 26 hours
+        kit.clock.t += 60_000
+        core_sched.tick(kit.desk)
+    assert 20 < len(mod.calls) < 40, len(mod.calls)       # 30 s doubling to an hour: about 30 tries in 24 hours
+    row = kit.desk.db.one("SELECT outcome, reason FROM peer_out")
+    assert (row["outcome"], json.loads(row["reason"])["code"]) == ("refused", "unreachable")
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "refused"
+
+
+@pytest.mark.parametrize("change", ["stop_all", "peer_revoked", "day_over"])
+def test_a_later_hand_off_checks_stop_revocation_and_age_first(kit, change):
+    """A hand-off left for a later tick is checked again first, as the senders check a queued link answer: with Stop
+    all release on, the peer revoked, or the answer's 24 hours over, it is refused for good with that reason and the
+    module is not called again."""
+    import core_sched
+    from fdhttp import HttpError
+    peer, ask, card, sha = _group_card(kit)
+    mod = RefusingPeers([HttpError(503, "unreachable", "OSError")])
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert len(mod.calls) == 1
+    if change == "stop_all":
+        kit.owner.commit("release", "stop.all", "stop", {"on": True})
+    elif change == "peer_revoked":
+        kit.owner.commit("askers", "asker.revoke", PEER_ASKER, {"asker": PEER_ASKER})
+    kit.clock.t += 25 * 60 * 60_000 if change == "day_over" else 30_000
+    core_sched.tick(kit.desk)
+    assert len(mod.calls) == 1 and mod.sent == [], mod.calls
+    want = {"stop_all": "stopped", "peer_revoked": "recipient", "day_over": "unreachable"}[change]
+    row = kit.desk.db.one("SELECT outcome, reason FROM peer_out")
+    assert (row["outcome"], json.loads(row["reason"])["code"]) == ("refused", want)
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "refused"
+
+
+def test_a_peer_answer_whose_file_is_gone_is_refused_as_lost(kit, monkeypatch):
+    """desk-open is not backed up: after a restore a queued peer answer's item may be gone. It is refused as `lost`,
+    shown like any refusal, never marked done as if handed over."""
+    import core_decide as D
+    import core_sched
+    peer, ask, card, sha = _group_card(kit)
+    mod = OncePeers()
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    monkeypatch.setattr(D, "send_peer_answers", lambda desk: 0)
+    kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    monkeypatch.undo()
+    (path,) = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(kit.desk.open_dir, "peer-out")) for f in fs]
+    os.unlink(path)
+    core_sched.tick(kit.desk)
+    assert mod.calls == []
+    row = kit.desk.db.one("SELECT done, outcome, reason FROM peer_out")
+    assert (row["done"], row["outcome"], json.loads(row["reason"])["code"]) == (1, "refused", "lost")
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "refused"
+
+
+def test_a_hung_peers_module_does_not_hold_up_the_desk(kit, monkeypatch):
+    """A module that does not answer (federation slow or down) is given PEER_HANDOFF_S: the decision and the tick go
+    on, the hand-off counts as failed for now, and a later try, once the module answers, hands the answer over once."""
+    import threading
+    import time
+    import core_decide as D
+    import core_sched
+    peer, ask, card, sha = _group_card(kit)
+    release = threading.Event()
+
+    class HungPeers(OncePeers):
+        def send_answer(self, ctx, item):
+            release.wait(10)
+            return super().send_answer(ctx, item)
+    mod = HungPeers()
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    monkeypatch.setattr(D, "PEER_HANDOFF_S", 0.3)
+    t0 = time.monotonic()
+    (s, out), _ = kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    assert time.monotonic() - t0 < 5
+    assert kit.desk.db.one("SELECT done, tries FROM peer_out")[:] == (0, 1)
+    release.set()
+    kit.clock.t += 30_000
+    core_sched.tick(kit.desk)
+    assert len(mod.sent) == 1 and kit.desk.db.one("SELECT outcome FROM peer_out")["outcome"] == "sent"
 
 
 def test_a_group_card_takes_the_owners_words_only(kit):
