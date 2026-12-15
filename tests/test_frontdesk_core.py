@@ -604,7 +604,8 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     keys = set(re.findall(r"`([a-zA-Z][\w.]*)`", block)) - {"Words"}
     assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
             "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
-            "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey"} <= keys
+            "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey",
+            "reinvited"} <= keys
 
     def base(w):                                                   # a counted word is listed by its bare key
         return {k.split("#")[0] for k in w}

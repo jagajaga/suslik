@@ -975,7 +975,8 @@ reads come from the cache).
   `willSendOnline`, `decideAgain`, `askChanged`, `expiresTomorrow`, `answerSeenOn` ("{person} sees 'No answer' on
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
-  `reinviteAll`, `circle`, `noCircle`, `members`, `policy`, `whatTheyCanAsk`, `whereFrom`, `presets`, `urgent`,
+  `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
+  `circle`, `noCircle`, `members`, `policy`, `whatTheyCanAsk`, `whereFrom`, `presets`, `urgent`,
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `tripLeadDays`, `askerHost`,
