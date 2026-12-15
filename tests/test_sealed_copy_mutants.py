@@ -21,6 +21,8 @@ import pytest
 SCRATCH_URI = os.environ.get("PEOPLE_GRAPH_TEST_BOLT")
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ["graph-tools", "config", "scripts", "openclaw/skills", "tests/fixtures", "connectors"]
+COPIED = ("graph-tools/sealed_copy.py", "graph-tools/server.py", "graph-tools/profiles.py", "graph-tools/engine.py",
+          "graph-tools/graphs_api.py", "scripts/experimental.py")   # what it breaks, for the planner (MUTANT_TARGETS)
 TESTS = ["conftest.py", "test_sealed_copy_routes.py", "test_sealed_copy.py", "test_experimental.py",
          "test_graphtools_graphs_api.py", "test_graphtools_network.py"]
 
