@@ -47,6 +47,7 @@ except ImportError:                                       # standalone (this mod
 
 FP_RE = re.compile(r"[0-9a-f]{64}")
 ID_RE = re.compile(r"[0-9a-f]{32}")
+C_RE = re.compile(r"[0-9a-f]{64}")                        # a decision's commitment (proto.commitment, hex)
 CARD_RE = re.compile(r"[a-z0-9._:-]{1,120}")
 ASK_MAX = 1000
 POLL_WAIT_S = 20
@@ -124,6 +125,8 @@ class Store:
             CREATE TABLE IF NOT EXISTS outgoing (id TEXT PRIMARY KEY, peer TEXT NOT NULL, person TEXT, sent_at INTEGER NOT NULL,
               send_at INTEGER, state TEXT NOT NULL, answered_at INTEGER);
             CREATE TABLE IF NOT EXISTS cursor (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS answers (c TEXT PRIMARY KEY, frame TEXT NOT NULL, taken INTEGER NOT NULL,
+              send_at INTEGER, at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS open.words (id TEXT PRIMARY KEY, text TEXT NOT NULL, lang TEXT, answer TEXT,
               at INTEGER NOT NULL);
         """)
@@ -148,6 +151,7 @@ class Store:
     def expire(self, now_ms: int) -> None:
         self.x("DELETE FROM open.words WHERE at < ?", now_ms - OPEN_KEEP_MS)
         self.x("DELETE FROM inbound WHERE at < ?", now_ms - OPEN_KEEP_MS)
+        self.x("DELETE FROM answers WHERE at < ?", now_ms - OPEN_KEEP_MS)
 
 
 _STORES: dict[tuple[str, str], Store] = {}
@@ -410,12 +414,24 @@ ROUTES = [(m, p, _started(f)) for m, p, f in (
 
 # ---------------------------------------------------------------------------------------------------- answers out
 
+_ANSWERING = threading.Lock()
+
+
 def send_answer(ctx, item: dict) -> dict:
     """desk-core's outbound item for a decision on a channel "group" ask (PROTOCOL.md §10): the owner's own words go
     to the peer that asked, co-signed by fed-signer after its own checks. Templates are refused until fed-signer
-    renders them."""
+    renders them.
+
+    desk-core hands an answer over again after a crash or a raised error (core_routes.mount_peers): it is taken once
+    per decision commitment C, and a repeat is answered as the first was. A hand-off whose reply was lost (federation
+    unreachable mid-call, a crash) goes again as the same frame id; federation answers an ask once, so its refusal
+    then means the first went, and nothing more leaves. Federation's own answer (a refusal, a hold) takes nothing:
+    the repeat asks afresh."""
     if not isinstance(item, dict) or item.get("type") != "answer" or not isinstance(item.get("decision"), dict):
         raise HttpError(400, "bad_item", "an answer item")
+    c = item["decision"].get("C")
+    if not isinstance(c, str) or not C_RE.fullmatch(c):
+        raise HttpError(400, "bad_item", "the decision names no commitment")
     sender = (item["decision"].get("sender") or {}).get("leaf") or {}
     if sender.get("kind") == "template":
         raise HttpError(409, "template_to_peer", "a Suslik gets the owner's own words only; templates come later")
@@ -425,11 +441,31 @@ def send_answer(ctx, item: dict) -> dict:
     if not isinstance(text, str) or not text:
         raise HttpError(400, "bad_item", "the decision carries no body")
     ask_id = item.get("ask")
-    row = store(ctx).rows("SELECT peer FROM inbound WHERE id = ?", ask_id) if isinstance(ask_id, str) else []
+    s = store(ctx)
+    row = s.rows("SELECT peer FROM inbound WHERE id = ?", ask_id) if isinstance(ask_id, str) else []
     if not row:
         raise HttpError(404, "no_peer_ask", "no ask from a Suslik with that id")
-    out = _call("POST", "/v1/send", {"peer": row[0]["peer"], "decision": item["decision"], "verdict": item.get("verdict"),
-                                     "frame": {"type": "answer", "re": ask_id, "body": {"text": text}}})
+    with _ANSWERING:                                      # one hand-off at a time: a repeat waits for the first
+        done = s.rows("SELECT frame, taken, send_at FROM answers WHERE c = ?", c)
+        if done and done[0]["taken"]:
+            return {"id": done[0]["frame"], "send_at": done[0]["send_at"]}
+        lost = bool(done)                                 # tried before, and its outcome never came back
+        frame_id = done[0]["frame"] if lost else os.urandom(16).hex()
+        if not lost:
+            s.x("INSERT INTO answers (c, frame, taken, send_at, at) VALUES (?, ?, 0, NULL, ?)", c, frame_id, _now_ms())
+        try:
+            out = _call("POST", "/v1/send", {"peer": row[0]["peer"], "decision": item["decision"],
+                                             "verdict": item.get("verdict"),
+                                             "frame": {"type": "answer", "id": frame_id, "re": ask_id,
+                                                       "body": {"text": text}}})
+        except HttpError as e:
+            if lost and e.status == 403:                  # federation answered that ask already: the first went
+                s.x("UPDATE answers SET taken = 1 WHERE c = ?", c)
+                return {"id": frame_id, "send_at": None}
+            if e.code != "unreachable":                   # federation's own answer: nothing was queued
+                s.x("DELETE FROM answers WHERE c = ?", c)
+            raise
+        s.x("UPDATE answers SET taken = 1, frame = ?, send_at = ? WHERE c = ?", out["id"], out.get("send_at"), c)
     ctx.audit("peer.answer.sent", person=(binding(ctx, row[0]["peer"]) or (None, None))[1], ask=ask_id)
     return {"id": out["id"], "send_at": out.get("send_at")}
 

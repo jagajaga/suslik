@@ -24,6 +24,7 @@ class FakeFed:
 
     def __init__(self):
         self.calls, self.down, self.inbox, self.acked = [], False, [], 0
+        self.answered, self.frames = set(), []           # federation's open_asks.answered, and the frames it queued
         self.peers = [{"fp": A, "blocked": False}]
 
     def call(self, method, path, body=None, timeout=30):
@@ -37,7 +38,14 @@ class FakeFed:
         if path == "/v1/peers":
             return {"self": {"fp": B}, "peers": [dict(p) for p in self.peers]}
         if path == "/v1/send":
-            return {"id": body["frame"].get("re") and "f" * 32 or ASK_ID, "send_at": 5}
+            f = body["frame"]
+            if f.get("type") != "answer":
+                return {"id": ASK_ID, "send_at": 5}
+            if f["re"] in self.answered:                 # federation answers an ask once (service.rs send)
+                raise peers.FedError(403, {"error": "refused", "detail": "that ask was answered or closed"})
+            self.answered.add(f["re"])
+            self.frames.append(f)
+            return {"id": f.get("id") or "f" * 32, "send_at": 5}
         if path.startswith("/v1/receive"):
             after = int(path.split("after=")[1].split("&")[0])
             return {"items": [i for i in self.inbox if i["seq"] > after]}
@@ -325,10 +333,13 @@ def test_answers_update_asked_by_me_and_only_for_our_asks(fed, ctx):
     assert [a[0] for a in ctx.audits].count("peer.answer") == 1
 
 
-def _answer_item(kind="owner", ask=ASK_ID, do="send"):
+C1, C2 = "c" * 64, "d" * 64     # two decisions' commitments (item.decision.C)
+
+
+def _answer_item(kind="owner", ask=ASK_ID, do="send", c=C1):
     sender = {"t": "decision.sender", "kind": kind, "do": do, "body": {"text": "Thursday after five"}}
-    return {"type": "answer", "ask": ask, "decision": {"env": {}, "page": {}, "sender": {"leaf": sender}, "sig": ""},
-            "verdict": {"obj": {}}}
+    return {"type": "answer", "ask": ask, "decision": {"C": c, "env": {}, "page": {}, "sender": {"leaf": sender},
+                                                       "sig": ""}, "verdict": {"obj": {}}}
 
 
 def test_send_answer_refuses_templates_and_unknown_asks(fed, ctx):
@@ -346,7 +357,8 @@ def test_send_answer_goes_to_the_peer_that_asked(fed, ctx):
     out = peers.send_answer(ctx, _answer_item())
     _, path, sent = fed.calls[-1]
     assert path == "/v1/send" and sent["peer"] == A and out["send_at"] == 5
-    assert sent["frame"] == {"type": "answer", "re": ASK_ID, "body": {"text": "Thursday after five"}}
+    assert sent["frame"] == {"type": "answer", "id": out["id"], "re": ASK_ID, "body": {"text": "Thursday after five"}}
+    assert peers.ID_RE.fullmatch(out["id"])
     assert sent["decision"]["sender"]["leaf"]["kind"] == "owner" and sent["verdict"] == {"obj": {}}
 
 
@@ -370,6 +382,65 @@ def test_a_suspended_askers_answer_is_a_retryable_409_and_nothing_is_recorded(fe
     assert len(ctx.audits) == audited
     monkeypatch.setattr(fed, "call", real)
     assert peers.send_answer(ctx, _answer_item())["send_at"] == 5      # lifted: the same item goes
+
+
+# desk-core hands an answer over outside its locks, and again after a crash or a raised error (core_routes.mount_peers):
+# the module takes it once per decision commitment C, and answers a repeat as it answered the first.
+def test_a_repeat_of_a_decision_is_taken_once_and_answered_as_the_first(fed, ctx):
+    fed.inbox = [_item(1, {"type": "ask", "id": ASK_ID, "body": {"text": "Free?"}})]
+    peers.poll_once(ctx)
+    first = peers.send_answer(ctx, _answer_item())
+    assert peers.send_answer(ctx, _answer_item()) == first == {"id": first["id"], "send_at": 5}
+    assert fed.paths().count("/v1/send") == 1 and len(fed.frames) == 1
+    assert [a[0] for a in ctx.audits].count("peer.answer.sent") == 1
+    with pytest.raises(peers.HttpError) as e:       # another decision on the same ask: federation's own rule holds
+        peers.send_answer(ctx, _answer_item(c=C2))
+    assert e.value.status == 403 and len(fed.frames) == 1
+
+
+def test_a_hand_off_whose_outcome_was_lost_is_not_sent_again(fed, ctx, monkeypatch):
+    # federation queued the answer, but its reply never came back (a timeout, a crash): the repeat goes as the same
+    # frame, federation says that ask is answered, and the module takes that as the first hand-off's
+    fed.inbox = [_item(1, {"type": "ask", "id": ASK_ID, "body": {"text": "Free?"}})]
+    peers.poll_once(ctx)
+    real = fed.call
+
+    def lost(method, path, body=None, timeout=30):
+        real(method, path, body, timeout)
+        raise peers.FedError(503, {"error": "unreachable", "detail": "TimeoutError"})
+
+    monkeypatch.setattr(fed, "call", lost)
+    with pytest.raises(peers.HttpError) as e:
+        peers.send_answer(ctx, _answer_item())
+    assert e.value.status == 503
+    monkeypatch.setattr(fed, "call", real)
+    out = peers.send_answer(ctx, _answer_item())
+    assert out == {"id": fed.frames[0]["id"], "send_at": None} and len(fed.frames) == 1
+    sends = [b for _, p, b in fed.calls if p == "/v1/send"]
+    assert len(sends) == 2 and sends[0]["frame"] == sends[1]["frame"]      # the repeat named the same frame
+    assert peers.send_answer(ctx, _answer_item()) == out and fed.paths().count("/v1/send") == 2
+
+
+def test_a_refused_hand_off_is_never_taken_for_a_sent_one(fed, ctx, monkeypatch):
+    # federation's own answer (the ask closed, the peer revoked) is the outcome: a repeat asks again and is refused
+    # again, never reported as sent
+    fed.inbox = [_item(1, {"type": "ask", "id": ASK_ID, "body": {"text": "Free?"}})]
+    peers.poll_once(ctx)
+    fed.answered.add(ASK_ID)
+    for _ in range(2):
+        with pytest.raises(peers.HttpError) as e:
+            peers.send_answer(ctx, _answer_item())
+        assert e.value.status == 403
+    assert fed.paths().count("/v1/send") == 2 and fed.frames == []
+
+
+@pytest.mark.parametrize("c", [None, "", "C" * 64, "c" * 63, 7])
+def test_an_answer_names_its_decisions_commitment(fed, ctx, c):
+    fed.inbox = [_item(1, {"type": "ask", "id": ASK_ID, "body": {"text": "Free?"}})]
+    peers.poll_once(ctx)
+    with pytest.raises(peers.HttpError) as e:
+        peers.send_answer(ctx, _answer_item(c=c))
+    assert (e.value.status, e.value.code) == (400, "bad_item") and fed.frames == []
 
 
 def test_the_client_maps_federation_errors():

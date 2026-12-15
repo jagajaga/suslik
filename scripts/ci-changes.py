@@ -283,7 +283,7 @@ MUTANT_TARGETS = {
         "openclaw/skills/people-registry/", "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
         "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_peers.py", "tests/test_frontdesk_core_review.py",
         "tests/test_frontdesk_entrypoints.py", "tests/test_frontdesk_approver_rules.py",
-        "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py"),
+        "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py", "tests/test_frontdesk_peers.py"),
     # not a harness: every mutant's text, read in place where each harness copies it from
     "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/"),
 }

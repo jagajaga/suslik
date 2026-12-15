@@ -18,6 +18,7 @@ CORE, PEERS, GEN, LLM = ("test_frontdesk_core.py", "test_frontdesk_core_peers.py
 REVIEW = "test_frontdesk_core_review.py"           # imports the core and peers tests' helpers: copied with the kits
 ENTRY = "test_frontdesk_entrypoints.py"           # desk-core, desk-llm and the proxy's entry points
 RULES = "test_frontdesk_approver_rules.py"         # the approvers chain's 72-hour rules (chains.approver_rule)
+FED = "test_frontdesk_peers.py"                    # frontdesk/peers.py, the federation module, against a fake
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS)
 # what copy_tree copies, for the planner (scripts/ci-changes.py MUTANT_TARGETS); the kits and tests come from tests/
 COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
@@ -829,6 +830,19 @@ MUTANTS = [
     ("a group decision may name any roots", "core_decide.py",
      '        want["members"] = [(desk.read_open(ask_id) or {}).get("peer")]',
      '        want["members"] = sl["to"]["members"]', PEERS, "peers_module"),
+    # the federation module takes an answer once per decision commitment (core_routes.mount_peers)
+    ("a repeated answer is handed to federation again", "peers.py",
+     '        if done and done[0]["taken"]:\n', "        if False:\n", FED, "taken_once"),
+    ("a lost hand-off's repeat is refused like a new one", "peers.py",
+     "            if lost and e.status == 403:", "            if False:", FED, "outcome_was_lost"),
+    ("a hand-off federation refused counts as tried", "peers.py",
+     '                s.x("DELETE FROM answers WHERE c = ?", c)\n', "                pass\n", FED,
+     "suspended or never_taken"),
+    ("a lost hand-off goes again as a new frame", "peers.py",
+     'frame_id = done[0]["frame"] if lost else os.urandom(16).hex()', "frame_id = os.urandom(16).hex()", FED,
+     "outcome_was_lost"),
+    ("an answer needs no decision commitment", "peers.py",
+     "    if not isinstance(c, str) or not C_RE.fullmatch(c):", "    if False:", FED, "commitment"),
     ("a decided ask's text goes at once", "core_decide.py", "    if group:\n        desk.drop_open(ask_id)\n",
      "    desk.drop_open(ask_id)\n", REVIEW, "undo"),
     ("a batch carries a change leaf", "core_decide.py", "    if checked[\"changes\"] and not one:",
