@@ -281,6 +281,11 @@ MUTANT_TARGETS = {
     "tests/test_extension_mutants.py": ("scripts/", "connectors/", "config/", "suslik/src/", "suslik/connectors/",
                                         "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
                                         "tests/fixtures/instance.env", "tests/extension_guards.py"),
+    # the owner's exception to the shrink-only tables: what test_extension_mutants.py reads, and that file itself
+    "tests/test_extension_shrink_mutants.py": ("scripts/", "connectors/", "config/", "suslik/src/", "suslik/connectors/",
+                                               "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
+                                               "tests/fixtures/instance.env", "tests/extension_guards.py",
+                                               "tests/test_extension_mutants.py"),
     "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
     "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
@@ -297,7 +302,8 @@ MUTANT_TARGETS = {
         "tests/test_frontdesk_entrypoints.py", "tests/test_frontdesk_approver_rules.py",
         "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py"),
     # not a harness: every mutant's text, read in place where each harness copies it from
-    "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/"),
+    "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/",
+                                     "tests/extension_guards.py"),
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier

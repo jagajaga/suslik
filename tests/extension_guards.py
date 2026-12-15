@@ -87,8 +87,9 @@ ALWAYS_ON_TABLE = "ALWAYS_ON"
 MANIFEST = "config/jobs.toml"
 COMPOSE = "stack/compose.yml"
 STACK_INIT = "scripts/stack-init.py"
-# shrink_only's one sanctioned growth, approved by the owner: exact names only, each with its reason. Nothing else may
-# be added to installer.MODULES, jobs.toml's job names or stack/compose.yml's profiles. NEEDS OWNER APPROVAL.
+# shrink_only's one sanctioned growth, the platform exception the owner approved for circles and federation
+# (2026-12-15): exact names only, each with its reason. Nothing else may be added to installer.MODULES, jobs.toml's job
+# names or stack/compose.yml's profiles (tests/test_extension_shrink_mutants.py widens this and must be caught).
 SHRINK_ONLY_ALLOWED: dict[str, dict[str, str]] = {
     MODULES_TABLE: {
         "circles": "docs/CIRCLES.md §13 (Modules): phases 2 and 3, the front desk; platform services on networks of "

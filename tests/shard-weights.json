@@ -24,6 +24,7 @@
 "tests/test_dockerproxy.py": 3.1,
 "tests/test_extension_api.py": 6.5,
 "tests/test_extension_mutants.py": 42.5,
+"tests/test_extension_shrink_mutants.py": 79.0,
 "tests/test_extension_registry.py": 4.5,
 "tests/test_extension_standard.py": 5.9,
 "tests/test_feeder_lanes.py": 4.4,
