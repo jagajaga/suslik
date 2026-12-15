@@ -27,6 +27,7 @@ def tick(desk: Desk) -> None:
     _expire(desk, now)
     desk.refresh_flags()
     drop_sent(desk, now)
+    D.send_peer_answers(desk)                         # a peer answer a crash or a failed hand-off left queued
     collect_cosigns(desk, now)
     for c in desk.db.q("SELECT * FROM checks WHERE state='checking'"):    # the owner body leaves check-in/ at once
         D._collect_verdict(desk, c["ask"], c)

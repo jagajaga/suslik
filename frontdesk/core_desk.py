@@ -79,6 +79,7 @@ class Desk:
         self._st, self._st_key = None, None
         self._lock = threading.RLock()
         self._person_locks, self._person_locks_guard = {}, threading.Lock()
+        self._peer_out_lock = threading.Lock()              # one hand-off to the peers module at a time
         self._wake = threading.Condition()
         self.canonical = _try_import("canonical")
         self.peers = None                                   # a mounted federation module (core_routes.mount_peers)

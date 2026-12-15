@@ -188,6 +188,96 @@ def test_a_group_decision_goes_to_the_peers_module_not_desk_gate(kit):
     assert kit.desk.db.one("SELECT count(*) n FROM outbound")["n"] == before      # nothing for desk-gate
 
 
+def _group_card(kit):
+    """A verified peer's ask, processed into a card the owner can answer in his own words."""
+    peer = Peer()
+    ours = bind(kit, peer)
+    verify(kit, peer)
+    f = peer.frame(ours)
+    PeerCtx(kit.desk).inbound_peer(f["id"], peer.fp, GROUP, f, NOW, peer.pub)
+    kit.desk.process_pending()
+    card, sha = kit.card(f["id"])
+    return peer, f["id"], card, sha
+
+
+class OncePeers(FakePeers):
+    """A peers module as the hand-off asks: it takes an answer once per decision commitment C and answers a repeat
+    as it answered the first. `crash_after_take` raises once after taking one, as a crash before desk-core marks it."""
+
+    def __init__(self, crash_after_take=False):
+        super().__init__()
+        self.calls, self.taken, self.crash = [], {}, crash_after_take
+
+    def send_answer(self, ctx, item):
+        c = item["decision"]["C"]
+        self.calls.append(c)
+        if c not in self.taken:
+            self.sent.append(item)
+            self.taken[c] = {"id": f"m{len(self.taken) + 1}", "send_at": NOW + 60_000}
+        if self.crash:
+            self.crash = False
+            raise RuntimeError("desk-core stopped before it marked the hand-off")
+        return self.taken[c]
+
+
+def test_a_peer_answer_is_handed_over_with_every_desk_lock_let_go(kit):
+    """The peers module may be slow or call back into desk-core: by the time it is called, the decision is written and
+    queued and no lock of desk-core's is held, so another thread takes the person's lock and the write lock and a
+    change from the owner goes through while the hand-off is still under way."""
+    import threading
+    peer, ask, card, sha = _group_card(kit)
+    seen = {}
+
+    class SlowPeers(OncePeers):
+        def send_answer(self, ctx, item):
+            seen["state"] = kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"]
+
+            def other():
+                pl, wl = kit.desk.person_lock(kit.person), kit.desk._lock
+                seen["person_lock"] = pl.acquire(timeout=2)
+                seen["write_lock"] = wl.acquire(timeout=2)
+                for lk, got in ((wl, seen["write_lock"]), (pl, seen["person_lock"])):
+                    if got:
+                        lk.release()
+                seen["write"] = kit.call("POST", "/v1/circles/changes", kit.signed([
+                    ("changes", "settings.set", "settings:tone", {"key": "tone", "value": "warm"})]))[0]
+            t = threading.Thread(target=other)
+            t.start()
+            t.join(10)
+            return super().send_answer(ctx, item)
+    mod = SlowPeers()
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    (s, out), _ = kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    assert seen == {"state": "queued", "person_lock": True, "write_lock": True, "write": 200}, seen
+    assert len(mod.sent) == 1 and out["results"][0]["slot_at"] == NOW + 60_000
+    assert kit.desk.db.one("SELECT done FROM peer_out")["done"] == 1
+
+
+@pytest.mark.parametrize("crash", ["before_the_hand_off", "after_the_module_took_it"])
+def test_a_crash_between_the_decision_and_the_hand_off_sends_the_answer_once(kit, monkeypatch, crash):
+    """The decision and its peer_out row are one write; the hand-off follows. A crash before it, or after the module
+    took the answer but before desk-core marked it, leaves the row queued: the next tick hands it over again with the
+    same decision commitment, and the module, keyed by it, takes the answer once."""
+    import core_decide as D
+    import core_sched
+    peer, ask, card, sha = _group_card(kit)
+    mod = OncePeers(crash_after_take=crash == "after_the_module_took_it")
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    if crash == "before_the_hand_off":
+        monkeypatch.setattr(D, "send_peer_answers", lambda desk: 0)
+    (s, out), _ = kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    assert kit.desk.db.one("SELECT done FROM peer_out")["done"] == 0
+    monkeypatch.undo()
+    core_sched.tick(kit.desk)
+    core_sched.tick(kit.desk)
+    assert len(mod.sent) == 1 and len(set(mod.calls)) == 1, mod.calls
+    assert len(mod.calls) == (1 if crash == "before_the_hand_off" else 2)
+    assert kit.desk.db.one("SELECT done FROM peer_out")["done"] == 1
+    assert kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", ask)["slot_at"] == NOW + 60_000
+
+
 def test_a_group_card_takes_the_owners_words_only(kit):
     peer = Peer()
     ours = bind(kit, peer)

@@ -403,6 +403,19 @@ MUTANTS = [
     ("an ask is found held without its person's lock", "core_desk.py",
      '        with self.person_lock(r["person"]):\n            held = self._budget_or_probe(r, v)',
      '        if True:\n            held = self._budget_or_probe(r, v)', REVIEW, "lifted_while"),
+    ("a peer's answer is handed to the peers module under the person's lock", "core_decide.py",
+     '    if group:\n        desk.drop_open(ask_id)\n',
+     '    if group:\n        send_peer_answers(desk)\n        desk.drop_open(ask_id)\n', PEERS, "every_desk_lock"),
+    ("a peer_out row is marked done before the peers module took it", "core_decide.py",
+     '                try:\n                    out = desk.peers.send_answer(PeerCtx(desk), item)\n'
+     '                except Exception:              # noqa: BLE001 - the module\'s failure: left for the next tick\n'
+     '                    continue\n',
+     '                try:\n                    out = desk.peers.send_answer(PeerCtx(desk), item)\n'
+     '                except Exception:              # noqa: BLE001 - the module\'s failure: left for the next tick\n'
+     '                    out = None\n', PEERS, "sends_the_answer_once"),
+    ("the scheduler never hands a left peer answer over", "core_sched.py",
+     '    D.send_peer_answers(desk)                         # a peer answer', '    (desk)                         # a peer answer',
+     PEERS, "sends_the_answer_once"),
     ("a hold is lifted without its person's lock", "core_decide.py",
      '    with desk.person_lock(r["person"]):              # never between a decision\'s checks and its writes\n'
      '        desk.db.x("DELETE FROM holds',

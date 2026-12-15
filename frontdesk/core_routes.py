@@ -662,7 +662,11 @@ class PeerCtx:
 
 def mount_peers(router: Router, desk: Desk, module) -> int:
     """Mount `module.ROUTES`, a list of (method, path, handler(ctx, request_json) -> (status, json)), on the owner
-    listener. Paths are under /v1/peers or /v1/asks/outgoing; anything else is refused at mount time."""
+    listener. Paths are under /v1/peers or /v1/asks/outgoing; anything else is refused at mount time.
+
+    desk-core hands a peer's answer over with `module.send_answer(ctx, item) -> {id, send_at}`, never under a lock
+    of its own (core_decide.send_peer_answers), and again after a crash or a raised error: the module takes an answer
+    once per `item["decision"]["C"]` and answers a repeat as it answered the first."""
     ctx = PeerCtx(desk)
     n = 0
     for method, path, handler in getattr(module, "ROUTES", []):

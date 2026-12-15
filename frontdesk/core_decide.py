@@ -104,6 +104,13 @@ def decide(desk: Desk, signed: dict) -> dict:
     else:
         for s in senders:
             results.append(_one(desk, env, s, pages, checked, batch, signed))
+    # a peer's answer is handed to the peers module only now, with every lock let go: a slow peer never holds up
+    # the desk, and the module may call back into desk-core
+    send_peer_answers(desk)
+    for x in results:
+        if x["state"] == "queued":
+            d = desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", x["ask"])
+            x["slot_at"] = d["slot_at"] if d else x["slot_at"]
     for person in sorted({r["person"] for r in (desk.db.one("SELECT person FROM asks WHERE id=?", x["ask"])
                                                  for x in results if x["state"] == "queued") if r}):
         redraft_unproved(desk, person)
@@ -258,11 +265,13 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     item = _answer_item(desk, env, s, page, signed, eff, o, slot, checked, pending)
     rows_obj = item.pop("_rows_obj")                     # desk-core's own, for the released log; never on the wire
     if group:
-        # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py)
-        from core_routes import PeerCtx
-        out = desk.peers.send_answer(PeerCtx(desk), dict(item))
-        item["slot_at"] = (out or {}).get("send_at") or item["slot_at"]
+        # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py).
+        # Never from here, under the person's lock: queued in peer_out with the decision, handed over after
+        put_peer_out(desk, item)
     with desk.db.tx() as db:
+        if group:
+            db.x("INSERT OR IGNORE INTO peer_out(id, ask, at) VALUES(?,?,?)", item["decision"]["C"], ask_id,
+                 desk.clock())
         cur = None if group else put_outbound(desk, db, item)
         unedited = int(kind == "template" and sl.get("parts") is None)
         db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
@@ -736,6 +745,59 @@ def put_outbound(desk: Desk, db, item: dict) -> int:
                json.dumps({"type": item["type"], "ask": item["ask"], "open": True}), desk.clock())
     CH.write_atomic(_out_path(desk, cur), json.dumps(item).encode(), mode=0o600)
     return cur
+
+
+def _peer_out_path(desk: Desk, key: str) -> str:
+    return os.path.join(desk.open_dir, "peer-out", f"{bytes.fromhex(key).hex()}.json")
+
+
+def put_peer_out(desk: Desk, item: dict) -> None:
+    """A peer's answer item, in clear like desk-gate's (desk-open/peer-out/, never backed up): written before its
+    peer_out row, keyed by the decision's commitment C."""
+    CH.write_atomic(_peer_out_path(desk, item["decision"]["C"]), json.dumps(item).encode(), mode=0o600)
+
+
+def send_peer_answers(desk: Desk) -> int:
+    """Hand each queued peer answer to the peers module, outside every desk lock (the decision's, the person's and
+    the write lock): from decide once its writes are done, and from the scheduler's tick for one a crash or a failed
+    hand-off left. A row is done only once the module has taken it, so one taken just before a crash is handed over
+    again with the same decision commitment (item.decision.C): the module takes an answer once per C, and answers a
+    repeat as it answered the first. Its send_at becomes the decision's slot."""
+    if getattr(desk, "peers", None) is None:
+        return 0
+    from core_routes import PeerCtx
+    n = 0
+    # one hand-off at a time; never waited on: a caller finding one under way (the module calling back into desk-core
+    # included) leaves its row to it or to the next tick
+    if not desk._peer_out_lock.acquire(blocking=False):
+        return 0
+    try:
+        for row in desk.db.q("SELECT id, ask FROM peer_out WHERE done=0 ORDER BY at"):
+            path = _peer_out_path(desk, row["id"])
+            try:
+                with open(path, encoding="utf-8") as f:
+                    item = json.load(f)
+            except FileNotFoundError:
+                item = None
+            if item is not None:
+                try:
+                    out = desk.peers.send_answer(PeerCtx(desk), item)
+                except Exception:              # noqa: BLE001 - the module's failure: left for the next tick
+                    continue
+                send_at = (out or {}).get("send_at")
+            with desk.db.tx() as db:
+                if item is not None and isinstance(send_at, int):
+                    db.x("UPDATE decisions SET slot_at=? WHERE ask=? AND state='queued'", send_at, row["ask"])
+                    db.x("UPDATE released SET sent_at=? WHERE ask_id=?", send_at, row["ask"])
+                db.x("UPDATE peer_out SET done=1 WHERE id=?", row["id"])
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            n += 1
+    finally:
+        desk._peer_out_lock.release()
+    return n
 
 
 def _out_path(desk: Desk, cur: int) -> str:
