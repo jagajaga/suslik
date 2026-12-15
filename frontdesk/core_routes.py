@@ -664,8 +664,8 @@ def _decided(w: dict, d) -> dict | None:
         return None
     line = w.get(f"decided.{d['state']}", "")
     if d["state"] == "refused":
-        reason = (json.loads(d["payload"] or "{}").get("refused") or {})
-        line = line.replace("{reason}", reason.get("detail") or reason.get("code") or "")
+        code = json.loads(d["payload"] or "{}").get("refused")
+        line = line.replace("{reason}", w.get(f"peer.refused.{code}") or w.get("peer.refused.other", ""))
     return {"state": d["state"], "slot_at": d["slot_at"], "line": line}
 
 

@@ -345,8 +345,8 @@ def resume_suspended(desk: Desk, asker: str) -> None:
     owner signed no longer comes out, put back in front of him."""
     for d in desk.db.q("SELECT * FROM decisions WHERE state='suspended'"):
         r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='decided'", d["ask"])
-        if r is None or r["asker"] != asker:
-            continue
+        if r is None or r["asker"] != asker or channel_of(r) != "link":
+            continue                                  # a peer's answer held by fed-signer: send_peer_answers
         payload = json.loads(d["payload"] or "{}")
         prev = outbound_item(desk, payload.get("cursor")) if isinstance(payload.get("cursor"), int) else None
         lc = desk.load_card(d["ask"])
@@ -760,13 +760,17 @@ def put_peer_out(desk: Desk, item: dict) -> None:
 
 PEER_RETRY_MS = 30_000             # a hand-off that failed for now (unreachable, 5xx, a timeout): again after this,
 PEER_RETRY_MAX_MS = 60 * 60_000    # doubling up to an hour, until the answer's 24 hours are over (DECISION_VALID_MS)
-PEER_HANDOFF_S = 30.0              # a module that has not answered by then is taken as failed for now (the tick goes on)
+PEER_HANDOFF_S = 30.0              # a module that has not answered by then is left running; the tick goes on
+PEER_HANDOFF_LIVE = 4              # at most this many hand-offs running at once; none is started past it
+PEER_HELD = "asker_suspended"      # fed-signer holds the co-signature while the asker is suspended: a hold, not a void
 
 
 def peer_refusal_is_final(e: Exception) -> bool:
-    """The peers module's or federation's 4xx (400 bad_item, 403, 404, 409: the ask was answered or closed, the peer
-    is gone, the item is wrong) is final: retrying gives the same answer. Anything else (unreachable, 5xx, a timeout,
-    408 and 429) may pass later."""
+    """The peers module's or federation's 4xx (400 bad_item, 403, 404, 409 template_to_peer: the ask was answered or
+    closed, the peer is gone, the item is wrong) is final: retrying gives the same answer. A hold (409
+    asker_suspended, told by its code) is not; nor is anything else (unreachable, 5xx, a timeout, 408, 429)."""
+    if getattr(e, "code", None) == PEER_HELD:
+        return False
     status = getattr(e, "status", None)
     return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)
 
@@ -777,79 +781,127 @@ def send_peer_answers(desk: Desk) -> int:
     hand-off left. A row is done only once the module has taken it, so one taken just before a crash is handed over
     again with the same decision commitment (item.decision.C): the module takes an answer once per C, and answers a
     repeat as it answered the first. Its send_at becomes the decision's slot. A final refusal is recorded at once
-    (the decision `refused`, with the module's reason); one that may pass later is tried again with a doubling wait,
-    until the answer's 24 hours are over."""
+    (the decision `refused`, with its reason); a hold (`asker_suspended`) waits, with the decision `suspended`, for as
+    long as the askers chain has the asker suspended, read on every pass, so no lift is ever missed; anything else is
+    tried again with a doubling wait. Either way only until the answer's 24 hours are over. One hand-off per row is ever running: one past PEER_HANDOFF_S is left to finish, and its outcome is
+    taken on a later pass."""
     if getattr(desk, "peers", None) is None:
         return 0
     from core_routes import PeerCtx
     n = 0
-    # one hand-off at a time; never waited on: a caller finding one under way (the module calling back into desk-core
-    # included) leaves its row to it or to the next tick
+    # one pass at a time; never waited on: a caller finding one under way (the module calling back into desk-core
+    # included) leaves its rows to it or to the next tick
     if not desk._peer_out_lock.acquire(blocking=False):
         return 0
     try:
+        live = desk._peer_live                     # row id -> (thread, its outcome box), for hand-offs still running
+        for rid in [k for k, (t, _) in live.items() if not t.is_alive()]:
+            row = desk.db.one("SELECT id, ask, at, tries, timed_out FROM peer_out WHERE id=? AND done=0", rid)
+            _t, box = live.pop(rid)
+            if row is not None:
+                n += _peer_outcome(desk, row, box, desk.clock())
         now = desk.clock()
-        for row in desk.db.q("SELECT id, ask, at, tries FROM peer_out WHERE done=0 AND next_at <= ? ORDER BY at", now):
+        for row in desk.db.q("SELECT id, ask, at, tries, timed_out, outcome FROM peer_out WHERE done=0 AND "
+                             "next_at <= ? ORDER BY at", now):
+            if row["id"] in live:
+                continue                           # its hand-off is still running: never a second one beside it
+            if sum(1 for t, _ in live.values() if t.is_alive()) >= PEER_HANDOFF_LIVE:
+                break
             path = _peer_out_path(desk, row["id"])
             try:
                 with open(path, encoding="utf-8") as f:
                     item = json.load(f)
             except FileNotFoundError:
-                _peer_refused(desk, row, "lost", "the answer was not kept")
+                _peer_refused(desk, row, "lost")
                 n += 1
                 continue
             gone = _peer_answer_gone(desk, row, item, now)
             if gone is not None:
-                _peer_refused(desk, row, *gone)
+                _peer_refused(desk, row, gone)
                 n += 1
                 continue
-            try:
-                out = _hand_off(desk, PeerCtx(desk), item)
-            except Exception as e:             # noqa: BLE001 - the module's failure, final or for now
-                if peer_refusal_is_final(e):
-                    _peer_refused(desk, row, str(getattr(e, "code", "") or "refused"),
-                                  str(getattr(e, "detail", "") or e))
-                    n += 1
-                else:
-                    wait = min(PEER_RETRY_MS << min(row["tries"], 20), PEER_RETRY_MAX_MS)
-                    desk.db.x("UPDATE peer_out SET tries=tries+1, next_at=? WHERE id=?", now + wait, row["id"])
+            if row["outcome"] == "held":
+                if _peer_suspended(desk, row):
+                    continue                       # still held: not tried again until the owner lifts it
+                _peer_unhold(desk, row)
+            t, box = _hand_off(desk, PeerCtx(desk), item)
+            if t.is_alive():                       # past its time: left running, its outcome taken later
+                live[row["id"]] = (t, box)
+                desk.db.x("UPDATE peer_out SET timed_out=1 WHERE id=?", row["id"])
                 continue
-            send_at = (out or {}).get("send_at")
-            with desk.db.tx() as db:
-                if isinstance(send_at, int):
-                    db.x("UPDATE decisions SET slot_at=? WHERE ask=? AND state='queued'", send_at, row["ask"])
-                    db.x("UPDATE released SET sent_at=? WHERE ask_id=?", send_at, row["ask"])
-                db.x("UPDATE peer_out SET done=1, outcome='sent' WHERE id=?", row["id"])
-            _unlink(path)
-            n += 1
+            n += _peer_outcome(desk, row, box, now)
     finally:
         desk._peer_out_lock.release()
     return n
 
 
-def _peer_answer_gone(desk: Desk, row, item: dict, now: int) -> tuple | None:
+def _peer_outcome(desk: Desk, row, box: dict, now: int) -> int:
+    """What a finished hand-off came to: taken (done, its send_at the decision's slot), held, failed for now (a
+    doubling wait), or refused for good. "Answered or closed" after one of our own hand-offs of it ran past its
+    time is that hand-off's answer having gone: done, not refused."""
+    e = box.get("err")
+    if e is None:
+        send_at = (box.get("out") or {}).get("send_at")
+        _peer_sent(desk, row, send_at if isinstance(send_at, int) else None, "sent")
+        return 1
+    if getattr(e, "code", None) == PEER_HELD and _peer_suspended(desk, row):     # (lifted since: tried again below)
+        with desk.db.tx() as db:
+            db.x("UPDATE peer_out SET outcome='held' WHERE id=?", row["id"])
+            db.x("UPDATE decisions SET state='suspended' WHERE ask=? AND state='queued'", row["ask"])
+        return 0
+    if peer_refusal_is_final(e):
+        if row["timed_out"] and getattr(e, "status", None) == 403:
+            _peer_sent(desk, row, None, "sent_unconfirmed")
+        else:
+            _peer_refused(desk, row, str(getattr(e, "code", "") or "refused"))
+        return 1
+    wait = min(PEER_RETRY_MS << min(row["tries"], 20), PEER_RETRY_MAX_MS)
+    desk.db.x("UPDATE peer_out SET tries=tries+1, next_at=? WHERE id=?", now + wait, row["id"])
+    return 0
+
+
+def _peer_sent(desk: Desk, row, send_at: int | None, outcome: str) -> None:
+    with desk.db.tx() as db:
+        if send_at is not None:
+            db.x("UPDATE decisions SET slot_at=? WHERE ask=? AND state='queued'", send_at, row["ask"])
+            db.x("UPDATE released SET sent_at=? WHERE ask_id=?", send_at, row["ask"])
+        db.x("UPDATE peer_out SET done=1, outcome=? WHERE id=?", outcome, row["id"])
+    _unlink(_peer_out_path(desk, row["id"]))
+
+
+def _peer_suspended(desk: Desk, row) -> bool:
+    r = desk.db.one("SELECT * FROM asks WHERE id=?", row["ask"])
+    return r is not None and desk.suspended(r)
+
+
+def _peer_unhold(desk: Desk, row) -> None:
+    """The suspension is lifted: the held decision is queued again, and its answer handed over on this pass."""
+    with desk.db.tx() as db:
+        db.x("UPDATE peer_out SET outcome=NULL WHERE id=?", row["id"])
+        db.x("UPDATE decisions SET state='queued' WHERE ask=? AND state='suspended'", row["ask"])
+
+
+def _peer_answer_gone(desk: Desk, row, item: dict, now: int) -> str | None:
     """What a later hand-off checks again first, each a final refusal as the senders give it for a queued link answer:
     the answer's 24 hours over (`expired`, or `unreachable` after failed tries), Stop all release on (`stopped`), the
     peer asker revoked (`recipient`)."""
     ts = ((item.get("decision") or {}).get("env") or {}).get("ts")
     if not isinstance(ts, int) or now > ts + DECISION_VALID_MS:
-        return ("unreachable", "the Suslik could not be reached") if row["tries"] else \
-            ("expired", "the answer is more than 24 hours old")
+        return "unreachable" if row["tries"] else "expired"
     v = desk.view()
     if v.stopped:
-        return "stopped", "Stop all release is on"
+        return "stopped"
     r = desk.db.one("SELECT asker FROM asks WHERE id=?", row["ask"])
     a = v.askers.get(r["asker"]) if r else None
     if a is None or a.revoked:
-        return "recipient", "the Suslik was removed"
+        return "recipient"
     return None
 
 
-def _hand_off(desk: Desk, ctx, item: dict):
-    """The module's send_answer, given PEER_HANDOFF_S: one that hangs (federation slow or down) is a failure for now,
-    and the tick, which shares desk-core's worker with new asks, goes on. Should it answer later, the next try
-    repeats the same C, which it takes once."""
-    box = {}
+def _hand_off(desk: Desk, ctx, item: dict) -> tuple:
+    """The module's send_answer on its own thread, waited on for PEER_HANDOFF_S: one that hangs (federation slow or
+    down) is left running, and the tick, which shares desk-core's worker with new asks, goes on."""
+    box: dict = {}
 
     def run():
         try:
@@ -859,26 +911,23 @@ def _hand_off(desk: Desk, ctx, item: dict):
     t = threading.Thread(target=run, name="peer-hand-off", daemon=True)
     t.start()
     t.join(PEER_HANDOFF_S)
-    if t.is_alive():
-        raise TimeoutError("the peers module did not answer in time")
-    if "err" in box:
-        raise box["err"]
-    return box.get("out")
+    return t, box
 
 
-def _peer_refused(desk: Desk, row, code: str, detail: str) -> None:
-    """A peer answer that will not go: the decision is `refused` with the reason, shown where the closed ask shows
-    its decision (decided.line), and nothing counts as released. The owner is told, as for any changed decision."""
-    reason = {"code": code[:40], "detail": detail[:200]}
+def _peer_refused(desk: Desk, row, code: str) -> None:
+    """A peer answer that will not go: the decision is `refused` with the reason's code, worded where the closed ask
+    shows its decision (decided.line, peer.refused.<code>), and nothing counts as released. The owner is told, as
+    for any changed decision."""
+    code = code if _CODE.match(code or "") else "refused"
     with desk.db.tx() as db:
-        db.x("UPDATE peer_out SET done=1, outcome='refused', reason=? WHERE id=?", json.dumps(reason), row["id"])
-        d = db.one("SELECT payload FROM decisions WHERE ask=? AND state='queued'", row["ask"])
+        db.x("UPDATE peer_out SET done=1, outcome='refused', reason=? WHERE id=?", code, row["id"])
+        d = db.one("SELECT payload FROM decisions WHERE ask=? AND state IN ('queued', 'suspended')", row["ask"])
         if d is not None:
             db.x("UPDATE decisions SET state='refused', payload=? WHERE ask=?",
-                 json.dumps({**json.loads(d["payload"] or "{}"), "refused": reason}), row["ask"])
+                 json.dumps({**json.loads(d["payload"] or "{}"), "refused": code}), row["ask"])
             db.x("DELETE FROM released WHERE ask_id=?", row["ask"])
     _unlink(_peer_out_path(desk, row["id"]))
-    desk.audit.append("message.sent", None, row["ask"], {"refused": reason["code"]}, now_ms=desk.clock())
+    desk.audit.append("message.sent", None, row["ask"], {"refused": code}, now_ms=desk.clock())
     desk.event("changed", f"changed:{row['ask']}:{desk.clock()}", through_quiet=False)
 
 
