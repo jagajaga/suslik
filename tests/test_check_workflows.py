@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 
+from test_workflows import cla_switched_on
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
 CHECK = os.path.join(ROOT, "scripts", "check_workflows.py")
@@ -50,11 +52,15 @@ class Mutants(unittest.TestCase):
     def test_pull_request_target_with_a_checkout_fails(self):
         self.assertEqual(self.run_on(lambda s: s.replace("on:\n", "on:\n  pull_request_target:\n", 1)).returncode, 1)
         checkout = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n"
-        self.assertEqual(self.run_on(lambda s: s.replace("    steps:\n", "    steps:\n" + checkout, 1),
+        # cla.yml as switching the check on makes it (its trigger restored), with a checkout added
+        self.assertEqual(self.run_on(lambda s: cla_switched_on(s).replace("    steps:\n", "    steps:\n" + checkout, 1),
                                      name="cla.yml").returncode, 1)
 
     def test_a_self_hosted_job_in_a_pull_request_target_workflow_fails(self):
-        self.assertEqual(self.run_on(lambda s: s + job(GUARD), name="cla.yml").returncode, 1)
+        self.assertEqual(self.run_on(lambda s: cla_switched_on(s) + job(GUARD), name="cla.yml").returncode, 1)
+
+    def test_the_switched_on_cla_check_passes(self):
+        self.assertEqual(self.run_on(cla_switched_on, name="cla.yml").returncode, 0)
 
     def test_a_self_hosted_job_without_the_guard_fails(self):
         self.assertEqual(self.run_on(lambda s: s + job()).returncode, 1)

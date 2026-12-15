@@ -24,15 +24,27 @@ POOL = ["self-hosted", "suslik-linux"]
 # test.yml: a run started by a label other than full-ci does nothing, in a group of its own (it cancels no run)
 FULL_CI = "(github.event.action != 'labeled' || github.event.label.name == 'full-ci')"
 VERDICT_NAME = ("${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || "
-                "(needs.changes.outputs.tier == 'fast' && 'fast verdict') || 'CI verdict' }}")
+                "(contains(needs.*.result, 'cancelled') && 'no verdict (cancelled)') || "
+                "(needs.changes.outputs.tier == 'fast' && 'fast verdict') || (needs.changes.outputs.tier == 'full' && 'CI verdict') || "
+                "'no verdict (stopped before the plan)' }}")
+# a run cancelled before its plan (a newer push, a full-ci label) has no tier: its failed verdict must not be called
+# "CI verdict", or a stale red check of that name sits on the head next to the real one
+# a cancelled run (a newer push replaced it) has no red verdict either: its verdict is skipped and named apart
+# The two tiers in two groups: a full-ci label (or ready for review) starts the full run without cancelling the push's
+# fast run (#131, 14 Dec); a push cancels the older heads' runs of both itself (the tier step)
+FULL_GROUP = ("${{ github.event_name == 'pull_request' && (github.event.action == 'ready_for_review' || "
+              "(github.event.action == 'labeled' && github.event.label.name == 'full-ci')) && '-full' || '' }}")
 GROUP = ("test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}${{ github.event.action == 'labeled' && "
-         "github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}")
+         "github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}" + FULL_GROUP)
 # test.yml's short jobs, a minute or two each, on runners of their own (a plan or a verdict never waits behind the
 # pool's long jobs); nothing else runs there
 QUICK = ["self-hosted", "suslik-quick"]
 QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict")}
-# the unit tests: the fast tier's on the quick runners, the full tier's on the pool
-TIERED = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+# the unit tests: the fast tier's chosen files (pytests set, at most four shards) on the quick runners, all eight
+# shards on the pool (tests/test_ci_changes.py pins that a fast plan without pytests is the whole suite)
+TIERED = "${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+# a job the fast tier keeps (scripts/ci-changes.py FAST_KEEP): on the quick runners in the fast tier, the pool's in the full
+KEPT = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 
 
@@ -55,14 +67,14 @@ def _steps(workflow):
 
 
 def test_the_fifteen_workflows_exist():
-    assert NAMES == ["cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "experimental.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+    assert NAMES == ["cancel-closed-full.yml", "cancel-closed.yml", "cla.yml", "dependabot-licences.yml", "experimental.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
 @pytest.mark.parametrize("name", NAMES)
 def test_every_action_is_pinned_to_a_commit_with_its_version_noted(name):
     uses = re.findall(r"^\s*-?\s*uses:\s*(\S+)(.*)$", _text(name), re.M)
-    assert uses or name in ("release.yml", "cancel-closed.yml", "promote.yml")
+    assert uses or name in ("release.yml", "cancel-closed.yml", "cancel-closed-full.yml", "promote.yml")
     for ref, rest in uses:
         if re.fullmatch(r"\./\.github/workflows/[\w-]+\.yml", ref):     # a workflow of this repository, at this commit
             assert os.path.basename(ref) in NAMES, ref
@@ -101,7 +113,8 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                        # the upstream build of a green main: what release-draft.yml, which it calls, needs
                        "test.yml": {"upstream": {"contents", "packages", "id-token", "attestations"},
                                     # a push to a pull request takes its label full-ci off (the full tier's trigger)
-                                    "changes": {"pull-requests"}},
+                                    # and cancels the runs of the heads before it (actions: write)
+                                    "changes": {"pull-requests", "actions"}},
                        # the experimental channel (docs/CHANNELS.md): the scratch merge branch, the tests on it and an
                        # issue when main conflicts; the fast forward of experimental; images.yml's build (its images by
                        # digest); the pre-release exp-N
@@ -393,7 +406,8 @@ def test_only_the_shard_holding_the_graph_tests_starts_the_scratch_graph():
     names = [s.get("name") for s in unit["steps"]]
     decide = next(s for s in unit["steps"] if s.get("id") == "graph")
     assert names.index(decide["name"]) < names.index("Start a scratch Memgraph")
-    assert next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")["if"] == "steps.graph.outputs.need == 'true'"
+    assert next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")["if"] == \
+        "steps.passed.outputs.cache-hit != 'true' && (steps.graph.outputs.need == 'true')"
     script = decide["run"].split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit("PY", 1)[0]
     for total in (3, 4):
         said = []
@@ -471,11 +485,31 @@ def test_the_licence_regeneration_runs_only_for_dependabot_and_none_of_the_branc
     assert "inputs.base != ''" in test["jobs"]["image"]["if"]
 
 
+def cla_switched_on(text):
+    """cla.yml as switching the check on makes it: its commented pull_request_target trigger restored."""
+    on = "  # pull_request_target:\n  #   types: [opened, closed, synchronize]\n"
+    assert text.count(on) == 1, "cla.yml no longer holds its pull_request_target trigger, commented out"
+    return text.replace(on, "  pull_request_target:\n    types: [opened, closed, synchronize]\n")
+
+
 def test_the_cla_check_is_dormant_and_runs_no_contributed_code():
     wf = _load("cla.yml")
     assert wf["jobs"]["cla"]["if"].startswith("vars.CLA_CHECK == 'on' && ")
-    assert "pull_request_target" in wf["on"]
     assert all("actions/checkout" not in step.get("uses", "") and "run" not in step for _, step in _steps(wf))
+
+
+# GitHub refuses pull_request_target on a public repository unless the owner allows it in an Actions policy, and a
+# workflow listing it then fails at startup on every pull request (cla.yml, until 14 Dec 2026). Dormant, the check
+# lists no such trigger; the comment above the trigger says what switching it on takes, and restoring the trigger
+# gives the check its pull request events back, guarded as before.
+def test_the_dormant_cla_check_lists_no_trigger_github_refuses():
+    text = _text("cla.yml")
+    assert "pull_request_target" not in yaml.load(text, Loader=yaml.BaseLoader)["on"]
+    assert "Settings -> Actions -> Policies" in text
+    on = yaml.load(cla_switched_on(text), Loader=yaml.BaseLoader)
+    assert on["on"]["pull_request_target"] == {"types": ["opened", "closed", "synchronize"]}
+    assert on["jobs"]["cla"]["if"] == _load("cla.yml")["jobs"]["cla"]["if"]
+    assert "github.event_name == 'pull_request_target'" in on["jobs"]["cla"]["if"]
 
 
 def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
@@ -487,7 +521,8 @@ def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
         for job_name, job in _load(name)["jobs"].items():
             if "uses" in job:
                 continue
-            want = QUICK if (name, job_name) in QUICK_JOBS else TIERED if (name, job_name) == ("test.yml", "unit") else POOL
+            want = (QUICK if (name, job_name) in QUICK_JOBS else TIERED if (name, job_name) == ("test.yml", "unit")
+                    else KEPT if (name, job_name) == ("test.yml", "compose") else POOL)
             assert job["runs-on"] == want, (name, job_name)
             assert str(job.get("if", "")).startswith(GUARD), (name, job_name)
 
@@ -497,8 +532,10 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     assert set(wf["on"]) >= {"pull_request", "push"} and wf["on"]["push"]["branches"] == ["main", "experimental"]
     jobs = wf["jobs"]
     verdict = jobs["verdict"]
-    assert verdict["name"] == VERDICT_NAME and verdict["if"] == GUARD + " && always() && " + FULL_CI
-    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream"}
+    assert verdict["name"] == VERDICT_NAME
+    assert verdict["if"] == GUARD + " && always() && " + FULL_CI + " && !contains(needs.*.result, 'cancelled')"
+    # (file-times: the nightly run's unit test times, kept for the shard weights; it judges nothing)
+    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream", "file-times"}
     # the upstream build: only after a green verdict of a push to main, one at a time, never for a pull request
     up = jobs["upstream"]
     assert up["needs"] == "verdict" and "needs.verdict.result == 'success'" in up["if"]
@@ -601,7 +638,7 @@ def test_a_newer_push_replaces_a_running_one_and_checks_everything_since_the_las
         assert first.startswith('if [ "$GITHUB_EVENT_NAME" = push ]; then ') and \
             f'{var}="$(scripts/ci-push-base.sh "${var}")"' in first, job
         assert step["env"]["GH_TOKEN"] == "${{ github.token }}", job
-        assert jobs[job]["permissions"] == {"contents": "read", "actions": "read",
+        assert jobs[job]["permissions"] == {"contents": "read", "actions": "write" if job == "changes" else "read",
                                             **({"pull-requests": "write"} if job == "changes" else {})}, job
     assert {j for j, s in jobs.items() for st in s.get("steps", []) if "ci-push-base.sh" in st.get("run", "")} == set(users)
 
@@ -1110,6 +1147,11 @@ def test_a_closed_pull_request_cancels_its_runs():
     # (the nightly run has a group of its own, or main's pushes would queue behind it)
     assert test["concurrency"]["group"] == GROUP
     assert wf["concurrency"] == {"group": "test-refs/pull/${{ github.event.pull_request.number }}/merge", "cancel-in-progress": True}
+    # and the full tier's group (GROUP's "-full"), by a run of its own: a workflow is in one group
+    full = _load("cancel-closed-full.yml")
+    assert (full.get("on") or full.get(True)) == (wf.get("on") or wf.get(True)) and full["jobs"] == wf["jobs"]
+    assert full["concurrency"] == {"group": "test-refs/pull/${{ github.event.pull_request.number }}/merge-full",
+                                   "cancel-in-progress": True}
     for job in wf["jobs"].values():
         assert job["if"].endswith("&& github.event_name != 'pull_request'")
 
@@ -1280,6 +1322,64 @@ def test_the_go_check_runs_once_for_the_same_inputs():
         assert "$HERE/../Dockerfile" in f.read()          # the golang image it builds with: in the key above
 
 
+# The box's heavy builds (the go tools, the install test, every image build) take one of its three `build` slots
+# (scripts/ci-slot.sh), held to the end of the build and given back however the job ends: on 14 Dec, from two pull
+# requests and main at once, the go tools' build alone kept 55 threads runnable and the install test's nested daemon 22,
+# beside image builds of 20, on the box's 20 cores (a load of 100 to 170). Main's and a release's builds go first (rank
+# 3), then pull requests' (5), the nightly ones last (7). A job's limit covers an hour of waiting on top of its work.
+BUILD_SLOT_JOBS = {("test.yml", "go"), ("test.yml", "image"), ("install.yml", "e2e"), ("images.yml", "build")}
+BUILD_RANK = "${{ github.event_name == 'pull_request' && '5' || github.event_name == 'schedule' && '7' || '3' }}"
+
+
+def test_the_heavy_builds_share_the_boxs_build_slots_main_first():
+    seen = set()
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            steps = spec.get("steps", [])
+            takes = [i for i, s in enumerate(steps) if "ci-slot.sh take build " in s.get("run", "")]
+            if not takes:
+                continue
+            seen.add((name, job))
+            assert len(takes) == 1, (name, job)
+            take = steps[takes[0]]
+            m = re.fullmatch(r'scripts/ci-slot\.sh take build 3 3600 (\d+) "\$RANK" >> "\$GITHUB_ENV"', take["run"])
+            assert m and take["env"]["RANK"] == BUILD_RANK, (name, job)
+            assert 60 < take["timeout-minutes"] <= 65
+            # the job's limit is the hour of waiting plus the hold (the work's own limit), and no step outlasts the hold
+            assert spec["timeout-minutes"] * 60 == 3600 + int(m.group(1)), (name, job)
+            assert all(s.get("timeout-minutes", 0) * 60 <= int(m.group(1)) for s in steps[takes[0] + 1:]), (name, job)
+            gives = [s for s in steps[takes[0] + 1:]
+                     if s.get("if") == "always()" and s.get("run") == 'scripts/ci-slot.sh give "${CI_SLOT_PID:-}"']
+            assert len(gives) == 1, (name, job)
+            if "CI_SLOT_PR" in take["env"]:
+                assert take["env"]["CI_SLOT_PR"] == "${{ github.event.pull_request.number }}"
+                assert spec["permissions"].get("pull-requests") == "read", (name, job)
+    assert seen == BUILD_SLOT_JOBS
+    # install.yml is called by test.yml: the caller grants what its slot needs
+    assert _load("test.yml")["jobs"]["install"]["permissions"]["pull-requests"] == "read"
+
+
+# The setup page's e2e harness draws four scenarios at once in Chromium on software GL. On the runner itself it had the
+# CPU weight of one runner (100) beside the browsers' and the emulators' slices (2000 each): at a load of 100 every
+# screenshot ran out of its 30 s and main went red (14 Dec, run 49233335359). Its Chromium runs in the Playwright image
+# now, in the browsers' slice with 4 CPUs of its own, and in no Chromium of the runner's.
+def test_the_page_jobs_harness_runs_in_the_browsers_slice():
+    import json
+    wf = _load("setup.yml")
+    steps = wf["jobs"]["page"]["steps"]
+    run = _step(wf, "The e2e harness drives a pre-release and a release build of this page")
+    assert "--cgroup-parent ghr-browsers.slice --cpus 4" in run["run"] and '"$PLAYWRIGHT_IMAGE" sh -ec' in run["run"]
+    assert '--name "setup-harness-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in run["run"] and "--rm" in run["run"]
+    assert '--user "$(id -u):$(id -g)"' in run["run"] and run["run"].count("node tests/setup-e2e/bin/run.mjs --dry ") == 2
+    assert not any("playwright install" in s.get("run", "") or "ms-playwright" in str(s) for s in steps)
+    names = [s.get("name") for s in steps]
+    assert names.index("Wait for the box's browsers slot") < names.index(run["name"])
+    # the harness's own Playwright (npm ci'd on the host, mounted) is the image's version
+    version = re.search(r"playwright:v([\d.]+)-", wf["env"]["PLAYWRIGHT_IMAGE"]).group(1)
+    with open(os.path.join(ROOT, "tests", "setup-e2e", "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["dependencies"]["@playwright/test"] == version
+
+
 # Two tiers (owner, 14 Dec 2026): a push to a pull request runs the fast tier ("fast verdict": what changed, lint, the
 # guards, gitleaks, the unit tests of the changed paths, all on the quick runners); ready_for_review, the label full-ci,
 # main, experimental, the nightly and a manual run the full tier ("CI verdict"). A push takes full-ci off again.
@@ -1294,24 +1394,47 @@ def test_a_push_to_a_pull_request_runs_the_fast_tier_and_a_merge_waits_for_the_f
     assert plan["env"]["FAST_SINCE"] == "${{ github.event.action == 'synchronize' && github.event.before || '' }}"
     assert '--fast-since "$FAST_SINCE" --pr-head "$PR_HEAD"' in plan["run"]
 
-    def tier_of(event, action="", labels=()):
+    # labels: the event's; now: the pull request's when the step asks (None: the API fails); added: when full-ci was
+    # last put on; the push at 12:00:00
+    def tier_of(event, action="", labels=(), now=(), added=""):
+        if (STUB / "calls").exists():
+            (STUB / "calls").unlink()
         env = {**os.environ, "GITHUB_EVENT_NAME": event, "ACTION": action, "PR": "1",
-               "HAS_FULL": "true" if "full-ci" in labels else "false", "GITHUB_OUTPUT": os.devnull,
-               "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_REPOSITORY": "o/r", "PATH": f"{STUB}:{os.environ['PATH']}"}
+               "HAS_FULL": "true" if "full-ci" in labels else "false", "PUSHED_AT": "2026-12-14T12:00:00Z",
+               "STUB_LABELS": " ".join(now or ()), "STUB_FAIL": "1" if now is None else "", "STUB_ADDED": added,
+               "HEAD_REF": "topic", "HEAD_SHA": "new",
+               "GITHUB_OUTPUT": os.devnull, "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_REPOSITORY": "o/r",
+               "PATH": f"{STUB}:{os.environ['PATH']}"}
         out = subprocess.run(["bash", "-c", tier["run"]], env=env, capture_output=True, text=True, check=True).stdout
-        return out.strip().splitlines()[-1]
+        calls = (STUB / "calls").read_text().splitlines() if (STUB / "calls").exists() else []
+        return out.strip().splitlines()[-1], "removed" if "api -X DELETE repos/o/r/issues/1/labels/full-ci" in calls else "kept"
 
-    assert tier_of("pull_request", "opened") == "tier=fast"
-    assert tier_of("pull_request", "synchronize") == "tier=fast"
-    assert tier_of("pull_request", "synchronize", ["full-ci"]) == "tier=fast"      # a push takes the label off
-    assert tier_of("pull_request", "reopened") == "tier=fast"
-    assert tier_of("pull_request", "reopened", ["full-ci"]) == "tier=full"
-    assert tier_of("pull_request", "ready_for_review") == "tier=full"
-    assert tier_of("pull_request", "labeled", ["full-ci"]) == "tier=full"
+    fast, full = ("tier=fast", "kept"), ("tier=full", "kept")
+    assert tier_of("pull_request", "opened") == fast
+    assert tier_of("pull_request", "synchronize") == fast
+    # a push takes off a label put on for the head before it...
+    assert tier_of("pull_request", "synchronize", ["full-ci"], ["full-ci"], "2026-12-14T11:40:00Z") == ("tier=fast", "removed")
+    assert tier_of("pull_request", "synchronize", ["full-ci"], None) == ("tier=fast", "removed")    # the API failed
+    # ...but not one put on with it: up to a minute before, or after (missing from the push's event, or not)
+    assert tier_of("pull_request", "synchronize", ["full-ci"], ["full-ci"], "2026-12-14T11:59:10Z") == full
+    # put on after the push: its own run (the "-full" group) takes the full tier for this head; this one stays fast
+    assert tier_of("pull_request", "synchronize", [], ["full-ci"], "2026-12-14T12:00:04Z") == fast
+    assert tier_of("pull_request", "synchronize", ["full-ci"], ["full-ci"], "2026-12-14T12:00:04Z") == fast
+    assert tier_of("pull_request", "synchronize", [], ["full-ci"], "") == ("tier=fast", "removed")  # no record of it
+    assert tier_of("pull_request", "synchronize", ["full-ci"], []) == fast         # taken off since: nothing to do
+    assert tier_of("pull_request", "reopened") == fast
+    assert tier_of("pull_request", "reopened", ["full-ci"]) == full
+    assert tier_of("pull_request", "ready_for_review") == full
+    assert tier_of("pull_request", "labeled", ["full-ci"]) == full
     for event in ("push", "schedule", "workflow_dispatch"):
-        assert tier_of(event) == "tier=full", event
-    removed = (STUB / "calls").read_text().splitlines() if (STUB / "calls").exists() else []
-    assert removed == ["api -X DELETE repos/o/r/issues/1/labels/full-ci"]           # only the push that had it
+        assert tier_of(event) == full, event
+    # a push cancels the runs of the heads before it, in both tiers' groups, and nothing else
+    tier_of("pull_request", "synchronize")
+    calls = (STUB / "calls").read_text().splitlines()
+    assert [c for c in calls if c.startswith("run cancel")] == ["run cancel -R o/r 11", "run cancel -R o/r 12"]
+    assert any(c.startswith("run list -R o/r --workflow test.yml --event pull_request --branch topic ") for c in calls)
+    tier_of("pull_request", "opened")
+    assert not (STUB / "calls").exists() or not [c for c in (STUB / "calls").read_text().splitlines() if c.startswith("run ")]
     # one verdict job named for its tier: no job of a fast run, skipped or not, is named "CI verdict" (a skipped required
     # check counts as passed); nor of a run started by another label
     assert jobs["verdict"]["name"] == VERDICT_NAME
@@ -1324,5 +1447,44 @@ def test_a_push_to_a_pull_request_runs_the_fast_tier_and_a_merge_waits_for_the_f
 
 
 STUB = pathlib.Path(tempfile.mkdtemp())
-(STUB / "gh").write_text(f'#!/bin/sh\necho "$*" >> {STUB}/calls\n')
+# gh for the tier step: the labels now (STUB_LABELS, or a failure with STUB_FAIL), the label's last "labeled" event
+# (STUB_ADDED); every call logged
+(STUB / "gh").write_text(f'''#!/bin/sh
+echo "$*" >> {STUB}/calls
+case "$*" in
+  *"-X DELETE"*) ;;
+  *"/labels --jq"*) [ -z "$STUB_FAIL" ] || exit 1; for l in $STUB_LABELS; do echo "$l"; done ;;
+  *"/events"*) [ -z "$STUB_ADDED" ] || echo "$STUB_ADDED" ;;
+  "run list"*) printf '%s\n' "11 old in_progress" "12 old queued" "13 old completed" "14 new in_progress" ;;
+esac
+''')
 (STUB / "gh").chmod(0o755)
+
+
+# Skip what already passed: a unit shard that a push run of main or experimental passed for exactly this tree, Python,
+# shard and test list is not run again (a mark in actions/cache, written only by a push run after a pass).
+def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
+    unit = _load("test.yml")["jobs"]["unit"]
+    steps = unit["steps"]
+    names = [s.get("name", s.get("uses", "")) for s in steps]
+    key = steps[names.index("What this shard checks")]
+    assert "git rev-parse 'HEAD^{tree}'" in key["run"]
+    # the tree, Python, shard, test list and the plan's weights (scripts/ci-weights.py passed_key: the weights deal
+    # the shard its files, tests/test_ci_weights.py)
+    assert key["env"] == {"PYTHON_VERSION": "${{ matrix.python }}", "SHARD": "${{ matrix.shard }}",
+                          "PYTESTS": "${{ needs.changes.outputs.pytests }}", "WEIGHTS": "${{ needs.changes.outputs.weights }}"}
+    assert 'scripts/ci-weights.py passed-key "$(git rev-parse \'HEAD^{tree}\')" "$PYTHON_VERSION" "$SHARD" "$PYTESTS" "$WEIGHTS"' in key["run"]
+    look = steps[names.index("Passed before for exactly this")]
+    assert look["with"]["lookup-only"] is True and look["if"] == "github.event_name != 'schedule'"
+    first = names.index("Passed before for exactly this")
+    for step in steps[first + 1:]:
+        cond = str(step.get("if", ""))
+        if step.get("name") in ("Say that it passed before",):
+            assert cond == "steps.passed.outputs.cache-hit == 'true'"
+        elif step.get("name") in ("Remember that it passed", "Keep the mark"):
+            assert "github.event_name != 'pull_request'" in cond
+        elif cond != "always()":                                     # the cleanups: no-ops when nothing started
+            assert cond.startswith("steps.passed.outputs.cache-hit != 'true'"), step.get("name")
+    mark = steps[names.index("Remember that it passed")]
+    assert mark["if"].startswith("success() && steps.passed.outputs.cache-hit != 'true'") and "== 'push'" in mark["if"]
+    assert steps[names.index("Keep the mark")]["with"]["key"] == "${{ steps.passed-key.outputs.key }}"

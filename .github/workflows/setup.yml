@@ -47,7 +47,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-chown-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 1 --name "setup-chown-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,7 +171,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-chown-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 1 --name "setup-chown-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -210,27 +210,25 @@ jobs:
       # The real end-to-end harness (tests/setup-e2e, setup-e2e.yml) drives this page through its
       # test ids; it must not drift from the page between its rare real runs. So every change drives
       # a pre-release build of the page (the one with the token field) through all three scenarios,
-      # against the harness's fakes: no network, no key. Chromium lives in this job's runner.temp.
+      # against the harness's fakes: no network, no key.
       - name: Install the setup-e2e harness
         working-directory: tests/setup-e2e
         timeout-minutes: 5
         run: npm ci
-      - name: Restore the Playwright browser cache
-        id: cache-restore-the-playwright-browser
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
-      - name: Install Chromium for the harness
-        working-directory: tests/setup-e2e
-        timeout-minutes: 5
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
-        run: npx playwright install chromium   # the CI box has Chromium's libraries (its runners have no sudo)
+      - name: Build the pre-release and the release page for the harness
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/harness-page" "$RUNNER_TEMP/harness-release-page"
+          node setup/build.mjs --commit "$GITHUB_SHA" --release v0.0.0-harness --prerelease \
+            --setup-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
+            --setup-url https://api.github.com/repos/jagajaga/suslik/releases/assets/1 --out "$RUNNER_TEMP/harness-page/index.html"
+          # a release build (what users download) has no download-token field
+          node setup/build.mjs --commit "$GITHUB_SHA" --release v0.0.0 \
+            --setup-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
+            --setup-url https://github.com/jagajaga/suslik/releases/download/v0.0.0/setup.sh --out "$RUNNER_TEMP/harness-release-page/index.html"
       # The harness draws the same page in Chromium on software GL, four scenarios at once: it takes the box's one
-      # browsers slot (scripts/ci-slot.sh). (2026-12-07, with no cap per suite: beside three browser suites its
-      # screenshots ran out of their 30 s. 2026-12-14, two slots: two suites at once got 4.2 cores each of their 8, the
-      # box at a load of 120 with our own work, and webkit's clicks and the harness's screenshots ran out of time.)
+      # browsers slot (scripts/ci-slot.sh). (2026-12-14, two slots: two suites at once got 4.2 cores each of their 8,
+      # the box at a load of 120 with our own work, and webkit's clicks and the harness's screenshots ran out of time.)
       - name: Wait for the box's browsers slot
         timeout-minutes: 92
         # rank 1: the harness holds the slot two or three minutes; it goes before the browser suites
@@ -238,27 +236,25 @@ jobs:
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-slot.sh take setup-browsers 1 5400 900 1 >> "$GITHUB_ENV"
+      # Its Chromium runs in the Playwright image (the same version as tests/setup-e2e's lock), in the browsers' slice
+      # with 4 CPUs of its own. On the runner itself it had the CPU weight of one runner beside the browsers' and the
+      # emulators' slices (20 times more each): at a load of 100 every screenshot ran out of its 30 s and main went
+      # red (14 Dec, run 49233335359).
       - name: The e2e harness drives a pre-release and a release build of this page
         timeout-minutes: 8
-        env:
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
-          set -euo pipefail
-          page="$RUNNER_TEMP/harness-page"
-          mkdir -p "$page"
-          node setup/build.mjs --commit "$GITHUB_SHA" --release v0.0.0-harness --prerelease \
-            --setup-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
-            --setup-url https://api.github.com/repos/jagajaga/suslik/releases/assets/1 --out "$page/index.html"
-          node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,linux,cloud-failure,linux-key-refused \
-            --page-dir "$page" --summary "$RUNNER_TEMP/harness-summary.json"
-          # a release build (what users download) has no download-token field
-          rel="$RUNNER_TEMP/harness-release-page"
-          mkdir -p "$rel"
-          node setup/build.mjs --commit "$GITHUB_SHA" --release v0.0.0 \
-            --setup-sha256 0000000000000000000000000000000000000000000000000000000000000000 \
-            --setup-url https://github.com/jagajaga/suslik/releases/download/v0.0.0/setup.sh --out "$rel/index.html"
-          node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,cloud-failure,linux-key-refused \
-            --page-dir "$rel" --summary "$RUNNER_TEMP/harness-release-summary.json"
+          docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-harness-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --cgroup-parent ghr-browsers.slice --cpus 4 -e LP_NUM_THREADS=2 --user "$(id -u):$(id -g)" -e HOME=/tmp -e CI -e GITHUB_ACTIONS \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" -e RUNNER_TEMP \
+            "$PLAYWRIGHT_IMAGE" sh -ec '
+              node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,linux,cloud-failure,linux-key-refused \
+                --page-dir "$RUNNER_TEMP/harness-page" --summary "$RUNNER_TEMP/harness-summary.json"
+              node tests/setup-e2e/bin/run.mjs --dry --source ref --scenarios cloud,cloud-failure,linux-key-refused \
+                --page-dir "$RUNNER_TEMP/harness-release-page" --summary "$RUNNER_TEMP/harness-release-summary.json"'
+      - name: Remove the harness's container
+        if: always()
+        timeout-minutes: 4
+        run: scripts/ci-containers.sh remove-own "setup-harness-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Give the browsers slot back
         if: always()
         run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
@@ -268,12 +264,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/suslik-zbar/debs
           key: zbar-${{ runner.os }}-${{ hashFiles('scripts/ci-zbar.sh') }}
-      - name: Save the Playwright browser cache (main only; pull requests read main's)
-        if: github.event_name != 'pull_request' && steps.cache-restore-the-playwright-browser.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('tests/setup-e2e/package-lock.json') }}
 
   # Playwright against the built page (setup/e2e, with its own package.json), in the three engines. It needs
   # only the gate's module (the page job's checks are its own), so it starts with the page job. One job: the
@@ -284,7 +274,7 @@ jobs:
   # them timed out its 1920 px screenshots. Alone, on the 8 cores it was first given here, the 1920 px pictures of
   # the longest screens still took their full 2 minutes (#20); on 4 idle cores of a laptop half the tests did. Its
   # container runs in the runners' own slice (ghr-browsers.slice, inside ghr.slice, so the box's other tenants keep
-  # their priority over it), on at most 12 cores.
+  # their priority over it), on at most 8 cores.
   browsers:
     name: browsers (chromium, firefox, webkit; screenshots)
     needs: gate
@@ -308,7 +298,7 @@ jobs:
         working-directory: .
         run: |
           if [ -n "$(find "$GITHUB_WORKSPACE" -xdev ! -user "$(id -u)" -print -quit 2>/dev/null)" ]; then
-            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-chown-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 1 --name "setup-chown-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               -v "$GITHUB_WORKSPACE:/w" "$PLAYWRIGHT_IMAGE" chown -R "$(id -u):$(id -g)" /w
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -344,6 +334,9 @@ jobs:
       # 10 s for a waiter of a lower rank (scripts/ci-slot.sh outranked), and when one waits it stops its suite, gives
       # the slot back, waits its turn again and starts over. Six times at most, then it finishes regardless.
       # (On 12 Dec main's full run held the slot for 40 minutes while a pull request of the landing page waited.)
+      # LP_NUM_THREADS: Mesa's software GL (llvmpipe) starts a drawing thread per core of the box, 20, in every browser,
+      # whatever the container's 8: one suite kept 55 threads runnable while it got 3 cores (14 Dec, a load of 180).
+      # Two per browser draw the same pixels.
       - name: npx playwright test (in the Playwright image)
         working-directory: .
         timeout-minutes: 150     # a full run's 35 to 60 minutes, and the pull requests it stood aside for
@@ -358,7 +351,7 @@ jobs:
           yields=0
           while :; do
             docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-              --cgroup-parent ghr-browsers.slice --cpus 8 \
+              --cgroup-parent ghr-browsers.slice --cpus 8 -e LP_NUM_THREADS=2 \
               -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
               -e SETUP_VISUAL="$SETUP_VISUAL" \
               "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh &

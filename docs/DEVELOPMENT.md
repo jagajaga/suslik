@@ -3,6 +3,40 @@
 Everything CI checks can be run on your own machine with the same commands. You need
 `docker`, `git`, `make` and `python3` (3.11 or newer).
 
+## Three tiers
+
+A change is checked three times, each tier slower and wider than the one before:
+
+1. **Before every push, on your machine: `scripts/ci-local`** (seconds to about two minutes).
+   It takes the files changed since the merge base with the pull request's base branch
+   (`origin/main` when there is none), uncommitted edits included, asks CI's planner
+   (`scripts/ci-changes.py`) what they touch, and runs only what can see them: ruff, the
+   vocabulary, pins, docs and workflows checks, gitleaks on the branch's commits, the pytest
+   files and node tests that name or import a changed file, and the tests that walk the whole
+   tree, within a time budget. It needs Python and node, never Docker. The first line is the
+   verdict, then each failing test with its first error lines; the full log is in
+   `.git/.../ci-local/last.log`. The pre-push hook runs it: `scripts/ci-local --install-hook`
+   once per clone (all its worktrees share the hook; the hook that was there keeps running
+   first). A failure stops the push. A failure your branch did not cause: push with
+   `CI_LOCAL_SKIP='<why>'` set; the reason is logged for the owner (`.git/ci-local-skips.log`).
+2. **On every push to a pull request: the fast tier, check "fast verdict"** (about five minutes,
+   on runners kept for it). Lint with shellcheck and actionlint, the publish guards, gitleaks on
+   the new commits, and the unit tests of the paths the push changed, on Python 3.12: at most four
+   shards, or all eight when a push changes what every test loads (`tests/conftest.py`, the locks).
+   `make compose` (seconds) when the stack changes; nothing else that needs Docker, Lean or a
+   browser.
+3. **The full tier, check "CI verdict"**: everything the change needs (every shard, Python 3.11
+   too when the locks change, compose, Go, the images, the setup page's gate build and browsers,
+   the landing page, the install). It runs when the pull request is given the label `full-ci` or
+   marked ready for review, and on every push to `main` and `experimental`; it runs beside the
+   push's fast run, never cancelling it. A later push cancels both tiers' runs of the heads before
+   it and takes the label off again, unless the label was put on with the push (within a minute
+   before it, or after it). A merge waits for a green **CI verdict** of the head:
+   `gh pr merge --squash --match-head-commit <sha>`. A cancelled run has no verdict ("no verdict
+   (cancelled)"), never a red one.
+
+`scripts/ci-local --plan` prints what it would run, and `--json` the report as JSON.
+
 ## The checks
 
 ```
@@ -28,12 +62,8 @@ make e2e-full      # ... with the media, sync and Google modules and domain mode
 shellcheck and actionlint run from pinned images when they are not installed, so nothing but
 the Python packages above is installed on your machine.
 
-CI has two tiers. Every push to a pull request runs the fast tier, **fast verdict**: lint, the guards,
-gitleaks and the unit tests of the paths the push changed, on runners kept for it, in about five minutes.
-A merge waits for one check, **CI verdict** (`test.yml`), the full tier: it runs when the pull request is
-marked ready for review or given the label `full-ci` (a push takes the label off again, so the verdict is
-always the head's), and passes when every job that ran passed. Merge on a green **CI verdict** of the head
-(`gh pr merge --match-head-commit`). `scripts/ci-changes.py` decides which jobs a pull request needs from the
+In CI (tiers 2 and 3 above) a merge waits for one check, **CI verdict** (`test.yml`), which passes
+when every job that ran passed. `scripts/ci-changes.py` decides which jobs a pull request needs from the
 files it changes and lists them in the run's summary; a change of docs runs the guards, lint and,
 in one job, only the unit tests that read the changed docs; a change of the landing page (`site/`)
 alone runs no unit test, only its own tests and a look at it in Chromium at three widths.
@@ -67,6 +97,34 @@ its own `RUNNER_TEMP`, never in the shared home; `tests/test_workflows.py` and
 `tests/test_ci_containers.py` fail when a workflow does otherwise. The install test pulls Docker
 Hub images through a pull-through mirror kept in the job's cache.
 
+The box has 20 cores and other tenants (another project's runners, long proofs), and one busy hour of
+this repository alone once asked for 150 to 200 runnable threads (a load of 100 to 180; 14 Dec 2026),
+so the jobs share it by these rules:
+
+- **Slices.** The runners run in `ghr.slice`; a browser (Playwright) in `ghr-browsers.slice`, the
+  Android runners in `ghr-android.slice`, every other container a job starts in `ghr-jobs.slice`
+  (`docker run --cgroup-parent ...`), each container with a cap on its cores (`--cpus`). Docker's
+  default place, `system.slice`, is outside all of these. The one exception is a job's buildx
+  builder: buildx sets a cgroup parent only on a cgroupfs daemon, so the builder stays in
+  `system.slice`, held to 6 cores by a CPU quota (`driver-opts`). A browser draws with Mesa's
+  software GL, which starts a thread per core of the box unless `LP_NUM_THREADS` says otherwise.
+- **Slots** (`scripts/ci-slot.sh`): two browser runs at a time (`setup-browsers`: a setup suite or
+  the setup page's e2e harness), three heavy builds (`build`: the go tools, the install test, each
+  image build), three Android emulators. A waiter of a lower rank goes first: main's and a release's
+  builds (rank 3) before pull requests' (5), the nightly ones (7) last.
+- **The box's own settings**, made by hand on the box (systemd units in `/etc/systemd/system`):
+
+  | Unit | Setting | Why |
+  |---|---|---|
+  | `ghr.slice` | `CPUWeight=400`, `MemoryMax=52G` | this project's CI before the box's other tenants (`system.slice`, `user.slice`: 100 each) |
+  | `ghr-browsers.slice` | `CPUWeight=2000` | screenshots and the harness have time limits |
+  | `ghr-android.slice` | `CPUWeight=2000` | the emulators' boots have time limits |
+  | `ghr-jobs.slice` | `CPUWeight=1000` | the job containers do the job's work; each is capped by `--cpus` |
+  | `ghr-*-suslik-N.service` | `Slice=ghr.slice`, `Nice=0` | the runners |
+
+  A container may name a slice that has no unit file: systemd then makes it with default
+  settings (`CPUWeight=100`), so a new slice gets its unit file here and on the box together.
+
 ### Tests
 
 `pytest` runs against an invented installation (`tests/fixtures/instance.env`, "Alex
@@ -74,6 +132,13 @@ Example") and never reads `config/instance.env`. Tests marked `live` need a real
 graph and are deselected by `pytest.ini`. A few tests skip themselves when what they compare
 with is not there (a real `config/instance.env`, a scratch Memgraph named by
 `PEOPLE_GRAPH_TEST_BOLT`); `make test-clean` and CI provide the Memgraph.
+
+CI splits the unit tests into shards by each file's seconds (`tests/conftest.py`). The nightly
+full run times every file. Every later run deals by the median of the last three complete
+nights, which the plan reads once and hands to every shard (`scripts/ci-weights.py`). Where
+a file has no measured time (a new file, a fork, a laptop), `tests/shard-weights.json`
+gives it. The nightly run's summary lists the files that are more than 30% off that json:
+refresh the json from it now and then.
 
 Write paths relative to the checkout and container names through `COMPOSE_PROJECT_NAME`; an
 installation's own values belong in `config/instance.env`, not in tracked code.

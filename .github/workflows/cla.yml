@@ -4,16 +4,19 @@
 # the pull request until everyone has signed.
 #
 # DORMANT: nothing runs until the repository variable CLA_CHECK is set to "on" (Settings ->
-# Secrets and variables -> Actions -> Variables). No secret beyond the workflow's own token.
-# It uses pull_request_target so that it can comment on pull requests from forks; it never
-# checks out or runs the pull request's code.
+# Secrets and variables -> Actions -> Variables) and the pull_request_target trigger below is
+# restored. No secret beyond the workflow's own token. It uses pull_request_target so that it can
+# comment on pull requests from forks; it never checks out or runs the pull request's code.
 name: cla
 
 on:
   issue_comment:
     types: [created]
-  pull_request_target:
-    types: [opened, closed, synchronize]
+  # Switching the check on needs these two lines back (uncommented), and the owner allowing
+  # pull_request_target in Settings -> Actions -> Policies: GitHub refuses that trigger on a public
+  # repository by default, so while it was listed every pull request's run ended in a startup failure.
+  # pull_request_target:
+  #   types: [opened, closed, synchronize]
 
 permissions:
   contents: read
