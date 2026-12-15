@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 import chains as CH
@@ -15,6 +16,7 @@ import core_ops as OPS
 import core_sched as S
 import plural as PL
 import proto as P
+import render as RN
 from core_desk import DAY_MS, DECISION_VALID_MS, Desk
 from fdhttp import HttpError, Router
 
@@ -28,6 +30,23 @@ def words(lang: str) -> dict:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "core_words.json"), encoding="utf-8") as f:
             _WORDS = json.load(f)
     return _WORDS.get(lang) or _WORDS["en"]
+
+
+def format_date(lang: str, d, form: str = "day") -> str:
+    """A date as the apps write it into a word's {date} (frontdesk/vectors/dates.json): `day` ("14 Jan"), `day_year`
+    ("14 Jan 2027"), `weekday` ("Thu 14 Jan", the cards' form). Month and weekday names and the forms are the words
+    pack's `date.*`, the same as the language pack the cards render with."""
+    w = words(lang)
+    vals = {"day": d.day, "month": w[f"date.month.{d.month}"], "weekday": w[f"date.weekday.{d.isoweekday()}"],
+            "year": d.year}
+    tpl = w[{"day": "date.day", "day_year": "date.day_year", "weekday": "date.weekday_day"}[form]]
+    return re.sub(r"{(\w+)}", lambda m: str(vals[m.group(1)]), tpl)
+
+
+def format_range(lang: str, a, b, form: str = "day") -> str:
+    """Two dates as one range, with the pack's own dash and spacing (`date.range`)."""
+    return words(lang)["date.range"].replace("{from}", format_date(lang, a, form)).replace(
+        "{to}", format_date(lang, b, form))
 
 
 def _lang(desk: Desk) -> str:
@@ -472,7 +491,7 @@ def owner_router(desk: Desk) -> Router:
             "owner_name": {"value": v.owner_name}, "digest": v.settings.get("digest") or {"times": ["09:00", "19:00"]},
             "quiet": v.settings.get("quiet"), "delivery": v.settings.get("delivery") or "slots",
             "send_now_line": w["send_now"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
-            "wording": [{"lang": k, "templates": t, "defaults": {}} for k, t in v.wording.items()],
+            "wording": [{"lang": k, "templates": t, "defaults": dict(RN.pack(k)["t"])} for k, t in v.wording.items()],
             "calendars": [{"id": k, "class": c, "line": w[f"calendar.{c}" if c else "isThisYourCalendar"]}
                           for k, c in v.calendars.items()],
             "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
