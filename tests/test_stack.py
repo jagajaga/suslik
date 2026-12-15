@@ -2779,6 +2779,20 @@ def _circles_excludes():
     return [e["glob"] for e in desc["backup"]["exclude"]]
 
 
+def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
+    """frontdesk/genesis.py's every path under the circles directory (os.path.join(d, "<dir>", ...)) is one stack-init
+    makes, so the backup's excludes, which are stack-init's, cover what it writes: its enrolment directories are not
+    backed up (an enrolment's session and bundle), and anchor/, which it writes once, is."""
+    tree = ast.parse(open(os.path.join(ROOT, "frontdesk", "genesis.py"), encoding="utf-8").read())
+    written = {n.args[1].value for n in ast.walk(tree)
+               if isinstance(n, ast.Call) and ast.unparse(n.func) == "os.path.join" and len(n.args) >= 2
+               and isinstance(n.args[0], ast.Name) and n.args[0].id == "d" and isinstance(n.args[1], ast.Constant)}
+    made = {d: b for d, _, b in init.CIRCLES_BASE_DIRS + init.CIRCLES_DIRS if d}
+    assert {"anchor", "enrol", "enrol-in", "enrol-app"} <= written       # the reading above still finds them
+    assert written <= made.keys(), written - made.keys()
+    assert {d: made[d] for d in written} == {"anchor": True, "enrol": False, "enrol-in": False, "enrol-app": False}
+
+
 def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_keeps_out():
     """docs/CIRCLES.md §4 (the "Backed up" column) and §7.6 "Clear text": the circles description's excludes are the
     directories stack-init makes and marks not backed up, topmost only, by their real names. desk-core's open asks
@@ -2794,7 +2808,7 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     # bearer/, a token the gateway makes again): digest/ covers digest/export/ and digest/horizon/
     assert set(excludes) == {"desk-open", "check-in", "check-out", "release", "release-head", "days", "days-head",
                              "llm-proxy", "calendar", "registry", "queue", "digest", "log/names", "keys", "marks",
-                             "bearer"}
+                             "bearer", "enrol", "enrol-in", "enrol-app"}
     # what the design keeps: the logs, the policy store, the anchor, the published keys, the two signers' own state
     kept = {d for d, b in dirs if b}
     assert {"anchor", "log", "log/content", "core", "desk", "pub", "labels", "day-signer", "desk-export"} <= kept \
