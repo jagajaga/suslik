@@ -467,6 +467,8 @@ MUTANTS.append(("a peer keeps her earlier links", "gate.py",
 MUTANTS.append(("a re-invite cuts off every asker's links", "gate.py",
                 '    for tok, inv in list(v.invites.items()):\n        if inv["asker"] == asker:\n            del v.invites[tok]',
                 '    for tok, inv in list(v.invites.items()):\n        if True:\n            del v.invites[tok]', CHECKS))
+MUTANTS.append(("a suspension hold reported as a void", "gate.py",
+                '    if r.by == "gate" and r.why == "suspended":\n        return SUSPENDED_CODE\n', "", REFUSED))
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS

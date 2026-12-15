@@ -336,7 +336,8 @@ def fold(st: CH.State) -> View:
                 v.revoked_askers.add(asker)
                 v.revoked_creds |= creds_of.get(asker, set())
                 v.revoked_at[asker] = max(v.revoked_at.get(asker, 0), rec.env["ts"])
-                _drop_invites(v, asker)
+                # her newest link stays hers (every reader keeps it) and opens nothing while she is revoked: a
+                # re-invite replaces it
         elif op == "asker.suspend":
             # a registry merge or split, a reset, a quiet thief: the asker is held, never shown it (§7.2). The page
             # keeps working and the asks read as any unanswered ask does; nothing goes out until it is lifted.
@@ -478,11 +479,15 @@ class Refuse(Exception):
 
 
 NOTICE_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+SUSPENDED_CODE = "asker_suspended"     # a hold, not a void: desk-core keeps the decision until the lift (PROTOCOL.md §12)
 
 
 def notice_code(r: Refuse) -> str:
     """The refusal's code as desk-core gets it (PROTOCOL.md §12): the senders' own code, or `gate_` and the gate's
-    reason as a slug, so a refusal of the gate's own is never read as one of the senders' freshness codes."""
+    reason as a slug, so a refusal of the gate's own is never read as one of the senders' freshness codes. A
+    suspended asker's is asker_suspended, the one code desk-core holds the owner's decision on."""
+    if r.by == "gate" and r.why == "suspended":
+        return SUSPENDED_CODE
     code = r.code if r.by == "sender" else ("gate_" + re.sub(r"[^a-z0-9]+", "_", r.why.lower()).strip("_"))[:40]
     return code if isinstance(code, str) and NOTICE_CODE_RE.fullmatch(code) else "refused"
 

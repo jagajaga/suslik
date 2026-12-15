@@ -98,6 +98,20 @@ def test_the_gates_own_refusals_are_reported_by_the_gate_as_slugs(tmp_path):
     assert got[1]["code"].startswith("gate_") and got[1]["code"] != "gate_body_hash"
 
 
+def test_a_suspended_askers_answer_is_held_by_desk_core_not_voided(tmp_path):
+    """Suspended after the owner decided: the gate holds the answer back at its slot and tells desk-core
+    asker_suspended, the one code it keeps the signed decision on until the lift (PROTOCOL.md §12)."""
+    w = World(tmp_path)
+    sess, ask_id, ask = _asked(w)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": True})
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] + 1
+    w.gate.tick()
+    w.gate.push_inbound()
+    assert _notices(w) == [{"type": "refused", "ask": ask_id, "code": "asker_suspended"}]
+    assert G.notice_code(G.Refuse("suspended", by="sender", code="older_than_head")) == "older_than_head"
+
+
 def test_a_gate_reason_never_reads_as_a_senders_code():
     """desk-core sends the same decision again only on the senders' freshness codes (PROTOCOL.md §12)."""
     assert G.notice_code(G.Refuse("heads.min")) == "gate_heads_min"

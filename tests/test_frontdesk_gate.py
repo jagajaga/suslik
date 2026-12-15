@@ -950,7 +950,7 @@ def test_a_stop_desk_core_appended_is_lifted_by_its_record_hash(w):
 def test_a_suspended_asker_is_held_and_never_shown_it(w):
     """asker.suspend (a registry merge or split, a reset, a quiet thief) holds the asker; it does not revoke her
     (review P8). She stays signed in, asks and gets the holding reply, and keeps the answers already delivered. A new
-    answer is refused (gate_suspended) at the fetch and again at its slot, so her ask reads like any ask not yet
+    answer is refused (asker_suspended, a hold) at the fetch and again at its slot, so her ask reads like any ask not yet
     answered. Once lifted, answers go out again."""
     auth, sess, cookie = w.register()
     doc, ask = w.ask(auth, sess)
@@ -970,7 +970,7 @@ def test_a_suspended_asker_is_held_and_never_shown_it(w):
     doc, ask3 = w.ask(auth, sess, text="Free on Sunday?")         # she can still ask
     with pytest.raises(G.Refuse) as e:
         w.gate.accept_answer(w.answer(doc["ask"], ask3))
-    assert e.value.why == "suspended" and G.notice_code(e.value) == "gate_suspended"
+    assert e.value.why == "suspended" and G.notice_code(e.value) == "asker_suspended"
     w.owner.commit("askers", "asker.suspend", "as_dana", {"asker": "as_dana", "on": False})
     w.gate.accept_answer(w.answer(doc["ask"], ask3))
 

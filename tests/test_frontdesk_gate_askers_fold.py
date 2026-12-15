@@ -3,7 +3,7 @@
 fold. desk-gate keeps no per-device state field; its View maps onto the vector's four states like this, newest
 first: a credential in `revoked_creds` is revoked, in `confirmed` confirmed, with an `asker.nonce` of its own asker
 nonce_sent, and named by `asker.pending` (`known_creds`) pending. An asker is revoked in `revoked_askers` and
-suspended in `suspended_askers`."""
+suspended in `suspended_askers`, and her `token_sha256` is the one link of hers in `invites` (none: null)."""
 import json
 import os
 import sys
@@ -18,7 +18,7 @@ import proto as P  # noqa: E402
 
 VECTOR = os.path.join(ROOT, "frontdesk", "vectors", "askers-fold.json")
 # the vector as fd-release made it (wip/askers-fold-on-core at 7748ce82), byte for byte: a re-vendor changes this pin
-VECTOR_SHA256 = "4388dcb74c054f9724e8257eb32945a570d7c224928c4f4614e5c4235452246c"
+VECTOR_SHA256 = "4516cafd32a14314396a7cb35a7523eaa9c64014e683792569d2e74743c54176"
 with open(VECTOR, encoding="utf-8") as f:
     VEC = json.load(f)
 
@@ -40,8 +40,12 @@ def device(v: G.View, asker: str, cred: str) -> str:
 
 
 def askers(v: G.View) -> dict:
-    out = {a: {"person": p, "revoked": a in v.revoked_askers, "suspended": a in v.suspended_askers, "creds": {}}
-           for a, p in v.persons.items()}
+    tokens: dict = {}
+    for tok, inv in v.invites.items():                  # the newest link alone: one token per asker, in every reader
+        assert inv["asker"] not in tokens, f"two links open {inv['asker']}"
+        tokens[inv["asker"]] = tok
+    out = {a: {"person": p, "revoked": a in v.revoked_askers, "suspended": a in v.suspended_askers, "creds": {},
+               "token_sha256": tokens.get(a)} for a, p in v.persons.items()}
     for cred, asker in v.known_creds.items():
         out[asker]["creds"][cred] = device(v, asker, cred)
     for cred, shared in v.shared.items():               # one key named for several askers: revoked under each
