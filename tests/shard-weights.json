@@ -25,6 +25,7 @@
 "tests/test_extension_registry.py": 4.5,
 "tests/test_extension_standard.py": 5.9,
 "tests/test_feeder_lanes.py": 4.4,
+"tests/test_frontdesk_peers.py": 1.5,
 "tests/test_frontdesk_release_mutants_canonical.py": 20.0,
 "tests/test_frontdesk_release_mutants_daysign.py": 83.0,
 "tests/test_frontdesk_release_mutants_draftcheck.py": 38.0,
