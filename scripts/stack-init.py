@@ -690,7 +690,14 @@ def make_circles_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     them: the gateway and graph-tools mount them whether circles is on or not. As root they are handed to uid:gid."""
     out = []
     root = os.path.join(data_dir, "circles")
-    for sub, mode in (("", 0o755), ("core", 0o700), ("defs", 0o755), ("labels", 0o755), ("bearer", 0o750)):
+    # phase 5 (§11): keyring/ (the keyring's master key and sealed keys, 700, only it mounts), keyring-sock/<caller>/
+    # (a Unix socket and its token per caller; each caller mounts only its own), sealed/ (contour-seal's store), and the
+    # keyring's own key, published key and marks as a reader of the owner's chains
+    for sub, mode in (("", 0o755), ("core", 0o700), ("defs", 0o755), ("labels", 0o755), ("bearer", 0o750),
+                      ("keyring", 0o700), ("keyring-sock", 0o750), ("keyring-sock/graph-tools", 0o750),
+                      ("keyring-sock/contour-seal", 0o750), ("sealed", 0o750), ("anchor", 0o755), ("log", 0o755),
+                      ("pub", 0o755), ("pub/keyring", 0o755), ("keys", 0o700), ("keys/keyring", 0o700), ("marks", 0o755),
+                      ("marks/keyring", 0o700)):
         path = os.path.join(root, sub) if sub else root
         os.makedirs(path, mode=mode, exist_ok=True)
         os.chmod(path, mode)

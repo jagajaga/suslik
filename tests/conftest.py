@@ -35,6 +35,8 @@ IMPORT_DIRS = [
     # graph-tools is an MCP server outside openclaw/skills: `import vault_search` (stdlib-only; server.py/engine.py
     # need neo4j+mcp, not imported here).
     os.path.join(_ROOT, "graph-tools"),
+    # The keyring (keyring/): its modules are krstore, krserver, krchain, krcli, krprofile.
+    os.path.join(_ROOT, "keyring"),
     # The front desk (docs/CIRCLES.md §4): its modules import each other by name, as in its image.
     os.path.join(_ROOT, "frontdesk"),
 ]
@@ -92,3 +94,17 @@ def pytest_collection_modifyitems(config, items):
     if drop:
         config.hook.pytest_deselected(items=drop)
         items[:] = keep
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture
+def socket_dir():
+    """A short directory for Unix sockets: a socket path is limited to 108 bytes, and a runner's tmp_path is
+    longer than that once a caller's directory and the socket's name are added."""
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp(prefix="sk-", dir="/tmp")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)

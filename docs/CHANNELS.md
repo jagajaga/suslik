@@ -137,6 +137,20 @@ memory left to the main instance hold. Each pass is capped (`CONTOUR_LABEL_RUN_U
 quiet when nothing changed. Run it from cron right after `refresh-graph`, and every 10 minutes during the day, so
 that "Suggest my contours" in the apps gets its answer within minutes.
 
+### Circles: the keyring and the sealed contours (phase 5)
+
+With `SUSLIK_KEYRING=on` the instance runs a fourth service, the keyring (`keyring/`, the circles spec §11): no
+network at all, 128 MB, its own master key and sealed keys in this instance's `DATA_DIR/circles/keyring`, and one Unix
+socket per caller under `DATA_DIR/circles/keyring-sock`. `scripts/experimental.py seal`, run from cron right after
+`label`, copies the items of the contours the owner locked away (`separate_storage`) into this instance's own sealed
+store (`DATA_DIR/circles/sealed`), encrypted under their contours' keys, and checks each copy. It never deletes,
+writes or re-encrypts anything in this instance's graph, which is the main instance's snapshot (`GRAPH_READ_ONLY_COPY`;
+the job refuses `--delete`). graph-tools masks the sealed items instead: they are never served from the graph in
+clear, and are read only through the keyring, by what holds a grant. The sealed store survives the nightly refresh,
+since it is keyed by the graph's own ids and the hashes of the texts; a pass after the refresh finds every item
+already sealed. The master key is escrowed to the owner's recovery key once the genesis exists (phase 2); until then
+this instance's keyring has no backup, which is acceptable for a disposable instance.
+
 ### Deploying it
 
 The machine never builds an image. The deploy runs from the operator's computer: it reads the `exp-N` release's

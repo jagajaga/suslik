@@ -748,7 +748,7 @@ GET /api/v1/contours → {
 Contour = {"id": "ct_…", "name", "description", "version": 3,
   "items": 1234, "queue": 4, "shares": {"floor": 0.2, "model": 0.7, "owner": 0.1},
   "line": "<'1,234 items · 4 to check'>",
-  "flags": [{"id": "never_out" | "quotable_ok", "label", "on": true, "help": "<one sentence>"}],
+  "flags": [{"id": "never_out" | "quotable_ok" | "separate_storage", "label", "on": true, "help": "<one sentence>"}],
   "badges": ["<'Never leaves'>", "<'May be quoted'>"]}
 ```
 
@@ -767,7 +767,7 @@ GET  /api/v1/contours/proposals            → {
   "contours": [{"key": "p1", "name", "description",
                 "never_out": {"on": true, "reason": "<one sentence>"}, "quotable_ok": {"on": false, "reason": "…"}}],
   "words": Words, "made": 1795620000 | null }
-POST /api/v1/contours {"contours": [{"name", "description", "never_out": bool, "quotable_ok": bool}]}   → the page
+POST /api/v1/contours {"contours": [{"name", "description", "never_out": bool, "quotable_ok": bool, "separate_storage": bool}]}   → the page
 ```
 
 The model proposes six to ten contours from a random sample of his items (a few hundred at most), with generic
@@ -779,7 +779,7 @@ on unless he turns it on: the proposal's value is a suggestion shown with its re
 ### Changing a contour
 
 ```json
-PATCH  /api/v1/contours/:id {"version": 3, "name"?, "description"?, "never_out"?, "quotable_ok"?, "rank"?}   → the page
+PATCH  /api/v1/contours/:id {"version": 3, "name"?, "description"?, "never_out"?, "quotable_ok"?, "separate_storage"?, "rank"?}   → the page
 DELETE /api/v1/contours/:id?version=3                                                                         → the page
 POST   /api/v1/contours/merge {"from": "ct_a", "into": "ct_b", "versions": {"ct_a": 2, "ct_b": 5}}            → the page
 POST   /api/v1/contours/split {"id": "ct_a", "version": 2, "into": [{"name", "description"}, {"name", "description"}]} → the page
@@ -794,6 +794,43 @@ again (unsorted until then); merge gives A's items B, with the strictest flags (
 contours; delete makes **every** item that carried A unsorted until it is sorted again, even with other labels, so a
 delete never weakens an item; adding a contour sorts every item again. Before a description change, merge, split,
 delete or add the app shows `preview`'s `text` and `narrows`, and asks with `confirm`.
+
+**Locked away** (`separate_storage`, circles phase 5, the circles spec §11): the contour's items are sealed under a key
+of its own in the keyring and leave the main graph; only what holds a grant for it can read them. A merge keeps it if
+either contour had it, and a split's parts keep it. The apps show it as one more entry of `flags`, with its `help`.
+
+### Task profiles: what the owner's assistant may read (circles phase 5)
+
+the circles spec §12b; `src/task-profiles.js`. On only with circles and `SUSLIK_TASK_PROFILES=on`; otherwise every
+route answers 404. Each OpenClaw session is one of four task lines, worked out from what the session is (its key and the
+requester OpenClaw proved), never from its text: `direct` (his own chats: everything), `inbound` (a hook started it,
+such as new mail), `automation` (a scheduled run, unless he moved that job) and `other` (anything else). A restricted
+line reads the contours he allowed it; by default every contour not Locked away.
+
+```json
+GET /api/v1/task-profiles → {"title", "text", "words": {…},
+  "profiles": [{"id": "direct" | "inbound" | "automation" | "other", "name", "text", "full": bool, "version": 0,
+                "editable": bool, "automations": ["<job id>"],
+                "contours": [{"id": "ct_…", "name", "on": bool, "locked_away": bool}]}]}
+PUT /api/v1/task-profiles/:id {"contours": ["ct_…"], "version": 0}    → the page (409 when it changed since)
+PUT /api/v1/task-profiles/automations/:job {"profile": "inbound" | "automation" | "other"}   → the page
+```
+
+No app shows these yet (suslik-android#39, suslik-mac#68): `features.yml` lists them under `gateway_internal` until
+then. Each change is a record in the contours' change log (`profile.set`, `profile.job`). A Locked-away contour is
+read only through the keyring, with a grant the owner signs (`keyring.grant` in the `release` chain), so naming it
+in a restricted line is not enough on its own.
+
+**The bot listener's side.** The suslik-cards plugin's `before_tool_call` hook claims every `graph-tools__*` and
+`graphiti__*` call (except `graphiti__add_memory`, which the memory gate claims) with
+`POST /internal/profiles/claim {sessionKey, toolName, params, requester}` (bot token) → `{ok, profile, reason?}`.
+graphiti's search tools cannot filter by contour, so `ok` is false for them in a restricted task. graph-tools takes
+the claim back for the call it runs with `POST /internal/profiles/take {tool, args}` (the circles bearer, never the
+bot token) → `{profile, token}`; 403 when nobody claimed that call. The token is Ed25519-signed by the gateway
+(`circles/core/profile.key`; public half `circles/defs/profile.pub`):
+`b64url(payload) "." b64url(sig over "suslik-profile-v1\n" ‖ b64url(payload))`, payload
+`{v: 1, profile, allowed: [ids], full, sid, tool, exp}`. It is valid 2 minutes, one claim is used once, and two open
+claims of the same call from different tasks get what both may see. Vector: `test/fixtures/profile-token-vector.json`.
 
 ### Where things come from (source floors)
 

@@ -161,6 +161,43 @@ test('split deletes the parent without a merge target, keeps never_out, never in
   assert.ok(t.defs().contours.filter((c) => ['Sport', 'Crafts'].includes(c.name)).every((c) => !c.quotable_ok && !c.never_out));
 });
 
+test('separate_storage (phase 5): set by the owner, published, kept by a merge with either and by a split', async () => {
+  const t = await seeded();
+  assert.equal(t.defs().contours.every((c) => c.separate_storage === false), true);
+  await t.c.patch(t.k.id, { version: 1, separate_storage: true }, 'x');
+  assert.equal(t.defs().contours.find((c) => c.id === t.k.id).separate_storage, true);
+  const view = t.c.contourView(t.c.contour(t.k.id));
+  assert.deepEqual(view.flags.map((f) => f.id), ['never_out', 'quotable_ok', 'separate_storage']);
+  assert.ok(view.flags.every((f) => f.label && f.help));
+  assert.ok(view.badges.includes(WORDS.separate_storage));
+  await assert.rejects(t.c.patch(t.k.id, { version: 1, separate_storage: 'yes' }, 'x'), /true or false/);
+  // a merge into a contour that was not kept apart keeps the merged one apart
+  await t.c.merge({ from: t.k.id, into: t.e.id, versions: { [t.k.id]: 1, [t.e.id]: 1 } }, 'x');
+  assert.equal(t.defs().contours.find((c) => c.id === t.e.id).separate_storage, true);
+  await t.c.split({ id: t.e.id, version: 1, into: [{ name: 'Dentist' }, { name: 'Gym' }] }, 'x');
+  assert.ok(t.defs().contours.filter((c) => c.origin === 'split').every((c) => c.separate_storage));
+  await t.c.create({ contours: [{ name: 'Bank', separate_storage: true }] }, 'x');
+  assert.equal(t.defs().contours.at(-1).separate_storage, true);
+});
+
+test('a store made before phase 5 gains the separate_storage column', async () => {
+  const dir = circlesDir();
+  fs.mkdirSync(path.join(dir, 'core'));
+  const { DatabaseSync } = await import('node:sqlite');
+  const old = new DatabaseSync(path.join(dir, 'core', 'circles.db'));
+  old.exec(`CREATE TABLE contour (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', rank INTEGER NOT NULL,
+    never_out INTEGER NOT NULL DEFAULT 0, quotable_ok INTEGER NOT NULL DEFAULT 0, version INTEGER NOT NULL DEFAULT 1,
+    created_seq INTEGER NOT NULL, origin TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+    deleted_at INTEGER, merged_into TEXT)`);
+  old.prepare("INSERT INTO contour VALUES ('ct_aaaaaaaa', 'Old', '', 0, 0, 0, 1, 1, 'add', 1, 1, NULL, NULL)").run();
+  old.close();
+  const t = make({ dir });
+  t.c.publish();
+  assert.equal(t.defs().contours[0].separate_storage, false);
+  await t.c.patch('ct_aaaaaaaa', { version: 1, separate_storage: true }, 'x');
+  assert.equal(t.defs().contours[0].separate_storage, true);
+});
+
 test('delete marks the contour deleted (its carriers become unsorted in the job) and drops it from the list', async () => {
   const t = await seeded();
   await t.c.remove(t.e.id, 1, 'x');

@@ -119,6 +119,8 @@ export function loadConfig (env = process.env) {
     graphTools: { url: env.GRAPH_TOOLS_URL || '' },
     /** Circles (src/contours.js): the circles directory (empty = off: the routes answer 404) and graph-tools's bearer. */
     circles: { dir: env.SUSLIK_CIRCLES_DIR || '', bearerFile: env.SUSLIK_CIRCLES_BEARER_FILE || '' },
+    /** Task profiles for the owner's own agent (src/task-profiles.js; docs/CIRCLES.md §12b): on only with circles. */
+    taskProfiles: env.SUSLIK_TASK_PROFILES === 'on',
     /** Characters of meeting context (summaries + transcripts) a chat started from meetings may carry. */
     meetingContextChars: Number(env.SUSLIK_MEETING_CONTEXT_CHARS) || 150_000,
     /** Characters of the context block the bot gets for a message's @-mentions (mentions.js). */

@@ -33,6 +33,7 @@ updates:
     directories:
       - /graphiti/memgraph
       - /graph-tools
+      - /keyring
       - /embedder
       - /federation
       - /graph-ui
@@ -88,6 +89,7 @@ updates:
     directories:
       - /
       - /graph-tools
+      - /keyring
       - /embedder
       - /graph-ui
       - /whatsapp-importer

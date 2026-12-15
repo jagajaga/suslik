@@ -81,8 +81,11 @@ export class Graphs {
   /** @param circles names for the circles (src/circle-names.js); null: the places' headings */
   /** @param file where the section's views are kept across restarts (null: memory only) */
   constructor ({ url, fetchImpl = globalThis.fetch, log = () => {}, now = () => Date.now(), timeoutMs = 30_000, maxEntries = 200, circles = null,
-    file = null, maxStaleMs = MAX_STALE_MS, saveDelayMs = 1000 }) {
+    file = null, maxStaleMs = MAX_STALE_MS, saveDelayMs = 1000, bearerFile = '' }) {
     this.url = String(url || '').replace(/\/+$/, '');
+    // graph-tools's plain routes take the circles bearer when task profiles are on (docs/CIRCLES.md §12b): sent
+    // whenever the gateway has it, so the assistant, which reaches graph-tools too, cannot use them without it
+    this.bearerFile = bearerFile;
     this.circles = circles;
     this.fetch = fetchImpl;
     this.log = log;
@@ -98,6 +101,17 @@ export class Graphs {
     this.generation = 0;
     this.restore();
   }
+  /** The circles bearer, when the gateway has one (SUSLIK_CIRCLES_BEARER_FILE). */
+  auth () {
+    if (!this.bearerFile) return {};
+    try {
+      const t = fs.readFileSync(this.bearerFile, 'utf8').trim();
+      return t ? { authorization: `Bearer ${t}` } : {};
+    } catch {
+      return {};
+    }
+  }
+
 
   get enabled () { return !!this.url; }
 
@@ -240,7 +254,7 @@ export class Graphs {
     let r;
     try {
       r = await this.fetch(`${this.url}/graphs/facts/${encodeURIComponent(uuid)}/${action}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(out),
+        method: 'POST', headers: { 'content-type': 'application/json', ...this.auth() }, body: JSON.stringify(out),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (e) {
@@ -273,7 +287,7 @@ export class Graphs {
     const t0 = this.now();
     let r;
     try {
-      r = await this.fetch(`${this.url}/memory/ask?${qs}`, { signal: AbortSignal.timeout(timeoutMs) });
+      r = await this.fetch(`${this.url}/memory/ask?${qs}`, { headers: this.auth(), signal: AbortSignal.timeout(timeoutMs) });
     } catch (e) {
       this.log(`graphs: memory ask: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
       throw new GraphsError(503, 'Memory is not reachable right now.');
@@ -289,7 +303,7 @@ export class Graphs {
     const t0 = this.now();
     let r;
     try {
-      r = await this.fetch(`${this.url}/graphs/${view}${qs ? `?${qs}` : ''}`, { signal: AbortSignal.timeout(this.timeoutMs) });
+      r = await this.fetch(`${this.url}/graphs/${view}${qs ? `?${qs}` : ''}`, { headers: this.auth(), signal: AbortSignal.timeout(this.timeoutMs) });
     } catch (e) {
       this.log(`graphs: ${view}: ${e.name === 'TimeoutError' ? 'timed out' : e.message}`);
       throw new GraphsError(503, 'Memory is not reachable right now. Try again in a minute.');

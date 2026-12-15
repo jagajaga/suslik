@@ -123,11 +123,11 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `blessed` | 1.50.0 | MIT | whatsapp-importer |
 | `boolean-py` | 5.0 | BSD-2-Clause | development |
 | `certifi` | 2026.10.18, 2026.11.20 | MPL-2.0 | graph-tools, stack/scheduler, whatsapp-importer |
-| `cffi` | 2.1.1 | MIT-0 | development, graph-tools, stack/scheduler |
+| `cffi` | 2.1.1 | MIT-0 | development, graph-tools, keyring, stack/scheduler |
 | `charset-normalizer` | 3.5.2, 3.5.3 | MIT | stack/scheduler, whatsapp-importer |
 | `click` | 8.4.1, 8.5.0, 8.5.1 | BSD-3-Clause | development, embedder, graph-tools, telegram-backup, whatsapp-importer |
 | `cloudpickle` | 3.1.3 | BSD-3-Clause | embedder |
-| `cryptography` | 51.0.1 | Apache-2.0 OR BSD-3-Clause | development, graph-tools, stack/scheduler |
+| `cryptography` | 51.0.1 | Apache-2.0 OR BSD-3-Clause | development, graph-tools, keyring, stack/scheduler |
 | `curl-cffi` | 0.17.0 | MIT | stack/scheduler |
 | `editor` | 2.0.1 | MIT | whatsapp-importer |
 | `fastapi` | 0.143.0, 0.165.1 | MIT | suslik/meetings/server, telegram-backup |
@@ -171,7 +171,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `pluggy` | 1.6.0 | MIT | development |
 | `protobuf` | 5.29.6 | BSD-3-Clause | whatsapp-importer |
 | `ptyprocess` | 0.7.0 | ISC | telegram-backup |
-| `pycparser` | 3.11, 3.12 | BSD-3-Clause | development, graph-tools, stack/scheduler |
+| `pycparser` | 3.11, 3.12 | BSD-3-Clause | development, graph-tools, keyring, stack/scheduler |
 | `pycryptodome` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
 | `pycryptodomex` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
 | `pydantic` | 2.13.4, 2.14.0, 2.14.4 | MIT | embedder, graph-tools, telegram-backup |
@@ -255,7 +255,7 @@ use the same modules. Not every module of the list is linked into a binary; all 
 | `github.com/gotd/log` | v0.1.0 | Apache-2.0 |
 | `github.com/gotd/neo` | v0.1.5 | BSD-3-Clause |
 | `github.com/gotd/td` | v0.167.3 | MIT |
-| `github.com/klauspost/compress` | v1.19.2 | Apache-2.0 AND BSD-3-Clause AND MIT |
+| `github.com/klauspost/compress` | v1.20.2 | Apache-2.0 AND BSD-3-Clause AND MIT |
 | `github.com/kr/pretty` | v0.3.1 | MIT |
 | `github.com/mattn/go-colorable` | v0.1.15 | MIT |
 | `github.com/mattn/go-isatty` | v0.0.22 | MIT |
