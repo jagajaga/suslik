@@ -64,6 +64,11 @@ make ci                                            # what a pull request must pa
 CI runs these same commands; [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) lists them, and explains
 how versions are pinned and how to move a pin.
 
+Before you push, `scripts/ci-local` runs the checks and tests your change can affect, in seconds
+to about two minutes and without Docker; run `scripts/ci-local --install-hook` once and the
+pre-push hook runs it for you. It is the first of three tiers (docs/DEVELOPMENT.md, "Three
+tiers"): the fast CI on every push, the full CI before a merge.
+
 - The suite is hermetic: it runs against an invented person (`tests/fixtures/instance.env`,
   `tests/fixtures/rules/`) and never reads your `config/instance.env`.
 - Tests marked `live` need a real graph and are deselected by default (`pytest.ini`).
