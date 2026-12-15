@@ -691,6 +691,18 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     by 15 minutes). No item's clear text is kept longer than two days, acknowledged or not.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
+- **desk-core → its federation module** (`frontdesk/peers.py`, mounted by `core_routes.mount_peers`): the module's
+  answer hand-off. `send_answer(ctx, item)` takes a peer's answer item once per `item.decision.C` and answers a repeat
+  as it answered the first (`{id, send_at}`; `send_at` is `null` when the first hand-off's reply was lost but
+  federation shows it went). What it raises, as status and code:
+  - final, recorded at once: `400 bad_item` (not an answer, not a send, no body, no 64-hex `C`), `404 no_peer_ask`,
+    `409 template_to_peer`, `400 bad_request`, `403 refused` (no open ask, answered or closed, the peer not bound or
+    revoked, the decision does not verify), `403 signer_refused` (fed-signer's own checks refused the co-signature);
+  - a hold, kept by its code: `409 asker_suspended`, as above, handed over again once the owner lifts the suspension;
+  - temporary, tried again: `503 signer_unreachable` (fed-signer not reached or its answer not read: nothing was
+    co-signed), `503 unreachable` (federation not reached or timed out), `502 internal` and `502 unauthorized`
+    (federation's 500 and 401). After `503 unreachable` or a `502` the module keeps the frame id: the repeat goes as the
+    same frame, and federation answers an ask once.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
   assertion or the owner's `preview` envelope. It returns `{obj, sig, by}` (the parse).
 - **The keyring → desk-export** (phase 5) runs on a Unix socket, `DATA_DIR/circles/keyring-sock/desk-export/kr.sock`,

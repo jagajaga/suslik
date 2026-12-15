@@ -417,16 +417,24 @@ ROUTES = [(m, p, _started(f)) for m, p, f in (
 _ANSWERING = threading.Lock()
 
 
+def _nothing_queued(e: HttpError) -> bool:
+    """federation answered, and its answer shows the frame was not queued: a 4xx (send checks everything before it
+    queues), or fed-signer out of reach (nothing co-signed). A 5xx may come after the commit (its tip write)."""
+    return e.status < 500 or e.code == "signer_unreachable"
+
+
 def send_answer(ctx, item: dict) -> dict:
     """desk-core's outbound item for a decision on a channel "group" ask (PROTOCOL.md §10): the owner's own words go
     to the peer that asked, co-signed by fed-signer after its own checks. Templates are refused until fed-signer
     renders them.
 
     desk-core hands an answer over again after a crash or a raised error (core_routes.mount_peers): it is taken once
-    per decision commitment C, and a repeat is answered as the first was. A hand-off whose reply was lost (federation
-    unreachable mid-call, a crash) goes again as the same frame id; federation answers an ask once, so its refusal
-    then means the first went, and nothing more leaves. Federation's own answer (a refusal, a hold) takes nothing:
-    the repeat asks afresh."""
+    per decision commitment C, and a repeat is answered as the first was. A hand-off whose outcome is unknown
+    (federation unreachable mid-call, its 5xx, a crash) goes again as the same frame id; federation answers an ask
+    once, so its refusal then means the first went, and nothing more leaves. An answer that shows nothing was queued
+    (a 4xx: a refusal, a hold; 503 signer_unreachable) takes nothing: the repeat asks afresh.
+
+    What it raises, for desk-core's retry (PROTOCOL.md §10, "The federation module's answer hand-off")."""
     if not isinstance(item, dict) or item.get("type") != "answer" or not isinstance(item.get("decision"), dict):
         raise HttpError(400, "bad_item", "an answer item")
     c = item["decision"].get("C")
@@ -462,7 +470,7 @@ def send_answer(ctx, item: dict) -> dict:
             if lost and e.status == 403:                  # federation answered that ask already: the first went
                 s.x("UPDATE answers SET taken = 1 WHERE c = ?", c)
                 return {"id": frame_id, "send_at": None}
-            if e.code != "unreachable":                   # federation's own answer: nothing was queued
+            if _nothing_queued(e):
                 s.x("DELETE FROM answers WHERE c = ?", c)
             raise
         s.x("UPDATE answers SET taken = 1, frame = ?, send_at = ? WHERE c = ?", out["id"], out.get("send_at"), c)

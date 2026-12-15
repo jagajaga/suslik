@@ -398,21 +398,23 @@ def test_a_repeat_of_a_decision_is_taken_once_and_answered_as_the_first(fed, ctx
     assert e.value.status == 403 and len(fed.frames) == 1
 
 
-def test_a_hand_off_whose_outcome_was_lost_is_not_sent_again(fed, ctx, monkeypatch):
-    # federation queued the answer, but its reply never came back (a timeout, a crash): the repeat goes as the same
-    # frame, federation says that ask is answered, and the module takes that as the first hand-off's
+@pytest.mark.parametrize("status, error", [(503, "unreachable"), (500, "internal")])
+def test_a_hand_off_whose_outcome_was_lost_is_not_sent_again(fed, ctx, monkeypatch, status, error):
+    # federation queued the answer, but its reply never came back (a timeout, a crash, its tip write failing after the
+    # commit): the repeat goes as the same frame, federation says that ask is answered, and the module takes that as
+    # the first hand-off's
     fed.inbox = [_item(1, {"type": "ask", "id": ASK_ID, "body": {"text": "Free?"}})]
     peers.poll_once(ctx)
     real = fed.call
 
     def lost(method, path, body=None, timeout=30):
         real(method, path, body, timeout)
-        raise peers.FedError(503, {"error": "unreachable", "detail": "TimeoutError"})
+        raise peers.FedError(status, {"error": error, "detail": "after the commit"})
 
     monkeypatch.setattr(fed, "call", lost)
     with pytest.raises(peers.HttpError) as e:
         peers.send_answer(ctx, _answer_item())
-    assert e.value.status == 503
+    assert e.value.status >= 500
     monkeypatch.setattr(fed, "call", real)
     out = peers.send_answer(ctx, _answer_item())
     assert out == {"id": fed.frames[0]["id"], "send_at": None} and len(fed.frames) == 1
@@ -432,6 +434,29 @@ def test_a_refused_hand_off_is_never_taken_for_a_sent_one(fed, ctx, monkeypatch)
             peers.send_answer(ctx, _answer_item())
         assert e.value.status == 403
     assert fed.paths().count("/v1/send") == 2 and fed.frames == []
+
+
+def test_fed_signer_out_of_reach_queued_nothing_so_a_later_refusal_stands(fed, ctx, monkeypatch):
+    # 503 signer_unreachable: nothing was co-signed or queued. The repeat is a fresh hand-off: if federation then
+    # refuses (the ask closed meanwhile), that refusal is raised, never taken for a first hand-off that went
+    fed.inbox = [_item(1, {"type": "ask", "id": ASK_ID, "body": {"text": "Free?"}})]
+    peers.poll_once(ctx)
+    real = fed.call
+
+    def signer_down(method, path, body=None, timeout=30):
+        if path == "/v1/send":
+            raise peers.FedError(503, {"error": "signer_unreachable", "detail": "fed-signer unreachable: connect"})
+        return real(method, path, body, timeout)
+
+    monkeypatch.setattr(fed, "call", signer_down)
+    with pytest.raises(peers.HttpError) as e:
+        peers.send_answer(ctx, _answer_item())
+    assert (e.value.status, e.value.code) == (503, "signer_unreachable")
+    monkeypatch.setattr(fed, "call", real)
+    fed.answered.add(ASK_ID)                          # closed meanwhile
+    with pytest.raises(peers.HttpError) as e:
+        peers.send_answer(ctx, _answer_item())
+    assert e.value.status == 403 and fed.frames == []
 
 
 @pytest.mark.parametrize("c", [None, "", "C" * 64, "c" * 63, 7])

@@ -162,16 +162,23 @@ pub struct Local {
     pub bearer: Arc<Vec<u8>>,
 }
 
-fn err(e: Error) -> Response {
-    let (status, kind) = match &e {
+/// The local interface's status and code for each error. desk-core retries 5xx (and 408, 429) and records any other
+/// 4xx as final; 409 asker_suspended is a hold it keeps by its code (frontdesk/PROTOCOL.md §10).
+fn status_of(e: &Error) -> (StatusCode, &'static str) {
+    match e {
         Error::Bad(_) => (StatusCode::BAD_REQUEST, "bad_request"),
         Error::Refused(_) | Error::As(_) => (StatusCode::FORBIDDEN, "refused"),
         Error::Signer(_) => (StatusCode::FORBIDDEN, "signer_refused"),
+        Error::SignerUnreachable(_) => (StatusCode::SERVICE_UNAVAILABLE, "signer_unreachable"),
         Error::Held(_) => (StatusCode::CONFLICT, HELD_SUSPENDED),
         Error::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         Error::Net(_) => (StatusCode::BAD_GATEWAY, "unreachable"),
         _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
-    };
+    }
+}
+
+fn err(e: Error) -> Response {
+    let (status, kind) = status_of(&e);
     (status, axum::Json(json!({"error": kind, "detail": e.to_string()}))).into_response()
 }
 
@@ -329,4 +336,20 @@ pub fn local(fed: Arc<Fed>, bearer: Vec<u8>) -> Router {
         .route("/v1/revocation", post(l_revocation))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(Local { fed, bearer: Arc::new(bearer) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fed_signer_out_of_reach_is_temporary_and_only_its_own_refusal_is_final() {
+        let s = |e: Error| status_of(&e);
+        assert_eq!(s(Error::SignerUnreachable("connect: no such file".into())), (StatusCode::SERVICE_UNAVAILABLE, "signer_unreachable"));
+        assert_eq!(s(Error::Signer("the approval does not name this frame".into())), (StatusCode::FORBIDDEN, "signer_refused"));
+        assert_eq!(s(Error::Held("asker_suspended: suspended".into())), (StatusCode::CONFLICT, HELD_SUSPENDED));
+        assert_eq!(s(Error::Refused("that ask was answered or closed".into())), (StatusCode::FORBIDDEN, "refused"));
+        assert_eq!(s(Error::Net("timeout".into())), (StatusCode::BAD_GATEWAY, "unreachable"));
+        assert_eq!(s(Error::Store("locked".into())), (StatusCode::INTERNAL_SERVER_ERROR, "internal"));
+    }
 }
