@@ -277,6 +277,7 @@ Every workflow, generated from its header comment and triggers:
 <!-- generated:workflows -->
 | Workflow | Triggers | What |
 |---|---|---|
+| `cancel-closed-full.yml` | pull_request | The same for the full tier's group of test.yml ("-full": a label or ready for review; see test.yml's concurrency): a workflow is in one group, so each tier's group has its own cancelling run … |
 | `cancel-closed.yml` | pull_request | A pull request that is merged or closed stops its CI at once. |
 | `circles-e2e.yml` | push, workflow_dispatch | The circles front desk end to end, on the CI server (tests/e2e/circles_run.py): the real images from this checkout, compose's own front-desk services with the run's override … |
 | `cla.yml` | issue_comment, pull_request_target | The contributor licence agreement check (CLA.md; how it works for a contributor: CONTRIBUTING.md). |
