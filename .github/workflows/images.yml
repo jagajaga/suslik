@@ -213,7 +213,9 @@ jobs:
     runs-on: [self-hosted, suslik-linux]
     # nothing to build when every image was reused (a matrix cannot be empty)
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.plan.outputs.matrix != '[]'
-    timeout-minutes: 180   # a cold amd64+arm64 build of the embedder exceeds 90 min on a fresh repository
+    # a cold amd64+arm64 build of the embedder exceeds 90 min on a fresh repository; plus up to an hour waiting for
+    # one of the box's build slots
+    timeout-minutes: 240
     permissions:
       contents: read
       packages: write        # push to GHCR; used only when the plan says publish
@@ -248,6 +250,13 @@ jobs:
       - name: Disk space
         run: df -h / | tail -n 1
           df -h / | tail -n 1
+      # One of the CI box's build slots (scripts/ci-slot.sh; docs/DEVELOPMENT.md, "Runners"), held until the last build
+      # (a release's and main's builds go before pull requests', the nightly one after them)
+      - name: Wait for one of the box's build slots
+        timeout-minutes: 62
+        env:
+          RANK: ${{ github.event_name == 'pull_request' && '5' || github.event_name == 'schedule' && '7' || '3' }}
+        run: scripts/ci-slot.sh take build 3 3600 10800 "$RANK" >> "$GITHUB_ENV"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
@@ -258,6 +267,13 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           use: false
+          # Named by the job, so the box's janitor (scripts/ci-janitor.sh) can tell a killed job's builder from others';
+          # at most 6 of the box's cores. Docker puts it in system.slice whatever it is asked (buildx sets a cgroup
+          # parent only on a cgroupfs daemon; the CI box's is systemd), so only the cap holds it.
+          name: suslik-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.image.name }}
+          driver-opts: |
+            cpu-period=100000
+            cpu-quota=600000
           # Docker Hub allows 100 anonymous pulls an hour per address, and the CI server's 20 runners share
           # one; a fresh builder per job has no cache of its own, so a busy run got 429 on the base
           # images. Google's Docker Hub mirror first, Docker Hub when it misses; images are pinned
@@ -412,6 +428,9 @@ jobs:
             type=gha,scope=${{ matrix.image.name }}-multi
             type=gha,scope=${{ matrix.image.name }}-exp
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-${{ env.EXPERIMENTAL == 'true' && 'exp' || 'multi' }}
+      - name: Give the build slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
 
       # What the registry now holds, every platform: labelled with the OpenClaw inside, or the release stops here.
       - name: The pushed image's OpenClaw version label
