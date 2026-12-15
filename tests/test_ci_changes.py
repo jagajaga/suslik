@@ -482,6 +482,67 @@ def test_a_push_is_checked_from_the_branch_s_last_passing_push_run(tmp_path):
     assert base("echo '; rm -rf /'") == cancelled
 
 
+def test_a_landed_queue_batch_is_not_checked_again(tmp_path):
+    """scripts/ci-push-base.sh after a merge queue batch lands (.mergify.yml, merge-batch): a merge commit with its
+    tested branch's tree, whose pull request run passed with a "CI verdict", is checked from that branch's head
+    (nothing again); anything less, from the last passing push run as before."""
+    repo, stub = tmp_path / "repo", tmp_path / "bin"
+    repo.mkdir(), stub.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    (repo / "f").write_text("0")
+    git("add", "f")
+    git("commit", "-q", "-m", "0")
+    main = git("rev-parse", "HEAD")
+    git("checkout", "-q", "-b", "mergify/merge-queue/main/1")
+    (repo / "g").write_text("batch")
+    git("add", "g")
+    git("commit", "-q", "-m", "batch")
+    tested = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    git("merge", "-q", "--no-ff", "-m", "land", tested)
+
+
+    def base(runs="", jobs="", passed=main, before=main):
+        # the stub answers as GitHub would, by the endpoint asked: the batch's pull request runs (already filtered
+        # by the script's --jq, so printed as ids), a run's green "CI verdict" job, the last passing push run
+        (stub / "gh").write_text("#!/bin/sh\ncase \"$*\" in\n"
+                                 f"  *head_sha={tested}*) printf '%s' '{runs}' ;;\n"
+                                 f"  *runs/7/jobs*) printf '%s' '{jobs}' ;;\n"
+                                 f"  *branch=main*) echo {passed} ;;\n"
+                                 "  *) exit 1 ;;\nesac\n")
+        (stub / "gh").chmod(0o755)
+        env = {**os.environ, "PATH": f"{stub}:{os.environ['PATH']}", "GITHUB_REPOSITORY": "o/r", "GITHUB_REF_NAME": "main"}
+        return subprocess.run([os.path.join(ROOT, "scripts", "ci-push-base.sh"), before], cwd=repo, env=env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    # the stub stands in for gh's --jq filters, which the script holds to the batch's runs and a green "CI verdict"
+    with open(os.path.join(ROOT, "scripts", "ci-push-base.sh"), encoding="utf-8") as f:
+        script = f.read()
+    assert 'select(.head_branch | startswith(\\"$QUEUE_PREFIX\\"))' in script and "status=success" in script
+    assert """select(.name == "CI verdict" and .conclusion == "success")""" in script
+    assert base(runs="7", jobs="99") == tested             # the batch's full tier passed: nothing to check again
+    assert base(runs="", jobs="99") == main                # no passing batch run: the last passing push run
+    assert base(runs="7", jobs="") == main                 # it passed without a "CI verdict" (another tier)
+    assert base(runs="7; rm -rf /", jobs="99") == main     # not a run id
+    # a merge whose tree is not the tested branch's (main moved under the batch) is checked as any push
+    git("checkout", "-q", "-b", "side", main)
+    (repo / "h").write_text("side")
+    git("add", "h")
+    git("commit", "-q", "-m", "side")
+    git("checkout", "-q", "main")
+    git("reset", "-q", "--hard", main)
+    git("merge", "-q", "--no-ff", "-m", "other", "side")
+    git("merge", "-q", "--no-ff", "-m", "land", tested)
+    assert git("rev-parse", "HEAD^{tree}") != git("rev-parse", f"{tested}^{{tree}}")
+    assert base(runs="7", jobs="99") == main
+
+
 # The fast tier (a push to a pull request): the unit tests of the changed paths, nothing long.
 def test_the_fast_tier_takes_the_tests_of_the_changed_paths_and_nothing_long(tmp_path):
     (tmp_path / "tests").mkdir()

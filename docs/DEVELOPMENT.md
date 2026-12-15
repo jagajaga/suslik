@@ -31,11 +31,28 @@ A change is checked three times, each tier slower and wider than the one before:
    marked ready for review, and on every push to `main` and `experimental`; it runs beside the
    push's fast run, never cancelling it. A later push cancels both tiers' runs of the heads before
    it and takes the label off again, unless the label was put on with the push (within a minute
-   before it, or after it). A merge waits for a green **CI verdict** of the head:
-   `gh pr merge --squash --match-head-commit <sha>`. A cancelled run has no verdict ("no verdict
-   (cancelled)"), never a red one.
+   before it, or after it). A merge waits for a green **CI verdict**: of the merge queue's batch
+   (below), or of the head itself for a merge by hand. A cancelled run has no verdict ("no
+   verdict (cancelled)"), never a red one.
 
 `scripts/ci-local --plan` prints what it would run, and `--json` the report as JSON.
+
+### Merging: the queue
+
+A pull request to `main` or `experimental` is merged by the merge queue (Mergify, `.mergify.yml`),
+not by hand: give it the label `queue` once its **fast verdict** is green and it is no longer a
+draft. The queue merges up to eight queued pull requests together into a batch branch
+(`mergify/merge-queue/...`, with a draft pull request), where `test.yml` runs the full tier once
+for the whole batch. When the batch's **CI verdict** passes, the batch lands as one merge commit of
+that same branch: what lands is exactly what was tested, and each pull request shows as merged. A
+batch that fails is split and its halves tested again, so one bad pull request is taken out (it
+gets the label `dequeued`) and the rest still land. Taking the label off, or pushing to a queued
+pull request, takes it out of the queue. The push the landing makes to `main` or `experimental`
+checks nothing again (`scripts/ci-push-base.sh`): its tree is the batch's, which passed.
+
+A pull request merged by hand still needs a green **CI verdict** of its head (the label
+`full-ci`, then `gh pr merge --squash --match-head-commit <sha>`); a merge of `main` into
+`experimental` is merged by hand, with a merge commit.
 
 ## The checks
 
