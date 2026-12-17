@@ -16,6 +16,7 @@ Two paths write anchor/, and nothing else ever does:
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import hmac
 import importlib.util
@@ -33,13 +34,18 @@ import proto as P  # noqa: E402
 PHASE2 = P.COMPONENTS[:6]                     # the phase-2 components the genesis names (desk-core .. draft-check)
 BLOB_KEYS = {"v", "salt", "nonce", "ct"}       # PROTOCOL.md §6: the recovery blob
 SESSION_TTL_S = 15 * 60
+# The readers take a genesis without a heads.accept only within an hour of its signed time, by the server's clock
+# (chains.FIRST_MARKS_MS): a bundle is refused when it is posted older than this, or written later than that. A phone
+# whose clock is a little fast is taken: the readers look once their clock has reached the genesis' time.
+POST_AGE_MS, WRITE_AGE_MS, POST_AHEAD_MS = 10 * 60_000, 30 * 60_000, 2 * 60_000
 APP_ORIGINS = ("cloud", "mac")
+MARK_FILES = (*(f"{c}.json" for c in P.CHAINS), "mark.cbor", "restored.json")      # marks/<reader>/ (chains.check_marks)
 
 
 class GenesisError(Exception):
-    def __init__(self, status: int, code: str, msg: str):
+    def __init__(self, status: int, code: str, msg: str, **extra):
         super().__init__(msg)
-        self.status, self.code = status, code
+        self.status, self.code, self.extra = status, code, extra
 
 
 def components_hash(components: dict) -> str:
@@ -100,6 +106,15 @@ def check_bundle(bundle, blob_b64: str, secret: bytes, components: dict) -> tupl
     if not isinstance(b, dict) or set(b) != BLOB_KEYS or P.hx(blob) != bundle["blob_sha256"]:
         raise GenesisError(400, "bad_blob", "the recovery blob does not match blob_sha256")
     return P.dcbor(bundle), blob
+
+
+def _in_time(bundle, now_ms: int, age_ms: int) -> None:
+    """422 `clock` with `server_time`, as for any other signed time: the app makes the bundle again at it."""
+    ts = bundle.get("ts") if isinstance(bundle, dict) else None
+    if not CH.is_int(ts):
+        raise GenesisError(400, "bad_bundle", "the bundle carries no time")
+    if not now_ms - age_ms <= ts <= now_ms + POST_AHEAD_MS:
+        raise GenesisError(422, "clock", _words()["approvers.refused.clock"], server_time=now_ms)
 
 
 def write_anchor(d: str, genesis: bytes, blob: bytes) -> str:
@@ -196,11 +211,13 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
     if not isinstance(body, dict):
         raise GenesisError(400, "bad_bundle", "a JSON object")
     bundle, blob = body.get("bundle"), body.get("blob")
+    now_ms = int(now * 1000)
     if origin in APP_ORIGINS:
         st = _state(d, origin, now)
         if st["state"] != "waiting":
             raise GenesisError(409, "not_ready", "the front desk has not published its keys yet")
         g, b = check_bundle(bundle, blob, P.unb64u(st["tofu_secret"]), st["components"])
+        _in_time(bundle, now_ms, POST_AGE_MS)
         fp = write_anchor(d, g, b)
         try:
             os.unlink(os.path.join(d, "enrol-app", "tofu.json"))
@@ -212,6 +229,7 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
     if st["state"] != "waiting" or body.get("session") != st["session"]:
         raise GenesisError(409, "not_app_path" if st["state"] == "none" else "no_session",
                            "run ./install module login circles on the server first")
+    _in_time(bundle, now_ms, POST_AGE_MS)
     try:
         fp = P.fingerprint(P.dcbor(bundle))
     except P.ProtoError as e:
@@ -239,6 +257,10 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             p = os.path.join(d, sub)
             if os.path.exists(p):
                 os.rename(p, os.path.join(d, f"{sub}-before-{stamp}"))
+        # the readers' marks are about the old logs: with them every reader would refuse the new ones for good
+        for p in glob.glob(os.path.join(d, "marks", "*", "*")):
+            if os.path.basename(p) in MARK_FILES:
+                os.unlink(p)
         say(f"The old anchor and logs are kept beside, as anchor-before-{stamp} and log-before-{stamp}.")
     comps = published(d, make=True)
     secret = secret or os.urandom(16)
@@ -279,6 +301,13 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             session["state"] = "refused"
             CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
             say("Nothing was written.")
+            return 1
+        try:
+            _in_time(got["bundle"], int(now() * 1000), WRITE_AGE_MS)
+        except GenesisError:
+            session["state"] = "expired"
+            CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+            say("That took too long. Nothing was written: run the login again.")
             return 1
         session["state"] = "confirmed"
         CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())

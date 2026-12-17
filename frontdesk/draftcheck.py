@@ -265,6 +265,12 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
     return {"checked": len(todo), "skipped": len(names) - len(todo)}
 
 
+def look(circles_dir: str) -> None:
+    """Read the logs once and keep the marks, with no text to check: a reader's first look after the set-up must not
+    wait for the owner's first text (chains.check_marks)."""
+    RD.open_logs(circles_dir, NAME, RD.now_ms())
+
+
 def _stats(vault: str | None):
     """graph-tools/lexicon.py's CorpusStats over the vault (copied into the image beside this module)."""
     if not vault:
@@ -288,7 +294,14 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="draftcheck", description="draft-check: sign verdicts on owner-written bodies.")
     ap.add_argument("--circles", default=os.environ.get("CIRCLES_DIR", "/circles"))
     ap.add_argument("--vault", default=os.environ.get("VAULT_DIR", "/vault"))
+    ap.add_argument("--look", action="store_true", help="only read the logs and keep the marks")
     a = ap.parse_args(argv)
+    if a.look:
+        try:
+            look(a.circles)
+        except RD.NotReady as e:
+            print(f"draft-check: {e}")
+        return 0
     import export as EX
     driver = EX._driver()
     try:

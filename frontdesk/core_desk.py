@@ -411,20 +411,10 @@ class Desk:
 
     def marks(self) -> list:
         """Every reader's signed mark (marks/<reader>/mark.cbor, PROTOCOL.md §9), passed on unread."""
-        out = []
+        import core_readers
         d = os.path.join(self.dir, "marks")
-        if not os.path.isdir(d):
-            return out
-        for reader in sorted(os.listdir(d)):
-            p = os.path.join(d, reader, "mark.json")
-            try:
-                with open(p, encoding="utf-8") as f:
-                    m = json.load(f)
-                if isinstance(m, dict) and set(m) == {"obj", "sig", "by"}:
-                    out.append(m)
-            except (OSError, ValueError):
-                continue
-        return out
+        names = sorted(os.listdir(d)) if os.path.isdir(d) else []
+        return [m for m in (core_readers.signed_mark(self.dir, r) for r in names) if m is not None]
 
     # ---------------------------------------------------------------------------------------------- inbound (gate)
 

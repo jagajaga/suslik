@@ -13,6 +13,7 @@ import { openDb, Store } from '../src/db.js';
 import { Auth, totpAt } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { buildServer } from '../src/server.js';
+import { ConnectClient } from '../src/connect.js';
 import { Inbox } from '../src/inbox.js';
 import { apnsMessage } from '../src/push.js';
 import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents } from '../src/circles-proxy.js';
@@ -185,6 +186,15 @@ test('the genesis goes to suslik-connect\'s circles login, never to desk-core', 
   r = await app.inject({ method: 'POST', url: '/api/v1/circles/genesis', headers: h, payload: { session: 's', bundle: { v: 1 }, blob: 'AA' } });
   assert.deepEqual(seen, [['GET', '/v1/logins/circles', undefined], ['POST', '/v1/logins/circles', { session: 's', bundle: { v: 1 }, blob: 'AA' }]]);
   assert.equal(fake.calls.length, 0);
+});
+
+test('a genesis refused for its clock keeps the server\'s time, which the app makes the bundle again at', async () => {
+  const connect = { client: new ConnectClient({ url: 'http://connect', tokenFile: '/nonexistent', fetchImpl: async () => new Response(
+    JSON.stringify({ error: 'The clock is wrong.', code: 'clock', server_time: 1795620000000 }), { status: 422, headers: { 'content-type': 'application/json' } }) }) };
+  const { app, h } = await setup({ connect });
+  const r = await app.inject({ method: 'POST', url: '/api/v1/circles/genesis', headers: h, payload: { bundle: { v: 1 }, blob: 'AA' } });
+  assert.equal(r.statusCode, 422);
+  assert.deepEqual(r.json(), { error: 'The clock is wrong.', code: 'clock', server_time: 1795620000000 });
 });
 
 test('desk-core\'s events become inbox items of kind asks: no question text, suslik://asks, their own limit', async () => {

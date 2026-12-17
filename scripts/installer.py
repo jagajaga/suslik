@@ -2162,6 +2162,11 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
         for line_ok, text, fix, advice in backup_report(read_status(data, "backup-status.json"), time.time()):
             _check(line_ok, text, fix, advice=advice)
             ok &= line_ok or advice
+    elif name == "circles":      # each reader of the signed logs: one that waits lets no answer out, so it is said here
+        r = stack("exec", "-T", "desk-core", "python3", "/app/core_readers.py", check=False, quiet=True)
+        ok &= _check(r.returncode == 0, "every part that checks your signatures follows them: "
+                     + ("; ".join(r.stdout.split("\n")).strip("; ") or "desk-core does not answer"),
+                     "docs/modules/circles.md, \"When nothing goes out\"")
     elif name == "tailnet":
         ok &= _check(running("ts-openclaw"), "tailscale sidecar is running", "scripts/stack logs ts-openclaw")
     elif name == "logins":       # the selected password manager's own checks, one line each

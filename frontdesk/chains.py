@@ -623,30 +623,58 @@ def settle_rotations(st: State, now_ms: int) -> None:
 
 # ------------------------------------------------------------------------------------------------ marks
 
+FIRST_MARKS_MS = 60 * 60 * 1000                 # a genesis this fresh at a reader's first look needs no heads.accept
+
+
+def _look(circles_dir: str, reader: str, st: State, now_ms: int, write: bool) -> dict | None:
+    """When this reader found its marks missing under this genesis, and whether it had never written any:
+    marks/<reader>/restored.json {at, genesis, first}, kept until every mark is there. One about another genesis
+    (a reset) counts as none. None: a first look before the genesis' own time (a phone's clock a little fast) is no
+    look yet, so nothing is noted."""
+    d = os.path.join(circles_dir, "marks", reader)
+    path = os.path.join(d, "restored.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            look = json.load(f)
+        if not isinstance(look, dict) or not is_int(look.get("at")):
+            raise ValueError
+        if look.get("genesis") == st.fingerprint:
+            return look
+    except FileNotFoundError:
+        pass
+    except ValueError as e:
+        raise ChainError(f"{reader}'s restored.json is unreadable") from e
+    first = not any(os.path.exists(os.path.join(d, n)) for n in (*(f"{c}.json" for c in P.CHAINS), "mark.cbor"))
+    if first and now_ms < st.genesis["ts"]:
+        return None
+    look = {"at": now_ms, "genesis": st.fingerprint, "first": first}
+    if write:
+        write_atomic(path, json.dumps(look).encode())
+    return look
+
+
+def _fresh_set_up(st: State, look: dict) -> bool:
+    """A reader that never wrote a mark takes the chains of a genesis signed at most an hour before it first looked."""
+    return look.get("first") is True and 0 <= look["at"] - st.genesis["ts"] <= FIRST_MARKS_MS
+
+
 def check_marks(circles_dir: str, reader: str, st: State, write: bool = True, now_ms: int | None = None,
                 chains=P.CHAINS) -> dict:
     """Refuse any chain behind this reader's mark; then move the mark up. Returns {chain: "ok" | "missing"}.
 
     A missing mark (after a restore) means nothing is released until an approver signs the current heads: the reader
-    notes when it first found its marks missing (restored.json; a first start is treated the same: the app signs the
-    heads once at first run), and accepts the chains only through a `heads.accept`
-    in `release` signed after that moment that names the chains' heads at its own position (_names_its_heads;
-    PROTOCOL.md §4). Until then every chain without a mark stays "missing" and no mark is written."""
+    notes when it first found its marks missing (_look), and accepts the chains only through a `heads.accept` in
+    `release` signed after that moment that names the chains' heads at its own position (_names_its_heads; PROTOCOL.md
+    §4). Until then every chain without a mark stays "missing" and no mark is written. Only a fresh set-up needs no
+    `heads.accept` (_fresh_set_up). A folder emptied within that hour looks the same to the reader: the rule's limit."""
     import time
     out = {}
     d = os.path.join(circles_dir, "marks", reader)
     restored = os.path.join(d, "restored.json")
+    accepted = True
     if any(not os.path.exists(os.path.join(d, f"{c}.json")) for c in chains):
-        if not os.path.exists(restored):
-            at = now_ms if now_ms is not None else int(time.time() * 1000)
-            if write:
-                write_atomic(restored, json.dumps({"at": at}).encode())
-        else:
-            with open(restored, encoding="utf-8") as f:
-                at = int(json.load(f)["at"])
-        accepted = _accepted_since(st, at, chains)
-    else:
-        accepted = True
+        look = _look(circles_dir, reader, st, int(time.time() * 1000) if now_ms is None else now_ms, write)
+        accepted = look is not None and (_fresh_set_up(st, look) or _accepted_since(st, look["at"], chains))
     for chain in chains:
         path = os.path.join(d, f"{chain}.json")
         try:

@@ -153,7 +153,7 @@ export function registerCircles (api, desk) {
       const out = await desk.connect.client.call(method, '/v1/logins/circles', method === 'POST' ? (req.body || {}) : undefined);
       return reply.send(out);
     } catch (e) {
-      return reply.code(e.status || 503).send({ error: e.message || 'suslik-connect is not reachable', code: e.code || 'connect_down' });
+      return reply.code(e.status || 503).send({ error: e.message || 'suslik-connect is not reachable', code: e.code || 'connect_down', ...e.extra });
     }
   };
   api.get('/api/v1/circles/genesis', genesis('GET'));

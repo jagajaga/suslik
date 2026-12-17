@@ -547,7 +547,8 @@ class Gate:
                 return self._view
             try:
                 st = CH.verify(self.cfg.circles_dir, chains=GATE_CHAINS)
-                marks = CH.check_marks(self.cfg.circles_dir, READER, st, chains=GATE_CHAINS)
+                marks = CH.check_marks(self.cfg.circles_dir, READER, st, now_ms=int(self.clock() * 1000),
+                                       chains=GATE_CHAINS)
                 v = fold(st)
                 v.marks_ok = all(x == "ok" for x in marks.values())
                 if v.marks_ok:
@@ -858,6 +859,8 @@ class Gate:
         answer for its slot) or queued its refusal notice; any other item is one that can be applied twice. A crash
         before that commit fetches the item again; one after it never does. A failing database stops the round
         where it is, to fetch the rest again later."""
+        if not self.view().marks_ok:
+            return 0                     # as at a slot: what cannot be checked now is neither sent nor refused
         cursor = self.store.kv("outbound_cursor", "")
         got = self.core.outbound(cursor, wait_s)
         if got is None:
@@ -1493,6 +1496,7 @@ class Gate:
 
     # ── the clock's work: deliveries' notices, closes, pruning ──
     def tick(self) -> None:
+        self.view()                      # with nothing to do too: its marks follow the chains, from the set-up on
         self.release_due()
         now = self.clock()
         for ask_id, asker, cred in self.store.q(

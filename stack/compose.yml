@@ -1411,7 +1411,7 @@ services:
     volumes:
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
-      - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
       - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
       - ${DATA_DIR}/circles/registry:/circles/registry:ro
@@ -1419,6 +1419,7 @@ services:
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/draft-check:/circles/pub/draft-check
       - ${DATA_DIR}/circles/keys/draft-check:/circles/keys/draft-check
+      - ${DATA_DIR}/circles/marks/draft-check:/circles/marks/draft-check
       - ${DATA_DIR}/circles/check-out:/circles/check-out
       # code from the checkout the image does not carry: frontdesk/desk_people.py folds names with the first,
       # frontdesk/draftcheck.py tells a common word from a rare one with the second

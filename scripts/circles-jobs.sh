@@ -3,7 +3,7 @@
 # The release path's scheduled jobs (docs/CIRCLES.md §7.4, §13 "Jobs"). Only where circles is on (SUSLIK_CIRCLES_DIR).
 #   scripts/circles-jobs.sh dirty     every minute (`desk-dirty`): desk-export when desk-core's published heads moved
 #                                     past its mark or its last run is 15 minutes old, and draft-check when a signed
-#                                     text waits in check-in/. Reads no log itself.
+#                                     text waits in check-in/ or its marks are missing. Reads no log itself.
 #   scripts/circles-jobs.sh horizon   hourly (`calendar-horizon`): the raw calendar fetch into calendar/ (it only
 #                                     fetches, never parses the logs).
 # The jobs run as one-off containers (profile jobs; frontdesk/COMPOSE-NOTES.md). One at a time. Log:
@@ -20,10 +20,12 @@ LOG=data/circles-jobs.log
 exec 9>data/.circles-jobs.lock
 flock -n 9 || exit 0
 heads="$C/desk/heads.json"
-job() { timeout 900 docker-compose run --rm --no-deps "$1" >>"$LOG" 2>&1 </dev/null || echo "[$(date '+%F %T')] $1 failed" >> "$LOG"; }
+job() { timeout 900 docker-compose run --rm --no-deps "$@" >>"$LOG" 2>&1 </dev/null || echo "[$(date '+%F %T')] $1 failed" >> "$LOG"; }
 case "${1:-}" in
   dirty)
     python3 frontdesk/dirty.py "$C" desk-export "$heads" 900 && job desk-export
+    # it runs only for a text: its first look at a new set-up (or after a restore) cannot wait for one
+    python3 frontdesk/dirty.py "$C" draft-check --look && job draft-check /app/draftcheck.py --look
     for f in "$C"/check-in/*.json; do
       [ -e "$f" ] || break
       [ -e "$C/check-out/$(basename "$f")" ] || { job draft-check; break; }
