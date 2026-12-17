@@ -253,10 +253,16 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             say("Nothing changed.")
             return 1
         stamp = time.strftime("%Y%m%d-%H%M%S")
+        # what is in them, not the folders themselves: a container that runs has those mounted, and would go on with
+        # the old ones under their new name
         for sub in ("anchor", "log"):
-            p = os.path.join(d, sub)
-            if os.path.exists(p):
-                os.rename(p, os.path.join(d, f"{sub}-before-{stamp}"))
+            p, kept = os.path.join(d, sub), os.path.join(d, f"{sub}-before-{stamp}")
+            if os.path.isdir(p):
+                os.mkdir(kept, 0o755)
+                for n in os.listdir(p):
+                    os.rename(os.path.join(p, n), os.path.join(kept, n))
+        for c in (*P.CHAINS, "content", "names"):       # as scripts/stack-init.py made them: a missing one is refused
+            os.makedirs(os.path.join(d, "log", c), mode=0o755, exist_ok=True)
         # the readers' marks are about the old logs: with them every reader would refuse the new ones for good
         for p in glob.glob(os.path.join(d, "marks", "*", "*")):
             if os.path.basename(p) in MARK_FILES:
