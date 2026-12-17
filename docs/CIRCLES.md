@@ -1215,14 +1215,20 @@ calendar-horizon) have network access, so a parser bug there would matter more.
     the log therefore stops releases, instead of being silently ignored.
   - **Ordering.** Narrowings are sticky. A narrowing on the direct path is undone only by an in-chain record that
     names it by hash ("lift stop {hash}"). When two records conflict, the narrower state wins.
-  - **A removed device can undo nothing.** Once desk-gate or federation holds an `approver.revoke` from the direct
-    path, a lift signed by that device is refused there. If the chain shows any other record it signed that the reader
-    had not accepted before the removal arrived (a new device, an invite, a widening, automatic answers on), every
-    answer is held until the removal itself is in the chain. Nothing is voided: what the device signed before its
-    removal arrived stays valid, and removing an old device that signs nothing more holds nothing.
-  - **Open, before the main channel:** a compromised desk-core could keep a removal back, record a device the thief
-    adds, and only then record the removal. That added device would stay valid. The chain rules, the Rust reader and
-    both apps have to refuse it.
+  - **A removed device can undo nothing.** desk-gate can get a removal before the `approvers` chain has it. Until the
+    chain has it, any record the removed device signed after its removal, of any kind, holds everything: desk-gate lets
+    nothing out, and refuses and voids nothing. A lift is such a record too, and takes nothing back.
+    - **"After" is the record's place in its chain,** measured against the chain heads that the removing device signed.
+      It does not depend on any time, or on what the reader had accepted when the removal arrived. If one of those
+      heads is unknown, everything is held.
+    - **The hold ends by itself** once the chain has the removal. A removed device that signs nothing more holds nothing.
+    - **Federation** gets the same rule together with its direct path for removals.
+  - **Known limit, to close before the main channel.** What the removed device signed before its removal reached the
+    chain stays valid there. A taken-over desk-core could withhold the removal, append a device that the removed one
+    adds, and then append the removal. The chains must refuse an `approver.revoke` that was not signed at the newest
+    `approvers` head.
+  - **Also before the main channel:** desk-gate passes a removal it received directly on to desk-core. Until then it
+    reaches the chain only when the app also posts it there; the page refuses the removed device either way.
 
 **Cards are signed by desk-core**, and the app verifies each card, refusing one that fails. The app renders the meaning
 of a choice itself, from structured fields:
