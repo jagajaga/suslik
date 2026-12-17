@@ -8,6 +8,7 @@ import pytest
 
 import core_decide as D
 import core_sched as S
+import proto as P
 from frontdesk_core_kit import NOW, Kit
 from test_frontdesk_core import another_day, answers, opened_summary, ready_ask
 
