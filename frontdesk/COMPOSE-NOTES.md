@@ -179,7 +179,7 @@ The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/
 |---|---|
 | networks | `desk-llm` (desk-llm calls it) and `desk-egress` (its only way out: CONNECT to `api.anthropic.com:443`) |
 | secrets | `DESK_LLM_API_KEY`, its own scope, to add with the stack: `stack-init.py` `SCOPES["desk-llm"] = ["DESK_LLM_API_KEY"]`, `SCOPE_SERVICES["desk-llm"] = ["desk-llm-proxy"]` (tests/test_extension_scopes.py's goldens move with it). Set on the server only; refused on every staged path already (selfadmin/secret_formats.py `HOST_ONLY`) |
-| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8792` (unset or a wildcard address stops it), `PROXY_STATE=/state`, `DESK_EGRESS=desk-egress:<port>` |
+| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8792` (unset or a wildcard address stops it), `PROXY_STATE=/circles/llm-proxy`, `DESK_EGRESS=desk-egress:<port>` |
 | read-only | `C/anchor`, `C/log` (it verifies the askers chain and the owner's `preview` envelopes itself), `C/keys/desk-llm-desk-llm-proxy`, `C/keys/desk-llm-proxy-desk-egress` |
 | read-write | `C/keys/desk-llm-proxy`, `C/pub/desk-llm-proxy`, and its served-texts record at `PROXY_STATE` (`C/llm-proxy`, the stack mounts it at `/circles/llm-proxy`: hashes only, pruned after the ask TTL) |
 | healthcheck | `python llmproxy.py --check` |
@@ -192,8 +192,9 @@ The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/
 `desk/`, `desk-open/` (mode 700), `check-in/`, `enrol/`, `llm-proxy/`, `keys/desk-llm/` (with `core.bearer` and
 `proxy.bearer` copied from the two pair bearers), and the bearers above, each generated like `connect.token` when
 missing. Component keys are made by each component on its first start (`compkey.load_or_make`) or by
-`./install module login circles`. Backed up: everything under `C` except `desk-open/`, `enrol/`, `enrol-in/` and
-`enrol-app/` (connectors/platform/circles), on top of the release path's exclusions above.
+`./install module login circles`. Backed up: everything under `C` except `desk-open/`, `enrol/`, `enrol-in/`,
+`enrol-app/`, `check-in/`, `queue/`, `log/names/`, `llm-proxy/`, `bearer/` (stack-init makes its token again when
+missing) and the release path's directories above that are not (connectors/platform/circles, the circles design §4).
 
 ## The genesis (`./install module login circles`)
 

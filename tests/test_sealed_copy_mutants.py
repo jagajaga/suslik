@@ -21,6 +21,9 @@ import pytest
 SCRATCH_URI = os.environ.get("PEOPLE_GRAPH_TEST_BOLT")
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ["graph-tools", "config", "scripts", "openclaw/skills", "tests/fixtures", "connectors"]
+# the last three: what test_experimental.py checks the asker's host block against
+COPY_FILES = ["pytest.ini", "docs/modules/circles.md", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
+              "stack/public/Caddyfile.tmpl"]
 COPIED = ("graph-tools/sealed_copy.py", "graph-tools/server.py", "graph-tools/profiles.py", "graph-tools/engine.py",
           "graph-tools/graphs_api.py", "scripts/experimental.py")   # what it breaks, for the planner (MUTANT_TARGETS)
 TESTS = ["conftest.py", "test_sealed_copy_routes.py", "test_sealed_copy.py", "test_experimental.py",
@@ -106,16 +109,38 @@ MUTANTS = [
     ("the pass does not ask about Memgraph's snapshot schedule", PASS, '"storage_snapshot_interval": "",', "",
      [f"{U}test_the_pass_refuses_a_memgraph_that_could_write_a_deletion_to_disk[storage_snapshot_interval-300]"]),
     ("the refresh keeps the text indexes of the last load", "scripts/experimental.py",
-     "    discard_text_indexes(data)                   # rebuilt from this snapshot alone: none from an older one is kept\n",
-     "", [f"{X}test_the_refresh_deletes_the_text_indexes_of_the_last_load_before_it_loads"]),
+     "    if why := discard_text_indexes(data):        # rebuilt from this snapshot alone: "
+     "none from an older one is kept\n"
+     '        log(f"failed, and this graph stays stopped: {why}")\n        return 1\n',
+     "", [f"{X}test_the_refresh_deletes_the_text_indexes_of_the_last_load_before_it_loads",
+          f"{X}test_a_refresh_skipped_for_memory_leaves_no_text_index_behind",
+          f"{X}test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load"]),
+    ("the refresh loads over text indexes it could not delete", "scripts/experimental.py",
+     '        log(f"failed, and this graph stays stopped: {why}")\n        return 1\n    with open("/proc/meminfo"',
+     '        log(f"failed, and this graph stays stopped: {why}")\n    with open("/proc/meminfo"',
+     [f"{X}test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load"]),
+    ("the delete stops at the first file it cannot delete", "scripts/experimental.py",
+     "    shutil.rmtree(where, ignore_errors=True)     # all it can, past the first file it cannot\n", "",
+     [f"{X}test_what_can_be_deleted_is_deleted_past_what_cannot"]),
     ("a failed load keeps its text indexes", "scripts/experimental.py",
-     '    stack("stop", "graph-tools", "memgraph", check=False)\n    discard_text_indexes(data)\n',
-     '    stack("stop", "graph-tools", "memgraph", check=False)\n',
-     [f"{X}test_a_failed_load_leaves_no_text_index_behind[{step}]" for step in ("healthy", "nodes", "pass")]),
+     '    stack("stop", "graph-tools", "memgraph", check=False)\n    if why := discard_text_indexes(data):\n'
+     '        log(f"failed, and this graph stays stopped: {why}")\n',
+     '    stack("stop", "graph-tools", "memgraph", check=False)\n    if why := None:\n'
+     '        log(f"failed, and this graph stays stopped: {why}")\n',
+     [f"{X}test_a_failed_load_leaves_no_text_index_behind[{step}]" for step in ("healthy", "nodes", "pass")]
+     + [f"{X}test_a_failed_load_says_when_its_text_indexes_could_not_be_deleted"]),
+    ("a delete of the text indexes that fails is not said", "scripts/experimental.py",
+     '    except OSError as e:\n        return f"the text indexes in {where} could not be deleted: {e}"\n',
+     '    except OSError:\n        pass\n',
+     [f"{X}test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load"]),
+    ("text indexes still there after the delete are not looked for", "scripts/experimental.py",
+     '    return f"the text indexes in {where} are still there" if os.path.lexists(where) else None\n',
+     "    return None\n", [f"{X}test_text_indexes_still_there_after_the_delete_are_reported"]),
     ("the pass keeps the text indexes a copy does not read", PASS,
      "    drop_unused_text_indexes(driver)             # first: their files hold the sealed texts as loaded",
      "    pass", [f"{U}test_the_pass_drops_the_text_indexes_a_copy_does_not_read",
-                  f"{R}test_after_a_load_only_the_text_index_recall_reads_is_left"]),
+                  f"{R}test_after_a_load_only_the_text_index_recall_reads_is_left",
+                  f"{R}test_the_dropped_text_indexes_leave_no_file_behind"]),
     ("the pass drops recall's text index too", PASS,
      'UNUSED_TEXT_INDEXES = ("episode_content", "node_name_and_summary", "community_name")',
      'UNUSED_TEXT_INDEXES = ("episode_content", "node_name_and_summary", "community_name", "edge_name_and_fact")',
@@ -189,7 +214,9 @@ def run_copy(tmp_path: Path, mutate=None, only=None) -> dict:
     (tmp_path / "tests").mkdir(exist_ok=True)
     for t in TESTS:
         shutil.copy(ROOT / "tests" / t, tmp_path / "tests" / t)
-    shutil.copy(ROOT / "pytest.ini", tmp_path / "pytest.ini")
+    for f in COPY_FILES:
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / f, tmp_path / f)
     if mutate:
         mutate(tmp_path)
     for cache in tmp_path.rglob("__pycache__"):
@@ -252,6 +279,7 @@ def baselines(group: str) -> list:
                 f"{R}test_the_pass_refuses_a_memgraph_that_logs", f"{R}test_graph_tools_is_started_only_after_the_pass",
                 f"{R}test_the_text_index_has_no_sealed_word_after_the_pass", CACHE_DROP,
                 f"{R}test_after_a_load_only_the_text_index_recall_reads_is_left",
+                f"{R}test_the_dropped_text_indexes_leave_no_file_behind",
                 f"{R}test_recall_still_ranks_by_the_text_index_after_the_pass",
                 f"{R}test_a_caller_without_the_bearer_learns_nothing_not_even_whether_the_copy_is_ready"], id="routes"),
             pytest.param(["test_sealed_copy.py", "test_experimental.py"] + CACHE_UNITS, id="unit")]
