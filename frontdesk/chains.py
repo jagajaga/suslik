@@ -166,20 +166,37 @@ class State:
 
     def effective_audit_pub(self, now_ms: int) -> str:
         """The audit key everything is sealed to: the one set by the newest approvers record that has taken effect.
-        The genesis's, a revocation's from its record on (a waiting one's too), a rotation's once its day has passed.
-        Newest by seq: a rotation that takes effect after a later revocation does not bring back a key the revoked
-        device was given."""
+        The genesis's, a revocation's and a rotation's cancel's from its record on (a waiting revocation's too), a
+        rotation's once its day has passed; a cancelled one's never, as its cancel's is newer. Newest by seq: a
+        rotation that takes effect after a later revocation does not bring back a key the revoked device was given."""
         pub = ""
         for g in self.audit_gens:
             rot = g["rotation"]
-            if rot is None or (rot["cancelled"] is None and rot["effective_ms"] <= now_ms):
+            if rot is None or rot["effective_ms"] <= now_ms:
                 pub = g["pub"]
         return pub
 
     def recovery_pubs(self, now_ms: int) -> list:
-        """Every recovery key that a new audit key must reach: the one in effect, and a pending rotation's."""
+        """The recovery key in effect, then a pending rotation's."""
         return [self.effective_recovery_pub(now_ms)] + [r["recovery_pub"] for r in self.pending_rotations
                                                         if r["cancelled"] is None and r["effective_ms"] > now_ms]
+
+    def wrap_recovery(self, op: str, body: dict, now_ms: int) -> list:
+        """The recovery keys an approvers change wraps the audit keys for, exactly (PROTOCOL.md §14), in the state
+        before it:
+        - approver.revoke: a pending rotation's, else the one in effect. Once a rotation is pending the old code gets
+          nothing new: it may be the leaked one;
+        - recovery.rotate: the new one;
+        - recovery.cancel of a rotation: the one in effect, which missed what was set while the rotation was pending."""
+        if op == "recovery.rotate":
+            return [body.get("recovery_pub")]
+        pubs = self.recovery_pubs(now_ms)
+        if op == "approver.revoke":
+            return pubs[1:] or pubs
+        return pubs[:1] if op == "recovery.cancel" and not self._cancels_revocation(body) else []
+
+    def _cancels_revocation(self, body: dict) -> bool:
+        return any(r["seq"] == body["seq"] for r in self.pending_revocations)
 
     def wrap_devices(self, op: str, body: dict, signer: str, now_ms: int) -> set:
         """The devices an approvers change carries a wrapped audit key for, exactly (PROTOCOL.md §14), in the state
@@ -188,16 +205,17 @@ class State:
         - approver.revoke: every device still an approver, provisional ones too, but not the target nor a suspended
           one;
         - recovery.rotate: the same, but not a device the old recovery key (the signer) added;
-        - recovery.cancel of a revocation: its target, which got no wrap while it was suspended. Of a rotation: none."""
+        - recovery.cancel of a revocation: its target, which got no wrap while it was suspended. Of a rotation: as for
+          a revocation, with no target."""
         if op == "approver.add":
             return {body["key"]}
-        if op == "recovery.cancel":
+        if op == "recovery.cancel" and self._cancels_revocation(body):
             return {r["target"] for r in self.pending_revocations if r["seq"] == body["seq"]}
         out = {k for k, a in self.approvers.items() if a.kind == "hardware" and a.revoked_at is None
                and not self.suspended(k) and not self.removed_by(k, now_ms)}
         if op == "approver.revoke":
             return out - {body["key"]}
-        return {k for k in out if self.approvers[k].via != signer}
+        return out if op == "recovery.cancel" else {k for k in out if self.approvers[k].via != signer}
 
 
 # ------------------------------------------------------------------------------------------------ files
@@ -643,19 +661,22 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
         _new_audit_pub(st, i, b["audit_pub"], rot)
         st.pending_rotations.append(rot)
     elif op == "recovery.cancel":
-        # a cancelled revocation gives its target the audit keys it missed while suspended; a cancelled rotation's
-        # audit key never took effect
-        want = {"seq"} if rule["cancels"] == "rotation" else {"seq", "wraps_sha256"}
-        if set(b) != want or not P.sha_ok(b.get("wraps_sha256", "00" * 32)):
+        # a cancelled revocation gives its target the audit keys it missed while suspended; a cancelled rotation sets a
+        # new audit key, so the cancelled recovery key opens nothing sealed afterwards
+        rotation = rule["cancels"] == "rotation"
+        want = {"seq", "audit_pub", "wraps_sha256"} if rotation else {"seq", "wraps_sha256"}
+        if set(b) != want or not P.sha_ok(b["wraps_sha256"]):
             raise ChainError(f"approvers #{i}: this cancel is {{{', '.join(sorted(want))}}}")
-        pending = st.pending_rotations if rule["cancels"] == "rotation" else st.pending_revocations
+        if rotation:
+            _new_audit_pub(st, i, b["audit_pub"], None)
+        pending = st.pending_rotations if rotation else st.pending_revocations
         next(r for r in pending if r["seq"] == b["seq"])["cancelled"] = i
     else:
         raise ChainError(f"approvers #{i}: {op} does not belong in this chain")
 
 
 def _new_audit_pub(st: State, i: int, pub, rotation: dict | None) -> None:
-    """A revocation or a rotation sets a new audit key: an X-Wing key that was never an audit key of this chain, so
+    """A revocation, a rotation or a rotation's cancel sets a new audit key: an X-Wing key that was never an audit key of this chain, so
     none that a revoked device holds comes back."""
     if not P.xwing_ok(pub) or pub in [g["pub"] for g in st.audit_gens]:
         raise ChainError(f"approvers #{i}: audit_pub is not a new X-Wing key")

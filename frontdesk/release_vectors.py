@@ -585,7 +585,8 @@ def approvers_view(st: CH.State, now_ms: int, names: dict) -> dict:
         "recovery_pub": st.effective_recovery_pub(now_ms),
         "audit_sha256": P.hx(P.unb64u(st.effective_audit_pub(now_ms))),
         "wraps": {op: sorted(names[k] for k in st.wrap_devices(op, {"key": None}, recovery, now_ms))
-                  for op in ("approver.revoke", "recovery.rotate")}}
+                  for op in ("approver.revoke", "recovery.rotate")},
+        "revocation_recovery_pub": st.wrap_recovery("approver.revoke", {}, now_ms)[0]}
 
 
 class _Labelled(dict):
@@ -1030,14 +1031,16 @@ def approvers_fold_vectors() -> dict:
         add("the first one, past its 72 hours, adds a third: it gets a wrap like any device", a1, "agree3", "agree5",
             expect="accepted")
         rot9 = rotate("recovery8 rotates to recovery9", a1 + HOUR, "recovery8", "recovery9", expect="accepted")
-        cancel("a rotation's cancel that names wraps: refused", a1 + 2 * HOUR, "phone", rot9,
-               changed={"wraps_sha256": "ab" * 32}, expect="refused")
-        cancel("the phone cancels it: its audit key never comes into force", a1 + 2 * HOUR, "phone", rot9,
-               expect="accepted")
+        for what, drop in (("without a new audit key", "audit_pub"), ("without its wraps", "wraps_sha256")):
+            cancel(f"a rotation's cancel {what}: refused", a1 + 2 * HOUR, "phone", rot9, drop=(drop,), expect="refused")
+        cancel("the phone cancels it: the cancel's audit key is in force at once, the rotation's never",
+               a1 + 2 * HOUR, "phone", rot9, expect="accepted")
         r_agree = revoke("recovery8 revokes agree2, enrolled more than 72 hours ago: it waits, and the new audit key "
                          "is in force at once", a1 + 3 * HOUR, "recovery8", "agree2", expect="accepted")
         cancel("a revocation's cancel without wraps: refused, the device would miss the new audit key",
                a1 + 4 * HOUR, "phone", r_agree, drop=("wraps_sha256",), expect="refused")
+        cancel("a revocation's cancel that sets a new audit key: refused", a1 + 4 * HOUR, "phone", r_agree,
+               changed={"audit_pub": P.xwing_pub(det("apf:extra"))}, expect="refused")
         cancel("the phone cancels it with a wrap for agree2: the audit key stays the revocation's", a1 + 4 * HOUR,
                "phone", r_agree, expect="accepted")
         assert rot8 and rot9
@@ -1072,9 +1075,10 @@ def approvers_fold_vectors() -> dict:
                          "the head for a decision and for a narrowing; every pending revocation and rotation with "
                          "`cancelled` (the cancel's seq, or null) and `settled`; and the effective recovery_pub; "
                          "`audit_sha256`, sha256 of the audit key in force (State.effective_audit_pub: the newest by "
-                         "seq that the genesis, a revocation or a rotation in effect set); and `wraps`, the devices a "
+                         "seq that the genesis, a revocation, a rotation in effect or a rotation's cancel set); `wraps`, the devices a "
                          "revocation (its own target aside) and a rotation signed now would carry a wrap for "
-                         "(State.wrap_devices). `wraps_sha256` and `blob_sha256` are stand-ins: no chain reader sees "
+                         "(State.wrap_devices); and revocation_recovery_pub, the recovery key a revocation signed now "
+                         "would wrap for (State.wrap_recovery). `wraps_sha256` and `blob_sha256` are stand-ins: no chain reader sees "
                          "what they name. "
                          "Boundaries: provisional while provisional_until > ts; seasoned once more than 72 hours "
                          "enrolled (exactly 72 hours is not); a recovery-key revocation waits unless its target is "

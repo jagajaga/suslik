@@ -109,6 +109,59 @@ def test_the_terminal_login_writes_the_anchor_only_after_the_owner_confirms(tmp_
     assert not os.listdir(os.path.join(d, "enrol-in"))          # the relayed bundle does not stay
 
 
+def _agree_files(d):
+    return sorted(os.listdir(os.path.join(d, "devices"))) if os.path.isdir(os.path.join(d, "devices")) else []
+
+
+@pytest.mark.parametrize("origin", ["cloud", "linux"])
+def test_the_genesis_devices_keys_are_kept_under_the_hashes_it_names(tmp_path, origin):
+    """Both paths: the key-agreement key sent beside the bundle is in devices/ once the genesis that names it is in
+    anchor/, readable by the installation's user alone; without one key per device, or with another, nothing is
+    anchored (PROTOCOL.md §14)."""
+    def attempt(d, change):
+        publish_all(d)
+        t = Terminal(d).start() if origin == "linux" else None
+        st = G.app_get(d, origin)
+        g, blob = bundle_for(st["components"], t.secret if t else P.unb64u(st["tofu_secret"]))
+        body = {"bundle": g, "blob": blob, "agree_pubs": change(agree_pubs(g)), **({"session": st["session"]} if t else {})}
+        try:
+            G.app_post(d, origin, {k: v for k, v in body.items() if v is not None})
+        except G.GenesisError as e:
+            assert (e.status, e.code) == (400, "bad_bundle")
+        if t:
+            assert t.join() == (0 if G.anchored(d) else 1)
+        return g
+    other, bad = P.xwing_pub(os.urandom(32)), P.b64u(b"\xff" * 1216)
+    for i, change in enumerate((lambda a: None, lambda a: {}, lambda a: {k: other for k in a}, lambda a: {k: bad for k in a},
+                                lambda a: {**a, "ab" * 16: other}, lambda a: list(a), lambda a: {k: None for k in a})):
+        d = str(tmp_path / f"refused{i}")
+        attempt(d, change)
+        assert not G.anchored(d) and _agree_files(d) == [], i
+    d = str(tmp_path / "taken")
+    g = attempt(d, lambda a: a)
+    (sha,) = [a["agree_sha256"] for a in g["approvers"] if a["kind"] == "hardware"]
+    assert G.anchored(d) and _agree_files(d) == [f"{sha}.bin"]
+    path = os.path.join(d, "devices", f"{sha}.bin")
+    with open(path, "rb") as f:
+        assert P.hx(f.read()) == sha
+    assert os.stat(path).st_mode & 0o777 == 0o600
+
+
+def test_a_genesis_names_each_devices_key_agreement_key(tmp_path):
+    """Every reader refuses a genesis where a device names none, two name one, or the recovery approver names one."""
+    g, _ = bundle_for({}, os.urandom(16))
+    phone, rec = g["approvers"]
+    CH.check_genesis(g)
+    k2 = P.new_key()
+    twin = {**phone, "key": P.key_id(P.pub_of(k2)), "pub": P.pub_of(k2)}
+    for apps in ([{k: v for k, v in phone.items() if k != "agree_sha256"}, rec], [{**phone, "agree_sha256": ""}, rec],
+                 [{**phone, "agree_sha256": phone["agree_sha256"].upper()}, rec], [{**phone, "agree_sha256": None}, rec],
+                 [phone, twin, rec], [phone, {**rec, "agree_sha256": "ab" * 32}]):
+        with pytest.raises(CH.ChainError):
+            CH.check_genesis({**g, "approvers": apps})
+    CH.check_genesis({**g, "approvers": [phone, {**twin, "agree_sha256": "cd" * 32}, rec]})
+
+
 @pytest.mark.parametrize("why", ["no", "other_secret", "other_components", "bad_blob", "two_recovery"])
 def test_the_terminal_refuses_and_writes_nothing(tmp_path, why):
     d = str(tmp_path / "circles")

@@ -75,8 +75,9 @@ class World:
         wraps_sha256 is a fixed stand-in here: vectors/devices.json has real ones."""
         fill = {"approver.add": ("agree_sha256", "wraps_sha256"), "approver.revoke": ("audit_pub", "wraps_sha256"),
                 "recovery.rotate": ("audit_pub", "wraps_sha256", "blob_sha256")}.get(op, ())
-        if op == "recovery.cancel" and any(r["seq"] == body.get("seq") for r in st.pending_revocations):
-            fill = ("wraps_sha256",)
+        if op == "recovery.cancel":
+            revocation = any(r["seq"] == body.get("seq") for r in st.pending_revocations)
+            fill = ("wraps_sha256",) if revocation else ("audit_pub", "wraps_sha256")
         n = f"{self.label}:{op}:{st.seq('approvers')}"
         made = {"agree_sha256": lambda: self.agree(body.get("key")), "audit_pub": lambda: P.xwing_pub(det(f"{n}:audit")),
                 "wraps_sha256": lambda: P.hx(det(f"{n}:wraps")), "blob_sha256": lambda: P.hx(det(f"{n}:blob"))}

@@ -73,16 +73,16 @@ class Owner:
         now = self.clock() if self.clock else self.now_ms
         CH.settle_rotations(st, now)
         out, files = dict(body), {}
-        if "wraps_sha256" in body or (op == "recovery.cancel" and not any(
-                r["seq"] == body.get("seq") for r in st.pending_revocations)) or op not in DV.WRAP_OPS:
+        if "wraps_sha256" in body or op not in DV.WRAP_OPS:
             return out
+        unwaits = op == "recovery.cancel" and any(r["seq"] == body.get("seq") for r in st.pending_revocations)
         signer = next(k for k, a in st.approvers.items() if a.kind == "recovery" and a.revoked_at is None)
         seeds = self.audit_seeds
         if op == "approver.add":
             seed = self.agree_seeds.setdefault(body.get("key"), os.urandom(32))
             files["agree_pub"] = P.xwing_pub(seed)
             out.setdefault("agree_sha256", P.agree_sha256(files["agree_pub"]))
-        if op in ("approver.revoke", "recovery.rotate"):
+        if op != "approver.add" and not unwaits:
             new = os.urandom(32)
             if "audit_pub" not in out:
                 self.audit_seeds = self.audit_seeds + [new]
@@ -90,8 +90,7 @@ class Owner:
             seeds = [new]
         if op == "recovery.rotate":
             out.setdefault("blob_sha256", "00" * 32)
-        pubs = st.recovery_pubs(now) if op == "approver.revoke" else \
-            [out["recovery_pub"]] if op == "recovery.rotate" else []
+        pubs = st.wrap_recovery(op, body, now)
         files["wraps"] = {"v": 1, "devices": {
             k: P.seal_seeds(P.xwing_pub(self.agree_seeds[k]), "device", seeds)
             for k in st.wrap_devices(op, body, signer, now) if k in self.agree_seeds},

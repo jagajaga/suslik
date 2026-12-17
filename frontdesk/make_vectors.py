@@ -256,12 +256,13 @@ def devices_vectors() -> dict:
     with tempfile.TemporaryDirectory() as d:
         w = RW.World(d, label="devices")
         keys = {"phone": w.phone, "recovery": w.recovery,
-                **{n: RW.key(f"devices:{n}") for n in ("mac", "tablet", "ipad", "found", "recovery2")}}
+                **{n: RW.key(f"devices:{n}") for n in ("mac", "tablet", "ipad", "found", "recovery2", "recovery3")}}
         kid = {n: P.key_id(P.pub_of(k)) for n, k in keys.items()}
         agree = {n: RW.det(f"devices:agree:{kid[n]}") for n in ("phone", "mac", "tablet", "ipad", "found")}
         seeds = [RW.det("devices:audit")]                                            # A0, the genesis's
-        rec_seed = {"recovery": RW.det("devices:rseed"), "recovery2": RW.det("devices:rseed2")}
-        held = {"phone": [0]}
+        rec_seed = {"recovery": RW.det("devices:rseed"), "recovery2": RW.det("devices:rseed2"),
+                    "recovery3": RW.det("devices:rseed3")}
+        held = {"phone": [0], "recovery": [0]}
 
         def wrap(to, seed, purpose, which):
             pub, names = P.xwing_pub(seed), [f"A{i}" for i in which]
@@ -289,6 +290,8 @@ def devices_vectors() -> dict:
             r = CH.append(d, signed)[0]
             for n in devices:
                 held[n] = sorted({*held.get(n, []), *(everything if full else everything[-1:])})
+            for n in recovery:
+                held[n] = everything
             with open(CH.record_path(d, "approvers", r.seq), "rb") as f:
                 raw = f.read()
             after = w.state()
@@ -323,22 +326,32 @@ def devices_vectors() -> dict:
               "recovery_pub": P.xwing_pub(rec_seed["recovery2"]), "audit_pub": new_seed(),
               "blob_sha256": P.hx(b"an invented blob")}, ["phone", "mac"], False, ["recovery2"])
         add("the phone adds the ipad while the rotation is pending: A2 is in its list", t + 4 * HOUR, "phone", "ipad")
-        revoke("the phone revokes the ipad while the rotation is pending: A3 to both recovery keys, and in force from "
-               "now on, after the rotation too", t + 5 * HOUR, "phone", "ipad", ["phone", "mac"],
-               ["recovery", "recovery2"])
+        revoke("the phone revokes the ipad while the rotation is pending: A3 to the pending recovery key only, not to "
+               "the old one, and in force from now on, after the rotation too", t + 5 * HOUR, "phone", "ipad",
+               ["phone", "mac"], ["recovery2"])
         add("recovery2, in force after a day, adds a found device", t + 28 * HOUR, "recovery2", "found")
         seq = revoke("recovery2 revokes the mac, enrolled more than 72 hours ago: it waits, and the mac, suspended, "
                      "gets no A4", t + 80 * HOUR, "recovery2", "mac", ["phone", "found"], ["recovery2"])
         step("the phone cancels that revocation: the mac gets every audit key, A4 with them", t + 81 * HOUR,
              "recovery.cancel", "phone", "recovery", {"seq": seq}, ["mac"], True)
+        seq = step("recovery2 rotates to recovery3: A5, and none to the found device, which recovery2 added",
+                   t + 82 * HOUR, "recovery.rotate", "recovery2", "recovery",
+                   {"new": {"key": kid["recovery3"], "pub": P.pub_of(keys["recovery3"])},
+                    "recovery_pub": P.xwing_pub(rec_seed["recovery3"]), "audit_pub": new_seed(),
+                    "blob_sha256": P.hx(b"another invented blob")}, ["phone", "mac"], False, ["recovery3"])
+        revoke("the phone revokes the found device: A6, which recovery2 does not get", t + 83 * HOUR, "phone", "found",
+               ["phone", "mac"], ["recovery3"])
+        step("the phone cancels the rotation: A7, in force at once, and every audit key to recovery2, which is whole "
+             "again; recovery3 opens nothing sealed from now on", t + 84 * HOUR, "recovery.cancel", "phone", "recovery",
+             {"seq": seq, "audit_pub": new_seed()}, ["phone", "mac"], False, ["recovery2"])
         return {"about": "The approver devices' key-agreement keys and the wrapped audit keys (frontdesk/PROTOCOL.md "
                          "§14). A key-agreement key is an X-Wing key; agree_sha256 is sha256 of its 1216 bytes. A "
                          "device's wrap is seal(agree_pub, \"device\", dCBOR({audit_seeds: [hex, oldest first]})), "
                          "a recovery key's the same with purpose \"audit\". wraps_sha256 is sha256(dCBOR(wraps)), "
                          "where wraps = {v, devices: {key id: wrap}, recovery: {sha256 of the recovery_pub: wrap}}. "
                          "Each step's record is the next on the approvers chain; `agree_pub` and `wraps` are posted "
-                         "beside it. `held`: the audit keys each device holds after the step; audit_pub_now and "
-                         "audit_pub_a_day_later: sha256 of the audit key in force at the step's ts and 24 hours "
+                         "beside it. `held`: the audit keys each device and recovery key holds after the step; "
+                         "audit_pub_now and audit_pub_a_day_later: sha256 of the audit key in force at the step's ts and 24 hours "
                          "later. `wraps` at the top lists every wrap with what it opens to.",
                 "genesis_hex": w.genesis_raw.hex(), "names": kid,
                 "agree_seeds": {n: s.hex() for n, s in agree.items()},

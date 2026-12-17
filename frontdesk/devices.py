@@ -6,7 +6,8 @@ mounts and serves only to the owner's devices:
   wraps     dCBOR {v, devices: {<key id>: wrap}, recovery: {<sha256 of a recovery_pub>: wrap}} (wraps_sha256)
 
 desk-core cannot open a wrap, so it checks what it can before it appends a record: the hashes, that the wraps are for
-exactly the devices and recovery keys they must be for, and that each has the size of the list it must hold."""
+exactly the devices and recovery keys they must be for, and that each has the size of the list it must hold. A device
+whose key file is lost may be left out: a lost file never keeps a stolen device in."""
 from __future__ import annotations
 
 import os
@@ -34,7 +35,7 @@ def read(circles_dir: str, sha: str) -> bytes | None:
     try:
         with open(path(circles_dir, sha), "rb") as f:
             raw = f.read(MAX_WRAPS + 1)
-    except FileNotFoundError:
+    except OSError:
         return None
     return raw if P.hx(raw) == sha else None
 
@@ -67,16 +68,18 @@ def wraps_row(circles_dir: str, st: CH.State, signer: str, op: str, body: dict, 
             or not CH.is_int(wraps["v"]) or not isinstance(wraps["devices"], dict) \
             or not isinstance(wraps["recovery"], dict):
         raise BadWraps("wraps is {v, devices, recovery}")
-    if set(wraps["devices"]) != st.wrap_devices(op, body, signer, now_ms):
+    devices = st.wrap_devices(op, body, signer, now_ms)
+    # a device whose key is lost here can be left out (its app may still hold a copy, and wrap for it); a new one can't
+    need = {k for k in devices if op == "approver.add" or read(circles_dir, st.approvers[k].agree_sha256) is not None}
+    if not need <= set(wraps["devices"]) <= devices:
         raise BadWraps("a wrap for every device that keeps the audit key, and for no other")
-    pubs = st.recovery_pubs(now_ms) if op == "approver.revoke" else \
-        [body.get("recovery_pub")] if op == "recovery.rotate" else []
+    pubs = st.wrap_recovery(op, body, now_ms)
     if not all(P.xwing_ok(p) for p in pubs):
         raise BadWraps("recovery_pub is not an X-Wing public key")
     if set(wraps["recovery"]) != {P.hx(P.unb64u(p)) for p in pubs}:
-        raise BadWraps("a wrap for every recovery key in force or pending, and for no other")
+        raise BadWraps("a wrap for the recovery key that must open the new audit key, and for no other")
     # a device already in keeps its older seeds: only the new one goes to it; every other wrap is the whole list
-    one = op in ("approver.revoke", "recovery.rotate")
+    one = "audit_pub" in body
     if any(seeds_in(w) != 1 if one else not seeds_in(w) for w in wraps["devices"].values()) \
             or not all(seeds_in(w) for w in wraps["recovery"].values()):
         raise BadWraps("a wrap is not a sealed list of audit seeds")

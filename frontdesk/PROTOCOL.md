@@ -155,7 +155,7 @@ opening of the record's committed form.
 | `approver.revoke` | `{key, audit_pub, wraps_sha256}` | sets a new audit key (§14); any approver, except that the recovery approver is replaced only by rotation; the recovery key's revocation of a device enrolled > 72 h ago waits 72 h |
 | `component.add` | `{name, pub}` | must equal what the component published in `pub/<name>/key.pub` |
 | `recovery.rotate` | `{new: {key, pub}, recovery_pub, audit_pub, wraps_sha256, blob_sha256}` | signed by the old recovery key; takes effect, with its new audit key, 24 h after `env.ts` unless cancelled |
-| `recovery.cancel` | of a rotation `{seq}`, of a revocation `{seq, wraps_sha256}` | cancels a pending rotation (a hardware approver, never the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target); `seq` is an integer, never a bool |
+| `recovery.cancel` | of a rotation `{seq, audit_pub, wraps_sha256}`, of a revocation `{seq, wraps_sha256}` | cancels a pending rotation (a hardware approver, never the recovery key) and sets a new audit key (§14), or a pending revocation (a device enrolled > 72 h ago, never its target); `seq` is an integer, never a bool |
 
 Each body has exactly the fields above. `agree_sha256`, `wraps_sha256` and `blob_sha256` are 64 lowercase hex digits.
 An `agree_sha256` names no key-agreement key another approver of the chain ever had, and an `audit_pub` is no audit key
@@ -183,7 +183,7 @@ change.
   `asker.revoke` and an `asker.suspend` whose `on` is `true` (`chains.narrows`; lifting a suspension widens). No decision it signs is valid
   (`State.key_valid(key, pos)` is false for it unless asked about a narrowing). A hardware approver's own revocation of
   a suspended device takes effect at once.
-- `recovery.cancel {seq}` of that revocation is signed by another hardware approver enrolled more than 72 h ago. A
+- `recovery.cancel {seq, wraps_sha256}` of that revocation is signed by another hardware approver enrolled more than 72 h ago. A
   device never cancels its own revocation, and a suspended device cancels nothing.
 - A `recovery.rotate` while another is pending (not cancelled, not yet in effect) is refused: the first in the chain
   wins.
@@ -219,10 +219,10 @@ change.
 
 **The audit key in force** (`State.effective_audit_pub(now)`) is the one set by the newest record, by `seq`, that has
 taken effect: the genesis; an `approver.revoke` from its record on, also one that waits 72 hours and one cancelled
-later; a `recovery.rotate` once its day has passed. So when a device is revoked while a rotation is pending, the
-revocation's key stays in force after the rotation takes effect: the revoked device was given the rotation's. Everything
-sealed to the owner's devices is sealed to this key: the audit log, digest questions, draft-check's verdicts and the
-daily summaries.
+later; a rotation's `recovery.cancel` from its record on; a `recovery.rotate` once its day has passed. So when a
+device is revoked while a rotation is pending, the revocation's key stays in force after the rotation takes effect:
+the revoked device was given the rotation's. Everything sealed to the owner's devices is sealed to this key: the audit
+log, digest questions, draft-check's verdicts and the daily summaries.
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.
@@ -1019,11 +1019,17 @@ wraps_sha256 = hex(H(dCBOR(wraps)))
 | Record | `devices`: exactly | Seeds in each | `recovery`: exactly |
 |---|---|---|---|
 | `approver.add` | the new device | all the signer holds | none |
-| `approver.revoke` | every device still an approver, provisional ones too, but not the target and no suspended device | the new one | the recovery key in force and a pending rotation's: all seeds, the new one last |
+| `approver.revoke` | every device still an approver, provisional ones too, but not the target and no suspended device | the new one | a pending rotation's key, or the one in force when none is pending: all seeds, the new one last |
 | `recovery.rotate` | the same, but no device the old recovery key added | the new one | the new recovery key: all seeds, the new one last |
+| `recovery.cancel` of a rotation | as for a revocation, with no target | the new one | the recovery key in force: all seeds, the new one last |
 | `recovery.cancel` of a revocation | its target, which got no wrap while it was suspended | all the signer holds | none |
 
-- **The new key.** The signer of an `approver.revoke` or a `recovery.rotate` draws a new 32-byte seed; `audit_pub` is its
+- **A lost key file.** A device already on the chain whose key desk-core can't read, or whose bytes don't match its
+  `agree_sha256`, may be left out of `devices`, so that a lost file never keeps a stolen device in. A wrap for it is
+  taken too. The app keeps the last verified copy of every `agree_pub` and wraps from that; without one it signs
+  without the device, and says that the device won't read new items until it is added again. A new device's own wrap
+  (`approver.add`) is never left out.
+- **The new key.** The signer of an `approver.revoke`, a `recovery.rotate` or a rotation's cancel draws a new 32-byte seed; `audit_pub` is its
   public key. It keeps the seed itself, also when no wrap in the record is for it.
 - **A device the old recovery key added** is one its `approver.add` was signed by that key, or by such a device while
   that device was provisional (`Approver.via`). One added by such a device after its 72 hours counts as any other.
@@ -1037,9 +1043,10 @@ wraps_sha256 = hex(H(dCBOR(wraps)))
   the list it must hold. Else 422 `bad_wraps`, and nothing is appended. It cannot open a wrap.
 - **What an app checks** before it uses them: each hash against the signed record; that its own wrap opens; and that the
   new seed's public key is the record's `audit_pub`. If one fails, it says so and keeps the seeds it has.
-- **What a rotation does not undo.** A revocation signed while a rotation is pending is also wrapped to the old recovery
-  key, since the rotation may be cancelled. So an old code, with the server's files, opens what is sealed until the next
-  revocation or rotation.
+- **Once a rotation is pending, the old recovery key gets nothing new**, since it may be the leaked one. So a recovery
+  with the old code during those 24 hours doesn't open what was sealed since a revocation made in them. The next new
+  audit key ends that: a cancel's wrap gives the old code every seed again, and a cancelled key opens nothing sealed
+  after the cancel.
 
 Vectors: `vectors/devices.json` (every kind of record above with its files, and who holds which seed after it) and
 `vectors/approvers-fold.json` (the audit key in force and the devices to wrap for after every step).

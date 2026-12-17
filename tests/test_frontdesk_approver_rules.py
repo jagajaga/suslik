@@ -376,7 +376,7 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "330589ca21edcd38213749b3dc933322350ca2968d8087d09a6e7a73bd276cbe"
+APPROVERS_FOLD_SHA256 = "a4af85e280976b1254cfd67a42e448331f629101301ca23de0f3c84ca7c04b55"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):
@@ -442,7 +442,8 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
                 "recovery_pub": st.effective_recovery_pub(now),
                 "audit_sha256": hashlib.sha256(P.unb64u(st.effective_audit_pub(now))).hexdigest(),
                 "wraps": {op: sorted(names[k] for k in st.wrap_devices(op, {"key": None}, recovery, now))
-                          for op in ("approver.revoke", "recovery.rotate")}}
+                          for op in ("approver.revoke", "recovery.rotate")},
+                "revocation_recovery_pub": st.wrap_recovery("approver.revoke", {}, now)[0]}
 
     seen = set()
     records = []                                   # the approvers records the chain holds, as a reader decoded them

@@ -14,6 +14,7 @@ import proto as P
 from frontdesk_core_kit import Kit
 
 DAY = 86400_000
+BLOB = P.dcbor({"v": 1, "salt": P.salt(), "nonce": P.salt(), "ct": P.b64u(os.urandom(48))})
 
 
 def kid(k):
@@ -91,9 +92,6 @@ def test_the_recovery_code_opens_every_audit_key(kit):
     mac, tablet = add(kit), add(kit)
     for k in (mac, tablet):
         revoke(kit, k)
-    kit.desk.db.set_meta("recovery_blob_test", 1)
-    CH.write_atomic(os.path.join(kit.dir, "anchor", "recovery-blob.cbor"), b"blob")
-    import core_routes  # noqa: F401
     wraps = DV.recovery_wraps(kit.dir, kit.desk.state(), kit.clock())
     assert len(wraps) == 2
     assert P.open_seeds(kit.owner.recovery_seed, "audit", wraps[-1]) == kit.owner.audit_seeds
@@ -227,6 +225,139 @@ def test_a_rotation_wraps_its_key_for_the_new_code_and_takes_effect_with_it(kit)
     assert held(kit, mac) == kit.owner.audit_seeds and held(kit, found) == kit.owner.audit_seeds[:1]
 
 
+def rotate(kit, key=None):
+    """(its seq, the new recovery key, its seed)."""
+    new, seed = P.new_key(), os.urandom(32)
+    blob = P.dcbor({"v": 1, "salt": P.salt(), "nonce": P.salt(), "ct": P.b64u(os.urandom(48))})
+    s, out = kit.call("POST", "/v1/approvers/recovery/rotate", {**kit.signed([("approvers", "recovery.rotate", "recovery", {
+        "new": {"key": kid(new), "pub": P.pub_of(new)}, "recovery_pub": P.xwing_pub(seed),
+        "blob_sha256": P.hx(blob)})], key=key or kit.owner.recovery), "blob": P.b64u(blob)})
+    assert s == 200, out
+    return kit.owner.state().records["approvers"][-1].seq, new, seed
+
+
+def cancelling(kit, seq):
+    return kit.signed([("approvers", "recovery.cancel", "recovery", {"seq": seq})])
+
+
+def code_opens(kit, seed) -> list:
+    """Every audit seed the recovery code with this key opens from the server's files."""
+    k = P.hx(P.unb64u(P.xwing_pub(seed)))
+    out = []
+    for g in DV.generations(kit.dir, kit.desk.state()):
+        w = g["wraps"]["recovery"].get(k)
+        out += [x for x in P.open_seeds(seed, "audit", w) if x not in out] if w else []
+    return out
+
+
+def test_once_a_rotation_is_pending_the_old_code_opens_nothing_new(kit):
+    """A leaked code is rotated and a stolen phone revoked on the same day: the code in the thief's hands opens nothing
+    sealed after the revocation, and the new code opens everything."""
+    mac, tablet = add(kit), add(kit)
+    _, _, seed = rotate(kit)
+    revoke(kit, tablet)
+    assert code_opens(kit, kit.owner.recovery_seed) == []
+    assert code_opens(kit, seed) == kit.owner.audit_seeds and len(kit.owner.audit_seeds) == 3
+    assert held(kit, mac) == kit.owner.audit_seeds
+
+
+def test_a_cancelled_rotation_makes_the_old_code_whole_and_the_new_one_useless(kit):
+    """The cancel sets a new audit key, for every device and the recovery key in force: a hostile rotation's key opens
+    nothing sealed after it."""
+    mac, tablet = add(kit), add(kit)
+    seq, _, seed = rotate(kit)
+    revoke(kit, tablet)
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", cancelling(kit, seq))
+    assert s == 200, out
+    last = kit.owner.audit_seeds[-1]
+    assert kit.desk.audit_pub() == P.xwing_pub(last) and len(kit.owner.audit_seeds) == 4
+    assert opens(last, "audit", last_audit(kit))
+    assert code_opens(kit, kit.owner.recovery_seed) == kit.owner.audit_seeds
+    assert last not in code_opens(kit, seed) and last not in held(kit, tablet)
+    assert held(kit, mac) == kit.owner.audit_seeds
+    assert held(kit, kit.owner.phone) == kit.owner.audit_seeds[1:]                # the genesis's it made itself
+    kit.clock.t += 2 * DAY
+    assert kit.desk.audit_pub() == P.xwing_pub(last)
+
+
+def test_a_rotations_cancel_wraps_for_the_code_in_force_and_no_other(kit):
+    add(kit)
+    seq, _, seed = rotate(kit)
+    n = kit.owner.state().seq("approvers")
+    good = cancelling(kit, seq)
+    body, (one,) = good["leaves"][0]["leaf"]["body"], good["wraps"]["recovery"].values()
+    for what, recovery in (("none", {}), ("the cancelled key", {P.hx(P.unb64u(P.xwing_pub(seed))): one}),
+                           ("both", {**good["wraps"]["recovery"], P.hx(P.unb64u(P.xwing_pub(seed))): one})):
+        wraps = {**good["wraps"], "recovery": recovery}
+        signed = kit.signed([("approvers", "recovery.cancel", "recovery", {**body, "wraps_sha256": P.dhash(wraps)})])
+        s, out = kit.call("POST", "/v1/approvers/recovery/cancel", {**signed, "wraps": wraps})
+        assert (s, out["code"]) == (422, "bad_wraps"), (what, out)
+    assert kit.owner.state().seq("approvers") == n
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", good)
+    assert s == 200, out
+
+
+@pytest.mark.parametrize("broken", ["gone", "changed", "unreadable"])
+@pytest.mark.parametrize("what", ["a revocation", "a rotation", "a rotation's cancel", "a revocation's cancel"])
+def test_a_lost_key_file_stops_no_change(kit, broken, what):
+    """The server lost a device's key-agreement key: no revocation, rotation or cancel waits for it. The device may be
+    left out, or get its wrap from the signer's own copy of its key; every other device must still be there."""
+    mac, tablet, other = add(kit), add(kit), add(kit)
+    kit.clock.t += 4 * DAY
+    if what == "a revocation's cancel":
+        seq = revoke(kit, mac, key=kit.owner.recovery)
+    elif what == "a rotation's cancel":
+        seq, _, _ = rotate(kit)
+    path = DV.path(kit.dir, kit.owner.state().approvers[kid(mac)].agree_sha256)
+    os.unlink(path)
+    if broken == "changed":
+        CH.write_atomic(path, b"other bytes")
+    elif broken == "unreadable":
+        os.mkdir(path)
+    _, out = kit.call("GET", "/v1/approvers/audit-keys")
+    assert kid(mac) not in out["agree_pubs"]
+
+    def signed(without):
+        seed = {"a rotation": os.urandom(32)}.get(what)
+        new = P.new_key()
+        leaf = {"a revocation": ("approver.revoke", f"approver:{kid(tablet)}", {"key": kid(tablet)}),
+                "a rotation": ("recovery.rotate", "recovery", {
+                    "new": {"key": kid(new), "pub": P.pub_of(new)}, "recovery_pub": seed and P.xwing_pub(seed),
+                    "blob_sha256": P.hx(BLOB)})}.get(what)
+        key = kit.owner.recovery if what == "a rotation" else None
+        leaf = leaf or ("recovery.cancel", "recovery", {"seq": seq})
+        full = kit.signed([("approvers", *leaf)], key=key)
+        wraps = {**full["wraps"], "devices": {k: w for k, w in full["wraps"]["devices"].items() if k not in without}}
+        body = {**full["leaves"][0]["leaf"]["body"], "wraps_sha256": P.dhash(wraps)}
+        return {**kit.signed([("approvers", leaf[0], leaf[1], body)], key=key), "wraps": wraps,
+                **({"blob": P.b64u(BLOB)} if what == "a rotation" else {})}
+
+    def post(x):
+        return kit.call(*{"a revocation": ("DELETE", f"/v1/approvers/{kid(tablet)}"),
+                          "a rotation": ("POST", "/v1/approvers/recovery/rotate")}.get(
+                              what, ("POST", "/v1/approvers/recovery/cancel")), x)
+    if what != "a revocation's cancel":                       # its only wrap is the one that may be left out
+        s, out = post(signed({kid(mac), kid(other)}))
+        assert (s, out["code"]) == (422, "bad_wraps"), out
+    s, out = post(signed({kid(mac)} if broken != "changed" else set()))
+    assert s == 200, out
+    rec = kit.owner.state().records["approvers"][-1]
+    got = P.dcbor_decode(DV.read(kit.dir, rec.body["wraps_sha256"]))["devices"]
+    assert (kid(mac) in got) == (broken == "changed")
+
+
+def test_a_new_devices_wrap_is_never_left_out(kit):
+    """An approver.add without the new device's wrap would leave it unable to read anything."""
+    new = P.new_key()
+    leaf = ("approvers", "approver.add", f"approver:{kid(new)}")
+    body = {"key": kid(new), "pub": P.pub_of(new), "kind": "hardware"}
+    full = kit.signed([(*leaf, body)])
+    wraps = {"v": 1, "devices": {}, "recovery": {}}
+    signed = kit.signed([(*leaf, {**full["leaves"][0]["leaf"]["body"], "wraps_sha256": P.dhash(wraps)})])
+    s, out = kit.call("POST", "/v1/approvers", {**signed, "agree_pub": full["agree_pub"], "wraps": wraps})
+    assert (s, out["code"]) == (422, "bad_wraps"), out
+
+
 def test_a_lost_file_is_told_never_made_up(kit):
     """After a restore without devices/: the routes answer, with null for what is gone, and a changed file counts as
     gone."""
@@ -264,7 +395,7 @@ def test_the_devices_vector(tmp_path):
     genesis = P.dcbor_decode(bytes.fromhex(vec["genesis_hex"]))
     assert {a["key"]: a["agree_sha256"] for a in genesis["approvers"] if a["kind"] == "hardware"} == \
         {k: P.agree_sha256(p) for k, p in vec["genesis_agree_pubs"].items()}
-    held = {n: {"A0"} for n in ("phone",)}
+    held = {n: {"A0"} for n in ("phone", "recovery")}
     for step in vec["steps"]:
         rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))
         body, st = rec["leaf"]["body"], CH.verify(d)
@@ -276,9 +407,12 @@ def test_the_devices_vector(tmp_path):
             got = P.open_seeds(bytes.fromhex(vec["agree_seeds"][names[k]]), "device", w)
             held.setdefault(names[k], set()).update(ids[x] for x in got)
         for h, w in step["wraps"]["recovery"].items():
-            (seed,) = [bytes.fromhex(s) for s in vec["recovery_seeds"].values()
-                       if P.hx(P.unb64u(P.xwing_pub(bytes.fromhex(s)))) == h]
-            assert "audit_pub" in body and P.xwing_pub(P.open_seeds(seed, "audit", w)[-1]) == body["audit_pub"]
+            ((name, seed),) = [(n, bytes.fromhex(s)) for n, s in vec["recovery_seeds"].items()
+                               if P.hx(P.unb64u(P.xwing_pub(bytes.fromhex(s)))) == h]
+            got = P.open_seeds(seed, "audit", w)
+            assert "audit_pub" in body and P.xwing_pub(got[-1]) == body["audit_pub"]
+            assert got == list(seeds.values())[:len(got)]                       # all of them, oldest first
+            held.setdefault(name, set()).update(ids[x] for x in got)
         assert {n: sorted(v) for n, v in held.items()} == step["held"], step["what"]
         CH.write_atomic(CH.record_path(d, "approvers", rec["seq"]), bytes.fromhex(step["record_hex"]))
         after = CH.verify(d)

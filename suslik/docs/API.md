@@ -1149,16 +1149,21 @@ GET    /api/v1/approvers/audit-keys → {"audit_pub": "<the audit key in force>"
 GET    /api/v1/approvers/recovery  → {"blob": "<base64url recovery-blob.cbor>", "blob_sha256", "seq": 0,
                                        "audit_wraps": ["<seal(recovery_pub, \"audit\", audit seed)>"], "words": Words}
 POST   /api/v1/approvers/recovery/rotate   signed: recovery.rotate (approvers), body + "blob": "<base64url new blob>", "wraps"
-POST   /api/v1/approvers/recovery/cancel   signed: recovery.cancel (approvers) [+ "wraps", for a revocation]
+POST   /api/v1/approvers/recovery/cancel   signed: recovery.cancel (approvers), body + "wraps"
 Wraps = {"v": 1, "devices": {"<key id>": "<wrap>"}, "recovery": {"<sha256 of the recovery key>": "<wrap>"}}
 ```
 
-**The audit key changes with every revocation and every new recovery code** (PROTOCOL.md §14, which says whom each
+**The audit key changes with every revocation, every new recovery code and every cancel of one** (PROTOCOL.md §14, which says whom each
 record carries a wrap for, and `frontdesk/vectors/devices.json`). `agree_pub` and `wraps` are posted beside the signed
 envelope, in the same JSON object; the record names them by hash.
 - **To sign one,** the app reads `GET /api/v1/approvers/audit-keys`, checks each key against its `agree_sha256` in the
-  signed chain, draws the new seed and wraps it. `agree_pubs` leaves out a key the server has lost; `wraps` is null
-  for a file it has lost. The app then says so instead of signing without that device.
+  signed chain, draws the new seed and wraps it. A revocation is wrapped for a pending rotation's recovery key, or for
+  the one in force when none is pending; `recovery_pubs` lists the one in force first.
+- **A lost file never stops a revocation.** `agree_pubs` leaves out a key the server has lost, and `wraps` is null for a
+  file it has lost. The app keeps its last verified copy of every `agree_pub` and wraps from that. Without one it signs
+  without that device, and says that the device won't read new items until it is added again.
+- **A revocation goes to the direct path at once,** before and whatever desk-core answers, also after a 422 `bad_wraps`
+  ("The direct path", below).
 - **To read,** each device opens its own entry in every item of `generations`, in order, and adds the seeds it does not
   have. It does this whenever the approvers chain has grown, before it opens anything sealed.
 - 422 `bad_wraps`: what came beside the record does not match it, or is not for exactly the right devices (another
@@ -1197,7 +1202,7 @@ until then a later `component.add` is unpinned in the app.
   a suspension widens. Once the 72 hours are over the target signs nothing at all.
 - Another hardware approver enrolled more than 72 hours ago cancels it with `recovery.cancel {seq, wraps_sha256}` (the
   revocation's `seq`). The target never cancels its own revocation, and a suspended device cancels nothing.
-- `recovery.cancel {seq}` of a rotation is signed by a hardware approver that is not provisional, never by the
+- `recovery.cancel {seq, audit_pub, wraps_sha256}` of a rotation is signed by a hardware approver that is not provisional, never by the
   recovery key (a leaked code would veto every rotation away from it). A second `recovery.rotate` while one is
   pending is refused: the first in the chain wins.
 - The approvers chain takes no future `env.ts`. An approvers change signed more than 2 seconds after desk-core's
@@ -1528,7 +1533,7 @@ otherwise the route named above.
 | approvers | `approver.revoke` | `approver:<key>` | `{key, audit_pub, wraps_sha256}` | `DELETE /approvers/:key` |
 | approvers | `component.add` | `component:<name>` | `{name, pub}` | host only |
 | approvers | `recovery.rotate` | `recovery` | `{new: {key, pub}, recovery_pub, audit_pub, wraps_sha256, blob_sha256}` | `…/recovery/rotate` |
-| approvers | `recovery.cancel` | `recovery` | of a rotation `{seq}`, of a revocation `{seq, wraps_sha256}` | `…/recovery/cancel` |
+| approvers | `recovery.cancel` | `recovery` | of a rotation `{seq, audit_pub, wraps_sha256}`, of a revocation `{seq, wraps_sha256}` | `…/recovery/cancel` |
 | askers | `asker.invite` | `<asker>` | `{asker, person, token_sha256, expires_at, fingerprint}` | `POST /askers/invites` |
 | askers | `asker.pending` | `<asker>` | `{asker, cred_sha256}` | `…/:id/nonce` |
 | askers | `asker.nonce` | `<asker>` | `{asker, cred_sha256, nonce, ts}` (nonce: 8 bytes, base64url) | `…/:id/nonce` |
