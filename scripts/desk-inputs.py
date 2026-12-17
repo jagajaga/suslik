@@ -4,11 +4,21 @@
 jobs"). It runs only as the one-off container `desk-inputs` (stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml), where
 both of the main instance's inputs are read-only mounts and there is no network. Standard library only.
 
-    desk-inputs.py calendar   /main/calendar-upcoming.jsonl (the main instance's calendar export) -> /circles/calendar/,
-                              in scripts/calendar-export.py --horizon's shape
+    desk-inputs.py calendar [--accept]   /main/calendar-upcoming.jsonl and calendar-settings.json (the main instance's
+                              calendar export) -> /circles/calendar/, in scripts/calendar-export.py --horizon's shape
     desk-inputs.py names      /main/people-registry/people.db -> /circles/registry/names.json (registry-snapshot.py)
 
-Exit 0: written; 1: not (the reason on stdout as `<job>: ...`, frontdesk/job_status.py)."""
+Exit 0: written; 1: not; 4: not now, the last copy stays (the reason on stdout as `<job>: ...`, frontdesk/job_status.py).
+
+That export goes on when an account or a calendar of it cannot be read, and then looks whole: an event only it knew would
+be missing, and its day would look free. So each copy is compared with the last one (calendar/last-copy.json):
+- an account that answered then and does not now: nothing is copied. The day signer takes no copy older than 3 hours, so
+  nothing is drafted after that;
+- a calendar that had events still to come and is gone with all of them: nothing is copied for the 3 hours the last copy
+  is good. After that the new one is taken with the missing calendar's known events in it and `missing` in
+  calendars.json, and the day signer flags every day, until the calendar is back or the last of those events is over;
+- --accept (scripts/experimental.py accept-calendars): the owner removed it on purpose; nothing is compared.
+What is missing is in calendar/incomplete.json, for `./install doctor circles` on the host only."""
 from __future__ import annotations
 
 import hashlib
@@ -16,9 +26,11 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 
 MAIN, OUT = "/main", "/circles"
 EXPORT_DAYS = 7                        # scripts/calendar-export.py --upcoming-days
@@ -26,8 +38,15 @@ STALE_S = 3 * 3600                     # frontdesk/daysign.py FETCH_MAX_AGE_MS: 
 COPY_TRIES = 5
 
 
+SAME_RUN_S = 60                        # the export writes its events and then, at once, calendar-settings.json
+
+
 class Refused(Exception):
-    pass
+    code = 1
+
+
+class Waits(Refused):
+    code = 4
 
 
 def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[dict]]:
@@ -61,7 +80,7 @@ def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[d
     # hour less, and the day signer stops at the last day that is whole in the owner's home zone
     covers_to = mtime_ms + (EXPORT_DAYS * 86400 - 3600) * 1000
     return {"calendars": sorted(cals.values(), key=lambda c: c["id"]), "fetched_at": mtime_ms, "covers_to": covers_to,
-            "until": time.strftime("%Y-%m-%d", time.gmtime(covers_to / 1000))}, events
+            "missing": [], "until": time.strftime("%Y-%m-%d", time.gmtime(covers_to / 1000))}, events
 
 
 def write(out: str, name: str, text: str) -> None:
@@ -72,21 +91,108 @@ def write(out: str, name: str, text: str) -> None:
     os.replace(tmp, os.path.join(out, name))
 
 
-def calendar(main_dir: str, circles: str, now: float) -> str:
-    src = os.path.join(main_dir, "calendar-upcoming.jsonl")
+def read_main(path: str, what: str) -> tuple[str, float]:
+    """A regular file of the main instance's and its time. /dev/null stands where the setting is empty."""
     try:
-        with open(src, encoding="utf-8") as f:
-            mtime = os.fstat(f.fileno()).st_mtime
-            lines = f.read().splitlines()
+        with open(path, encoding="utf-8") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise Refused(f"{what} is not there (EXPERIMENTAL_OF_CALENDAR)")
+            return f.read(), st.st_mtime
     except OSError as e:
-        raise Refused(f"the main instance's calendar export cannot be read ({e.strerror})") from e
+        raise Refused(f"{what} cannot be read ({e.strerror})") from e
+
+
+def accounts_of(text: str, events_mtime: float) -> list[str]:
+    """The accounts that answered in the export the events are from (calendar-settings.json)."""
+    try:
+        got = json.loads(text)
+        at = datetime.fromisoformat(got["exported_at"]).timestamp()
+        accounts = sorted(str(a) for a in got["time_zones"])
+    except (ValueError, KeyError, TypeError) as e:
+        raise Refused("the main instance's list of calendar accounts cannot be read") from e
+    if abs(at - events_mtime) > SAME_RUN_S:
+        raise Waits("the main instance's calendar export was being written")
+    if not accounts:
+        raise Refused("no account answered in the main instance's calendar export")
+    return accounts
+
+
+def load(path: str):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def end_ms(e: dict) -> int:
+    """When an event is over, rather late than early: an all-day one ends with its day in the last time zone."""
+    if e["all_day"]:
+        return int((datetime.fromisoformat(e["end"][:10]).replace(tzinfo=timezone.utc).timestamp() + 12 * 3600) * 1000)
+    t = datetime.fromisoformat(e["end"].replace("Z", "+00:00"))
+    return int((t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp() * 1000)
+
+
+def gone(last: dict, events: list[dict], now_ms: int) -> dict[str, list[dict]]:
+    """{calendar: its events still to come in the last copy}, for each the new export has nothing of."""
+    here, out = {e["calendar_id"] for e in events}, {}
+    for e in last["events"]:
+        if e["calendar_id"] not in here and end_ms(e) > now_ms:
+            out.setdefault(e["calendar_id"], []).append(e)
+    return out
+
+
+def whole(last: dict, meta: dict, events: list[dict], accounts: list[str], now_ms: int, note) -> list[dict]:
+    """The events to copy, the missing calendars' known ones with them, and `missing` in meta; or Refused."""
+    known = {c["id"]: c for c in last["calendars"]}
+    lost = gone(last, events, now_ms)
+    before = {m["id"]: m for m in last["missing"]}
+    since = {m["id"]: m["since"] for m in [*(note.get("calendars") or []), *last["missing"]]}
+    missing = [{"id": c, "account": known[c]["account"], "name": known[c]["name"], "since": since.get(c, now_ms),
+                "until": max(end_ms(e) for e in evs)} for c, evs in sorted(lost.items())]
+    away = sorted(set(last["accounts"]) - set(accounts))
+    note.update(accounts=away, calendars=missing)
+    if away:
+        raise Refused("an account did not answer in the main instance's calendar export, so the last copy stays; it is "
+                      "good for 3 hours")
+    if set(lost) - set(before) and now_ms - last["at"] <= STALE_S * 1000:
+        raise Waits("a calendar that had events ahead is missing from the main instance's export, so the last copy stays "
+                    "while it is good, for 3 hours")
+    meta["missing"] = missing
+    meta["calendars"] = sorted(meta["calendars"] + [known[c] for c in lost], key=lambda c: c["id"])
+    return events + [e for evs in lost.values() for e in evs]
+
+
+def calendar(main_dir: str, circles: str, now: float, accept: bool = False) -> str:
+    text, mtime = read_main(os.path.join(main_dir, "calendar-upcoming.jsonl"), "the main instance's calendar export")
     if now - mtime > STALE_S:
         raise Refused(f"the main instance's calendar export is {int((now - mtime) // 3600)} h old")
-    meta, events = horizon_from_upcoming(lines, int(mtime * 1000))
+    accounts = accounts_of(read_main(os.path.join(main_dir, "calendar-settings.json"),
+                                     "the main instance's list of calendar accounts")[0], mtime)
+    meta, events = horizon_from_upcoming(text.splitlines(), int(mtime * 1000))
     out = os.path.join(circles, "calendar")
+    last, said = load(os.path.join(out, "last-copy.json")), ""
+    note = load(os.path.join(out, "incomplete.json")) or {}
+    if last is None or accept:
+        per = {c["id"]: 0 for c in meta["calendars"]}
+        for e in events:
+            per[e["calendar_id"]] += 1
+        said = (f"; {'accepted' if accept else 'the first copy'}, to compare with the main instance: {len(accounts)} "
+                f"accounts, events per calendar {sorted(per.values(), reverse=True)}")
+        note = {"accounts": [], "calendars": []}
+    else:
+        try:
+            events = whole(last, meta, events, accounts, int(now * 1000), note)
+        finally:
+            write(out, "incomplete.json", json.dumps(note, ensure_ascii=False) + "\n")
     write(out, "events.jsonl", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events))
     write(out, "calendars.json", json.dumps(meta, ensure_ascii=False, indent=1) + "\n")
-    return f"{len(meta['calendars'])} calendars, {len(events)} events"
+    # last, so that a stop in between leaves the copy before to compare with
+    write(out, "last-copy.json", json.dumps({"at": meta["fetched_at"], "accounts": accounts, "events": events, "calendars":
+                                             meta["calendars"], "missing": meta["missing"]}, ensure_ascii=False) + "\n")
+    write(out, "incomplete.json", json.dumps(note, ensure_ascii=False) + "\n")
+    return f"{len(meta['calendars'])} calendars, {len(events)} events{said}"
 
 
 def still_copy(db: str, dest: str) -> str:
@@ -135,16 +241,20 @@ def names(main_dir: str, circles: str) -> str:
 
 
 def main(argv: list[str]) -> int:
-    job = {"calendar": "calendar-horizon", "names": "registry-names"}.get(argv[0] if len(argv) == 1 else "")
-    if not job:
+    accept = argv == ["calendar", "--accept"]
+    if argv == ["names"]:
+        job = "registry-names"
+    elif argv == ["calendar"] or accept:
+        job = "calendar-horizon"
+    else:
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        print(f"{job}: " + (calendar(MAIN, OUT, time.time()) if argv[0] == "calendar" else names(MAIN, OUT)))
+        print(f"{job}: " + (calendar(MAIN, OUT, time.time(), accept) if argv[0] == "calendar" else names(MAIN, OUT)))
         return 0
     except Refused as e:
         print(f"{job}: {e}")
-        return 1
+        return e.code
 
 
 if __name__ == "__main__":

@@ -157,8 +157,9 @@ What it costs when on:
 **The scheduled jobs.** There is no scheduler here, so this machine's cron starts them, with three lines that
 `scripts/experimental.py cron-block` prints for this checkout. They are appended by hand, between their two marker
 lines, after saving a copy of the crontab (`crontab -l > crontab.before-circles`); to remove them, delete from the BEGIN
-line to the END line. They have to be there before circles is set up: desk-export and draft-check take their first
-marks within the hour after it. Nothing they start costs money, calls a model or runs contour-label.
+line to the END line. They have to be there before circles is set up: the names and the calendar are then made already,
+and desk-export and draft-check take their first marks within a minute or two after it. Nothing they start costs money,
+calls a model or runs contour-label.
 
 | Line | When | What |
 |---|---|---|
@@ -169,9 +170,18 @@ marks within the hour after it. Nothing they start costs money, calls a model or
 - **The main instance's files** are read only inside the one-off container `desk-inputs`, through read-only mounts, with no
   network. The registry is copied into that container's memory before SQLite opens it, so nothing appears beside the
   original.
+- **A calendar that could not be read:** that export goes on without an account or a calendar that fails, and then looks
+  whole. So `horizon` compares each copy with the last one. While an account is missing, the last copy stays, and after 3
+  hours nothing is drafted. While a calendar that had events ahead is missing, the last copy stays for 3 hours; after
+  that every day counts as flagged, with the missing calendar's known events still in it, until it is back or the last of
+  those events is over. `./install doctor circles` names what is missing. After unlinking an account or removing a
+  calendar on purpose, run `python3 scripts/experimental.py accept-calendars`. The first copy has nothing to compare with:
+  its line in `circles-jobs.log` has the number of accounts and the events per calendar, to check against the main instance.
 - **Limits:** each container has 512 MB without swap and 1 CPU, 15 minutes and a lock of its own; no job makes another
-  one wait. Nothing is pulled or built, and nothing starts while desk-core is not running, or while memory or disk is
-  below this instance's floors.
+  one wait. A container that outlives its run, or is left from before a restart of the machine, is found by this
+  instance's project label and the job's own, and stopped and removed; a run that leaves one counts as failed. Nothing is
+  pulled or built, and nothing starts while desk-core is not running, or while memory or disk is below this instance's
+  floors.
 - **During a live call they go on,** since an answer of the owner's would otherwise wait for the whole call.
   `EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL=on` makes them wait.
 - **Whether they work:** `DATA_DIR/circles/jobs/<job>.json` says when each last ran, last succeeded and last failed.

@@ -398,6 +398,8 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
     names = {v: k for k, v in vec["names"].items()}
     d = str(tmp_path)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
+    for c in P.CHAINS:                                             # as scripts/stack-init.py makes them
+        os.makedirs(os.path.join(d, "log", c))
     for name, pub in vec["published"].items():                     # what a component.add must equal
         CH.write_atomic(os.path.join(d, "pub", name, "key.pub"), pub.encode())
 

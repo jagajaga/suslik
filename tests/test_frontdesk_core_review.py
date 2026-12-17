@@ -1899,6 +1899,36 @@ def test_a_blocking_card_goes_only_flagged(kit, monkeypatch):
     assert _result(kit, _leaves(kit, a, extra={"flagged": True}))["state"] == "queued"
 
 
+def test_a_calendar_that_goes_missing_takes_every_card_out_of_a_batch(kit):
+    """scripts/desk-inputs.py names a calendar that could not be read and the real day signer flags every range for it:
+    one card was drafted before, one after. Neither leaves in a batch; alone, only under its warning."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-16", 10, "free")
+    path = os.path.join(kit.dir, "calendar", "calendars.json")
+    with open(path, encoding="utf-8") as f:
+        meta = json.load(f)
+    asks = []
+    for day, missing in (("2027-01-20", []), ("2027-01-21", [{"id": "personal/Work", "until": kit.clock() + 86400_000}])):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**meta, "missing": missing}, f)
+        kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": day, "to": day})])
+        a, s, out = kit.ask(text=f"Is Alex free on {day}?")
+        kit.desk.process_pending()
+        kit.flag(kit.person, {"from": day, "to": day})
+        assert kit.desk.refresh_flags() == 1
+        asks.append(a)
+    before, after = asks
+    assert [any(r["blocking"] for r in kit.card(a)[0]["risk"]) for a in asks] == [False, True]
+    (s, out), _ = kit.decide(kit.decision_leaves(after) + kit.decision_leaves(before))
+    assert s == 200 and [(r["ask"], r["code"]) for r in out["results"]] == [
+        (after, "blocking_in_batch"), (before, "changed")], out
+    assert any(r["blocking"] for r in kit.card(before)[0]["risk"]) and not answers(kit, before)     # drafted again, flagged
+    (s, out), _ = kit.decide(kit.decision_leaves(after) + kit.decision_leaves(before))
+    assert [r["code"] for r in out["results"]] == ["blocking_in_batch"] * 2
+    assert _result(kit, _leaves(kit, after))["code"] == "flagged"
+    assert _result(kit, _leaves(kit, after, extra={"flagged": True}))["state"] == "queued"
+
+
 def _checked(kit, a, text, cls):
     """An owner body checked by draft-check with verdict `cls`; the verdict's hash for the leaf."""
     import os

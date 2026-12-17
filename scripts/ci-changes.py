@@ -298,6 +298,12 @@ MUTANT_TARGETS = {
                                                "tests/test_extension_mutants.py"),
     "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
     "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
+    # circles' scheduled jobs and an experimental instance's inputs: what they break, and the tests each one runs
+    "tests/test_circles_jobs_mutants.py": (
+        "scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py",
+        "config/instance_settings.sh", "config/instance_settings.py", "frontdesk/",
+        "tests/test_circles_jobs.py", "tests/test_desk_inputs.py", "tests/test_frontdesk_daysign.py",
+        "tests/test_frontdesk_genesis.py", "tests/frontdesk_kit.py"),
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
     "tests/test_frontdesk_gate_mutants*.py": ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py",
@@ -318,8 +324,8 @@ MUTANT_TARGETS = {
         "tests/test_sealed_copy_mutants.py", "tests/test_sealed_copy_routes.py", "tests/test_sealed_copy.py",
         "tests/test_experimental.py", "tests/test_graphtools_graphs_api.py", "tests/test_graphtools_network.py"),
     # not a harness: every mutant's text, read in place where each harness copies it from
-    "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/",
-                                     "scripts/experimental.py", "tests/extension_guards.py"),
+    "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/circles-jobs.sh",
+                                     "scripts/desk-inputs.py", "scripts/experimental.py", "tests/extension_guards.py"),
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier

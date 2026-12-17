@@ -8,6 +8,7 @@ import json
 import os
 import threading
 import time
+import time
 import urllib.error
 import urllib.request
 
@@ -161,6 +162,48 @@ def test_reset_approvers_keeps_the_old_anchor_beside_and_asks_first(tmp_path):
     assert not G.anchored(d)
     assert any(n.startswith("anchor-before-") for n in os.listdir(d))
     assert G.app_get(d, "linux")["state"] == "expired"
+
+
+def test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running(tmp_path):
+    """The real login twice. Each reader then opens the logs as it does in its run, and desk-core can write the first
+    record. One that kept running has the folders themselves mounted, so they must still be the ones in use."""
+    import reader as RD
+    from frontdesk_kit import Owner
+    d, keys = str(tmp_path / "circles"), None
+    for c in (*P.CHAINS, "content"):
+        os.makedirs(os.path.join(d, "log", c))
+    with open(os.path.join(d, "log", "approvers", "old.cbor"), "wb") as f:
+        f.write(b"an old record")
+    anchor, log = (os.open(os.path.join(d, n), os.O_RDONLY) for n in ("anchor", "log")) if os.path.isdir(
+        os.path.join(d, "anchor")) else (None, os.open(os.path.join(d, "log"), os.O_RDONLY))
+    for reset in (False, True):
+        t = Terminal(d, answer="RESET" if reset else "yes")
+        t.t = threading.Thread(target=lambda t=t, reset=reset: setattr(t, "rc", G.login(
+            d, say=t.out.append, ask=lambda q: "RESET" if "RESET" in q else "yes", wait_s=30, poll_s=0.01,
+            secret=t.secret, reset=reset)), daemon=True)
+        t.start()
+        st = G.app_get(d, "linux")
+        now = int(time.time() * 1000)
+        g, blob = bundle_for(st["components"], t.secret, ts=now)
+        G.app_post(d, "linux", {"session": st["session"], "bundle": g, "blob": blob})
+        assert t.join() == 0, t.out
+        if not reset:
+            os.unlink(os.path.join(d, "log", "approvers", "old.cbor"))       # stands for records the first genesis had
+            anchor = anchor or os.open(os.path.join(d, "anchor"), os.O_RDONLY)
+            for r in ("desk-export", "draft-check", "day-signer"):
+                RD.open_logs(d, r, now + 1)
+            with open(os.path.join(d, "log", "approvers", "old.cbor"), "wb") as f:
+                f.write(b"an old record")
+    assert sorted(os.listdir(anchor)) == ["genesis.cbor", "recovery-blob.cbor"]          # through the old handle
+    assert set(os.listdir(log)) >= {*P.CHAINS, "content", "names"} and not os.listdir(os.path.join(d, "log", "approvers"))
+    (kept,) = [n for n in os.listdir(d) if n.startswith("log-before-")]
+    assert os.listdir(os.path.join(d, kept, "approvers")) == ["old.cbor"]
+    new = CH.verify(d)
+    assert new.genesis == g
+    for r in ("desk-gate", "desk-export", "draft-check", "day-signer"):
+        assert set(CH.check_marks(d, r, new, now_ms=now + 1).values()) == {"ok"}, r
+    os.close(anchor)
+    os.close(log)
 
 
 # ---------------------------------------------------------------------------------------------- the app path

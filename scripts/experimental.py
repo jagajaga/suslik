@@ -503,7 +503,7 @@ def seal(dry_run: bool, runner=None) -> int:
 
 # ----------------------------------------------------------------------------- circles' scheduled jobs
 
-def circles_job(mode: str, dry_run: bool, runner=subprocess.run) -> int:
+def circles_job(mode: str, dry_run: bool, runner=subprocess.run, accept: bool = False) -> int:
     """One of circles' scheduled jobs (cron_block) through scripts/circles-jobs.sh, which has each job's lock, time
     limit, log and status file. Quiet where the front desk is off; a run kept back for want of memory or disk is written
     down as skipped, so it shows with its reason and, after a while, as late."""
@@ -537,6 +537,8 @@ def circles_job(mode: str, dry_run: bool, runner=subprocess.run) -> int:
     env = {**os.environ, "CIRCLES_JOBS_LOG": os.path.join(logs, "circles-jobs.log")}
     if why:
         env["CIRCLES_JOBS_SKIP"] = why
+    if accept:
+        env["CIRCLES_ACCEPT_CALENDARS"] = "1"
     return runner([os.path.join(ROOT, "scripts", "circles-jobs.sh"), mode], cwd=ROOT, env=env).returncode
 
 
@@ -546,6 +548,14 @@ CIRCLES_JOB_MEMORY = "512m"        # each job's own mem_limit (stack/compose.yml
 # that one that fails is made good long before the day signer calls the calendar old (3 h)
 CRON_BEGIN, CRON_END = "# BEGIN suslik experimental circles jobs", "# END suslik experimental circles jobs"
 CRON = {"desk-dirty": "* * * * *", "names": "7,37 * * * *", "horizon": "12,42 * * * *"}
+
+
+def accept_calendars() -> int:
+    """The owner unlinked an account or removed a calendar of the main instance on purpose: copy what its export has now,
+    comparing with nothing (scripts/desk-inputs.py), and say where the jobs stand."""
+    circles_job("horizon", False, accept=True)
+    return subprocess.run([sys.executable, os.path.join(ROOT, "frontdesk", "job_status.py"), "show",
+                           os.path.join(_real(get("DATA_DIR")), "circles")]).returncode
 
 
 def cron_mode(cmd: str) -> str:
@@ -774,6 +784,7 @@ def main(argv: list[str]) -> int:
     for cmd in CRON:
         sub.add_parser(cmd).add_argument("--dry-run", action="store_true")
     sub.add_parser("cron-block")
+    sub.add_parser("accept-calendars")
     sub.add_parser("asker-block")
     s = sub.add_parser("ship")
     s.add_argument("--target", required=True)
@@ -795,6 +806,8 @@ def main(argv: list[str]) -> int:
         return seal(a.dry_run)
     if a.cmd in CRON:
         return circles_job(cron_mode(a.cmd), a.dry_run)
+    if a.cmd == "accept-calendars":
+        return accept_calendars()
     if a.cmd == "cron-block":
         problems = settings_problems(current_settings())
         if problems:

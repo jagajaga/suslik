@@ -201,6 +201,8 @@ def chain_vectors() -> dict:
         g["hmac"] = P.genesis_mac(secret, g)
         graw = P.dcbor(g)
         CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), graw)
+        for c in P.CHAINS:                              # as scripts/stack-init.py makes them
+            os.makedirs(os.path.join(d, "log", c))
         gh = P.fingerprint(graw)
         heads = {c: gh for c in P.CHAINS}
         old_recs = prev.get("records", [])

@@ -73,7 +73,7 @@ def job_runs(text: str | None = None) -> list[tuple[str, list[str]]]:
     if text is None:
         with open(os.path.join(ROOT, "scripts", "circles-jobs.sh"), encoding="utf-8") as f:
             text = f.read()
-    found = re.findall(r"(?:&&|do|\{|then|;)\s+job ([a-z-]+)((?: [^\s;|&}]+)*)", text)
+    found = re.findall(r"(?:&&|do|\{|then|;)\s+job [a-z-]+ ([a-z-]+)((?: [^\s;|&}]+)*)", text)
     return [(n, a.split()) for n, a in dict.fromkeys(found)]
 
 

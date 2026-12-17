@@ -13,7 +13,8 @@ even start writes nothing, so it is the age of `ok_at`, or no file at all, that 
 
     python3 frontdesk/job_status.py write CIRCLES_DIR JOB RC [OUTPUT_FILE]   the run's output, for its last own line;
                                                                              prints "news" when the log should have it
-    python3 frontdesk/job_status.py show CIRCLES_DIR                         a line per job; exit 1 if one is failed, late or never ran
+    python3 frontdesk/job_status.py show CIRCLES_DIR                         a line per job; exit 1 if one is failed, late or
+                                                                             never ran, or a calendar is missing
 """
 from __future__ import annotations
 
@@ -46,7 +47,7 @@ def why(job: str, rc: int, output: str) -> str:
     if rc == 0:
         return ""
     own = [line[len(job) + 2:].strip() for line in output.splitlines() if line.startswith(f"{job}: ")]
-    return (own[-1] if own else "timed out" if rc in (124, 137) else f"exit {rc}")[:200]
+    return (own[-1] if own else {124: "timed out", 137: "killed (its time or its memory)"}.get(rc, f"exit {rc}"))[:200]
 
 
 def write(circles_dir: str, job: str, rc: int, output: str = "", now_ms: int | None = None) -> dict:
@@ -115,6 +116,25 @@ def fine(row: dict) -> bool:
     return row["state"] in (OK, WAITS, IDLE)
 
 
+def incomplete(circles_dir: str, now_ms: int) -> list[str]:
+    """A line for each calendar or account the main instance's export lacks (scripts/desk-inputs.py): an experimental
+    instance only, and only for who runs this on the host. The names are in no answer to an app (rows)."""
+    try:
+        with open(os.path.join(circles_dir, "calendar", "incomplete.json"), encoding="utf-8") as f:
+            got = json.load(f)
+        when = lambda ms: time.strftime("%Y-%m-%d %H:%M", time.localtime(ms / 1000))         # noqa: E731
+        out = [f"calendar account {a} did not answer in the main instance's export: the last copy stays, and nothing is "
+               "drafted once it is 3 h old" for a in got["accounts"]]
+        out += [f"calendar {c['name']} ({c['account']}) is missing from the main instance's export since {when(c['since'])}: "
+                f"the last copy stays for 3 h, then every day is flagged until it is back or {when(c['until'])}"
+                for c in got["calendars"] if c["until"] > now_ms]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, KeyError, TypeError):
+        return ["what the main instance's calendar export lacks cannot be read"]
+    return out + ["if it was removed on purpose: python3 scripts/experimental.py accept-calendars"] if out else []
+
+
 def main(argv: list[str]) -> int:
     if len(argv) in (4, 5) and argv[0] == "write":
         text = ""
@@ -132,7 +152,9 @@ def main(argv: list[str]) -> int:
         got = rows(argv[1], now)
         for r in got:
             print(line(r, now))
-        return 0 if all(fine(r) for r in got) else 1
+        lacks = incomplete(argv[1], now)
+        print("".join(x + "\n" for x in lacks), end="")
+        return 0 if all(fine(r) for r in got) and not lacks else 1
     print(__doc__, file=sys.stderr)
     return 2
 

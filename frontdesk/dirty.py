@@ -4,7 +4,8 @@ host. It never parses the logs: it compares the heads file desk-core publishes (
 reader's marks, and the reader's last run with its period.
 
     python3 frontdesk/dirty.py CIRCLES_DIR READER HEADS_FILE PERIOD_S     exit 0: a run is due; 3: not yet
-    python3 frontdesk/dirty.py CIRCLES_DIR READER --look                  exit 0: its marks are missing
+    python3 frontdesk/dirty.py CIRCLES_DIR READER --look                  exit 0: its marks are missing; 3: they are
+                                                                          there; 5: it waits for the owner's signature
 """
 from __future__ import annotations
 
@@ -92,7 +93,9 @@ def main(argv: list[str]) -> int:
     now = int(time.time() * 1000)
     if argv[2:] == ["--look"]:
         heads = os.path.join(argv[0], "desk", "heads.json")
-        return 0 if never_looked(argv[0], argv[1]) and not held_after_restore(argv[0], argv[1], heads, now) else 3
+        if not never_looked(argv[0], argv[1]):
+            return 3
+        return 5 if held_after_restore(argv[0], argv[1], heads, now) else 0
     circles, reader, heads, period = argv[0], argv[1], argv[2], int(argv[3])
     if reader not in HEAD_OF:
         return 2
