@@ -638,8 +638,8 @@ After that, only two things can happen: a signed answer, or a close at `ask_ttl`
 answers, and every decision the owner makes in that digest, are all held until that moment, so their timing matches.
 
 They are **not indistinguishable**, though. The asker page verifies an automatic answer by its binding, signed by
-desk-core and by the day signer after its own rendering (PROTOCOL.md §12), and an approved one by the owner's signature,
-so it knows which it got. An ask that falls back to approval therefore tells the asker that something stopped the
+desk-core and by the day signer after its own rendering (the protocol, §12), and an approved one by the owner's
+signature, so it knows which it got. An ask that falls back to approval therefore tells the asker that something stopped the
 automatic path: a blocking flag (a hidden run of three or more busy days in the range), unseen calendar changes, today,
 no approved answer to this person yet, or a needed widening. Splitting ranges can then locate a hidden run, bounded by
 the released-days budget and the re-ask limit. The switch's screen says this, and W4 lists it.
@@ -1221,7 +1221,8 @@ calendar-horizon) have network access, so a parser bug there would matter more.
     - **"After" is the record's place in its chain,** measured against the chain heads that the removing device signed.
       It does not depend on any time, or on what the reader had accepted when the removal arrived. If one of those
       heads is unknown, everything is held.
-    - **The hold ends by itself** once the chain has the removal. A removed device that signs nothing more holds nothing.
+    - **The hold ends by itself** once the chain has the removal. A removed device that signs nothing more holds
+      nothing.
     - **Federation** gets the same rule together with its direct path for removals.
   - **Known limit, to close before the main channel.** What the removed device signed before its removal reached the
     chain stays valid there. A taken-over desk-core could withhold the removal, append a device that the removed one
@@ -1611,7 +1612,7 @@ reasons 2 and 3 above, and turning thin clients into clients that hold keys and 
 ### 10.4 Identity, credentials, pairing (the Authentication Service)
 
 **The root key.** An Ed25519 key, made by fed-signer when federation is first switched on. Its SHA-256 fingerprint, as
-64 lowercase hex characters (the same form as PROTOCOL.md's hashes and `root.pin`), is the Suslik's id.
+64 lowercase hex characters (the same form as the protocol's hashes and `root.pin`), is the Suslik's id.
 
 - **Switching federation on.** `./install module login federation` (or the apps, as trust on first use) enrols the
   component keys of federation, fed-signer and desk-egress, with an HMAC code the app checks. It records an
@@ -1632,7 +1633,7 @@ reasons 2 and 3 above, and turning thin clients into clients that hold keys and 
   - **Its plain key** is on a named project volume that fed-signer initialises itself under that UID. The installer's
     ownership pass covers `DATA_DIR`, the checkout, the vault and the assistant's home, but never project volumes.
   - **Its encrypted key** is written to `DATA_DIR/federation/root-sealed`, sealed under the seal purpose `root`
-    (PROTOCOL.md §6), and backed up through federation's own backup description.
+    (the protocol, §6), and backed up through federation's own backup description.
   - **Access.** federation reaches it only over a Unix socket on a shared volume.
   - **Chains.** It mounts the chains it needs itself and keeps its own mark, so federation cannot hand it an old chain.
 - **What fed-signer signs**, each under a domain-separation label of its type:
@@ -1858,7 +1859,7 @@ AEAD nonces, so nonce reuse is not the main harm.
   again.
 - **No double processing.** The inbound queue and the state change commit together, and the sender is acknowledged only
   after that. Decrypted inbound asks and answers, and open-ask state, are kept in `mls-secrets` (not backed up), and are
-  deleted on handoff to desk-core or at `ask_ttl`. The metadata log keeps 30 days.
+  deleted once desk-core has them or at `ask_ttl`. The metadata log keeps 30 days.
 - **The backup.** A `federation` platform description under `connectors/platform/` backs up the `mls-durable` directory
   and the encrypted root. It **excludes** `mls-secrets`, the plain root key, the tip file and the plaintext send queues.
   Message texts go only to desk-core's sealed audit. This narrows the owner's "backups include it", for a reason: with
