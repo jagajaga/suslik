@@ -17,7 +17,7 @@ EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late
 READ, KEYS, HOLD = "test_circles_reading.py", "test_circles_own_keys.py", "test_circles_release_hold.py"
 ASKS, PEERS = "test_frontdesk_llm.py", "test_frontdesk_core_peers.py"
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY,
-        LIST, ASKS, PEERS)
+        LIST, ASKS, PEERS, "test_frontdesk_core.py")
 FAST = "test_a_set_up_from_a_device_with_a_fast_clock_is_taken_once_its_time_has_come[90000]"
 GONE = "test_a_reader_whose_marks_are_gone_waits_for_his_signature_however_its_clock_goes"
 POLLS = "test_the_day_signer_computes_no_more_often_once_it_has_looked"
@@ -38,10 +38,24 @@ ONLY = "test_a_person_only_over_budget_gets_what_waits_read_and_no_count_starts_
 DOCTOR = "test_the_doctor_names_a_part_that_signs_with_another_key"
 DAY = "test_circles_asked_day.py"
 OVER = "test_no_draft_once_the_day_is_over_for_the_asker_and_an_open_card_says_so"
+REMOVED = "test_circles_removed_device.py"
+BACK = "test_an_answer_a_removed_device_approved_is_his_question_again"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
 MUTANTS = [
+    # an answer that a device approved which he has removed since
+    ("desk-gate's word for a removed key is taken for old rows", "core_decide.py", '"no_head", "unknown_head"})',
+     '"no_head", "unknown_head", "gate_key"})', REMOVED, f"{BACK}[gate_key]"),
+    ("the senders' word for a removed key is taken for old rows", "core_decide.py", '"no_head", "unknown_head"})',
+     '"no_head", "unknown_head", "key_not_valid"})', REMOVED, f"{BACK}[key_not_valid]"),
+    ("a refused answer does not bring the question back", "core_decide.py",
+     '        _back_to_owner(desk, r)\n        return {"ok": True, "state": "changed"}',
+     '        return {"ok": True, "state": "changed"}', REMOVED, f"{BACK}[gate_key]"),
+    ("a removed device still approves at desk-core", "core_desk.py",
+     """        if signer is None or not st.key_valid(env["key"], narrowing=True) \\
+                or not st.key_valid(env["key"], ap, narrowing=True):""", "        if signer is None:", REMOVED,
+     f"{BACK}[gate_key]"),
     # each part's own key is the one the set-up pins
     ("desk-gate signs with a key of its own", "gate.py", "        self.key = compkey.load_or_make(cfg.circles_dir, READER)",
      "        self.key = load_or_make_vapid(cfg.key_dir)", KEYS, f"{PINS}[desk-gate-the part]"),
