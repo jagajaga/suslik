@@ -76,6 +76,8 @@ export const CIRCLES_ROUTES = [
 ];
 
 const PASS_HEADERS = ['x-approver-key'];
+/** What an app gets while desk-core does not answer this gateway: never an empty list, which would read as no asks. */
+const DESK_DOWN = { error: 'The front desk is not reachable', code: 'desk_down' };
 const SEGMENT = /^[A-Za-z0-9_.:-]{1,80}$/;
 
 export class CirclesDesk {
@@ -136,7 +138,12 @@ export function registerCircles (api, desk) {
       r = await desk.call(method, path, { body: method === 'get' ? null : (req.body ?? {}), headers, query: queryOf(req) });
     } catch (e) {
       desk.log(`circles: ${method.toUpperCase()} ${route}: ${e.name}`);
-      return reply.code(503).send({ error: 'The front desk is not reachable', code: 'desk_down' });
+      return reply.code(503).send(DESK_DOWN);
+    }
+    // desk-core's only 401 is for this gateway's own bearer: to an app a 401 would mean its own sign-in has ended
+    if (r.status === 401) {
+      desk.log(`circles: ${method.toUpperCase()} ${route}: desk-core refused the gateway's bearer`);
+      return reply.code(503).send(DESK_DOWN);
     }
     return reply.code(r.status).send(r.body);
   };

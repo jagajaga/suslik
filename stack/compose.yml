@@ -831,6 +831,10 @@ services:
       # Task profiles for the owner's own agent (src/task-profiles.js; docs/CIRCLES.md §12b): on only with circles.
       SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
       SUSLIK_CIRCLES_BEARER_FILE: /circles-bearer/token
+      # desk-core's owner routes (src/circles-proxy.js): its address while the front desk is on (scripts/stack sets it),
+      # else empty and they answer 404. scripts/stack-init.py writes the bearer under the name given here.
+      SUSLIK_DESK_URL: ${SUSLIK_DESK_URL:-}
+      SUSLIK_DESK_BEARER_FILE: /keys/desk-core.token
       # Tidy up's embedder (src/tidy.js); empty: off. It must be reachable on one of this service's networks.
       SUSLIK_EMBEDDER_URL: ${SUSLIK_EMBEDDER_URL:-}
       SUSLIK_VAULT_DIR: /vault
@@ -899,7 +903,7 @@ services:
         ipv4_address: ${STACK_NET:-10.213.7}.162
       public:
       connect:
-      # circles: desk-core's owner routes (its bearer in DATA_DIR/suslik/keys/desk-core.token)
+      # circles: desk-core's owner routes (SUSLIK_DESK_URL)
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.226
 

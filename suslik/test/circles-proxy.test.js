@@ -23,13 +23,14 @@ import { FakeOpenClaw } from './fake-openclaw.js';
 const SECRET = Buffer.from('12345678901234567890');
 
 /** desk-core, in memory: records each call and answers with what it got. */
-function fakeDesk ({ down = false, events = [], refuseUnsigned = false } = {}) {
+function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUnsigned = false } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
     calls.push({ method: init.method, path: u.pathname, query: u.search, auth: init.headers.authorization,
       approver: init.headers['x-approver-key'], body: init.body ? JSON.parse(init.body) : null });
     if (down) throw new TypeError('fetch failed');
+    if (strangeBearer) return { status: 401, json: async () => ({ error: 'bearer', code: 'bearer' }) };
     if (u.pathname === '/v1/events') {
       const after = Number(u.searchParams.get('after'));
       const ev = events.filter((e) => e.id > after);
@@ -45,11 +46,11 @@ function fakeDesk ({ down = false, events = [], refuseUnsigned = false } = {}) {
   return { fetchImpl, calls };
 }
 
-async function setup ({ down = false, connect = null, refuseUnsigned = false } = {}) {
+async function setup ({ down = false, strangeBearer = false, connect = null, refuseUnsigned = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-'));
   fs.writeFileSync(path.join(tmp, 'desk.bearer'), 'gw-desk-bearer\n');
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
-  const fake = fakeDesk({ down, refuseUnsigned });
+  const fake = fakeDesk({ down, strangeBearer, refuseUnsigned });
   const circlesDesk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'desk.bearer'), fetchImpl: fake.fetchImpl, connect });
   const db = openDb(':memory:');
   const store = new Store(db);
@@ -165,10 +166,13 @@ test('without desk-core every route is a 404; desk-core down is a 503 the apps r
     return { app, h: { authorization: `Bearer ${r.json().token}` } };
   })();
   assert.equal((await off.app.inject({ method: 'GET', url: '/api/v1/asks', headers: off.h })).statusCode, 404);
-  const { app, h } = await setup({ down: true });
-  const r = await app.inject({ method: 'GET', url: '/api/v1/asks', headers: h });
-  assert.equal(r.statusCode, 503);
-  assert.equal(r.json().code, 'desk_down');
+  // nothing there, and one that refuses the gateway's own bearer: never a 401, which tells an app its sign-in has ended
+  for (const way of [{ down: true }, { strangeBearer: true }]) {
+    const { app, h } = await setup(way);
+    const r = await app.inject({ method: 'GET', url: '/api/v1/asks', headers: h });
+    assert.equal(r.statusCode, 503);
+    assert.deepEqual(r.json(), { error: 'The front desk is not reachable', code: 'desk_down' });
+  }
 });
 
 test('a path segment that is not an id never reaches desk-core', () => {

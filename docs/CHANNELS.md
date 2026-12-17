@@ -154,6 +154,16 @@ What it costs when on:
 - **Disk:** a few MB in this instance's own `DATA_DIR/circles`. Nothing lives in its Memgraph.
 - **Money:** one model call per question that allows it, on `DESK_LLM_API_KEY`. With no key there are no calls.
 
+**How it starts.** `scripts/experimental.py ship` starts them at every ship, right after the gateway, and starts none
+while the profile is off. First it makes their directories, keys and bearers (`scripts/stack-init.py --front-desk`),
+which keeps every key that is already there, and then it waits until each service is healthy. Before anything on the
+machine changes, the gateway included, it checks that there is room: with every service at its memory cap the machine
+keeps `EXPERIMENTAL_MIN_MEMORY_LEFT_GB` (4) available, with up to 3 GB of new images Docker's disk keeps
+`EXPERIMENTAL_MIN_DOCKER_FREE_GB` (5) free, and this instance's own disk has `EXPERIMENTAL_MIN_FREE_GB` (8) free. If not,
+it stops there. If the front desk cannot start for another reason (an old Docker, a missing setting), the gateway and
+the graph are still updated and ship ends with an error. Until the front desk runs, the gateway answers every one of its
+routes with 503 `desk_down`, never with an empty list.
+
 **The asker host.** public-edge is off here. The machine's own front door terminates TLS for the asker name, which is
 set on the machine only, and proxies it to desk-edge on the loopback (`EXPERIMENTAL_ASKER_PORT`, default 18794).
 desk-edge serves the static page and forces the asker site's headers on `/v1/*`, exactly as public-edge does

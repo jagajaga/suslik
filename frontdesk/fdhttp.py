@@ -74,7 +74,7 @@ def serve(router: Router, host: str, port: int, bearer: str | None, name: str) -
             pass
 
         def _do(self):
-            pattern, status = "?", 500
+            pattern, status, unread = "?", 500, self.headers.get("Content-Length") not in (None, "0")
             try:
                 u = urllib.parse.urlsplit(self.path)
                 if bearer is not None:
@@ -85,6 +85,7 @@ def serve(router: Router, host: str, port: int, bearer: str | None, name: str) -
                 if n > MAX_BODY:
                     raise HttpError(413, "too_large")
                 raw = self.rfile.read(n) if n else b""
+                unread = False
                 body = None
                 if raw:
                     try:
@@ -104,6 +105,8 @@ def serve(router: Router, host: str, port: int, bearer: str | None, name: str) -
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            if unread:                        # refused before its body was read, which the next request would start with
+                self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(data)
             _log(f"{name}: {self.command} {pattern} {status}")

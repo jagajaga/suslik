@@ -98,10 +98,11 @@ if [ -n "${SUSLIK_PUBLIC_NAME:-}" ] && instance_list MODULES | grep -qx suslik; 
 # The graph's embedder: always, unless the machine is too small for it (the installer then turns the
 # graph off with GRAPH_STATE=off-small-machine and says so).
 if [ "${GRAPH_STATE:-on}" != off-small-machine ]; then profiles+=(--profile embedder); fi
-# circles: the gateway reaches desk-core's owner routes only while the module is on (it reads the URL at start).
-if instance_list MODULES | grep -qx circles; then
-  export SUSLIK_DESK_CORE_URL="${SUSLIK_DESK_CORE_URL:-http://${STACK_NET:-10.213.7}.227:8791}"
-fi
+# circles: the gateway reaches desk-core's owner routes (desk-core's DESK_LISTEN in stack/compose.yml) only while the
+# front desk is on; empty, they answer 404. It reads the address at start.
+export SUSLIK_DESK_URL=
+desk_core_url="http://${STACK_NET:-10.213.7}.227:8791"
+if instance_list MODULES | grep -qx circles; then SUSLIK_DESK_URL="$desk_core_url"; fi
 # An experimental instance switches a trial's services on deliberately (docs/CHANNELS.md): the `experimental-*`
 # profiles named in COMPOSE_PROFILES of its own settings, and nothing else of that variable (the --profile flags
 # above would otherwise make compose ignore it).
@@ -109,9 +110,7 @@ if [ -n "${EXPERIMENTAL_OF_DATA_DIR:-}" ]; then
   cp="${COMPOSE_PROFILES:-}"
   for p in ${cp//,/ }; do
     case "$p" in experimental-off) ;; experimental-*) profiles+=(--profile "$p") ;; esac
-    if [ "$p" = experimental-circles ]; then
-      export SUSLIK_DESK_CORE_URL="${SUSLIK_DESK_CORE_URL:-http://${STACK_NET:-10.213.7}.227:8791}"
-    fi
+    if [ "$p" = experimental-circles ]; then SUSLIK_DESK_URL="$desk_core_url"; fi
   done
 fi
 

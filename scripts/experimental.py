@@ -40,11 +40,19 @@
         where circles is on: prints the asker host's block for the machine's own Caddy, which terminates TLS for
         ASKER_PUBLIC_NAME and proxies it to desk-edge on 127.0.0.1:EXPERIMENTAL_ASKER_PORT, and the tmpfiles.d line
         that keeps its access log's directory on /run, a tmpfs (docs/modules/circles.md). Exit 1 without the name.
+    experimental.py front-desk [--dry-run] [--room]
+        on the machine (ship runs it at every ship): where the front desk is on (COMPOSE_PROFILES=experimental-circles),
+        makes its directories, keys and bearers (stack-init.py --front-desk), then starts its services on this
+        release's images and waits until each is healthy. Off: starts nothing. --room changes nothing: it only says
+        whether the memory left to the machine and the free disk stay above the floors with the front desk at its
+        memory caps and a release's images pulled. Exit 0: running (or off, or room enough); 1: refused or failed.
     experimental.py ship --target HOST --target-dir DIR [--release exp-N] [--repo OWNER/NAME] [--dry-run]
         from the operator's computer: the release's images.lock (checked against SHA256SUMS), each image the
         instance runs pulled here by digest and streamed to the machine (docker save | ssh docker load), the
-        instance's checkout moved to the release's commit, the gateway started, and the graph started through
-        refresh-graph (with its guards). Never during a live call.
+        instance's checkout moved to the release's commit, the gateway started, the front desk where it is on
+        (front-desk), and the graph started through refresh-graph (with its guards). Never during a live call. With the
+        front desk on and too little memory or disk for it (front-desk --room, the release's own), it stops before
+        anything there changes. A front desk that does not start holds nothing else up: ship goes on and exits 1.
 
 Settings, in this instance's config/instance.env (beside its own DATA_DIR, STATE_DIR, OPENCLAW_CONFIG_DIR,
 SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
@@ -646,17 +654,27 @@ def ship(target: str, target_dir: str, release: str | None, repo: str, dry_run: 
         lock = lock_lines(lock_bytes.decode())
         d = shlex.quote(target_dir)
         # never during a live call of the main instance; the instance's own settings say which that is
-        ssh(target, f"""set -euo pipefail; cd {d}
+        try:
+            ssh(target, f"""set -euo pipefail; cd {d}
 p="$(sed -n 's/^EXPERIMENTAL_OF_PROJECT=//p' config/instance.env)"; [ -n "$p" ] || {{ echo "no EXPERIMENTAL_OF_PROJECT" >&2; exit 1; }}
 rc=0; docker exec "$p-suslik-gateway-1" suslik-admin live status >/dev/null 2>&1 || rc=$?
 [ "$rc" != {LIVE_CALL} ] || {{ echo "a live call is on in the main instance: not now" >&2; exit 3; }}
 git fetch -q origin "+refs/tags/{release}:refs/tags/{release}" experimental
 [ "$(git rev-parse '{release}^{{commit}}')" = {commit} ] || {{ echo "{release} is not {commit}" >&2; exit 1; }}
+# the front desk's room, by the release's own code from a copy beside the checkout: nothing here has changed yet
+new="$(mktemp -d)"; trap 'rm -rf "$new"' EXIT
+git archive {commit} config scripts stack | tar -x -C "$new"
+if grep -q '^def front_desk_room' "$new/scripts/experimental.py"; then
+  MYBOT_INSTANCE_ENV="$PWD/config/instance.env" MYBOT_CONFIG_DIR="$new/config" python3 "$new/scripts/experimental.py" front-desk --room
+fi
 git rev-parse HEAD > .git/experimental-prev-head
 git checkout -q --detach {commit}
 sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG={release}/' config/instance.env
 grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}' >> config/instance.env
 """, dry_run)
+        except subprocess.CalledProcessError as e:
+            print(f"ship: {release} was not shipped (exit {e.returncode}): the reason is above", file=sys.stderr)
+            return e.returncode
         want = ssh(target, f"cd {d} && scripts/stack config --images", dry_run, capture=True).stdout.split()
         prefix = f"ghcr.io/{repo.lower()}/"
         names = sorted({w[len(prefix):].split(":")[0] for w in want if w.startswith(prefix)})
@@ -686,13 +704,116 @@ grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}'
         # the keyring, where the instance has it on (SUSLIK_KEYRING=on): no network, its own sockets
         ssh(target, f"set -euo pipefail; cd {d}; if grep -qx 'SUSLIK_KEYRING=on' config/instance.env; then "
                     "scripts/stack up -d --no-build --no-deps keyring; fi", dry_run)
+        # the front desk, where the instance has it on; a release from before this has no such command
+        rc = 0
+        try:
+            ssh(target, f"set -euo pipefail; cd {d}; if grep -q '^def front_desk_room' scripts/experimental.py; then "
+                        "python3 scripts/experimental.py front-desk; fi", dry_run)
+        except subprocess.CalledProcessError as e:
+            rc = e.returncode
+            print(f"shipped {release}, but the front desk did not start (exit {rc}): the reason is above. The apps say it is "
+                  "not reachable until it runs", file=sys.stderr)
         try:
             ssh(target, f"cd {d} && python3 scripts/experimental.py refresh-graph", dry_run)
         except subprocess.CalledProcessError as e:
             print(f"shipped {release}, but the graph did not start (refresh-graph exit {e.returncode}): see its log line above",
                   file=sys.stderr)
             return e.returncode
+        if rc:
+            return rc
         print(f"shipped {release} ({commit[:12]}) to {target}: {len(names)} images; back: experimental.py ship --release <the previous exp-N>")
+    return 0
+
+
+# ----------------------------------------------------------------------------- front-desk: the circles services
+
+FRONT_DESK_PROFILE = "experimental-circles"
+# Each service after those it calls: the way out, the model's path, desk-core, the day signer (no network), then what
+# the world reaches.
+FRONT_DESK = ("desk-egress", "desk-llm-proxy", "desk-llm", "desk-core", "day-signer", "desk-gate", "desk-edge")
+FRONT_DESK_HEALTHY_S = 180
+RELEASE_IMAGES_GB = 3         # what the pull of one release's images may add to Docker's disk, counted in full
+COMPOSE_FILES = ("stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")
+
+
+def front_desk_on() -> bool:
+    """As scripts/stack reads it: the profile named in COMPOSE_PROFILES, by commas, spaces or both."""
+    return FRONT_DESK_PROFILE in get("COMPOSE_PROFILES").replace(",", " ").split()
+
+
+def memory_caps(compose: str) -> dict[str, str]:
+    """service -> its mem_limit as written, in a compose file (no YAML reader on the machine)."""
+    out, service = {}, ""
+    for line in compose[compose.find("\nservices:") + 1:].splitlines():
+        if m := re.match(r"  ([a-z0-9-]+):(\s|$)", line):
+            service = m[1]
+        elif m := re.match(r"    mem_limit: (\S+)", line):
+            out[service] = m[1]
+    return out
+
+
+def room_problem(caps: dict[str, str], available: int, disk: dict[str, int], floors: dict[str, int], images_gb: int) -> str | None:
+    """None when the front desk, and a release's images where they are still to be pulled (images_gb), leave the machine
+    its floors. The caps count in full, also while an older front desk runs. `disk`: free bytes where this instance writes (`data`) and where Docker does (`docker`);
+    `floors`: those two and `memory`."""
+    if uncapped := [s for s in FRONT_DESK if not re.fullmatch(r"\d+(\.\d+)?[bkmgBKMG]?", caps.get(s, ""))]:
+        return f"no memory cap this check can read for {', '.join(uncapped)}"
+    need = sum(mem_bytes(caps[s]) for s in FRONT_DESK)
+    if available - need < floors["memory"]:
+        return (f"{available / GB:.1f} GB of memory are available and the front desk may use {need / GB:.1f} GB, which "
+                f"would leave the main instance less than {floors['memory'] / GB:.0f} GB")
+    if disk["docker"] - images_gb * GB < floors["docker"]:
+        images = f", and a release's images may take {images_gb} GB" if images_gb else ""
+        return (f"{disk['docker'] / GB:.1f} GB are free where Docker keeps its data{images}, which would leave less than "
+                f"{floors['docker'] / GB:.0f} GB")
+    if disk["data"] < floors["data"]:
+        return f"{disk['data'] / GB:.1f} GB are free where this instance writes, less than {floors['data'] / GB:.0f} GB"
+    return None
+
+
+def front_desk_room(images_gb: int) -> str | None:
+    """room_problem of this machine now, for the release this script belongs to."""
+    caps = {}
+    for name in COMPOSE_FILES:
+        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+            caps.update(memory_caps(f.read()))
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        available = mem_available(f.read())
+    docker_root = subprocess.run(["docker", "info", "-f", "{{.DockerRootDir}}"], capture_output=True, text=True).stdout.strip()
+    floor = lambda key, default: int(float(get(key, default)) * GB)          # noqa: E731
+    return room_problem(caps, available,
+                        {"data": shutil.disk_usage(get("DATA_DIR")).free, "docker": shutil.disk_usage(docker_root or "/").free},
+                        {"memory": floor("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4"), "data": floor("EXPERIMENTAL_MIN_FREE_GB", "8"),
+                         "docker": floor("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")}, images_gb)
+
+
+def front_desk(dry_run: bool, room_only: bool = False) -> int:
+    if not front_desk_on():
+        print(f"front-desk: off (COMPOSE_PROFILES has no {FRONT_DESK_PROFILE}); nothing started")
+        return 0
+    problems = settings_problems(current_settings())
+    if not problems and (why := front_desk_room(RELEASE_IMAGES_GB if room_only else 0)):
+        problems = [why]
+    if problems:
+        for p in problems:
+            log(f"front desk refused, nothing changed: {p}")
+        return 1
+    if room_only:
+        return 0
+    if dry_run:
+        print(f"dry run: would make the front desk's directories, then start {' '.join(FRONT_DESK)}")
+        return 0
+    # before any of them starts: Docker would make a missing directory as root, and each reads its bearer at start
+    if subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "stack-init.py"), "--front-desk"], cwd=ROOT).returncode:
+        log("front desk not started: its directories are not in place (the reason is above)")
+        return 1
+    failed = [s for s in FRONT_DESK if stack("up", "-d", "--no-build", "--no-deps", s, check=False).returncode]
+    end = time.time() + FRONT_DESK_HEALTHY_S
+    failed += [s for s in FRONT_DESK if s not in failed and not wait_healthy(s, max(1, int(end - time.time())))]
+    if failed:
+        log(f"front desk: not healthy: {', '.join(failed)} (docker logs {container(failed[0])})")
+        return 1
+    log(f"front desk: {len(FRONT_DESK)} services healthy")
     return 0
 
 
@@ -765,6 +886,9 @@ def main(argv: list[str]) -> int:
     se.add_argument("--dry-run", action="store_true")
     hz = sub.add_parser("horizon")
     hz.add_argument("--dry-run", action="store_true")
+    fd = sub.add_parser("front-desk")
+    fd.add_argument("--dry-run", action="store_true")
+    fd.add_argument("--room", action="store_true", help="only whether there is room for it; changes nothing")
     sub.add_parser("asker-block")
     s = sub.add_parser("ship")
     s.add_argument("--target", required=True)
@@ -786,6 +910,8 @@ def main(argv: list[str]) -> int:
         return seal(a.dry_run)
     if a.cmd == "horizon":
         return horizon(a.dry_run)
+    if a.cmd == "front-desk":
+        return front_desk(a.dry_run, a.room)
     if a.cmd == "asker-block":
         text, why = asker_block({**current_settings(), "ASKER_PUBLIC_NAME": get("ASKER_PUBLIC_NAME")})
         print(text or f"experimental: {why}", end="" if text else "\n", file=sys.stdout if text else sys.stderr)

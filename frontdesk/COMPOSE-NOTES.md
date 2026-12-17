@@ -152,16 +152,16 @@ required or default, and the key files it reads); the env rows below are that ta
 | | |
 |---|---|
 | networks | `desk` (the gateway calls it), `desk-core` (desk-gate calls it), `desk-llm` (it calls desk-llm); phase 4: `federation` |
-| env | `CIRCLES_DIR=/circles`, `DESK_LISTEN=<its address on desk>:8790`, `DESK_GATE_LISTEN=<its address on desk-core>:8793` (each its own interface address: unset or a wildcard address stops it), `DESK_LLM_URL=http://desk-llm:8791`, `ASKER_HOST` (the asker site's name, the passkeys' RP ID), `ASK_TTL_DAYS=7`, `AUDIT_DAYS=365`; phase 4: `FRONTDESK_PEERS=peers` |
+| env | `CIRCLES_DIR=/circles`, `DESK_LISTEN=<its address on desk>:8791`, `DESK_GATE_LISTEN=<its address on desk-core>:8792` (each its own interface address: unset or a wildcard address stops it), `DESK_LLM_URL=http://<desk-llm's address>:8793`, `ASKER_HOST` (the asker site's name, the passkeys' RP ID), `ASK_TTL_DAYS=7`, `AUDIT_DAYS=365`; phase 4: `FRONTDESK_PEERS=peers` |
 | read-only | `C/anchor`, `C/pub`, `C/marks`, `C/days`, `C/release`, `C/release-head`, `C/digest`, `C/check-out`, `C/enrol` (the pending component, `enrol/component.json`) |
 | read-write | `C/log` (it is the logs' only writer), `C/desk` (circles.db, the sealed audit and its signed head, `heads.json`, `recovery/`; phase 4 `peers.db`), `C/desk-open` (open asks' clear text and cards: tmpfs-like, never backed up), `C/check-in`, `C/keys/desk-core`, `C/pub/desk-core` |
-| bearers | `C/keys/suslik-gateway-desk-core/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/desk-core.bearer`), `C/keys/desk-gate-desk-core/bearer`, `C/keys/desk-core-desk-llm/bearer` |
+| bearers | `C/keys/suslik-gateway-desk-core/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/desk-core.token`), `C/keys/desk-gate-desk-core/bearer`, `C/keys/desk-core-desk-llm/bearer` |
 | healthcheck | `python core.py --check`: exit 0 when every listener it has answers HTTP (401 without the bearer is enough), 1 when one does not; it starts nothing |
 | limits | 256 MB, 1 CPU, 64 processes |
 | cost | idle: one Python process (~40 MB); per ask a few ms plus one desk-llm call; no money of its own |
 
-The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.bearer`, the gateway on
-`desk` too. desk-core publishes `C/desk/heads.json` after every append and every 30 s, the `desk-dirty` trigger above.
+The gateway: `SUSLIK_DESK_URL=http://<desk-core's address on desk>:8791` (set by `scripts/stack` while the front desk is on, else
+empty), `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.token`, the gateway on `desk` too. desk-core publishes `C/desk/heads.json` after every append and every 30 s, the `desk-dirty` trigger above.
 
 ## desk-llm (`python llm.py`)
 
@@ -169,7 +169,7 @@ The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/
 |---|---|
 | networks | `desk-llm` only (desk-core calls it, it calls the proxy) |
 | mounts | exactly one: `C/keys/desk-llm` read-only at `/keys`, holding `core.bearer` (desk-core's bearer to it, the same bytes as `C/keys/desk-core-desk-llm/bearer`) and `proxy.bearer` (its bearer to the proxy, the same bytes as `C/keys/desk-llm-desk-llm-proxy/bearer`) |
-| env | `DESK_LLM_KEYS=/keys`, `LLM_LISTEN=<its address on desk-llm>:8791` (unset or a wildcard address stops it), `PROXY_URL=http://desk-llm-proxy:8792` |
+| env | `DESK_LLM_KEYS=/keys`, `LLM_LISTEN=<its address on desk-llm>:8793` (unset or a wildcard address stops it), `PROXY_URL=http://<desk-llm-proxy's address>:8794` |
 | healthcheck | `python llm.py --check` |
 | limits | 128 MB, 0.5 CPU, 32 processes (one fresh `python -I` worker per request) |
 | cost | idle: one Python process; per parse one worker for the length of the provider call |
@@ -180,7 +180,7 @@ The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/
 |---|---|
 | networks | `desk-llm` (desk-llm calls it) and `desk-egress` (its only way out: CONNECT to `api.anthropic.com:443`) |
 | secrets | `DESK_LLM_API_KEY`, its own scope, to add with the stack: `stack-init.py` `SCOPES["desk-llm"] = ["DESK_LLM_API_KEY"]`, `SCOPE_SERVICES["desk-llm"] = ["desk-llm-proxy"]` (tests/test_extension_scopes.py's goldens move with it). Set on the server only; refused on every staged path already (selfadmin/secret_formats.py `HOST_ONLY`) |
-| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8792` (unset or a wildcard address stops it), `PROXY_STATE=/circles/llm-proxy`, `DESK_EGRESS=desk-egress:<port>` |
+| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8794` (unset or a wildcard address stops it), `PROXY_STATE=/circles/llm-proxy`, `DESK_EGRESS=desk-egress:<port>` |
 | read-only | `C/anchor`, `C/log` (it verifies the askers chain and the owner's `preview` envelopes itself), `C/keys/desk-llm-desk-llm-proxy`, `C/keys/desk-llm-proxy-desk-egress` |
 | read-write | `C/keys/desk-llm-proxy`, `C/pub/desk-llm-proxy`, and its served-texts record at `PROXY_STATE` (`C/llm-proxy`, the stack mounts it at `/circles/llm-proxy`: hashes only, pruned after the ask TTL) |
 | healthcheck | `python llmproxy.py --check` |
