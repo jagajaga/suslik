@@ -1067,7 +1067,10 @@ A rotation (audit key, recovery key) follows.
 
 **Recovery.** On a new device the owner types the code. The app fetches the blob, which is authenticated by a key only
 the code gives, so the gateway cannot forge it. It decrypts the recovery approver key and the pins, signs an
-`approver.add` for the new device, and then offers "Revoke the lost devices".
+`approver.add` for the new device, and then offers "Revoke the lost devices". **Before it trusts anything
+the server sends**, the app compares the genesis's component keys and recovery key with the blob's pins. If they differ,
+it stops, says so, and signs nothing. A key changed since the genesis counts only if signed records in the approver log,
+checked from that genesis, carry the change.
 
 **Losing both the code and every device** means circles must be reset with `./install module login circles
 --reset-approvers`, on the host. A server made by the setup page has no other path: `selfadmin` is not set up there
@@ -1101,7 +1104,7 @@ compromised desk-core cannot then substitute a key for an honest component.
 **Adding a device works both ways.** A phone can scan the new device's QR. A device that cannot scan, like the Mac,
 shows its own QR and a typed code with a one-time secret, its fingerprint and the pins. The two devices compare
 fingerprints, and the enrolled one signs `approver.add`. The new device takes the pins from the enrolled device, never
-from the server.
+from the server. Until it holds them it shows no card, name or proof as verified, and signs nothing.
 
 **Revoking an approver.** Any approver can revoke any other approver except the recovery approver, at once, and every
 device is told. A device added through recovery is **provisional for 72 hours**: it cannot revoke older approvers or
@@ -1259,6 +1262,13 @@ payload = { "id": "<hex>", "op": "asks.decide", "ts": <ms>, "nonce": "<…>", "k
 - **Deny is not signed.** It sends nothing and only dismisses. A compromised gateway could already hide a card.
 - **Changes** (policy, circle, contour, label, floor, binding, statement, settings, approvers) use the same envelope with
   their own `op` and `base_version`. A stale one is refused. One signature covers one Save of a screen.
+- **The app signs only what it shows.** The server proposes; the app decides what it will sign:
+  - Each button signs one kind of change. "Seen all" signs `calendar.seen` records and nothing else, and each other
+    digest question likewise only its own kind. The app refuses to sign a proposal that carries any other change.
+  - Every item under a signature has a line on screen: each event (removed ones too), each text, each part left out.
+    If the app cannot render an item, it does not sign.
+  - A card is shown as sent or sending only once its signature exists. Cancelling the biometric prompt leaves the cards
+    open, and the app says so.
 
 ### 8.3 What a card offers
 
@@ -1281,13 +1291,14 @@ The card shows Send, Edit and Deny, plus Remember when section 8.4 offers it; th
   posts on the direct narrowing path, so the sender holds it back even if desk-core does not pass it on. The card goes
   back to open, and the asker page shows nothing new.
 - **Send the parts I can answer.** On a multi-part card where some parts have a draft and some do not, this sends the
-  drafted parts as a template body and drops the rest; the card says which parts are left out.
+  drafted parts as a template body and drops the rest. Before signing, the app shows the exact text that goes out and
+  names the parts left out.
 - **Deny.** Nothing is sent, and the ask closes at `ask_ttl`. The card says "Dana sees 'No answer' on {date}", with
   "Send a polite no" beside it. "Dismiss all no-draft asks" works per batch.
 - **Remember.** Widen this person's policy (section 8.4).
 - **Overflow:**
   - **"Send a polite no"** sends a refusal from a language-pack template with no data in it, re-rendered by the sender.
-    The card says the asker will see it.
+    The card shows the text before signing, and says the asker will see it.
   - **"Later"** keeps the ask until `ask_ttl`.
 
 ### 8.4 Remember (widening a person's policy)
@@ -1299,7 +1310,8 @@ suggests it on its own.
 
 **What it is.** The app renders the diff from the structured `widen`, in its own words, and the decision signs it. It is
 an ordinary policy change, listed on the person's page and removable there. It cannot cover `never_out`. Merges and
-splits of the contours it names void it.
+splits of the contours it names void it. It widens one thing: an intent or a contour, never both. The app does not sign
+one that names both, and the senders and desk-export refuse it.
 
 **Ready.** A card is **ready** only if all of these hold:
 
