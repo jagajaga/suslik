@@ -9,7 +9,7 @@ It accepts only desk-llm's bearer and builds every provider request itself:
     or an owner `preview` signature (checked against log/approvers/);
   - the pinned model, fixed limits, thinking off, a structured output for the parse; no tools, no files, no betas.
 It refuses `owner_only` asks, serves at most one parse and two translations per signed text (a hash record on disk,
-pruned at ask_ttl), schema-checks the parse and signs it bound to the text's hash. The record is not backed up: when
+pruned at ask_ttl; a text the provider gave no answer to was not served, and may be asked again), schema-checks the parse and signs it bound to the text's hash. The record is not backed up: when
 the proxy starts with none (first start, or after a restore), it refuses every text signed before that start, so a
 replay a fresh record could not see is refused all the same. Its only way out is desk-egress,
 to the provider's host.
@@ -22,6 +22,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import ssl
 import sys
 import threading
@@ -101,6 +102,8 @@ def check_peer_proof(st, sig: dict, ask: dict) -> str:
 
 
 SINCE = "since.json"                       # when the served record began (state_dir); every other file is a hash
+NO_ANSWER = (OSError, http.client.HTTPException)         # the provider was not reached, or took too long
+
 
 class Refused(Exception):
     def __init__(self, code: str):
@@ -129,6 +132,11 @@ def preamble(today: dt.date, ask: dict, owner_lang: str, target: str | None = No
     return "\n".join(lines)
 
 
+# each of a text's three calls; together they end before desk-core stops waiting (core.llm_client): an answer that
+# comes later would count as served and reach nobody
+PROVIDER_TIMEOUT_S = 18
+
+
 class Provider:
     """The one HTTPS client: CONNECT through desk-egress, TLS to the provider's host, POST /v1/messages."""
 
@@ -140,18 +148,28 @@ class Provider:
         ctx = ssl.create_default_context()
         if self.egress:
             host, _, port = self.egress.rpartition(":")
-            conn = http.client.HTTPSConnection(host, int(port), timeout=60, context=ctx)
+            conn = http.client.HTTPSConnection(host, int(port), timeout=PROVIDER_TIMEOUT_S, context=ctx)
             auth = base64.b64encode(f"desk-llm-proxy:{self.egress_bearer}".encode()).decode()
             conn.set_tunnel(PROVIDER_HOST, 443, headers={"Proxy-Authorization": f"Basic {auth}"})
         else:
-            conn = http.client.HTTPSConnection(PROVIDER_HOST, 443, timeout=60, context=ctx)
+            conn = http.client.HTTPSConnection(PROVIDER_HOST, 443, timeout=PROVIDER_TIMEOUT_S, context=ctx)
         conn.request("POST", "/v1/messages", body=data, headers={
             "content-type": "application/json", "x-api-key": self.key, "anthropic-version": API_VERSION})
         r = conn.getresponse()
-        out = json.loads(r.read() or b"{}")
-        if r.status != 200:
+        raw = r.read()
+        if r.status != 200:                     # its limits, its faults, the credit or the key
+            H._log(f"desk-llm-proxy: the provider answered {r.status} {error_kind(raw)}")
             raise Refused("provider")
-        return out
+        return json.loads(raw or b"{}")
+
+
+def error_kind(raw: bytes) -> str:
+    """The provider's own fixed name for an error (authentication_error, rate_limit_error), never its message."""
+    try:
+        kind = json.loads(raw)["error"]["type"]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    return kind if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,40}", kind) else ""
 
 
 def request_body(system: str, user_text: str, schema: dict | None, max_tokens: int) -> dict:
@@ -282,6 +300,10 @@ class Proxy:
                 raise Refused("served")
             CH.write_atomic(p, json.dumps({"at": self.clock()}).encode())
 
+    def unclaim(self, h: str) -> None:
+        with self.lock:
+            os.unlink(self._served(h))
+
     def prune(self) -> None:
         cut = self.clock() - self.ttl_ms
         for n in os.listdir(self.state_dir):
@@ -310,15 +332,18 @@ class Proxy:
             out = json.loads(_text(self.provider(request_body(system, ask["text"], PS.json_schema(LANGS),
                                                               PARSE_MAX_TOKENS))))
             p = PS.check(out, len(ask["text"]), LANGS)
-        except (Refused, ValueError, PS.SchemaError, TypeError, AttributeError):
-            pass
+        except (ValueError, PS.SchemaError, TypeError, AttributeError):
+            pass                                # it answered, and not with a parse: that is this text's one answer
+        except (Refused, *NO_ANSWER) as e:      # unreachable, too slow or busy: nothing was served
+            self.unclaim(h)
+            raise Refused("provider") from e
         translations = []
         if ask["lang"] != owner_lang:
             for name in ("translate_a", "translate_b"):
                 sysp = self.prompts[name] + "\n\n" + preamble(today, ask, owner_lang, target=owner_lang)
                 try:
                     t = _text(self.provider(request_body(sysp, ask["text"], None, TRANSLATE_MAX_TOKENS)))
-                except Refused:
+                except (Refused, ValueError, *NO_ANSWER):
                     t = ""
                 if t:
                     translations.append({"lang": owner_lang, "text": t[:4000]})
@@ -336,7 +361,7 @@ def router(proxy: Proxy) -> H.Router:
         try:
             return 200, proxy.parse(req["body"])
         except Refused as e:
-            raise H.HttpError(403 if e.code != "served" else 409, e.code) from e
+            raise H.HttpError({"served": 409, "provider": 503}.get(e.code, 403), e.code) from e
     r.add("POST", "/v1/parse", parse)
     return r
 

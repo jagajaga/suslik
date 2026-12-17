@@ -15,7 +15,7 @@ import time
 import core_routes as R
 import core_sched as S
 import fdhttp as H
-from core_desk import DAY_MS, Desk
+from core_desk import DAY_MS, Desk, NoReading
 
 SETTINGS = {
     "env": {
@@ -53,7 +53,10 @@ def llm_client(url: str, bearer: str):
         status, out = H.call(url.rstrip("/") + "/v1/parse", "POST", {"text_obj": ask, "signature": signature},
                              bearer=bearer, timeout=60)
         if status != 200:
-            raise RuntimeError(f"desk-llm answered {status}")
+            # a refusal of this very text (served already, its proof) is final; its asker suspended or the logs not
+            # readable just now, a limit, a fault or a key is not
+            raise NoReading(f"desk-llm answered {status}", final=status in (400, 403, 409, 413) and
+                            out.get("code") not in ("asker", "chains"))
         return out
     return call
 
@@ -72,6 +75,18 @@ def worker(desk: Desk, stop: threading.Event) -> None:
             H._log(f"desk-core worker: {type(e).__name__}")
         with desk._wake:
             desk._wake.wait(timeout=5)
+
+
+def reader(desk: Desk, stop: threading.Event) -> None:
+    """Questions whose reading failed on the way, one at a time, beside the worker: waiting for the model holds up
+    neither the clock nor anybody's lock."""
+    while not stop.is_set():
+        try:
+            if desk.has_genesis() and desk.read_again():
+                continue
+        except Exception as e:                                       # never the message: it may hold data
+            H._log(f"desk-core reader: {type(e).__name__}")
+        stop.wait(10)
 
 
 def listeners() -> list:
@@ -105,6 +120,7 @@ def main() -> None:
         H.serve(owner if name == "desk" else R.gate_router(desk), host, port, H.read_bearer(bearer), name)
     stop = threading.Event()
     H._log("desk-core: listening")
+    threading.Thread(target=reader, args=(desk, stop), name="reader", daemon=True).start()
     worker(desk, stop)
 
 

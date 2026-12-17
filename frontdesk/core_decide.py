@@ -895,7 +895,7 @@ def preview(desk: Desk, person: str, signed: dict, ask) -> dict:
     if desk.llm is not None:
         try:
             parse = desk.llm(ask, {"kind": "preview", "signed": _strip(signed)})
-        except Exception:
+        except Exception:                          # the card says that the question was not read (Desk._unread)
             parse = None
         if parse is not None and not desk._parse_ok(parse, ah, ask, {"asker": None, "cred_sha256": None}):
             parse = None

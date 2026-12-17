@@ -807,9 +807,11 @@ def _cosign(circles_dir: str, now: int, state_dir: str) -> dict:
 # ------------------------------------------------------------------------------------------------ the service
 
 def _watch_key(circles_dir: str, cal_dir: str | None = None) -> tuple:
-    """What a change in `log/` or `calendar/` changes: each file's name, size and mtime."""
+    """What a change in `log/` or `calendar/`, or a new request of desk-core's for a flag statement (a question is
+    waiting for it), changes: each file's name, size and mtime."""
     key = []
-    for d in (os.path.join(circles_dir, "log"), cal_dir or os.path.join(circles_dir, "calendar")):
+    for d in (os.path.join(circles_dir, "log"), cal_dir or os.path.join(circles_dir, "calendar"),
+              os.path.join(circles_dir, "check-in", "flags")):
         for root, _dirs, files in os.walk(d):
             for n in files:
                 try:
@@ -837,7 +839,7 @@ def heartbeat_ok(heartbeat: str, now_s: float | None = None) -> bool:
 def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.sleep, clock=time.monotonic,
           poll_s: float = POLL_S, recompute_s: float = RECOMPUTE_S) -> None:
     """The day signer as a service: co-sign automatic answers every `poll_s`, and sign rows, flags and the head
-    every `recompute_s` or at once when `log/` or `calendar/` changed. A set-up dated a moment ahead of this clock is
+    every `recompute_s` or at once when `log/` or `calendar/` changed or desk-core asks for a flag. A set-up dated a moment ahead of this clock is
     tried again at every poll: nothing changes when its time comes. `stop()` ends it (SIGTERM in main)."""
     stop = stop or (lambda: False)
     last_full, last_key, early = None, None, False

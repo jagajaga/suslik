@@ -392,7 +392,7 @@ SOURCES = {"suslik-gateway": "suslik/src", "scheduler": "scripts"}         # an 
 
 
 def test_every_variable_scripts_stack_exports_is_passed_on_and_read():
-    """Compose uses it, and where a service gets it as a setting, that service's own code reads that setting."""
+    """Compose uses it, and where a service gets it as a setting, that service's own code or command reads that setting."""
     script = pathlib.Path(ROOT, "scripts", "stack").read_text()
     exported = {n for line in re.findall(r"^\s*export (.+)$", script, re.M) for n in re.findall(r"\b([A-Z][A-Z0-9_]+)\b(?==|\s|$)", line.split("=")[0])}
     exported.discard("BUILDX_NO_DEFAULT_ATTESTATIONS")                     # docker's own
@@ -409,4 +409,4 @@ def test_every_variable_scripts_stack_exports_is_passed_on_and_read():
             where = pathlib.Path(ROOT, SOURCES.get(image and image[1], image and image[1] or "none"))
             if where not in code:
                 code[where] = "\n".join(p.read_text(errors="replace") for p in where.rglob("*") if p.suffix in (".py", ".js", ".sh"))
-            assert re.search(r"\b" + key + r"\b", code[where]), f"{name} is given {key}, which nothing in {where} reads"
+            assert re.search(r"\b" + key + r"\b", code[where] + str(s.get("command"))), f"{name} is given {key}, which nothing in {where} reads"

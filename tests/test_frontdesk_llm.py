@@ -175,6 +175,14 @@ def test_output_that_fails_the_schema_becomes_other(world, answer):
     assert out["obj"]["parse"] == PS.fallback("en")
 
 
+def test_output_that_fails_the_schema_is_this_texts_one_answer(world):
+    kit, proxy, rec = world
+    rec.answers = ["not json"]
+    proxy.parse(asked(kit))
+    with pytest.raises(LP.Refused, match="served"):
+        proxy.parse(asked(kit))
+
+
 def test_a_foreign_question_gets_two_independent_translations(world):
     kit, proxy, rec = world
     kit.call("POST", "/v1/circles/changes", kit.signed([("release", "owner.name", "owner.name",

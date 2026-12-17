@@ -13,13 +13,19 @@ import frontdesk_mutants as FM
 COPIED = ("frontdesk/", "stack/public/asker/")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
 EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late_flag.py", "test_circles_open_list.py",
                             "test_circles_standing.py")
-KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY)
+READ = "test_circles_reading.py"
+KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY,
+        LIST, "test_frontdesk_llm.py")
 FAST = "test_a_set_up_from_a_device_with_a_fast_clock_is_taken_once_its_time_has_come[90000]"
 GONE = "test_a_reader_whose_marks_are_gone_waits_for_his_signature_however_its_clock_goes"
 POLLS = "test_the_day_signer_computes_no_more_often_once_it_has_looked"
 LATE = "test_a_flag_after_desk_gate_took_the_answer_brings_the_card_back"
 OWN = "test_his_own_words_and_the_polite_no_never_wait_for_a_flag"
 SENT = "test_a_sent_answer_stays_in_the_open_list_until_it_has_gone"
+LATER = "test_a_question_the_model_missed_is_read_later_and_its_card_renewed[busy]"
+NEVER = "test_a_question_that_will_not_be_read_says_so_and_is_asked_no_more"
+ONE = "test_questions_are_read_one_at_a_time_and_waiting_holds_up_nothing"
+TRIES = "test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothing"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
@@ -110,7 +116,9 @@ MUTANTS = [
      "('queued','suspended')", LIST, "test_after_an_undo_the_ask_is_open_again_and_can_be_answered"),
     ("an answer held for a suspended asker leaves the open list", "core_routes.py", "('queued','undoing','suspended')",
      "('queued','undoing')", LIST, WAY),
-    ("an automatic answer is in the open list", "core_routes.py", """ " \\\n    "AND d.kind != 'auto')\"""", ')"', LIST, WAY),
+("an automatic answer is in the open list", "core_routes.py", """ " \\\n    "AND d.kind != 'auto')""", ')" "', LIST, WAY),
+    ("a peer's answer is in the open list", "core_routes.py", " AND a.channel != 'group'\"", '"', "test_frontdesk_core_peers.py",
+     "test_an_answer_to_a_peer_is_never_listed_as_one_he_can_still_take_back"),
     ("an answer on its way is collapsed", "core_routes.py", 'if x["state"] == "open" and x["collapsed"]',
      'if state == "open" and x["collapsed"]', LIST, WAY),
     ("an open ask still shows the decision before", "core_routes.py",
@@ -120,6 +128,54 @@ MUTANTS = [
      "def _decided(w: dict, d, held_by: tuple | list = ()) -> dict | None:",
      "def _decided(w: dict, d, held_by: tuple | list) -> dict | None:", LIST,
      "test_after_an_undo_the_ask_is_open_again_and_can_be_answered"),
+    # a question the model could not read when it came
+    ("a text the provider never answered counts as served", "llmproxy.py", "            self.unclaim(h)\n", "", READ, LATER),
+    ("a parse is given back and the text may be parsed again", "llmproxy.py",
+     "            pass                                # it answered", "            self.unclaim(h)     # it answered",
+     "test_frontdesk_llm.py", "test_output_that_fails_the_schema_is_this_texts_one_answer"),
+    ("a fault of the provider reads as a question of another kind", "llmproxy.py",
+     "        except (Refused, *NO_ANSWER) as e:", "        except NO_ANSWER as e:", READ,
+     "test_the_preview_says_that_it_could_not_be_read"),
+    ("the provider's message is in the log", "llmproxy.py", ' and re.fullmatch(r"[a-z_]{1,40}", kind) else ""',
+     ' else ""', READ, "test_the_proxys_log_names_the_fault_and_nothing_else"),
+    ("no one asks again", "core_desk.py", "            if at is not None and at <= now:", "            if False:", READ, LATER),
+    ("every due question is read in one go", "core_desk.py", "            self.ensure_parsed(min(due)[2])",
+     "            [self.ensure_parsed(x[2]) for x in due]", READ, ONE),
+    ("it asks every minute for ever", "core_desk.py", "READ_AGAIN_MS[min(tries, len(READ_AGAIN_MS)) - 1]", "60_000", READ, TRIES),
+    ("a restart forgets the tries", "core_desk.py", "            self._write_open(ask_id, o)\n        if signed is not None:",
+     "            if signed is not None:\n                self._write_open(ask_id, o)\n        if signed is not None:", READ, TRIES),
+    ("a refusal of the text is asked about for ever", "core_desk.py", 'None if why == "final" or bad > 1 else', "None if bad > 1 else",
+     READ, f"{NEVER}[refused: served]"),
+    ("answers that fail the check are asked for for ever", "core_desk.py", 'None if why == "final" or bad > 1 else',
+     'None if why == "final" else', READ, f"{NEVER}[two answers fail the check]"),
+    ("a held question reaches the model", "core_desk.py", 'o.get("parse") is not None or self.held_now(r):',
+     'o.get("parse") is not None:', READ, "test_only_open_questions_meant_for_the_model_are_read_again"),
+    ("an answered question reaches the model", "core_desk.py",
+     "WHERE state='open' AND owner_only=0\") if self.llm", 'WHERE owner_only=0") if self.llm', READ,
+     "test_only_open_questions_meant_for_the_model_are_read_again"),
+    ("the model is waited for under the person's lock", "core_desk.py",
+     "        signed, why = self._parse(o, r)                            # up to a minute, so under no lock\n",
+     '        with self.person_lock(r["person"]):\n            signed, why = self._parse(o, r)\n', READ, ONE),
+    ("a late parse brings back a question that is gone", "core_desk.py",
+     '            o = self.read_open(ask_id)\n            if o is None or o.get("parse") is not None:            # gone',
+     "            if False:            # gone", READ, "test_an_answer_that_comes_after_the_ask_has_gone_writes_nothing"),
+    ("a failed try is audited as read", "core_desk.py", "        if signed is not None:\n            self.audit.append(",
+     "        if True:\n            self.audit.append(", READ, LATER),
+    ("the card never shows that it was read", "core_desk.py",
+     "            renew = read = lc is not None and self._read_since(r, lc[0])", "            renew = read = False", READ, LATER),
+    ("the card under his hands is renewed", "core_desk.py", 'if o is None or self._writing(r["id"]) or', "if o is None or", READ,
+     "test_a_card_he_is_writing_on_stays_and_is_renewed_afterwards"),
+    ("an unread question reads as one asked for him alone", "core_desk.py", '                return "unread"\n',
+     '                return "owner_only"\n', READ, "test_the_preview_says_that_it_could_not_be_read"),
+    ("a question tried no more still says not yet", "core_desk.py", 'return "unreadable" if self.llm is None or',
+     'return "unreadable" if False and', READ, f"{NEVER}[refused: served]"),
+    ("the day signer sees no request for a flag", "daysign.py",
+     'os.path.join(circles_dir, "calendar"),\n              os.path.join(circles_dir, "check-in", "flags")):',
+     'os.path.join(circles_dir, "calendar")):', READ,
+     "test_the_day_signer_answers_a_new_question_at_its_next_look_and_then_rests"),
+    ("the day signer's own flags wake it", "daysign.py", 'os.path.join(circles_dir, "check-in", "flags")):',
+     'os.path.join(circles_dir, "check-in", "flags"), os.path.join(circles_dir, "days")):', READ,
+     "test_the_day_signer_answers_a_new_question_at_its_next_look_and_then_rests"),
 ]
 CHUNK = 6
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]

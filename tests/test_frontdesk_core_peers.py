@@ -532,6 +532,17 @@ def test_a_peer_answer_that_fails_for_now_is_tried_again_later_and_goes(kit):
     assert (d["state"], d["slot_at"]) == ("queued", NOW + 60_000)
 
 
+def test_an_answer_to_a_peer_is_never_listed_as_one_he_can_still_take_back(kit):
+    """It goes to federation at once: one that federation could not take yet waits there, and not in the open list."""
+    from fdhttp import HttpError
+    peer, ask, card, sha = _group_card(kit)
+    mount_peers(__import__("fdhttp").Router(), kit.desk, RefusingPeers([HttpError(503, "unreachable", "OSError")] * 9))
+    (s, out), _ = kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert s == 200 and kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "queued", out
+    assert kit.call("GET", "/v1/asks", query={"state": "open"})[1]["cards"] == []
+    assert len(kit.call("GET", "/v1/asks", query={"state": "closed"})[1]["cards"]) == 1
+
+
 def test_a_peer_unreachable_for_the_answers_whole_life_is_given_up(kit):
     """A peer down for good: the waits grow to an hour and stop there, and once the answer's 24 hours are over the
     hand-off is given up as `unreachable`, shown like any refusal."""

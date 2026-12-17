@@ -708,9 +708,10 @@ def _auto_explainer(desk: Desk, w: dict) -> str:
     return w["auto.explainer" if desk.auto_answers else "auto.unavailable"]
 
 
-# a decision of the owner's that has not gone and that an undo still takes back (an automatic one is in the summary)
+# a decision of the owner's that has not gone and that an undo still takes back (an automatic one is in the summary; one
+# for another Suslik goes to federation at once)
 ON_ITS_WAY = "EXISTS(SELECT 1 FROM decisions d WHERE d.ask=a.id AND d.state IN ('queued','undoing','suspended') " \
-    "AND d.kind != 'auto')"
+    "AND d.kind != 'auto') AND a.channel != 'group'"
 NO_WAIT = {"unset": [], "waits_for": [], "waits_line": None}
 
 

@@ -432,7 +432,8 @@ release objects:
     `quote_stats: {}`), desk-export's carries `quotes` and `quote_stats` (with `from` and `to` null, `trips: []`).
     Senders take only the day signer's; desk-core ranks quotes with desk-export's.
 - **Flag statement**: `{v, k: "flags", person, from, to, flag: bool, auto: bool, export_seq, heads, not_after}`.
-  - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the next run answers.
+  - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the day signer answers within seconds (it looks at that
+    folder at every poll).
   - `flag: false` is an explicit "no flag".
   - `auto: true` says the range may also go out automatically (phase 3): no flag, and no day in it is busy from an
     unsorted event or one the owner has not labelled himself, nor from such events' smoothed pattern. A series marked
@@ -524,6 +525,12 @@ release objects:
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
   `stale`, `no_calendar`, `beyond_calendar` (a day past the last the day signer has rows for), `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
   `about_other`, `other`, `owner_only`, `suspended`.
+- **A question that was not read.** `parse` is null and `parts` is empty in two cases, and `ready_reason` says which.
+  - `owner_only`: the asker chose that no AI reads it (`risk` has `no_ai`).
+  - `unread`: the model was out of reach, too slow or busy. desk-core asks again after 1, 5, 15 and 60 minutes, then
+    every hour until the ask ends, and then signs a new card. `unreadable`: it asks no more, since the parser refused
+    this very text or two answers failed the check. An app shows the words of `ready.<ready_reason>`; it must not say
+    that the asker asked for no AI. The owner can always answer in his own words.
 - **A suspended asker** (`asker.suspend` with `on: true`; one without a boolean `on` changes nothing, and a re-invite
   keeps a suspension) still asks: the ask is parsed and drafted, its devices stay confirmed. Only its answers wait: the
   card is held with `ready_reason: "suspended"` and no body, a decision is refused with `asker_suspended`, and no

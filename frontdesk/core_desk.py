@@ -39,6 +39,8 @@ SLOT_MS = 30 * 60_000
 MIN_SLOT_DELAY_MS = 10 * 60_000
 QUOTE_THRESHOLD = 1.0
 LANGS = ("en", "ru")
+# how long after each failed try a question is read again: then every hour, until the ask ends
+READ_AGAIN_MS = (60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000)
 WAITING_PER_TICK = 20               # cards redraft_waiting drafts again in one pass of the clock
 WRITING_MS = 30 * 60_000            # a card whose text went to the draft check this recently is one he is writing on
 RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
@@ -67,6 +69,14 @@ def _try_import(name: str):
 def channel_of(r) -> str:
     """An ask row's channel: "link" (an asker page) or "group" (a peer Suslik, frontdesk/peers.py)."""
     return (r["channel"] if "channel" in r.keys() else None) or "link"
+
+
+class NoReading(Exception):
+    """desk-llm gave no parse. `final`: it refused this very text, so asking again changes nothing."""
+
+    def __init__(self, what: str, final: bool = False):
+        super().__init__(what)
+        self.final = final
 
 
 class Desk:
@@ -654,24 +664,67 @@ class Desk:
             o = self.ensure_parsed(ask_id) or o
             self.db.x("UPDATE asks SET state='open', collapsed=0 WHERE id=?", ask_id)
             self.draft_and_sign(ask_id)
-        urgent = self._is_urgent(r, v, o)
-        if urgent:
-            self.db.x("UPDATE asks SET urgent=1 WHERE id=?", ask_id)
-            self.event("urgent", f"urgent:{ask_id}", through_quiet=False)
+        self._tell_urgent(r, v, o)
+
+    def _tell_urgent(self, r, v: F.View, o: dict) -> None:
+        if self._is_urgent(r, v, o):
+            self.db.x("UPDATE asks SET urgent=1 WHERE id=?", r["id"])
+            self.event("urgent", f"urgent:{r['id']}", through_quiet=False)
 
     def ensure_parsed(self, ask_id: str) -> dict | None:
-        """The ask's open record, parsed by desk-llm through the proxy if it was not yet (never an owner-only ask)."""
+        """The ask's open record, parsed by desk-llm through the proxy if it was not yet (never an owner-only ask). A
+        try that failed is written down in it (`reading`: the tries, the answers that failed the check, and when the next
+        one is due, null for never), so a restart changes nothing."""
         r = self.db.one("SELECT * FROM asks WHERE id=?", ask_id)
         o = self.read_open(ask_id)
         if r is None or o is None or r["owner_only"] or o.get("parse") is not None or self.llm is None:
             return o
-        o["parse"] = self._parse(o, r)
-        self._write_open(ask_id, o)
-        self.audit.append("ask.parsed", r["person"], ask_id, None, now_ms=self.clock())
+        signed, why = self._parse(o, r)                            # up to a minute, so under no lock
+        with self.person_lock(r["person"]):
+            o = self.read_open(ask_id)
+            if o is None or o.get("parse") is not None:            # gone meanwhile, or another try was quicker
+                return o
+            if signed is not None:
+                o["parse"] = signed
+                o.pop("reading", None)
+            else:
+                had = o.get("reading") or {"tries": 0, "bad": 0}
+                tries, bad = had["tries"] + 1, had["bad"] + (why == "bad")
+                wait = READ_AGAIN_MS[min(tries, len(READ_AGAIN_MS)) - 1]
+                o["reading"] = {"tries": tries, "bad": bad,
+                                "next_at": None if why == "final" or bad > 1 else self.clock() + wait}
+            self._write_open(ask_id, o)
+        if signed is not None:
+            self.audit.append("ask.parsed", r["person"], ask_id, None, now_ms=self.clock())
         return o
 
-    def _parse(self, o: dict, r) -> dict | None:
-        """desk-llm, then desk-llm-proxy, which checks the assertion again and signs. Failures mean no parse."""
+    def read_again(self) -> bool:
+        """Read the one open question whose next try is due longest (READ_AGAIN_MS), if any. Never one held, over
+        budget, suspended or for the owner alone. The card follows in redraft_waiting, with its care for what he is
+        writing."""
+        due, now = [], self.clock()
+        for r in self.db.q("SELECT * FROM asks WHERE state='open' AND owner_only=0") if self.llm is not None else []:
+            o = self.read_open(r["id"])
+            if o is None or o.get("parse") is not None or self.held_now(r):
+                continue
+            at = (o.get("reading") or {"next_at": 0})["next_at"]
+            if at is not None and at <= now:
+                due.append((at, r["received_at"], r["id"]))
+        if due:
+            self.ensure_parsed(min(due)[2])
+        return bool(due)
+
+    def _unread(self, r, o: dict) -> str | None:
+        """Why a question has no parse: "owner_only" (it was asked so), "unread" (it is tried again) or "unreadable"."""
+        if r["owner_only"]:
+            return "owner_only"
+        if o.get("parse") is not None:
+            return None
+        return "unreadable" if self.llm is None or (o.get("reading") or {"next_at": 0})["next_at"] is None else "unread"
+
+    def _parse(self, o: dict, r) -> tuple[dict | None, str | None]:
+        """desk-llm, then desk-llm-proxy, which checks the assertion again and signs: (the signed parse, None), or (None,
+        "later" | "bad" | "final"): no answer this time, one that fails the check, or a refusal of this very text."""
         if r["channel"] == "group":
             sig = {"kind": "peer", "asker": r["asker"], "frame": o["frame"], "group": o["group"],
                    "root_pub": o.get("root_pub")}
@@ -679,10 +732,12 @@ class Desk:
             sig = {"kind": "assertion", "asker": r["asker"], "assertion": o["assertion"], "cred_pub": o["cred_pub"]}
         try:
             signed = self.llm(o["ask"], sig)
-        except Exception:                                          # the provider down: the ask still reaches him
-            return None
+        except NoReading as e:                                     # the ask still reaches him, without a draft
+            return None, "final" if e.final else "later"
+        except Exception:                                          # unreachable, or too slow
+            return None, "later"
         who = {"asker": r["asker"], "cred_sha256": AS.cred_sha256(o["cred_pub"]) if r["channel"] != "group" else None}
-        return signed if self._parse_ok(signed, r["ask_sha256"], o["ask"], who) else None
+        return (signed, None) if self._parse_ok(signed, r["ask_sha256"], o["ask"], who) else (None, "bad")
 
     def _parse_ok(self, signed, ask_hex: str, ask: dict, who: dict) -> bool:
         """The proxy's signed parse of this very ask: its hash, who asked (asker and credential, as the proxy read them
@@ -962,7 +1017,7 @@ class Desk:
         chk = None if preview else self.db.one("SELECT verdict FROM checks WHERE ask=?", r["id"])
         check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
         reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held, proof,
-                                    check_held)
+                                    check_held, self._unread(r, o))
         widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
@@ -1007,8 +1062,8 @@ class Desk:
     def redraft_waiting(self, at_most: int = WAITING_PER_TICK) -> int:
         """Open cards that the day signer's newest run can make better are drafted again: those with no draft because
         something of his was not there yet (no rows, no sorted calendar, no home zone, no name), and those whose flag
-        statement ends within RENEW_MS or has ended, once a later one is there. In the order they came, each once per
-        signer's run or name, at most `at_most` a pass. A waiting card that comes out the same keeps its id. One he
+        statement ends within RENEW_MS or has ended, once a later one is there. And those whose question has been read
+        since, or is tried no more. In the order they came, each once per signer's run or name, at most `at_most` a pass. A waiting card that comes out the same keeps its id. One he
         is writing on (a text went to the draft check within WRITING_MS) is left alone, and nothing is pushed: the ask
         was. A decision signed over the card before is answered `changed`, and the ask stays open (core_decide)."""
         store, n = None, 0
@@ -1019,15 +1074,17 @@ class Desk:
             if n >= at_most:
                 break
             lc = self.load_card(r["id"])
-            if lc is None or not (self._ends(lc[0]) or self._waits(lc[0])):
+            renew = read = lc is not None and self._read_since(r, lc[0])
+            if lc is None or not (read or self._ends(lc[0]) or self._waits(lc[0])):
                 continue
-            store = store or ReleaseStore(self.dir, self.state().components, self.clock())
-            had = (named, *((h or {}).get("obj", {}).get("export_seq") for h in (store.day_head, store.export_head)))
-            renew = self._ends(lc[0]) and self._later_flag(store, lc[0])
-            if self._waiting_tried.get(r["id"]) == had or \
-                    not (renew or self._waits(lc[0]) and self._there(store, lc[0])):
-                continue
-            self._waiting_tried[r["id"]] = had
+            if not read:
+                store = store or ReleaseStore(self.dir, self.state().components, self.clock())
+                had = (named, *((h or {}).get("obj", {}).get("export_seq") for h in (store.day_head, store.export_head)))
+                renew = self._ends(lc[0]) and self._later_flag(store, lc[0])
+                if self._waiting_tried.get(r["id"]) == had or \
+                        not (renew or self._waits(lc[0]) and self._there(store, lc[0])):
+                    continue
+                self._waiting_tried[r["id"]] = had
             n += 1
             with self.person_lock(r["person"]):                   # never between a decision's checks and its writes
                 o = self.read_open(r["id"])
@@ -1039,7 +1096,16 @@ class Desk:
                     if all(new[k] == lc[0][k] for k in ("body", "parts", "ready_reason")):
                         continue
                 self.draft_and_sign(r["id"])
+                if read:                                             # only now is it known to be about today
+                    self._tell_urgent(r, self.view(), o)
         return n
+
+    def _read_since(self, r, card: dict) -> bool:
+        """The card says that its question was not read (or not yet), and that is no longer so."""
+        if card["ready_reason"] not in ("unread", "unreadable", "owner_only") or r["owner_only"] or card["parts"]:
+            return False
+        o = self.read_open(r["id"])
+        return o is not None and self._unread(r, o) != card["ready_reason"]
 
     def _writing(self, ask_id: str) -> bool:
         return self.db.one("SELECT 1 FROM checks WHERE ask=? AND at>?", ask_id, self.clock() - WRITING_MS) is not None
@@ -1209,13 +1275,17 @@ class Desk:
 
     @staticmethod
     def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None, proof=True,
-                      check_held=False) -> str:
+                      check_held=False, unread=None) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
         if check_held:
             return "check_held"                  # the draft check held the owner's own text: he confirms it again
         if not parts:
+            if unread == "unread":
+                return "unread"
+            if unread == "unreadable":
+                return "unreadable"
             return "owner_only"
         for p in parts:
             if p["reason"] in ("hold", "over_budget"):
