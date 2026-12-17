@@ -189,12 +189,15 @@ clear. Nothing backs them up (this instance has no backup; the graph's backup el
 files). A `seal` with nothing new to seal, on a copy still holding the last pass's mark, leaves it as it is.
 graph-tools drops what it cached from the graph before each new pass, and the gateway caches no memory view of a copy
 at all (`GRAPH_READ_ONLY_COPY` on it too). The raw-text units of those contours are sealed too, read from the vault
-mount, but never deleted: the vault is the main instance's. graph-tools withholds them instead. Its raw-text index never
-stores a sealed unit and returns nothing while it holds one or cannot read the sealed store, so a unit sealed while it
-serves is gone before any search returns it. Every other reader of the vault (`vault_search`, and `ask`'s chats, mail,
-diary, calendar and meetings) sees each note with the lines of its sealed units blank, and nothing of a note it cannot
-check. A unit is found again by its text when its note grows or a day is put before it, and by its number when its text
-was changed in place, until the labeller labels the new text open. The
+mount, each under the hash of its text, but never deleted: the vault is the main instance's. graph-tools withholds them
+instead. Its raw-text index never stores a sealed unit and returns nothing while it holds one or cannot read the sealed
+store, so a unit sealed while it serves is gone before any search returns it. Every other reader of the vault in
+graph-tools (`vault_search`, and `ask`'s chats, mail, diary, calendar and meetings) sees each note with the lines of its
+sealed units blank, and nothing of a note it cannot check or that the labeller never reads (the trash, hidden folders,
+`_filtered`). A sealed text is withheld in whatever note it is, so a longer, renamed, moved or copied note does not
+bring it back; a note that no longer holds its sealed text is withheld whole until every unit of it is labelled again.
+A text nobody has labelled yet is served, as any new item is. **The gateway reads the vault itself** (its notes screen and
+note search), and none of this covers that: whether notes are locked away at all is not decided yet. The
 sealed store survives the nightly refresh, since it is keyed by the graph's own ids and the hashes of the texts; a
 pass after the refresh finds every item already sealed. The master key is escrowed to the owner's recovery key once
 the genesis exists (phase 2); this instance has no backup at all. Where an instance is backed up, the keyring's

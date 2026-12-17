@@ -3,8 +3,8 @@
 
 `DATA_DIR/circles/sealed/sealed.db` has one writer, the contour-seal job (contour_seal.py), which builds a new copy and
 renames it into place, so readers (graph-tools) open it immutable and reopen it when its inode changes. Each row is one
-item (a fact, a conversation, or a raw-text unit of the vault, `path#unit`) whose effective contours include a separate
-one: its keys and the hash of its text in clear (as `labels/labels.db` already has them), and its content, embedding
+item (a fact, a conversation, or a raw-text unit of the vault, `path#<hash of its text>`: its number changes when its
+note grows, and a later unit must not take its row) whose effective contours include a separate one: its keys and the hash of its text in clear (as `labels/labels.db` already has them), and its content, embedding
 included, only as the keyring's envelope (keyring/krstore.py), wrapped by the key of every separate contour it carries.
 Nothing here holds a key.
 

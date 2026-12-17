@@ -147,14 +147,14 @@ def sealed_keys(sealed_dir: str, reader=None) -> set:
 
 
 def withheld(rows) -> R.Withheld:
-    """The raw-text units of the sealed store (rows: (kind, key) -> row with its sha256), per note, as the raw-text
-    index and the vault's readers withhold them on a read-only copy (rawindex.Withheld)."""
+    """The raw-text units of the sealed store (rows: (kind, key) -> row; a unit's key is `path#<hash of its text>`), per
+    note, as the raw-text index and the vault's readers withhold them on a read-only copy (rawindex.Withheld)."""
     notes: dict = {}
-    for (kind, key), row in rows.items():
-        path, _, n = key.rpartition("#")
-        if kind == "unit" and n.isdigit():
-            notes.setdefault(path, set()).add((int(n), str(row.get("sha256") or "")))
-    return R.Withheld({p: frozenset(u) for p, u in notes.items()}, digest(k for k in rows if k[0] == "unit"))
+    units = [key for kind, key in rows if kind == "unit"]
+    for key in units:
+        path, _, sha = key.rpartition("#")
+        notes.setdefault(path, set()).add(sha)
+    return R.Withheld({p: frozenset(u) for p, u in notes.items()}, digest(("unit", key) for key in units))
 
 
 def digest(keys) -> str:

@@ -196,13 +196,12 @@ def served(copy):
 
 def test_the_locked_units_and_only_they_are_labelled_and_sealed(served):
     import rawindex as R
-    units = {f"{rel}#{u.n}": u for rel in (CHAT_PATH, DIARY_PATH)
-             for u in R.note_units(rel, R.read_note(served.vault / rel))}
+    units = [(rel, u) for rel in (CHAT_PATH, DIARY_PATH) for u in R.note_units(rel, R.read_note(served.vault / rel))]
     rows = S.Reader(str(served.cdir / "sealed")).rows()
-    sealed = {key: r["sha256"] for (kind, key), r in rows.items() if kind == "unit"}
-    import contours as C
-    assert sealed == {k: C.sha256(u.body) for k, u in units.items() if "vexlorn" in u.body}
-    assert set(sealed) == {f"{CHAT_PATH}#1", f"{DIARY_PATH}#0"}
+    sealed = {key for (kind, key) in rows if kind == "unit"}
+    locked = [(rel, u) for rel, u in units if "vexlorn" in u.text]
+    assert [(rel, u.n) for rel, u in locked] == [(CHAT_PATH, 1), (DIARY_PATH, 0)]
+    assert sealed == {f"{rel}#{R.text_sha(u.text)}" for rel, u in locked}
 
 
 @pytest.mark.parametrize("name", ["ask", "/memory/ask", "vault_search", "recall"])
@@ -257,3 +256,16 @@ def test_a_sealed_unit_does_not_come_back_on_the_next_update(served):
         assert not any(w in got for w in LOCKED), name
         assert OPEN_TEXT in got, name
     assert "early brindle" in _passages(served.ask())
+
+
+def test_a_sealed_unit_does_not_come_back_under_another_name_or_changed(served):
+    served.write("Telegram/Ada Renamed/Ada Renamed.md", CHAT)            # a copy of the chat, not labelled yet
+    served.index()
+    for name, got in served.answers().items():
+        assert not any(w in got for w in LOCKED) and OPEN_TEXT in got, name
+    served.write(CHAT_PATH, CHAT.replace("came back, call me", "came back: call"))    # nobody has judged this text
+    served.index()
+    for name, got in served.answers().items():
+        assert not any(w in got for w in LOCKED), name
+    (served.vault / "Telegram/Ada Renamed/Ada Renamed.md").unlink()
+    served.index()

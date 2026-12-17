@@ -19,6 +19,7 @@ vault in graph-tools other than the raw-text index (which never stores them, raw
 matches (`served`), and whole notes (`read`). Without it, the vault is read as it is.
 """
 
+import hashlib
 import os
 import re
 import shutil
@@ -37,15 +38,17 @@ class View:
     """The vault without the lines of the raw-text units it withholds (`withheld()`: a rawindex.Withheld, on a
     read-only copy the sealed store's units, sealed_copy.Gate.units).
 
-    A note with no withheld unit is served as it is. In one that has some, every line a withheld unit's text touches
-    (rawindex.note_units: where the index cuts it) is blank, and a grep match is served only when it is the text of a
-    line that is not, in the note as read here (a note that changed since grep read it is matched against what it
-    holds now). Nothing of a note is served when what is withheld cannot be told, when it cannot be read, when it is
-    reached under a second name (a link), or when a lone carriage return would make grep count its lines otherwise."""
+    In every note, each line a withheld unit's text touches (rawindex.note_units: where the index cuts it) is blank, and
+    a grep match is served only when it is the text of a line that is not, in the note as read here (a note that changed
+    since grep read it is matched against what it holds now). Nothing is served of a note whose sealed text is in none
+    of its units any more (rawindex.Withheld.whole), of one the labeller never reads (rawindex.readable: the app's own
+    folders, the trash, `_filtered`), when what is withheld cannot be told, when the note cannot be read, or when a lone
+    carriage return would make grep count the lines of one with a withheld unit otherwise."""
 
     def __init__(self, vault_dir: str, withheld):
         self.roots = (os.path.abspath(vault_dir), os.path.realpath(vault_dir))
         self.withheld = withheld
+        self._cuts: dict = {}            # note -> (what is withheld, the note's bytes: hashes; what that gave)
 
     def _rels(self, path) -> set:
         p = str(path)
@@ -57,44 +60,56 @@ class View:
         return out
 
     def note(self, path):
-        """None: nothing of the note may be served; "": all of it; else (its lines, the blank ones' numbers)."""
+        """None: nothing of the note may be served; else (its text, the numbers of its blank lines)."""
         try:
             w = self.withheld()
         except Exception:  # noqa: BLE001 - cannot tell what is withheld: nothing
             return None
         rels = self._rels(path)
-        mine = [r for r in rels if r in w.notes]
-        if not mine:
-            return ""
-        if len(rels) != 1:
+        if not rels or not all(_R.readable(r) for r in rels):
             return None
-        rel = mine[0]
         try:
             raw = Path(path).read_bytes()
         except OSError:
             return None
-        if b"\r" in raw.replace(b"\r\n", b""):
-            return None
         text = _R.decode_note(raw)
-        units = _R.note_units(rel, text)
-        locked = w.locked(rel, [(u.n, _R.unit_sha(u.body)) for u in units])
-        blank = set()
-        for u in units:
-            if u.n in locked:
-                blank |= _R.lines_of(text, u.at)
-        return text.split("\n"), blank
+        key = (w.digest, hashlib.sha256(raw).digest())
+        was = self._cuts.get(str(path))
+        if was is None or was[0] != key:
+            was = (key, self._blank(w, rels, raw, text))
+            self._cuts[str(path)] = was
+        return None if was[1] is None else (text, was[1])
+
+    @staticmethod
+    def _blank(w, rels, raw: bytes, text: str):
+        """The numbers of the note's lines that are withheld; None when all of it is."""
+        if not w.texts:
+            return frozenset()
+        units = [(u, _R.text_sha(u.text)) for u in _R.note_units(min(rels), text)]
+        shas = [(u.n, sha) for u, sha in units]
+        if any(w.whole(rel, (sha for _, sha in shas)) for rel in rels):
+            return None
+        locked = w.locked(min(rels), shas)
+        if locked and b"\r" in raw.replace(b"\r\n", b""):
+            return None
+        return frozenset().union(*(_R.lines_of(text, u.at) for u, _ in units if u.n in locked))
+
+    def whole(self, path) -> bool:
+        """Whether all of a note may be served."""
+        got = self.note(path)
+        return got is not None and not got[1]
 
     def read(self, path) -> str:
         """A note's text, its withheld lines blank ("" when none of it may be served). Raises OSError as reading
         does."""
         got = self.note(path)
-        if got == "":
-            return _R.read_note(path)
         if got is None:
             Path(path).stat()                 # a note that is not there reads as not there
             return ""
-        lines, blank = got
-        return "\n".join("" if i in blank else ln for i, ln in enumerate(lines, 1))
+        text, blank = got
+        if not blank:
+            return text
+        return "\n".join("" if i in blank else ln for i, ln in enumerate(text.split("\n"), 1))
 
     def served(self, matches):
         """The grep matches (path, line number, text) that may be served."""
@@ -102,15 +117,13 @@ class View:
         out = []
         for path, lineno, text in matches:
             if path not in notes:
-                notes[path] = self.note(path)
-            got = notes[path]
-            if got == "":
-                out.append((path, lineno, text))
+                got = self.note(path)
+                notes[path] = got and (got[0].split("\n") if got[1] else None, got[1])
+            if notes[path] is None:
                 continue
-            if got is None:
-                continue
-            lines, blank = got
-            if lineno not in blank and 0 < lineno <= len(lines) and lines[lineno - 1] == text.removesuffix("\r"):
+            lines, blank = notes[path]
+            if not blank or (lineno not in blank and 0 < lineno <= len(lines)
+                             and lines[lineno - 1] == text.removesuffix("\r")):
                 out.append((path, lineno, text))
         return out
 
@@ -133,9 +146,24 @@ def epoch():
         return None
 
 
+def per_file() -> list[str]:
+    """grep's own limit on one note's matches. None where a view takes matches away afterwards: withheld lines would
+    use it up (`served` applies it then)."""
+    return [f"-m{_PER_FILE_CAP}"] if VIEW is None else []
+
+
 def served(matches):
-    """grep's matches (path, line number, text) that may be served here (VIEW)."""
-    return VIEW.served(matches) if VIEW is not None else matches
+    """grep's matches (path, line number, text) that may be served here (VIEW), at most _PER_FILE_CAP of a note."""
+    if VIEW is None:
+        return matches
+    n: dict = {}
+    out = []
+    for m in VIEW.served(matches):
+        n[m[0]] = n.get(m[0], 0) + 1
+        if n[m[0]] <= _PER_FILE_CAP:
+            out.append(m)
+    return out
+
 
 _ISO_DATE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
 _URL = re.compile(r"https?://\S+")
@@ -148,7 +176,7 @@ _TIMEOUT = 20
 def _grep_matches(base: Path, terms: list[str], timeout: int) -> list[tuple[str, int, str]]:
     grep = shutil.which("grep")
     if grep:
-        cmd = [grep, "-r", "-i", "-n", "-I", "-F", "-Z", f"-m{_PER_FILE_CAP}", "--include=*.md"]
+        cmd = [grep, "-r", "-i", "-n", "-I", "-F", "-Z", *per_file(), "--include=*.md"]
         for t in terms:
             cmd += ["-e", t]
         cmd.append(str(base))

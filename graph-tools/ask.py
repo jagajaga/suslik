@@ -288,7 +288,10 @@ class MeetingIndex:
             items = []
             for f in files:
                 try:
-                    items.append(parse_meeting(str(f.relative_to(self.root.parent)), _vs.read(f)))
+                    text = _vs.read(f)
+                    if _vs.VIEW is not None and not text.strip():
+                        continue                # nothing of it may be served: nor its name, which says who and what
+                    items.append(parse_meeting(str(f.relative_to(self.root.parent)), text))
                 except OSError:
                     continue
             self.items, self._sig = items, sig
@@ -561,7 +564,7 @@ def _grep(base: Path, terms: list[str], files_with: bool = False) -> list[tuple[
     if not grep or not terms or not base.is_dir():
         return []
     cmd = [grep, "-r", "-i", "-I", "-F", "--include=*.md"]
-    cmd += ["-l"] if files_with else ["-n", "-Z", "-m30"]
+    cmd += ["-l"] if files_with else ["-n", "-Z", *_vs.per_file()]
     for t in terms:
         cmd += ["-e", t]
     cmd.append(str(base))
@@ -587,7 +590,7 @@ def _grep(base: Path, terms: list[str], files_with: bool = False) -> list[tuple[
     keep = []
     for f, ln, t in out:
         try:
-            if _vs.VIEW.note(f) == "" or any(x in _vs.read(f).lower() for x in low):
+            if _vs.VIEW.whole(f) or any(x in _vs.read(f).lower() for x in low):
                 keep.append((f, ln, t))
         except OSError:
             continue

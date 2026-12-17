@@ -21,8 +21,9 @@ a restore that leaves a text alone leaves its label alone.
 
 **Raw-text units** (docs/CIRCLES.md §5.3) are read from the vault (VAULT_DIR, mounted read-only) and cut exactly as
 graph-tools/rawindex.py cuts them (its own code: the same notes, the same pieces, the same text): kind `unit`, key
-`path#unit` (the unit's number in its note), the sha256 of its text. A note whose size and time are unchanged is
-not read again unless one of its units needs a label. A unit's source is its folder's: the source whose export
+`path#unit` (the unit's number in its note; -1 for what a log says before its first message, which the index leaves
+out), the sha256 of its text. A note whose size and time are unchanged is not read again unless one of its units needs
+a label. A unit's source is its folder's: the source whose export
 writes that folder (graphs_api's catalog), every one of them when it feeds several (Telegram's one-to-one chats,
 groups and the assistant's chat), the assistant's for its own chat's folders, and the notes otherwise; with several,
 every one's floor applies and all must be confirmed (contours.Defs.floor). No vault mounted: no unit is labelled,
@@ -378,8 +379,8 @@ class Graph:
 WORK_EXTRA = """
 CREATE TABLE IF NOT EXISTS spend (day TEXT PRIMARY KEY, usd REAL NOT NULL, calls INTEGER NOT NULL,
                                   tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS note (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL,
-                                 units INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS note (path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL,
+                                 units TEXT NOT NULL);
 """
 
 
@@ -575,8 +576,8 @@ class Job:
             u.calls, u.usd, u.tokens_in, u.tokens_out = 0, 0.0, 0, 0
 
     def counts(self) -> list:
-        """What the quiet check compares: the graph's conversations and facts, and the vault's notes (how many, their
-        sizes, the newest change)."""
+        """What the quiet check compares: the graph's conversations and facts, and the vault's notes (how many, and a
+        hash of their names, sizes and times: a renamed note is a change too)."""
         return [next(iter(self.graph.stream(q))) for q in (
             "MATCH (e:Episodic) RETURN count(e) AS n", "MATCH ()-[r:RELATES_TO]->() RETURN count(r) AS n")] + [
             self.vault_counts()]
@@ -584,14 +585,14 @@ class Job:
     def vault_counts(self) -> dict:
         if self.vault is None or not self.vault.is_dir():
             return {"notes": None}
-        n = size = newest = 0
+        seen = []
         for rel in R.vault_files(self.vault):
             try:
                 st = os.stat(self.vault / rel)
             except OSError:
                 continue
-            n, size, newest = n + 1, size + st.st_size, max(newest, st.st_mtime_ns)
-        return {"notes": n, "size": size, "newest": newest}
+            seen.append(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}")
+        return {"notes": len(seen), "hash": C.sha256("\n".join(sorted(seen)))}
 
     def run(self, force: bool = False) -> dict | None:
         """One pass. Quiet (None) when nothing changed since a pass that left nothing to do: the same definitions,
@@ -650,12 +651,14 @@ class Job:
         return census, need
 
     def scan_units(self, defs: C.Defs, rows: dict, census: dict, need: list, seen: set) -> None:
-        """The vault's raw-text units, cut as the raw-text index cuts them (rawindex.note_units). A note whose size
-        and time are those of the last pass, and whose units all have labels that need nothing, is not read."""
+        """The vault's raw-text units, cut as the raw-text index cuts them (rawindex.note_units). A note is not read
+        when its size and time are those of the last pass and every unit it had then (`note.units`: each one's number
+        and hash) has a label of that very text that needs nothing: a unit the last pass could not label is read
+        again."""
         if self.vault is None or not self.vault.is_dir():
             seen.update(k for k in rows if k[0] == "unit")      # not mounted: what is labelled stays
             return
-        known = {p: (m, n, u) for p, m, n, u in self.work.db.execute("SELECT path, mtime, size, units FROM note")}
+        known = {p: (m, n, u) for p, m, n, u in self.work.db.execute("SELECT path, mtime_ns, size, units FROM note")}
         notes = set()
         for rel in R.vault_files(self.vault):
             try:
@@ -663,16 +666,17 @@ class Job:
             except OSError:
                 continue
             notes.add(rel)
-            sig = (int(st.st_mtime), st.st_size)
+            sig = (st.st_mtime_ns, st.st_size)
             src = self.sources.of_path(rel)
             cs = census.setdefault(src, {"episodes": 0, "edges": 0, "chars": 0})
             k = known.get(rel)
             if k is not None and k[:2] == sig:
-                keys = [("unit", f"{rel}#{i}") for i in range(k[2])]
+                had = {("unit", f"{rel}#{n}"): sha for n, sha in json.loads(k[2])}
+                keys = list(had)
                 olds = [rows.get(x) for x in keys]
                 if all(o is not None for o in olds):
                     rs = [C.row_from(o) for o in olds]
-                    if not any(C.needs_label(r, defs, r.sha256) or r.source != src for r in rs):
+                    if not any(C.needs_label(r, defs, sha) or r.source != src for r, sha in zip(rs, had.values())):
                         seen.update(keys)
                         cs["units"] = cs.get("units", 0) + len(keys)
                         cs["chars"] += st.st_size
@@ -681,19 +685,21 @@ class Job:
                 units = R.note_units(rel, R.read_note(self.vault / rel))
             except OSError:
                 continue
+            shas = []
             for u in units:
                 key = f"{rel}#{u.n}"
                 seen.add(("unit", key))
                 cs["units"] = cs.get("units", 0) + 1
                 cs["chars"] += len(u.body)
                 sha = C.sha256(u.body)
+                shas.append([u.n, sha])
                 old = rows.get(("unit", key))
                 row = C.row_from(old) if old is not None else None
                 if C.needs_label(row, defs, sha) or (row is not None and row.source != src):
                     at = epoch_of(f"{u.day}T00:00:00+00:00") if u.day else None
                     need.append(Item(at or int(st.st_mtime), "unit", key, "", src, u.body, sha))
-            self.work.db.execute("INSERT OR REPLACE INTO note (path, mtime, size, units) VALUES (?,?,?,?)",
-                                 (rel, *sig, len(units)))
+            self.work.db.execute("INSERT OR REPLACE INTO note (path, mtime_ns, size, units) VALUES (?,?,?,?)",
+                                 (rel, *sig, json.dumps(shas)))
         self.work.db.executemany("DELETE FROM note WHERE path = ?", [(p,) for p in set(known) - notes])
 
     def label(self, defs: C.Defs, items: list) -> dict:

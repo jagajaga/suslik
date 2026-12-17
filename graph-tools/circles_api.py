@@ -125,7 +125,10 @@ class CirclesApi:
             if key != self._snap_key:
                 con = C.open_snapshot(str(path))
                 try:
-                    self._snap = {(r["kind"], r["key"]): (C.row_from(r), r["at"]) for r in con.execute("SELECT * FROM label")}
+                    # facts and conversations, which he can read and correct here; the vault's raw-text units are
+                    # labelled for the sealed store only (contour_seal.py)
+                    self._snap = {(r["kind"], r["key"]): (C.row_from(r), r["at"]) for r in con.execute(
+                        "SELECT * FROM label WHERE kind IN ('edge', 'episode')")}
                 finally:
                     con.close()
                 self._snap_key = key

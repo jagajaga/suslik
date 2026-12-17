@@ -10,10 +10,12 @@ One pass:
    a fact its conversations') include a separate contour. Strictest wins: an unsure label to a separate contour counts.
    An item with no label at all is not selected (W1: labelling comes first).
 2. **Copy.** Its text, embedding and the rest of its properties, as one JSON document, sealed by the keyring under
-   every separate contour it carries. A unit (`path#unit`) is read from the vault (VAULT_DIR, read-only) and cut as
-   graph-tools/rawindex.py cuts it; its document is its text, note, number and day. Items already sealed with the
-   same text and contours are skipped, so a pass resumes where the last stopped; one whose text changed since it was
-   labelled waits for the labeller.
+   every separate contour it carries. A unit (`path#unit` in labels.db) is read from the vault (VAULT_DIR, read-only)
+   and cut as graph-tools/rawindex.py cuts it; its document is its text, note, number and day, and its key in the store
+   the note and the hash of its text, so a later unit with its number never takes its place. Items already sealed with
+   the same text and contours are skipped, so a pass resumes where the last stopped; one whose text changed since it
+   was labelled waits for the labeller. A sealed unit is dropped only when its text is nowhere in the vault, or sealed
+   again in the note it moved to, and every unit of its note is labelled (`_stale`).
 3. **Check.** The keyring confirms each envelope holds exactly what was sent (by hash, without returning it). A count
    that does not match stops the pass before anything is deleted.
 4. **Delete** (only with --delete, and never on an instance whose graph is a read-only copy: GRAPH_READ_ONLY_COPY=1,
@@ -134,22 +136,36 @@ def note_units(vault: str | None, path: str):
 
 
 def fetch_units(vault: str | None, keys: list) -> dict:
-    """{key: record} of the raw-text units that are in the vault now ("path#unit": the note cut as rawindex.py cuts
-    it). A note that is not there, or has fewer units, has none to give."""
+    """{key: record} of the raw-text units that are in the vault now (label keys, "path#unit": the note cut as
+    rawindex.py cuts it). A note that is not there, or has fewer units, has none to give."""
     out: dict = {}
     notes: dict = {}
     for key in keys:
-        path, _, n = key.rpartition("#")
-        if n.isdigit():
-            notes.setdefault(path, []).append((int(n), key))
-    for path, want in notes.items():
+        path = key.rpartition("#")[0]
+        if path not in notes:
+            notes[path] = {f"{path}#{u.n}": u for u in note_units(vault, path) or ()}
+        u = notes[path].get(key)
+        if u is not None:
+            out[key] = unit_record(path, u)
+    return out
+
+
+def unit_record(path: str, u) -> dict:
+    return {"key": f"{path}#{u.n}", "text": u.body, "path": path, "unit": u.n, "day": u.day or None,
+            "text_sha": R.text_sha(u.text)}
+
+
+def find_texts(vault: str, shas: set) -> dict | None:
+    """{hash of a unit's text: its records, one per note} of `shas` in the vault; None when a note cannot be read."""
+    out: dict = {}
+    for path in R.vault_files(vault):
         units = note_units(vault, path)
         if units is None:
-            continue
-        for n, key in want:
-            if n < len(units):
-                u = units[n]
-                out[key] = {"key": key, "text": u.body, "path": path, "unit": n, "day": u.day or None}
+            return None
+        here = {R.text_sha(u.text): u for u in units}
+        for sha in shas & set(here):
+            u = here[sha]
+            out.setdefault(sha, []).append(unit_record(path, u))
     return out
 
 
@@ -210,10 +226,16 @@ class Sealer:
         rows = self._labels()
         want = separate_of(rows, defs)
         stats["selected"] = len(want)
-        fresh = []
+        fresh, stale = [], []
         for kind in ("edge", "episode", "unit"):
             keys = sorted(k for (kd, k) in want if kd == kind)
             texts = fetch_units(self.vault, keys) if kind == "unit" else self.graph.fetch(kind, keys)
+            contours = {key: want[(kind, key)] for key in keys}
+            if kind == "unit":
+                stats["gone"] += len(keys) - len(texts)
+                texts, contours = self._by_text(texts, contours, rows)
+                stale = self._stale(have, texts, contours, rows, defs)
+                keys = sorted(texts)
             for key in keys:
                 rec = texts.get(key)
                 prior = have.get((kind, key))
@@ -221,12 +243,12 @@ class Sealer:
                     if prior is None:
                         stats["gone"] += 1      # labelled, but no longer in the graph: nothing to seal
                     continue
-                sha = C.sha256(rec.get("text") or "")
-                cs = sorted(want[(kind, key)])
+                sha = rec["text_sha"] if kind == "unit" else C.sha256(rec.get("text") or "")
+                cs = sorted(contours[key])
                 if prior is not None and prior["sha256"] == sha and prior["contours"] == cs:
                     stats["kept"] += 1
                     continue
-                if sha != rows[(kind, key)].sha256:
+                if kind != "unit" and sha != rows[(kind, key)].sha256:
                     continue                    # the text changed since it was labelled: wait for the labeller
                 plain = plaintext(kind, rec)
                 env = self.kr.seal(S.ref(kind, key), cs, plain)
@@ -234,7 +256,9 @@ class Sealer:
                 store.put(kind, key, sha, psha, cs, gens_of(env), env, "sealed", int(self.clock()))
                 fresh.append((kind, key, env, psha))
                 stats["sealed"] += 1
-        stats["released"] = self._release(store, have, want, rows)
+        for key in stale:
+            store.drop("unit", key)
+        stats["released"] = len(stale)
         # check everything just sealed, by hash only
         for i in range(0, len(fresh), BATCH):
             part = fresh[i:i + BATCH]
@@ -258,26 +282,60 @@ class Sealer:
                 stats["deleted"] += n
         return stats
 
-    def _release(self, store, have: dict, want: dict, rows: dict) -> int:
-        """Drops a sealed unit whose text no note holds any more, once the labeller has labelled what its number
-        holds now and that is not separate: a read-only copy would otherwise keep withholding that number (rawindex.
-        Withheld), whatever it holds. Nothing is dropped while it cannot be told (no vault, no note)."""
-        n_out, notes = 0, {}
+    @staticmethod
+    def _by_text(texts: dict, contours: dict, rows: dict) -> tuple:
+        """The units to seal, by their key in the store (`path#<hash of the text>`): the record of each, and the
+        contours of every unit of the note with that text. One whose text changed since it was labelled is left out:
+        it waits for the labeller."""
+        out, cs = {}, {}
+        for key, rec in sorted(texts.items()):
+            if C.sha256(rec["text"]) == rows[("unit", key)].sha256:
+                to = f"{rec['path']}#{rec['text_sha']}"
+                out.setdefault(to, rec)
+                cs[to] = cs.get(to, frozenset()) | contours[key]
+        return out, cs
+
+    def _stale(self, have: dict, texts: dict, contours: dict, rows: dict, defs) -> list:
+        """The sealed units to drop: their text is not in their note any more, and the labeller has labelled every unit
+        the note holds now (until then a read-only copy withholds the whole note, rawindex.Withheld). Where the text is
+        in another note now, it is sealed there first, under the same contours (added to `texts` and `contours`): a
+        locked text stays locked wherever it goes. Of a note that is gone, only such a moved text is dropped. Nothing
+        is while it cannot be told (no vault, a note that cannot be read)."""
+        if not self.vault or not os.path.isdir(self.vault):
+            return []
+        away, notes = {}, {}
         for (kind, key), r in sorted(have.items()):
-            if kind != "unit" or r["state"] != "sealed" or (kind, key) in want:
+            if kind != "unit" or r["state"] != "sealed" or key in texts:
                 continue
-            path, _, n = key.rpartition("#")
+            path = key.rpartition("#")[0]
             if path not in notes:
-                us = note_units(self.vault, path)
-                notes[path] = None if us is None else {u.n: C.sha256(u.body) for u in us}
-            now = notes[path]
-            if now is None or r["sha256"] in now.values() or not n.isdigit():
-                continue
-            label = rows.get((kind, key))
-            if int(n) in now and label is not None and label.sha256 == now[int(n)]:
-                store.drop(kind, key)
-                n_out += 1
-        return n_out
+                notes[path] = note_units(self.vault, path)
+            units = notes[path]
+            if units is not None:
+                if any(R.text_sha(u.text) == r["sha256"] for u in units):
+                    continue
+                labels = [(rows.get(("unit", f"{path}#{u.n}")), u) for u in units]
+                if not all(row is not None and row.sha256 == C.sha256(u.body) for row, u in labels):
+                    continue
+            away[key] = r
+        found = find_texts(self.vault, {r["sha256"] for r in away.values()}) if away else {}
+        if found is None:
+            return []
+        separate = {c.id for c in defs.live() if c.separate_storage}
+        out = []
+        for key, r in away.items():
+            places = found.get(r["sha256"], [])
+            cs = frozenset(filter(None, (defs.resolve(c) for c in r["contours"]))) & separate
+            if not places and notes[key.rpartition("#")[0]] is None:
+                continue                        # the note is gone, or not readable now: it may come back
+            if places and not cs:
+                continue                        # its contours are not separate any more: left as it is
+            for rec in places:
+                to = f"{rec['path']}#{rec['text_sha']}"
+                texts.setdefault(to, rec)
+                contours[to] = contours.get(to, frozenset()) | cs
+            out.append(key)
+        return out
 
     def _status(self, stats: dict) -> None:
         rows = S.Reader(os.path.join(self.dir, "sealed")).rows()

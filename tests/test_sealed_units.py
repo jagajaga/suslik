@@ -6,6 +6,7 @@ indexes nor serves them: not from the raw-text index (rawindex.Withheld), not fr
 scratch Memgraph: tests/test_sealed_units_routes.py."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import sqlite3
@@ -63,14 +64,19 @@ def notes(tmp_path):
     return v
 
 
+def unit(path, n, text):
+    return {u.n: u for u in R.note_units(path, text)}[n]
+
+
+def stored_key(path, n, text):
+    """A unit's key in the sealed store: its note and the hash of its text."""
+    return f"{path}#{R.text_sha(unit(path, n, text).text)}"
+
+
 def withheld_of(v, *keys) -> R.Withheld:
-    """The sealed store's units, as contour-seal leaves them: each key with the hash of its text then."""
-    rows = {}
-    for key in keys:
-        path, _, n = key.rpartition("#")
-        u = R.note_units(path, R.read_note(v / path))[int(n)]
-        rows[("unit", key)] = {"sha256": C.sha256(u.body)}
-    return SC.withheld(rows)
+    """The sealed store's units, as contour-seal leaves them, for label keys (`path#number`)."""
+    split = [key.rpartition("#") for key in keys]
+    return SC.withheld({("unit", stored_key(path, int(n), R.read_note(v / path))): {} for path, _, n in split})
 
 
 def locked_chat(v):
@@ -80,10 +86,11 @@ def locked_chat(v):
 # ── cutting: the index's own code, and where each unit is ─────────────────────────────────────────────────────────
 def test_a_unit_knows_its_number_and_every_place_its_text_comes_from():
     us = R.note_units(CHAT_PATH, CHAT)
-    assert [(u.n, u.day) for u in us] == [(0, "2026-03-01"), (1, "2026-03-02")]
-    assert R.units(CHAT_PATH, CHAT) == [(u.day, u.body) for u in us]
+    assert [(u.n, u.day) for u in us] == [(0, "2026-03-01"), (1, "2026-03-02"), (R.TOP, "")]
+    assert R.units(CHAT_PATH, CHAT) == [(u.day, u.body) for u in us[:2]]     # the index leaves out what is before them
     for u in us:                                      # its text, after its header line, is exactly those places
-        assert "".join(CHAT[a:b] for a, b in u.at) == u.body.partition("\n")[2]
+        assert "".join(CHAT[a:b] for a, b in u.at) == u.text == u.body.partition("\n")[2]
+    assert us[2].text.startswith("---\nchat_id: 7") and us[2].text.endswith("3 messages")
     assert len(us[0].at) == 2                         # one day in two places
     lines = CHAT.split("\n")
     assert {lines[i - 1] for i in R.lines_of(CHAT, us[1].at)} == {
@@ -96,6 +103,51 @@ def test_a_long_day_is_cut_in_pieces_each_with_its_places():
     assert len(us) > 1 and [u.n for u in us] == list(range(len(us)))
     for u in us:
         assert "".join(msgs[a:b] for a, b in u.at) == u.body.partition("\n")[2]
+
+
+MAIL_PATH = "Gmail/lumen/Cleo Vance/Cleo Vance (2026).md"
+MAIL = """---
+tags: [gmail]
+email: cleo@vance.example
+---
+
+# Cleo Vance
+
+> Gmail · lumen · 2 conversations
+
+## Ferry tickets
+_2026-03-01 · 1 msgs_
+
+**2026-03-01 10:00 · Cleo Vance**
+Shall we take the brindle ferry?
+
+## Vexlorn clinic, your results
+_2026-03-02 · 1 msgs_
+
+**2026-03-02 09:00 · Cleo Vance**
+Please call me.
+
+"""
+
+
+def test_a_mail_conversations_subject_is_in_its_own_unit():
+    us = R.note_units(MAIL_PATH, MAIL)
+    assert [u.text.split("\n")[0] for u in us] == ["## Ferry tickets", "## Vexlorn clinic, your results", "---"]
+    assert "Vexlorn" not in us[0].body
+    said = "**2026-03-01 10:00 · Ada**\nMy notes\n\n## Not a subject\n\n**2026-03-02 09:00 · Ada**\nHi\n"
+    assert "## Not a subject" in R.note_units(CHAT_PATH, said)[0].text      # a message's own heading stays in it
+
+
+@pytest.mark.parametrize("path, text", [(CHAT_PATH, CHAT), (MAIL_PATH, MAIL), (DIARY_PATH, DIARY),
+                                        ("a.md", "\n\n  x\n" + "long words " * 900 + "\n\nend"), ("b.md", ""),
+                                        (CHAT_PATH, "Lead\n" + CHAT.replace("ferry", "ferry " * 900))])
+def test_every_word_of_a_note_is_in_some_unit(path, text):
+    """So that any of it can be locked away: nothing a note says is out of the labeller's reach."""
+    taken = [False] * len(text)
+    for u in R.note_units(path, text):
+        for a, b in u.at:
+            taken[a:b] = [True] * (b - a)
+    assert not "".join(c for c, t in zip(text, taken) if not t).strip()
 
 
 # ── the raw-text index on a read-only copy ────────────────────────────────────────────────────────────────────────
@@ -125,7 +177,7 @@ def test_the_index_never_stores_a_withheld_unit(tmp_path, notes):
     ix = index(tmp_path, notes, Store(locked_chat(notes)))
     con = sqlite3.connect(tmp_path / "state" / "raw.sqlite")
     stored = "\n".join(b for (b,) in con.execute("SELECT body FROM chunks"))
-    assert "vexlorn" not in stored and "brindle ferry" in stored
+    assert "vexlorn" not in stored and "brindle ferry" in stored and "chat_id" not in stored
     assert ix.held() == 0
     assert "brindle ferry" in bodies(ix, "brindle ferry") and bodies(ix, "vexlorn") == ""
 
@@ -155,9 +207,45 @@ def test_a_sealed_unit_does_not_come_back_when_its_note_grows_or_a_day_is_put_be
     before = CHAT.replace("**2026-03-01 10:00", "**2026-02-27 08:00 · Ada Sample**\nEarly brindle note.\n\n**2026-03-01 10:00", 1)
     write(notes, CHAT_PATH, before)
     os.utime(p, (time.time() + 10, time.time() + 10))
-    assert [u.day for u in R.note_units(CHAT_PATH, before)] == ["2026-02-27", "2026-03-01", "2026-03-02"]
+    assert [u.day for u in R.note_units(CHAT_PATH, before)] == ["2026-02-27", "2026-03-01", "2026-03-02", ""]
     ix.update()
     assert bodies(ix, "vexlorn") == "" and "Early brindle" in bodies(ix, "Early brindle")
+
+
+def later(p, n=5):
+    os.utime(p, (time.time() + n, time.time() + n))
+
+
+def every_reader(v, ix, w):
+    """What the copy would serve now: the index's passages and every line of the vault's notes."""
+    ix.update()
+    view = VS.View(str(v), lambda: w)
+    return bodies(ix, "vexlorn", "brindle ferry", "quarry") + "\n".join(view.read(p) for p in sorted(v.rglob("*.md")))
+
+
+def test_a_sealed_text_is_withheld_in_whatever_note_it_is_now(tmp_path, notes):
+    w = locked_chat(notes)
+    ix = index(tmp_path, notes, Store(w))
+    assert "vexlorn" not in every_reader(notes, ix, w)
+    write(notes, "Telegram/Ada Renamed/Ada Renamed.md", CHAT)                  # copied, under another name
+    write(notes, "Notes/Pasted.md", DIARY)
+    got = every_reader(notes, ix, w)
+    assert "vexlorn" not in got and "brindle ferry" in got
+    (notes / CHAT_PATH).unlink()                                                # now a rename
+    got = every_reader(notes, ix, w)
+    assert "vexlorn" not in got and "brindle ferry" in got
+
+
+def test_a_note_whose_sealed_text_is_gone_is_withheld_whole(tmp_path, notes):
+    """Moved and changed at once, its number and its text are both new: nobody has judged where it went."""
+    w = locked_chat(notes)
+    ix = index(tmp_path, notes, Store(w))
+    p = write(notes, CHAT_PATH, CHAT.replace("**2026-03-01 10:00", "**2026-02-27 08:00 · Ada Sample**\nEarly.\n\n"
+                                             "**2026-03-01 10:00", 1).replace("came back, call me", "came back: call"))
+    later(p)
+    got = every_reader(notes, ix, w)
+    assert "vexlorn" not in got and "brindle ferry" not in got and "Early." not in got
+    assert ix.held() == 0
 
 
 def test_the_index_serves_nothing_while_it_holds_a_withheld_unit_or_cannot_tell(tmp_path, notes):
@@ -231,12 +319,45 @@ def test_the_view_serves_nothing_of_a_note_when_it_cannot_tell(notes, view):
     view.store.down = True
     assert VS.read(p) == "" and view.served([(str(p), 8, opened)]) == []
     view.store.down = False
-    p.write_bytes(CHAT.replace("\n", "\r", 3).encode())          # grep would count its lines otherwise
+    p.write_bytes(CHAT.replace("\n\n", "\r\n\n", 1).encode())         # its units hold the same texts
+    assert "brindle" in VS.read(p)
+    p.write_bytes(CHAT.replace("> Telegram", "> \rTelegram").encode())   # grep would count its lines otherwise
     assert VS.read(p) == "" and view.served([(str(p), 8, opened)]) == []
     p.write_text(CHAT, encoding="utf-8")
     link = notes / "Telegram" / "Ada Sample" / "copy.md"
     link.symlink_to(p)                                            # the same note under a second name
-    assert VS.read(link) == "" and "brindle" in VS.read(p)
+    assert "vexlorn" not in VS.read(link) and "brindle" in VS.read(link)
+
+
+def test_the_view_serves_nothing_the_labeller_never_reads(notes, view, tmp_path):
+    for rel in (".trash/old.md", "_trash/old.md", ".obsidian/x.md", "Gmail/_filtered/ad.md", "Notes/scan.txt"):
+        p = write(notes, rel, "A quarry line nobody labelled.\n")
+        assert VS.read(p) == "" and view.served([(str(p), 1, "A quarry line nobody labelled.")]) == [], rel
+    assert "nobody labelled" not in VS.search(str(notes), ["quarry"])
+    out = tmp_path / "outside.md"
+    out.write_text("not in the vault\n")
+    assert VS.read(out) == ""
+
+
+def test_what_a_note_says_before_its_first_message_is_locked_by_its_own_label(notes, view):
+    write(notes, MAIL_PATH, MAIL)
+    view.store.w = withheld_of(notes, f"{MAIL_PATH}#1")
+    text = VS.read(notes / MAIL_PATH)
+    assert "Vexlorn clinic" not in text and "## Ferry tickets" in text and "cleo@vance.example" in text
+    view.store.w = withheld_of(notes, f"{MAIL_PATH}#-1")
+    text = VS.read(notes / MAIL_PATH)
+    assert "cleo@vance.example" not in text and "# Cleo Vance" not in text and "## Ferry tickets" in text
+
+
+def test_withheld_lines_do_not_use_up_a_notes_share_of_the_matches(notes, view, monkeypatch):
+    many = "**2026-03-02 09:00 · Ada Sample**\n" + "vexlorn and the ferry\n" * 40
+    write(notes, CHAT_PATH, many + "\n**2026-03-03 09:00 · Ada Sample**\n" + "The open ferry line.\n" * 40)
+    view.store.w = withheld_of(notes, f"{CHAT_PATH}#0")
+    got = VS._grep_matches(notes, ["ferry"], 20)
+    assert len(got) == VS._PER_FILE_CAP and {t for _, _, t in got} == {"The open ferry line."}
+    assert len(ask._grep(notes, ["ferry"])) == VS._PER_FILE_CAP
+    monkeypatch.setattr(VS, "VIEW", None)
+    assert len(VS._grep_matches(notes, ["ferry"], 20)) == VS._PER_FILE_CAP
 
 
 def test_vault_search_bridge_and_ground_check_serve_no_withheld_line(notes, view, monkeypatch):
@@ -263,7 +384,7 @@ ASK_CASES = {
     "chat_lines": ("Telegram/Донат/Донат.md#0", "Сколько мы считали периметр сарая с Донатом?", None,
                    ["периметром 12 метров"], ["first message 2015-09-02"]),
     "gmail_hits": ("Gmail/lumen/Robin Quill/Robin Quill (2026).md#0", "What did I send to rquill@cinefolio.example?",
-                   None, ["good to go"], ["Signed agreement", "Intro Robin"]),
+                   None, ["good to go", "Signed agreement"], ["Deck", "Intro Robin"]),
     "diary_hits": ("Дневник/19.02.03 22-15.md#0", "What about loneliness?", ["одиночество смотрителя"],
                    ["смотрителя маяка"], []),
     "calendar_hits": ("Calendar/2026/2026-10-03.md#0", "When did I fly to Cruz?", ["Lighthouse Pier", "Hotel Example"],
@@ -317,18 +438,60 @@ def test_the_meetings_read_before_a_seal_are_read_again_after_it(vault, monkeypa
     assert mi.load() == []
 
 
+def test_a_meeting_with_nothing_open_is_not_listed_by_its_files_name(vault, monkeypatch):
+    rel = "Real Meetings/2026-10-08/13-01 Lantern Foundation plans — Ian.md"
+    us = R.note_units(rel, R.read_note(vault / rel))
+    w = withheld_of(vault, *(f"{rel}#{u.n}" for u in us))
+    mi = ask.MeetingIndex(vault)
+    assert any(m.path == rel for m in mi.load())
+    monkeypatch.setattr(VS, "VIEW", VS.View(str(vault), lambda: w))
+    assert mi.load() and not any("Lantern" in m.title or "Lantern" in m.path for m in mi.load())
+
+
+def test_the_memory_evidence_reads_no_withheld_unit_on_a_copy(tmp_path, notes, monkeypatch):
+    """Its own reader of the index, beside graph-tools' one (memory-consolidate.sh)."""
+    import engine
+    import memory_evidence
+    import people_link
+    w = S.Writer(str(tmp_path / "circles" / "sealed"))
+    key = stored_key(CHAT_PATH, 1, CHAT)
+    w.put("unit", key, key.rpartition("#")[2], "p", ["ct_lock"], {}, b"{}", "sealed", 1)
+    w.publish()
+    R.RawIndex(notes, tmp_path / "raw.sqlite").update()                 # an index from before the seal
+    for k, v in {"VAULT_DIR": notes, "RAW_INDEX_DB": tmp_path / "raw.sqlite", "CIRCLES_DIR": tmp_path / "circles",
+                 "GRAPH_READ_ONLY_COPY": "1"}.items():
+        monkeypatch.setenv(k, str(v))
+    got = []
+    monkeypatch.setattr(engine, "from_env", lambda: type("E", (), {"driver": None}))
+    monkeypatch.setattr(people_link, "from_env", lambda: None)
+    monkeypatch.setattr(memory_evidence, "run", lambda d, raw, *a, **k: got.append(raw.search(["vexlorn"])) or {})
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    assert memory_evidence.main([]) == 0 and got == [[]]
+    monkeypatch.setenv("GRAPH_READ_ONLY_COPY", "0")                     # the main instance: as before
+    monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+    assert memory_evidence.main([]) == 0 and got[1]
+
+
 # ── the sealed store's units, as the copy withholds them ─────────────────────────────────────────────────────────
-def test_the_gate_withholds_the_sealed_stores_units_by_their_text_else_their_number(tmp_path):
+def test_the_gate_withholds_the_sealed_stores_units_by_their_text(tmp_path):
     d = tmp_path / "sealed"
+    a, b, c = (R.text_sha(x) for x in "abc")
     w = S.Writer(str(d))
-    w.put("unit", f"{CHAT_PATH}#1", "sha-of-it", "p", ["ct_lock"], {}, b"{}", "sealed", 1)
+    w.put("unit", f"{CHAT_PATH}#{b}", b, "p", ["ct_lock"], {}, b"{}", "sealed", 1)
     w.put("edge", "f-lock", "a", "b", ["ct_lock"], {}, b"{}", "sealed", 1)
     w.publish()
-    got = SC.Gate(str(d), None).units()
-    assert got.notes == {CHAT_PATH: frozenset({(1, "sha-of-it")})}
-    assert got.locked(CHAT_PATH, [(0, "a"), (1, "b")]) == {1}                     # changed in place: its number
-    assert got.locked(CHAT_PATH, [(0, "a"), (1, "b"), (2, "sha-of-it")]) == {2}   # moved down: its text
-    assert got.locked(DIARY_PATH, [(1, "sha-of-it")]) == set()
+    gate = SC.Gate(str(d), None)
+    got = gate.units()
+    assert got.notes == {CHAT_PATH: frozenset({b})}
+    assert got.locked(CHAT_PATH, [(0, a), (1, b)]) == {1}
+    assert got.locked(CHAT_PATH, [(0, a), (1, c), (2, b)]) == {2}        # moved down: where its text is
+    assert got.locked(CHAT_PATH, [(0, a), (1, c), (-1, a)]) == {0, 1, -1}  # changed: the whole note
+    assert got.locked(DIARY_PATH, [(0, a), (4, b)]) == {4}               # in another note
+    w = S.Writer(str(d))
+    w.drop("unit", f"{CHAT_PATH}#{b}")
+    w.put("unit", f"{CHAT_PATH}#{c}", c, "p", ["ct_lock"], {}, b"{}", "sealed", 1)
+    w.publish()
+    assert gate.units().digest != got.digest                              # one text for another is a change
     with pytest.raises(SC.NotClean):
         SC.Gate(str(tmp_path / "unmounted"), None).units()
 
@@ -339,9 +502,9 @@ def test_a_unit_changed_in_place_stays_withheld_in_the_index_and_the_view(tmp_pa
     write(notes, CHAT_PATH, CHAT.replace("The vexlorn scan results", "The vexlorn scan results, all of them,"))
     os.utime(notes / CHAT_PATH, (time.time() + 5, time.time() + 5))
     ix.update()
-    assert bodies(ix, "vexlorn") == "" and "brindle ferry" in bodies(ix, "brindle ferry")
+    assert bodies(ix, "vexlorn") == ""
     monkeypatch.setattr(VS, "VIEW", VS.View(str(notes), lambda: w))
-    assert "vexlorn" not in VS.read(notes / CHAT_PATH) and "brindle ferry" in VS.read(notes / CHAT_PATH)
+    assert VS.read(notes / CHAT_PATH) == ""
 
 
 def test_a_units_keyring_name_is_a_hash_of_its_key():
@@ -393,7 +556,7 @@ def test_contour_label_labels_units_as_the_index_cuts_them(tmp_path, notes):
     assert rows[("unit", f"{CHAT_PATH}#1")].source == "groups+telegram"
     assert rows[("unit", f"{DIARY_PATH}#0")].source == "notes"
     sent = [r["user"] for r in m.requests if "<item>" in r["user"]]
-    assert len(sent) == 3 and all(s.count("<item>") == 1 for s in sent)
+    assert len(sent) == 4 and all(s.count("<item>") == 1 for s in sent)
     assert any("vexlorn scan" in s and "brindle" not in s for s in sent)     # one unit per call, as cut
 
 
@@ -426,7 +589,7 @@ def test_floors_are_suggested_for_each_source_of_a_shared_folder(tmp_path, notes
     req = [r["user"] for r in m.requests if "<sources>" in r["user"]][0]
     assert "- groups:" in req and "- telegram:" in req and "groups+telegram" not in req
     status = json.loads((tmp_path / "circles" / "labels" / "status.json").read_text())
-    assert status["sources"]["telegram"]["units"] == 2 and "groups+telegram" not in status["sources"]
+    assert status["sources"]["telegram"]["units"] == 3 and "groups+telegram" not in status["sources"]
 
 
 def test_an_unchanged_note_is_not_read_again_and_a_changed_one_is(tmp_path, notes, monkeypatch):
@@ -443,12 +606,49 @@ def test_an_unchanged_note_is_not_read_again_and_a_changed_one_is(tmp_path, note
     assert read == [str(p)] and any("More about" in r["user"] for r in m.requests)
 
 
+class Failing(FakeModel):
+    """A model that fails on every item with a word."""
+
+    def __init__(self, word):
+        super().__init__()
+        self.word = word
+
+    def call(self, system, user, schema, *a, **k):
+        if "<item>" in user and self.word in user:
+            raise RuntimeError("no answer")
+        return super().call(system, user, schema, *a, **k)
+
+
+def test_a_changed_unit_whose_label_failed_is_labelled_by_the_next_pass(tmp_path, notes):
+    """Its old label is of its old text: the note is not skipped as one with nothing to do."""
+    write_defs(tmp_path, {"telegram": [], "groups": [], "notes": []})
+    label_job(tmp_path, notes).run()
+    later(write(notes, DIARY_PATH, DIARY + "The zorbel quay.\n"))
+    assert label_job(tmp_path, notes, Failing("zorbel")).run() is not None
+    work = sqlite3.connect(tmp_path / "state" / "work.db")
+    assert json.loads(work.execute("SELECT v FROM meta WHERE k = 'last_run'").fetchone()[0])["left"] == 1
+    m = FakeModel()
+    label_job(tmp_path, notes, m).run()
+    assert any("zorbel" in r["user"] for r in m.requests)
+    text = R.read_note(notes / DIARY_PATH)
+    assert published(tmp_path)[("unit", f"{DIARY_PATH}#0")].sha256 == C.sha256(unit(DIARY_PATH, 0, text).body)
+
+
+def test_a_renamed_note_is_a_change_for_the_quiet_check(tmp_path, notes):
+    write_defs(tmp_path, {"telegram": [], "groups": [], "notes": []})
+    label_job(tmp_path, notes).run()
+    assert label_job(tmp_path, notes).run() is None
+    (notes / DIARY_PATH).rename(notes / "Diary" / "renamed.md")
+    assert label_job(tmp_path, notes).run() is not None
+    assert ("unit", "Diary/renamed.md#0") in published(tmp_path)
+
+
 def test_no_vault_mounted_keeps_the_units_labels(tmp_path, notes):
     write_defs(tmp_path, {"telegram": [], "groups": [], "notes": []})
     ep = [{"key": "e1", "g": "tg_101", "text": "Talked about errands for the weekend", "at": "2026-11-01T10:00:00Z"}]
     label_job(tmp_path, notes, episodes=ep).run()
     units = {k for k in published(tmp_path) if k[0] == "unit"}
-    assert len(units) == 3 and ("episode", "e1") in published(tmp_path)
+    assert len(units) == 4 and ("episode", "e1") in published(tmp_path)
     label_job(tmp_path, notes, vault=False, episodes=ep).run(force=True)    # the pass drops what it did not see
     assert {k for k in published(tmp_path) if k[0] == "unit"} == units
 
@@ -468,13 +668,14 @@ def test_contour_seal_seals_the_units_of_a_separate_contour(setup, notes):  # no
     stats = s.run(delete=True)
     assert stats["sealed"] == 5 and stats["checked"] == 5
     rows = S.Reader(os.path.join(cdir, "sealed")).rows()
-    assert rows[("unit", f"{CHAT_PATH}#1")]["sha256"] == C.sha256(us[1].body)
-    assert rows[("unit", f"{CHAT_PATH}#1")]["state"] == "sealed"      # never deleted: the vault is not changed
-    assert ("unit", f"{CHAT_PATH}#0") not in rows
+    key = stored_key(CHAT_PATH, 1, CHAT)
+    assert rows[("unit", key)]["sha256"] == R.text_sha(us[1].text)
+    assert rows[("unit", key)]["state"] == "sealed"                   # never deleted: the vault is not changed
+    assert [k for k in rows if k[0] == "unit"] == [("unit", key)]
     raw = open(os.path.join(cdir, "sealed", "sealed.db"), "rb").read()
     assert b"vexlorn" not in raw
-    opened = setup["export"].open([(S.ref("unit", f"{CHAT_PATH}#1"), rows[("unit", f"{CHAT_PATH}#1")]["envelope"])])
-    doc = json.loads(opened[S.ref("unit", f"{CHAT_PATH}#1")])
+    opened = setup["export"].open([(S.ref("unit", key), rows[("unit", key)]["envelope"])])
+    doc = json.loads(opened[S.ref("unit", key)])
     assert doc["text"] == us[1].body and doc["path"] == CHAT_PATH and doc["unit"] == 1 and doc["kind"] == "unit"
     assert (notes / CHAT_PATH).read_text(encoding="utf-8") == CHAT
     assert s.run()["kept"] == 1                                          # the unit (the rest left the graph)
@@ -505,23 +706,100 @@ def _unit_label(cdir, key, text, contour):
     con.close()
 
 
-def test_a_sealed_unit_whose_text_is_gone_is_released_once_its_number_is_labelled_open(setup, notes):  # noqa: F811
+def _label_note(cdir, path, text, contours):
+    for u in R.note_units(path, text):
+        _unit_label(cdir, f"{path}#{u.n}", u.body, contours[u.n])
+
+
+@pytest.fixture
+def sealer(setup, notes):  # noqa: F811
+    """contour-seal over the notes, the chat's second day sealed."""
     from test_contour_seal import H, W
-    cdir, key = setup["cdir"], f"{CHAT_PATH}#1"
-    _unit_label(cdir, key, R.note_units(CHAT_PATH, CHAT)[1].body, H)
+    cdir = setup["cdir"]
+    _label_note(cdir, CHAT_PATH, CHAT, {0: W, 1: H, R.TOP: W})
     s = contour_seal.Sealer(cdir, setup["graph"], setup["seal"], vault=str(notes))
     s.run()
-    units = lambda: {k for k in S.Reader(os.path.join(cdir, "sealed")).rows() if k[0] == "unit"}   # noqa: E731
-    assert units() == {("unit", key)}
+    s.cdir = cdir
+    s.units = lambda: {k[1]: r["contours"] for k, r in S.Reader(os.path.join(cdir, "sealed")).rows().items() if k[0] == "unit"}
+    assert s.units() == {stored_key(CHAT_PATH, 1, CHAT): [H]}
+    return s
+
+
+def test_a_sealed_unit_whose_text_is_gone_is_released_once_its_whole_note_is_labelled(sealer, setup, notes):  # noqa: F811
+    from test_contour_seal import W
+    was = sealer.units()
     # the owner rewrote that day: its sealed text is in no unit now, and the labeller has not seen the new one
     changed = CHAT.replace("The vexlorn scan results came back, call me.", "Lunch on the pier?")
     write(notes, CHAT_PATH, changed)
-    assert s.run()["released"] == 0 and units() == {("unit", key)}
-    assert contour_seal.Sealer(cdir, setup["graph"], setup["seal"], vault=str(notes / "none")).run()["released"] == 0
-    _unit_label(cdir, key, R.note_units(CHAT_PATH, CHAT)[1].body, W)   # the old text open: says nothing of the new
-    assert s.run()["released"] == 0 and units() == {("unit", key)}
-    _unit_label(cdir, key, R.note_units(CHAT_PATH, changed)[1].body, W)        # labelled: open
-    assert s.run()["released"] == 1 and units() == set()
+    assert sealer.run()["released"] == 0 and sealer.units() == was
+    gone = contour_seal.Sealer(sealer.cdir, setup["graph"], setup["seal"], vault=str(notes / "none"))
+    assert gone.run()["released"] == 0 and sealer.units() == was
+    _label_note(sealer.cdir, CHAT_PATH, changed, {0: W, 1: W, R.TOP: W})
+    assert sealer.run()["released"] == 1 and sealer.units() == {}
+
+
+def test_sealing_a_new_unit_keeps_the_seal_of_the_one_that_had_its_number(sealer, notes):
+    """A day put before it: the sealed day is number 2 now, not labelled there yet, and number 1 is separate too."""
+    from test_contour_seal import H, W
+    grown = CHAT.replace("**2026-03-02 09:00", "**2026-03-01 23:00 · Ada Sample**\nOne more.\n\n**2026-03-02 09:00", 1)
+    grown = grown.replace("**2026-03-01 10:00", "**2026-02-27 08:00 · Ada Sample**\nEarly.\n\n**2026-03-01 10:00", 1)
+    write(notes, CHAT_PATH, grown)
+    assert "vexlorn" in unit(CHAT_PATH, 2, grown).text
+    _unit_label(sealer.cdir, f"{CHAT_PATH}#0", unit(CHAT_PATH, 0, grown).body, W)
+    _unit_label(sealer.cdir, f"{CHAT_PATH}#1", unit(CHAT_PATH, 1, grown).body, H)
+    assert sealer.run()["sealed"] == 1
+    assert set(sealer.units()) == {stored_key(CHAT_PATH, 1, grown), stored_key(CHAT_PATH, 2, grown)}
+    w = SC.Gate(os.path.join(sealer.cdir, "sealed"), None).units()
+    assert "vexlorn" not in VS.View(str(notes), lambda: w).read(notes / CHAT_PATH)
+
+
+def test_a_sealed_text_moved_to_another_note_stays_sealed_there(sealer, notes):
+    """Cut from the chat and pasted into a note, under whatever label it gets there; the chat is then served again."""
+    from test_contour_seal import H, W
+    moved = unit(CHAT_PATH, 1, CHAT).text
+    rest = CHAT.replace(moved, "")
+    write(notes, CHAT_PATH, rest)
+    to = "Notes/Clip.md"
+    write(notes, to, moved + "\n")
+    assert sealer.run()["released"] == 0                                # the chat is not labelled as it is now
+    _label_note(sealer.cdir, CHAT_PATH, rest, {0: W, R.TOP: W})
+    _label_note(sealer.cdir, to, moved, {0: W})                         # the labeller is of another mind this time
+    stats = sealer.run()
+    assert stats["released"] == 1 and stats["sealed"] == stats["checked"] == 1
+    assert sealer.units() == {stored_key(to, 0, moved): [H]}
+    assert sealer.run()["sealed"] == 0 and set(sealer.units()) == {stored_key(to, 0, moved)}
+    w = SC.Gate(os.path.join(sealer.cdir, "sealed"), None).units()
+    v = VS.View(str(notes), lambda: w)
+    assert v.read(notes / to).strip() == "" and "brindle ferry" in v.read(notes / CHAT_PATH)
+
+
+def test_a_note_that_is_gone_keeps_its_sealed_units_unless_their_text_is_elsewhere(sealer, notes):
+    was = sealer.units()
+    (notes / CHAT_PATH).unlink()
+    assert sealer.run()["released"] == 0 and sealer.units() == was
+    to = "Telegram/Ada Renamed/Ada Renamed.md"
+    write(notes, to, CHAT)
+    assert sealer.run()["released"] == 1 and set(sealer.units()) == {stored_key(to, 1, CHAT)}
+
+
+def test_nothing_is_released_while_a_note_cannot_be_read(sealer, notes, monkeypatch):
+    from test_contour_seal import W
+    changed = CHAT.replace("The vexlorn scan results came back, call me.", "Lunch on the pier?")
+    write(notes, CHAT_PATH, changed)
+    _label_note(sealer.cdir, CHAT_PATH, changed, {0: W, 1: W, R.TOP: W})
+    real = contour_seal.note_units
+    monkeypatch.setattr(contour_seal, "note_units", lambda v, p: None if p == DIARY_PATH else real(v, p))
+    assert sealer.run()["released"] == 0 and sealer.units()
+
+
+def test_the_owners_review_counts_no_unit(tmp_path, notes):
+    """He can read and correct facts and conversations there; a unit would be an item he never sees."""
+    import circles_api
+    write_defs(tmp_path, {"telegram": [], "groups": [], "notes": []})
+    label_job(tmp_path, notes, episodes=[{"key": "e1", "g": "tg_101", "text": "Errands", "at": "2026-11-01T10:00:00Z"}]).run()
+    assert any(k[0] == "unit" for k in published(tmp_path))
+    api = circles_api.CirclesApi(str(tmp_path / "circles"), None)
+    assert set(api.rows()) == {("episode", "e1")}
 
 
 def test_units_are_read_from_the_vault_only():
