@@ -10,6 +10,7 @@ import threading
 import pytest
 
 import assertion as AS
+import compkey
 import core as CORE
 import core_decide as D
 import core_sched as S
@@ -197,6 +198,32 @@ def test_a_phone_whose_clock_runs_ahead_is_still_read(kit, early, taken):
     signed = kit.client(o["ask"], {"kind": "assertion", "asker": kit.asker, "assertion": o["assertion"], "cred_pub": kit.cred_pub})
     who = {"asker": kit.asker, "cred_sha256": AS.cred_sha256(kit.cred_pub)}
     assert kit.desk._parse_ok(signed, r["ask_sha256"], o["ask"], who, signed["obj"]["at"] + early) is taken
+
+
+@pytest.mark.parametrize("behind,taken", [(4, True), (6, False)])
+def test_a_peers_question_takes_no_reading_from_before_it(kit, behind, taken):
+    """The proxy's own reading of this very frame, all of it right but its time, as from a clock that is behind: more
+    than 5 minutes before the frame's time (whole minutes, not ms) it is refused, and the ask is read again."""
+    peer = Peer()
+    f = peer.frame(bind(kit, peer), at=NOW // MIN + 1)
+    kit.clock.t, given = f["at"] * MIN, []
+
+    def early(ask, signature):
+        obj = {**kit.client(ask, signature)["obj"], "at": f["at"] * MIN - behind * MIN}
+        given.append(compkey.sign_obj(kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", obj))
+        return given[-1]
+    kit.desk.llm = early
+    PeerCtx(kit.desk).inbound_peer(f["id"], peer.fp, GROUP, f, kit.clock(), peer.pub)
+    kit.desk.process_pending()
+    assert len(given) == 1 and given[0]["obj"]["ask_sha256"] == P.dhash(f)
+    if taken:
+        assert kit.desk.read_open(f["id"])["parse"] == given[0]
+        return
+    assert kit.desk.read_open(f["id"])["parse"] is None and reason(kit, f["id"]) == "unread"
+    later = {**given[0]["obj"], "at": f["at"] * MIN + 2 * MIN}
+    kit.desk.llm = lambda *_: compkey.sign_obj(kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", later)
+    kit.clock.t += 2 * MIN
+    assert kit.desk.read_again() and kit.desk.read_open(f["id"])["parse"]["obj"] == later
 
 
 def test_a_preview_takes_no_reading_from_before_it(kit):
