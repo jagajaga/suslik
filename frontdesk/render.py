@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
+import glob
 import json
 import os
 import re
@@ -53,7 +54,7 @@ class RenderError(ValueError):
 @functools.lru_cache(maxsize=32)
 def languages() -> list[str]:
     """The languages there is a pack for, in order."""
-    return sorted(n[:-5] for n in os.listdir(os.path.join(HERE, "lang")) if re.fullmatch(r"[a-z]{2,3}\.json", n))
+    return sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(HERE, "lang", "*.json")))
 
 
 def pack(lang: str) -> dict:
