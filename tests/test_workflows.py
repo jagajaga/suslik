@@ -692,6 +692,33 @@ def test_the_harness_job_keeps_chromium_in_its_own_temp_directory():
             assert s.get("env", {}).get("PLAYWRIGHT_BROWSERS_PATH") == own, s.get("name")
 
 
+def test_the_offline_browser_has_only_its_own_loopback_and_the_jobs_tools():
+    import json
+    with open(os.path.join(ROOT, "scripts", "ci-offline-browser.sh"), encoding="utf-8") as f:
+        text = f.read()
+    run = text[text.index("exec docker run "):]
+    assert "--rm --init" in run and " --network none " in run and run.rstrip().endswith('"$PLAYWRIGHT_IMAGE" "$@"')
+    assert "--cgroup-parent ghr-browsers.slice --cpus 4 " in run and '--user "$(id -u):$(id -g)"' in run
+    assert "-e E2E_REQUIRE_BROWSER=1 " in run and "-e SUSLIK_TEST_RETRIES " in run        # no browser: a failure, not a skip
+    # the tests' own Playwright (npm ci'd on the box, mounted) is the image's version, in every workflow the same image
+    version = re.search(r"playwright:v([\d.]+)-", _load("test.yml")["env"]["PLAYWRIGHT_IMAGE"]).group(1)
+    with open(os.path.join(ROOT, "tests", "setup-e2e", "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["dependencies"]["@playwright/test"] == version
+
+
+# Chromium on the box dropped its waiting requests, localhost's too, whenever another job's container came or went
+# (net::ERR_NETWORK_CHANGED): a page of these tests never loaded in runs 50034485586 and 50044724155.
+def test_the_asker_pages_browser_tests_run_with_no_network_but_their_own():
+    steps = _load("test.yml")["jobs"]["harness"]["steps"]
+    runs = [s for s in steps if "tests/asker-page/" in s.get("run", "")]
+    assert [s["name"] for s in runs] == ["node --test tests/asker-page"]
+    assert runs[0]["run"] == (
+        'ASKER_PYTHON="$RUNNER_TEMP/venv/bin/python" scripts/ci-offline-browser.sh '
+        '"asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \\\n'
+        "  node --test --test-concurrency=8 tests/asker-page/*.test.mjs\n")
+    assert runs[0]["env"] == {"ASKER_SHOTS": "${{ runner.temp }}/asker-shots"} and runs[0]["timeout-minutes"] == 5
+
+
 def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():
     wf = _load("setup-e2e.yml")
     job = wf["jobs"]["e2e"]
@@ -1214,6 +1241,23 @@ def test_federation_runs_its_three_parts_through_scripts_dev_capped_and_cleans_u
     with open(os.path.join(ROOT, "tests", "federation_kat.sh"), encoding="utf-8") as f:
         kat = f.read()
     assert '--name "$name"' in kat and 'name="federation-kat-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}"' in kat
+
+
+def test_the_two_susliks_run_on_images_a_registry_has(monkeypatch):
+    """The e2e pulls Caddy and Python. A service the stack builds itself has a name only that machine knows
+    (public-edge, since it carries the rate limiter): the test starts from the same stock Caddy, by digest."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    path = os.path.join(ROOT, "tests", "federation-e2e", "run.py")
+    spec = importlib.util.spec_from_file_location("federation_e2e_run", path)
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    caddy, py = run.pinned_images()
+    assert re.fullmatch(r"caddy:[0-9.]+@sha256:[0-9a-f]{64}", caddy) and re.fullmatch(r"python:3\.12[^@]*@sha256:[0-9a-f]{64}", py)
+    with open(os.path.join(ROOT, "stack", "public-edge", "Dockerfile"), encoding="utf-8") as f:
+        assert [line.split()[1] for line in f if line.startswith("FROM ")][-1] == caddy
+    for ref in ("mybot/public-edge:latest", "caddy:2", "", None, caddy[:-1]):
+        with pytest.raises(SystemExit, match="not an image pinned by digest"):
+            run.pinned(ref, "a test")
 
 
 # Artifact names are one namespace per run, and a run of test.yml holds every workflow it calls (setup.yml uploads its

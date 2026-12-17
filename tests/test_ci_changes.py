@@ -378,7 +378,7 @@ def test_the_setup_e2e_harness_runs_setup():
 def test_the_harness_tests_run_for_the_harness_and_what_it_reads():
     for f in ("tests/setup-e2e/lib/page.mjs", "setup/src/app.js", "scripts/release-assets.sh", "suslik/package.json",
               ".github/workflows/test.yml", "tests/asker-page/page.test.mjs", "stack/public/asker/app.js",
-              "frontdesk/gate.py"):
+              "frontdesk/gate.py", "scripts/ci-offline-browser.sh"):
         assert plan(f)["harness"], f
     for f in ("scripts/installer.py", "suslik/src/server.js", "docs/INSTALL.md"):
         assert not plan(f)["harness"], f

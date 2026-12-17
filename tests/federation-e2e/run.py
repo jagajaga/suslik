@@ -92,16 +92,25 @@ def sh(*cmd: str, env=None, capture=False, check_rc=True, timeout=None) -> subpr
     return r
 
 
+def pinned(ref: str, where: str) -> str:
+    """An image this test pulls: always by digest. A name without one is an image built here, which no registry has."""
+    if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", ref or ""):
+        raise SystemExit(f"tests/federation-e2e: {where} gives {ref!r}, not an image pinned by digest: it cannot be pulled")
+    return ref
+
+
 def pinned_images() -> tuple[str, str]:
-    """Caddy as the stack pins it (public-edge), Python as scripts/dev pins its 3.12 image."""
+    """Stock Caddy as public-edge's own image starts from it (the rate limiter built on top is not needed here),
+    Python as scripts/dev pins its 3.12 image."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("pins_for_federation_e2e", os.path.join(ROOT, "scripts", "pins.py"))
     pins = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pins)
-    caddy = pins.compose_image("public-edge")
+    edge = os.path.join("stack", "public-edge", "Dockerfile")
     with open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8") as f:
-        py = re.search(r'^PY312_IMAGE="([^"]+@sha256:[0-9a-f]{64})"$', f.read(), re.M).group(1)
-    return caddy, py
+        py = re.search(r'^PY312_IMAGE="([^"]+)"$', f.read(), re.M)
+    return pinned(pins.dockerfile_images(ROOT, edge)[-1][0], f"the last FROM of {edge}"), \
+        pinned(py and py.group(1), "PY312_IMAGE in scripts/dev")
 
 
 class Stack:

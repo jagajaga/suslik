@@ -324,10 +324,17 @@ jobs:
       - name: node --test tests/asker-page
         timeout-minutes: 5
         env:
-          E2E_REQUIRE_BROWSER: "1"
-          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
           ASKER_SHOTS: ${{ runner.temp }}/asker-shots
-        run: ASKER_PYTHON="$RUNNER_TEMP/venv/bin/python" node --test tests/asker-page/*.test.mjs
+        # In the Playwright image with no network but its own loopback: on the box itself Chromium dropped requests
+        # whenever another job's container came or went, and a page never loaded (scripts/ci-offline-browser.sh). Eight
+        # files at a time: node would take three on the container's 4 cores, and the tests mostly wait.
+        run: |
+          ASKER_PYTHON="$RUNNER_TEMP/venv/bin/python" scripts/ci-offline-browser.sh "asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            node --test --test-concurrency=8 tests/asker-page/*.test.mjs
+      - name: Remove the asker page's container however the job ended
+        if: always()
+        timeout-minutes: 4
+        run: scripts/ci-containers.sh remove-own "asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Save the Playwright browser cache (main only; pull requests read main's)
         if: github.event_name != 'pull_request' && steps.cache-restore-the-playwright-browser.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
