@@ -12,9 +12,9 @@ A change is checked three times, each tier slower and wider than the one before:
    (before there is one, the branch it was made from: the branch it tracks, else the nearer of
    `origin/main` and `origin/experimental`), uncommitted edits included, asks CI's planner
    (`scripts/ci-changes.py`) what they touch, and runs only what can see them: ruff, the
-   vocabulary, pins, docs and workflows checks, gitleaks on the branch's commits, the pytest
-   files and node tests that name or import a changed file, and the tests that walk the whole
-   tree, within a time budget. It needs Python and node, never Docker. The first line is the
+   vocabulary, pins, docs and workflows checks, the language pack's test, gitleaks on the
+   branch's commits, the pytest files and node tests that name or import a changed file, and the
+   tests that walk the whole tree, within a time budget. It needs Python and node, never Docker. The first line is the
    verdict, then each failing test with its first error lines; the full log is in
    `.git/.../ci-local/last.log`. The pre-push hook runs it: `scripts/ci-local --install-hook`
    once per clone (all its worktrees share the hook; the hook that was there keeps running
@@ -113,7 +113,7 @@ so the jobs share it by these rules:
   too, whenever a network interface it sees comes or goes (`net::ERR_NETWORK_CHANGED`), and every
   container another job starts or stops does that. A job runs its browser in the Playwright image;
   tests that need no network run through `scripts/ci-offline-browser.sh`, with only their own
-  loopback.
+  loopback and `/tmp` in memory (the box's disk is shared, and its syncs are slow under load).
 - **Slots** (`scripts/ci-slot.sh`): two browser runs at a time (`setup-browsers`: a setup suite or
   the setup page's e2e harness), three heavy builds (`build`: the go tools, the install test, each
   image build), three Android emulators. A waiter of a lower rank goes first: main's and a release's
