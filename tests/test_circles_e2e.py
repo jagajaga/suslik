@@ -143,13 +143,20 @@ class Front:
         # the gate starts without marks (a first start): nothing leaves until the owner signs the heads it holds
         assert not self.gate.view().marks_ok
         self.calendar_setup()
+        # each signer starts without marks too, and takes the chains only from a heads.accept signed after its first run
+        import reader as RD
+        with pytest.raises(RD.NotReady, match="a mark is missing"):
+            self.release_store()                                              # the day signer's first run
+        with pytest.raises(RD.NotReady, match="a mark is missing"):
+            EX.run(self.kit.dir, NoGraph(), self.now_ms, os.path.join(self.state, "desk-export"))
         self.accept_heads()
 
     def accept_heads(self):
+        # the clock itself moves on: desk-core refuses a later change dated before its newest heads.accept
+        self.at(self.now_ms + 1)
         st = self.kit.owner.state()
         self.change(("release", "heads.accept", "heads.accept", {"heads": dict(st.heads),
-                                                          "seqs": {c: st.seq(c) for c in P.CHAINS}}),
-                    ts=self.now_ms + 1)
+                                                          "seqs": {c: st.seq(c) for c in P.CHAINS}}))
         self.gate._view.sig = ()
         assert self.gate.view().marks_ok
 
@@ -180,6 +187,14 @@ class Front:
                       {"v": 1, "at": now, "owner": ["alex"], "others": [], "merged": {}})
         DS.run(self.kit.dir, now, state_dir=os.path.join(self.state, "day-signer"))
         EX.run(self.kit.dir, NoGraph(), now, os.path.join(self.state, "desk-export"))
+
+    def release_tick(self):
+        """The release moment in the three loops: desk-core binds its automatic answers, the day signer co-signs each
+        at its next poll, and desk-core's next tick hands them on."""
+        S.tick(self.desk)
+        assert DS.cosign(self.kit.dir, self.now_ms, state_dir=os.path.join(self.state, "day-signer")) == {
+            "signed": 1, "refused": {}, "expired": 0}
+        S.tick(self.desk)
 
     def calendar_setup(self):
         """What the day signer needs from the owner before it writes a row: his home zone, a classified calendar,
@@ -268,19 +283,19 @@ class Front:
         return doc
 
 
-def page_verdict(front: Front, item: dict, tmp) -> str | None:
+def page_verdict(front: Front, item: dict, ask: dict, tmp) -> str | None:
     """The asker page's own check (lib.js) of a delivered answer, under node: "" when it verifies. None without node."""
     node = shutil.which("node")
     if not node:
         return None
     data = tmp / "page-check.json"
-    data.write_text(json.dumps({"approvers": front.approvers(), "item": item, "asker": ASKER}))
+    data.write_text(json.dumps({"approvers": front.approvers(), "item": item, "ask": ask, "asker": ASKER}))
     lib = os.path.join(ROOT, "stack", "public", "asker", "lib.js")
     script = (f"import * as L from {json.dumps('file://' + lib)};"
               "import {readFileSync} from 'node:fs';"
               f"const d = JSON.parse(readFileSync({json.dumps(str(data))}, 'utf8'));"
               "const chain = await L.replayApprovers(L.unb64u(d.approvers.genesis), d.approvers.records || []);"
-              "const a = d.item.answer, o = {chain, askId: d.item.id, askSha256: d.item.ask_sha256, asker: d.asker};"
+              "const a = d.item.answer, o = {chain, askId: d.item.id, askSha256: d.item.ask_sha256, ask: d.ask, asker: d.asker};"
               "const why = a.auto === true ? await L.verifyAuto(a, o) : await L.verifyAnswer(a, o);"
               "process.stdout.write(JSON.stringify(why));")
     r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
@@ -324,7 +339,7 @@ def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     assert item["state"] == "answered" and item["answer"]["leaf"]["t"] == "decision.page"
     assert item["answer"]["body"]["text"] == card["body"]["text"]
     assert item["ask_sha256"] == P.ask_sha256(ask)
-    verdict = page_verdict(front, item, tmp_path)
+    verdict = page_verdict(front, item, ask, tmp_path)
     assert verdict == "" if shutil.which("node") else verdict is None, verdict
 
 
@@ -436,14 +451,17 @@ def test_an_automatic_answer_leaves_at_the_release_moment_and_the_page_labels_it
     moment = _next_release_moment(front)
     front.at(moment + 30_000)                              # desk-core's clock passes the release moment
     front.release_store()                                  # the day signer's rows, fresh at that hour
-    S.tick(front.desk)
+    front.release_tick()
     front.gate_round()
+    out = moment + 60_000                                  # composed 30 s past the moment: the next whole minute
+    front.at(out)
+    front.gate.tick()
     row = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
     assert row[0] == 1, "the gate refused the automatic answer (see its log)"
-    assert row[1] * 1000 == moment                         # the release moment itself, not a slot
+    assert row[1] * 1000 == out                            # the release moment itself, not a slot
     item = front.page_asks()[ask_id]
-    assert item["state"] == "answered" and item["answer"]["auto"] is True and item["answered_at"] == moment
-    verdict = page_verdict(front, item, tmp_path)
+    assert item["state"] == "answered" and item["answer"]["auto"] is True and item["answered_at"] == out
+    verdict = page_verdict(front, item, ask, tmp_path)
     assert verdict == "" if shutil.which("node") else verdict is None, verdict
 
 
@@ -462,7 +480,7 @@ def test_switched_off_on_the_direct_path_the_automatic_answer_is_refused_and_loo
     moment = _next_release_moment(front)
     front.at(moment + 30_000)
     front.release_store()
-    S.tick(front.desk)
+    front.release_tick()
     # ... and switches the other off on the direct path, after desk-core composed it and before the gate takes it
     sent = [json.loads(r["item"]) for r in front.desk.db.q("SELECT item FROM outbound")]
     assert any(i["type"] == "auto" and i["ask"] == auto_id for i in sent), "desk-core composed no automatic answer"
