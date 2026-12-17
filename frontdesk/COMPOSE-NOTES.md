@@ -153,7 +153,7 @@ required or default, and the key files it reads); the env rows below are that ta
 | networks | `desk` (the gateway calls it), `desk-core` (desk-gate calls it), `desk-llm` (it calls desk-llm); phase 4: `federation` |
 | env | `CIRCLES_DIR=/circles`, `DESK_LISTEN=<its address on desk>:8790`, `DESK_GATE_LISTEN=<its address on desk-core>:8793` (each its own interface address: unset or a wildcard address stops it), `DESK_LLM_URL=http://desk-llm:8791`, `ASKER_HOST` (the asker site's name, the passkeys' RP ID), `ASK_TTL_DAYS=7`, `AUDIT_DAYS=365`; phase 4: `FRONTDESK_PEERS=peers` |
 | read-only | `C/anchor`, `C/pub`, `C/marks`, `C/days`, `C/release`, `C/release-head`, `C/digest`, `C/check-out`, `C/enrol` (the pending component, `enrol/component.json`) |
-| read-write | `C/log` (it is the logs' only writer), `C/desk` (circles.db, the sealed audit and its signed head, `heads.json`, `recovery/`; phase 4 `peers.db`), `C/desk-open` (open asks' clear text and cards: tmpfs-like, never backed up), `C/check-in`, `C/keys/desk-core`, `C/pub/desk-core` |
+| read-write | `C/log` (it is the logs' only writer), `C/desk` (circles.db, the sealed audit and its signed head, `heads.json`, `recovery/`; phase 4 `peers.db`), `C/devices` (the devices' key-agreement keys and the wrapped audit keys, PROTOCOL.md §14; no other service mounts it; backed up), `C/desk-open` (open asks' clear text and cards: tmpfs-like, never backed up), `C/check-in`, `C/keys/desk-core`, `C/pub/desk-core` |
 | bearers | `C/keys/suslik-gateway-desk-core/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/desk-core.bearer`), `C/keys/desk-gate-desk-core/bearer`, `C/keys/desk-core-desk-llm/bearer` |
 | healthcheck | `python core.py --check`: exit 0 when every listener it has answers HTTP (401 without the bearer is enough), 1 when one does not; it starts nothing |
 | limits | 256 MB, 1 CPU, 64 processes |
@@ -200,3 +200,4 @@ missing. Component keys are made by each component on its first start (`compkey.
 Runs `python3 frontdesk/genesis.py login` in suslik-connect's image (`stack run --rm --no-deps suslik-connect`, with
 `CIRCLES_DIR=$DATA_DIR/circles`). suslik-connect's `GET/POST /v1/logins/circles` reads `SETUP_ORIGIN` from
 `config/instance.env` (written by `scripts/setup_boot.py`): on `cloud` and `mac` it writes `anchor/` itself, once.
+Either way the genesis devices' key-agreement keys go to `devices/` first (PROTOCOL.md §14).

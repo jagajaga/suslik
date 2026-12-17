@@ -993,7 +993,9 @@ reads come from the cache).
   owner's language from the same values, never a translation), `label.machineTranslation` (desk-llm's translation of
   a question in a language the owner does not read, shown only inside the "someone else's words" component),
   `line.asks` ("{n} waiting for you"), `line.asks.none` (no questions yet) and `line.asks.allClear` (all answered),
-  `empty.calendars` and `empty.trips` (what Settings shows for an empty list). In Settings the server fills each
+  `empty.calendars` and `empty.trips` (what Settings shows for an empty list), and for the owner's own text that can't go
+  as typed: `body.url`, `body.long`, `body.char` ("This text has a character that can't be sent: {char}") and
+  `body.proposed` (the text as canonical.py writes it is shown for approval). In Settings the server fills each
   calendar's, trip's and the asker address's line from these words: `calendar.mine`, `calendar.shared`,
   `calendar.not_mine` or `isThisYourCalendar`,
   `line.trip.confirmed`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.

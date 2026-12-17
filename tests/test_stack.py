@@ -1963,7 +1963,8 @@ DESK_MOUNT_SOURCES = {
                   "C/release-head": RO, "C/days-head": RO, "C/pub": RO, "C/pub/desk-gate": RW, "C/keys/desk-gate": RW,
                   "C/keys/desk-gate-desk-core": RO, "C/keys/desk-gate-desk-egress": RO, "C/marks/desk-gate": RW,
                   "C/queue": RW},
-    "desk-core": {"C/anchor": RO, "C/log": RW, "C/desk": RW, "C/desk-open": RW, "C/check-in": RW, "C/check-out": RO,
+    "desk-core": {"C/anchor": RO, "C/log": RW, "C/desk": RW, "C/devices": RW, "C/desk-open": RW, "C/check-in": RW,
+                  "C/check-out": RO,
                   "C/release": RO, "C/release-head": RO, "C/days": RO, "C/days-head": RO, "C/digest": RO,
                   "C/marks": RO, "C/pub": RO, "C/pub/desk-core": RW, "C/keys/desk-core": RW,
                   "C/keys/suslik-gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO,
@@ -2166,8 +2167,8 @@ def test_the_frontdesk_services_get_the_code_their_modules_reach_outside_frontde
 
 def test_desk_gate_mounts_no_store_of_owner_data():
     targets = [m.split(":")[1] for m in _mounts("desk-gate")]
-    for never in ("/circles/core", "/circles/desk", "/circles/desk-open", "/circles/release", "/circles/days",
-                  "/circles/log/changes", "/circles/log/content", "/circles/log", "/circles/check-in",
+    for never in ("/circles/core", "/circles/desk", "/circles/devices", "/circles/desk-open", "/circles/release",
+                  "/circles/days", "/circles/log/changes", "/circles/log/content", "/circles/log", "/circles/check-in",
                   "/circles/check-out", "/circles/calendar", "/circles/labels"):
         assert never not in targets, never
     assert all(m.endswith(":ro") for m in _mounts("desk-gate") if "/log/" in m or "/anchor" in m)
@@ -2316,7 +2317,7 @@ def test_no_new_service_writes_the_anchor_and_every_front_desk_directory_has_one
                 writers.setdefault(src.split("/circles/", 1)[1], set()).add(name)
     assert not any(k == "anchor" or k.startswith("anchor/") for k in writers)
     assert all(len(w) == 1 for w in writers.values()), writers
-    assert writers["log"] == {"desk-core"} and writers["queue"] == {"desk-gate"}
+    assert writers["log"] == writers["devices"] == {"desk-core"} and writers["queue"] == {"desk-gate"}
     assert writers["release"] == {"desk-export"} and writers["days"] == {"day-signer"}
     assert writers["check-out"] == {"draft-check"} and writers["check-in"] == {"desk-core"}
 
