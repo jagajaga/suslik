@@ -6,11 +6,13 @@ says why on its card. On the desks of tests/test_circles_e2e.py; invented names,
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import core_decide as D  # noqa: E402
 import draftcheck as DC  # noqa: E402
 import proto as P  # noqa: E402
 import render as R  # noqa: E402
@@ -24,6 +26,13 @@ STATEMENT = "I mostly read sailing novels."
 OTHERS = ("My coffee is always black.", "I cycle to the harbour.", "I learn the cello.", "Mondays are for pottery.")
 MAY = {"availability": "free_busy_day", "whereabouts": "city", "plans": "free_busy_travel_day",
        "meeting_request": "free_busy_day", "recommendation": "quotable", "preference": "quotable", "status": "quotable"}
+
+
+# an event he has not looked at yet: the day signer flags its day
+NEW = {"account": "personal", "calendar_id": CALENDAR, "id": "ev-new", "uid": "ev-new",
+       "start": "2027-01-21T08:00:00Z", "end": "2027-01-21T18:00:00Z", "all_day": False, "status": "confirmed",
+       "organizer_self": True, "event_type": "default", "transparency": "opaque", "self_response": "accepted",
+       "updated": "1", "assistant": False, "others": 0, "summary": "Invented event", "location": "", "time_zone": "UTC"}
 
 
 @pytest.fixture
@@ -130,6 +139,21 @@ def test_one_answer_tells_free_days_and_places(desks, tmp_path):
     assert arrives(f, tmp_path, ask_id, ask, f.kit.decision_leaves(ask_id))["text"] == card["body"]["text"]
 
 
+@pytest.mark.parametrize("intent", ["availability", "whereabouts"])
+def test_an_answer_about_a_flagged_day_goes_only_signed_alone_with_its_flag(desks, tmp_path, intent):
+    """His calendar changed on a day since he last looked: the day signer flags it, for places as for free days. The
+    card says to check it on its own; signed like any other it is refused, with the flag line signed it arrives."""
+    f = desks
+    f.events = [NEW]
+    ask_id, ask = asked(f, "What about the 21st?", part(intent))
+    card, _ = f.kit.card(ask_id)
+    assert card["flag"]["obj"]["flag"] is True and card["ready_reason"] == "blocking" and card["body"]
+    (s, out), _ = f.kit.decide(f.kit.decision_leaves(ask_id), ts=f.now_ms)
+    assert (out["results"][0]["state"], out["results"][0]["code"]) == ("refused", "flagged"), out
+    leaves = f.kit.decision_leaves(ask_id, extra={"flagged": True})
+    assert arrives(f, tmp_path, ask_id, ask, leaves)["text"] == card["body"]["text"]
+
+
 @pytest.mark.parametrize("intent", [i for i in R.INTENTS if i not in (*R.QUOTE_INTENTS, "other")])
 def test_days_past_the_calendar_are_never_told_and_the_card_says_why(desks, tmp_path, intent):
     """The calendar Suslik can see ends on 21 February. A question that goes past that day gets no draft, not even for
@@ -144,3 +168,77 @@ def test_days_past_the_calendar_are_never_told_and_the_card_says_why(desks, tmp_
     assert card["ready_reason"] == "no_draft" and card["flag"] is None
     body = arrives(f, tmp_path, ask_id, ask, own_words(f, ask_id, "I will tell you on the phone."))
     assert body["text"] == "I will tell you on the phone."
+
+
+def test_a_part_left_out_goes_with_the_statement_of_the_whole_card(desks, tmp_path):
+    """He sends only the free days of an answer that would also tell where he is: the statement stays the card's, over
+    more days than the answer tells, and that covers it."""
+    f = desks
+    ask_id, ask = asked(f, "Is Alex free then, and where?", part("availability"),
+                        part("whereabouts", range={"from": "2027-01-22", "to": "2027-01-25"}))
+    card, _ = f.kit.card(ask_id)
+    desk, r = f.desk, f.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id)
+    mat, only = D.material(desk, r, desk.read_open(ask_id), card), [{"n": 0}]
+    b = desk.render_body(mat["parse"], only, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"], mat["rel"], r)
+    assert b["text"] != card["body"]["text"] and card["flag"]["obj"]["to"] == "2027-01-25"
+    leaves = f.kit.decision_leaves(ask_id, body_text=b["text"], preview_text=b["preview"], extra={"parts": only})
+    assert arrives(f, tmp_path, ask_id, ask, leaves)["text"] == b["text"]
+
+
+@pytest.mark.parametrize("intent", ["availability", "whereabouts"])
+def test_a_flag_that_comes_after_he_signed_brings_the_card_back(desks, tmp_path, intent):
+    """He signed a card with no flag line. Before desk-gate fetches the answer his calendar changes on a day it tells,
+    and the day signer says so: nothing leaves, and the ask is in front of him again, with the line. Signed alone with
+    it, it arrives."""
+    f = desks
+    ask_id, ask = asked(f, "What about the 21st?", part(intent))
+    card, _ = f.kit.card(ask_id)
+    assert card["flag"]["obj"]["flag"] is False and card["ready_reason"] != "blocking"
+    queued(f, f.kit.decision_leaves(ask_id))
+    f.events = [NEW]
+    f.release_store()
+    f.gate.poll_outbound(wait_s=0)
+    assert f.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,)) == (0,)
+    f.gate_round()
+    card, _ = f.kit.card(ask_id)
+    assert f.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
+    assert card["flag"]["obj"]["flag"] is True and card["ready_reason"] == "blocking"
+    leaves = f.kit.decision_leaves(ask_id, extra={"flagged": True})
+    assert arrives(f, tmp_path, ask_id, ask, leaves)["text"] == card["body"]["text"]
+
+
+@pytest.mark.parametrize("flagged", [False, True], ids=["no statement", "flagged"])
+@pytest.mark.parametrize("way", ["own words", "polite no"])
+def test_his_own_words_and_the_polite_no_never_wait_for_a_flag(desks, tmp_path, way, flagged):
+    """A question about days, and the day signer has said nothing about them, or has flagged one: the draft cannot go,
+    what he writes himself and the polite no can. They tell nothing of his calendar."""
+    f = desks
+    f.events = [NEW] if flagged else []
+    ask_id, ask = asked(f, "What about the 21st?", part("availability"))
+    if not flagged:
+        shutil.rmtree(os.path.join(f.kit.dir, "days", "flags"))
+        f.desk.draft_and_sign(ask_id)
+    card, _ = f.kit.card(ask_id)
+    assert (card["flag"] is not None) == flagged
+    (s, out), _ = f.kit.decide(f.kit.decision_leaves(ask_id), ts=f.now_ms)
+    assert out["results"][0]["state"] == ("refused" if flagged else "changed"), out
+    if way == "own words":
+        leaves, text = own_words(f, ask_id, "I will tell you on the phone."), "I will tell you on the phone."
+    else:
+        no = f.desk.refusal_body(f.desk.db.one("SELECT * FROM asks WHERE id=?", ask_id))
+        leaves, text = f.kit.decision_leaves(ask_id, kind="refusal", body_text=no["text"],
+                                             preview_text=no["preview"]), no["text"]
+    assert arrives(f, tmp_path, ask_id, ask, leaves)["text"] == text
+
+
+@pytest.mark.parametrize("intent", R.QUOTE_INTENTS)
+def test_a_quote_never_waits_for_a_flag(desks, tmp_path, intent):
+    """No days in it: desk-core asks for no statement, and the answer goes with none in the store at all."""
+    f = desks
+    flags = os.path.join(f.kit.dir, "days", "flags")
+    shutil.rmtree(flags, ignore_errors=True)
+    ask_id, ask = asked(f, "Any sailing novels you would read?", part(intent))
+    card, _ = f.kit.card(ask_id)
+    assert not os.path.isdir(flags) or not os.listdir(flags)
+    assert card["flag"] is None and card["ready_reason"] != "checking"
+    assert STATEMENT in arrives(f, tmp_path, ask_id, ask, f.kit.decision_leaves(ask_id))["text"]

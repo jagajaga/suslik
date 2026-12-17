@@ -311,6 +311,30 @@ def sender_vectors() -> dict:
                       {**auto, "parse": w.parse(ask_sha, today, **named)}, {}, NOW))
         cases.append(("past not_after: the day signer's home-zone midnight has passed", auto,
                       {}, NOW + 3 * HOUR))
+        # the flag rule (PROTOCOL.md §10 "Flags"): what the statement says, and how the card was signed
+        yes = w.flags(PERSON, TODAY, "2027-03-11", flag=True)
+        alone = w.decision("ak_1", ask_sha, to, "template", body, preview, flagged=True)
+        batch = w.decision("ak_1", ask_sha, to, "template", body, preview, flagged=True, op=P.DECIDE_BATCH)
+        plain = w.decision("ak_1", ask_sha, to, "template", body, preview)
+        forged_yes = {**yes, "sig": flag["sig"]}
+        old = w.signed("day-signer", "flags", {**yes["obj"], "not_after": NOW - 1})
+        for name, dec, f in (
+                ("signed alone with the flag line", alone, yes),
+                ("signed alone with the flag line, no longer flagged", alone, flag),
+                ("flagged, signed without the flag line (or flagged since)", plain, yes),
+                ("flagged, the flag line signed in a batch of one", batch, yes),
+                ("the flag line signed, and no statement", alone, None),
+                ("the flag line signed, a statement about another person", alone,
+                 w.flags("pe_eve", TODAY, "2027-03-11", flag=True)),
+                ("the flag line signed, a statement over some of the days", alone,
+                 w.flags(PERSON, TODAY, "2027-01-13", flag=True)),
+                ("the flag line signed, a statement that has expired", alone, old),
+                ("the flag line signed, a statement the day signer did not sign", alone, forged_yes),
+                ("the flag line signed, another component's statement", alone,
+                 w.signed("desk-export", "flags", yes["obj"]))):
+            cases.append((f"flags: {name}", item(dec, flag=f), {}, NOW))
+        cases.append(("flags: an automatic answer about a flagged day, claiming the flag line",
+                      {**auto, "flag": yes, "flagged": True}, {}, NOW))
         out = []
         first = S.Ledger()
         for name, it, ledger, now in cases:

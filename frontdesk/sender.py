@@ -816,21 +816,20 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
 
 
 def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:
-    """A verified "no flag" over every day the body tells, or a card the owner signed alone with its flag line shown
-    (`flagged: true` under `asks.decide1`): a flagged card is never batch-signed (§7.6)."""
-    days = sorted(d.isoformat() for p in parts if p["range"] and p["intent"] in R.DAY_INTENTS + ("whereabouts",)
-                  for d in R.dates_of(p["range"]))
+    """A body that tells days goes only with the day signer's fresh statement about this person over all of them: one
+    that says no flag, or one that says `flag: true` on a card the owner signed alone with that line shown
+    (`flagged: true` under `asks.decide1`, never in a batch, §7.6). With no statement nothing goes."""
+    days = R.told_days(parts)
     if not days:
         return None
-    if flag is not None:
-        obj = _signed(flag, "flags", rel, "day-signer")
-        _need(obj.get("k") == "flags" and obj.get("person") == person and obj.get("flag") is False, "flagged")
-        _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)
-              and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
-        _fresh(obj, rel, head_days, now, chains)
-        return obj
-    _need(snd.get("flagged") is True and single, "flagged")
-    return None
+    _need(flag is not None, "flagged")
+    obj = _signed(flag, "flags", rel, "day-signer")
+    _need(obj.get("k") == "flags" and obj.get("person") == person, "flagged")
+    _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)
+          and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
+    _fresh(obj, rel, head_days, now, chains)
+    _need(obj.get("flag") is False or (obj.get("flag") is True and snd.get("flagged") is True and single), "flagged")
+    return obj
 
 
 def _day_manifest(item: dict, rel: ReleaseState, person: str, head_days, now: int, chains) -> dict:

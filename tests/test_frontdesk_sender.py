@@ -442,10 +442,41 @@ def test_a_flagged_range_goes_only_alone(scene):
     assert check(scene, item).code == "flagged"
     item = scene.item(flag=scene.w.flags(PERSON, TODAY, "2027-03-11", flag=True))
     assert check(scene, item).code == "flagged"
-    item = scene.item(flag=None, decision_kw={"flagged": True})
-    assert check(scene, item).ok
-    item = scene.item(flag=None, decision_kw={"flagged": True, "first": False})
-    assert check(scene, item).code == "flagged"
+    yes = scene.w.flags(PERSON, TODAY, "2027-03-11", flag=True)
+    assert check(scene, scene.item(flag=yes, decision_kw={"flagged": True})).ok
+    assert check(scene, scene.item(flag=yes, decision_kw={"flagged": True, "first": False})).code == "flagged"
+    assert check(scene, scene.item(flag=yes, decision_kw={"flagged": True, "op": P.DECIDE_BATCH})).code == "flagged"
+
+
+def test_the_flag_line_signed_never_stands_in_for_the_statement(scene):
+    """`flagged: true` under asks.decide1 says that the owner saw the warning, not that there is one: without the day
+    signer's own statement about this person, over every told day and fresh, the answer stays."""
+    def code(flag):
+        return check(scene, scene.item(flag=flag, decision_kw={"flagged": True})).code
+    yes = scene.w.flags(PERSON, TODAY, "2027-03-11", flag=True)
+    assert code(yes) == "ok"
+    assert code(None) == "flagged"
+    assert code(scene.w.flags("pe_eve", TODAY, "2027-03-11", flag=True)) == "flagged"
+    assert code(scene.w.flags(PERSON, TODAY, "2027-01-13", flag=True)) == "flagged"          # 14 January is told too
+    assert code(scene.w.signed("day-signer", "flags", {**yes["obj"], "not_after": NOW - 1})) == "stale"
+    assert code(scene.w.signed("desk-export", "flags", yes["obj"])) not in ("ok", "flagged")
+    assert code({**yes, "sig": scene.w.flags(PERSON, TODAY, "2027-03-11")["sig"]}) not in ("ok", "flagged")
+    assert code(scene.w.signed("day-signer", "flags", {**yes["obj"], "flag": "yes"})) == "flagged"
+
+
+def test_the_days_an_answer_tells():
+    """The one list desk-core asks the day signer about and the senders ask a statement over (render.told_days)."""
+    a, b = {"from": "2027-01-12", "to": "2027-01-13"}, {"from": "2027-01-13", "to": "2027-01-14"}
+    told = {i for i in R.INTENTS if R.told_days([{"intent": i, "range": a}]) == ["2027-01-12", "2027-01-13"]}
+    assert told == {"availability", "plans", "meeting_request", "whereabouts"}
+    assert R.told_days([{"intent": "whereabouts", "range": b}, {"intent": "availability", "range": a},
+                        {"intent": "status", "range": None}]) == ["2027-01-12", "2027-01-13", "2027-01-14"]
+
+
+def test_an_answer_that_tells_no_day_needs_no_flag_statement(scene):
+    quote = scene.item(asks=[{"intent": "status", "range": None, "slot": None, "topic": None}], flag=None,
+                       quotes={"0": [scene.quote()["obj"]["id"]]}, extra_rows=[scene.quote()])
+    assert check(scene, quote).ok
 
 
 def test_adjust_only_narrows(scene):
@@ -612,6 +643,9 @@ def test_phase3_an_automatic_answer_passes_only_with_every_condition(scene):
     ledger = S.Ledger()
     assert check(scene, {**item, "switches": []}, ledger).code == "auto_off"
     assert check(scene, {**item, "flag": None}, ledger).code == "flagged"
+    yes = scene.w.flags(PERSON, TODAY, "2027-03-11", flag=True)
+    assert check(scene, {**item, "flag": yes}, ledger).code == "flagged"
+    assert check(scene, {**item, "flag": yes, "flagged": True}, ledger).code == "flagged"
     assert check(scene, auto_item(scene, [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"},
                                            "slot": None, "topic": None}]), ledger).code == "today"
     assert check(scene, auto_item(scene, [{"intent": "status", "range": None, "slot": None, "topic": None}]),

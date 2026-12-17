@@ -181,10 +181,11 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     if lc is None or lc[2] != sl["card_sha256"]:
         return res("changed", "stale_card")
     card = lc[0]
-    blocking = any(x.get("blocking") for x in card["risk"])
+    kind = sl["kind"]
+    # the flag is about the days the draft tells: his own words and the polite no tell none, and never wait for it
+    blocking = kind == "template" and any(x.get("blocking") for x in card["risk"])
     if batch and blocking:
         return res("refused", "blocking_in_batch")
-    kind = sl["kind"]
     if sl["do"] != "send" or kind not in ("template", "owner", "refusal"):
         return res("refused", "bad_leaf")
     if group and (kind != "owner" or batch):
@@ -255,7 +256,7 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             return res("changed", "changed")
     # the day signer's flag statement as the store holds it now: its content (never the signed object, which every
     # signer run re-signs at a new export_seq) must be the card's, and a card still waiting for one is never sent
-    if desk.told_range(eff["parts"]) is not None and \
+    if kind == "template" and desk.told_range(eff["parts"]) is not None and \
             (eff.get("flag") is None or flag_content(desk.fresh_flag(eff)) != flag_content(eff["flag"])):
         desk.draft_and_sign(ask_id)
         return res("changed", "changed")
@@ -375,13 +376,13 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
     """The refused item with its rows, manifest and flag fetched again, or None if what the owner signed (the body
     and preview hashes; for an automatic answer, the switches and the body) would no longer come out of them."""
     fresh = desk.fresh_flag(card)
+    if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] != "template":
+        return {**item, "flag": fresh}                   # his own words and the polite no tell no days: no flag needed
     if desk.told_range(card["parts"]) is not None and \
             (fresh is None or flag_content(fresh) != flag_content(card.get("flag"))):
         return None
     if item.get("type") == "answer":
         sl = item["decision"]["sender"]["leaf"]
-        if sl["kind"] != "template":
-            return {**item, "flag": fresh}
         mat = material(desk, r, None, card)
         if mat is None:
             return None

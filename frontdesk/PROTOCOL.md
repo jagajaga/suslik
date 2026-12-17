@@ -589,8 +589,17 @@ leaves:
   the slot's day, `accept` ("That works"), or `suggest` (the slot's ISO week from tomorrow). `sender.resolve_parts` is the one resolution desk-core drafts with and senders recompute.
 - **`quotes`** is desk-core's ranked choice per quote part; the body hash binds it, and every quote must be marked for
   this person.
-- **Flags.** A body telling days needs a day-signer flag statement with `flag: false` over all of them, or the sender
-  leaf's `flagged: true` under `asks.decide1` (the owner saw the flag line and signed that card alone).
+- **Flags.** The days a body tells are the days of every part with a range whose intent is `availability`, `plans`,
+  `meeting_request` or `whereabouts` (`render.told_days`). Such a body needs the day signer's flag statement: its
+  signature verifies, `person` is the card's, `from` to `to` covers every told day, and it is fresh. With
+  `flag: false` it goes. With `flag: true` it goes only if the sender leaf says `flagged: true` under
+  `asks.decide1` (the owner saw the flag line and signed that card alone). No statement: refused, also signed alone.
+  - The app follows the same rule on the statement itself, never on desk-core's `risk`. `flag: true`: it shows the
+    line, sends the card only alone, and signs `flagged: true`. `flag: false`: it leaves `flagged` out. No statement
+    that verifies, covers the days and has not expired (`not_after`): no Send for the draft, the card is still being
+    checked. The owner's own words and the polite no tell no days of the calendar and need no statement.
+  - The statement says yes or no for the days asked about. It names neither the days that cause a flag nor the reason,
+    so the line the owner sees says no more than that.
 - **The released-days budget** counts every distinct day a part tells and every day of each trip the body names (the
   whole trip, as its line shows it, even past the asked range), against
   `days_per_ask`, and against the channel's share of `days_per_month` over 30 days in the sender's own ledger.
