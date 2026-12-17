@@ -615,3 +615,77 @@ def test_the_recovery_route_serves_the_blob_in_force(tmp_path):
     assert s == 200, out
     assert kept() == sorted(f"{P.hx(b)}.cbor" for b in (b"the second blob", b"the third blob"))
     assert served() == (b"the third blob", third)
+
+
+def test_the_code_in_force_opens_the_blob_served(tmp_path):
+    """The whole way back in, with real codes and blobs: whatever happened to a rotation, the code whose key is in
+    force opens the blob the route serves, and with its wraps the audit key in force. After a cancelled rotation neither
+    code did."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    from frontdesk_core_kit import Kit
+
+    kit = Kit(tmp_path)
+    aad = b"suslik-recovery-blob-v1"
+
+    def derived(code, salt):
+        out = Argon2id(salt=salt, length=64, iterations=3, lanes=1, memory_cost=262144).derive(P.untyped_code(code))
+        return out[:32], AESGCM(out[32:])
+
+    def sealed(approver):
+        """(code, its recovery key, the blob), as the app makes them."""
+        code, salt, nonce = P.typed_code(os.urandom(16)), os.urandom(16), os.urandom(12)
+        seed, box = derived(code, salt)
+        pub = P.xwing_pub(seed)
+        plain = {"recovery_approver": f"{approver.private_numbers().private_value:064x}", "pins": {"recovery_pub": pub},
+                 "audit_seeds": [x.hex() for x in kit.owner.audit_seeds]}
+        ct = box.encrypt(nonce, P.dcbor(plain), aad)
+        return code, pub, P.dcbor({"v": 1, "salt": P.b64u(salt), "nonce": P.b64u(nonce), "ct": P.b64u(ct)})
+
+    old, pub, blob = sealed(kit.owner.recovery)                    # the kit's genesis, with a real code's key and blob
+    g = {**kit.owner.genesis, "recovery_pub": pub, "blob_sha256": P.hx(blob)}
+    g["hmac"] = P.genesis_mac(kit.owner.secret, g)
+    CH.write_atomic(os.path.join(kit.dir, "anchor", "genesis.cbor"), P.dcbor(g))
+    CH.write_atomic(os.path.join(kit.dir, "anchor", "recovery-blob.cbor"), blob)
+
+    def recover(code):
+        """What a new device with only this code gets from the server: whether it gets in, and the approver it signs as."""
+        s, out = kit.call("GET", "/v1/approvers/recovery")
+        assert s == 200, out
+        b = P.dcbor_decode(P.unb64u(out["blob"]))
+        seed, box = derived(code, P.unb64u(b["salt"]))
+        try:
+            plain = P.dcbor_decode(box.decrypt(P.unb64u(b["nonce"]), P.unb64u(b["ct"]), aad))
+        except InvalidTag:
+            return "does not open", None
+        assert plain["pins"]["recovery_pub"] == P.xwing_pub(seed) == kit.owner.state().effective_recovery_pub(kit.clock())
+        seeds = {bytes.fromhex(x) for x in plain["audit_seeds"]} | {x for w in out["audit_wraps"] for x in P.open_seeds(seed, "audit", w)}
+        # it reads what is sealed now and what was sealed before; a waiting rotation's new key it doesn't hold
+        assert kit.owner.state().effective_audit_pub(kit.clock()) in {P.xwing_pub(x) for x in seeds}
+        assert seeds >= set(kit.owner.audit_seeds[:-1]) and kit.owner.audit_seeds[0] in seeds
+        return "ok", plain["recovery_approver"]
+
+    def rotate():
+        key = P.new_key()
+        code, pub, blob = sealed(key)
+        s, out = kit.call("POST", "/v1/approvers/recovery/rotate", {**kit.signed([
+            ("approvers", "recovery.rotate", "recovery", {
+                "new": {"key": kid(key), "pub": P.pub_of(key)}, "recovery_pub": pub, "blob_sha256": P.hx(blob)})],
+            key=kit.owner.recovery), "blob": P.b64u(blob)})
+        assert s == 200, out
+        return code, f"{key.private_numbers().private_value:064x}", kit.call("GET", "/v1/approvers")[1]["rotation"]["seq"]
+
+    was = f"{kit.owner.recovery.private_numbers().private_value:064x}"
+    assert recover(old) == ("ok", was)
+    new, _, seq = rotate()
+    kit.clock.t += CH.RECOVERY_DELAY_MS - H                        # the rotation still waits
+    assert recover(old) == ("ok", was) and recover(new) == ("does not open", None)
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+        ("approvers", "recovery.cancel", "recovery", {"seq": seq})]))
+    assert s == 200, out
+    kit.clock.t += 30 * H                                          # cancelled, and long past when it was due
+    assert recover(old) == ("ok", was) and recover(new) == ("does not open", None)
+    newer, key, _ = rotate()
+    kit.clock.t += CH.RECOVERY_DELAY_MS
+    assert recover(newer) == ("ok", key) and recover(old) == ("does not open", None)
