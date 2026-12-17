@@ -104,40 +104,46 @@ def horizon_questions(st: CH.State, circles_dir: str, cals: list, events: list, 
     except Exception:                                    # an unknown zone: show UTC
         tz = ZoneInfo("UTC")
     unseen = []
-    for e in sorted(events, key=lambda e: (str(e.get("start")), str(e.get("id")))):
+    for e in events:
         sha = DS.event_sha(e)
         if ch["seen"].get(str(e.get("id")), {}).get(str(e.get("updated"))) == sha:
             continue
         unseen.append(e)
+
+    def line(key: str, v: dict, **kw) -> str:
+        try:
+            d = dt.datetime.fromtimestamp(DS._ms(v["start"], bool(v.get("all_day")), tz) / 1000, tz)
+            when = t("digest.allday") if v.get("all_day") else f"{d.hour:02d}:{d.minute:02d}"
+            date = t.date(d.date())
+        except (KeyError, ValueError, TypeError):
+            when, date = "", ""
+        return t(key, date=date, when=when, **kw)
+
+    # "Seen all" signs exactly the list shown (§7.4): each signed item is made with its own line, never apart from it
+    shown = []                                  # (start, event id, its signed item, its line)
+    for e in unseen:
+        title = " ".join(str(e.get("summary") or "").split())       # one line each: a title's line break adds none
+        shown.append((str(e.get("start")), str(e.get("id")), [str(e.get("id")), str(e.get("updated")), DS.event_sha(e)],
+                      line("digest.seen_line", e, title=title or t("digest.untitled"))))
     seen_ids = {str(e.get("id")) for e in events}
     versions = ch.get("versions") or {}
-    gone = []                                   # seen events that left the calendar and had not ended yet
-    for eid, vs in sorted(ch["seen"].items()):
+    for eid, vs in sorted(ch["seen"].items()):  # seen events that left the calendar and had not ended yet
         if eid in seen_ids or not vs:
             continue
         v = versions.get(sorted(vs.items())[-1][1]) or {}
         try:
-            if DS._ms(v["end"], bool(v.get("all_day")), tz) > now:
-                gone.append(eid)
+            if DS._ms(v["end"], bool(v.get("all_day")), tz) <= now:
+                continue
         except (KeyError, ValueError, TypeError):
             continue
-    if unseen or gone or not ch["seen_any"]:
-        items, lines = [], []
-        for e in unseen[:MAX_SEEN]:
-            items.append([str(e.get("id")), str(e.get("updated")), DS.event_sha(e)])
-            try:
-                when_t = DS._ms(e["start"], bool(e.get("all_day")), tz)
-                d = dt.datetime.fromtimestamp(when_t / 1000, tz)
-                when = t("digest.allday") if e.get("all_day") else f"{d.hour:02d}:{d.minute:02d}"
-                date = t.date(d.date())
-            except (KeyError, ValueError):
-                when, date = "", ""
-            lines.append(t("digest.seen_line", date=date, when=when,
-                           title=str(e.get("summary") or "") or t("digest.untitled")))
-        items += [[eid, "", ""] for eid in gone]
-        qs.append(question("seen", t("digest.seen", count=len(unseen) + len(gone)), "\n".join(lines),
+        # the versions store keeps times only, never a title: the line has the date and time he last saw it at
+        shown.append((str(v.get("start")), eid, [eid, "", ""], line("digest.removed_line", v)))
+    if shown or not ch["seen_any"]:
+        shown.sort(key=lambda x: x[:2])
+        part = shown[:MAX_SEEN]                 # the rest is asked once these are signed
+        qs.append(question("seen", t("digest.seen", count=len(shown)), "\n".join(x[3] for x in part),
                            [answer("seen_all", t("digest.seen_all"), "changes", "calendar.seen", "seen",
-                                   {"items": items})]))
+                                   {"items": [x[2] for x in part]})]))
     return publish(circles_dir, DS.NAME, "horizon", priv, st, qs, state_dir, now)
 
 

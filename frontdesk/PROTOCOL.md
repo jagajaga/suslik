@@ -413,7 +413,9 @@ release objects:
   audit key, and `plaintext` = `{v, kind, text, detail, answers: [{id, label, change: {chain, op, obj, body}}]}`.
   Every word is from the owner-language pack; each answer's `change` is exactly the change leaf content the app signs
   when the owner taps it (`calendar.classify` with `calendar` = hex(H(calendar id)); "Seen all" is `calendar.seen`
-  over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
+  over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`: `detail` has
+  one line per item, in the same order, a deletion's with the date and time he last saw it at (the day signer keeps no
+  titles), and at most 200 at a time, the rest asked next; a lapsed
   quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
   is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
   `event_sha` = `dhash({start, end, all_day, status, transparency, self_response, organizer_self, event_type,

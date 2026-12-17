@@ -358,6 +358,89 @@ def test_the_digest_question_is_signed_and_sealed_to_the_audit_key(cal):
     assert sorted(kinds) == ["calendar", "calendar", "seen"]
 
 
+def _seen_question(cal):
+    """The "Seen all" question the day signer asks now: its text, its shown lines and its signed items."""
+    st = cal.w.state()
+    ch = DS.changes_state(st, cal.dir)
+    DS._remember_versions(cal.state_dir, cal.versions, cal.cals, cal.events, ch)
+    ch["versions"] = cal.versions
+    DG.horizon_questions(st, cal.dir, cal.cals, cal.events, ch, cal.w.comp["day-signer"], cal.state_dir, NOW)
+    d = os.path.join(cal.dir, "digest", "horizon")
+    for name in os.listdir(d):
+        if name != "head.cbor":
+            f = P.dcbor_decode(open(os.path.join(d, name), "rb").read())
+            q = P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", f["sealed"]))
+            if q["kind"] == "seen":
+                return q["text"], q["detail"].split("\n") if q["detail"] else [], \
+                    q["answers"][0]["change"]["body"]["items"]
+    return None
+
+
+def _hour_ev(eid, day, hour, **kw):
+    d = f"2027-01-{day:02d}"
+    return ev(eid, f"{d}T{hour:02d}:00:00Z", f"{d}T{hour:02d}:30:00Z", **{"summary": f"Invented {eid}", **kw})
+
+
+def _seen_cases():
+    """name -> (the events he saw, the events now)"""
+    was = [_hour_ev("a", 12, 8), _hour_ev("b", 13, 9), ev("c", "2027-01-14", "2027-01-15", all_day=True)]
+    many = [_hour_ev(f"m{i:03d}", 12 + i % 15, 8 + i % 9) for i in range(150)]
+    return {
+        "new": ([], was),
+        "moved": (was, [_hour_ev("a", 20, 15, updated="2"), *was[1:]]),
+        "removed": (was, []),
+        "mixed": (was, [_hour_ev("a", 20, 15, updated="2"), _hour_ev("n", 21, 10), was[1]]),
+        "at the cap": (many, [_hour_ev(f"n{i:03d}", 12 + i % 15, 8 + i % 9) for i in range(150)]),
+        "all removed past the cap": ([*many, *[_hour_ev(f"x{i:03d}", 13, 10) for i in range(100)]], []),
+        "a title with line breaks": ([], [_hour_ev("a", 12, 8, summary="One\nTwo\r\nThree\u2028Four"), was[1]]),
+    }
+
+
+@pytest.mark.parametrize("case", list(_seen_cases()))
+def test_seen_all_signs_exactly_the_lines_it_shows(cal, case):
+    """§7.4: "Seen all" signs the exact list shown. Each signed item has its own line, in the same order, with the
+    event's date and time (a removed one's as he last saw it), at most MAX_SEEN at a time; what did not fit is asked
+    next, until nothing is left."""
+    was, now = _seen_cases()[case]
+    cal.ready()
+    cal.events = was
+    _seen_question(cal)                                  # shown, so the day signer holds their times
+    cal.seen_all()
+    cal.events = now
+    then = {e["id"]: e for e in was}
+    cur = {e["id"]: e for e in now}
+    left = {e["id"] for e in now if e not in was} | (set(then) - set(cur))
+    rounds = 0
+    while left:
+        rounds += 1
+        text, lines, items = _seen_question(cal)
+        assert text.endswith(f": {len(left)}"), text
+        assert len(lines) == len(items) == min(len(left), DG.MAX_SEEN), (len(lines), len(items))
+        for line, (eid, updated, sha) in zip(lines, items):
+            e = cur.get(eid) or then[eid]
+            when = "all day" if e["all_day"] else e["start"][11:16]
+            assert f"{int(e['start'][8:10])} Jan {when} · " in line, (line, e)
+            if eid in cur:
+                assert (updated, sha) == (e["updated"], DS.event_sha(e))
+                assert line.endswith(" ".join(e["summary"].split())), line
+            else:
+                assert (updated, sha) == ("", "") and line.endswith("(removed from the calendar)"), line
+        assert len({i[0] for i in items}) == len(items) and {i[0] for i in items} <= left
+        left -= {i[0] for i in items}
+        cal.w.commit("changes", "calendar.seen", "seen", {"items": items})
+    assert rounds == (2 if "cap" in case else 1) and _seen_question(cal) is None
+
+
+def test_a_removed_event_reads_removed_in_russian_too(cal):
+    cal.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "ru"})
+    cal.ready()
+    cal.events = [_hour_ev("a", 12, 8)]
+    _seen_question(cal)
+    cal.seen_all()
+    cal.events = []
+    assert _seen_question(cal)[1] == ["вт, 12 янв 08:00 · (удалено из календаря)"]
+
+
 # ------------------------------------------------------------------------------------------------ review #130
 
 OWNER_OPEN = {"contours": ["ct_open"], "conf": 0.9, "mentions_others": False, "by": "owner"}
