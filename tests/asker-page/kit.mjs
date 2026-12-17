@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -48,10 +49,24 @@ export async function startStand(env = {}) {
   return { p, port, fragment, base, control, log: () => err };
 }
 
+// Requests a page lost (net::ERR_NETWORK_CHANGED where the machine's network interfaces come and go, say) and what it
+// threw, printed when its test fails: a screen that never came says nothing by itself.
+const lost = [];
+const watch = (page) => {
+  const note = (what) => lost.push(`${new Date().toISOString()} ${what}`);
+  page.on("requestfailed", (r) => note(`${r.method()} ${r.url()}: ${r.failure()?.errorText}`));
+  page.on("pageerror", (e) => note(`page error: ${e.message}`));
+};
+afterEach((t) => {
+  const all = lost.splice(0);
+  if (!t.passed && all.length) console.log(`lost while "${t.name}" ran:\n  ${all.join("\n  ")}`);
+});
+
 export async function pageWithAuthenticator(browser, width, locale = "en-GB") {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2,
                                           locale, timezoneId: "Europe/Lisbon" });
   const page = await ctx.newPage();
+  watch(page);
   const cdp = await ctx.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
@@ -91,6 +106,30 @@ export async function shots(page, name) {
     await shot(page, name);
   }
   await page.setViewportSize(first);
+}
+
+// What a run found wrong, in a list. On a mutant's page (`env` names one) the first finding ends the run, for one is
+// enough to catch it, and the steps after it would each wait for something that never comes: end such a run with
+// `catch (e) { return found(e); }`.
+class Found extends Error {}
+export function findings(env) {
+  const bad = [];
+  if (env.ASKER_PAGE_DIR) bad.push = (what) => { throw new Found(what); };
+  return bad;
+}
+export function found(e) {
+  if (e instanceof Found) return [e.message];
+  throw e;
+}
+
+// Every mutant through `run`, `at` of them at a time, each on a stand of its own; what each run found, in order.
+export async function eachMutant(mutants, at, run) {
+  const got = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: at }, async () => {
+    for (let i = next++; i < mutants.length; i = next++) got[i] = await run(mutants[i], i);
+  }));
+  return got;
 }
 
 // A copy of the page in `dir` with one change to `file` (app.js unless given; its text exactly once), re-pinned in

@@ -75,7 +75,7 @@ class Stand(G.Handler):
 
     def _static(self, path: str) -> None:
         name = "index.html" if path in ("/", "") else path.lstrip("/")
-        if "/" in name or name not in ("index.html", "style.css", "lib.js", "words.js", "app.js", "sw.js"):
+        if "/" in name or name not in ("index.html", "boot.js", "style.css", "lib.js", "words.js", "app.js", "sw.js"):
             self.send_response(404)
             self.send_header("Content-Length", "0")
             self.end_headers()

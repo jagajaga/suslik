@@ -8,6 +8,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Ask</title>
+<script src="/boot.js" integrity="@boot.js@"></script>
 <link rel="stylesheet" href="/style.css" integrity="@style.css@">
 <script type="module" src="/lib.js" integrity="@lib.js@"></script>
 <script type="module" src="/words.js" integrity="@words.js@"></script>
@@ -15,8 +16,14 @@
 </head>
 <body>
 <main>
+  <div id="stuck" class="muted">@stuck@</div>
+
   <h1 id="intro" data-w="intro" hidden></h1>
   <p id="intro-note" class="muted" data-w="intro_note" hidden></p>
+
+  <section id="again" class="card notify" hidden>
+    <button id="try-again" type="button" data-w="try_again"></button>
+  </section>
 
   <section id="message" class="card notice" hidden><p></p></section>
   <section id="holding" class="card" hidden><p></p></section>
