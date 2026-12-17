@@ -1496,8 +1496,8 @@ class Gate:
 
     # ── the clock's work: deliveries' notices, closes, pruning ──
     def tick(self) -> None:
-        self.view()                      # with nothing to do too: its marks follow the chains, from the set-up on
         self.release_due()
+        self.view()                      # with nothing due too: its marks follow the chains, from the set-up on
         now = self.clock()
         for ask_id, asker, cred in self.store.q(
                 "SELECT id, asker, cred FROM asks WHERE delivered=1 AND deliver_at<=? AND "

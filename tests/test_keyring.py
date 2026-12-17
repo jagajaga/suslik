@@ -169,8 +169,8 @@ def test_an_escrow_from_another_keyring_is_refused(kr, tmp_path):
 
 
 def _accept(owner):
-    """The owner's app signs the current heads (heads.accept), as after first run or a restore: after the reader found
-    its marks missing."""
+    """The owner's app signs the current heads (heads.accept), as after a restore: after the reader found its marks
+    missing."""
     time.sleep(0.005)
     owner.now_ms = int(time.time() * 1000) + 5
     st = owner.state()
@@ -233,11 +233,21 @@ def test_a_chain_that_does_not_verify_leaves_no_grant(kr, tmp_path):
         kr.open("component:desk-export", "edge:f", env)
 
 
+def test_a_fresh_set_up_counts_with_no_second_signature(kr, tmp_path):
+    """The keyring running at the set-up takes the chains itself; one added hours later waits for a heads.accept."""
+    for hours, held in ((0, {"component:desk-export": {H: True}}), (2, {})):
+        cdir = str(tmp_path / f"circles-{hours}")
+        owner = Owner(cdir, now_ms=int(time.time() * 1000) - hours * 3_600_000)
+        _grant(owner, "component:desk-export", H)
+        krchain.sync(kr, cdir, lambda m: None)
+        assert kr.grants() == held
+
+
 def test_after_a_restore_nothing_counts_until_the_app_accepts_the_heads(kr, tmp_path):
     kr.set_grant("component:contour-seal", H, False)
     env = kr.seal("component:contour-seal", "edge:m", [H], CANARY)
     cdir = str(tmp_path / "circles")
-    owner = Owner(cdir)
+    owner = Owner(cdir, now_ms=int(time.time() * 1000) - 2 * 3_600_000)
     _grant(owner, "component:desk-export", H)
     _first_run(kr, owner, cdir)
     assert kr.open("component:desk-export", "edge:m", env) == CANARY
