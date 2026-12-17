@@ -108,7 +108,7 @@ def test_the_rules_file_parses_and_every_rule_says_why():
 
 def test_locked_away_says_in_both_languages_that_notes_are_not_covered():
     """The words of the switch (suslik/src/contours.js offers it with the same English help): the keyring covers facts and
-    conversations, and the vault's notes stay readable."""
+    conversations, the vault's notes stay readable, and the keyring's master key lies on the server's own disk."""
     import core_routes as R
     src = open(os.path.join(os.path.dirname(__file__), "..", "suslik", "src", "contours.js"), encoding="utf-8").read()
     en, ru = R.words("en"), R.words("ru")
@@ -116,3 +116,4 @@ def test_locked_away_says_in_both_languages_that_notes_are_not_covered():
     assert f"separate_storage: '{en['contour.lockedAwayHelp']}'" in src
     assert "Your notes are not covered" in en["contour.lockedAwayHelp"]
     assert "Заметки сюда не входят" in ru["contour.lockedAwayHelp"]
+    assert "a copy of its disk" in en["contour.lockedAwayHelp"] and "копия его диска" in ru["contour.lockedAwayHelp"]

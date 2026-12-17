@@ -79,7 +79,7 @@ const FLAG_HELP = {
   quotable_ok: 'Facts with this contour may be marked to be quoted word for word, once you allow it.',
   // what the keyring does today and no more: the vault's notes are not covered (docs/CIRCLES.md D14); in English and
   // Russian in frontdesk/core_words.json too (contour.lockedAwayHelp)
-  separate_storage: 'Its facts and conversations are kept encrypted under a key of their own, and only what you allow can open them: your assistant while it reads mail, for example, cannot. Your notes are not covered: they stay readable in your vault, on your devices and to your assistant.',
+  separate_storage: 'Its facts and conversations are kept encrypted under a key of their own, and only what you allow can open them: your assistant while it reads mail, for example, cannot. Your notes are not covered: they stay readable in your vault, on your devices and to your assistant. None of this protects against someone who has the server itself or a copy of its disk.',
 };
 
 const NO_KEYRING = 'Nothing can be locked away here: this server does not run the keyring, which keeps the keys.';
