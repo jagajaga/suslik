@@ -201,6 +201,19 @@ def test_before_the_set_up_and_with_nothing_due_the_minute_job_looks_and_starts_
     assert box.state("desk-dirty") == "ok"
 
 
+def test_names_and_the_calendar_come_before_the_set_up_and_the_readers_within_a_minute_of_it(box):
+    """Both are there when the owner sets circles up; only desk-export and draft-check need his genesis."""
+    for cmd, what in (("names", "names"), ("horizon", "calendar")):
+        assert box.cron(cmd) == 0 and box.runs == [RUN + f"desk-inputs {what}"]
+    assert box.state("registry-names") == box.state("calendar-horizon") == "ok"
+    assert box.cron("desk-dirty") == 0 and box.runs == []
+    assert box.state("desk-export") == box.state("draft-check") == "idle" and JS.main(["show", str(box.circles)]) == 0
+    box.set_up()
+    assert box.state("desk-export") == "never" and JS.main(["show", str(box.circles)]) == 1
+    assert box.cron("desk-dirty") == 0
+    assert set(box.runs) == {RUN + "desk-export", RUN + "draft-check /app/draftcheck.py --look"}
+
+
 def test_a_run_that_fails_or_only_waits_is_no_success(box):
     box.set_up()
     box.act("desk-export", 'echo "desk-export: 2 people"\n')

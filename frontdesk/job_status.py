@@ -73,7 +73,8 @@ def rows(circles_dir: str, now_ms: int) -> list[dict]:
     """Every job, always: {job, state, at, ok_at, late_after_s, why, failed_at, failure}. `failed`: the last run
     failed, even while the last success is recent. `late`: no success for too long, whatever the last run said.
     `waiting`: the last run waits for something, and is not late yet. `never`: no run was ever seen, which is as bad
-    as late. `idle`: a job that runs only when there is something to do, and there has been nothing."""
+    as late. `idle`: a job that runs only when there is something to do, and there has been nothing (desk-export before the
+    owner set circles up)."""
     out = []
     for job, late in JOBS.items():
         r = _read(circles_dir, job)
@@ -81,7 +82,9 @@ def rows(circles_dir: str, now_ms: int) -> list[dict]:
             # an installation with the link-people job gets the names from it, with no file here
             if job == "registry-names" and os.path.exists(os.path.join(circles_dir, "registry", "names.json")):
                 continue
-            r, state = {}, IDLE if late is None else NEVER
+            due = late is not None and (job != "desk-export" or
+                                        os.path.exists(os.path.join(circles_dir, "anchor", "genesis.cbor")))
+            r, state = {}, NEVER if due else IDLE
         else:
             # a time ahead of this clock proves nothing
             behind = late is not None and (r["ok_at"] is None or
