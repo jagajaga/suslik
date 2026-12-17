@@ -465,6 +465,32 @@ def test_an_automatic_answer_leaves_at_the_release_moment_and_the_page_labels_it
     assert verdict == "" if shutil.which("node") else verdict is None, verdict
 
 
+def test_without_the_setting_a_signed_switch_sends_nothing_and_the_ask_stays_a_card(front):
+    """AUTO_ANSWERS unset (as deployed): an earlier switch releases nothing, up to the gate and the page."""
+    _registered(front)
+    _released_once(front)
+    front.switch(True)
+    front.accept_heads()
+    front.desk.auto_answers = False
+    ask_id, _ = front.ask("Is Alex free on the 22nd?")
+    front.gate_round()
+    moment = _next_release_moment(front)
+    front.at(moment + 30_000)
+    front.release_store()
+    S.tick(front.desk)
+    assert DS.cosign(front.kit.dir, front.now_ms, state_dir=os.path.join(front.state, "day-signer"))["signed"] == 0
+    S.tick(front.desk)
+    front.gate_round()
+    front.at(moment + 60_000)
+    front.gate.tick()
+    sent = [json.loads(r["item"]) for r in front.desk.db.q("SELECT item FROM outbound")]
+    assert not any(i["type"] == "auto" for i in sent)
+    assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
+    item = front.page_asks()[ask_id]
+    assert item["state"] != "answered" and "answer" not in item
+    assert front.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
+
+
 def test_switched_off_on_the_direct_path_the_automatic_answer_is_refused_and_looks_like_a_no(front):
     _registered(front)
     _released_once(front)

@@ -1027,10 +1027,6 @@ reads come from the cache).
   `digest.unverified` stands in for a digest question that fails its check.
   `{…}` placeholders in the words are filled by the app from fields beside them. Words are in sentence case; an app that
   title-cases its buttons (macOS) does so itself, for English only.
-- **Lines.** A `line` or `text` the server returns is already filled, except these three, which the app fills from a
-  field beside the line, in its own zone and from its own names: `decided.line` ({time}, from `slot_at`; with `slot_at`
-  null the line has no {time}), an invite's `line` ({date}, from `opened_at`) and a collapsed group's `line`
-  ({person}, from `person`).
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an
   `Idempotency-Key`, and are refused when stale and shown again (§15.4). Approver changes are the exception: they
   are signed at send time and never queued. Refused offline, with `words.needsServer`:
@@ -1038,6 +1034,10 @@ reads come from the cache).
   `POST /api/v1/asks/:id/check` (it waits: "checking when online"), and every approvers-chain route:
   `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:key`, `POST /api/v1/approvers/recovery/rotate` and
   `POST /api/v1/approvers/recovery/cancel`.
+- **Lines.** A `line` or `text` the server returns is already filled, except these three, which the app fills from a
+  field beside the line, in its own zone and from its own names: `decided.line` ({time}, from `slot_at`; with `slot_at`
+  null the line has no {time}), an invite's `line` ({date}, from `opened_at`) and a collapsed group's `line`
+  ({person}, from `person`).
 - **Versions.** Cards, records and leaves carry `v: 1`. An app that meets a `v` it does not know shows "Update the
   app to decide this card" (`card.update`, app-local) and offers nothing but Deny.
 
