@@ -315,49 +315,112 @@ def test_a_stop_checked_while_the_start_over_happens_is_the_set_up_s_that_signed
 
 # ------------------------------------------------------------------------------------------------ a store from before
 
-def _before(w, *, known: bool) -> None:
-    """The gate's store as the version before wrote it: one table by hash, no genesis."""
+OLD_COLS = "hash, op, body, page, at, ts, effective, release, heads"
+
+
+def _before(w, change="") -> None:
+    """The gate's store as the version before wrote it: one table by hash, no genesis. `change`: SQL run on it."""
     path = w.gate.store.db.execute("PRAGMA database_list").fetchone()[2]
     w.gate.store.db.close()
     db = sqlite3.connect(path)
-    cols = "hash, op, body, page, at, ts, effective, release, heads"
     db.executescript(
         "CREATE TABLE old (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL, "
         "at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT, heads TEXT);"
-        f"INSERT INTO old SELECT {cols} FROM narrow; DROP TABLE narrow; ALTER TABLE old RENAME TO narrow;"
-        + ("" if known else "DELETE FROM kv WHERE k='genesis';"))
+        f"INSERT INTO old SELECT {OLD_COLS} FROM narrow; DROP TABLE narrow; ALTER TABLE old RENAME TO narrow;" + change)
     db.close()
 
 
-@pytest.mark.parametrize("known", [True, False])
-def test_a_store_from_before_gives_its_narrowings_the_genesis_it_last_read(tmp_path, monkeypatch, known):
+def _tags(w) -> list:
+    return [g for (g,) in w.gate.store.q("SELECT genesis FROM narrow ORDER BY at")]
+
+
+def test_an_update_gives_the_narrowings_kept_the_set_up_they_were_signed_on(tmp_path, monkeypatch):
     w = World(tmp_path)
     ask_id, ask = _asked(w)
-    fp = w.gate.view().state.fingerprint
     signed = w.narrow("stop.all", {"on": True})
     w.gate.narrow(signed)
-    was = w.gate.store.q("SELECT hash, op, body, page, at, ts, effective, release, heads FROM narrow")
-    _before(w, known=known)
+    was = w.gate.store.q(f"SELECT {OLD_COLS} FROM narrow")
+    _before(w)
     for _ in range(2):
         _restart(w)
-        assert w.gate.store.q("SELECT hash, op, body, page, at, ts, effective, release, heads FROM narrow") == was
-        assert w.gate.store.q("SELECT genesis FROM narrow") == [(fp if known else "",)]
+        fp = w.gate.view().state.fingerprint
+        assert w.gate.store.q(f"SELECT {OLD_COLS} FROM narrow") == was and _tags(w) == [fp]
         assert w.gate.store.q("SELECT name FROM sqlite_master WHERE name='narrow_before'") == []
     assert _why(w, w.answer(ask_id, ask)) == "stop.all"
     w.gate.narrow(signed)
-    assert w.gate.store.one("SELECT COUNT(*) FROM narrow")[0] == 1                   # known already: not twice
+    assert len(_tags(w)) == 1                                                        # known already: not twice
+    _answer_goes(w, _start_over(w, monkeypatch, tmp_path))
+
+
+def test_an_update_after_the_start_over_tells_the_old_stop_from_the_new(tmp_path, monkeypatch):
+    """The version before had read the new set-up by then, so what the store last read says nothing of the old stop."""
+    w = World(tmp_path)
+    old = w.owner
+    old_id, old_ask = _asked(w)
+    w.gate.narrow(w.narrow("stop.all", {"on": True}))
     tok = _start_over(w, monkeypatch, tmp_path)
-    if known:
-        _answer_goes(w, tok)
-        return
-    ask_id, ask = _asked(w, tok)                                                     # its set-up unknown, it counts on
+    _before(w)
+    _restart(w)
+    _answer_goes(w, tok)
+    assert _tags(w) == [G.BEFORE]
+    w.gate.narrow(w.narrow("stop.all", {"on": True}))
+    _before(w)
+    _restart(w)
+    ask_id, ask = _asked(w, w.invite(asker="as_dana", person="pe_dana"))
     assert _why(w, w.answer(ask_id, ask, to=TO)) == "stop.all"
+    assert _tags(w) == [G.BEFORE, w.gate.view().state.fingerprint]
+    (tmp_path / "after").mkdir()                     # the old set-up put back has its own again, and not the other's
+    _away(w, str(tmp_path / "after"))
+    for d in os.listdir(tmp_path / "before"):
+        shutil.move(str(tmp_path / "before" / d), os.path.join(w.circles, d))
+    w.owner = old
+    assert _why(w, w.answer(old_id, old_ask)) == "stop.all" and len(w.gate.narrowings("stop.all")) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE narrow SET at=at+86400, heads='{\"release\": \"" + CD + "\"}'", "UPDATE narrow SET heads=NULL",
+    "UPDATE narrow SET heads='{}'"], ids=["came after the set-up was made", "no heads kept", "no head named"])
+def test_an_update_leaves_a_stop_it_cannot_place_in_force(tmp_path, monkeypatch, change):
+    w = World(tmp_path)
+    w.gate.narrow(w.narrow("stop.all", {"on": True}))
+    tok = _start_over(w, monkeypatch, tmp_path)
+    _before(w, change)
+    _restart(w)
+    ask_id, ask = _asked(w, tok)
+    assert _why(w, w.answer(ask_id, ask, to=TO)) == "stop.all" and _tags(w) == [""]
+
+
+@pytest.mark.parametrize("late", ["the phone's clock", "the file's time"])
+def test_a_stop_of_this_set_up_is_never_taken_for_an_earlier_one_s_by_a_wrong_clock(tmp_path, monkeypatch, late):
+    """With a head this gate's chains do not have, its time alone decides: the earlier of the two counts."""
+    w = World(tmp_path)
+    tok = _start_over(w, monkeypatch, tmp_path)
+    w.gate.narrow(w.narrow("stop.all", {"on": True}))
+    path = os.path.join(w.circles, "anchor", "genesis.cbor")
+    made, at = w.owner.genesis["ts"] / 1000, w.clock.t
+    if late == "the file's time":
+        os.utime(path, (at + 600, at + 600))
+    else:
+        os.utime(path, (made, made))
+        w.owner.genesis["ts"] = int((at + 600) * 1000)                               # as read, its bytes as they are
+    _before(w, "UPDATE narrow SET heads='{\"release\": \"" + CD + "\"}'")
+    _restart(w)
+    if late == "the phone's clock":
+        real = G.CH.verify
+
+        def ahead(*a, **k):
+            st = real(*a, **k)
+            st.genesis["ts"] = w.owner.genesis["ts"]
+            return st
+        monkeypatch.setattr(G.CH, "verify", ahead)
+    ask_id, ask = _asked(w, tok)
+    assert _tags(w) == [""] and len(w.gate.narrowings("stop.all")) == 1
 
 
 def test_a_store_s_change_that_stops_half_way_leaves_every_narrowing(tmp_path, monkeypatch):
     w = World(tmp_path)
     w.gate.narrow(w.narrow("stop.all", {"on": True}))
-    _before(w, known=True)
+    _before(w)
     path = os.path.join(w.gate.cfg.queue_dir, "gate.db")
     assert os.path.exists(path), os.listdir(w.gate.cfg.queue_dir)
     with monkeypatch.context() as m:

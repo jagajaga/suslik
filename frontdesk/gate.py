@@ -427,8 +427,10 @@ CREATE TABLE IF NOT EXISTS pending (ask TEXT PRIMARY KEY, kind TEXT NOT NULL, it
 """
 
 
-# the narrowings that count under a genesis: its own, and any whose genesis is not known ('')
+# the narrowings that count under a genesis: its own, and any whose genesis is not known (''). Those kept before each
+# was noted are sorted once the chains are read (Gate._place_narrowings): BEFORE is the mark of an earlier set-up's
 OURS = "genesis IN ('', ?)"
+BEFORE = "before"
 
 
 class Store:
@@ -450,14 +452,13 @@ class Store:
         # nor did it keep all the heads a removal was signed at: with none, all its target ever signed came after it
         if "heads" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             self.db.execute("ALTER TABLE narrow ADD COLUMN heads TEXT")
-        # nor the genesis: theirs is the one this store last read (none read: it stays unknown, and they count on)
+        # nor the genesis: which one is unknown here (a start-over may have come since), so they count on until the
+        # chains tell (Gate._place_narrowings)
         if "genesis" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             cols = "hash, op, body, page, at, ts, effective, release, heads"
             self.db.executescript(
                 "BEGIN IMMEDIATE; ALTER TABLE narrow RENAME TO narrow_before;" + SCHEMA
-                + f"INSERT INTO narrow({cols}, genesis) SELECT {cols}, "
-                  "COALESCE((SELECT v FROM kv WHERE k='genesis'), '') FROM narrow_before;"
-                  "DROP TABLE narrow_before; COMMIT;")
+                + f"INSERT INTO narrow({cols}) SELECT {cols} FROM narrow_before; DROP TABLE narrow_before; COMMIT;")
         # a store from before the sign count: each credential's starts at 0, as a new one's does
         if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
@@ -625,7 +626,28 @@ class Gate:
             with self.store.tx():
                 self.store.q("DELETE FROM nonces")
                 self.store.set_kv("genesis", fp)
+        self._place_narrowings(v)
         self.drop_cut_off_push(v)
+
+    def _place_narrowings(self, v: View) -> None:
+        """Give the narrowings kept before each was noted with its genesis the set-up they belong to. One signed at a
+        head these chains have is theirs. One signed at none of them that the gate already had when this set-up was
+        made is an earlier one's, and is looked at again under another genesis. Any other stays unknown, and counts."""
+        rows = self.store.q("SELECT hash, at, heads, genesis FROM narrow WHERE genesis IN ('', ?)", (BEFORE,))
+        if not rows:
+            return
+        st = v.state
+        ours = {st.fingerprint} | {r.hash for rs in st.records.values() for r in rs}
+        try:                             # its signed time (the phone's clock) or its file's, whichever is earlier
+            made = min(st.genesis["ts"] / 1000,
+                       os.stat(os.path.join(self.cfg.circles_dir, "anchor", "genesis.cbor")).st_mtime)
+        except OSError:                  # gone again since it was read: nothing is an earlier one's by its time
+            made = 0.0
+        for h, at, heads, was in rows:
+            signed_at = set(json.loads(heads or "{}").values())
+            to = st.fingerprint if signed_at & ours else BEFORE if signed_at and at < made else was
+            if to != was:
+                self.store.q("UPDATE OR REPLACE narrow SET genesis=? WHERE genesis=? AND hash=?", (to, was, h))
 
     def drop_cut_off_push(self, v: View) -> None:
         for cred, asker in self.store.q("SELECT cred, asker FROM push"):
