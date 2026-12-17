@@ -35,16 +35,17 @@ no clear text beyond what it relays; desk-core decides.
 A long-running service of the `circles` profile: the front desk's only way out. Compose's own command is
 `python3 stack/cxegress/proxy.py` (the shared proxy of cx-egress and federation, which reads no environment), in
 static mode: desk-llm-proxy may reach `api.anthropic.com` only, desk-gate only the `DESK_PUSH_HOSTS` (and nothing when
-that is empty). `tests/e2e/circles_egress.py`, the e2e run's resolver for its stand-in provider, is test-only: no
+that is empty), and federation any public host on 443, with at most 64 tunnels, only while its bearer exists (module
+`federation`). `tests/e2e/circles_egress.py`, the e2e run's resolver for its stand-in provider, is test-only: no
 compose file, overlay or image carries it (`tests/test_circles_e2e_egress.py`).
 
 | | |
 |---|---|
-| networks | `desk-public` (`<STACK_NET>.236`, for desk-gate), `desk-llm` (`<STACK_NET>.253`, for desk-llm-proxy), `egress` (out); it listens on its two stack addresses only (`:3128`), never on `egress` |
-| env | `CX_EGRESS_REFUSE` (extra refused networks, passed as `--refuse`), `DESK_PUSH_HOSTS` (desk-gate's `--allow` list), `SUSLIK_PUBLIC_NAME`, `SUSLIK_FALLBACK_NAME` and `FEDERATION_PUBLIC_NAME` (each set one a `--refuse-name`), `PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE`; the proxy itself reads none of them, the shell in compose's command turns them into arguments |
+| networks | `desk-public` (`<STACK_NET>.236`, for desk-gate and federation), `desk-llm` (`<STACK_NET>.253`, for desk-llm-proxy), `egress` (out); it listens on its two stack addresses only (`:3128`), never on `egress` |
+| env | `CX_EGRESS_REFUSE` (extra refused networks, passed as `--refuse`), `DESK_PUSH_HOSTS` (desk-gate's `--allow` list), `SUSLIK_PUBLIC_NAME`, `SUSLIK_FALLBACK_NAME` and `FEDERATION_PUBLIC_NAME` (each set one a `--refuse-name`), `ASKER_PUBLIC_NAME` (a `--refuse-name` only beside federation's client), `PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE`; the proxy itself reads none of them, the shell in compose's command turns them into arguments |
 | own address | each `--refuse-name` is looked up at start and every 5 minutes, through the resolver only; every A and AAAA answer is refused to every client as a /32 or /128. A failed lookup keeps the last good set. Until a name has answered once, every CONNECT is refused (503, nothing dialled), the log says `desk-egress: refusing all: public name not yet resolved` once, and the healthcheck fails; it logs again when the name resolves. If a public name sits behind a CDN, its addresses are the CDN's: refusing them also refuses any peer on the same CDN address. That is accepted, as it fails closed |
 | read-only | the code from the checkout: `stack/cxegress/proxy.py`, `selfadmin/domains.py`, `connectors/engine`, `connectors/schema.json` (image: the scheduler's) |
-| bearers | `C/keys/desk-llm-proxy-desk-egress` at `/bearers/desk-llm-proxy` and `C/keys/desk-gate-desk-egress` at `/bearers/desk-gate`, read-only; a client without its bearer (`Proxy-Authorization`) is refused with 407 |
+| bearers | `C/keys/desk-llm-proxy-desk-egress` at `/bearers/desk-llm-proxy` and `C/keys/desk-gate-desk-egress` at `/bearers/desk-gate`, `C/keys/desk-egress-federation` at `/bearers/federation` (empty until module federation makes it), read-only; a client without its bearer (`Proxy-Authorization`) is refused with 407 |
 | health | `proxy.py --check /tmp/heartbeat`: the heartbeat (written every 30 s) is under 90 s old and does not say `refusing all` |
 | limits | 128 MB, 0.5 CPU, 64 processes; `read_only`, `/tmp` a 1 MB `noexec` tmpfs, `cap_drop: [ALL]`, user `${PUID}:${PGID}` |
 | cost | no money of its own (the provider's bill is desk-llm-proxy's calls); one tunnel per call |
