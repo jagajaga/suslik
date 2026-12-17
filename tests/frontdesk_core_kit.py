@@ -105,6 +105,8 @@ class Kit:
             _write_key(self.dir, c, self.owner.comp_keys[c])
         RD.write_json(os.path.join(self.dir, "registry", "names.json"),
                       {"v": 1, "at": NOW, "owner": ["alex"], "others": [], "merged": {}})
+        RD.write_json(os.path.join(self.dir, "defs", "defs.json"), {"v": 1, "contours": []})    # the gateway's, at its start
+        os.makedirs(os.path.join(self.dir, "calendar"), exist_ok=True)                          # stack-init's
 
     def gate_looks(self):
         """desk-gate's look at the chains it keeps marks for (gate.Gate.view), with its own marks."""

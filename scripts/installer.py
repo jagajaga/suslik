@@ -2178,6 +2178,12 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
         ok &= _check(r.returncode == 0, "every part that checks your signatures follows them: "
                      + ("; ".join(r.stdout.split("\n")).strip("; ") or "desk-core does not answer"),
                      "docs/modules/circles.md, \"When nothing goes out\"")
+        # and when each scheduled job last succeeded (frontdesk/job_status.py): one that stopped leaves only its age
+        r = run([sys.executable, os.path.join(ROOT, "frontdesk", "job_status.py"), "show",
+                 os.path.join(settings.get("DATA_DIR", ""), "circles")], check=False, quiet=True)
+        ok &= _check(r.returncode == 0, "the scheduled jobs do their work: "
+                     + ("; ".join((r.stdout or "").split("\n")).strip("; ") or "their state cannot be read"),
+                     "docs/modules/circles.md, \"When nothing goes out\"")
     elif name == "tailnet":
         ok &= _check(running("ts-openclaw"), "tailscale sidecar is running", "scripts/stack logs ts-openclaw")
     elif name == "logins":       # the selected password manager's own checks, one line each
@@ -2187,7 +2193,8 @@ def doctor_module(name: str, settings: dict[str, str], states: dict) -> bool:
     elif name in ("people", "proactive"):
         ok &= _check(os.path.isdir(os.path.join(openclaw_home(settings), "people-registry")), "people registry directory exists",
                      "scripts/stack-init.py")
-    ok &= doctor_jobs(name, settings)
+    if not (name == "circles" and experimental_circles(settings)):
+        ok &= doctor_jobs(name, settings)
     return ok
 
 
@@ -2257,10 +2264,19 @@ def media_roundtrip(settings: dict[str, str], runner=subprocess.run) -> bool:
         and not stored_plain
 
 
+def experimental_circles(settings: dict[str, str]) -> bool:
+    """An experimental instance whose settings switch the front desk on: there it is a profile, not a module, and cron
+    starts its jobs, not the scheduler (docs/CHANNELS.md)."""
+    return bool(settings.get("EXPERIMENTAL_OF_DATA_DIR")) \
+        and "experimental-circles" in csv(settings.get("COMPOSE_PROFILES", "").replace(" ", ","))
+
+
 def cmd_doctor(args: list[str]) -> int:
     refuse_legacy()
     settings, states = settings_now(), service_states()
     enabled = csv(settings.get("MODULES", ""))
+    if experimental_circles(settings):
+        enabled.append("circles")
     names = args[:1] if args else ["core"] + enabled
     ok = True
     for name in names:

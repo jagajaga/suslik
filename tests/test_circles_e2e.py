@@ -80,12 +80,12 @@ class Front:
         self.desk.llm = self._parse
         bearer = P.b64u(os.urandom(32))
         self.core_srv = H.serve(R.gate_router(self.desk), "127.0.0.1", 0, bearer, "desk-core")
-        key_dir = os.path.join(str(tmp), "keys", "desk-gate")
+        key_dir = os.path.join(self.kit.dir, "keys", "desk-gate")          # each path as compose gives it
         os.makedirs(key_dir, exist_ok=True)
         with open(os.path.join(key_dir, "key.pem"), "wb") as f:       # the key the genesis enrolled for desk-gate
             f.write(self.kit.owner.comp_keys["desk-gate"].private_bytes(
                 serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        cfg = G.Config(circles_dir=self.kit.dir, queue_dir=os.path.join(str(tmp), "queue"), key_dir=key_dir,
+        cfg = G.Config(circles_dir=self.kit.dir, queue_dir=os.path.join(self.kit.dir, "queue"), key_dir=key_dir,
                        rp_id=HOST, origin=ORIGIN, egress="desk-egress:3128", egress_bearer="b" * 43, push_hosts=[],
                        ask_ttl_s=7 * 86400, listen="127.0.0.1:0")
         core = G.CoreClient(f"http://127.0.0.1:{self.core_srv.server_address[1]}", bearer)
@@ -94,7 +94,7 @@ class Front:
         self.gate_srv = G.serve(self.gate)
         threading.Thread(target=self.gate_srv.serve_forever, daemon=True).start()
         self.port = self.gate_srv.server_address[1]
-        self.state = os.path.join(str(tmp), "state")
+        self.state = self.kit.dir                                         # day-signer/ and desk-export/ in it
         self.events = []                                                  # his calendar, as the horizon fetch finds it
         for c in ("day-signer", "desk-export"):                          # their keys, as the genesis enrolled them
             _write_key(self.kit.dir, c, self.kit.owner.comp_keys[c])

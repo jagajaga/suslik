@@ -352,6 +352,23 @@ def history(tree, monkeypatch):
     return tree
 
 
+@pytest.fixture
+def history_before_circles_jobs(tree, monkeypatch):
+    """A base whose manifest has none of the allowed jobs yet (as this branch's merge base), then today's file."""
+    today = tree.text("config/jobs.toml")
+    names = "|".join(map(re.escape, G.SHRINK_ONLY_ALLOWED["jobs"]))
+    before, n = re.subn(rf"^\[jobs\.(?:{names})\]\n(?:[^\[\n].*\n)*", "", today, flags=re.M)
+    assert n == len(G.SHRINK_ONLY_ALLOWED["jobs"])
+    tree.write("config/jobs.toml", before)
+    _git(tree.root, "init", "-q")
+    _git(tree.root, "add", "-A")
+    _git(tree.root, "commit", "-q", "-m", "base")
+    base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree.root, capture_output=True, text=True).stdout.strip()
+    monkeypatch.setenv("SHRINK_BASE", base)
+    tree.write("config/jobs.toml", today)
+    return tree
+
+
 def _commit(tree):
     _git(tree.root, "commit", "-q", "-am", "head")
 
@@ -394,14 +411,14 @@ def test_shrink_lets_through_only_the_allowed_names(history):
     assert any(f.endswith(f": {module}x") for f in found) and any(f.endswith(f": {profile}x") for f in found), found
 
 
-def test_shrink_lets_each_allowed_name_through_its_own_table_only(history):
+def test_shrink_lets_each_allowed_name_through_its_own_table_only(history_before_circles_jobs):
     """An allowed name is allowed in its own table: circles as a job, or a job's name as a module, is still a finding,
     and so is a near name. The entry holds exactly the names the owner approves, each with its §13 reason."""
+    history = history_before_circles_jobs
     history.replace("scripts/installer.py", "MODULES: dict[str, dict] = {",
                     'MODULES: dict[str, dict] = {\n    "circles": {"what": "x", "secrets": [], "requires": []},\n'
                     '    "desk-dirty": {"what": "x", "secrets": [], "requires": []},')
-    history.append("config/jobs.toml", '\n[jobs.desk-dirty]\nmodule = "core"\nevery = "1h"\nrun = ["true"]\n'
-                   '\n[jobs.circles]\nmodule = "core"\nevery = "1h"\nrun = ["true"]\n')
+    history.append("config/jobs.toml", '\n[jobs.circles]\nmodule = "core"\nevery = "1h"\nrun = ["true"]\n')
     history.replace("stack/compose.yml", 'profiles: ["auth"]', 'profiles: ["auth", "experimental-circles", "experimental-circle"]')
     found = [f for f in G.shrink_only(history.root) if not f.startswith(G.SKIPPED_PREFIX)]
     assert sorted(f.split(" ", 1)[0] + " " + f.rsplit(": ", 1)[1] for f in found) == [

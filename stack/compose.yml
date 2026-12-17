@@ -1229,6 +1229,8 @@ services:
       - ${DATA_DIR}/circles/days:/circles/days:ro
       - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
       - ${DATA_DIR}/circles/digest:/circles/digest:ro
+      # when each scheduled job last succeeded (frontdesk/job_status.py), for the owner's apps and the doctor
+      - ${DATA_DIR}/circles/jobs:/circles/jobs:ro
       - ${DATA_DIR}/circles/marks:/circles/marks:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/desk-core:/circles/pub/desk-core
@@ -1425,6 +1427,7 @@ services:
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
       - ${DATA_DIR}/circles/registry:/circles/registry:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
@@ -1440,7 +1443,7 @@ services:
       - ./openclaw/skills/people-registry/people_names.py:/people-registry/people_names.py:ro
     networks:
       - graph
-    command: ["/app/export.py"]
+    command: ["/app/export.py", "run"]
 
   # The day signer (the circles design §4, §7.4 "Two signers"): a long-running service with no network at all. It
   # signs the day table, trips and flags into days/ whenever its inputs move, and in phase 3 co-signs each automatic

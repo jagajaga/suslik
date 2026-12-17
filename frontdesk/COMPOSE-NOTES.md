@@ -93,21 +93,26 @@ circles design §7.4 "Two signers". Nothing starts it through `docker-proxy`.
 ## Scheduler jobs (`config/jobs.toml`)
 
 - `desk-dirty`: every minute, `scripts/circles-jobs.sh dirty` (stdlib `frontdesk/dirty.py` on the host; it reads
-  desk-core's published heads file `C/desk/heads.json` as an untrusted trigger, never the logs).
+  desk-core's published heads file `C/desk/heads.json` as an untrusted trigger, never the logs). It starts nothing
+  before the genesis or while desk-core is not running; after a restore, while a reader waits for the owner's
+  signature, it starts that reader every 10 minutes or when the heads move.
 - `calendar-horizon`: hourly, `scripts/circles-jobs.sh horizon` (`scripts/calendar-export.py --horizon 366 --out
   C/calendar`; the day signer, a service, sees the new fetch itself). The fetch writes only `C/calendar/`.
 - The registry snapshot runs as the last step of `link-people.sh` (`scripts/registry-snapshot.py`, writing
   `C/registry/names.json`).
-- On the experimental instance (no scheduler, no Google token): `scripts/experimental.py horizon` hourly by cron; the
-  day signer runs there as a service of `experimental-circles`.
+- Each run ends in `C/jobs/<job>.json` (`frontdesk/job_status.py`), which desk-core mounts read-only. desk-export and
+  draft-check exit 4 when they sign nothing because something is missing: that is no success.
+- On an experimental instance (no scheduler, no Google token) cron starts `scripts/experimental.py desk-dirty`, `names`
+  and `horizon` (docs/CHANNELS.md "The scheduled jobs"), and the last two are the one-off container `desk-inputs` of its
+  settings fragment; the day signer runs there as a service of `experimental-circles`.
 
 ## Directories to create (`scripts/stack-init.py`)
 
 `days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`,
 `check-in/auto/` and `check-in/flags/` (700: the day signer's two binds, made before Docker would make them as root),
-`registry/`, `calendar/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`,
+`registry/`, `calendar/`, `jobs/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`,
 `desk-export`, `draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`,
-`check-out/`, `calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up,
+`check-out/`, `calendar/`, `registry/`, `jobs/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up,
 both 700: `day-signer/`, whose auto ledger must survive a restore, and `desk-export/`, whose `export_seq.json` and
 `digest_seq.json` must never go back (a reset export sequence would have the senders refuse every new row as
 `older_than_head` until it climbed back).

@@ -2017,7 +2017,7 @@ DESK_MOUNT_SOURCES = {
                   "C/release": RO, "C/release-head": RO, "C/days": RO, "C/days-head": RO, "C/digest": RO,
                   "C/marks": RO, "C/pub": RO, "C/pub/desk-core": RW, "C/keys/desk-core": RW,
                   "C/keys/suslik-gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO,
-                  "C/keys/desk-core-desk-llm": RO},
+                  "C/keys/desk-core-desk-llm": RO, "C/jobs": RO},
     "desk-llm": {"C/keys/desk-core-desk-llm/bearer": RO, "C/keys/desk-llm-desk-llm-proxy/bearer": RO},
     "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
                        "C/pub/desk-llm-proxy": RW, "C/keys/desk-llm-proxy": RW, "C/keys/desk-llm-desk-llm-proxy": RO,
@@ -2029,7 +2029,7 @@ DESK_MOUNT_SOURCES = {
                    "C/check-in/flags": RO, "C/pub": RO, "C/pub/day-signer": RW, "C/keys/day-signer": RW,
                    "C/marks/day-signer": RW, "C/days": RW, "C/days-head": RW, "C/digest/horizon": RW,
                    "C/day-signer": RW},
-    "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
+    "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/defs": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
                     "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
                     "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW,
                     "./openclaw/skills/people-registry/people_names.py": RO},
@@ -2909,7 +2909,7 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     # and that list is §4's "no" column, written out here rather than read back from the code it checks (plus phase 1's
     # bearer/, a token the gateway makes again): digest/ covers digest/export/ and digest/horizon/
     assert set(excludes) == {"desk-open", "check-in", "check-out", "release", "release-head", "days", "days-head",
-                             "llm-proxy", "calendar", "registry", "queue", "digest", "log/names", "keys", "marks",
+                             "llm-proxy", "calendar", "registry", "jobs", "queue", "digest", "log/names", "keys", "marks",
                              "bearer", "enrol", "enrol-in", "enrol-app"}
     # what the design keeps: the logs, the policy store, the anchor, the published keys, the two signers' own state
     kept = {d for d, b in dirs if b}
@@ -2988,7 +2988,7 @@ def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(t
     for name in DESK_SERVICES:
         assert piece[name]["profiles"] == ["experimental-circles"] and piece[name]["oom_score_adj"] == 1000, name
     for name in DESK_JOBS:
-        assert name not in piece                                         # `jobs`: never started by up
+        assert piece[name] == {"oom_score_adj": 1000}, name              # keeps `jobs`: never started by up
     edge = piece["desk-edge"]
     assert edge["profiles"] == ["experimental-circles"] and edge["ports"] == ["127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"]
     assert edge["read_only"] is True and edge["cap_drop"] == ["ALL"] and edge["mem_limit"] == edge["memswap_limit"]

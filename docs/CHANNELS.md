@@ -143,7 +143,7 @@ Circles phases 2 and 3 (people ask the owner's Suslik by link, and every answer 
 services and an edge. None runs on an experimental instance until its own settings switch them on deliberately, with
 `COMPOSE_PROFILES=experimental-circles`. `scripts/stack` takes only `experimental-*` profiles from that setting, and
 only on an experimental instance. The services are desk-gate, desk-core, desk-llm, desk-llm-proxy, desk-egress and
-the day signer, plus desk-edge. The run-on-demand jobs (desk-export, draft-check) stay off: no `up` starts them.
+the day signer, plus desk-edge. The run-on-demand jobs (desk-export, draft-check, desk-inputs) are started by cron, never by `up` (below).
 
 What it costs when on:
 
@@ -153,6 +153,30 @@ What it costs when on:
 - **CPU:** caps of 3.75 cores in all.
 - **Disk:** a few MB in this instance's own `DATA_DIR/circles`. Nothing lives in its Memgraph.
 - **Money:** one model call per question that allows it, on `DESK_LLM_API_KEY`. With no key there are no calls.
+
+**The scheduled jobs.** There is no scheduler here, so this machine's cron starts them, with three lines that
+`scripts/experimental.py cron-block` prints for this checkout. They are appended by hand, between their two marker
+lines, after saving a copy of the crontab (`crontab -l > crontab.before-circles`); to remove them, delete from the BEGIN
+line to the END line. They have to be there before circles is set up: desk-export and draft-check take their first
+marks within the hour after it. Nothing they start costs money, calls a model or runs contour-label.
+
+| Line | When | What |
+|---|---|---|
+| `desk-dirty` | every minute | looks at a few files; starts desk-export when something was signed or its last run is 15 minutes old, and draft-check when a text of the owner's waits |
+| `names` | twice an hour | the folded names of the main instance's people registry, into `circles/registry/`: without them nothing of the owner's is released |
+| `horizon` | twice an hour | the main instance's calendar export, into `circles/calendar/`; it reaches 7 days, and a question about a later day comes without a drafted answer |
+
+- **The main instance's files** are read only inside the one-off container `desk-inputs`, through read-only mounts, with no
+  network. The registry is copied into that container's memory before SQLite opens it, so nothing appears beside the
+  original.
+- **Limits:** each container has 512 MB without swap and 1 CPU, 15 minutes and a lock of its own; no job makes another
+  one wait. Nothing is pulled or built, and nothing starts while desk-core is not running, or while memory or disk is
+  below this instance's floors.
+- **During a live call they go on,** since an answer of the owner's would otherwise wait for the whole call.
+  `EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL=on` makes them wait.
+- **Whether they work:** `DATA_DIR/circles/jobs/<job>.json` says when each last ran, last succeeded and last failed.
+  `./install doctor circles` and the owner's apps show it. A job that cannot even start writes nothing, so its age is
+  the alarm. The logs are `DATA_DIR/experimental/circles-jobs.log` and `circles-cron.log`.
 
 **The asker host.** public-edge is off here. The machine's own front door terminates TLS for the asker name, which is
 set on the machine only, and proxies it to desk-edge on the loopback (`EXPERIMENTAL_ASKER_PORT`, default 18794).

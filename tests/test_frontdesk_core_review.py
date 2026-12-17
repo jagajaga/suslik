@@ -11,6 +11,7 @@ import core_decide as D
 import core_sched as S
 import proto as P
 from frontdesk_core_kit import NOW, Kit
+from frontdesk_kit import log_dirs
 from test_frontdesk_core import another_day, answers, opened_summary, ready_ask
 
 
@@ -1981,6 +1982,7 @@ def test_the_askers_fold_is_the_shared_vector(tmp_path):
     assert hashlib.sha256(raw).hexdigest() == ASKERS_FOLD_SHA256          # vendored byte for byte, never edited here
     vec = json.loads(raw)
     d = str(tmp_path)
+    log_dirs(d)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
     assert len(vec["steps"]) >= 30
     for step in vec["steps"]:

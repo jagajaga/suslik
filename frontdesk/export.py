@@ -37,6 +37,7 @@ import chains as CH
 import compkey
 import desk_digest as DG
 import desk_people as PE
+import job_status as JS
 import proto as P
 import reader as RD
 import render as R
@@ -79,13 +80,14 @@ def graph_facts(driver, uuids: list[str]) -> dict:
 
 
 def defs_separate(circles_dir: str) -> set:
-    """Contours the owner's definitions (defs/defs.json) keep in separate storage."""
+    """Contours the owner's definitions (defs/defs.json) keep in separate storage. The gateway writes the file at its
+    own start, so one that cannot be read is no empty one: nothing is signed."""
     try:
         with open(os.path.join(circles_dir, "defs", "defs.json"), encoding="utf-8") as f:
             d = json.load(f)
         return {c["id"] for c in d.get("contours", []) if c.get("separate_storage")}
-    except (FileNotFoundError, ValueError, KeyError, TypeError, OSError):
-        return set()
+    except (ValueError, KeyError, TypeError, AttributeError, OSError) as e:
+        raise RD.NotReady("the definitions (defs/defs.json) cannot be read") from e
 
 
 class _UnixHTTP(http.client.HTTPConnection):
@@ -273,7 +275,7 @@ def main(argv=None) -> int:
         r = run(a.circles, driver)
     except RD.NotReady as e:
         print(f"desk-export: nothing signed: {e}")
-        return 0
+        return JS.WAITING
     finally:
         if driver is not None:
             driver.close()

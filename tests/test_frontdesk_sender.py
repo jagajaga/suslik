@@ -1312,6 +1312,8 @@ def test_the_senders_askers_fold_is_the_shared_vector(tmp_path):
     asker's person, revoked, suspended and device states are the step's, the same as desk-core's and desk-gate's."""
     vec = json.load(open(os.path.join(os.path.dirname(S.__file__), "vectors", "askers-fold.json"), encoding="utf-8"))
     d = str(tmp_path)
+    for c in P.CHAINS:                                             # as scripts/stack-init.py makes them
+        os.makedirs(os.path.join(d, "log", c), exist_ok=True)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
     for step in vec["steps"]:
         rec = P.dcbor_decode(bytes.fromhex(step["record_hex"]))

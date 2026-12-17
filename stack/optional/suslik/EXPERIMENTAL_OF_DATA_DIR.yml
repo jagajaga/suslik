@@ -18,7 +18,8 @@ x-off: &off
 # desk-core 512m, desk-llm 192m, desk-llm-proxy 256m, desk-egress 128m, the day signer 512m, desk-edge 64m), CPU caps
 # of 3.75 cores, a few MB of disk in this instance's own DATA_DIR/circles, and model calls on DESK_LLM_API_KEY (one
 # parse per question that allows it; none without the key). Nothing lives in this instance's Memgraph. The
-# run-on-demand jobs (desk-export, draft-check) keep their `jobs` profile: no `up` starts them here either.
+# run-on-demand jobs (desk-export, draft-check, desk-inputs) have the `jobs` profile: no `up` starts them here either,
+# cron does (the lines of `scripts/experimental.py cron-block`).
 x-circles: &circles
   profiles: !override ["experimental-circles"]
   oom_score_adj: 1000
@@ -122,6 +123,54 @@ services:
   desk-llm-proxy: *circles
   desk-egress: *circles
   day-signer: *circles
+
+  # run-on-demand, as in stack/compose.yml; the kernel takes them first
+  desk-export:
+    oom_score_adj: 1000
+  draft-check:
+    oom_score_adj: 1000
+
+  # What the front desk needs of the main instance (scripts/desk-inputs.py): the folded names of its people registry
+  # and its calendar export. Its files are only ever opened in here, through read-only mounts; a source that is not
+  # there is an error, never a directory Docker makes in the main instance's folders. No network. Started by
+  # scripts/circles-jobs.sh names and horizon.
+  desk-inputs:
+    security_opt:
+      - no-new-privileges:true
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["jobs"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    network_mode: none
+    healthcheck:
+      disable: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777,noexec          # the registry is copied here before SQLite opens it
+    volumes:
+      - type: bind
+        source: ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry
+        target: /main/people-registry
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${EXPERIMENTAL_OF_CALENDAR:-/dev/null}
+        target: /main/calendar-upcoming.jsonl
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./scripts/desk-inputs.py:/scripts/desk-inputs.py:ro
+      - ./scripts/registry-snapshot.py:/scripts/registry-snapshot.py:ro
+      - ${DATA_DIR:?}/circles/registry:/circles/registry
+      - ${DATA_DIR:?}/circles/calendar:/circles/calendar
+    entrypoint: ["python3", "/scripts/desk-inputs.py"]
+    cap_drop:
+      - ALL
+    mem_limit: 512m
+    memswap_limit: 512m
+    oom_score_adj: 1000
+    cpus: 1
+    pids_limit: 64
 
   # The asker host's edge, here only: public-edge is off, so the machine's own Caddy terminates TLS for the asker name
   # and proxies it to this port on the loopback; this serves the static page and forces the headers on /v1/*

@@ -36,6 +36,7 @@ import chains as CH
 import compkey
 import desk_digest as DG
 import desk_people as PE
+import job_status as JS
 import proto as P
 import reader as RD
 
@@ -198,7 +199,7 @@ def graph_facts(driver) -> list[tuple[str, str, str]]:
 def verdict(text: str, langs: tuple, check: PE.PersonCheck | None, corpus: Corpus, labels: dict,
             contours: dict, missing: str | None = None) -> tuple[str, dict]:
     """(class, detail). detail is sealed before it leaves; it holds ids and folded names, never the overlap. Without
-    the data it compares against (`missing`: the graph or the vault) it cannot say a body is clean: `failed`."""
+    the data it compares against (`missing`: the graph, the vault or the calendar) it cannot say a body is clean: `failed`."""
     if missing:
         return "failed", {"reason": missing}
     try:
@@ -237,6 +238,8 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
     missing = None if driver is not None else "no_graph"
     if not vault or not os.path.isdir(vault):
         missing = missing or "no_vault"
+    if not os.path.isdir(os.path.join(circles_dir, "calendar")):       # made at every install, empty until a fetch
+        missing = missing or "no_calendar"
     try:
         registry = PE.load_registry(circles_dir)
         others, owner = PE.graph_person_names(driver) if driver is not None else (set(), set())
@@ -322,6 +325,7 @@ def main(argv=None) -> int:
             look(a.circles)
         except RD.NotReady as e:
             print(f"draft-check: {e}")
+            return JS.WAITING
         return 0
     import export as EX
     driver = EX._driver()
@@ -329,7 +333,7 @@ def main(argv=None) -> int:
         r = run(a.circles, driver, a.vault, stats=_stats(a.vault))
     except RD.NotReady as e:
         print(f"draft-check: nothing signed: {e}")
-        return 0
+        return JS.WAITING
     finally:
         if driver is not None:
             driver.close()
