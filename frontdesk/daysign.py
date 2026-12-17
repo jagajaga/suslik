@@ -158,7 +158,7 @@ FETCH_MAX_AGE_MS = 3 * 3600 * 1000
 
 
 def load_calendar(cal_dir: str, now: int | None = None) -> tuple[list, list, dict]:
-    """calendar/calendars.json ({calendars, until, fetched_at}) and calendar/events.jsonl, as
+    """calendar/calendars.json ({calendars, covers_to, until, fetched_at}) and calendar/events.jsonl, as
     scripts/calendar-export.py --horizon writes them. A fetch older than three hours is not used: an event added
     since would not show as unseen."""
     try:
@@ -487,8 +487,15 @@ def people(rel: S.ReleaseState) -> dict:
     return out
 
 
+def last_whole_day(covers_to: int, tz: ZoneInfo) -> dt.date:
+    """The last day, in the owner's home zone, whose every minute the calendar fetch covers: a fetch ends in the middle
+    of a day, and an event after that moment is not in it, so that day would look free where it is not."""
+    end = dt.datetime.fromtimestamp(covers_to / 1000, tz)
+    return end.date() - dt.timedelta(days=1)
+
+
 def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: dict, now: int,
-            versions: dict | None = None, until: str | None = None) -> dict:
+            versions: dict | None = None, until: str | None = None, covers_to: int | None = None) -> dict:
     """Everything this run signs, as plain objects: {person: {days: [obj], trips: [obj], manifest}}, the blocking
     days per person, and the digest questions' inputs."""
     rel = S.release_state(st)
@@ -499,7 +506,9 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
         raise RD.NotReady("the owner has not classified a calendar and looked at his events yet")
     today = dt.datetime.fromtimestamp(now / 1000, tz).date()
     last = today + dt.timedelta(days=HORIZON_DAYS - 1)
-    if until:
+    if covers_to:
+        last = min(last, last_whole_day(covers_to, tz))
+    elif until:
         last = min(last, dt.date.fromisoformat(until))
     if last < today:
         raise RD.NotReady("the calendar fetch ends before today")
@@ -597,7 +606,8 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
     ch = changes_state(st, circles_dir)
     _remember_versions(state_dir, versions, cals, events, ch)
     ch["versions"] = versions
-    out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"))
+    out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"),
+                  meta.get("covers_to"))
     seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
     not_after = min(now + NOT_AFTER_MS, midnight_after(now, out["tz"]))   # "today" never outlives the day
     fresh = {"export_seq": seq, "heads": dict(st.heads), "not_after": not_after}

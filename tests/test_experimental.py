@@ -166,7 +166,7 @@ UPCOMING = [
 def test_horizon_fills_what_the_main_export_lacks_strictly():
     import json
     meta, events = exp.horizon_from_upcoming([json.dumps(r) for r in UPCOMING] + ["not json"], 1_799_658_000_000)
-    assert [c["id"] for c in meta["calendars"]] == ["personal/Invented"] and meta["until"] == "2027-01-18"
+    assert [c["id"] for c in meta["calendars"]] == ["personal/Invented"] and meta["covers_to"] == 1_799_658_000_000 + (7 * 24 - 1) * 3_600_000
     e1, e2 = events
     assert e1["organizer_self"] is True and e1["others"] == 1 and e2["organizer_self"] is False
     assert all(e["assistant"] is True and e["transparency"] == "opaque" for e in events)

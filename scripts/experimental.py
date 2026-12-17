@@ -524,8 +524,11 @@ def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[d
             "updated": hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest()[:16],
             "assistant": True, "others": len([a for a in attendees if a != me]),
             "summary": r.get("summary", ""), "location": r.get("location", ""), "time_zone": r.get("time_zone", "")})
-    until = time.strftime("%Y-%m-%d", time.gmtime(mtime_ms / 1000 + 7 * 86400))
-    return {"calendars": sorted(cals.values(), key=lambda c: c["id"]), "fetched_at": mtime_ms, "until": until}, events
+    # that export ends 7 days after its start, in the middle of a day, and its file is written some minutes later: an
+    # hour less, and the day signer stops at the last day that is whole in the owner's home zone
+    covers_to = mtime_ms + (7 * 86400 - 3600) * 1000
+    return {"calendars": sorted(cals.values(), key=lambda c: c["id"]), "fetched_at": mtime_ms, "covers_to": covers_to,
+            "until": time.strftime("%Y-%m-%d", time.gmtime(covers_to / 1000))}, events
 
 
 def horizon(dry_run: bool) -> int:
