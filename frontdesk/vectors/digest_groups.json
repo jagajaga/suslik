@@ -22,6 +22,8 @@
   "stale": "review",
   "suspended": "held",
   "today": "review",
-  "unconfirmed": "review"
+  "unconfirmed": "review",
+  "unread": "needs_answer",
+  "unreadable": "needs_answer"
  }
 }

@@ -270,13 +270,20 @@ function committedForm(raw, keys, what) {
 }
 
 /** Replays the approvers chain: the committed genesis's bytes plus the committed records' (base64url). Throws
- *  ProtoError on anything that does not verify. Returns {fingerprint, approvers: {key: {pub, kind, added, revokedAt}},
- *  positions, head, seq, components: {name: pub}}. The fingerprint and every head are sha256 of those bytes. A
- *  revocation anywhere in it counts against a key (the page refuses keys revoked anywhere it has seen). A recovery
- *  rotation takes effect 24 hours after a time the page is not given, so the page takes it at once: the old recovery
- *  key revoked and the new one valid from the rotation, and a cancel revokes the new one where it stands without
- *  bringing the old one back. Every revocation counts early, none late. A record signed in a batch of
- *  decisions is checked and linked but applied by no reader (PROTOCOL.md §2), so not here either. */
+ *  ProtoError on anything that does not verify. Returns {fingerprint, approvers: {key: {pub, kind, added, revokedAt,
+ *  held}}, positions, head, seq, components: {name: pub}}. The fingerprint and every head are sha256 of those bytes. A
+ *  revocation anywhere in it counts against a key.
+ *
+ *  Two changes wait and may be cancelled (PROTOCOL.md §4): the recovery key's revocation of a device, and a rotation of
+ *  the recovery key. When each takes effect depends on times the page is not given, so both count at once here, as a
+ *  hold on the key: `held` is [{from, to, why, unsure}], `to` null until `recovery.cancel` of the change at `why`. The
+ *  key counts again from the cancel on; what it signed on a head within the hold stays refused. A device's own
+ *  revocation of another is for good.
+ *
+ *  The old recovery key still signs approvers changes while its rotation waits, and none afterwards, and the page
+ *  cannot tell which of the two it sees: such a record is on the chain, but only narrows. A device it adds is held
+ *  with it (`unsure`), a component key it sets is dropped, and what it revokes is revoked. A record signed in a batch
+ *  of decisions is checked and linked but applied by no reader (PROTOCOL.md §2), so not here either. */
 export async function replayApprovers(genesisBytes, recordsB64u) {
   const g = committedForm(genesisBytes, GENESIS_COMMITTED, "the genesis");
   if (g.v !== 1 || !Array.isArray(g.approvers))
@@ -286,7 +293,7 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
   for (const a of g.approvers) {
     if (!a || (a.kind !== "hardware" && a.kind !== "recovery") || (await keyId(a.pub)) !== a.key)
       throw new ProtoError("an approver's key id does not match its key");
-    approvers[a.key] = { pub: a.pub, kind: a.kind, added: 0, revokedAt: null };
+    approvers[a.key] = { pub: a.pub, kind: a.kind, added: 0, revokedAt: null, held: [] };
   }
   // the components' keys: the genesis's, then each `component.add` (verified below like every approvers record)
   const components = {};
@@ -294,7 +301,7 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
   const positions = { [fingerprint]: 0 };
   let head = fingerprint;
   const versions = {};
-  const rotations = [];
+  const waits = new Map();          // what a cancel may name: its seq, {key: the one held, nu: a rotation's new key}
   let seq = 0;
   for (const rb of recordsB64u) {
     const raw = unb64u(rb);
@@ -308,7 +315,8 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
     const ap = positions[r.heads_approvers];
     if (ap === undefined) throw new ProtoError(`approvers #${seq} was signed against an unknown head`);
     const signer = approvers[r.key];
-    if (!signer || signer.added > ap || (signer.revokedAt !== null && signer.revokedAt <= ap))
+    const [hold, ...more] = signer?.held.filter((h) => h.to === null) ?? [];
+    if (!signer || signer.added > ap || signer.revokedAt !== null || [hold, ...more].some((h) => h && !h.unsure))
       throw new ProtoError(`approvers #${seq} is not signed by a valid approver`);
     const root = await merkleRootFrom(await leafHash(leaf), r.index, r.path);
     const msg = concat(labelFor(r.op), unhex32(r.C), unhex32(r.heads_approvers), root);
@@ -322,26 +330,37 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
     if (leaf.op === "approver.add") {
       if (b.kind !== "hardware" || (await keyId(b.pub)) !== b.key || approvers[b.key])
         throw new ProtoError(`approvers #${seq}: a bad approver.add`);
-      approvers[b.key] = { pub: b.pub, kind: "hardware", added: seq, revokedAt: null };
+      approvers[b.key] = { pub: b.pub, kind: "hardware", added: seq, revokedAt: null,
+                           held: hold ? [{ ...hold, from: seq }] : [] };
     } else if (leaf.op === "approver.revoke") {
-      const t = approvers[b.key];
-      if (!t || t.revokedAt !== null || t.kind === "recovery") throw new ProtoError(`approvers #${seq}: a bad revoke`);
-      t.revokedAt = seq;
+      const t = typeof b.key === "string" ? approvers[b.key] : null;
+      const waiting = t?.held.some((h) => h.to === null && !h.unsure);
+      if (!t || t.revokedAt !== null || t.kind === "recovery" || (waiting && signer.kind === "recovery"))
+        throw new ProtoError(`approvers #${seq}: a bad revoke`);
+      if (signer.kind === "recovery") {
+        t.held.push({ from: seq, to: null, why: seq, unsure: false });
+        waits.set(seq, { key: b.key });
+      } else t.revokedAt = seq;
     } else if (leaf.op === "recovery.rotate") {
-      if (signer.kind !== "recovery") throw new ProtoError(`approvers #${seq}: a rotation needs the recovery key`);
+      if (signer.kind !== "recovery" || hold) throw new ProtoError(`approvers #${seq}: a rotation needs the recovery key`);
       const nu = b.new || {};
       if (typeof nu.pub !== "string" || (await keyId(nu.pub)) !== nu.key || approvers[nu.key])
         throw new ProtoError(`approvers #${seq}: a bad new recovery key`);
-      rotations.push({ seq, nu: nu.key });
-      signer.revokedAt = seq;                        // at once: the page cannot tell when the delay ends
-      approvers[nu.key] = { pub: nu.pub, kind: "recovery", added: seq, revokedAt: null };
+      waits.set(seq, { key: r.key, nu: nu.key });
+      signer.held.push({ from: seq, to: null, why: seq, unsure: true });
+      approvers[nu.key] = { pub: nu.pub, kind: "recovery", added: seq, revokedAt: null, held: [] };
     } else if (leaf.op === "recovery.cancel") {
-      const rot = rotations.find((x) => x.seq === b.seq);
-      if (!rot || signer.kind !== "hardware") throw new ProtoError(`approvers #${seq}: a bad cancel`);
-      if (approvers[rot.nu].revokedAt === null) approvers[rot.nu].revokedAt = seq;
+      const w = waits.get(b.seq);
+      if (!w || signer.kind !== "hardware" || approvers[w.key].revokedAt !== null)
+        throw new ProtoError(`approvers #${seq}: a bad cancel`);
+      if (hold) continue;                            // by a device the page is not sure of: it lifts nothing
+      waits.delete(b.seq);
+      for (const a of Object.values(approvers)) for (const h of a.held) if (h.why === b.seq) h.to ??= seq;
+      if (w.nu) approvers[w.nu].revokedAt ??= seq;
     } else if (leaf.op === "component.add") {
       if (typeof b.name !== "string" || typeof b.pub !== "string") throw new ProtoError(`approvers #${seq}: a bad add`);
-      components[b.name] = b.pub;
+      if (hold) delete components[b.name];
+      else components[b.name] = b.pub;
     } else {
       throw new ProtoError(`approvers #${seq}: ${leaf.op} does not belong here`);
     }
@@ -350,21 +369,23 @@ export async function replayApprovers(genesisBytes, recordsB64u) {
 }
 
 /** An owner-signed page form, checked against the replayed chain: the head it was signed on is in the chain, the key
- *  was valid there, it is revoked nowhere in the chain (nor on the direct path, `revoked`), and the signature holds. */
+ *  was valid there and not held, it is revoked nowhere in the chain (nor on the direct path, `revoked`) and under no
+ *  hold now, and the signature holds. */
 export async function verifyOwnerSigned(pf, chain, revoked = new Set()) {
   if (!pf || typeof pf !== "object") return "missing";
   const at = chain.positions[pf.heads_approvers];
   if (at === undefined) return "head";
   const a = chain.approvers[pf.key];
   if (!a || a.added > at) return "key";
-  if (a.revokedAt !== null || revoked.has(pf.key)) return "revoked";
+  if (a.revokedAt !== null || revoked.has(pf.key) ||
+      a.held.some((h) => h.to === null || (h.from <= at && at < h.to))) return "revoked";
   if (!(await verifyPageForm(pf, a.pub))) return "signature";
   return "";
 }
 
 /** Approver revocations posted on the direct path, which desk-gate serves beside the chain: each an approvers
  *  `approver.revoke` change, not signed in a decision, and signed by a valid approver of the chain (ownerChange).
- *  Returns the set of revoked key ids. */
+ *  desk-gate serves none that waits (PROTOCOL.md §12). Returns the set of revoked key ids. */
 export async function directRevocations(narrowed, chain) {
   const out = new Set();
   for (const pf of narrowed || []) {

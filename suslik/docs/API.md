@@ -1002,7 +1002,9 @@ reads come from the cache).
   owner's language from the same values, never a translation), `label.machineTranslation` (desk-llm's translation of
   a question in a language the owner does not read, shown only inside the "someone else's words" component),
   `line.asks` ("{n} waiting for you"), `line.asks.none` (no questions yet) and `line.asks.allClear` (all answered),
-  `empty.calendars` and `empty.trips` (what Settings shows for an empty list). In Settings the server fills each
+  `empty.calendars` and `empty.trips` (what Settings shows for an empty list), and for the owner's own text that can't go
+  as typed: `body.url`, `body.long`, `body.char` ("This text has a character that can't be sent: {char}") and
+  `body.proposed` (the text as canonical.py writes it is shown for approval). In Settings the server fills each
   calendar's, trip's and the asker address's line from these words: `calendar.mine`, `calendar.shared`,
   `calendar.not_mine` or `isThisYourCalendar`,
   `line.trip.confirmed`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.
@@ -1027,7 +1029,11 @@ reads come from the cache).
   signed name), `name.unsigned` (beside such a name in a list), `leftOut` (over the parts that don't go out),
   `withdrawQuote` (the button for a lapsed quote), `on` and `off`. A narrowing on its way (Stop all, a revoke, an undo):
   `narrow.waiting` until a path has confirmed it, `narrow.server` and `narrow.page` once that path has, and
-  `narrow.no_page` with no asker address to send it to. `quotesAuto` is the policy row for its quotes_auto: with it
+  `narrow.no_page` with no asker address to send it to. When the page took it and desk-core refused it (a 4xx), the app
+  shows `narrow.server_refused` in place of `narrow.page`, without its tick. A signed write the server keeps refusing or failing on stays in
+  sight with `queue.discard`, the button that drops it; `queue.expired` is the line for a decision not sent within its
+  24 hours, and `queue.taken_back` the one for a decision he took back while it was still in the app's queue, whose
+  sending may have got through all the same. `quotesAuto` is the policy row for its quotes_auto: with it
   off, a card that quotes is always for review.
   Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
@@ -1042,7 +1048,8 @@ reads come from the cache).
   `POST /api/v1/circles/people/:id/preview`, `POST /api/v1/askers/invites`, "Send at this precision once",
   `POST /api/v1/asks/:id/check` (it waits: "checking when online"), and every approvers-chain route:
   `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:key`, `POST /api/v1/approvers/recovery/rotate` and
-  `POST /api/v1/approvers/recovery/cancel`.
+  `POST /api/v1/approvers/recovery/cancel`. A revocation still goes to the direct path at once ("The direct path",
+  below).
 - **Lines.** A `line` or `text` the server returns is already filled, except these three, which the app fills from a
   field beside the line, in its own zone and from its own names: `decided.line` ({time}, from `slot_at`; with `slot_at`
   null the line has no {time}), an invite's `line` ({date}, from `opened_at`) and a collapsed group's `line`
@@ -1059,8 +1066,32 @@ GET /api/v1/circles/state → {
   "fingerprint": "<hex sha256 of anchor/genesis.cbor>" | null, "short_fingerprint": "12345 67890 12345 67890" | null,
   "asker_host": null | "<the asker host name>", "can_invite": false, "invite_refused": null | "<why, one sentence>",
   "approver": "approver" | "provisional" | "suspended" | "revoked" | "not_approver" | null,
+  "readers": [Reader], "jobs": [Job], "unset": [{"id": "owner_name" | "home_zone", "line": "<one sentence>"}],
   "title", "text", "words": Words }
+Reader = {"reader": "desk-gate", "name": "<the answer page>",
+          "state": "ok" | "again" | "waiting" | "refused" | "not_started" | "unreachable",
+          "since": 1795620000000 | null, "again_at": 1795620000000 | null, "why": "<one sentence>" | null,
+          "mark": {"obj", "sig", "by"} | null, "late_after_s": 60 | null }
+Job = {"job": "desk-export", "name": "<List of quotes>",
+       "state": "ok" | "idle" | "waiting" | "failed" | "late" | "never",
+       "at": 1795620000000 | null, "ok_at": 1795620000000 | null, "failed_at": 1795620000000 | null,
+       "late_after_s": 1800 | null, "line": "<one sentence>" | null }
 ```
+
+**`readers`** are the parts that check the signed changes themselves, each always in the list; before the genesis it
+is empty. While one is not `ok`, answers that need it stay on the server, and nothing is lost.
+
+- `waiting`: its marks are gone (a restore). It goes on after `heads.accept`; `since` is when it found them missing.
+- `again`: no fault. The device that signed the set-up has a clock slightly ahead of the server's; the reader looks
+  again by itself at `again_at`, at most two minutes later. Offer nothing to sign.
+- `refused`: the changes it reads contradict its marks. `not_started`: it has not looked yet. `unreachable`: a part of
+  federation's gives no answer.
+- `mark` is the reader's own signed mark: check it with the pinned key. One behind the logs for longer than
+  `late_after_s` is late; `null` there means that an old mark is normal.
+
+An app shows a `state` it does not know with its `why`, and never as a fault of its own. The same goes for **`jobs`**,
+the scheduled ones: `at` is the last run, `ok_at` the last that did what was due. `idle` (nothing to do so far) and
+`waiting` are no faults. **`unset`** lists what the owner has to set before any draft is possible.
 
 `host_path` says how this server runs the genesis: `terminal` (a server with a shell: the owner runs
 `./install module login circles` on the host) or `app` (a server made by the setup page's cloud path or the Mac app,
@@ -1094,8 +1125,12 @@ only a hint.
      "tofu_secret": null,
      "fingerprint": null | "<hex>", "short_fingerprint": null | "…",
      "expires_at": 1795620000 | null,
+     "form": 2,                        // what a genesis must hold on this server (1, which no server says: no agree_sha256)
      "title", "text", "words": Words }
    ```
+
+   A change to what a genesis must hold raises `form`, in every state; `GET /api/v1/circles/state` has the same number as
+   `genesis_form`. An app that makes another form says that it or the server needs an update, before it asks for a code.
 
    It **pins the components from the QR or the code, never from this answer**: from the QR it checks the components
    hash; from the typed code it checks `components_mac` under the secret. A mismatch stops the flow with
@@ -1110,11 +1145,18 @@ only a hint.
    enrolment secret:
 
    ```json
-   POST /api/v1/circles/genesis {"session": "<id>", "bundle": {"v": 1, "approvers": [{"key", "pub", "kind": "hardware" | "recovery"}],
+   POST /api/v1/circles/genesis {"session": "<id>", "bundle": {"v": 1, "approvers": [{"key", "pub", "kind": "hardware", "agree_sha256"}, {"key", "pub", "kind": "recovery"}],
         "audit_pub", "recovery_pub", "components": {name: pub}, "blob_sha256", "ts", "hmac"},
-        "blob": "<base64url of anchor/recovery-blob.cbor: dCBOR {v, salt, nonce, ct}>"}
-   → the genesis answer (state "received"), 400 {code: "bad_bundle" | "bad_blob"}, 409 {code: "anchored"} (a genesis exists)
+        "blob": "<base64url of anchor/recovery-blob.cbor: dCBOR {v, salt, nonce, ct}>",
+        "agree_pubs": {"<key id>": "<the device's key-agreement key, base64url, 1216 bytes>"}}
+   → the genesis answer (state "received"), 400 {code: "bad_bundle" | "bad_blob"}, 409 {code: "anchored"} (a genesis
+     exists) or {code: "no_session"} (no login is waiting, or another one than `session`: GET again),
+     422 {code: "clock", "server_time": 1795620000000}
    ```
+
+   `ts` is the device's own time. One more than 10 minutes behind the server's clock or 2 minutes ahead of it gets 422
+   `clock`: the app signs the bundle again at `server_time`, with the same recovery code and the same keys. The terminal
+   refuses a bundle more than 30 minutes old when the owner confirms.
 
    `blob_sha256` = hex(sha256(blob bytes)). The terminal checks the HMAC and that `components` is exactly what it
    published, then shows the fingerprint (hex(sha256(dCBOR(bundle)))), as `short_fingerprint`; the app shows the same
@@ -1146,13 +1188,38 @@ GET /api/v1/approvers → {
   "revocations": [{"seq": 9, "key": "<key id>", "effective_at": 1795960000000}],
   "counters": {"<key id>": 41},
   "title", "text", "words": Words }
-POST   /api/v1/approvers              signed: approver.add (approvers) [+ approver.name (changes)]
-DELETE /api/v1/approvers/:key         signed: approver.revoke (approvers)
+POST   /api/v1/approvers              signed: approver.add (approvers) [+ approver.name (changes)], body + "agree_pub", "wraps"
+DELETE /api/v1/approvers/:key         signed: approver.revoke (approvers), body + "wraps"
+GET    /api/v1/approvers/audit-keys → {"audit_pub": "<the audit key in force>", "recovery_pubs": ["<in force>", "<a pending rotation's>"],
+                                       "agree_pubs": {"<key id>": "<base64url>"},
+                                       "generations": [{"seq", "op", "audit_pub": "<base64url>" | null, "wraps_sha256",
+                                                        "wraps": Wraps | null}]}
 GET    /api/v1/approvers/recovery  → {"blob": "<base64url recovery-blob.cbor>", "blob_sha256", "seq": 0,
                                        "audit_wraps": ["<seal(recovery_pub, \"audit\", audit seed)>"], "words": Words}
-POST   /api/v1/approvers/recovery/rotate   signed: recovery.rotate (approvers), body + "blob": "<base64url new blob>"
-POST   /api/v1/approvers/recovery/cancel   signed: recovery.cancel (approvers)
+POST   /api/v1/approvers/recovery/rotate   signed: recovery.rotate (approvers), body + "blob": "<base64url new blob>", "wraps"
+POST   /api/v1/approvers/recovery/cancel   signed: recovery.cancel (approvers), body + "wraps"
+Wraps = {"v": 1, "devices": {"<key id>": "<wrap>"}, "recovery": {"<sha256 of the recovery key>": "<wrap>"}}
 ```
+
+**The audit key changes with every revocation, every new recovery code and every cancel of one** (PROTOCOL.md §14, which says whom each
+record carries a wrap for, and `frontdesk/vectors/devices.json`). `agree_pub` and `wraps` are posted beside the signed
+envelope, in the same JSON object; the record names them by hash.
+- **To sign one,** the app reads `GET /api/v1/approvers/audit-keys`, checks each key against its `agree_sha256` in the
+  signed chain, draws the new seed and wraps it. A revocation is wrapped for a pending rotation's recovery key, or for
+  the one in force when none is pending; `recovery_pubs` lists the one in force first.
+- **A lost file never stops a revocation.** `agree_pubs` leaves out a key the server has lost, and `wraps` is null for a
+  file it has lost. The app keeps its last verified copy of every `agree_pub` and wraps from that. Without one it signs
+  without that device and shows `audit_key.left_out`. A device that has no seed for the audit key in force shows
+  `audit_key.missing`.
+- **A revocation goes to the direct path at once,** before and whatever desk-core answers, also after a 422 `bad_wraps`
+  ("The direct path", below).
+- **To read,** each device opens its own entry in every item of `generations`, in order, and adds the seeds it does not
+  have. It does this whenever the approvers chain has grown, before it opens anything sealed.
+- 422 `bad_wraps`: what came beside the record does not match it, or is not for exactly the right devices (another
+  device was added or revoked meanwhile). Read the chain and the keys again, then sign again.
+- 409 `heads`, with the current `heads` and `seqs`: a revocation (`approver.revoke`) not signed at the newest approvers
+  record. Read the chain and the keys again, then sign again.
+- One approvers change at a time (400 `bad_leaf`).
 
 **Adding a device by typed code** (PROTOCOL.md §14; the gateway and desk-core only relay, each entry expires after 15
 minutes and is read once):
@@ -1166,8 +1233,9 @@ GET  /api/v1/approvers/pending/pins  → {"pins": null | {"pins", "mac"}}       
 
 `mac` = base64url(HMAC-SHA256(secret, `"suslik-approver-v1"` ‖ dCBOR({pub, agree_pub}))) and, for the pins,
 HMAC(secret, `"suslik-pins-v1"` ‖ dCBOR(pins)), with the 128-bit secret the new device shows as its typed code or QR.
-The enrolled device checks the mac, shows both fingerprints for comparison, signs `approver.add {key, pub, kind:
-"hardware", audit_wrap}` (`audit_wrap`: PROTOCOL.md §14) and posts it to `POST /api/v1/approvers`.
+`agree_pub` is an X-Wing key (PROTOCOL.md §14), 1622 characters.
+The enrolled device checks the mac, shows both fingerprints for comparison, signs `approver.add` and posts it, with
+`agree_pub` and `wraps` beside it, to `POST /api/v1/approvers`.
 
 **Component keys enrolled later** (federation in phase 4 and later): the host's `./install module login <module>`
 shows a typed code and publishes `{name, pub, mac, expires_at}`, `mac` = base64url(HMAC-SHA256(secret,
@@ -1183,9 +1251,9 @@ until then a later `component.add` is unpinned in the app.
   `stop.all`, `asker.revoke` and `asker.suspend` (403 `suspended`), and no send. The wait is skipped when the target
   revoked another approver within the last 72 hours. `asker.suspend` counts only when it suspends (`on: true`); lifting
   a suspension widens. Once the 72 hours are over the target signs nothing at all.
-- Another hardware approver enrolled more than 72 hours ago cancels it with `recovery.cancel {seq}` (the revocation's
-  `seq`). The target never cancels its own revocation, and a suspended device cancels nothing.
-- `recovery.cancel {seq}` of a rotation is signed by a hardware approver that is not provisional, never by the
+- Another hardware approver enrolled more than 72 hours ago cancels it with `recovery.cancel {seq, wraps_sha256}` (the
+  revocation's `seq`). The target never cancels its own revocation, and a suspended device cancels nothing.
+- `recovery.cancel {seq, audit_pub, wraps_sha256}` of a rotation is signed by a hardware approver that is not provisional, never by the
   recovery key (a leaked code would veto every rotation away from it). A second `recovery.rotate` while one is
   pending is refused: the first in the chain wins.
 - The approvers chain takes no future `env.ts`. An approvers change signed more than 2 seconds after desk-core's
@@ -1211,10 +1279,12 @@ until then a later `component.add` is unpinned in the app.
   `rotation_pending`, `bad_cancel`, `not_seasoned`.
 
 `counters` is the highest `ctr` the chains hold per key: an app that lost its own counter (a reinstall keeps the key
-only on the same device) continues above it. `blob` is the newest recovery blob: the genesis one, or the one a
-`recovery.rotate` names by `blob_sha256`. The app checks its hash against the chain before deriving anything, and the
-blob is authenticated by a key only the code gives, so the gateway cannot forge it. `audit_wraps`: each audit-key
-generation sealed to the recovery key, oldest first. Adding a device both ways (a phone scans the new device's QR,
+only on the same device) continues above it. `blob` is the recovery blob in force: the genesis one, or the one the
+newest `recovery.rotate` that has taken effect names by `blob_sha256`, whose `seq` it gives. While a rotation waits its
+24 hours (`rotation` above) the old blob is served, because the old code still holds, and a cancelled rotation's blob is
+deleted. The app checks the blob's hash against the chain before deriving anything, and the blob is authenticated by a
+key only the code gives, so the gateway cannot forge it. `audit_wraps`: every wrap to the recovery
+key in force, oldest first; each opens to a list of seeds, and the app keeps the union of them and the blob's. Adding a device both ways (a phone scans the new device's QR,
 or a Mac shows its own QR and typed code) happens between the two devices; the enrolled one posts `approver.add`.
 
 ### Asks
@@ -1232,9 +1302,13 @@ CardItem = {
   "refusal": null | {"text", "preview"},
   "partial": null | {"parts": [{"n": 0}], "text", "preview"},
   "learned": null | Learned,
+  "unset": ["owner_name"], "waits_for": ["day-signer"], "waits_line": null | "<one sentence>",   // what holds its draft up
   "names": {"person": "<hint>", "circle": "<hint>" | null},
-  "decided": null | {"state": "queued" | "sent" | "undone" | "refused" | "suspended", "slot_at": 1795620000000 | null,
-             "line": "<one sentence>"} }
+  "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",    // null: it is open
+             "slot_at": 1795620000000 | null,         // the sender's own time; null until it has told it
+             "line": "<one sentence>",
+             "waits_for"?: ["day-signer"]} }          // only while a queued answer waits for these components to take
+                                                      // in the owner's last change; "line" names the first
 Collapsed = {"person": "pe_…", "count": 14, "asks": ["ak_…"], "line": "<'Dana sent 14 more'>", "held": true}
 ```
 
@@ -1272,6 +1346,12 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   drafted parts alone; the app signs it as a template decision with the sender leaf's `parts` = `partial.parts`.
 - **Part numbers.** `parts[].n` is the part's index in the parse's `asks` (from 0), as Adjust names them.
 - **`receipt`**: desk-gate's signed receipt for this person, if any: the app's "not the first answered ask" (§15.2).
+- **The open list** (`state=open`) holds the open asks, and the answers the owner has sent that have not gone yet, with
+  their card and `decided` (`queued`, `undoing`, `suspended`): that is where "Will send at" and Undo belong. One leaves
+  it when desk-gate says that it has gone. Such an entry never counts as a waiting ask: not in the digest's counts, not
+  in `collapsed`, and an app's own count takes only entries with `decided: null`. An ask that came back (an undo, a
+  refusal) is open like any other: `decided` is null. Automatic answers on their way are in the digest's `summary`
+  instead. `updated` is the server's time of this answer in whole seconds, not of the last change.
 - **`state`**: `open`, `sent`, `closed`, `changed` ("This ask changed": the rows, recipients or the person's state
   changed between signing and sending; decide again).
 - **`learned`** (phase 3, "Rules learned from approvals"): see below.
@@ -1300,14 +1380,19 @@ biometric. `questions` are the calendar, trip, new-event and lapsed-mark questio
 them and sealed to the approver devices (purpose `digest`): desk-core relays them and cannot read them; the app
 verifies the signature, opens the seal, and shows the words inside it. Their answers are signed changes
 (`calendar.seen`, `calendar.classify`, `trip.confirm`) posted to `POST /api/v1/circles/changes`; answering triggers a
-re-export, and affected cards are redrafted in place. `marks`: every reader's signed mark, for the head-behind alarm.
-`release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers and the
-decisions taken in it go out.
+re-export, and affected cards are redrafted in place. An open card with no draft because his rows or his name were
+missing is redrafted within half a minute of their coming, and one whose flag statement is about to end is redrafted over
+the newest rows; neither is pushed again, and a card whose text went to the draft check in the last 30 minutes stays.
+A decision signed over the card before answers `changed`, and the ask stays open.
+`marks`: every reader's signed mark, for the head-behind alarm.
+`release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers
+go out. An answer he signs goes out at the sender's own time (`decided.slot_at`).
 
 ```json
 POST /api/v1/asks/decisions      signed: op "asks.decide" (PROTOCOL.md §3 and §10)
 → {"results": [{"ask": "ak_…", "state": "queued" | "changed" | "refused", "code": null | "<why>",
-               "slot_at": 1795620000000 | null, "line": "<one sentence>"}],
+               "slot_at": 1795620000000 | null,       // null for a link answer: desk-gate draws the time a moment later
+               "line": "<one sentence>"}],
    "applied": {...}, "words": Words}
 ```
 
@@ -1325,10 +1410,11 @@ leaf at index 0 and the sender leaf at 1, its change leaves after them. A decisi
 stays valid for 24 hours; desk-core accepts a queued offline one if the card's body and the rows behind it are
 unchanged, otherwise the card returns as `changed` ("Decide again"). A decision is taken signed up to 5 minutes after
 desk-core's clock (the senders allow the same): a phone's clock drifts, and the margin only stretches the decision's
-own 24 hours. It never outlives its key: the signer's key is judged when the decision arrives, at the current
+own 24 hours. A decision for an ask with an undo must be signed at release heads that hold it: 409 `{code: "heads",
+heads, seqs}` otherwise, and the app replays the logs and signs again. It never outlives its key: the signer's key is judged when the decision arrives, at the current
 approvers head and at the one it names, on a state settled by desk-core's clock (403 once revoked or suspended), and
 the senders judge it again at the slot. Every other deadline is desk-core's clock too, never the signed ts: the ask's
-expiry and open state (`expired`, `decided`), the slot within 24 hours of the signed ts, undo before the slot, holds
+expiry and open state (`expired`, `decided`), the latest slot within 24 hours of the signed ts, holds
 and the asker's suspension, the card's freshness (`changed`) and the peer approval window. `results[].code`: `changed`, `decided` (decided
 already), `expired`, `stale_card` (the card was redrafted: `card_sha256` differs), `batch_change` (a change leaf in a
 batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_batch`, `no_check` (an owner body
@@ -1336,7 +1422,8 @@ without a finished check), `held_needs_second` (a held verdict without `second: 
 
 ```json
 POST /api/v1/asks/dismiss {"asks": ["ak_…"]}                → {"dismissed": ["ak_…"], "words": Words}
-POST /api/v1/asks/:id/undo       signed: asks.undo (release) → the card item
+POST /api/v1/asks/:id/undo       signed: asks.undo (release) → {"applied": {"records", "heads", "marks"}, "ask": "ak_…",
+                                     "decided": {"state", "slot_at", "line"}}
 POST /api/v1/asks/:id/release-hold   signed: hold.lift (changes) → {"person", "released": ["ak_…"], "applied", "words"}
 POST /api/v1/asks/:id/check      signed: op "draft.check", one text leaf; + {"text": "<body>", "lang": "<tag>"}
      → {"state": "checking", "body": "<the canonical form>", "body_sha256", "words"}
@@ -1347,9 +1434,12 @@ GET  /api/v1/asks/:id/check      → {"state": "none" | "checking" | "done" | "f
 
 - **Dismiss** is Deny: unsigned, sends nothing; the ask closes on desk-gate's clock at `ask_ttl`. "Dismiss all
   no-draft asks" sends the list.
-- **Undo** until the delivery slot: the app signs `asks.undo` (`obj: "undo:<ask>"`, body `{ask}`) and posts it here
+- **Undo** until the answer has left: the app signs `asks.undo` (`obj: "undo:<ask>"`, body `{ask}`) and posts it here
   **and** on the direct path (desk-gate `POST /v1/narrow`), so the sender holds it back even if desk-core does not pass
-  it on. The card goes back to `open`.
+  it on. Only desk-gate knows whether it came in time, so `decided.state` is `undoing` until it has said: then
+  `undone`, with the card `open` again, or `sent`. An answer known to have gone is refused as `too_late`. To decide the
+  card again, the app signs at the release head of `applied.heads` (or a later one); an undo that reached only the
+  direct path stops a new decision until it is posted here too.
 - **Release hold** lifts the probe hold of the ask's person (`obj: "hold:<person>"`, body `{person}`); the held asks
   are redrafted.
 - **Owner-written bodies** (Edit, "Add a sentence"): the server puts the text in the canonical form
@@ -1399,8 +1489,9 @@ GET    /api/v1/trust-circles/suggestions  (graph-tools) unnamed suggested groups
 An intent missing from `intents` is not allowed; `"none"` is the same as leaving it out. `contours`
 lists the contours that trips and quotes may come from: a trip or quote is released only where **all** of its contours
 are allowed, and never from a `never_out` contour, whatever is listed. Presets are generated by code from the owner's
-contours and the intent ids; none ships. **One circle per person:** a person listed in a newer `circle.members` record
-leaves every circle whose list was signed before it. Moving a person to another circle voids their widenings (the app
+contours and the intent ids; none ships. **One circle per person.** The senders count a person who is on two circles'
+lists in none, so nothing leaves for them until one list drops them (PROTOCOL.md §4). desk-core shows them in the circle
+whose list was signed last, so an app never signs the new list without the old one. Moving a person to another circle voids their widenings (the app
 lists them first) and redrafts their open asks. A move is one signature: the `circle.members` of the circle left and of
 the circle joined in one envelope to `POST /api/v1/circles/changes`, taken together or not at all. Deleting a circle
 moves its members to no circle. A person in no circle gets nothing released.
@@ -1464,6 +1555,7 @@ GET   /api/v1/circles-settings → {
   "delivery": "slots", "send_now_line": "<why answers can't be sent at once yet, one sentence>",
   "urgent": ["tc_…"],
   "wording": [{"lang": "en", "templates": {"<template id>": "<text>"}, "defaults": {"<template id>": "<text>"}}],
+                                             // every language there is a pack for; templates {}: he changed none
   "calendars": [{"id", "class": "mine" | "shared" | "not_mine" | null, "line"}],
   "segments": {"tz": "<IANA zone>" | null, "days": [{"weekday": 1, "morning": ["08:00", "13:00"], …}]},
   "trips": [{"id": "tr_…", "sha", "state": "confirmed" | "candidate", "line"}],
@@ -1513,11 +1605,11 @@ otherwise the route named above.
 
 | Chain | Op | obj | body | Route |
 |---|---|---|---|---|
-| approvers | `approver.add` | `approver:<key>` | `{key, pub, kind: "hardware", audit_wrap?}` | `POST /approvers` |
-| approvers | `approver.revoke` | `approver:<key>` | `{key}` | `DELETE /approvers/:key` |
+| approvers | `approver.add` | `approver:<key>` | `{key, pub, kind: "hardware", agree_sha256, wraps_sha256}` | `POST /approvers` |
+| approvers | `approver.revoke` | `approver:<key>` | `{key, audit_pub, wraps_sha256}` | `DELETE /approvers/:key` |
 | approvers | `component.add` | `component:<name>` | `{name, pub}` | host only |
-| approvers | `recovery.rotate` | `recovery` | `{new: {key, pub}, recovery_pub, audit_pub, blob_sha256}` | `…/recovery/rotate` |
-| approvers | `recovery.cancel` | `recovery` | `{seq}` | `…/recovery/cancel` |
+| approvers | `recovery.rotate` | `recovery` | `{new: {key, pub}, recovery_pub, audit_pub, wraps_sha256, blob_sha256}` | `…/recovery/rotate` |
+| approvers | `recovery.cancel` | `recovery` | of a rotation `{seq, audit_pub, wraps_sha256}`, of a revocation `{seq, wraps_sha256}` | `…/recovery/cancel` |
 | askers | `asker.invite` | `<asker>` | `{asker, person, token_sha256, expires_at, fingerprint}` | `POST /askers/invites` |
 | askers | `asker.pending` | `<asker>` | `{asker, cred_sha256}` | `…/:id/nonce` |
 | askers | `asker.nonce` | `<asker>` | `{asker, cred_sha256, nonce, ts}` (nonce: 8 bytes, base64url) | `…/:id/nonce` |
@@ -1660,7 +1752,8 @@ these; the apps only see inbox items and pushes.
 
 The app also posts narrowings straight to desk-gate on the asker host, bypassing the gateway and desk-core:
 `POST https://<asker host>/v1/narrow` with the same signed envelope (`asker.revoke`, `approver.revoke`,
-`auto_switch.set` with `on: false`, `stop.all`, `heads.min`, `asks.undo`). Recorded in `suslik/features.yml` as
+`auto_switch.set` with `on: false`, `stop.all`, `heads.min`, `asks.undo`). An `approver.revoke` goes there as the signed
+envelope alone, without `wraps`: desk-gate takes no other field. Recorded in `suslik/features.yml` as
 `direct` calls.
 
 If the server is taken over, the app posts the stored pre-signed revocation, unchanged, straight to each connected

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
+import glob
 import json
 import os
 import re
@@ -48,6 +49,11 @@ _PH = re.compile(r"\{([a-z_]+)\}")
 
 class RenderError(ValueError):
     """The inputs cannot make a body. Fail closed: no draft, or a refused send."""
+
+
+def languages() -> list[str]:
+    """The languages there is a pack for, in order."""
+    return sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(HERE, "lang", "*.json")))
 
 
 @functools.lru_cache(maxsize=32)
@@ -133,6 +139,14 @@ def dates_of(rng: dict) -> list[dt.date]:
     if b < a or (b - a).days >= MAX_DAYS:
         raise RenderError("a range runs forward, at most a year")
     return [a + dt.timedelta(days=i) for i in range((b - a).days + 1)]
+
+
+def told_days(parts: list) -> list[str]:
+    """The days an answer of these parts tells something about, in order: free or busy, plans, a meeting, and where he
+    is. The one rule for the flag statement: desk-core asks for it over these days (core_desk.told_range), and the
+    senders and the day signer's co-signature let no answer go without it (sender._check_flag)."""
+    return sorted({d.isoformat() for p in parts if p.get("range") and p["intent"] in (*DAY_INTENTS, "whereabouts")
+                   for d in dates_of(p["range"])})
 
 
 def _tz(name):

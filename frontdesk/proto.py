@@ -300,6 +300,11 @@ ENV_KEYS = {"salt", "id", "op", "ts", "nonce", "key", "ctr", "heads"}
 PAGE_KEYS = frozenset({"t", "salt", "ask", "ask_sha256", "body_sha256", "to", "heads_approvers"})   # §3
 
 
+def sha_ok(h) -> bool:
+    """A sha256 as a record names one: exactly 64 lowercase hex digits."""
+    return isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) is not None
+
+
 def cred_ok(cred) -> bool:
     """A device's `cred_sha256` in an askers record: exactly 64 lowercase hex. Every askers fold reads only such a
     value as a device; anything else ("", uppercase, 63 chars, a trailing newline, a non-string) names none
@@ -332,6 +337,18 @@ def commitment(env: dict) -> bytes:
     c = dict(env)
     c["heads"] = {k: v for k, v in env["heads"].items() if k != "approvers"}
     return H(dcbor(c))
+
+
+def item_commitment(item: dict) -> str | None:
+    """Which decision an outbound answer is (PROTOCOL.md §12, hex): its envelope's C, or for an automatic answer,
+    which no one signs per ask, the hash of its bound obj. The same when desk-core queues it again with fresh rows.
+    None for an item with neither."""
+    try:
+        if item.get("type") == "auto":
+            return dhash(item["bind"]["obj"])
+        return commitment(item["decision"]["env"]).hex()
+    except (ProtoError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def label_for(op: str) -> bytes:
@@ -460,6 +477,14 @@ def xwing_from_seed(seed: bytes) -> hpke.MLKEM768X25519PrivateKey:
                                          x25519.X25519PrivateKey.from_private_bytes(ex[64:]))
 
 
+def xwing_ok(pub) -> bool:
+    """The shape of an X-Wing public key in a record: base64url of 1216 bytes. Never raises."""
+    try:
+        return len(unb64u(pub)) == 1184 + 32
+    except ProtoError:
+        return False
+
+
 def xwing_pub(seed: bytes) -> str:
     ex = hashlib.shake_256(seed).digest(96)
     m = mlkem.MLKEM768PrivateKey.from_seed_bytes(ex[:64]).public_key().public_bytes_raw()
@@ -476,12 +501,34 @@ def _xwing_pubkey(pub_b64u: str) -> hpke.MLKEM768X25519PublicKey:
                                         x25519.X25519PublicKey.from_public_bytes(raw[1184:]))
 
 
+def check_xwing(pub_b64u: str) -> None:
+    """A writer's check that something can be sealed to this key: ProtoError when the library refuses it."""
+    try:
+        seal(pub_b64u, "check", b"")
+    except ValueError as e:
+        raise ProtoError("not an X-Wing public key") from e
+
+
 _SUITE = hpke.Suite(hpke.KEM.MLKEM768_X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.AES_256_GCM)
 
 
 def seal(pub_b64u: str, purpose: str, plaintext: bytes) -> str:
     """HPKE base mode, info = "suslik-seal-<purpose>-v1", empty aad; out = enc ‖ ciphertext, base64url."""
     return b64u(_SUITE.encrypt(plaintext, _xwing_pubkey(pub_b64u), f"suslik-seal-{purpose}-v1".encode("ascii")))
+
+
+def agree_sha256(pub_b64u: str) -> str:
+    """How the approvers chain names a device's key-agreement key: hex(sha256(its 1216 bytes))."""
+    return hx(unb64u(pub_b64u))
+
+
+def seal_seeds(pub_b64u: str, purpose: str, seeds: list) -> str:
+    """Audit seeds, oldest first, sealed to a device's key (purpose `device`) or a recovery key (`audit`)."""
+    return seal(pub_b64u, purpose, dcbor({"audit_seeds": [x.hex() for x in seeds]}))
+
+
+def open_seeds(seed: bytes, purpose: str, sealed_b64u: str) -> list:
+    return [bytes.fromhex(x) for x in dcbor_decode(open_sealed(seed, purpose, sealed_b64u))["audit_seeds"]]
 
 
 def open_sealed(seed: bytes, purpose: str, sealed_b64u: str) -> bytes:

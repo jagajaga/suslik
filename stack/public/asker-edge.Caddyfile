@@ -46,7 +46,7 @@
 			}
 		}
 	}
-	@page path / /index.html /style.css /lib.js /words.js /app.js /sw.js
+	@page path / /index.html /boot.js /style.css /lib.js /words.js /app.js /sw.js
 	handle @page {
 		header {
 			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

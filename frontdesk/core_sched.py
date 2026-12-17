@@ -26,6 +26,9 @@ def tick(desk: Desk) -> None:
     now = desk.clock()
     _expire(desk, now)
     desk.refresh_flags()
+    desk.redraft_waiting()
+    D.withdraw_flagged(desk)                          # an answer desk-gate holds, flagged since he signed it
+    D.resume_waiting(desk)                            # an answer older than the owner's newest change, its rows newer now
     drop_sent(desk, now)
     D.send_peer_answers(desk)                         # a peer answer a crash or a failed hand-off left queued
     collect_cosigns(desk, now)
@@ -226,7 +229,8 @@ def collect_cosigns(desk: Desk, now: int) -> None:
             item = {**mine["item"], "bind": mine["bind"], "cosig": cosig}
             with desk.db.tx() as db:
                 cur = D.put_outbound(desk, db, item)
-                db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?", json.dumps({"cursor": cur}), a)
+                db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?",
+                     json.dumps({"cursor": cur, "C": P.item_commitment(item)}), a)
             _unlink(_cosign_in(desk, a))
             # the card the bind was signed from: a decided ask is never drafted again
             shown = (desk.load_card(a) or [{}])[0].get("body") or {}
@@ -266,7 +270,7 @@ def add_summary(desk: Desk, day: str, sent: list, fell: list) -> None:
     prev = read_summary(desk, day) or {"day": day, "sent": 0, "fell_back": 0, "sealed": []}
     prev["sent"] += len(sent)
     prev["fell_back"] += len(fell)
-    prev["sealed"].append(P.seal(desk.state().audit_pub, "digest", P.dcbor(part)))
+    prev["sealed"].append(P.seal(desk.audit_pub(), "digest", P.dcbor(part)))
     CH.write_atomic(_summary_path(desk, day), json.dumps(prev).encode(), mode=0o600)
 
 

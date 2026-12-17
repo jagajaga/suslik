@@ -242,6 +242,20 @@ jitter = "5m"
 catch_up = true
 systemd = "google-token-check"
 
+# ── circles: the front desk (docs/CIRCLES.md §7.4, §13; scripts/circles-jobs.sh). An experimental instance has no
+# scheduler: cron starts them there (scripts/experimental.py cron-block) ─────────────────────────────────────────────
+[jobs.desk-dirty]
+module = "circles"
+every = "1m"
+run = ["scripts/circles-jobs.sh dirty"]
+timeout = "35m"
+
+[jobs.calendar-horizon]
+module = "circles"
+every = "1h"
+run = ["scripts/circles-jobs.sh horizon"]
+timeout = "20m"
+
 # ── meetings ─────────────────────────────────────────────────────────────────────────
 [jobs.meetings-incremental]
 module = "meetings"

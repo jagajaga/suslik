@@ -52,6 +52,7 @@
   "/srv/bot/data/circles/days-head",
   "/srv/bot/data/circles/calendar",
   "/srv/bot/data/circles/registry",
+  "/srv/bot/data/circles/jobs",
   "/srv/bot/data/circles/queue",
   "/srv/bot/data/circles/llm-proxy",
   "/srv/bot/data/circles/digest",

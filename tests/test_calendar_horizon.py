@@ -49,7 +49,8 @@ def test_horizon_writes_only_its_own_directory_and_keeps_every_copy(tmp_path, mo
     assert not (tmp_path / "must-not-exist").exists()
     meta = json.load(open(out / "calendars.json"))
     assert [c["generated"] for c in meta["calendars"]] == [False, True]   # the unfiltered list
-    assert meta["until"] == "2028-01-12" and meta["fetched_at"] == int(now.timestamp() * 1000)
+    assert meta["until"] == "2028-01-12" and meta["covers_to"] == int((now + dt.timedelta(days=366)).timestamp() * 1000)
+    assert meta["fetched_at"] == int(now.timestamp() * 1000)
     cals, events, m = DS.load_calendar(str(out), int(now.timestamp() * 1000))
     assert len(events) == 2 and {e["calendar_id"] for e in events} == {c["id"] for c in cals}
     assert json.load(open(out / "settings.json"))["time_zones"] == {"personal": "Europe/Berlin"}

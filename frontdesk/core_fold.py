@@ -64,7 +64,6 @@ class View:
     wording: dict = field(default_factory=dict)
     auto: dict = field(default_factory=dict)         # (tc, intent) -> on
     stops: dict = field(default_factory=dict)        # record hash -> active
-    undone: set = field(default_factory=set)
     holds_lifted: dict = field(default_factory=dict)  # pe -> seq of the newest hold.lift
     settings: dict = field(default_factory=dict)
     statements: dict = field(default_factory=dict)
@@ -267,8 +266,6 @@ def _release(v: View, rec) -> None:
     elif op == "lift.stop":
         if b.get("stop") in v.stops:
             v.stops[b["stop"]] = False
-    elif op == "asks.undo":
-        v.undone.add(b.get("ask"))
     elif op == "statement.mark":
         v.statements[rec.leaf["obj"]] = b
     elif op == "quote.mark":

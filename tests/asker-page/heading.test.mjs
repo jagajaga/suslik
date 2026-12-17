@@ -145,7 +145,7 @@ const MUTANTS = [
   ["the invite and sign-in headings swapped", 'heading(store.invite ? "heading_invite" : "heading_signin");',
    'heading(store.invite ? "heading_signin" : "heading_invite");'],
   ["no note under a heading", '  note.hidden = !(`${key}_note` in W);', "  note.hidden = true;"],
-  ["a dead link's words in a card, with no heading", "    $(\"message\").hidden = true;\n    return heading(key);",
+  ["a dead link's words in a card, with no heading", "    $(\"message\").hidden = true;\n    $(\"again\").hidden = key !== \"down\";\n    return heading(key);",
    "    return show(\"message\", say(key));"],
 ];
 

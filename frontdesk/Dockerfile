@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # The front desk (the circles design, jagajaga/suslik#94, §4): one image, one entry point per component, chosen by
 # the service's command in stack/compose.yml (gate.py, core.py, llm.py, llmproxy.py, export.py, daysign.py,
-# draftcheck.py). The stdlib and cryptography only. Every service runs it read-only, as a user of its own, with
+# draftcheck.py). The stdlib and requirements.in only. Every service runs it read-only, as a user of its own, with
 # nothing but its own directories mounted.
 FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 

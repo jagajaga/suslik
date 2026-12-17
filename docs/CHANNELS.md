@@ -143,7 +143,7 @@ Circles phases 2 and 3 (people ask the owner's Suslik by link, and every answer 
 services and an edge. None runs on an experimental instance until its own settings switch them on deliberately, with
 `COMPOSE_PROFILES=experimental-circles`. `scripts/stack` takes only `experimental-*` profiles from that setting, and
 only on an experimental instance. The services are desk-gate, desk-core, desk-llm, desk-llm-proxy, desk-egress and
-the day signer, plus desk-edge. The run-on-demand jobs (desk-export, draft-check) stay off: no `up` starts them.
+the day signer, plus desk-edge. The run-on-demand jobs (desk-export, draft-check, desk-inputs) are started by cron, never by `up` (below).
 
 What it costs when on:
 
@@ -153,6 +153,59 @@ What it costs when on:
 - **CPU:** caps of 3.75 cores in all.
 - **Disk:** a few MB in this instance's own `DATA_DIR/circles`. Nothing lives in its Memgraph.
 - **Money:** one model call per question that allows it, on `DESK_LLM_API_KEY`. With no key there are no calls.
+
+**The scheduled jobs.** There is no scheduler here, so this machine's cron starts them, with three lines that
+`scripts/experimental.py cron-block` prints for this checkout. They are appended by hand, between their two marker
+lines, after saving a copy of the crontab (`crontab -l > crontab.before-circles`); to remove them, delete from the BEGIN
+line to the END line. They have to be there before circles is set up: the names and the calendar are then made already,
+and desk-export and draft-check take their first marks within a minute or two after it. Nothing they start costs money,
+calls a model or runs contour-label.
+
+| Line | When | What |
+|---|---|---|
+| `desk-dirty` | every minute | looks at a few files; starts desk-export when something was signed or its last run is 15 minutes old, and draft-check when a text of the owner's waits |
+| `names` | twice an hour | the folded names of the main instance's people registry, into `circles/registry/`: without them nothing of the owner's is released |
+| `horizon` | twice an hour | the main instance's calendar export, into `circles/calendar/`; it reaches 7 days, and a question about a later day comes without a drafted answer |
+
+- **The main instance's files** are read only inside the one-off container `desk-inputs`, through read-only mounts, with no
+  network. The registry is copied into that container's memory before SQLite opens it, so nothing appears beside the
+  original.
+- **A calendar that could not be read:** that export goes on without an account or a calendar that fails, and then looks
+  whole. So `horizon` compares each copy with the last one. While an account is missing, the last copy stays, and after 3
+  hours nothing is drafted. While a calendar that had events ahead is missing, the last copy stays for 3 hours; after
+  that every day counts as flagged, with the missing calendar's known events still in it, until it is back or the last of
+  those events is over. `./install doctor circles` names what is missing. After unlinking an account or removing a
+  calendar on purpose, run `python3 scripts/experimental.py accept-calendars`. The first copy has nothing to compare with:
+  its line in `circles-jobs.log` has the number of accounts and the events per calendar, to check against the main instance.
+- **Limits:** each container has 512 MB without swap and 1 CPU, 15 minutes and a lock of its own; no job makes another
+  one wait. A container that outlives its run, or is left from before a restart of the machine, is found by this
+  instance's project label and the job's own, and stopped and removed; a run that leaves one counts as failed. Nothing is
+  pulled or built, and nothing starts while desk-core is not running, or while memory or disk is below this instance's
+  floors.
+- **During a live call they go on,** since an answer of the owner's would otherwise wait for the whole call.
+  `EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL=on` makes them wait.
+- **Whether they work:** `DATA_DIR/circles/jobs/<job>.json` says when each last ran, last succeeded and last failed.
+  `./install doctor circles` and the owner's apps show it. A job that cannot even start writes nothing, so its age is
+  the alarm. The logs are `DATA_DIR/experimental/circles-jobs.log` and `circles-cron.log`.
+
+**How it starts.** `scripts/experimental.py ship` starts them at every ship, right after the gateway, and starts none
+while the profile is off. First it makes their directories, keys and bearers (`scripts/stack-init.py --front-desk`),
+which keeps every key that is already there, and then it waits until each service is healthy. Before anything on the
+machine changes, the gateway included, it checks that there is room: with every service at its memory cap the machine
+keeps `EXPERIMENTAL_MIN_MEMORY_LEFT_GB` (4) available, with up to 3 GB of new images Docker's disk keeps
+`EXPERIMENTAL_MIN_DOCKER_FREE_GB` (5) free, and this instance's own disk has `EXPERIMENTAL_MIN_FREE_GB` (8) free. If
+not, it stops there. The graph's refresh at the end of ship counts the memory in use at that moment, not the caps:
+should everything reach its cap during a refresh, less than that is left for a while. If the front desk cannot start for
+another reason (an old Docker, a missing setting), the gateway and the graph are still updated and ship ends with an
+error. Until the front desk runs, the gateway answers every one of its routes with 503 `desk_down`, never with an empty
+list.
+
+**Setting it up.** In this instance's own checkout: `./install module login circles`, the same command as on a normal
+installation. It first says which installation it sets up, and it refuses, before it starts or writes anything, where
+circles is not switched on. suslik-connect is off here, so for as long as the command runs, and no longer, a small
+service beside it (`circles-setup`, 96 MB) takes the app's enrolment from the gateway and leaves it for the login in the
+terminal, which checks it. It needs the front desk's image, which ship brings: nothing is pulled or built. A code lasts
+15 minutes. After that, run the command again: the recovery code the app already showed stays good.
 
 **The asker host.** public-edge is off here. The machine's own front door terminates TLS for the asker name, which is
 set on the machine only, and proxies it to desk-edge on the loopback (`EXPERIMENTAL_ASKER_PORT`, default 18794).

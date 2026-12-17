@@ -303,8 +303,9 @@ class Side:
 
 
 def checked(side: Side, body_sha: str) -> dict:
-    """draft-check's verdict on an owner-written body."""
-    vobj = {"v": 1, "k": "verdict", "body_sha256": body_sha, "class": "proceed", "detail": "", "at": 1}
+    """draft-check's verdict on an owner-written body, made now: desk-core takes none from before its own request."""
+    vobj = {"v": 1, "k": "verdict", "body_sha256": body_sha, "class": "proceed", "detail": "",
+            "at": now_ms()}
     return {"obj": vobj, "sig": P.component_sign(side.owner.comp_keys["draft-check"], "draft-check", "verdict", vobj),
             "by": "draft-check"}
 

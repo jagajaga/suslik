@@ -131,7 +131,7 @@ def test_a_peer_ask_becomes_a_group_card_with_no_draft_until_verified(kit):
 
 def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then.", members=None):
     bsha = P.dhash({"text": text})
-    verdict = {"v": 1, "k": "verdict", "body_sha256": bsha, "class": "proceed", "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": bsha, "class": "proceed", "detail": "", "at": kit.clock()}
     s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", bsha), "text": text})
     assert s == 200, out
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{ask_id}.json"), json.dumps(
@@ -411,8 +411,8 @@ def test_every_refusal_reason_has_a_word_in_the_owners_language(lang):
         w = json.load(f)[lang]
 
     def line(code):
-        return core_routes._decided(w, {"state": "refused", "slot_at": None, "payload": json.dumps({"refused": code})}
-                                    )["line"]
+        return core_routes._decided(w, {"state": "refused", "slot_at": None, "payload": json.dumps({"refused": code})},
+                                    [])["line"]
     prefix = w["decided.refused"].replace("{reason}", "")
     ours = ["lost", "expired", "unreachable", "stopped", "recipient", "refused", "template_to_peer", "no_peer_ask",
             "signer_refused", "bad_item", "bad_request"]
@@ -530,6 +530,24 @@ def test_a_peer_answer_that_fails_for_now_is_tried_again_later_and_goes(kit):
     assert kit.desk.db.one("SELECT done, outcome FROM peer_out")[:] == (1, "sent")
     d = kit.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", ask)
     assert (d["state"], d["slot_at"]) == ("queued", NOW + 60_000)
+
+
+def test_an_answer_to_a_peer_is_never_listed_as_one_he_can_still_take_back(kit):
+    """It goes to federation at once: one that federation could not take yet waits there, and not in the open list."""
+    from fdhttp import HttpError
+    peer, ask, card, sha = _group_card(kit)
+    listed = []
+
+    class Looking(RefusingPeers):
+        def send_answer(self, ctx, item):
+            listed.append(kit.call("GET", "/v1/asks", query={"state": "open"})[1]["cards"])
+            return super().send_answer(ctx, item)
+    mount_peers(__import__("fdhttp").Router(), kit.desk, Looking([HttpError(503, "unreachable", "OSError")] * 9))
+    (s, out), _ = kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert listed == [[]], "while it is handed over"
+    assert s == 200 and kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "queued", out
+    assert kit.call("GET", "/v1/asks", query={"state": "open"})[1]["cards"] == []
+    assert len(kit.call("GET", "/v1/asks", query={"state": "closed"})[1]["cards"]) == 1
 
 
 def test_a_peer_unreachable_for_the_answers_whole_life_is_given_up(kit):
@@ -762,7 +780,13 @@ def test_the_proxy_checks_the_cosignature_against_the_pinned_root(kit):
     st = kit.owner.state()
     f = peer.frame(ours)
     ask = {"text": f["body"]["text"], "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
-    assert LP.check_peer_proof(st, _proof(peer, f), ask) == P.dhash(f)
+    h, name = LP.check_peer_proof(st, _proof(peer, f), ask)
+    assert h == P.dhash(f)
+    # the served record names what the peer signed: the same message with an unsigned field changed is the same ask,
+    # and the same question in another message is another one
+    same = json.loads(json.dumps({**f, "v": 2}))
+    assert LP.check_peer_proof(st, _proof(peer, same), ask)[1] == name
+    assert LP.check_peer_proof(st, _proof(peer, peer.frame(ours)), ask)[1] != name
     bad = [
         ("another text", lambda pr, a: a.update(text="Is Alex free on the 22nd?")),
         ("another frame text", lambda pr, a: pr["frame"]["body"].update(text="x")),

@@ -16,6 +16,7 @@ Two paths write anchor/, and nothing else ever does:
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import hmac
 import importlib.util
@@ -28,18 +29,24 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import chains as CH  # noqa: E402
 import compkey  # noqa: E402
+import devices as DV  # noqa: E402
 import proto as P  # noqa: E402
 
 PHASE2 = P.COMPONENTS[:6]                     # the phase-2 components the genesis names (desk-core .. draft-check)
 BLOB_KEYS = {"v", "salt", "nonce", "ct"}       # PROTOCOL.md §6: the recovery blob
 SESSION_TTL_S = 15 * 60
+# The readers take a genesis without a heads.accept only within an hour of its signed time, by the server's clock
+# (chains.FIRST_MARKS_MS): a bundle is refused when it is posted older than this, or written later than that. A phone
+# whose clock is a little fast is taken: the readers look once their clock has reached the genesis' time.
+POST_AGE_MS, WRITE_AGE_MS, POST_AHEAD_MS = 10 * 60_000, 30 * 60_000, 2 * 60_000
 APP_ORIGINS = ("cloud", "mac")
+MARK_FILES = (*(f"{c}.json" for c in P.CHAINS), "mark.cbor", "restored.json")      # marks/<reader>/ (chains.check_marks)
 
 
 class GenesisError(Exception):
-    def __init__(self, status: int, code: str, msg: str):
+    def __init__(self, status: int, code: str, msg: str, **extra):
         super().__init__(msg)
-        self.status, self.code = status, code
+        self.status, self.code, self.extra = status, code, extra
 
 
 def components_hash(components: dict) -> str:
@@ -102,11 +109,35 @@ def check_bundle(bundle, blob_b64: str, secret: bytes, components: dict) -> tupl
     return P.dcbor(bundle), blob
 
 
-def write_anchor(d: str, genesis: bytes, blob: bytes) -> str:
+def _in_time(bundle, now_ms: int, age_ms: int) -> None:
+    """422 `clock` with `server_time`, as for any other signed time: the app makes the bundle again at it."""
+    ts = bundle.get("ts") if isinstance(bundle, dict) else None
+    if not CH.is_int(ts):
+        raise GenesisError(400, "bad_bundle", "the bundle carries no time")
+    if not now_ms - age_ms <= ts <= now_ms + POST_AHEAD_MS:
+        raise GenesisError(422, "clock", _words()["approvers.refused.clock"], server_time=now_ms)
+
+
+def agree_rows(d: str, bundle: dict, agree_pubs) -> list:
+    """(path, bytes) of each device's key-agreement key, sent beside the bundle that names it by hash (PROTOCOL.md
+    §14): one for every device, and no other."""
+    devices = {a["key"]: a["agree_sha256"] for a in bundle["approvers"] if a["kind"] == "hardware"}
+    if not isinstance(agree_pubs, dict) or set(agree_pubs) != set(devices):
+        raise GenesisError(400, "bad_bundle", "agree_pubs holds every device's key-agreement key")
+    try:
+        return [DV.agree_row(d, agree_pubs[k], sha) for k, sha in devices.items()]
+    except DV.BadWraps as e:
+        raise GenesisError(400, "bad_bundle", str(e)) from e
+
+
+def write_anchor(d: str, genesis: bytes, blob: bytes, agree: list) -> str:
     """Once only, and the first writer's blob with it: genesis.cbor is claimed (a fully written file hard-linked into
-    place, which fails if one is there) before the recovery blob is written, so a second writer touches nothing."""
+    place, which fails if one is there) before the recovery blob is written, so a second writer touches nothing in
+    anchor/. The device keys go first, under their own hashes: a genesis never names one that is missing."""
     a = os.path.join(d, "anchor")
     os.makedirs(a, exist_ok=True)
+    for path, raw in agree:
+        CH.write_atomic(path, raw, mode=0o600)
     fd, tmp = tempfile.mkstemp(dir=a, prefix=".genesis-")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -143,7 +174,7 @@ def _page(st: dict) -> dict:
     language the app asked for)."""
     w = _words()
     key = "app" if st["path"] == "app" and st["state"] == "waiting" else st["state"]
-    return {**st, "title": w.get("title.state", ""), "text": w.get(f"text.genesis.{key}", ""), "words": w}
+    return {**st, "form": CH.GENESIS_FORM, "title": w.get("title.state", ""), "text": w.get(f"text.genesis.{key}", ""), "words": w}
 
 
 def app_get(d: str, origin: str, now: float | None = None) -> dict:
@@ -188,7 +219,7 @@ def _state(d: str, origin: str, now: float | None = None) -> dict:
 
 
 def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
-    """POST /v1/logins/circles {session?, bundle, blob}: the terminal path relays it to the waiting login; the app
+    """POST /v1/logins/circles {session?, bundle, blob, agree_pubs}: the terminal path relays it to the waiting login; the app
     path (trust on first use) checks it and writes anchor/ once."""
     now = now or time.time()
     if anchored(d):
@@ -196,12 +227,14 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
     if not isinstance(body, dict):
         raise GenesisError(400, "bad_bundle", "a JSON object")
     bundle, blob = body.get("bundle"), body.get("blob")
+    now_ms = int(now * 1000)
     if origin in APP_ORIGINS:
         st = _state(d, origin, now)
         if st["state"] != "waiting":
             raise GenesisError(409, "not_ready", "the front desk has not published its keys yet")
         g, b = check_bundle(bundle, blob, P.unb64u(st["tofu_secret"]), st["components"])
-        fp = write_anchor(d, g, b)
+        _in_time(bundle, now_ms, POST_AGE_MS)
+        fp = write_anchor(d, g, b, agree_rows(d, bundle, body.get("agree_pubs")))
         try:
             os.unlink(os.path.join(d, "enrol-app", "tofu.json"))
         except FileNotFoundError:
@@ -212,12 +245,14 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
     if st["state"] != "waiting" or body.get("session") != st["session"]:
         raise GenesisError(409, "not_app_path" if st["state"] == "none" else "no_session",
                            "run ./install module login circles on the server first")
+    _in_time(bundle, now_ms, POST_AGE_MS)
     try:
         fp = P.fingerprint(P.dcbor(bundle))
     except P.ProtoError as e:
         raise GenesisError(400, "bad_bundle", str(e)) from e
     CH.write_atomic(os.path.join(d, "enrol-in", f"{st['session']}.json"),
-                    json.dumps({"bundle": bundle, "blob": blob}).encode(), mode=0o600)
+                    json.dumps({"bundle": bundle, "blob": blob, "agree_pubs": body.get("agree_pubs")}).encode(),
+                    mode=0o600)
     return _page({**st, "state": "received", "fingerprint": fp, "short_fingerprint": P.short_fingerprint(fp)})
 
 
@@ -226,6 +261,10 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
 def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: float = 2.0, reset: bool = False,
           secret: bytes | None = None, now=time.time) -> int:
     if anchored(d) and not reset:
+        if not os.path.exists(os.path.join(d, "anchor", "recovery-blob.cbor")):
+            say("The set-up was stopped at its very last step, so the recovery code would not work. Start again: "
+                "./install module login circles --reset-approvers")
+            return 1
         say("Circles is already set up here. To start again with new approvers: "
             "./install module login circles --reset-approvers")
         return 1
@@ -235,10 +274,20 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             say("Nothing changed.")
             return 1
         stamp = time.strftime("%Y%m%d-%H%M%S")
+        # what is in them, not the folders themselves: a container that runs has those mounted, and would go on with
+        # the old ones under their new name
         for sub in ("anchor", "log"):
-            p = os.path.join(d, sub)
-            if os.path.exists(p):
-                os.rename(p, os.path.join(d, f"{sub}-before-{stamp}"))
+            p, kept = os.path.join(d, sub), os.path.join(d, f"{sub}-before-{stamp}")
+            if os.path.isdir(p):
+                os.mkdir(kept, 0o755)
+                for n in os.listdir(p):
+                    os.rename(os.path.join(p, n), os.path.join(kept, n))
+        for c in (*P.CHAINS, "content", "names"):       # as scripts/stack-init.py made them: a missing one is refused
+            os.makedirs(os.path.join(d, "log", c), mode=0o755, exist_ok=True)
+        # the readers' marks are about the old logs: with them every reader would refuse the new ones for good
+        for p in glob.glob(os.path.join(d, "marks", "*", "*")):
+            if os.path.basename(p) in MARK_FILES:
+                os.unlink(p)
         say(f"The old anchor and logs are kept beside, as anchor-before-{stamp} and log-before-{stamp}.")
     comps = published(d, make=True)
     secret = secret or os.urandom(16)
@@ -268,6 +317,7 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             got = json.load(f)
         try:
             g, b = check_bundle(got.get("bundle"), got.get("blob"), secret, comps)
+            agree = agree_rows(d, got["bundle"], got.get("agree_pubs"))
         except GenesisError as e:
             session["state"] = "refused"
             CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
@@ -280,9 +330,16 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
             say("Nothing was written.")
             return 1
+        try:
+            _in_time(got["bundle"], int(now() * 1000), WRITE_AGE_MS)
+        except GenesisError:
+            session["state"] = "expired"
+            CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
+            say("That took too long. Nothing was written: run the login again.")
+            return 1
         session["state"] = "confirmed"
         CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
-        write_anchor(d, g, b)
+        write_anchor(d, g, b, agree)
         session["state"] = "done"
         CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
         say(f"Done. The genesis fingerprint is {fp}.")

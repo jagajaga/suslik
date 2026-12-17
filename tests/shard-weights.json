@@ -10,6 +10,8 @@
 "tests/test_check_workflows.py": 13.2,
 "tests/test_ci_containers.py": 7.7,
 "tests/test_ci_live_off.py": 20.9,
+"tests/test_circles_first_start_mutants.py": 150.0,
+"tests/test_circles_jobs_mutants.py": 135.0,
 "tests/test_connector.py": 6.7,
 "tests/test_connector_engine.py": 38.1,
 "tests/test_connectors_feeder.py": 3.0,

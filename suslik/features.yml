@@ -1270,7 +1270,7 @@ features:
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: asks.undo
-    title: "Asks: Undo a sent answer until its delivery slot, also posted straight to the asker page"
+    title: "Asks: Undo an answer until it has left, also posted straight to the asker page"
     android: done
     mac: done
     ios: partial
@@ -1398,7 +1398,7 @@ features:
     android: done
     mac: done
     ios: partial
-    gateway: "GET /api/v1/circles/state, GET /api/v1/circles/genesis, POST /api/v1/circles/genesis, GET /api/v1/approvers, POST /api/v1/approvers, DELETE /api/v1/approvers/:key, GET /api/v1/approvers/pending, POST /api/v1/approvers/pending, GET /api/v1/approvers/pending/pins, POST /api/v1/approvers/pending/pins, GET /api/v1/circles/components/pending"
+    gateway: "GET /api/v1/circles/state, GET /api/v1/circles/genesis, POST /api/v1/circles/genesis, GET /api/v1/approvers, POST /api/v1/approvers, DELETE /api/v1/approvers/:key, GET /api/v1/approvers/audit-keys, GET /api/v1/approvers/pending, POST /api/v1/approvers/pending, GET /api/v1/approvers/pending/pins, POST /api/v1/approvers/pending/pins, GET /api/v1/circles/components/pending"
     direct: "POST asker:/v1/narrow"
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"

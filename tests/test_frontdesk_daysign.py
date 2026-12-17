@@ -106,6 +106,44 @@ def test_no_rows_before_the_owner_classified_and_looked(cal):
     assert cal.compute()["people"]
 
 
+def _asked(cal, now=NOW) -> tuple[str, list]:
+    """One run before his first answers: why it signed no row, and the kinds of the questions it left him."""
+    with pytest.raises(RD.NotReady) as why:
+        DS.run(cal.dir, now, state_dir=cal.state_dir)
+    d = os.path.join(cal.dir, "digest", "horizon")
+    return str(why.value), sorted(P.dcbor_decode(open(os.path.join(d, n), "rb").read())["obj"]["kind"]
+                                  for n in (os.listdir(d) if os.path.isdir(d) else []) if n != "head.cbor")
+
+
+@pytest.mark.parametrize("seen_first", [False, True])
+def test_the_first_questions_are_asked_before_any_row(cal, seen_first):
+    """Both at once, neither waiting for the other's answer, and no file a sender reads until both are answered. The
+    run still moves the signed mark: his app must not say that the day signer lags behind."""
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    assert _asked(cal)[1] == ["calendar", "calendar", "calendar", "seen"]
+    mark = P.dcbor_decode(open(os.path.join(cal.dir, "marks", "day-signer", "mark.cbor"), "rb").read())
+    assert mark["obj"]["heads"] == dict(cal.w.state().heads)
+    if seen_first:
+        cal.seen_all()
+        assert _asked(cal)[1] == ["calendar"] * 3
+    else:
+        cal.ready()
+        assert _asked(cal)[1] == ["seen"]
+    assert not os.path.exists(os.path.join(cal.dir, "days")) and not os.path.exists(os.path.join(cal.dir, "days-head"))
+    cal.ready() if seen_first else cal.seen_all()
+    assert DS.run(cal.dir, NOW, state_dir=cal.state_dir)["people"]
+
+
+def test_without_a_home_zone_the_reason_is_the_zone_and_nothing_is_asked(cal):
+    cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": "", "days": {}}))})
+    cal.write_calendar()
+    _accept(cal)
+    why, asked = _asked(cal)
+    assert "home time zone" in why and asked == []
+
+
 def test_the_segment_rule(cal):
     cal.ready()
     cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T10:30:00Z"),          # own, half of the morning
@@ -1216,3 +1254,57 @@ def test_the_service_beats_co_signs_and_recomputes_on_a_change(cal, tmp_path, mo
     os.utime(beat, (old, old))
     assert not DS.heartbeat_ok(beat) and DS.main(["--check", beat]) == 1
     assert DS.main(["--check", str(tmp_path / "none")]) == 1
+
+
+@pytest.mark.parametrize("tz,fetched,last,evening", [
+    ("UTC", "2027-01-11T09:00:00+00:00", "2027-01-17", "2027-01-18T20:00:00Z"),
+    ("UTC", "2027-01-11T06:30:00+00:00", "2027-01-17", "2027-01-18T20:00:00Z"),                  # some hours old
+    ("Pacific/Auckland", "2027-01-11T09:00:00+00:00", "2027-01-17", "2027-01-18T22:30:00+13:00"),
+    ("America/Los_Angeles", "2027-01-11T07:30:00+00:00", "2027-01-16", "2027-01-17T23:45:00-08:00"),   # still Sunday there
+])
+def test_the_table_ends_with_the_last_day_the_fetch_covers_whole(cal, tz, fetched, last, evening):
+    """The main instance's export ends seven days after it began, in the middle of a day, and its hour depends on the
+    owner's home zone: an evening event on that day is not in it, so that day must have no row rather than say "free"."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T12:00:00Z")]
+    cal.seen_all()
+    cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": tz, "days": {}}))})
+    covers = int((dt.datetime.fromisoformat(fetched) + dt.timedelta(days=7)).timestamp() * 1000)
+    assert dt.datetime.fromisoformat(evening.replace("Z", "+00:00")).timestamp() * 1000 > covers    # so it is not in it
+    out = DS.compute(cal.w.state(), cal.dir, cal.cals, cal.events, {}, NOW, {}, until="2027-03-01", covers_to=covers)
+    days = [r["date"] for r in out["people"][PERSON]["days"]]
+    assert days[-1] == last and out["last"].isoformat() == last
+    assert dt.datetime.fromisoformat(evening.replace("Z", "+00:00")).astimezone(DS.ZoneInfo(tz)).date().isoformat() > last
+
+
+@pytest.mark.parametrize("covers,last", [
+    ("2027-03-28T21:59:00+00:00", "2027-03-27"),     # Berlin loses an hour on the 28th: it ends at 22:00 UTC
+    ("2027-03-28T22:00:00+00:00", "2027-03-28"),
+    ("2027-10-31T22:59:00+00:00", "2027-10-30"),     # and gains one on 31 October: it ends at 23:00 UTC
+    ("2027-10-31T23:00:00+00:00", "2027-10-31"),
+])
+def test_the_last_whole_day_across_a_clock_change(covers, last):
+    at = int(dt.datetime.fromisoformat(covers).timestamp() * 1000)
+    assert DS.last_whole_day(at, DS.ZoneInfo("Europe/Berlin")).isoformat() == last
+
+
+def test_a_run_signs_no_day_past_the_fetch_s_own_end(cal):
+    """The whole way: calendars.json's covers_to to the signed rows and the manifest the senders and desk-core read."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.seen_all()
+    cal.write_calendar()
+    p = os.path.join(cal.dir, "calendar", "calendars.json")
+    with open(p, encoding="utf-8") as f:
+        meta = json.load(f)
+    RD.write_json(p, {**meta, "covers_to": NOW + 7 * 24 * HOUR})
+    with pytest.raises(RD.NotReady):                                     # first start: no marks yet
+        DS.run(cal.dir, NOW - 2 * HOUR, state_dir=cal.state_dir)
+    st = cal.w.state()
+    cal.w.commit("release", "heads.accept", "heads.accept",
+                 {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    rows = sorted(n for n in os.listdir(os.path.join(cal.dir, "days", PERSON)) if n.startswith("2027-"))
+    assert rows[-1] == "2027-01-17.json" and len(rows) == 7
+    with open(os.path.join(cal.dir, "days", PERSON, "manifest.json"), encoding="utf-8") as f:
+        assert json.load(f)["obj"]["to"] == "2027-01-17"

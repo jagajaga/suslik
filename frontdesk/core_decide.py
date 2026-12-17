@@ -48,25 +48,11 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "d
     DIGEST_GROUPS = json.load(_f)                  # ready_reason -> the digest group, shared with the apps
 
 
-def release_moment(desk: Desk, v: F.View) -> int | None:
-    """With phase 3 on (any automatic switch), the release moment of the digest now open, else None."""
-    if not desk.auto_answers or not any(v.auto.values()):
-        return None
-    now = desk.clock()
-    today = desk.today(desk.home_tz())
-    for day in (today - dt.timedelta(days=1), today):
-        for m in digest_moments(desk, day, v):
-            if m <= now < m + RELEASE_DELAY_MS:
-                return m + RELEASE_DELAY_MS
-    return None
-
-
-def next_slot(desk: Desk, received_at: int) -> int:
-    """§7.3: the next 30-minute slot at a random offset inside it, never sooner than 10 minutes after the ask."""
-    now = desk.clock()
-    t = max(now, received_at + MIN_SLOT_DELAY_MS)
-    start = (t // SLOT_MS + 1) * SLOT_MS
-    return start + desk.rng.randrange(SLOT_MS)
+def latest_slot(desk: Desk, received_at: int) -> int:
+    """The last moment desk-gate may send an answer queued now (§7.3). It draws the time itself, at random: in the
+    30-minute slot of the 10th minute after the ask, or in the next one, and tells desk-core (`slot`, PROTOCOL.md §12)."""
+    t = max(desk.clock(), received_at + MIN_SLOT_DELAY_MS)
+    return (t // SLOT_MS + 2) * SLOT_MS
 
 
 # ------------------------------------------------------------------------------------------------ decisions
@@ -83,6 +69,7 @@ def decide(desk: Desk, signed: dict) -> dict:
     senders = checked["senders"]
     if not senders or len(pages) != len(senders):
         raise HttpError(400, "bad_envelope", "each decision is a page leaf and a sender leaf")
+    _seen_every_undo(desk, env, senders)
     one = env["op"] == P.DECIDE_ONE
     if one and (len(senders) != 1 or senders[0]["index"] != 1 or checked["pages"][0]["index"] != 0):
         raise HttpError(400, "bad_envelope", "asks.decide1 is one card's decision: its page leaf at 0, sender at 1")
@@ -123,6 +110,15 @@ def decide(desk: Desk, signed: dict) -> dict:
     if applied is None:
         applied = {"records": [], "heads": dict(desk.state().heads), "marks": desk.marks()}
     return {"results": results, "applied": applied}
+
+
+def _seen_every_undo(desk: Desk, env: dict, senders: list) -> None:
+    """A decision for an ask he took back was signed with that undo in sight, or the senders refuse it (PROTOCOL.md
+    §4): 409 `heads`, with the current heads and seqs, so the app replays the logs and signs again."""
+    st = desk.state()
+    if not all(CH.decided_after_undo(st, env, s["leaf"].get("ask")) for s in senders):
+        raise HttpError(409, "heads", "signed before this answer's undo: replay the logs and sign again",
+                        heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})
 
 
 def _person_of(desk: Desk, s: dict):
@@ -181,10 +177,11 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     if lc is None or lc[2] != sl["card_sha256"]:
         return res("changed", "stale_card")
     card = lc[0]
-    blocking = any(x.get("blocking") for x in card["risk"])
+    kind = sl["kind"]
+    # the flag is about the days the draft tells: his own words and the polite no tell none, and never wait for it
+    blocking = kind == "template" and any(x.get("blocking") for x in card["risk"])
     if batch and blocking:
         return res("refused", "blocking_in_batch")
-    kind = sl["kind"]
     if sl["do"] != "send" or kind not in ("template", "owner", "refusal"):
         return res("refused", "bad_leaf")
     if group and (kind != "owner" or batch):
@@ -232,7 +229,8 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
         if pending and o is not None:
             eff = desk.draft(r, o, held=desk.held_now(r), pending=pending)
         mat = material(desk, r, o, eff, pending)
-        if mat is None:
+        if mat is None:                          # what it was drafted from is gone: the new card says what it waits for
+            desk.draft_and_sign(ask_id)
             return res("changed", "changed")
         b = desk.render_body(mat["parse"], sl.get("parts"), mat["policy"], mat["quotes"], mat["first_day"],
                              mat["rows"], mat["rel"], r)
@@ -255,21 +253,20 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             return res("changed", "changed")
     # the day signer's flag statement as the store holds it now: its content (never the signed object, which every
     # signer run re-signs at a new export_seq) must be the card's, and a card still waiting for one is never sent
-    if desk.told_range(eff["parts"]) is not None and \
+    if kind == "template" and desk.told_range(eff["parts"]) is not None and \
             (eff.get("flag") is None or flag_content(desk.fresh_flag(eff)) != flag_content(eff["flag"])):
         desk.draft_and_sign(ask_id)
         return res("changed", "changed")
+    # his own change (a Remember, a picked parse) can bring in days the card did not tell, and their flag with them: he
+    # has not seen its line, so nothing is written and nothing queued, as the senders would refuse it
+    if kind == "template" and eff.get("flag") is not None and eff["flag"]["obj"].get("flag") is True \
+            and sl.get("flagged") is not True:
+        return res("refused", "flagged")
     if v.askers.get(r["asker"]) is None or v.askers[r["asker"]].revoked:
         return res("refused", "recipient")
-    slot = next_slot(desk, r["received_at"])
-    held_to = release_moment(desk, desk.view())
-    if held_to is not None and not group:
-        # §7.2: decisions in a digest go with its automatic answers, at its release moment (never under 10 minutes
-        # after the ask)
-        slot = max(held_to, r["received_at"] + MIN_SLOT_DELAY_MS)
-    if not group and slot > env["ts"] + DECISION_VALID_MS:
-        return res("refused", "expired")         # the senders would refuse it at its slot as decision_expired
-    item = _answer_item(desk, env, s, page, signed, eff, o, slot, checked, pending)
+    if not group and latest_slot(desk, r["received_at"]) > env["ts"] + DECISION_VALID_MS:
+        return res("refused", "expired")         # the senders could refuse it at its slot as decision_expired
+    item = _answer_item(desk, env, s, page, signed, eff, o, checked, pending)
     rows_obj = item.pop("_rows_obj")                     # desk-core's own, for the released log; never on the wire
     if group:
         # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py).
@@ -285,14 +282,14 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             files.append(_out_path(desk, cur))
         unedited = int(kind == "template" and sl.get("parts") is None)
         db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
-             "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", ask_id, env["id"], json.dumps({"cursor": cur}), "queued",
-             item["slot_at"], desk.clock(), kind, r["person"], json.dumps(sorted({p["intent"] for p in eff["parts"]})),
-             unedited)
+             "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", ask_id, env["id"],
+             json.dumps({"cursor": cur, "C": P.item_commitment(item)}), "queued", None, desk.clock(), kind, r["person"],
+             json.dumps(sorted({p["intent"] for p in eff["parts"]})), unedited)
         db.x("UPDATE asks SET state='decided', decided_at=? WHERE id=?", desk.clock(), ask_id)
         for intent, ids, values in _told(desk, kind, eff, rows_obj, sl.get("parts")):
             db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                  "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], intent, "[]", json.dumps(ids), json.dumps(values),
-                 item["slot_at"])
+                 desk.clock())                   # until desk-gate (or the peers module) says when it goes
         if append is not None:
             append()                     # last: it refuses or fails, and everything above is undone with it
     if not group and kind != "refusal":
@@ -305,7 +302,7 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     # (core_sched.drop_sent): an undo, a re-issue, or a late refusal that puts the card back in front of him needs them
     with desk._wake:
         desk._wake.notify_all()
-    return res("queued", None, item["slot_at"])
+    return res("queued")                         # with no time: the sender draws it, and says so (`slot_set`)
 
 
 # ------------------------------------------------------------------------------------------------ re-issue
@@ -315,20 +312,42 @@ SUSPENDED = "asker_suspended"   # one code: desk-core's refusal, and the senders
 MAX_REISSUES = 3
 REISSUE_WINDOW_MS = 15 * 60_000
 _CODE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
+# desk-gate's own check: older than the heads the owner asked for (a `heads.min` his app posted after a change)
+HEADS_MIN = ("gate_heads_min", "gate_heads_min_ahead_of_the_chain")
+UNDONE = ("gate_undone", "undone")                   # desk-gate's own check, or the senders': his asks.undo stopped it
+_ASK_ID = re.compile(r"^ak_[A-Z2-7]{16}$")
+_C = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _notice(b: dict, code: str, *more: str) -> str:
+    """A notice of desk-gate's about one answer, {type, ask, C} and `more`, exactly; its ask."""
+    if set(b) != {"type", "ask", "C", *more} or not isinstance(b["ask"], str) or not _ASK_ID.match(b["ask"]) \
+            or not isinstance(b["C"], str) or not _C.match(b["C"]):
+        raise HttpError(400, code, "{" + ", ".join(("type", "ask", "C", *more)) + "}")
+    return b["ask"]
+
+
+def _told_of(desk: Desk, b: dict):
+    """The decision a notice is about, or None: it is queued (or being undone) and its commitment is the notice's. A
+    notice that comes again after the owner decided anew is about the decision before, and changes nothing."""
+    d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state IN ('queued', 'undoing')", b["ask"])
+    return d if d is not None and json.loads(d["payload"] or "{}").get("C") == b["C"] else None
 
 
 def refused(desk: Desk, b: dict) -> dict:
-    """desk-gate's {type: "refused", ask, code}: the senders' check refused a queued item. A stale slice (a signer ran
+    """desk-gate's {type: "refused", ask, C, code}: the senders' check refused a queued item. A stale slice (a signer ran
     since) is fetched again and the same owner-signed decision re-queued, only while the body still renders to what
-    he signed; anything else, or more than MAX_REISSUES times, puts the card back in front of him as "changed"."""
-    ask_id, code = b.get("ask"), b.get("code")
-    if not isinstance(ask_id, str) or not re.match(r"^ak_[A-Z2-7]{16}$", ask_id) or not isinstance(code, str) \
-            or not _CODE.match(code):
+    he signed; anything else, or more than MAX_REISSUES times, puts the card back in front of him as "changed". One
+    older than his own newest change (HEADS_MIN) is no failed try: it goes again as often as he makes one."""
+    ask_id, code = _notice(b, "bad_refusal", "code"), b["code"]
+    if not isinstance(code, str) or not _CODE.match(code):
         raise HttpError(400, "bad_refusal")
     r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='decided'", ask_id)
-    d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state='queued'", ask_id)
+    d = _told_of(desk, b)
     if r is None or d is None or channel_of(r) != "link":
         return {"ok": True, "state": "unknown"}
+    if d["state"] == "undoing" or code in UNDONE:
+        return _undone(desk, r)                      # it did not leave, which is what his undo asked for
     payload = json.loads(d["payload"] or "{}")
     n = int(payload.get("reissued") or 0)
     prev = outbound_item(desk, payload.get("cursor")) if isinstance(payload.get("cursor"), int) else None
@@ -337,6 +356,8 @@ def refused(desk: Desk, b: dict) -> dict:
         # held, not voided: the same signed item goes again once the owner lifts the suspension (resume_suspended)
         desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", ask_id)
         return {"ok": True, "state": "held"}
+    if code in HEADS_MIN and prev is not None and lc is not None:
+        return {"ok": True, "state": _with_newer_heads(desk, r, d, lc[0], prev, code)}
     item = None
     if (code in FRESHNESS or code == SUSPENDED) and n < MAX_REISSUES and prev is not None and lc is not None:
         item = _rematerialise(desk, r, lc[0], prev)       # (suspended, but lifted since: it can go now)
@@ -345,10 +366,108 @@ def refused(desk: Desk, b: dict) -> dict:
         return {"ok": True, "state": "changed"}
     with desk.db.tx() as db:
         cur = put_outbound(desk, db, item)
-        db.x("UPDATE decisions SET payload=? WHERE ask=?", json.dumps({**payload, "cursor": cur, "reissued": n + 1}),
-             ask_id)
+        db.x("UPDATE decisions SET payload=?, slot_at=NULL WHERE ask=?",         # desk-gate draws a new time
+             json.dumps({**payload, "cursor": cur, "reissued": n + 1}), ask_id)
     desk.audit.append("message.sent", r["person"], ask_id, {"reissue": n + 1, "code": code}, now_ms=desk.clock())
     return {"ok": True, "state": "reissued"}
+
+
+def _slices(item: dict) -> list:
+    """An item's signed rows and manifest: none for the owner's own text or a refusal."""
+    return [x for x in (*(item.get("rows") or ()), item.get("manifest")) if x]
+
+
+def _computed_from(desk: Desk, item: dict) -> str:
+    """Which heads an item was computed from: its slices', or the chains' own for one without any."""
+    return P.dhash(sorted(P.dhash(x["obj"]["heads"]) for x in _slices(item)) or [P.dhash(dict(desk.state().heads))])
+
+
+def _behind(desk: Desk, item: dict, code: str) -> list:
+    """Which component an item desk-gate refused as too old waits for: each signer whose slices are older than the
+    chains, or desk-core itself when its chain lacks a record the owner's app saw."""
+    heads = dict(desk.state().heads)
+    late = sorted({x["by"] for x in _slices(item) if x["obj"]["heads"] != heads})
+    return late if late and code == HEADS_MIN[0] else ["desk-core"]
+
+
+def _with_newer_heads(desk: Desk, r, d, card: dict, prev: dict, code: str) -> str:
+    """The decision again, once it is computed from other heads than the copy desk-gate refused as too old. Until a
+    signer has run since the owner's change it is not, and the same item would only be refused again: the decision
+    waits, with no time and the name of what it waits for (`waits`, which the card says), and core_sched.tick asks
+    again until the ask ends. Returns the state the refusal is answered with."""
+    payload = json.loads(d["payload"] or "{}")
+    item = _rematerialise(desk, r, card, prev)
+    if item is None:
+        _back_to_owner(desk, r)
+        return "changed"
+    now_from = _computed_from(desk, item)
+    go = now_from != (payload.get("from") or (_computed_from(desk, prev) if _slices(prev) else None))
+    if not go and payload.get("waits"):
+        return "waiting"
+    new = {k: x for k, x in payload.items() if k != "waits"}
+    with desk.db.tx() as db:
+        if db.one("SELECT 1 FROM decisions WHERE ask=? AND state='queued' AND payload=?", r["id"],
+                  d["payload"]) is None:
+            return "unknown"                         # undone, or sent again, since it was read
+        new.update({"cursor": put_outbound(desk, db, item), "from": now_from} if go
+                   else {"waits": _behind(desk, item, code)})
+        db.x("UPDATE decisions SET payload=?, slot_at=NULL WHERE ask=?", json.dumps(new), r["id"])
+    if not go:
+        return "waiting"
+    desk.audit.append("message.sent", r["person"], r["id"], {"reissue": int(payload.get("reissued") or 0),
+                                                             "code": code}, now_ms=desk.clock())
+    return "reissued"
+
+
+def resume_waiting(desk: Desk) -> None:
+    """The decisions that wait for newer rows (_with_newer_heads): sent again as soon as there are any. One whose ask
+    has ended meanwhile goes the way of every late refusal: the owner is told it did not leave."""
+    for d in desk.db.q("SELECT * FROM decisions WHERE state='queued'"):
+        payload = json.loads(d["payload"] or "{}")
+        r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='decided'", d["ask"]) if payload.get("waits") else None
+        if r is None:
+            continue
+        prev, lc = outbound_item(desk, payload["cursor"]), desk.load_card(d["ask"])
+        if prev is None or lc is None:
+            _back_to_owner(desk, r)
+        elif _with_newer_heads(desk, r, d, lc[0], prev, HEADS_MIN[0]) == "reissued":
+            with desk._wake:
+                desk._wake.notify_all()
+
+
+def withdraw_flagged(desk: Desk) -> int:
+    """An answer on its way whose days the day signer has flagged since: desk-gate checks an answer it holds against the
+    signer's head as it was at the fetch, so it would still leave. desk-core asks for it back, once per answer, and the
+    refusal puts the card in front of the owner again with its line. Only on a statement over the same days that says
+    `flag: true` (the store gives out none but of the signer's newest run, and valid now), and only for a drafted answer
+    he did not sign with that line shown (`flagged`)."""
+    from core_release import ReleaseStore
+    store, n = None, 0
+    for d in desk.db.q("SELECT * FROM decisions WHERE state='queued' AND kind IN ('template', 'auto')"):
+        payload = json.loads(d["payload"] or "{}")
+        cur = payload.get("cursor")
+        if payload.get("waits") or not isinstance(cur, int) or payload.get("withdrawn") == cur:
+            continue                                 # (waiting: desk-gate holds nothing, _with_newer_heads looks itself)
+        item = outbound_item(desk, cur)
+        old = ((item or {}).get("flag") or {}).get("obj") or {}
+        leaf = ((item or {}).get("decision") or {}).get("sender", {}).get("leaf") or {}
+        if not old or leaf.get("flagged") is True:
+            continue
+        store = store or ReleaseStore(desk.dir, desk.state().components, desk.clock())
+        new = store.flag(old["person"], {"from": old["from"], "to": old["to"]})
+        if new is None or new["obj"].get("flag") is not True:
+            continue
+        with desk.db.tx() as db:
+            if db.one("SELECT 1 FROM decisions WHERE ask=? AND state='queued' AND payload=?", d["ask"], d["payload"]) is None:
+                continue                             # undone, gone or sent again since it was read
+            db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "withdraw", "ask": d["ask"],
+                                                                             "C": payload["C"]}), desk.clock())
+            db.x("UPDATE decisions SET payload=? WHERE ask=?", json.dumps({**payload, "withdrawn": cur}), d["ask"])
+        n += 1
+    if n:
+        with desk._wake:
+            desk._wake.notify_all()
+    return n
 
 
 def resume_suspended(desk: Desk, asker: str) -> None:
@@ -367,21 +486,21 @@ def resume_suspended(desk: Desk, asker: str) -> None:
             continue
         with desk.db.tx() as db:
             cur = put_outbound(desk, db, item)
-            db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?", json.dumps({**payload, "cursor": cur}),
-                 d["ask"])
+            db.x("UPDATE decisions SET state='queued', payload=?, slot_at=NULL WHERE ask=?",
+                 json.dumps({**payload, "cursor": cur}), d["ask"])
 
 
 def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
     """The refused item with its rows, manifest and flag fetched again, or None if what the owner signed (the body
     and preview hashes; for an automatic answer, the switches and the body) would no longer come out of them."""
     fresh = desk.fresh_flag(card)
+    if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] != "template":
+        return {**item, "flag": fresh}                   # his own words and the polite no tell no days: no flag needed
     if desk.told_range(card["parts"]) is not None and \
             (fresh is None or flag_content(fresh) != flag_content(card.get("flag"))):
         return None
     if item.get("type") == "answer":
         sl = item["decision"]["sender"]["leaf"]
-        if sl["kind"] != "template":
-            return {**item, "flag": fresh}
         mat = material(desk, r, None, card)
         if mat is None:
             return None
@@ -412,13 +531,11 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
 
 
 def delivered(desk: Desk, b: dict) -> dict:
-    """desk-gate's {type: "sent", ask}: the answer has gone, so nothing can refuse it any more and its question, card
+    """desk-gate's {type: "sent", ask, C}: the answer has gone, so nothing can refuse it any more and its question, card
     and queued copy go now rather than at the end of the ask's ttl."""
-    ask_id = b.get("ask")
-    if not isinstance(ask_id, str) or not re.match(r"^ak_[A-Z2-7]{16}$", ask_id):
-        raise HttpError(400, "bad_receipt")
-    d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state='queued'", ask_id)
-    if d is None:
+    ask_id = _notice(b, "bad_receipt")
+    d = _told_of(desk, b)
+    if d is None:                                    # (undoing: his undo came too late, and the card says it went)
         return {"ok": True, "state": "unknown"}
     cur = json.loads(d["payload"] or "{}").get("cursor")
     with desk.db.tx() as db:
@@ -434,17 +551,47 @@ def delivered(desk: Desk, b: dict) -> dict:
     return {"ok": True, "state": "sent"}
 
 
-def _back_to_owner(desk: Desk, r) -> None:
-    """The decision is void: the ask is open again with a fresh card, and the owner is told to look again. A refusal
-    so late that the question has gone (the ask's ttl has ended) closes the ask; he is told either way."""
+def slot_set(desk: Desk, b: dict) -> dict:
+    """desk-gate's {type: "slot", ask, C, slot_at}: the time it drew for the answer it has just stored. The one time the
+    owner is ever shown: desk-core draws none of its own."""
+    ask_id, at = _notice(b, "bad_slot", "slot_at"), b["slot_at"]
+    if not isinstance(at, int) or isinstance(at, bool) or at <= 0:
+        raise HttpError(400, "bad_slot")
+    with desk.db.tx() as db:
+        if _told_of(desk, b) is None:
+            return {"ok": True, "state": "unknown"}
+        db.x("UPDATE decisions SET slot_at=? WHERE ask=?", at, ask_id)
+        db.x("UPDATE released SET sent_at=? WHERE ask_id=?", at, ask_id)
+    return {"ok": True, "state": "queued"}
+
+
+def taken_back(desk: Desk, b: dict) -> dict:
+    """desk-gate's {type: "undone", ask, C}: the answer it had stored is taken back and will not leave. Only this (or a
+    refusal) makes an undo read as done: desk-core cannot know by itself whether the answer had left."""
+    r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='decided'", _notice(b, "bad_undone"))
+    if r is None or _told_of(desk, b) is None or channel_of(r) != "link":
+        return {"ok": True, "state": "unknown"}
+    return _undone(desk, r)
+
+
+def _undone(desk: Desk, r) -> dict:
+    _back_to_owner(desk, r, "undone")
+    return {"ok": True, "state": "undone"}
+
+
+def _back_to_owner(desk: Desk, r, state: str = "changed") -> None:
+    """The decision is void: the ask is open again with a fresh card, and the owner is told to look again (not for
+    his own undo). A refusal so late that the question has gone (the ask's ttl has ended) closes the ask; he is told
+    either way."""
     alive = desk.read_open(r["id"]) is not None
     with desk.db.tx() as db:
-        db.x("UPDATE decisions SET state='changed' WHERE ask=?", r["id"])
+        db.x("UPDATE decisions SET state=?, slot_at=NULL WHERE ask=?", state, r["id"])
         db.x("DELETE FROM released WHERE ask_id=?", r["id"])
         db.x("UPDATE asks SET state=?, decided_at=NULL WHERE id=?", "open" if alive else "closed", r["id"])
     if alive:
         desk.draft_and_sign(r["id"])
-    desk.event("changed", f"changed:{r['id']}:{desk.clock()}", through_quiet=False)
+    if state == "changed":
+        desk.event("changed", f"changed:{r['id']}:{desk.clock()}", through_quiet=False)
 
 
 def flag_content(f) -> tuple | None:
@@ -561,7 +708,7 @@ def load_approval(desk: Desk, person: str) -> dict | None:
     return a
 
 
-def _answer_item(desk, env, s, page, signed, card, o, slot, checked, pending=None) -> dict:
+def _answer_item(desk, env, s, page, signed, card, o, checked, pending=None) -> dict:
     """PROTOCOL.md §10's outbound item: only the signed rows the body renders from, never a whole slice."""
     mat = material(desk, None, o, card, pending) if s["leaf"]["kind"] == "template" else None
     chk = desk.db.one("SELECT verdict FROM checks WHERE ask=?", card["ask"])
@@ -575,11 +722,15 @@ def _answer_item(desk, env, s, page, signed, card, o, slot, checked, pending=Non
             "rows": list(mat["rows"].values()) if mat else [], "manifest": mat["manifest"] if mat else None,
             "flag": mat["flag"] if mat else desk.fresh_flag(card), "parse": card.get("parse"),
             "verdict": json.loads(chk["verdict"]) if chk and chk["verdict"] and with_verdict else None,
-            "quotes": mat["quotes"] if mat else {}, "slot_at": slot,
+            "quotes": mat["quotes"] if mat else {},
             "_rows_obj": {k: x["obj"] for k, x in (mat["rows"] if mat else {}).items()}}
 
 
 # ------------------------------------------------------------------------------------------------ other owner acts
+
+# the decisions an undo is taken for: on their way, being taken back, or back already
+UNDOABLE = ("queued", "undoing", "undone", "changed", "suspended")
+
 
 def dismiss(desk: Desk, asks) -> list:
     """Deny: unsigned, sends nothing (§8.2). desk-gate drops the text; the ask still closes on its own clock."""
@@ -601,24 +752,30 @@ def dismiss(desk: Desk, asks) -> list:
 
 
 def undo(desk: Desk, ask_id: str, signed: dict) -> dict:
-    """Until the delivery slot (§8.3). The app posts the same envelope on the direct path, so the sender holds it back
-    even if desk-core does not pass it on."""
+    """Until the answer has left (§8.3). The app posts the same envelope on the direct path, so the sender holds it
+    back even if desk-core does not pass it on. Only desk-gate knows whether the answer had left: the decision is
+    `undoing` until it says `undone`, refuses the answer, or says `sent`. The record is appended unless the answer is
+    known to have gone, also when nothing is on its way any more (the direct path was first, or the answer had come
+    back): a sender that took the undo on that path lets no later decision out until the chain has it."""
     checked = desk.verify_envelope(signed, {"asks.undo"})
     if [i["leaf"]["body"].get("ask") for i in checked["changes"]] != [ask_id]:
         raise HttpError(400, "bad_leaf", "the undo names another ask")
     r = desk.db.one("SELECT * FROM asks WHERE id=?", ask_id)
     if r is not None and channel_of(r) == "group":
         raise HttpError(422, "too_late", "an answer to a Suslik is handed to federation at once")
-    d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state='queued'", ask_id)
-    if d is None or d["slot_at"] <= desk.clock():
+    d = desk.db.one("SELECT * FROM decisions WHERE ask=?", ask_id)
+    if r is None or d is None or r["state"] not in ("open", "decided") or d["state"] not in UNDOABLE:
         raise HttpError(422, "too_late", "the answer has gone")
     applied = desk.apply(signed, checked)
     with desk.db.tx() as db:
-        db.x("UPDATE decisions SET state='undone' WHERE ask=?", ask_id)
-        db.x("DELETE FROM released WHERE ask_id=?", ask_id)
-        db.x("UPDATE asks SET state='open', decided_at=NULL WHERE id=?", ask_id)
+        db.x("UPDATE decisions SET state='undoing' WHERE ask=? AND state='queued'", ask_id)
         db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "narrow", "ask": ask_id,
                                                                          "signed": _strip(signed)}), desk.clock())
+    d = desk.db.one("SELECT * FROM decisions WHERE ask=?", ask_id)
+    if d["state"] == "suspended" or (d["state"] == "undoing" and json.loads(d["payload"] or "{}").get("waits")):
+        _undone(desk, r)                             # refused and held: desk-gate has nothing of it to take back
+    with desk._wake:
+        desk._wake.notify_all()
     return applied
 
 
@@ -660,12 +817,13 @@ def check_post(desk: Desk, ask_id: str, signed: dict, text, lang) -> dict:
                         body=body, body_sha256=sha)
     desk._replay_check(signed["env"], desk.clock() + NONCE_KEEP_MS)
     was = desk.db.one("SELECT verdict FROM checks WHERE ask=?", ask_id)
+    now = desk.clock()
     rec = {"signed": _strip(signed), "text": body, "lang": lang if isinstance(lang, str) else r["lang"],
-           "owner_lang": v.owner_lang, "asker_lang": r["lang"], "ask": ask_id}
+           "owner_lang": v.owner_lang, "asker_lang": r["lang"], "ask": ask_id, "at": now}
     CH.write_atomic(os.path.join(desk.dir, "check-in", f"{ask_id}.json"), json.dumps(rec, ensure_ascii=False).encode(),
                     mode=0o600)
     desk.db.x("INSERT OR REPLACE INTO checks(ask, body_sha256, signed, verdict, state, at) VALUES(?,?,?,?,?,?)",
-              ask_id, sha, json.dumps(_strip(signed)), None, "checking", desk.clock())
+              ask_id, sha, json.dumps(_strip(signed)), None, "checking", now)
     if was and was["verdict"] and json.loads(was["verdict"])["obj"].get("class") == "held":
         desk.redraft(person=r["person"])                  # a new text replaces the held one: no longer check_held
     return {"state": "checking", "body": body, "body_sha256": sha}
@@ -683,16 +841,21 @@ def check_get(desk: Desk, ask_id: str) -> dict:
 
 
 def _collect_verdict(desk: Desk, ask_id: str, c) -> None:
+    """draft-check's verdict on this request, once it is there. An ask has one verdict file, so one that answers an
+    earlier request (another text, or a time before this one) is not this one's: the check goes on waiting."""
     p = os.path.join(desk.dir, "check-out", f"{ask_id}.json")
     try:
         with open(p, encoding="utf-8") as f:
             v = json.load(f)
     except (OSError, ValueError):
         return
+    obj = v.get("obj") if isinstance(v, dict) else None
+    if not isinstance(obj, dict) or obj.get("body_sha256") != c["body_sha256"] \
+            or not isinstance(obj.get("at"), int) or obj["at"] < c["at"]:
+        return
     pub = desk.state().components.get("draft-check")
-    ok = isinstance(v, dict) and pub and v.get("by") == "draft-check" and \
-        P.component_verify(pub, "draft-check", "verdict", v.get("obj"), v.get("sig", "")) and \
-        v["obj"].get("body_sha256") == c["body_sha256"]
+    ok = pub and v.get("by") == "draft-check" and \
+        P.component_verify(pub, "draft-check", "verdict", obj, v.get("sig", ""))
     state = ("done" if v["obj"].get("class") in ("proceed", "held") else "failed") if ok else "failed"
     desk.db.x("UPDATE checks SET verdict=?, state=? WHERE ask=?", json.dumps(v) if ok else None, state, ask_id)
     if ok and v["obj"].get("class") == "held":            # the card reads check_held until he confirms it again
@@ -703,7 +866,7 @@ def _collect_verdict(desk: Desk, ask_id: str, c) -> None:
         pass
     r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)
     # every finished check is pushed, held or not, so the push itself says nothing (§8.1)
-    desk.event("check", f"check:{ask_id}:{c['body_sha256'][:16]}", through_quiet=False)
+    desk.event("check", f"check:{ask_id}:{c['body_sha256'][:16]}:{c['at']}", through_quiet=False)
     if r:
         desk.audit.append("draft.made", r["person"], ask_id, None, now_ms=desk.clock())
 
@@ -732,16 +895,17 @@ def preview(desk: Desk, person: str, signed: dict, ask) -> dict:
     if desk.llm is not None:
         try:
             parse = desk.llm(ask, {"kind": "preview", "signed": _strip(signed)})
-        except Exception:
+        except Exception:                          # the card says that the question was not read (Desk._unread)
             parse = None
-        if parse is not None and not desk._parse_ok(parse, ah, ask, {"asker": None, "cred_sha256": None}):
+        if parse is not None and not desk._parse_ok(parse, ah, ask, {"asker": None, "cred_sha256": None},
+                                                        signed["env"]["ts"]):
             parse = None
     now = desk.clock()
     row = {"id": "ak_" + "A" * 16, "asker": asker or "", "person": person, "cred_sha": cred or "", "ask_sha256": ah,
            "owner_only": 0, "lang": ask["lang"], "tz": ask["tz"], "received_at": now, "expires_at": now + desk.ttl_ms,
            "collapsed": 0}
-    out = desk.draft_and_sign(row["id"], preview={"row": row, "open": {"ask": ask, "assertion": None,
-                                                                         "parse": parse}})
+    out = desk.draft_and_sign(row["id"], preview={"row": row, "open": {    # (nothing reads a preview again)
+        "ask": ask, "assertion": None, "parse": parse, "reading": {"next_at": None}}})
     return out
 
 
@@ -995,11 +1159,12 @@ def ack_outbound(desk: Desk, after: int) -> None:
 
 def drop_acked(desk: Desk, now: int) -> None:
     """Acknowledged items go, with their clear text, except an answer desk-gate may still refuse as stale: its decision
-    is queued and its slot has not passed by the re-issue window, and `refused` re-queues it from this copy
+    is queued and its slot (if desk-gate has told it yet) has not passed by the re-issue window, and `refused` re-queues it from this copy
     (core_sched.drop_sent's tick takes it after that)."""
     acked = int(desk.db.meta("outbound_acked", 0))
     keep = {json.loads(d["payload"] or "{}").get("cursor") for d in
-            desk.db.q("SELECT payload FROM decisions WHERE state='queued' AND slot_at > ?", now - REISSUE_WINDOW_MS)}
+            desk.db.q("SELECT payload FROM decisions WHERE state='queued' AND (slot_at IS NULL OR slot_at > ?)",
+                      now - REISSUE_WINDOW_MS)}
     for r in desk.db.q("SELECT cursor FROM outbound WHERE cursor <= ?", acked):
         if r["cursor"] in keep:
             continue

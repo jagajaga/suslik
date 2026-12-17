@@ -4,6 +4,7 @@ body naming someone else or touching a hidden item is held, the detail is sealed
 false-hold rate on ordinary answers stays low. Invented corpus, names and texts only."""
 import json
 import os
+import shutil
 import sqlite3
 
 import pytest
@@ -219,3 +220,17 @@ def test_an_unsorted_item_it_touches_holds_the_body(desk):
         assert obj["class"] == "held" and detail["hidden"] == 1 and detail["touched"] == 1
     finally:
         FACTS[:] = saved
+
+
+def test_without_the_calendar_folder_nothing_proceeds_and_an_empty_one_is_no_fetch_yet(desk):
+    """A folder it cannot see is not an empty calendar: the body might say what stands in it. No fetch yet is fine."""
+    d = os.path.join(desk.dir, "calendar")
+    shutil.move(d, d + "-gone")
+    desk.submit("ak_c", "Happy to meet on Friday!")
+    desk.run()
+    obj, detail, _ = desk.verdict("ak_c")
+    assert obj["class"] == "failed" and detail == {"reason": "no_calendar"}, detail
+    os.makedirs(d)
+    desk.submit("ak_d", "Happy to meet on Friday!")
+    desk.run()
+    assert desk.verdict("ak_d")[0]["class"] == "proceed"

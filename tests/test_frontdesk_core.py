@@ -149,7 +149,7 @@ def test_a_decision_queues_an_answer_and_forgets_the_question(kit):
     (s, out), signed = kit.decide(kit.decision_leaves(ask_id))
     assert s == 200, out
     (res,) = out["results"]
-    assert res["state"] == "queued" and res["slot_at"] >= NOW + 10 * 60_000
+    assert res["state"] == "queued" and res["slot_at"] is None             # desk-gate draws the time (test_circles_undo)
     # the question stays in desk-open/ until the answer is delivered, the ask closes, or ask_ttl passes (§7.6)
     expires = kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", ask_id)["expires_at"]
     S.drop_sent(kit.desk, expires - 1)
@@ -217,7 +217,7 @@ def test_a_refusal_after_a_signer_run_reissues_the_same_decision(kit):
     state = sender_state(kit, ask_id)
     code = SND.check_outbound(old, state, SND.Ledger(), NOW).code
     assert code in D.FRESHNESS, code
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+    s, out = kit.notice("refused", ask_id, code=code)
     assert s == 200 and out["state"] == "reissued", out
     new = answers(kit, ask_id)[-1]
     assert new["decision"] == old["decision"] and new["rows"] != old["rows"]
@@ -225,12 +225,11 @@ def test_a_refusal_after_a_signer_run_reissues_the_same_decision(kit):
     assert res.ok, res.code
     assert kit.desk.db.one("SELECT COUNT(*) AS n FROM audit WHERE ask_id=? AND kind='message.sent'", ask_id)["n"] == 1
     for _ in range(D.MAX_REISSUES - 1):
-        s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+        s, out = kit.notice("refused", ask_id, code=code)
         assert out["state"] == "reissued"
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+    s, out = kit.notice("refused", ask_id, code=code)
     assert out["state"] == "changed"                       # the cap: the owner looks again instead
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": "ak_" + "A" * 16, "code": code},
-                      router=kit.gate)
+    s, out = kit.notice("refused", "ak_" + "A" * 16, code=code)
     assert out["state"] == "unknown"
 
 
@@ -239,8 +238,7 @@ def test_a_signer_run_that_changes_the_days_puts_the_card_back_and_never_sends(k
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
     n = len(answers(kit, ask_id))
     kit.days(kit.person, "2027-01-20", 3, state="free", at=NOW + 60_000)
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": "older_than_head"},
-                      router=kit.gate)
+    s, out = kit.notice("refused", ask_id, code="older_than_head")
     assert out["state"] == "changed", out
     assert len(answers(kit, ask_id)) == n
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
@@ -257,8 +255,7 @@ def test_a_reissue_whose_body_would_differ_goes_back_to_the_owner(kit):
     s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
         ("release", "owner.name", "owner.name", {"name": "Alexander", "lang": "en"})]))
     assert s == 200, out
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": "older_than_head"},
-                      router=kit.gate)
+    s, out = kit.notice("refused", ask_id, code="older_than_head")
     assert out["state"] == "changed", out
     assert len(answers(kit, ask_id)) == n
 
@@ -370,7 +367,7 @@ def test_an_owner_body_needs_a_signed_check_and_its_verdict(kit):
     # without a verdict the owner body is refused
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="owner", body_text=canon, extra={"body": {"text": canon}}))
     assert out["results"][0]["code"] == "no_check"
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "held", "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "held", "detail": "", "at": kit.clock()}
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{ask_id}.json"), json.dumps(
         compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     s, out = kit.call("GET", f"/v1/asks/{ask_id}/check")
@@ -396,11 +393,14 @@ def test_undo_until_the_slot(kit):
     kit.decide(kit.decision_leaves(ask_id))
     s, out = kit.call("POST", f"/v1/asks/{ask_id}/undo", kit.signed([("release", "asks.undo", f"undo:{ask_id}",
                                                                       {"ask": ask_id})]))
-    assert s == 200, out
-    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
-    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released")["n"] == 0
+    assert s == 200 and out["decided"]["state"] == "undoing", out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "decided"
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     assert ob["items"][-1]["item"]["type"] == "narrow"
+    s, out = kit.notice("undone", ask_id)     # desk-gate's word
+    assert s == 200 and out["state"] == "undone", out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released")["n"] == 0
 
 
 # ------------------------------------------------------------------------------------------------ signed changes
@@ -551,13 +551,13 @@ def test_a_preview_drafts_and_counts_nothing(kit):
 
 # ------------------------------------------------------------------------------------------------ bits out
 
-ANSWER_UNSIGNED = {"type", "ask", "slot_at"}
+ANSWER_UNSIGNED = {"type", "ask"}
 ANSWER_BOUND = {"quotes"}              # desk-core's ranked choice of quotes: bound by the body hash the owner signed
 
 
 def test_bits_out_of_desk_core(kit):
     """Every byte desk-core can influence that leaves without an owner signature or a sender's re-render: the item
-    type, the ask id the gate assigned, and the slot time (plus the timing of each). Everything else in an outbound
+    type and the ask id the gate assigned (plus the timing of each). Everything else in an outbound
     item is an object signed by someone else, or the owner's own envelope. A new field fails this test."""
     ask_id = ready_ask(kit)
     kit.decide(kit.decision_leaves(ask_id))
@@ -658,7 +658,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
-@pytest.mark.parametrize("where, counted", [("core_words.json", 16), ("vectors/words.json", 2)])
+@pytest.mark.parametrize("where, counted", [("core_words.json", 16), ("vectors/words.json", 1)])
 def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
     """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare
     key, only "<key>#<form>" for exactly its language's CLDR forms, each with the count in it; each language's map
@@ -770,6 +770,27 @@ def test_settings_fill_every_line_from_the_words(kit):
     kit.desk.host = None
     s, out = kit.call("GET", "/v1/circles-settings")
     assert out["asker_host"]["line"] == w["invite.refused.no_host"]
+
+
+def test_settings_list_every_languages_templates_changed_or_not(kit):
+    """The standard texts are there to edit before the owner has changed any: one entry per language pack, with his
+    own texts where he has some. A change for a language with no pack shows nowhere and breaks nothing."""
+    import render as RN
+    kit.setup_person()
+
+    def wording():
+        s, out = kit.call("GET", "/v1/circles-settings")
+        assert s == 200, out
+        return {x["lang"]: x for x in out["wording"]}
+    w = wording()
+    assert list(w) == RN.languages() and {"en", "ru"} <= set(w)
+    assert all(x["templates"] == {} and x["defaults"] == RN.pack(k)["t"] for k, x in w.items())
+    mine = {"refusal": RN.pack("en")["t"]["refusal"] + " Sorry."}
+    for lang in ("en", "zz"):
+        kit.owner.commit("release", "wording.set", f"wording:{lang}", {"lang": lang, "templates": mine})
+    w = wording()
+    assert list(w) == RN.languages()
+    assert w["en"]["templates"] == mine and w["en"]["defaults"] == RN.pack("en")["t"] and w["ru"]["templates"] == {}
 
 
 def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit):

@@ -103,10 +103,12 @@ Under `DATA_DIR/circles/`, each directory has one writer (the circles design §4
 | `pub/<component>/key.pub` | the component's own public key | each component |
 | `marks/<reader>/<chain>.json` | `{seq, head}`, the reader's high-water mark (not backed up) | each reader |
 
-**The genesis bundle**: `{v, approvers: [{key, pub, kind}], audit_pub, recovery_pub, components: {name: pub},
+**The genesis bundle**: `{v, approvers: [{key, pub, kind, agree_sha256?}], audit_pub, recovery_pub, components: {name: pub},
 blob_sha256, ts, salt, hmac}`.
 
-- `approvers` holds exactly one `kind: "recovery"` key and at least one `"hardware"` key.
+- `approvers` holds exactly one `kind: "recovery"` key and at least one `"hardware"` key. A hardware entry is exactly
+  `{key, pub, kind, agree_sha256}` and the recovery entry exactly `{key, pub, kind}`. `agree_sha256` names the device's
+  key-agreement key (§14); no two entries name the same one. A bundle where a device has none is refused.
 - `audit_pub` and `recovery_pub` are X-Wing public keys (§6).
 - `components` maps component names (`proto.COMPONENTS`) to their keys.
 - `hmac` is base64url of HMAC-SHA256(enrolment secret, `"suslik-genesis-v1" ‖ dCBOR(bundle without hmac)`).
@@ -153,11 +155,16 @@ opening of the record's committed form.
 
 | Op | Body | Rule |
 |---|---|---|
-| `approver.add` | `{key, pub, kind: "hardware", audit_wrap?}` | signed by a valid approver; `audit_wrap` is the audit key sealed to the new device; one the recovery key adds is provisional for 72 h |
-| `approver.revoke` | `{key}` | any approver, except that the recovery approver is replaced only by rotation; the recovery key's revocation of a device enrolled > 72 h ago waits 72 h |
+| `approver.add` | `{key, pub, kind: "hardware", agree_sha256, wraps_sha256}` | signed by a valid approver; one the recovery key adds is provisional for 72 h |
+| `approver.revoke` | `{key, audit_pub, wraps_sha256}` | sets a new audit key (§14); any approver, except that the recovery approver is replaced only by rotation; the recovery key's revocation of a device enrolled > 72 h ago waits 72 h |
 | `component.add` | `{name, pub}` | must equal what the component published in `pub/<name>/key.pub` |
-| `recovery.rotate` | `{new: {key, pub}, recovery_pub, audit_pub}` | signed by the old recovery key; takes effect 24 h after `env.ts` unless cancelled |
-| `recovery.cancel` | `{seq}` | cancels a pending rotation (a hardware approver, never the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target); `seq` is an integer, never a bool |
+| `recovery.rotate` | `{new: {key, pub}, recovery_pub, audit_pub, wraps_sha256, blob_sha256}` | signed by the old recovery key; takes effect, with its new audit key, 24 h after `env.ts` unless cancelled |
+| `recovery.cancel` | of a rotation `{seq, audit_pub, wraps_sha256}`, of a revocation `{seq, wraps_sha256}` | cancels a pending rotation (a hardware approver, never the recovery key) and sets a new audit key (§14), or a pending revocation (a device enrolled > 72 h ago, never its target); `seq` is an integer, never a bool |
+
+Each body has exactly the fields above. `agree_sha256`, `wraps_sha256` and `blob_sha256` are 64 lowercase hex digits.
+An `agree_sha256` names no key-agreement key another approver of the chain ever had, and an `audit_pub` is no audit key
+the chain ever had. A record that breaks one of these does not verify. What `agree_sha256` and `wraps_sha256` name is
+not in the chain (§14): a reader that is not the owner's device checks only their shape.
 
 **The 72-hour rules** (`chains.approver_rule(st, key, op, body, ts, now_ms=None)`; the circles design, §8.2). Every
 reader applies them on replay. desk-core calls the same function with its own clock before it takes an approvers
@@ -180,7 +187,7 @@ change.
   `asker.revoke` and an `asker.suspend` whose `on` is `true` (`chains.narrows`; lifting a suspension widens). No decision it signs is valid
   (`State.key_valid(key, pos)` is false for it unless asked about a narrowing). A hardware approver's own revocation of
   a suspended device takes effect at once.
-- `recovery.cancel {seq}` of that revocation is signed by another hardware approver enrolled more than 72 h ago. A
+- `recovery.cancel {seq, wraps_sha256}` of that revocation is signed by another hardware approver enrolled more than 72 h ago. A
   device never cancels its own revocation, and a suspended device cancels nothing.
 - A `recovery.rotate` while another is pending (not cancelled, not yet in effect) is refused: the first in the chain
   wins.
@@ -196,6 +203,12 @@ change.
   replay refuses (a shape such as an `approver.add` whose key is not a string) is answered `refused`: desk-core's
   append replays the chain with it on. Every rule has a step a writer takes and one it refuses, and each 72-hour,
   2-second and 5-second boundary has a step 1 ms past it and one exactly on it.
+- **The asker page has no times at all**: it gets the committed forms (§2), so it counts a waiting revocation or
+  rotation at once, as a hold that `recovery.cancel` ends. The key counts again from the cancel on; what it signed on
+  an approvers head within the hold stays refused. While a rotation waits, or once it took effect (the page cannot
+  tell which), a record by the old recovery key only narrows: a device it adds is held until the rotation is
+  cancelled, and a component key it sets is dropped. The steps of `vectors/approvers-fold.json` where the page must
+  therefore differ are listed in `tests/asker-page/chain.test.mjs`.
 - **Replay limits: they need an honest writer.** A replay has no clock, so two things only desk-core's checks stop.
   A writer that bypassed desk-core could do both, and every reader would take the result.
   - (a) A forward-dated approvers record settles pending 72-hour waits early on replay. For example, the recovery key
@@ -213,6 +226,13 @@ change.
     judges each rule at its clock too and refuses any change whose outcome differs (`clock`). What it takes still
     counts from the signed time, up to 30 s before desk-core's clock: a 72-hour or 24-hour wait a change starts can
     end up to 30 s sooner than one counted from its arrival, never more.
+
+**The audit key in force** (`State.effective_audit_pub(now)`) is the one set by the newest record, by `seq`, that has
+taken effect: the genesis; an `approver.revoke` from its record on, also one that waits 72 hours and one cancelled
+later; a rotation's `recovery.cancel` from its record on; a `recovery.rotate` once its day has passed. So when a
+device is revoked while a rotation is pending, the revocation's key stays in force after the rotation takes effect:
+the revoked device was given the rotation's. Everything sealed to the owner's devices is sealed to this key: the audit
+log, digest questions, draft-check's verdicts and the daily summaries.
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.
@@ -268,6 +288,16 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     `release` head at or after the `heads.accept`, with `seqs` their positions. An older or rolled-back head needs a
     fresh one. The reader then writes its mark. So that one `heads.accept` is enough, desk-core refuses any change
     signed before the newest one: against an older `release` head 409 `heads`, dated before it 422 `clock`.
+  - **A fresh set-up needs no `heads.accept`** (`chains.check_marks`). A reader that finds its marks missing notes it in
+    `marks/<reader>/restored.json`: `{at, genesis, first}`, with the ms of that look, the genesis fingerprint, and
+    whether it had never written any mark. It removes the file once every mark is written; one about another genesis
+    counts as none. With `first` true and `0 <= at - ts <= 3,600,000`, `ts` being the genesis' own, it takes the chains
+    and writes its marks. Otherwise it waits for a `heads.accept` signed after `at`.
+    - A look before `ts` (the device that signed is a little fast) is no look yet: nothing is written, and the reader
+      looks again by itself when its clock reaches `ts`. desk-core and the host's login take a genesis dated at most 2
+      minutes ahead of their clock.
+    - **Its limit:** within that hour a reader cannot tell a fresh set-up from a folder whose marks were all deleted. Who
+      can delete them in the first hour can also show it shortened logs.
 - `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 
@@ -292,8 +322,13 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   it. One signed in an `asks.decide1` envelope counts like any change record.
 - `budgets.set`'s scope is its `obj`: `budgets:default`, then `budgets:<circle>`, then `budgets:<person>`, over the
   defaults. Senders use `days_ask`, `days_month` and `gate_share`.
-- A `stop.all` holds until a `lift.stop` names its hash; `asks.undo` takes an ask back for good; `heads.min` raises
-  the oldest heads a sender accepts, per chain, and never lowers them.
+- A `stop.all` holds until a `lift.stop` names its hash; `heads.min` raises the oldest heads a sender accepts, per
+  chain, and never lowers them. On the direct path desk-gate holds an answer to it by its slices (§12).
+- An `asks.undo` takes back every decision for its ask that did not see it. A decision may leave only if its signed
+  `env.heads.release` is at or after the ask's newest `asks.undo` in `release` (`chains.decided_after_undo`): the order
+  is the chain's, never the clocks'. So the decision taken back stays taken back, and the owner can decide the ask
+  again. An automatic answer, which no one signs per ask, never leaves after an undo. Senders refuse with `undone`;
+  desk-core refuses such a decision when it is posted, with 409 `heads`.
 
 ## 5. Component signatures
 
@@ -310,15 +345,17 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
   `info` is `"suslik-seal-<purpose>-v1"` and `aad` is empty. The sealed value is base64url(enc ‖ ciphertext).
 - **Private keys** are 32-byte seeds. SHAKE256(seed, 96) gives `[0:64]` as ML-KEM-768's d‖z and `[64:96]` as the
   X25519 key. A public key is mlkem_pk (1184 bytes) ‖ x25519_pk (32 bytes).
-- **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
+- **Purposes:** `audit`, `device`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
   32-byte master key as `seal(effective_recovery_pub, "keyring", master)` (§4). fed-signer escrows its root key the
   same way as `seal(effective_recovery_pub, "root", root)`, kept in `DATA_DIR/federation/root-sealed` as
   `{v, fp, root, recovery_sha256, sealed, revocation, at}` and backed up. `revocation` is its pre-signed revocation
   notice (`{kind: "revoked", signed: {v, kind, root, fp, ts}, sig}`, the circles design, §10) as
   `seal(effective_recovery_pub, "revocation", notice)`, so the owner can revoke the root with the recovery code alone.
 - **The recovery code and its keys.** The recovery code is 128 random bits, typed as 26 base32 characters (§4). The
-  app keeps the recovery blob on the server: `anchor/recovery-blob.cbor`, written with the genesis and replaced by
-  each `recovery.rotate`, as `{v, salt, nonce, ct}`.
+  app keeps the recovery blob on the server as `{v, salt, nonce, ct}`: `anchor/recovery-blob.cbor`, written with the
+  genesis, and for each `recovery.rotate` a new one, `desk/recovery/<blob_sha256>.cbor`. desk-core serves the blob in
+  force: the newest rotation's once it has taken effect (§4), else the genesis's. It throws a cancelled rotation's blob
+  away. So the code whose recovery key is in force always opens the blob served.
   - **Derivation.** `out = Argon2id(password = the 16 code bytes, salt = blob.salt (16 bytes), t = 3,
     m = 262144 KiB, p = 1, length = 64)`.
   - **The two keys.** `out[0:32]` is the recovery X-Wing seed; its public key is `recovery_pub`. `out[32:64]` is the
@@ -411,7 +448,8 @@ release objects:
     `quote_stats: {}`), desk-export's carries `quotes` and `quote_stats` (with `from` and `to` null, `trips: []`).
     Senders take only the day signer's; desk-core ranks quotes with desk-export's.
 - **Flag statement**: `{v, k: "flags", person, from, to, flag: bool, auto: bool, export_seq, heads, not_after}`.
-  - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the next run answers.
+  - Signed on request: desk-core writes `check-in/flags/<person>_<from>_<to>`, and the day signer answers within seconds (it looks at that
+    folder at every poll).
   - `flag: false` is an explicit "no flag".
   - `auto: true` says the range may also go out automatically (phase 3): no flag, and no day in it is busy from an
     unsorted event or one the owner has not labelled himself, nor from such events' smoothed pattern. A series marked
@@ -421,7 +459,9 @@ release objects:
   (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's own reading
   of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
   `ask_tz` are the ask's own, byte for byte. The model's output never sets them. desk-core takes a parse only when all
-  four match the ask it holds (§10).
+  four match the ask it holds (§10), and when its `at` is no more than 5 minutes before the time signed with the ask
+  (the assertion's `ts`, a preview's `env.ts`, a peer frame's `at`): the same person may ask the same words again, and
+  an older reading of "tomorrow" names another day. It never looks a parse up by `ask_sha256`.
   - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
   - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with
@@ -443,6 +483,10 @@ release objects:
   over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
   quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
   is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
+  - **The first two questions** are asked as soon as the home zone is set (`home.set`) and the calendar was fetched,
+    with no ask waiting: one `calendar` question per calendar, and a first `seen` over what is in them, also when
+    that is nothing. He answers them in either order. Until one calendar is classified and one `calendar.seen` is
+    signed, the day signer signs no row, manifest, flag statement or head.
   - **What "Seen all" signs is what it shows.** A `seen` question's plaintext also has `entries`, one per signed item,
     in the same order: `{item, kind, label, date, time, title}`.
     - `item` is the signed `[event id, updated, event_sha]`, whole.
@@ -497,8 +541,14 @@ release objects:
 ```
 
 - `reason` is one of `policy_intent`, `policy_contour`, `policy_precision`, `over_budget`, `hold`, `unconfirmed`,
-  `stale`, `no_calendar`, `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
+  `stale`, `no_calendar`, `beyond_calendar` (a day past the last the day signer has rows for), `not_classified`, `today`, `past`, `blocking`, `unseen`, `told_changed`, `no_match`,
   `about_other`, `other`, `owner_only`, `suspended`.
+- **A question that was not read.** `parse` is null and `parts` is empty in two cases, and `ready_reason` says which.
+  - `owner_only`: the asker chose that no AI reads it (`risk` has `no_ai`).
+  - `unread`: the model was out of reach, too slow or busy. desk-core asks again after 1, 5, 15 and 60 minutes, then
+    every hour until the ask ends, and then signs a new card. `unreadable`: it asks no more, since the parser refused
+    this very ask or two answers failed the check; also a preview that was not read. An app shows the words of `ready.<ready_reason>`; it must not say
+    that the asker asked for no AI. The owner can always answer in his own words.
 - **A suspended asker** (`asker.suspend` with `on: true`; one without a boolean `on` changes nothing, and a re-invite
   keeps a suspension) still asks: the ask is parsed and drafted, its devices stay confirmed. Only its answers wait: the
   card is held with `ready_reason: "suspended"` and no body, a decision is refused with `asker_suspended`, and no
@@ -564,8 +614,10 @@ leaves:
 { type: "answer", ask, decision: {C, env, page: {leaf, index, path}, sender: {leaf, index, path}, sig,
                                   substitute?: {leaf, index, path}},
   rows: [{obj, sig, by}], manifest: {obj, sig, by}, flag: {obj, sig, by} | null, parse: {obj, sig, by} | null,
-  verdict: {obj, sig, by} | null, quotes: {"<n>": [quote row ids]}, slot_at }
+  verdict: {obj, sig, by} | null, quotes: {"<n>": [quote row ids]} }
 ```
+
+It names no time: the sender draws it (§12, `slot`).
 
 - **The chains a sender compares.** `SenderState.chains` names the chains the sender verified itself, and desk-gate
   passes `GATE_CHAINS` = approvers, askers, release (it never mounts `changes`). Envelope heads and slice heads still
@@ -589,8 +641,23 @@ leaves:
   the slot's day, `accept` ("That works"), or `suggest` (the slot's ISO week from tomorrow). `sender.resolve_parts` is the one resolution desk-core drafts with and senders recompute.
 - **`quotes`** is desk-core's ranked choice per quote part; the body hash binds it, and every quote must be marked for
   this person.
-- **Flags.** A body telling days needs a day-signer flag statement with `flag: false` over all of them, or the sender
-  leaf's `flagged: true` under `asks.decide1` (the owner saw the flag line and signed that card alone).
+- **Flags.** The days a body tells are the days of every part with a range whose intent is `availability`, `plans`,
+  `meeting_request` or `whereabouts` (`render.told_days`). Such a body needs the day signer's flag statement: its
+  signature verifies, `person` is the card's, `from` to `to` covers every told day, and it is fresh. With
+  `flag: false` it goes. With `flag: true` it goes only if the sender leaf says `flagged: true` under
+  `asks.decide1` (the owner saw the flag line and signed that card alone). No statement: refused, also signed alone.
+  - The app follows the same rule on the statement itself, never on desk-core's `risk`. `flag: true`: it shows the
+    line, sends the card only alone, and signs `flagged: true`. `flag: false`: it leaves `flagged` out. No statement
+    that verifies, covers the days and has not expired (`not_after`): no Send for the draft, the card is still being
+    checked. The owner's own words and the polite no tell no days of the calendar and need no statement.
+  - A Remember can bring in days that the card doesn't tell. If one of them is flagged and the leaf doesn't say
+    `flagged: true`, desk-core answers `refused`, code `flagged`, and writes nothing, so the Remember isn't taken
+    either. The card still shows no line, and the same decision is refused again: an app offers no Remember that
+    changes the days an answer tells.
+  - `flagged: true` covers the days, not a reason: a second change on a day he was already warned about takes nothing
+    back.
+  - The statement says yes or no for the days asked about. It names neither the days that cause a flag nor the reason,
+    so the line the owner sees says no more than that.
 - **The released-days budget** counts every distinct day a part tells and every day of each trip the body names (the
   whole trip, as its line shows it, even past the asked range), against
   `days_per_ask`, and against the channel's share of `days_per_month` over 30 days in the sender's own ledger.
@@ -813,11 +880,54 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     clock: one the chain would refuse is refused, and nothing of it is kept. A recovery-key revocation that waits
     suspends its target at once: that key signs nothing that leaves, only what `chains.SUSPENDED_MAY` names, and the
     revocation is not served on `/v1/approvers` (the page would count it for good). A key suspended in the chain is
-    held the same way.
+    held the same way. A `recovery.cancel` in the chain ends it here too: every copy of the target's waiting
+    revocation signed on an approvers head before the cancel counts no more, whether the chain ever had that copy or
+    not. One signed on a head at or after the cancel suspends again.
+    A `heads.min` names record hashes by chain (`heads`; any other shape is refused). From then on desk-gate lets out
+    only answers whose rows and manifest were computed at or after every head it names, of the chains desk-gate
+    mounts, and nothing at all while one of them is not in its chain: desk-core then left out a record the owner's app
+    saw. The owner's own text and a refusal (`kind` `owner` or `refusal`) are computed from no slice and carry no
+    manifest, so only the chain is asked; any other answer without a manifest is refused. A `lift.stop` of its leaf
+    hash lifts it, as any narrowing here.
+    **A device removed here undoes nothing** (`Gate.standing`). The `approvers` chain may get an `approver.revoke`
+    later than desk-gate, or never, if desk-core withholds it, and until then the chains take what the device signs. So
+    while the chain does not have a removal kept here, and no counting `lift.stop` took it back, any record the removed
+    device signed after it, of any kind, holds everything: desk-gate fetches no outbound item and releases no stored
+    answer, and refuses and voids none of them, as when it cannot read its chains.
+    - "After" is a place in the chain: the record's position in its chain against the head of that chain in the
+      *removing* device's envelope (`env.heads`, kept with the removal). Nothing the removed device signs says when,
+      neither its `ts` nor its `heads`. If the removing device was behind, a record of before counts as after. If
+      desk-gate's chain does not have one of those heads, or the store kept none, everything is held too.
+    - A device that such a record adds counts as the removed one, and so does any it adds.
+    - A `lift.stop` signed by the removed device after its removal takes nothing back: no stop, not its own removal, nor
+      another's. One from before goes on counting, and so does one by any other valid device. What another device's
+      lift brings back starts to count from that lift on, never what it signed while it was out.
+    - An asker whom such a record names (a late invite) cannot register or sign in, and her sessions read as none.
+    - For a removal that waits 72 hours, what `chains.narrows` allows its target still counts as nothing signed.
+    - The hold ends by itself, with no restart, as soon as the chain has the removal (for one that waits, as soon as it
+      waits there): from then on the chains' own rules apply. It is read from the chains and the kept narrowings each
+      time, so neither a restart nor the order in which the two arrive changes it. A removed device that signs nothing
+      more holds nothing.
+    - **Known limit.** What the removed device signed before its removal reached the chain stays valid there, for every
+      reader. A taken-over desk-core could withhold the removal, append a device the removed one adds, and only then
+      append the removal: the hold ends, and the added device signs answers. Closing this needs the chains to refuse an
+      `approver.revoke` that was not signed at the newest `approvers` head. Nor does desk-gate see the `changes` chain,
+      so a late record there holds nothing here.
     An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
     signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
-    An `asks.undo` of an answer not yet at its slot takes it back as a refusal at the slot does: its stored answer,
-    its ledger row and the senders' record of it, in one transaction. The senders' ledger is read, checked against
+    An `asks.undo` of an answer that has not left yet takes it back as a refusal at the slot does: its stored answer,
+    its ledger row, the senders' record of it and the `undone` notice to desk-core (below), in one transaction. An
+    undo that came only on this path has no place in the chain yet: it stops every decision for its ask until the same
+    signed record is in `release`, and then §4's order applies. One desk-core refused never gets there (a second tap,
+    a second device, an undo signed again after 409 `stale`). It stops counting once `release` has an undo of the same
+    ask at a later position than the `env.heads.release` it was signed at, and that newer one counts; while the chain
+    does not have that head, it counts on.
+    An undo names the ask, not the answer. So the first time desk-gate gets one, it takes back the answer it holds
+    for that ask, whatever head the undo was signed at (a device whose logs are behind undoes the newest answer all
+    the same), except when `release` has this very undo and the decision was signed at or after its position: that is
+    a late copy of one the owner had in sight. What an undo took back is kept by its commitment `C` and refused as
+    `undone` for good, also when desk-core sends the same signed decision again; a new decision has another `C`. An
+    undo posted again takes nothing back. The senders' ledger is read, checked against
     and written back as one step at a fetch, so a take-back running beside it is never lost; a count one answer
     started (a person's receipts) keeps what later answers added.
   - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way, and sends the "code ready" notice to that
@@ -827,7 +937,7 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     `waiting`, `closed` or `answered`; an answered one adds `answer` (the `decision.page` page form and
     `body: {text}`), `answered_at` and `visible_until`. Times are ms.
   - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
-    index, path}}, rows, manifest, flag, parse, verdict, quotes, slot_at}`. A template's text is the senders' check's
+    index, path}}, rows, manifest, flag, parse, verdict, quotes}`. A template's text is the senders' check's
     own rendering from the signed rows; desk-core need not send it, and a `body: {text}` it sends must be that same
     text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
     `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
@@ -927,22 +1037,46 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     desk-core flags that device with the time it heard it (`copied_at` on `GET /askers`) until the device is revoked
     or its asker invited again. It answers `{ok: true}`, also for a hash it does not know, which changes nothing;
     another field or a malformed hash is `400 bad_cred_count`;
-  - `POST /v1/inbound {type: "sent", ask}`: an answer or automatic answer passed its slot's check and is now the
+  - The four notices below name the decision they are about in `C`: its envelope's commitment, or for an automatic
+    answer the `dhash` of its bound `obj` (§10), hex, the same when desk-core queues that decision again. desk-core
+    applies a notice only to the decision it holds under that `C`. One about an earlier decision of the ask, sent again
+    because desk-core's answer to it was lost, changes nothing and gets `state: "unknown"`, so desk-gate stops sending
+    it. Another field, or a `C` of another form, is a 400;
+  - `POST /v1/inbound {type: "slot", ask, C, slot_at}`: desk-gate has stored an answer and will send it at `slot_at`
+    (ms). desk-gate alone draws that time (at random, 10 minutes after the ask at the earliest, and at most an hour
+    after that or after it stored the answer). It queues this in the transaction that stores the answer. desk-core
+    shows the owner no other time; until this arrives the decision has none. It answers
+    `{ok, state: "queued" | "unknown"}`. *Not built yet, and required before automatic answers can be switched on*: the
+    answers the owner signs in a digest leave at the same moment as that digest's automatic ones (§7.2 of the circles
+    design), so that the time does not show which were automatic;
+  - `POST /v1/inbound {type: "undone", ask, C}`: an `asks.undo` took back an answer desk-gate had stored, and it will not
+    leave. For each answer it fetched desk-gate says exactly one of `sent`, `refused` and `undone`. After an undo
+    desk-core holds the decision as `undoing` until it hears one of them, so the owner never reads "taken back" of an
+    answer that went: `undone` or `refused` opens the ask again, and `sent` means the undo came too late. It answers
+    `{ok, state: "undone" | "unknown"}`;
+  - `POST /v1/inbound {type: "sent", ask, C}`: an answer or automatic answer passed its slot's check and is now the
     page's to show. desk-gate queues it in the transaction that releases the answer, so it goes once, and never for
     one taken back. desk-core then drops the ask's question, card and queued copy at once. It answers
     `{ok, state: "sent" | "unknown"}`;
-  - `POST /v1/inbound {type: "refused", ask, code}`: an `answer` or `auto` item that did not leave. `code` is the
+  - `POST /v1/inbound {type: "refused", ask, C, code}`: an `answer` or `auto` item that did not leave. `code` is the
     senders' own code (such as `older_than_head`; `error` when the check itself failed), or `gate_` and the gate's
     reason as a slug (such as `gate_auto_off`) when the gate's own checks refused it, always `[a-z][a-z0-9_]{0,39}`.
     On a freshness code (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core fetches
     the rows, manifest and flag again and queues the same owner-signed decision (or automatic answer) at a new cursor,
     with no new signature, while the body still renders to the signed `body_sha256` and `preview_sha256` (for an
-    automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
+    automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. On
+    `gate_heads_min` and `gate_heads_min_ahead_of_the_chain` (the direct path's `heads.min`, above) it does the same,
+    but only once the fetched slices come from other heads than the refused copy's (for an answer without slices: once
+    the chains have moved), and these rounds count towards nothing. Until then the decision stays `queued` and waits,
+    with `payload.waits` naming the components it waits for (the signers behind the chains, or `desk-core` when its
+    chain lacks the record); the app reads them as `decided.waits_for`. An undo ends the wait at once, and the end of
+    the ask ends it with the event `changed`. Any
     other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
     owner gets the event `changed`. The code `asker_suspended` is a hold, not a void: the gate sends it when it holds
     an item back because its asker is suspended (§7.2), and desk-core keeps the decision (state `suspended`) and
-    queues the same item again once the owner lifts the suspension, while its copy is kept. It answers
-    `{ok, state: "reissued" | "held" | "changed" | "unknown"}`. The asker sees
+    queues the same item again once the owner lifts the suspension, while its copy is kept. A second copy of an
+    answer desk-gate already holds or has sent (the same `C`) is acknowledged with no notice. It answers
+    `{ok, state: "reissued" | "waiting" | "held" | "changed" | "unknown"}`. The asker sees
     nothing of it: the ask stays as any unanswered ask does on the page, and a later item for it is checked afresh.
     The gate sends it from two places: when it fetches the item, and at the item's slot (or release moment). An item
     that passed at the fetch is stored but not shown; when its slot comes, on the gate's own clock, the gate runs its
@@ -956,14 +1090,22 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     read at the slot, it waits for them and nothing is refused;
   - desk-gate sends these in order and stops at the first failure (desk-core down, 5xx, 408 or 429), and drops an
     item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it;
-  - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce` and `narrow`:
+  - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce`, `narrow` and `withdraw`:
     `{items: [{cursor, item}], cursor}`, cursors being integers; the gate keeps the last one and asks after it.
     Asking after `N` acknowledges every item up to `N`, so desk-gate moves its cursor past an item in the same
     transaction that stores the item for its slot or queues its refusal notice. Any other item is safe to apply
     twice. A crash before that commit fetches the item again; one after it never does. A failing database stops
     the round where it is. desk-core then deletes the acknowledged items' clear text, except an answer that a stale
-    refusal could still re-queue (until its slot has passed by 15 minutes). No item's clear text is kept longer than
+    refusal could still re-queue (until desk-gate has told its slot and that has passed by 15 minutes). No item's clear text is kept longer than
     two days, acknowledged or not.
+  - `withdraw` is `{type: "withdraw", ask, C}`. The day signer has flagged a day that the answer `C` tells since the owner
+    signed it, and his signature does not say `flagged: true` (or it is an automatic answer). Because the slot's check
+    keeps the signer's head as it was at the fetch, desk-core asks for the answer back: once, and only when the store
+    holds a valid statement of the signer's newest run over the same days with `flag: true`. Nothing else is a reason:
+    not the same statement signed again, not a missing one. If desk-gate still holds `C`, it takes it back as at a refusal and sends `refused` with
+    `gate_withdrawn`, and the card is in front of the owner again (`changed`). If `C` has gone, or another answer is
+    there, nothing happens. Like every item it can be applied twice. A change that the day signer has not seen yet (it
+    runs at least every 15 minutes) is not caught.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-core → its federation module** (`frontdesk/peers.py`, mounted by `core_routes.mount_peers`): the module's
@@ -993,7 +1135,14 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   (`send_at`, `paired_at`, `expires`, a card's `at`) are in epoch seconds: the module gives `send_at` on in ms, and the
   owner's routes say the unit of each (suslik/docs/API.md, "Connected Susliks").
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
-  assertion or the owner's `preview` envelope. It returns `{obj, sig, by}` (the parse).
+  assertion, the owner's `preview` envelope or a peer's co-signed frame. It returns `{obj, sig, by}` (the parse). The
+  proxy serves each signed ask once, one parse and two translations, and answers 409 `served` after that. What counts
+  is the ask that was signed, never its text: two people may ask the same question, one person may ask it twice, and a
+  preview may be repeated under a new signature. An ask of any kind signed longer ago than the ask TTL, or more than 5
+  minutes ahead, is refused, so the record may forget it then. Its record names an ask by
+  `hex(H("suslik-served-ask-v1" ‖ 0x00 ‖ dCBOR([kind, …])))` over what was signed: `["assertion", cred_sha256, gate_nonce, ts, ask_sha256]`, `["preview", key,
+  id, ask_sha256]` (the envelope's `key` and `id`), or `["peer", hex(H(co-signed input))]` (§10). Never over signature
+  bytes, since one message can have a second valid signature.
 - **The keyring → desk-export** (phase 5) runs on a Unix socket, `DATA_DIR/circles/keyring-sock/desk-export/kr.sock`,
   with a token file beside it: `POST /v1/unwrap {items: [{ref, envelope}]}` returns `{items: [{ref, data} | {ref,
   error}]}`. A ref is `edge:<uuid>` or `episode:<uuid>`. desk-export exports no item the keyring refuses, and never
@@ -1009,7 +1158,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     owner typed for "What would Dana get for…?". desk-llm-proxy accepts it in place of an asker assertion; nothing
     else accepts op `preview`.
   - op `draft.check`: `sha256` is the `body_sha256` (§10) of an owner-written body in canonical form. draft-check accepts only texts signed
-    this way (`check-in/<ask>.json`: `{signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang}`).
+    this way (`check-in/<ask>.json`: `{signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang, ask, at}`, `at` being the ms
+    desk-core wrote it). `check-out/<ask>.json` is the ask's one verdict file. It answers a request only when its
+    `body_sha256` is the request's and its `at` is not before the request's: draft-check checks anything else afresh
+    (an edited text, or the same one asked for again after `failed`), and desk-core waits for that verdict.
 - **The invite link** is `https://<asker host>/#i=<asker id>&t=<token>&f=<fingerprint>`: the 128-bit invite token
   (base64url), and the genesis fingerprint (hex). `asker.invite` binds only `token_sha256` = hex(H(token bytes)), so
   no server ever holds the token.
@@ -1020,19 +1172,65 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
 - **The ops' bodies** of every chain, and which owner route takes each, are listed in suslik/docs/API.md, "Circles:
   asks, approval, circles, askers", section "Ops".
 
-## 14. Adding a device, and the audit key's wrap
+## 14. The devices' key-agreement keys and the wrapped audit keys
 
-- **The relay.** The new device makes its approver key (P-256, signing) and a P-256 key-agreement key (the Secure
-  Enclave; on Android a Keystore `PURPOSE_AGREE_KEY` key). It shows a fresh 128-bit secret as a typed code (§4) or
-  QR, and posts `POST /api/v1/approvers/pending {pub, agree_pub, mac}`, where `mac` = base64url(HMAC-SHA256(secret,
-  "suslik-approver-v1" ‖ dCBOR({pub, agree_pub}))).
+**Key-agreement keys.** Each approver device has, beside its signing key, an X-Wing key pair (§6) that it makes itself.
+It keeps the 32-byte seed wrapped by a hardware key (the Secure Enclave; on Android a Keystore key), as it keeps the
+audit seeds. `agree_pub` is the public key, base64url of 1216 bytes, and `agree_sha256` = hex(H(those bytes)).
+
+**Wraps.** A device's wrap is `seal(agree_pub, "device", dCBOR({audit_seeds: [hex]}))`, and a recovery key's is
+`seal(recovery_pub, "audit", …)` of the same plaintext, with the seeds oldest first. The wraps of one record are:
+
+```
+wraps = {v: 1, devices: {<key id>: wrap}, recovery: {<hex(H(recovery_pub's bytes))>: wrap}}
+wraps_sha256 = hex(H(dCBOR(wraps)))
+```
+
+| Record | `devices`: exactly | Seeds in each | `recovery`: exactly |
+|---|---|---|---|
+| `approver.add` | the new device | all the signer holds | none |
+| `approver.revoke` | every device still an approver, provisional ones too, but not the target and no suspended device | the new one | a pending rotation's key, or the one in force when none is pending: all seeds, the new one last |
+| `recovery.rotate` | the same, but no device the old recovery key added | the new one | the new recovery key: all seeds, the new one last |
+| `recovery.cancel` of a rotation | as for a revocation, with no target | the new one | the recovery key in force: all seeds, the new one last |
+| `recovery.cancel` of a revocation | its target, which got no wrap while it was suspended | all the signer holds | none |
+
+- **A lost key file.** A device already on the chain whose key desk-core can't read, or whose bytes don't match its
+  `agree_sha256`, may be left out of `devices`, so that a lost file never keeps a stolen device in. A wrap for it is
+  taken too. The app keeps the last verified copy of every `agree_pub` and wraps from that; without one it signs
+  without the device, and says that the device won't read new items until it is added again. A new device's own wrap
+  (`approver.add`) is never left out.
+- **The new key.** The signer of an `approver.revoke`, a `recovery.rotate` or a rotation's cancel draws a new 32-byte seed; `audit_pub` is its
+  public key. It keeps the seed itself, also when no wrap in the record is for it.
+- **A device the old recovery key added** is one its `approver.add` was signed by that key, or by such a device while
+  that device was provisional (`Approver.via`). One added by such a device after its 72 hours counts as any other.
+- **A cancelled rotation's** audit key never comes into force. Its seed stays in the lists; nothing is sealed to it.
+- **Where they are.** The chain holds only the hashes. The bytes sit in `devices/<sha256>.bin` (a key's 1216 bytes, or
+  `dCBOR(wraps)`), which desk-core alone mounts, and which is backed up. The genesis devices' keys are written there by
+  the login, before the genesis that names them. desk-core serves them only to the owner's devices
+  (`GET /v1/approvers/audit-keys`). No other reader sees a wrap or a key-agreement key.
+- **What desk-core checks** before it appends such a record, at the state it appends to: the hashes, that every key is
+  an X-Wing public key, that `devices` and `recovery` hold exactly the entries above, and that each wrap has the size of
+  the list it must hold. Else 422 `bad_wraps`, and nothing is appended. It cannot open a wrap.
+- **An `approver.revoke` names the newest approvers record** in its `heads`, else 409 `heads` and nothing is appended.
+  desk-core alone asks for this; no reader of a chain does.
+- **What an app checks** before it uses them: each hash against the signed record; that its own wrap opens; and that the
+  new seed's public key is the record's `audit_pub`. If one fails, it says so and keeps the seeds it has.
+- **Once a rotation is pending, the old recovery key gets nothing new**, since it may be the leaked one. So a recovery
+  with the old code during those 24 hours doesn't open what was sealed since a revocation made in them. The next new
+  audit key ends that: a cancel's wrap gives the old code every seed again, and a cancelled key opens nothing sealed
+  after the cancel.
+
+Vectors: `vectors/devices.json` (every kind of record above with its files, and who holds which seed after it) and
+`vectors/approvers-fold.json` (the audit key in force and the devices to wrap for after every step).
+
+**Adding a device.**
+- **The relay.** The new device makes its approver key (P-256, signing) and its key-agreement key. It shows a fresh
+  128-bit secret as a typed code (§4) or QR, and posts `POST /api/v1/approvers/pending {pub, agree_pub, mac}`, where
+  `mac` = base64url(HMAC-SHA256(secret, "suslik-approver-v1" ‖ dCBOR({pub, agree_pub}))).
 - **The enrolled device** types or scans the code, fetches the entry, checks `mac`, shows both fingerprints for
-  comparison, and signs `approver.add {key, pub, kind: "hardware", audit_wrap}`. It then posts the pins with
-  `POST /api/v1/approvers/pending/pins {pins: {fingerprint}, mac}`, where `mac` = HMAC(secret, "suslik-pins-v1" ‖
+  comparison, and signs `approver.add`, which it posts with `agree_pub` and `wraps` beside it. It then posts the pins
+  with `POST /api/v1/approvers/pending/pins {pins: {fingerprint}, mac}`, where `mac` = HMAC(secret, "suslik-pins-v1" ‖
   dCBOR(pins)), and the new device reads them back with `GET`. The gateway and desk-core only relay, and each entry
   expires after 15 minutes, single use.
-- **`audit_wrap`** = base64url of HPKE base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, to
-  `agree_pub`. `info` is "suslik-audit-wrap-v1", `aad` is empty, and the output is `enc ‖ ct`. The plaintext is
-  dCBOR({audit_seeds: [hex, newest last]}). A device keeps its own copy wrapped by its own hardware key.
 - **Recovery blob pins** are `{components: hex(H(dCBOR(genesis.components))), recovery_pub}`, not the genesis
   fingerprint, which would be circular because the genesis carries `blob_sha256`.

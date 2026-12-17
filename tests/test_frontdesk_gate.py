@@ -349,6 +349,7 @@ def test_nothing_is_released_while_the_marks_are_missing(tmp_path):
     auth, sess, ask_id, ask = _asked(w)
     import shutil
     shutil.rmtree(os.path.join(w.circles, "marks", "desk-gate"))
+    w.clock.t += 60                                        # found missing after the heads.accept of the start
     w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})    # any change re-reads the chains
     with pytest.raises(G.Refuse) as e:
         w.gate.accept_answer(w.answer(ask_id, ask))
@@ -466,8 +467,9 @@ def test_a_lifted_approver_revoke_is_neither_kept_nor_served(w):
     signed = w.narrow("approver.revoke", {"key": P.key_id(P.pub_of(w.owner.phone))}, chain="approvers", key=tablet)
     w.gate.narrow(signed)
     assert len(w.gate.approvers_doc()["narrowed"]) == 1
-    w.owner.commit("release", "lift.stop", "stop", {"stop": P.leaf_hash(signed["leaves"][0]["leaf"]).hex()})
-    w.accept_heads()
+    w.owner.commit("release", "lift.stop", "stop", {"stop": P.leaf_hash(signed["leaves"][0]["leaf"]).hex()},
+                   key=tablet)
+    w.accept_heads(key=tablet)
     assert w.gate.approvers_doc()["narrowed"] == []
     w.gate.accept_answer(w.answer(ask_id, ask))
 

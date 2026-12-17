@@ -117,6 +117,11 @@ def changes_state(st: CH.State, circles_dir: str) -> dict:
     return out
 
 
+def answered_first(ch: dict) -> bool:
+    """He has classified a calendar and signed a first "Seen all" (in either order): until both, no row is signed."""
+    return bool(ch["classes"]) and ch["seen_any"]
+
+
 def home_of(ch: dict) -> tuple[ZoneInfo, dict]:
     """The owner's home zone (never a device's or a calendar's) and his segments per weekday."""
     h = ch.get("home") or {}
@@ -158,15 +163,18 @@ FETCH_MAX_AGE_MS = 3 * 3600 * 1000
 
 
 def load_calendar(cal_dir: str, now: int | None = None) -> tuple[list, list, dict]:
-    """calendar/calendars.json ({calendars, until, fetched_at}) and calendar/events.jsonl, as
+    """calendar/calendars.json ({calendars, covers_to, until, fetched_at}) and calendar/events.jsonl, as
     scripts/calendar-export.py --horizon writes them. A fetch older than three hours is not used: an event added
-    since would not show as unseen."""
+    since would not show as unseen. `missing` (scripts/desk-inputs.py, an experimental instance): calendars that had
+    events ahead and could not be read, each with the end of its last known one. While one of those is still to come the
+    fetch is `incomplete`: an event only that calendar holds would not show, so every day is flagged."""
     try:
         with open(os.path.join(cal_dir, "calendars.json"), encoding="utf-8") as f:
             meta = json.load(f)
         cals = meta["calendars"]
         if now is not None and not now - FETCH_MAX_AGE_MS <= int(meta["fetched_at"]) <= now + 600_000:
             raise RD.NotReady("the calendar fetch is not fresh")
+        meta["incomplete"] = any(int(m["until"]) > (now or 0) for m in meta.get("missing") or [])
         events = []
         with open(os.path.join(cal_dir, "events.jsonl"), encoding="utf-8") as f:
             for line in f:
@@ -487,19 +495,28 @@ def people(rel: S.ReleaseState) -> dict:
     return out
 
 
+def last_whole_day(covers_to: int, tz: ZoneInfo) -> dt.date:
+    """The last day, in the owner's home zone, whose every minute the calendar fetch covers: a fetch ends in the middle
+    of a day, and an event after that moment is not in it, so that day would look free where it is not."""
+    end = dt.datetime.fromtimestamp(covers_to / 1000, tz)
+    return end.date() - dt.timedelta(days=1)
+
+
 def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: dict, now: int,
-            versions: dict | None = None, until: str | None = None) -> dict:
+            versions: dict | None = None, until: str | None = None, covers_to: int | None = None) -> dict:
     """Everything this run signs, as plain objects: {person: {days: [obj], trips: [obj], manifest}}, the blocking
     days per person, and the digest questions' inputs."""
     rel = S.release_state(st)
     ch = changes_state(st, circles_dir)
     ch["versions"] = versions or {}
     tz, segs = home_of(ch)
-    if not ch["classes"] or not ch["seen_any"]:
+    if not answered_first(ch):
         raise RD.NotReady("the owner has not classified a calendar and looked at his events yet")
     today = dt.datetime.fromtimestamp(now / 1000, tz).date()
     last = today + dt.timedelta(days=HORIZON_DAYS - 1)
-    if until:
+    if covers_to:
+        last = min(last, last_whole_day(covers_to, tz))
+    elif until:
         last = min(last, dt.date.fromisoformat(until))
     if last < today:
         raise RD.NotReady("the calendar fetch ends before today")
@@ -597,7 +614,16 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
     ch = changes_state(st, circles_dir)
     _remember_versions(state_dir, versions, cals, events, ch)
     ch["versions"] = versions
-    out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"))
+    home_of(ch)                                   # NotReady without his home zone: it is asked for first
+    if not answered_first(ch):
+        # his first two questions come before any row, and before any ask: no row can be signed without their answers
+        asked = DG.horizon_questions(st, circles_dir, cals, events, ch, priv, state_dir, now)
+        RD.sign_mark(circles_dir, NAME, priv, st, now)
+        raise RD.NotReady("no rows until the owner has said which calendar is his and looked at his events; questions "
+                          f"waiting in his digest: {asked}")
+    out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"),
+                  meta.get("covers_to"))
+    out["unclassified"] = out["unclassified"] or meta["incomplete"]          # flags every range, and nothing is automatic
     seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
     not_after = min(now + NOT_AFTER_MS, midnight_after(now, out["tz"]))   # "today" never outlives the day
     fresh = {"export_seq": seq, "heads": dict(st.heads), "not_after": not_after}
@@ -781,9 +807,11 @@ def _cosign(circles_dir: str, now: int, state_dir: str) -> dict:
 # ------------------------------------------------------------------------------------------------ the service
 
 def _watch_key(circles_dir: str, cal_dir: str | None = None) -> tuple:
-    """What a change in `log/` or `calendar/` changes: each file's name, size and mtime."""
+    """What a change in `log/` or `calendar/`, or a new request of desk-core's for a flag statement (a question is
+    waiting for it), changes: each file's name, size and mtime."""
     key = []
-    for d in (os.path.join(circles_dir, "log"), cal_dir or os.path.join(circles_dir, "calendar")):
+    for d in (os.path.join(circles_dir, "log"), cal_dir or os.path.join(circles_dir, "calendar"),
+              os.path.join(circles_dir, "check-in", "flags")):
         for root, _dirs, files in os.walk(d):
             for n in files:
                 try:
@@ -811,19 +839,29 @@ def heartbeat_ok(heartbeat: str, now_s: float | None = None) -> bool:
 def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.sleep, clock=time.monotonic,
           poll_s: float = POLL_S, recompute_s: float = RECOMPUTE_S) -> None:
     """The day signer as a service: co-sign automatic answers every `poll_s`, and sign rows, flags and the head
-    every `recompute_s` or at once when `log/` or `calendar/` changed. `stop()` ends it (SIGTERM in main)."""
+    every `recompute_s` or at once when `log/` or `calendar/` changed or desk-core asks for a flag. A set-up dated a moment ahead of this clock is
+    tried again at every poll: nothing changes when its time comes. `stop()` ends it (SIGTERM in main)."""
     stop = stop or (lambda: False)
-    last_full, last_key = None, None
+    last_full, last_key, early = None, None, False
     while not stop():
         key = _watch_key(circles_dir)
-        if last_full is None or clock() - last_full >= recompute_s or key != last_key:
+        if last_full is None or clock() - last_full >= recompute_s or key != last_key or early:
+            was, early = early, False
             try:
                 r = run(circles_dir)
                 print(f"day-signer: {r['people']} people, {r['flags']} flag statements, {r['questions']} "
                       f"questions, run {r['export_seq']}", flush=True)
+            except RD.TooEarly as e:
+                early = True
+                if not was:
+                    print(f"day-signer: nothing signed: {e}", flush=True)
             except RD.NotReady as e:
                 print(f"day-signer: nothing signed: {e}", flush=True)
             last_full, last_key = clock(), key
+            if early:
+                beat(heartbeat)
+                sleep(poll_s)
+                continue                             # and nothing to co-sign before the first look
         try:
             r = cosign(circles_dir)
             if r["signed"] or r["refused"] or r["expired"]:

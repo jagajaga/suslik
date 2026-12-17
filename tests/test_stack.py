@@ -1230,6 +1230,10 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     # switched off by a profile nothing switches on, but the three; !override, so a profile it had does not stay
     would_start = {n for n, s in SERVICES.items() if not set(s.get("profiles", [])) - {"suslik", "embedder", "public"}}
     off = {n for n, s in svcs.items() if s.get("profiles") == ["experimental-off"]}
+    # its own two, only ever started by `./install module login circles` (tests/test_front_desk_setup.py)
+    set_up = off - set(SERVICES)
+    assert set_up == {"circles-setup", "circles-login"}
+    off -= set_up
     assert would_start - off == EXPERIMENTAL_RUNS and off <= set(SERVICES) and not off & EXPERIMENTAL_RUNS
     assert text.count('profiles: !override ["experimental-off"]') == 1
     for name in EXPERIMENTAL_RUNS:
@@ -2019,11 +2023,13 @@ DESK_MOUNT_SOURCES = {
                   "C/release-head": RO, "C/days-head": RO, "C/pub": RO, "C/pub/desk-gate": RW, "C/keys/desk-gate": RW,
                   "C/keys/desk-gate-desk-core": RO, "C/keys/desk-gate-desk-egress": RO, "C/marks/desk-gate": RW,
                   "C/queue": RW},
-    "desk-core": {"C/anchor": RO, "C/log": RW, "C/desk": RW, "C/desk-open": RW, "C/check-in": RW, "C/check-out": RO,
+    "desk-core": {"C/anchor": RO, "C/log": RW, "C/desk": RW, "C/devices": RW, "C/desk-open": RW, "C/check-in": RW,
+                  "C/check-out": RO,
                   "C/release": RO, "C/release-head": RO, "C/days": RO, "C/days-head": RO, "C/digest": RO,
                   "C/marks": RO, "C/pub": RO, "C/pub/desk-core": RW, "C/keys/desk-core": RW,
                   "C/keys/suslik-gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO,
-                  "C/keys/desk-core-desk-llm": RO, "C/keys/federation-local": RO},
+                  "C/keys/desk-core-desk-llm": RO, "C/jobs": RO,
+                  "C/keys/federation-local": RO},
     "desk-llm": {"C/keys/desk-core-desk-llm/bearer": RO, "C/keys/desk-llm-desk-llm-proxy/bearer": RO},
     "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
                        "C/pub/desk-llm-proxy": RW, "C/keys/desk-llm-proxy": RW, "C/keys/desk-llm-desk-llm-proxy": RO,
@@ -2035,13 +2041,13 @@ DESK_MOUNT_SOURCES = {
                    "C/check-in/flags": RO, "C/pub": RO, "C/pub/day-signer": RW, "C/keys/day-signer": RW,
                    "C/marks/day-signer": RW, "C/days": RW, "C/days-head": RW, "C/digest/horizon": RW,
                    "C/day-signer": RW},
-    "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
+    "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/defs": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
                     "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
                     "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW,
                     "./openclaw/skills/people-registry/people_names.py": RO},
-    "draft-check": {VAULT: RO, "C/anchor": RO, "C/log/approvers": RO, "C/labels": RO, "C/calendar": RO,
+    "draft-check": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO,
                     "C/registry": RO, "C/check-in": RO, "C/pub": RO, "C/pub/draft-check": RW,
-                    "C/keys/draft-check": RW, "C/check-out": RW,
+                    "C/keys/draft-check": RW, "C/marks/draft-check": RW, "C/check-out": RW,
                     "./openclaw/skills/people-registry/people_names.py": RO, "./graph-tools/lexicon.py": RO},
     "desk-edge": {"./stack/public/asker-edge.Caddyfile": RO, "./stack/public/asker": RO},
 }
@@ -2212,18 +2218,28 @@ def test_the_frontdesk_services_get_the_code_their_modules_reach_outside_frontde
                 assert FRONTDESK_OUTSIDE[p] is not None, (name, m, p)
                 src, target = FRONTDESK_OUTSIDE[p]
                 assert f"./{src}:{target}:ro" in svc.get("volumes", []), (name, m, src)
-    for src, _ in filter(None, FRONTDESK_OUTSIDE.values()):
+    # every import, also inside a function or under an `if`: export.py imports neo4j only where NEO4J_URI is set, which
+    # is only in its container. One for a module of frontdesk/ itself needs no line in the requirements.
+    entries = {os.path.basename(s["command"][0])[:-3] for s in users.values()}
+    modules = set().union(*map(_frontdesk_closure, entries))
+    outside = {os.path.basename(src)[:-3]: src for src, _ in filter(None, FRONTDESK_OUTSIDE.values())}
+    lock = open(os.path.join(ROOT, "frontdesk", "requirements.txt"), encoding="utf-8").read()
+    asked = set()
+    for src in (*(f"frontdesk/{m}.py" for m in modules), *outside.values()):
         for n in ast.walk(ast.parse(open(os.path.join(ROOT, src), encoding="utf-8").read())):
             names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
                 [n.module] if isinstance(n, ast.ImportFrom) and n.module and not n.level else []
-            for top in {x.split(".")[0] for x in names} - set(sys.stdlib_module_names):
+            for top in {x.split(".")[0] for x in names} - set(sys.stdlib_module_names) - modules - set(outside):
                 if top not in ("babel",):                # lexicon's month names: optional, it degrades without
                     assert re.search(rf"^{re.escape(top)}==", reqs, re.M), (src, top)
+                    assert re.search(rf"^{re.escape(top)}==", lock, re.M), (src, top)
+                    asked.add(top)
+    assert asked == {"anyascii", "cryptography", "neo4j"}
 
 def test_desk_gate_mounts_no_store_of_owner_data():
     targets = [m.split(":")[1] for m in _mounts("desk-gate")]
-    for never in ("/circles/core", "/circles/desk", "/circles/desk-open", "/circles/release", "/circles/days",
-                  "/circles/log/changes", "/circles/log/content", "/circles/log", "/circles/check-in",
+    for never in ("/circles/core", "/circles/desk", "/circles/devices", "/circles/desk-open", "/circles/release",
+                  "/circles/days", "/circles/log/changes", "/circles/log/content", "/circles/log", "/circles/check-in",
                   "/circles/check-out", "/circles/calendar", "/circles/labels"):
         assert never not in targets, never
     assert all(m.endswith(":ro") for m in _mounts("desk-gate") if "/log/" in m or "/anchor" in m)
@@ -2372,7 +2388,7 @@ def test_no_new_service_writes_the_anchor_and_every_front_desk_directory_has_one
                 writers.setdefault(src.split("/circles/", 1)[1], set()).add(name)
     assert not any(k == "anchor" or k.startswith("anchor/") for k in writers)
     assert all(len(w) == 1 for w in writers.values()), writers
-    assert writers["log"] == {"desk-core"} and writers["queue"] == {"desk-gate"}
+    assert writers["log"] == writers["devices"] == {"desk-core"} and writers["queue"] == {"desk-gate"}
     assert writers["release"] == {"desk-export"} and writers["days"] == {"day-signer"}
     assert writers["check-out"] == {"draft-check"} and writers["check-in"] == {"desk-core"}
 
@@ -2888,7 +2904,8 @@ def _circles_excludes():
 def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
     """frontdesk/genesis.py's every path under the circles directory (os.path.join(d, "<dir>", ...)) is one stack-init
     makes, so the backup's excludes, which are stack-init's, cover what it writes: its enrolment directories are not
-    backed up (an enrolment's session and bundle), and anchor/, which it writes once, is."""
+    backed up (an enrolment's session and bundle), nor marks/, which a reset clears, and anchor/, which it writes
+    once, is."""
     tree = ast.parse(open(os.path.join(ROOT, "frontdesk", "genesis.py"), encoding="utf-8").read())
     written = {n.args[1].value for n in ast.walk(tree)
                if isinstance(n, ast.Call) and ast.unparse(n.func) == "os.path.join" and len(n.args) >= 2
@@ -2896,7 +2913,8 @@ def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
     made = {d: b for d, _, b in init.CIRCLES_BASE_DIRS + init.CIRCLES_DIRS if d}
     assert {"anchor", "enrol", "enrol-in", "enrol-app"} <= written       # the reading above still finds them
     assert written <= made.keys(), written - made.keys()
-    assert {d: made[d] for d in written} == {"anchor": True, "enrol": False, "enrol-in": False, "enrol-app": False}
+    assert {d: made[d] for d in written} == {"anchor": True, "log": True, "enrol": False, "enrol-in": False,
+                                             "enrol-app": False, "marks": False}
 
 
 def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_keeps_out():
@@ -2913,7 +2931,7 @@ def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_kee
     # and that list is §4's "no" column, written out here rather than read back from the code it checks (plus phase 1's
     # bearer/, a token the gateway makes again): digest/ covers digest/export/ and digest/horizon/
     assert set(excludes) == {"desk-open", "check-in", "check-out", "release", "release-head", "days", "days-head",
-                             "llm-proxy", "calendar", "registry", "queue", "digest", "log/names", "keys", "marks",
+                             "llm-proxy", "calendar", "registry", "jobs", "queue", "digest", "log/names", "keys", "marks",
                              "bearer", "enrol", "enrol-in", "enrol-app"}
     # what the design keeps: the logs, the policy store, the anchor, the published keys, the two signers' own state
     kept = {d for d, b in dirs if b}
@@ -2992,7 +3010,7 @@ def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(t
     for name in DESK_SERVICES:
         assert piece[name]["profiles"] == ["experimental-circles"] and piece[name]["oom_score_adj"] == 1000, name
     for name in DESK_JOBS:
-        assert name not in piece                                         # `jobs`: never started by up
+        assert piece[name] == {"oom_score_adj": 1000}, name              # keeps `jobs`: never started by up
     edge = piece["desk-edge"]
     assert edge["profiles"] == ["experimental-circles"] and edge["ports"] == ["127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"]
     assert edge["read_only"] is True and edge["cap_drop"] == ["ALL"] and edge["mem_limit"] == edge["memswap_limit"]
@@ -3033,7 +3051,7 @@ def test_the_asker_page_is_hash_pinned():
                        text=True)
     assert r.returncode == 0, r.stderr
     html = open(os.path.join(ROOT, "stack", "public", "asker", "index.html"), encoding="utf-8").read()
-    assert html.count('integrity="sha256-') == 4 and "<script>" not in html and "style=" not in html
+    assert html.count('integrity="sha256-') == 5 and "<script>" not in html and "style=" not in html
     assert "http" not in html.replace("http-equiv", "")                          # no third-party anything
 
 

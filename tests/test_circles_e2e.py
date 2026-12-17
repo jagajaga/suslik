@@ -38,13 +38,14 @@ SND = pytest.importorskip("sender", reason="the senders' check (frontdesk/sender
 DS = pytest.importorskip("daysign", reason="the day signer (frontdesk/daysign.py) is not in this tree")
 EX = pytest.importorskip("export", reason="desk-export (frontdesk/export.py) is not in this tree")
 
+import compkey  # noqa: E402
 import core_routes as R  # noqa: E402
 import core_sched as S  # noqa: E402
 import fdhttp as H  # noqa: E402
 import gate as G  # noqa: E402
 import proto as P  # noqa: E402
+import reader as RD  # noqa: E402
 import webauthn as W  # noqa: E402
-from cryptography.hazmat.primitives import serialization  # noqa: E402
 from frontdesk_core_kit import HOST, NOW, Kit, _write_key  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -74,17 +75,14 @@ class Front:
     """desk-core and desk-gate on one invented owner's circles directory, on loopback HTTP, with one clock."""
 
     def __init__(self, tmp):
-        self.kit = Kit(tmp)
+        self.kit = Kit(tmp, genesis_ms=NOW)       # the set-up starts now: what the first marks need
         self.desk = self.kit.desk
         self.desk.llm = self._parse
         bearer = P.b64u(os.urandom(32))
         self.core_srv = H.serve(R.gate_router(self.desk), "127.0.0.1", 0, bearer, "desk-core")
-        key_dir = os.path.join(str(tmp), "keys", "desk-gate")
-        os.makedirs(key_dir, exist_ok=True)
-        with open(os.path.join(key_dir, "key.pem"), "wb") as f:       # the key the genesis enrolled for desk-gate
-            f.write(self.kit.owner.comp_keys["desk-gate"].private_bytes(
-                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-        cfg = G.Config(circles_dir=self.kit.dir, queue_dir=os.path.join(str(tmp), "queue"), key_dir=key_dir,
+        key_dir = os.path.join(self.kit.dir, "keys", "desk-gate")          # each path as compose gives it
+        _write_key(self.kit.dir, "desk-gate", self.kit.owner.comp_keys["desk-gate"])       # as the set-up pinned it
+        cfg = G.Config(circles_dir=self.kit.dir, queue_dir=os.path.join(self.kit.dir, "queue"), key_dir=key_dir,
                        rp_id=HOST, origin=ORIGIN, egress="desk-egress:3128", egress_bearer="b" * 43, push_hosts=[],
                        ask_ttl_s=7 * 86400, listen="127.0.0.1:0")
         core = G.CoreClient(f"http://127.0.0.1:{self.core_srv.server_address[1]}", bearer)
@@ -93,7 +91,8 @@ class Front:
         self.gate_srv = G.serve(self.gate)
         threading.Thread(target=self.gate_srv.serve_forever, daemon=True).start()
         self.port = self.gate_srv.server_address[1]
-        self.state = os.path.join(str(tmp), "state")
+        self.state = self.kit.dir                                         # day-signer/ and desk-export/ in it
+        self.events = []                                                  # his calendar, as the horizon fetch finds it
         for c in ("day-signer", "desk-export"):                          # their keys, as the genesis enrolled them
             _write_key(self.kit.dir, c, self.kit.owner.comp_keys[c])
 
@@ -140,16 +139,18 @@ class Front:
                                                "expires_at": NOW + 7 * 86400_000,
                                                "fingerprint": k.owner.state().fingerprint})], ts=self.now_ms))
         assert s == 200, out
-        # the gate starts without marks (a first start): nothing leaves until the owner signs the heads it holds
-        assert not self.gate.view().marks_ok
+        # a first set-up as an app does it: nothing more is signed, and each reader takes the chains by itself
+        self.gate.tick()
         self.calendar_setup()
-        # each signer starts without marks too, and takes the chains only from a heads.accept signed after its first run
-        import reader as RD
-        with pytest.raises(RD.NotReady, match="a mark is missing"):
-            self.release_store()                                              # the day signer's first run
-        with pytest.raises(RD.NotReady, match="a mark is missing"):
-            EX.run(self.kit.dir, NoGraph(), self.now_ms, os.path.join(self.state, "desk-export"))
-        self.accept_heads()
+        self.release_store()
+        assert not [r for r in k.owner.state().records["release"] if r.op == "heads.accept"]
+        assert {x["reader"]: x["state"] for x in self.readers()} == {
+            "desk-gate": "ok", "day-signer": "ok", "desk-export": "ok", "draft-check": "not_started"}
+
+    def readers(self) -> list:
+        s, out = self.kit.call("GET", "/v1/circles/state")
+        assert s == 200, out
+        return out["readers"]
 
     def accept_heads(self):
         # the clock itself moves on: desk-core refuses a later change dated before its newest heads.accept
@@ -182,7 +183,8 @@ class Front:
         RD.write_json(os.path.join(self.kit.dir, "calendar", "calendars.json"),     # the scheduler's horizon fetch
                       {"calendars": [{"account": "personal", "id": CALENDAR, "name": "Mine", "access_role": "owner"}],
                        "fetched_at": now, "until": until})
-        CH.write_atomic(os.path.join(self.kit.dir, "calendar", "events.jsonl"), b"")
+        CH.write_atomic(os.path.join(self.kit.dir, "calendar", "events.jsonl"),
+                        "".join(json.dumps(e) + "\n" for e in self.events).encode())
         RD.write_json(os.path.join(self.kit.dir, "registry", "names.json"),         # the registry snapshot
                       {"v": 1, "at": now, "owner": ["alex"], "others": [], "merged": {}})
         DS.run(self.kit.dir, now, state_dir=os.path.join(self.state, "day-signer"))
@@ -342,6 +344,45 @@ def test_a_device_confirmed_from_one_envelope_shows_its_code_before_the_gate_rea
     assert s == 200 and front.desk.view().device_state(ASKER, sha) == "confirmed", out
 
 
+def test_after_a_restore_an_answer_waits_for_the_owner_s_signature_and_says_so(front, tmp_path):
+    """The marks are gone (never backed up), long after the set-up: nothing leaves and nothing goes back to him as
+    changed. The state names each reader with since when it waits, the ask names the one it waits for, and one
+    heads.accept later the same approval leaves."""
+    _registered(front)
+    front.at(front.now_ms + 2 * 3_600_000)
+    front.release_store()
+    ask_id, _ = front.ask("Is Alex free on the 21st?")
+    front.gate_round()
+    for reader in ("desk-gate", "day-signer", "desk-export"):
+        shutil.rmtree(os.path.join(front.kit.dir, "marks", reader))
+    front.gate._view.sig = ()
+    front.gate.tick()
+    for run in (DS.run, lambda d, now, state_dir: EX.run(d, NoGraph(), now, state_dir)):
+        with pytest.raises(RD.NotReady, match="a mark is missing"):
+            run(front.kit.dir, front.now_ms, state_dir=os.path.join(front.state, "again"))
+    rows = {x["reader"]: x for x in front.readers()}
+    for reader in ("desk-gate", "day-signer", "desk-export"):
+        assert (rows[reader]["state"], rows[reader]["since"]) == ("waiting", front.now_ms) and rows[reader]["why"]
+    (s, res), _ = front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms)
+    assert s == 200 and res["results"][0]["state"] == "queued", res
+    assert front.gate.poll_outbound(wait_s=0) == 0
+    assert front.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "decided", "given back"
+    s, out = front.kit.call("GET", "/v1/asks", query={"state": "closed"})
+    (row,) = [c for c in out["cards"] if c.get("ask") == ask_id or (c.get("card") or {}).get("obj", {}).get("ask") == ask_id]
+    assert row["decided"]["waits_for"] == ["desk-gate"] and row["decided"]["state"] == "queued"
+    assert row["decided"]["line"] == "Waiting for the answer page"
+    front.accept_heads()
+    front.release_store()
+    assert {x["state"] for x in front.readers() if x["reader"] != "draft-check"} == {"ok"}
+    front.gate_round()                                     # the rows are newer than the approval: refused once
+    front.gate_round()                                     # and the same approval sent again with them
+    delivered, deliver_at = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
+    assert delivered == 1, "the approval never left after his signature"
+    front.at(int(deliver_at * 1000) + 1000)
+    front.gate.tick()
+    assert front.page_asks()[ask_id]["state"] == "answered"
+
+
 def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     _registered(front)
     t0 = front.now_ms
@@ -365,6 +406,8 @@ def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     assert item["ask_sha256"] == P.ask_sha256(ask)
     verdict = page_verdict(front, item, ask, tmp_path)
     assert verdict == "" if shutil.which("node") else verdict is None, verdict
+    receipt = json.loads(front.gate.store.one("SELECT receipt FROM ledger WHERE ask=?", (ask_id,))[0])
+    assert compkey.verify_obj(receipt, "desk-gate", "receipt", front.kit.owner.state().components["desk-gate"])
 
 
 @pytest.mark.parametrize("window", ["between the draft and the approval", "between the approval and the fetch"])

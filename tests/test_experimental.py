@@ -12,6 +12,9 @@ spec = importlib.util.spec_from_file_location("experimental", os.path.join(ROOT,
 exp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(exp)
 GB = exp.GB
+spec = importlib.util.spec_from_file_location("desk_inputs", os.path.join(ROOT, "scripts", "desk-inputs.py"))
+DI = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(DI)
 
 GOOD = {"EXPERIMENTAL_OF_DATA_DIR": "/srv/main-data", "EXPERIMENTAL_OF_ASSISTANT_DIR": "/srv/main-home",
         "EXPERIMENTAL_OF_PROJECT": "main", "EXPERIMENTAL_GATEWAY_PORT": "18793",
@@ -165,29 +168,14 @@ UPCOMING = [
 
 def test_horizon_fills_what_the_main_export_lacks_strictly():
     import json
-    meta, events = exp.horizon_from_upcoming([json.dumps(r) for r in UPCOMING] + ["not json"], 1_799_658_000_000)
-    assert [c["id"] for c in meta["calendars"]] == ["personal/Invented"] and meta["until"] == "2027-01-18"
+    meta, events = DI.horizon_from_upcoming([json.dumps(r) for r in UPCOMING] + ["not json"], 1_799_658_000_000)
+    assert [c["id"] for c in meta["calendars"]] == ["personal/Invented"] and meta["covers_to"] == 1_799_658_000_000 + (7 * 24 - 1) * 3_600_000
     e1, e2 = events
     assert e1["organizer_self"] is True and e1["others"] == 1 and e2["organizer_self"] is False
     assert all(e["assistant"] is True and e["transparency"] == "opaque" for e in events)
-    changed = exp.horizon_from_upcoming([json.dumps({**UPCOMING[0], "start": "2027-01-12T10:00:00+00:00"})],
+    changed = DI.horizon_from_upcoming([json.dumps({**UPCOMING[0], "start": "2027-01-12T10:00:00+00:00"})],
                                         1)[1][0]
     assert changed["updated"] != e1["updated"]                 # any change is a new, unseen version
-
-
-def test_horizon_writes_only_this_instances_circles_calendar(labelling, tmp_path, monkeypatch):
-    import json
-    src = tmp_path / "main-upcoming.jsonl"
-    src.write_text("".join(json.dumps(r) + "\n" for r in UPCOMING))
-    labelling["EXPERIMENTAL_OF_CALENDAR"] = str(src)
-    assert exp.horizon(False) == 0
-    out = tmp_path / "circles" / "calendar"
-    assert json.loads((out / "calendars.json").read_text())["calendars"][0]["name"] == "Invented"
-    assert len((out / "events.jsonl").read_text().splitlines()) == 2
-    labelling["EXPERIMENTAL_OF_DATA_DIR"] = str(tmp_path)          # its output would be inside the main instance's
-    assert exp.horizon(False) == 1
-    labelling["SUSLIK_CIRCLES_DIR"] = ""
-    assert exp.horizon(False) == 2
 
 
 # -- asker-block: the machine's own Caddy in front of desk-edge (docs/modules/circles.md) ---------------------------

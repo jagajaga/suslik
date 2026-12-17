@@ -41,7 +41,7 @@ import { registerTaskProfiles, TaskProfilesError } from './task-profiles.js';
 import { registerLive } from './live.js';
 import { isApnsToken } from './push.js';
 import { registerSecrets } from './secrets.js';
-import { ConnectError, registerConnect, registerGoogleCallback, registerGoogleSetupLink } from './connect.js';
+import { ConnectClient, ConnectError, registerConnect, registerGoogleCallback, registerGoogleSetupLink } from './connect.js';
 import { registerConnectors, registerConnectorCallback, registerBotConnectors } from './connectors.js';
 import { Extensions, registerExtensions } from './extensions.js';
 import { registerCompression } from './compress.js';
@@ -283,6 +283,7 @@ export function buildServer ({ config, auth, bridge, store, pairing = null, macT
 
   // Circles (src/circles-proxy.js): desk-core behind the owner's routes, and its events as inbox items of kind `asks`.
   const theDesk = circlesDesk || new CirclesDesk({ url: config.desk?.url || '', bearerFile: config.desk?.bearerFile || '', connect,
+    setup: config.desk?.setup?.url ? new ConnectClient(config.desk.setup) : null,
     log: requestLog || (() => {}) });
   if (theDesk.enabled && inbox && config.desk?.poll !== false) {
     const stop = pollDeskEvents(theDesk, {

@@ -13,7 +13,9 @@ import chains as CH
 import core_decide as D
 import core_fold as F
 import core_ops as OPS
+import core_readers as RDS
 import core_sched as S
+import devices as DV
 import plural as PL
 import proto as P
 import render as RN
@@ -78,6 +80,53 @@ def _signed_change(desk: Desk, req, ops) -> dict:
     return desk.apply(b, checked)
 
 
+def _taken(b: dict, *names) -> dict:
+    """The fields sent beside the signed envelope: taken out of it, since verify_envelope takes no field it does not
+    know."""
+    return {k: b.pop(k) for k in names if k in b}
+
+
+def _approver_change(desk: Desk, req, ops) -> dict:
+    b = _body(req)
+    files = _taken(b, "agree_pub", "wraps")
+    return _apply_approver(desk, b, desk.verify_envelope(b, frozenset(ops)), files)
+
+
+def _apply_approver(desk: Desk, b: dict, checked: dict, files: dict) -> dict:
+    """An approvers change with the device key and the wraps its body names by hash (PROTOCOL.md §14): checked and
+    written under the write lock, at the state it is appended to, so a device added or revoked meanwhile is seen.
+    They are written before the record that names them: a refused change can leave a file no record names, never a
+    record whose file is missing."""
+    changes = [i["leaf"] for i in checked["changes"] if i["leaf"]["chain"] == "approvers"]
+    if len(changes) != 1:
+        raise HttpError(400, "bad_leaf", "one approvers change at a time")
+    op, body, signer = changes[0]["op"], changes[0]["body"], checked["signer"]
+    want = {k for k, f in (("agree_pub", "agree_sha256"), ("wraps", "wraps_sha256")) if f in body}
+
+    def write():
+        st, now, rows = desk.state(), desk.clock(), []
+        # what a device signed after a revocation's `heads` is in doubt, so the record names every approvers record
+        # before it: a later chain rule may ask for it, and a chain holding one that does not would replay no more
+        if op == "approver.revoke" and b["env"]["heads"]["approvers"] != st.heads["approvers"]:
+            raise HttpError(409, "heads", "a revocation is signed at the newest approvers record: replay the logs and "
+                            "sign again", heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})
+        try:
+            if set(files) != want:
+                raise DV.BadWraps(f"this change comes with {', '.join(sorted(want)) or 'nothing'} beside it")
+            if "agree_pub" in want:
+                rows.append(DV.agree_row(desk.dir, files["agree_pub"], body["agree_sha256"]))
+            if "wraps" in want:
+                rows.append(DV.wraps_row(desk.dir, st, signer, op, body, files["wraps"], now))
+            if "audit_pub" in body:
+                P.check_xwing(body["audit_pub"])                 # everything after this is sealed to it
+        except (DV.BadWraps, P.ProtoError) as e:
+            raise HttpError(422, "bad_wraps", str(e)) from e
+        for path, raw in rows:
+            if DV.read(desk.dir, P.hx(raw)) is None:              # missing, or damaged: a repeat repairs it
+                CH.write_atomic(path, raw, mode=0o600)
+    return desk.apply(b, checked, recheck=write)
+
+
 # ------------------------------------------------------------------------------------------------ owner routes
 
 def owner_router(desk: Desk) -> Router:
@@ -86,13 +135,17 @@ def owner_router(desk: Desk) -> Router:
 
     def state(req):
         g = desk.has_genesis()
-        out = {"genesis": "done" if g else "none", "host_path": os.environ.get("SETUP_HOST_PATH", "terminal"),
+        out = {"genesis": "done" if g else "none", "genesis_form": CH.GENESIS_FORM, "host_path": os.environ.get("SETUP_HOST_PATH", "terminal"),
                "fingerprint": None, "short_fingerprint": None, "asker_host": desk.host or None,
                "can_invite": bool(desk.host), "invite_refused": None if desk.host else
-               words(_lang(desk))["invite.refused.no_host"], "approver": None}
+               words(_lang(desk))["invite.refused.no_host"], "approver": None, "readers": [], "jobs": [],
+               "unset": []}
         if g:
             st = desk.state()
             out["fingerprint"], out["short_fingerprint"] = st.fingerprint, P.short_fingerprint(st.fingerprint)
+            out["readers"] = RDS.readers(desk.dir, st, words(_lang(desk)), desk.clock(), desk.peers)
+            out["jobs"] = RDS.jobs(desk.dir, words(_lang(desk)), desk.clock())
+            out["unset"] = RDS.unset(desk, words(_lang(desk)))
             k = req["headers"].get("x-approver-key")
             if k:
                 # the same states as GET /v1/approvers: a suspended device is not yet revoked
@@ -130,15 +183,16 @@ def owner_router(desk: Desk) -> Router:
         return 200, page(desk, "approvers", {"approvers": rows, "rotation": rot, "revocations": revs,
                                              "counters": ctrs})
     add("GET", "/v1/approvers", approvers)
-    add("POST", "/v1/approvers", lambda q: (200, {"applied": _signed_change(desk, q, {"approver.add",
-                                                                                   "approver.name"})}))
+    add("POST", "/v1/approvers", lambda q: (200, {"applied": _approver_change(desk, q, {"approver.add",
+                                                                                     "approver.name"})}))
 
     def revoke_approver(req):
         b = _body(req)
+        files = _taken(b, "wraps")                   # what is left of b, the signed record, goes to desk-gate
         checked = desk.verify_envelope(b, frozenset({"approver.revoke"}))
         if [i["leaf"]["body"].get("key") for i in checked["changes"]] != [req["params"]["key"]]:
             raise HttpError(400, "bad_leaf", "the revocation names another key")
-        out = desk.apply(b, checked)
+        out = _apply_approver(desk, b, checked, files)
         D.queue_signed_for_gate(desk, b)
         return 200, {"applied": out}
     add("DELETE", "/v1/approvers/:key", revoke_approver)
@@ -147,9 +201,11 @@ def owner_router(desk: Desk) -> Router:
         st = desk.state()
         sha = st.genesis["blob_sha256"]
         seq = 0
-        for rec in st.records["approvers"]:
-            if rec.op == "recovery.rotate" and rec.body.get("blob_sha256"):
-                sha, seq = rec.body["blob_sha256"], rec.seq
+        # the blob in force: its recovery key is the one the app finds in the chain (PROTOCOL.md §6). Never the blob
+        # of a rotation still waiting its 24 hours, when the old code is the right one, or of a cancelled one
+        for x in st.pending_rotations:
+            if x["cancelled"] is None and x["effective_ms"] <= desk.clock():
+                sha, seq = st.records["approvers"][x["seq"] - 1].body.get("blob_sha256"), x["seq"]
         path = os.path.join(desk.dir, "anchor", "recovery-blob.cbor") if seq == 0 else \
             os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor")
         try:
@@ -159,20 +215,34 @@ def owner_router(desk: Desk) -> Router:
             raise HttpError(404, "no_blob") from e
         if P.hx(raw) != sha:
             raise HttpError(503, "blob_mismatch", "the recovery blob does not match the chain")
-        wraps = desk.db.meta("audit_wraps", [])
+        wraps = DV.recovery_wraps(desk.dir, st, desk.clock())
         return 200, {"blob": P.b64u(raw), "blob_sha256": sha, "seq": seq, "audit_wraps": wraps,
                      "words": words(_lang(desk))}
     add("GET", "/v1/approvers/recovery", recovery)
 
+    def audit_keys(req):
+        """What a device needs to open what is sealed to the audit key, and to wrap the next one: every device's
+        key-agreement key and every record's wraps, which the app checks against the hashes in the signed chain."""
+        st = desk.state()
+        agree = {}
+        for k, a in st.approvers.items():
+            raw = DV.read(desk.dir, a.agree_sha256) if a.agree_sha256 else None
+            if raw is not None:
+                agree[k] = P.b64u(raw)
+        return 200, {"audit_pub": st.effective_audit_pub(desk.clock()),
+                     "recovery_pubs": st.recovery_pubs(desk.clock()), "agree_pubs": agree,
+                     "generations": DV.generations(desk.dir, st)}
+    add("GET", "/v1/approvers/audit-keys", audit_keys)
+
     def pending_post(req):
         b = _body(req)
-        if set(b) != {"pub", "agree_pub", "mac"} or not all(isinstance(b[k], str) and len(b[k]) < 512 for k in b):
+        if set(b) != {"pub", "agree_pub", "mac"} or not all(isinstance(b[k], str) and len(b[k]) < 2048 for k in b):
             raise HttpError(400, "bad_pending", "{pub, agree_pub, mac}")
         try:
             P.load_pub(b["pub"])
-            P.load_pub(b["agree_pub"])
+            P.check_xwing(b["agree_pub"])
         except P.ProtoError as e:
-            raise HttpError(400, "bad_pending", "not P-256 keys") from e
+            raise HttpError(400, "bad_pending", "pub is a P-256 key and agree_pub an X-Wing one") from e
         _relay(desk, "pending_approver", dict(b))
         _relay(desk, "pending_pins", None, take=True)
         return 200, {"ok": True, "expires_in": PENDING_TTL_MS // 1000}
@@ -204,7 +274,7 @@ def owner_router(desk: Desk) -> Router:
 
     def rotate(req):
         b = _body(req)
-        blob = b.pop("blob", None)
+        blob, files = b.pop("blob", None), _taken(b, "wraps")
         checked = desk.verify_envelope(b, frozenset({"recovery.rotate"}))
         sha = checked["changes"][0]["leaf"]["body"].get("blob_sha256")
         try:
@@ -214,30 +284,48 @@ def owner_router(desk: Desk) -> Router:
         if not raw or P.hx(raw) != sha or len(raw) > 1 << 16:
             raise HttpError(400, "bad_blob", "the blob does not match blob_sha256")
         CH.write_atomic(os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor"), raw)
-        return 200, {"applied": desk.apply(b, checked)}
+        return 200, {"applied": _apply_approver(desk, b, checked, files)}
     add("POST", "/v1/approvers/recovery/rotate", rotate)
-    add("POST", "/v1/approvers/recovery/cancel", lambda q: (200, {"applied": _signed_change(desk, q,
-                                                                                          {"recovery.cancel"})}))
+
+    def cancel(req):
+        out = _approver_change(desk, req, {"recovery.cancel"})
+        st = desk.state()
+        live, gone = set(), set()
+        for x in st.pending_rotations:
+            (live if x["cancelled"] is None else gone).add(st.records["approvers"][x["seq"] - 1].body.get("blob_sha256"))
+        for sha in gone - live:                   # a cancelled rotation's blob is never served: thrown away (§8.2)
+            try:
+                os.unlink(os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor"))
+            except FileNotFoundError:
+                pass
+        return 200, {"applied": out}
+    add("POST", "/v1/approvers/recovery/cancel", cancel)
 
     # -- asks
     def asks(req):
         state = req["query"].get("state", "open")
         if state not in ("open", "closed"):
             raise HttpError(400, "bad_state")
+        # an answer of his that has not gone yet stays in the open list with its card: he can still take it back
         sql = "SELECT a.* FROM asks a WHERE " + \
-            ("a.state='open'" if state == "open" else "a.state IN ('decided','dismissed','closed')") + \
-            " AND a.id > ? ORDER BY a.id LIMIT 100"
+            (f"(a.state='open' OR a.state='decided' AND {ON_ITS_WAY})" if state == "open"
+             else "a.state IN ('decided','dismissed','closed')") + " AND a.id > ? ORDER BY a.id LIMIT 100"
         rows = desk.db.q(sql, req["query"].get("cursor", ""))
         items, collapsed = [], {}
         w = words(_lang(desk))
+        held_by = RDS.holding(desk, [r for r, _, _ in RDS.READERS]) if rows else []
+        unset = RDS.unset(desk, w) if rows else []
         for x in rows:
             lc = desk.load_card(x["id"])
             if lc is None:                     # decided or closed: its question and card are gone (§7.6)
+                if state == "open" and x["state"] != "open":
+                    continue
                 d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", x["id"])
-                items.append({"card": None, "ask": x["id"], "state": x["state"], "decided": _decided(w, d)})
+                items.append({"card": None, "ask": x["id"], "state": x["state"],
+                              "decided": _decided(w, d, held_by)})
                 continue
             card, sig, sha = lc
-            if state == "open" and x["collapsed"] and card["ready_reason"] in ("hold", "over_budget"):
+            if x["state"] == "open" and x["collapsed"] and card["ready_reason"] in ("hold", "over_budget"):
                 c = collapsed.setdefault(x["person"], {"person": x["person"], "count": 0, "asks": [], "held":
                                                        card["ready_reason"] == "hold"})
                 c["count"] += 1
@@ -254,7 +342,9 @@ def owner_router(desk: Desk) -> Router:
                                                                          "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
                           "learned": S.learned(desk, card),
-                          "decided": _decided(w, d)})
+                          **(_waits(w, card, chk, held_by, unset, desk.clock()) if x["state"] == "open" else NO_WAIT),
+                          # an ask that came back is as open as any other: what became of the answer before says nothing
+                          "decided": None if x["state"] == "open" else _decided(w, d, held_by)})
         for c in collapsed.values():
             c["line"] = PL.counted(w, "collapsed.line", c["count"] - 1)
         return 200, page(desk, "asks", {"banner": None, "cards": items,
@@ -282,7 +372,13 @@ def owner_router(desk: Desk) -> Router:
     add("POST", "/v1/asks/decisions", decisions)
     add("POST", "/v1/asks/dismiss", lambda q: (200, {"dismissed": D.dismiss(desk, _body(q).get("asks")),
                                                      "words": words(_lang(desk))}))
-    add("POST", "/v1/asks/:id/undo", lambda q: (200, {"applied": D.undo(desk, q["params"]["id"], _body(q))}))
+
+    def undo(req):
+        a = req["params"]["id"]
+        applied = D.undo(desk, a, _body(req))
+        d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", a)
+        return 200, {"applied": applied, "ask": a, "decided": _decided(words(_lang(desk)), d)}
+    add("POST", "/v1/asks/:id/undo", undo)
     add("POST", "/v1/asks/:id/release-hold",
         lambda q: (200, {**D.release_hold(desk, q["params"]["id"], _body(q)), "words": words(_lang(desk))}))
 
@@ -470,7 +566,7 @@ def owner_router(desk: Desk) -> Router:
         for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state IN ('open', 'new', 'decided')",
                            req["params"]["id"]):
             desk.db.x("UPDATE asks SET state='closed' WHERE id=?", x["id"])
-            desk.db.x("UPDATE decisions SET state='closed' WHERE ask=? AND state='queued'", x["id"])
+            desk.db.x("UPDATE decisions SET state='closed' WHERE ask=? AND state IN ('queued', 'undoing')", x["id"])
             desk.drop_open(x["id"])
         return 200, {"applied": out}
     add("DELETE", "/v1/askers/:id", revoke)
@@ -491,7 +587,8 @@ def owner_router(desk: Desk) -> Router:
             "owner_name": {"value": v.owner_name}, "digest": v.settings.get("digest") or {"times": ["09:00", "19:00"]},
             "quiet": v.settings.get("quiet"), "delivery": "slots",       # the only one there is: a stored value is ignored
             "send_now_line": w["delivery.nowUnavailable"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
-            "wording": [{"lang": k, "templates": t, "defaults": dict(RN.pack(k)["t"])} for k, t in v.wording.items()],
+            "wording": [{"lang": k, "templates": v.wording.get(k) or {}, "defaults": dict(RN.pack(k)["t"])}
+                        for k in RN.languages()],
             "calendars": [{"id": k, "class": c, "line": w[f"calendar.{c}" if c else "isThisYourCalendar"]}
                           for k, c in v.calendars.items()],
             "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
@@ -689,19 +786,55 @@ def _auto_explainer(desk: Desk, w: dict) -> str:
     return w["auto.explainer" if desk.auto_answers else "auto.unavailable"]
 
 
-def _decided(w: dict, d) -> dict | None:
+# a decision of the owner's that has not gone and that an undo still takes back (an automatic one is in the summary). One
+# for another Suslik goes to federation at once and its card with it, so the open list leaves it out
+ON_ITS_WAY = "EXISTS(SELECT 1 FROM decisions d WHERE d.ask=a.id AND d.state IN ('queued','undoing','suspended') " \
+    "AND d.kind != 'auto')"
+NO_WAIT = {"unset": [], "waits_for": [], "waits_line": None}
+
+
+def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list, now: int) -> dict:
+    """What a card waits for, and the line that says so: `unset`, what the owner has not set and its draft needs;
+    `waits_for`, the readers it needs that hold it back now (core_readers), and the day signer while the card has no
+    fresh rows or its flag statement has ended, whatever its marks say: it may have stopped."""
+    days = card["ready_reason"] in ("stale", "checking", "no_draft")
+    lacks = [x for x in unset if x["id"] == "owner_name" or days] if card["body"] is None else []
+    needs = {"desk-gate"} if card["channel"] == "link" else set()
+    if days:
+        needs.add("day-signer")
+    if any(p["intent"] in F.QUOTE_INTENTS for p in card["parts"]):
+        needs.add("desk-export")
+    if chk["state"] == "checking":
+        needs.add("draft-check")
+    old = card["ready_reason"] == "stale" or any(p["reason"] == "stale" for p in card["parts"]) or \
+        (card["flag"] is not None and card["flag"]["obj"]["not_after"] <= now)
+    first = ["day-signer"] if old else []
+    waits = first + [r for r in held_by if r in needs and r not in first]
+    return {"unset": [x["id"] for x in lacks], "waits_for": waits,
+            "waits_line": lacks[0]["line"] if lacks else _waits_line(w, waits)}
+
+
+def _waits_line(w: dict, waits: list) -> str | None:
+    return w["decided.queued.waits"].replace("{reader}", w[f"reader.{waits[0]}"]) if waits else None
+
+
+def _decided(w: dict, d, held_by: tuple | list = ()) -> dict | None:
     """An ask's decision for the Asks list: its state, slot and line; a refused one (a peer answer that will not go)
     with the reason it was given. A queued one's {time} is its slot_at, which the app fills; without one the line has
-    no {time}."""
+    no {time}. One that waits names what for, `waits_for`: the readers that must take in the owner's last change (desk-gate
+    has looked at it and said so), else desk-gate itself while it takes nothing (its marks are missing)."""
     if d is None:
         return None
     line = w.get(f"decided.{d['state']}", "")
     if d["state"] == "queued" and d["slot_at"] is None:
         line = w["decided.queued.untimed"]
+    payload = json.loads(d["payload"] or "{}")
+    waits = (payload.get("waits") or [r for r in held_by if r == "desk-gate"]) if d["state"] == "queued" else []
     if d["state"] == "refused":
-        code = json.loads(d["payload"] or "{}").get("refused")
+        code = payload.get("refused")
         line = line.replace("{reason}", w.get(f"peer.refused.{code}") or w.get("peer.refused.other", ""))
-    return {"state": d["state"], "slot_at": d["slot_at"], "line": line}
+    return {"state": d["state"], "slot_at": d["slot_at"], "line": _waits_line(w, waits) or line,
+            **({"waits_for": waits} if waits else {})}
 
 
 def mount_peers(router: Router, desk: Desk, module) -> int:

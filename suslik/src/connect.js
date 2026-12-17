@@ -136,6 +136,7 @@ function pickExtra (extra) {
   if (Array.isArray(extra.needs)) out.needs = extra.needs.map(String).filter((k) => KEY.test(k));
   if (Array.isArray(extra.reasons)) out.reasons = extra.reasons.slice(0, 12).map((r) => String(r).slice(0, 300));
   if (Number.isInteger(extra.retryAfterSec) && extra.retryAfterSec > 0) out.retryAfterSec = Math.min(extra.retryAfterSec, 86_400);
+  if (Number.isSafeInteger(extra.server_time) && extra.server_time > 0) out.server_time = extra.server_time;
   return out;
 }
 
