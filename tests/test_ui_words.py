@@ -7,6 +7,7 @@ names, status codes, JSON, raw exception text), no line break inside a sentence,
 into a sentence (dates go next to it as epoch fields, for each app to show in its own zone). What is allowed is
 listed in that file with its reason; an allowance nothing needs any more fails too."""
 import json
+import os
 import re
 
 import pytest
@@ -103,3 +104,15 @@ def test_connector_descriptions_are_read_by_their_user_fields(tmp_path, monkeypa
 def test_the_rules_file_parses_and_every_rule_says_why():
     for r in U.RULES["terms"] + U.RULES["time"]:
         assert r["why"] and r["id"]
+
+
+def test_locked_away_says_in_both_languages_that_notes_are_not_covered():
+    """The words of the switch (suslik/src/contours.js offers it with the same English help): the keyring covers facts and
+    conversations, and the vault's notes stay readable."""
+    import core_routes as R
+    src = open(os.path.join(os.path.dirname(__file__), "..", "suslik", "src", "contours.js"), encoding="utf-8").read()
+    en, ru = R.words("en"), R.words("ru")
+    assert f"separate_storage: '{en['contour.lockedAway']}'" in src
+    assert f"separate_storage: '{en['contour.lockedAwayHelp']}'" in src
+    assert "Your notes are not covered" in en["contour.lockedAwayHelp"]
+    assert "Заметки сюда не входят" in ru["contour.lockedAwayHelp"]

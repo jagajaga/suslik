@@ -666,18 +666,6 @@ def test_counted_words_carry_every_plural_form_of_their_language(where, counted)
             f"ru {k}: a declined name: {v}"
 
 
-def test_locked_away_says_in_both_languages_that_notes_are_not_covered():
-    """The words of the switch (suslik/src/contours.js offers it with the same English help): the keyring covers facts and
-    conversations, and the vault's notes stay readable."""
-    import core_routes as R
-    src = open(os.path.join(os.path.dirname(__file__), "..", "suslik", "src", "contours.js"), encoding="utf-8").read()
-    en, ru = R.words("en"), R.words("ru")
-    assert f"separate_storage: '{en['contour.lockedAway']}'" in src
-    assert f"separate_storage: '{en['contour.lockedAwayHelp']}'" in src
-    assert "Your notes are not covered" in en["contour.lockedAwayHelp"]
-    assert "Заметки сюда не входят" in ru["contour.lockedAwayHelp"]
-
-
 def test_the_plural_forms_follow_cldr_and_the_shared_vectors():
     import plural as PL
     en = {0: "other", 1: "one", 2: "other", 5: "other", 11: "other", 21: "other", 22: "other", 25: "other"}
