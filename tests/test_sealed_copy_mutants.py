@@ -110,11 +110,15 @@ MUTANTS = [
      "none from an older one is kept\n"
      '        log(f"failed, and this graph stays stopped: {why}")\n        return 1\n',
      "", [f"{X}test_the_refresh_deletes_the_text_indexes_of_the_last_load_before_it_loads",
+          f"{X}test_a_refresh_skipped_for_memory_leaves_no_text_index_behind",
           f"{X}test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load"]),
     ("the refresh loads over text indexes it could not delete", "scripts/experimental.py",
-     '        log(f"failed, and this graph stays stopped: {why}")\n        return 1\n    started = time.time()\n',
-     '        log(f"failed, and this graph stays stopped: {why}")\n    started = time.time()\n',
+     '        log(f"failed, and this graph stays stopped: {why}")\n        return 1\n    with open("/proc/meminfo"',
+     '        log(f"failed, and this graph stays stopped: {why}")\n    with open("/proc/meminfo"',
      [f"{X}test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load"]),
+    ("the delete stops at the first file it cannot delete", "scripts/experimental.py",
+     "    shutil.rmtree(where, ignore_errors=True)     # all it can, past the first file it cannot\n", "",
+     [f"{X}test_what_can_be_deleted_is_deleted_past_what_cannot"]),
     ("a failed load keeps its text indexes", "scripts/experimental.py",
      '    stack("stop", "graph-tools", "memgraph", check=False)\n    if why := discard_text_indexes(data):\n'
      '        log(f"failed, and this graph stays stopped: {why}")\n',

@@ -300,14 +300,14 @@ def refresh_graph(until: str | None, dry_run: bool) -> int:
         log(f"dry run: would load {newest[0]} ({newest[2] / GB:.1f} GB); disk and snapshots fine")
         return 0
     stack("stop", "graph-tools", "memgraph")
+    if why := discard_text_indexes(data):        # rebuilt from this snapshot alone: none from an older one is kept
+        log(f"failed, and this graph stays stopped: {why}")
+        return 1
     with open("/proc/meminfo", encoding="utf-8") as f:
         why = memory_problem(mem_available(f.read()), cap, int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
     if why:
         log(f"skipped, and this graph stays stopped until the next refresh: {why}")
         return 2
-    if why := discard_text_indexes(data):        # rebuilt from this snapshot alone: none from an older one is kept
-        log(f"failed, and this graph stays stopped: {why}")
-        return 1
     started = time.time()
     stack("up", "-d", "--no-deps", "memgraph")
     if not wait_healthy("memgraph", 3600):
@@ -337,8 +337,9 @@ def discard_text_indexes(data: str) -> None:
     until it merges them): deleted before every load, and after a failed one, so they never hold more than the main
     snapshot they were built from, which is on this machine anyway. Returns why they are still there, or None."""
     where = text_indexes(data)
+    shutil.rmtree(where, ignore_errors=True)     # all it can, past the first file it cannot
     try:
-        shutil.rmtree(where)
+        shutil.rmtree(where)                     # what is left, if anything, says why
     except FileNotFoundError:
         pass
     except OSError as e:

@@ -269,7 +269,8 @@ class _Refresh:
                          "settings_problems": lambda s: [], "live_call": lambda p: False,
                          "snapshot_entries": lambda d: snap, "snapshot_problem": lambda a, b, now: None,
                          "newest_snapshot": lambda entries: entries[-1],
-                         "dir_size": lambda d: 0, "disk_problem": lambda *a: None, "memory_problem": lambda *a: None,
+                         "dir_size": lambda d: 0, "disk_problem": lambda *a: None,
+                         "memory_problem": lambda *a: "too little memory" if self.fail == "memory" else None,
                          "stack": self.stack, "wait_healthy": lambda s, t: self.fail != "healthy",
                          "graph_nodes": lambda: 0 if self.fail == "nodes" else 5, "snapshot_files_open": list,
                          "serve_after_load": lambda: "the pass failed" if self.fail == "pass" else None,
@@ -279,8 +280,9 @@ class _Refresh:
         monkeypatch.setattr(exp.shutil, "disk_usage", lambda p: type("Usage", (), {"free": 100 * GB})())
         monkeypatch.setattr(exp.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "/", ""))
         if stuck:                                    # a file it may not delete (another owner, a read-only mount)
-            def rmtree(path):
-                raise PermissionError(13, "Permission denied", os.path.join(path, "segment"))
+            def rmtree(path, ignore_errors=False):
+                if not ignore_errors:
+                    raise PermissionError(13, "Permission denied", os.path.join(path, "segment"))
             monkeypatch.setattr(exp.shutil, "rmtree", rmtree)
 
     def stack(self, *args, check=True, capture=False):
@@ -306,6 +308,28 @@ def test_a_failed_load_leaves_no_text_index_behind(monkeypatch, tmp_path, step):
     assert r.calls[-1][0] == ("stop", "graph-tools", "memgraph")          # stopped first: nothing writes them again
 
 
+def test_a_refresh_skipped_for_memory_leaves_no_text_index_behind(monkeypatch, tmp_path):
+    """Its Memgraph stays stopped until the next refresh, maybe a day: so do the last load's texts not stay."""
+    r = _Refresh(monkeypatch, tmp_path, fail="memory")
+    assert exp.refresh_graph(None, False) == 2
+    assert not r.index.exists() and not any(args[:1] == ("up",) for args, _ in r.calls)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes what a read-only directory holds")
+def test_what_can_be_deleted_is_deleted_past_what_cannot(tmp_path):
+    where = tmp_path / "memgraph" / "data" / "text_indices"
+    for name in "abcde":
+        (where / name).mkdir(parents=True)
+        (where / name / "segment").write_text("texts")
+    first = next(os.scandir(where)).name          # the one a delete meets first, so it has the others left to do
+    (where / first).chmod(0o555)
+    try:
+        why = exp.discard_text_indexes(str(tmp_path))
+        assert "could not be deleted" in why and os.listdir(where) == [first], why
+    finally:
+        (where / first).chmod(0o755)
+
+
 def test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load(monkeypatch, tmp_path):
     r = _Refresh(monkeypatch, tmp_path, stuck=True)
     assert exp.refresh_graph(None, False) == 1
@@ -327,7 +351,7 @@ def test_text_indexes_still_there_after_the_delete_are_reported(monkeypatch, tmp
     where = tmp_path / "memgraph" / "data" / "text_indices"
     where.mkdir(parents=True)
     with monkeypatch.context() as m:
-        m.setattr(exp.shutil, "rmtree", lambda path: None)                 # a delete that says it worked
+        m.setattr(exp.shutil, "rmtree", lambda path, **kw: None)           # a delete that says it worked
         assert exp.discard_text_indexes(str(tmp_path)) == f"the text indexes in {where} are still there"
     assert exp.discard_text_indexes(str(tmp_path)) is None and not where.exists()
     assert exp.discard_text_indexes(str(tmp_path)) is None                             # nothing to delete
