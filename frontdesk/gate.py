@@ -956,6 +956,8 @@ class Gate:
             self.relay_nonce(item.get("signed"))
         elif kind == "narrow":
             self.narrow(item.get("signed"), forward=False)
+        elif kind == "withdraw":
+            self._withdraw(item)
         else:
             raise Refuse("unknown item")
 
@@ -1063,6 +1065,19 @@ class Gate:
             self._take_back(ask_id, json.loads(row[1]))
             self.store.q("INSERT OR IGNORE INTO taken(ask, c) VALUES(?,?)", (ask_id, c))
             self.enqueue("undone", {"type": "undone", "ask": ask_id, "C": c})
+
+    def _withdraw(self, item: dict) -> None:
+        """desk-core's {type: "withdraw", ask, C}: the day signer has flagged a day that the stored answer `C` tells, and
+        the owner signed it without that line. Taken back as an undo takes it back, and desk-core hears the refusal
+        `gate_withdrawn`. One that has gone, or is not the answer named, stays as it is."""
+        if set(item) != {"type", "ask", "C"} or not isinstance(item["ask"], str) or not isinstance(item["C"], str):
+            raise Refuse("unknown item")
+        with self._slot_lock, self.store.tx():
+            row = self.store.one("SELECT item, ctx FROM pending WHERE ask=?", (item["ask"],))
+            if row is None or P.item_commitment(json.loads(row[0])) != item["C"]:
+                return
+            self._take_back(item["ask"], json.loads(row[1]))
+            self.enqueue("refused", {"type": "refused", "ask": item["ask"], "C": item["C"], "code": "gate_withdrawn"})
 
     @staticmethod
     def _undos_in_chain(ask_id: str, v: View) -> set:
