@@ -1193,8 +1193,8 @@ until then a later `component.add` is unpinned in the app.
   `stop.all`, `asker.revoke` and `asker.suspend` (403 `suspended`), and no send. The wait is skipped when the target
   revoked another approver within the last 72 hours. `asker.suspend` counts only when it suspends (`on: true`); lifting
   a suspension widens. Once the 72 hours are over the target signs nothing at all.
-- Another hardware approver enrolled more than 72 hours ago cancels it with `recovery.cancel {seq}` (the revocation's
-  `seq`). The target never cancels its own revocation, and a suspended device cancels nothing.
+- Another hardware approver enrolled more than 72 hours ago cancels it with `recovery.cancel {seq, wraps_sha256}` (the
+  revocation's `seq`). The target never cancels its own revocation, and a suspended device cancels nothing.
 - `recovery.cancel {seq}` of a rotation is signed by a hardware approver that is not provisional, never by the
   recovery key (a leaked code would veto every rotation away from it). A second `recovery.rotate` while one is
   pending is refused: the first in the chain wins.
@@ -1523,10 +1523,10 @@ otherwise the route named above.
 | Chain | Op | obj | body | Route |
 |---|---|---|---|---|
 | approvers | `approver.add` | `approver:<key>` | `{key, pub, kind: "hardware", agree_sha256, wraps_sha256}` | `POST /approvers` |
-| approvers | `approver.revoke` | `approver:<key>` | `{key}` | `DELETE /approvers/:key` |
+| approvers | `approver.revoke` | `approver:<key>` | `{key, audit_pub, wraps_sha256}` | `DELETE /approvers/:key` |
 | approvers | `component.add` | `component:<name>` | `{name, pub}` | host only |
 | approvers | `recovery.rotate` | `recovery` | `{new: {key, pub}, recovery_pub, audit_pub, wraps_sha256, blob_sha256}` | `…/recovery/rotate` |
-| approvers | `recovery.cancel` | `recovery` | `{seq}` | `…/recovery/cancel` |
+| approvers | `recovery.cancel` | `recovery` | of a rotation `{seq}`, of a revocation `{seq, wraps_sha256}` | `…/recovery/cancel` |
 | askers | `asker.invite` | `<asker>` | `{asker, person, token_sha256, expires_at, fingerprint}` | `POST /askers/invites` |
 | askers | `asker.pending` | `<asker>` | `{asker, cred_sha256}` | `…/:id/nonce` |
 | askers | `asker.nonce` | `<asker>` | `{asker, cred_sha256, nonce, ts}` (nonce: 8 bytes, base64url) | `…/:id/nonce` |
@@ -1667,7 +1667,8 @@ these; the apps only see inbox items and pushes.
 
 The app also posts narrowings straight to desk-gate on the asker host, bypassing the gateway and desk-core:
 `POST https://<asker host>/v1/narrow` with the same signed envelope (`asker.revoke`, `approver.revoke`,
-`auto_switch.set` with `on: false`, `stop.all`, `heads.min`, `asks.undo`). Recorded in `suslik/features.yml` as
+`auto_switch.set` with `on: false`, `stop.all`, `heads.min`, `asks.undo`). An `approver.revoke` goes there as the signed
+envelope alone, without `wraps`: desk-gate takes no other field. Recorded in `suslik/features.yml` as
 `direct` calls.
 
 If the server is taken over, the app posts the stored pre-signed revocation, unchanged, straight to each connected
