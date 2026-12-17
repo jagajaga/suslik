@@ -964,6 +964,8 @@ reads come from the cache).
 - **Ids** are made by the app, never derived from a name and never shown: people `pe_`, trust circles `tc_`, askers
   `as_`, trips `tr_`, statements stay `st_` and contours `ct_` (phase 1), each + 8 base32 characters
   (`ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`). Asks are `ak_` + 16 base32 (made by desk-gate), cards `cd_` + 16 (desk-core).
+- **What each route takes** is listed in `frontdesk/vectors/writes.json`, generated from the server's handlers: its ops,
+  each op's object, which may come only once, and which needs another before it.
 - **`obj` and `base_version`.** Each change leaf names the object it changes (`obj`, below per op);
   `base_version` is the number of earlier records with the same `(chain, obj)`, which the app counts from the logs.
   Leaves are appended in the order of `leaves`: one for an object an earlier leaf of the same envelope changes counts

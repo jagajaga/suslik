@@ -1,0 +1,583 @@
+{
+ "about": "Every route that takes the owner's signed envelope, generated from desk-core's and desk-gate's own handlers (frontdesk/make_writes.py). A route refuses any op outside `ops`, and any `env.op` outside `env_op`. For changes, `env.op` is the first leaf's op. `once`: exactly one change of that op. `of_path`: every change names the object in the path. Leaves are appended in their order, so `base_version` counts the envelope's earlier leaves for the same chain and object; a second change of one object is stale on the approvers chain and beside a decision. heads.accept is signed alone. `after`: a change that does nothing unless the other is in the chain before it. `unrouted`: ops no route takes. `direct`: desk-gate's routes on the asker host.",
+ "routes": [
+  {
+   "method": "POST",
+   "path": "/api/v1/approvers",
+   "env_op": [
+    "approver.add",
+    "approver.name"
+   ],
+   "ops": [
+    "approver.add",
+    "approver.name"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/approvers/:key",
+   "env_op": [
+    "approver.revoke"
+   ],
+   "ops": [
+    "approver.revoke"
+   ],
+   "once": [
+    "approver.revoke"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/approvers/recovery/cancel",
+   "env_op": [
+    "recovery.cancel"
+   ],
+   "ops": [
+    "recovery.cancel"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/approvers/recovery/rotate",
+   "env_op": [
+    "recovery.rotate"
+   ],
+   "ops": [
+    "recovery.rotate"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/askers/:id",
+   "env_op": [
+    "asker.revoke"
+   ],
+   "ops": [
+    "asker.revoke"
+   ],
+   "once": [
+    "asker.revoke"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/askers/:id/confirm",
+   "env_op": [
+    "asker.confirm"
+   ],
+   "ops": [
+    "asker.confirm"
+   ],
+   "once": [
+    "asker.confirm"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/askers/:id/nonce",
+   "env_op": [
+    "asker.nonce",
+    "asker.pending"
+   ],
+   "ops": [
+    "asker.nonce",
+    "asker.pending"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/askers/invites",
+   "env_op": [
+    "asker.invite"
+   ],
+   "ops": [
+    "asker.invite"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/askers/reinvite-all",
+   "env_op": [
+    "asker.invite"
+   ],
+   "ops": [
+    "asker.invite"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/asks/:id/check",
+   "env_op": [
+    "draft.check"
+   ],
+   "ops": []
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/asks/:id/release-hold",
+   "env_op": [
+    "hold.lift"
+   ],
+   "ops": [
+    "hold.lift"
+   ],
+   "once": [
+    "hold.lift"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/asks/:id/undo",
+   "env_op": [
+    "asks.undo"
+   ],
+   "ops": [
+    "asks.undo"
+   ],
+   "once": [
+    "asks.undo"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/asks/decisions",
+   "env_op": [
+    "asks.decide",
+    "asks.decide1"
+   ],
+   "ops": [
+    "parse.substitute",
+    "policy.widen",
+    "slot.accept"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/circles/changes",
+   "env_op": [
+    "approver.name",
+    "asker.suspend",
+    "budgets.set",
+    "calendar.classify",
+    "calendar.seen",
+    "circle.members",
+    "contours.set",
+    "heads.accept",
+    "heads.min",
+    "home.set",
+    "lift.stop",
+    "owner.name",
+    "policy.widen",
+    "quote.mark",
+    "settings.set",
+    "statement.mark",
+    "stop.all",
+    "trip.confirm",
+    "wording.set"
+   ],
+   "ops": [
+    "approver.name",
+    "asker.suspend",
+    "budgets.set",
+    "calendar.classify",
+    "calendar.seen",
+    "circle.members",
+    "contours.set",
+    "heads.accept",
+    "heads.min",
+    "home.set",
+    "lift.stop",
+    "owner.name",
+    "policy.widen",
+    "quote.mark",
+    "settings.set",
+    "statement.mark",
+    "stop.all",
+    "trip.confirm",
+    "wording.set"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/circles/people",
+   "env_op": [
+    "circle.members",
+    "person.name",
+    "person.registry"
+   ],
+   "ops": [
+    "circle.members",
+    "person.name",
+    "person.registry"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/circles/people/:id/preview",
+   "env_op": [
+    "preview"
+   ],
+   "ops": []
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/trust-circles",
+   "env_op": [
+    "circle.members",
+    "circle.name",
+    "policy.set"
+   ],
+   "ops": [
+    "circle.members",
+    "circle.name",
+    "policy.set"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/trust-circles/:id",
+   "env_op": [
+    "circle.delete"
+   ],
+   "ops": [
+    "circle.delete"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/trust-circles/:id",
+   "env_op": [
+    "budgets.set",
+    "circle.members",
+    "circle.name",
+    "policy.set"
+   ],
+   "ops": [
+    "budgets.set",
+    "circle.members",
+    "circle.name",
+    "policy.set"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/trust-circles/:id/auto",
+   "env_op": [
+    "auto_switch.set"
+   ],
+   "ops": [
+    "auto_switch.set"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/trust-circles/:id/members",
+   "env_op": [
+    "circle.members"
+   ],
+   "ops": [
+    "circle.members"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/trust-circles/:id/policy",
+   "env_op": [
+    "policy.set"
+   ],
+   "ops": [
+    "policy.set"
+   ],
+   "of_path": true
+  }
+ ],
+ "ops": {
+  "approver.add": {
+   "chain": "approvers",
+   "obj": "approver:<key>",
+   "appended": true
+  },
+  "approver.name": {
+   "chain": "changes",
+   "obj": "approver:<key>",
+   "appended": true
+  },
+  "approver.revoke": {
+   "chain": "approvers",
+   "obj": "approver:<key>",
+   "appended": true
+  },
+  "asker.confirm": {
+   "chain": "askers",
+   "obj": "<asker>",
+   "appended": true
+  },
+  "asker.invite": {
+   "chain": "askers",
+   "obj": "<asker>",
+   "appended": true
+  },
+  "asker.nonce": {
+   "chain": "askers",
+   "obj": "<asker>",
+   "appended": true
+  },
+  "asker.peer": {
+   "chain": "askers",
+   "obj": "<asker>",
+   "appended": true
+  },
+  "asker.pending": {
+   "chain": "askers",
+   "obj": "<asker>",
+   "appended": true
+  },
+  "asker.revoke": {
+   "chain": "askers",
+   "obj": "<asker>",
+   "appended": true
+  },
+  "asker.suspend": {
+   "chain": "askers",
+   "obj": "<asker>",
+   "appended": true
+  },
+  "asks.undo": {
+   "chain": "release",
+   "obj": "undo:<ask>",
+   "appended": true
+  },
+  "auto_switch.set": {
+   "chain": "release",
+   "obj": "auto:<circle>:<intent>",
+   "appended": true
+  },
+  "budgets.set": {
+   "chain": "release",
+   "obj": "budgets:<scope>",
+   "appended": true
+  },
+  "calendar.classify": {
+   "chain": "changes",
+   "obj": "calendar:<calendar>",
+   "appended": true
+  },
+  "calendar.seen": {
+   "chain": "changes",
+   "obj": "seen",
+   "appended": true
+  },
+  "circle.delete": {
+   "chain": "release",
+   "obj": "circle:<circle>",
+   "appended": true
+  },
+  "circle.members": {
+   "chain": "release",
+   "obj": "members:<circle>",
+   "appended": true
+  },
+  "circle.name": {
+   "chain": "changes",
+   "obj": "circle:<circle>",
+   "appended": true
+  },
+  "contours.set": {
+   "chain": "release",
+   "obj": "contours",
+   "appended": true
+  },
+  "heads.accept": {
+   "chain": "release",
+   "obj": "heads.accept",
+   "appended": true
+  },
+  "heads.min": {
+   "chain": "release",
+   "obj": "heads.min",
+   "appended": true
+  },
+  "hold.lift": {
+   "chain": "changes",
+   "obj": "hold:<person>",
+   "appended": true
+  },
+  "home.set": {
+   "chain": "changes",
+   "obj": "home",
+   "appended": true
+  },
+  "lift.stop": {
+   "chain": "release",
+   "obj": "stop",
+   "appended": true
+  },
+  "owner.name": {
+   "chain": "release",
+   "obj": "owner.name",
+   "appended": true
+  },
+  "parse.substitute": {
+   "chain": "release",
+   "obj": "parse:<ask>",
+   "appended": true
+  },
+  "peer.accept": {
+   "chain": "changes",
+   "obj": "peer:<fp>",
+   "appended": true
+  },
+  "peer.add": {
+   "chain": "changes",
+   "obj": "add:<group>:<peer>",
+   "appended": true
+  },
+  "peer.ask": {
+   "chain": "changes",
+   "obj": "ask:<body_sha256>",
+   "appended": false
+  },
+  "peer.invite": {
+   "chain": "changes",
+   "obj": "invite:<invite>",
+   "appended": true
+  },
+  "peer.rejoin": {
+   "chain": "changes",
+   "obj": "rejoin:<group>",
+   "appended": true
+  },
+  "peer.remove": {
+   "chain": "changes",
+   "obj": "peer:<peer>",
+   "appended": true
+  },
+  "peer.revocation": {
+   "chain": "changes",
+   "obj": "revocation:<first 32 hex of sha256(agree_pub)>",
+   "appended": false
+  },
+  "peer.verify": {
+   "chain": "changes",
+   "obj": "verify:<peer>",
+   "appended": true
+  },
+  "person.name": {
+   "chain": "changes",
+   "obj": "person:<person>",
+   "appended": true
+  },
+  "person.registry": {
+   "chain": "changes",
+   "obj": "registry:<person>",
+   "appended": true
+  },
+  "policy.set": {
+   "chain": "release",
+   "obj": "policy:<circle>",
+   "appended": true
+  },
+  "policy.widen": {
+   "chain": "release",
+   "obj": "widen:<person>:<intent or contour>",
+   "appended": true
+  },
+  "quote.mark": {
+   "chain": "release",
+   "obj": "quote:<key>",
+   "appended": true
+  },
+  "recovery.cancel": {
+   "chain": "approvers",
+   "obj": "recovery",
+   "appended": true
+  },
+  "recovery.rotate": {
+   "chain": "approvers",
+   "obj": "recovery",
+   "appended": true
+  },
+  "root.pin": {
+   "chain": "askers",
+   "obj": "<our root's fingerprint>",
+   "appended": true
+  },
+  "settings.set": {
+   "chain": "changes",
+   "obj": "settings:<key>",
+   "appended": true
+  },
+  "slot.accept": {
+   "chain": "changes",
+   "obj": "slot:<ask>",
+   "appended": true
+  },
+  "statement.mark": {
+   "chain": "release",
+   "obj": "statement:<st>",
+   "appended": true
+  },
+  "stop.all": {
+   "chain": "release",
+   "obj": "stop",
+   "appended": true
+  },
+  "trip.confirm": {
+   "chain": "release",
+   "obj": "trip:<trip>",
+   "appended": true
+  },
+  "wording.set": {
+   "chain": "release",
+   "obj": "wording:<lang>",
+   "appended": true
+  }
+ },
+ "after": {
+  "asker.nonce": "asker.pending",
+  "asker.confirm": "asker.nonce"
+ },
+ "unrouted": [
+  "asker.peer",
+  "peer.accept",
+  "peer.add",
+  "peer.ask",
+  "peer.invite",
+  "peer.rejoin",
+  "peer.remove",
+  "peer.revocation",
+  "peer.verify",
+  "root.pin"
+ ],
+ "direct": [
+  {
+   "method": "POST",
+   "path": "/v1/narrow",
+   "ops": [
+    "approver.revoke",
+    "asker.revoke",
+    "asks.undo",
+    "auto_switch.set",
+    "heads.min",
+    "stop.all"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/v1/nonce",
+   "ops": [
+    "asker.nonce"
+   ]
+  }
+ ]
+}

@@ -5,7 +5,9 @@ The bytes every signer and verifier of circles agree on: the owner's apps (Kotli
 design is the circles design (jagajaga/suslik#94) (§8.2 keys, logs, cards and decisions). The reference code is
 `frontdesk/proto.py` (encodings, signatures, the Merkle tree, sealing) and `frontdesk/chains.py` (the genesis, the
 chains, marks). Each implementation checks itself against `frontdesk/vectors/*.json`, which
-`frontdesk/make_vectors.py` writes; `tests/test_frontdesk_proto.py` keeps the three in step. All values are invented.
+`frontdesk/make_vectors.py` writes; `tests/test_frontdesk_proto.py` keeps the three in step. `vectors/writes.json`
+lists every route that takes the owner's envelope, with its ops, their objects and their order;
+`frontdesk/make_writes.py` generates it from the handlers. All values are invented.
 
 Version 1. Everything signed carries `v: 1` or a `-v1` label; a reader refuses a version it does not know, and an app
 shows "Update the app to decide this card" (§15.2).
