@@ -903,8 +903,8 @@ def preview(desk: Desk, person: str, signed: dict, ask) -> dict:
     row = {"id": "ak_" + "A" * 16, "asker": asker or "", "person": person, "cred_sha": cred or "", "ask_sha256": ah,
            "owner_only": 0, "lang": ask["lang"], "tz": ask["tz"], "received_at": now, "expires_at": now + desk.ttl_ms,
            "collapsed": 0}
-    out = desk.draft_and_sign(row["id"], preview={"row": row, "open": {"ask": ask, "assertion": None,
-                                                                         "parse": parse}})
+    out = desk.draft_and_sign(row["id"], preview={"row": row, "open": {    # (nothing reads a preview again)
+        "ask": ask, "assertion": None, "parse": parse, "reading": {"next_at": None}}})
     return out
 
 

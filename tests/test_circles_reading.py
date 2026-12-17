@@ -4,6 +4,7 @@ is drafted once it was read. desk-core, desk-llm-proxy and the calls between the
 stand-in. Invented names only."""
 import http.client
 import json
+import ssl
 import threading
 
 import pytest
@@ -65,10 +66,11 @@ def audited(kit, kind) -> int:
     return kit.desk.db.one("SELECT count(*) AS n FROM audit WHERE kind=?", kind)["n"]
 
 
-DOWN = [TimeoutError("too slow"), ConnectionRefusedError(), http.client.RemoteDisconnected(), LP.Refused("provider")]
+DOWN = {"too slow": TimeoutError("too slow"), "unreachable": ConnectionRefusedError(), "busy": LP.Refused("provider"),
+        "cut off": http.client.RemoteDisconnected(), "certificate": ssl.SSLCertVerificationError("certificate has expired")}
 
 
-@pytest.mark.parametrize("down", DOWN, ids=["too slow", "unreachable", "cut off", "busy"])
+@pytest.mark.parametrize("down", DOWN.values(), ids=list(DOWN))
 def test_a_question_the_model_missed_is_read_later_and_its_card_renewed(kit, down):
     kit.provider.down = down
     a = arrive(kit)
@@ -235,11 +237,22 @@ def test_an_answer_that_comes_after_the_ask_has_gone_writes_nothing(kit):
     assert kit.desk.read_open(a) is None and audited(kit, "ask.parsed") == 0
 
 
+def test_an_ask_closed_while_the_model_is_asked_stays_closed(kit):
+    def closing(ask, sig):
+        kit.desk.db.x("UPDATE asks SET state='closed'")                       # as a revoked asker's are
+        kit.desk.drop_open(a)
+        return kit.client(ask, sig)
+    kit.desk.llm = closing
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "closed" and kit.desk.load_card(a) is None
+
+
 def test_the_preview_says_that_it_could_not_be_read(kit):
     kit.provider.down = LP.Refused("provider")
     ask = {"text": "Is Alex free on the 21st?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
     out = D.preview(kit.desk, kit.person, kit.text_signed("preview", P.ask_sha256(ask)), ask)
-    assert out["card"]["obj"]["ready_reason"] == "unread"
+    assert out["card"]["obj"]["ready_reason"] == "unreadable", "nobody reads a preview again"
 
 
 def test_the_proxys_log_names_the_fault_and_nothing_else(kit, monkeypatch, capsys):

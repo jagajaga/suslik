@@ -662,7 +662,10 @@ class Desk:
                 self.draft_and_sign(ask_id, held=held)
         if not held:                     # an ask over budget or under a hold never reaches the parser (§7.6)
             o = self.ensure_parsed(ask_id) or o
-            self.db.x("UPDATE asks SET state='open', collapsed=0 WHERE id=?", ask_id)
+            # closed while the model was asked (its asker revoked): it stays closed
+            self.db.x("UPDATE asks SET state='open', collapsed=0 WHERE id=? AND state='new'", ask_id)
+            if self.read_open(ask_id) is None:
+                return
             self.draft_and_sign(ask_id)
         self._tell_urgent(r, v, o)
 
