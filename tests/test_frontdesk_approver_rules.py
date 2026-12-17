@@ -549,3 +549,69 @@ def test_the_approvers_chain_never_goes_back_in_time(owner):
         CH.approver_rule(st, kid(owner.phone), "approver.add", {}, t0 + H - back - 1, t0 + H)
     assert e.value.code == "ts_order"
     assert CH.approver_rule(st, kid(owner.phone), "approver.add", {}, t0 + H - back, t0 + H)["at_once"]
+
+
+def test_the_recovery_route_serves_the_blob_in_force(tmp_path):
+    """GET /v1/approvers/recovery: the app compares the blob's recovery key with the one in force (PROTOCOL.md §6), so
+    a rotation's blob is served only once the rotation took effect, and never after a cancel, while GET /v1/approvers
+    still shows the pending one."""
+    from frontdesk_core_kit import Kit
+    kit = Kit(tmp_path)
+    first = b"the first blob"
+    g = P.dcbor_decode(open(os.path.join(kit.dir, "anchor", "genesis.cbor"), "rb").read())
+    assert g["blob_sha256"] == "00" * 32
+    # the kit's genesis names no real blob: desk-core is given one whose hash it names
+    real = kit.desk.state
+
+    def state():
+        st = real()
+        st.genesis = {**st.genesis, "blob_sha256": P.hx(first)}
+        return st
+    kit.desk.state = state
+    CH.write_atomic(os.path.join(kit.dir, "anchor", "recovery-blob.cbor"), first)
+
+    def served():
+        s, out = kit.call("GET", "/v1/approvers/recovery")
+        assert s == 200, out
+        assert P.hx(P.unb64u(out["blob"])) == out["blob_sha256"]
+        return P.unb64u(out["blob"]), out["seq"]
+
+    def rotation(blob, by):
+        new = P.new_key()
+        signed = kit.signed([("approvers", "recovery.rotate", "recovery", {
+            "new": {"key": kid(new), "pub": P.pub_of(new)}, "recovery_pub": P.xwing_pub(os.urandom(32)),
+            "audit_pub": P.xwing_pub(os.urandom(32)), "blob_sha256": P.hx(blob)})], key=by)
+        s, out = kit.call("POST", "/v1/approvers/recovery/rotate", {**signed, "blob": P.b64u(blob)})
+        assert s == 200, out
+        s, out = kit.call("GET", "/v1/approvers")
+        assert out["rotation"]["effective_at"] == kit.clock() + CH.RECOVERY_DELAY_MS
+        return new, out["rotation"]["seq"]
+
+    def kept():
+        return sorted(os.listdir(os.path.join(kit.dir, "desk", "recovery")))
+
+    assert served() == (first, 0)
+    _, seq = rotation(b"a cancelled blob", kit.owner.recovery)
+    assert served() == (first, 0)                                  # waiting its 24 hours: the old code still holds
+    kit.clock.t += H
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+        ("approvers", "recovery.cancel", "recovery", {"seq": seq})]))
+    assert s == 200, out
+    assert kept() == []                                            # a cancelled rotation's blob is thrown away
+    kit.clock.t += 2 * CH.RECOVERY_DELAY_MS
+    assert served() == (first, 0)                                  # cancelled: for good
+    new, seq = rotation(b"the second blob", kit.owner.recovery)
+    kit.clock.t += CH.RECOVERY_DELAY_MS - 1
+    assert served() == (first, 0)
+    kit.clock.t += 1
+    assert served() == (b"the second blob", seq)                   # in force at the moment its key is
+    third_key, third = rotation(b"the third blob", new)
+    assert served() == (b"the second blob", seq)
+    kit.clock.t += CH.RECOVERY_DELAY_MS
+    assert served() == (b"the third blob", third)
+    _, fourth = rotation(b"a blob cancelled later", third_key)
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", kit.signed([
+        ("approvers", "recovery.cancel", "recovery", {"seq": fourth})]))
+    assert s == 200, out
+    assert kept() == sorted(f"{P.hx(b)}.cbor" for b in (b"the second blob", b"the third blob"))
+    assert served() == (b"the third blob", third)

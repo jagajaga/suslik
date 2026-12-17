@@ -1234,9 +1234,11 @@ until then a later `component.add` is unpinned in the app.
   `rotation_pending`, `bad_cancel`, `not_seasoned`.
 
 `counters` is the highest `ctr` the chains hold per key: an app that lost its own counter (a reinstall keeps the key
-only on the same device) continues above it. `blob` is the newest recovery blob: the genesis one, or the one a
-`recovery.rotate` names by `blob_sha256`. The app checks its hash against the chain before deriving anything, and the
-blob is authenticated by a key only the code gives, so the gateway cannot forge it. `audit_wraps`: every wrap to the recovery
+only on the same device) continues above it. `blob` is the recovery blob in force: the genesis one, or the one the
+newest `recovery.rotate` that has taken effect names by `blob_sha256`, whose `seq` it gives. While a rotation waits its
+24 hours (`rotation` above) the old blob is served, because the old code still holds, and a cancelled rotation's blob is
+deleted. The app checks the blob's hash against the chain before deriving anything, and the blob is authenticated by a
+key only the code gives, so the gateway cannot forge it. `audit_wraps`: every wrap to the recovery
 key in force, oldest first; each opens to a list of seeds, and the app keeps the union of them and the blob's. Adding a device both ways (a phone scans the new device's QR,
 or a Mac shows its own QR and typed code) happens between the two devices; the enrolled one posts `approver.add`.
 

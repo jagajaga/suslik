@@ -191,9 +191,11 @@ def owner_router(desk: Desk) -> Router:
         st = desk.state()
         sha = st.genesis["blob_sha256"]
         seq = 0
-        for rec in st.records["approvers"]:
-            if rec.op == "recovery.rotate" and rec.body.get("blob_sha256"):
-                sha, seq = rec.body["blob_sha256"], rec.seq
+        # the blob in force: its recovery key is the one the app finds in the chain (PROTOCOL.md §6). Never the blob
+        # of a rotation still waiting its 24 hours, when the old code is the right one, or of a cancelled one
+        for x in st.pending_rotations:
+            if x["cancelled"] is None and x["effective_ms"] <= desk.clock():
+                sha, seq = st.records["approvers"][x["seq"] - 1].body.get("blob_sha256"), x["seq"]
         path = os.path.join(desk.dir, "anchor", "recovery-blob.cbor") if seq == 0 else \
             os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor")
         try:
@@ -274,8 +276,20 @@ def owner_router(desk: Desk) -> Router:
         CH.write_atomic(os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor"), raw)
         return 200, {"applied": _apply_approver(desk, b, checked, files)}
     add("POST", "/v1/approvers/recovery/rotate", rotate)
-    add("POST", "/v1/approvers/recovery/cancel", lambda q: (200, {"applied": _approver_change(desk, q,
-                                                                                            {"recovery.cancel"})}))
+
+    def cancel(req):
+        out = _approver_change(desk, req, {"recovery.cancel"})
+        st = desk.state()
+        live, gone = set(), set()
+        for x in st.pending_rotations:
+            (live if x["cancelled"] is None else gone).add(st.records["approvers"][x["seq"] - 1].body.get("blob_sha256"))
+        for sha in gone - live:                   # a cancelled rotation's blob is never served: thrown away (§8.2)
+            try:
+                os.unlink(os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor"))
+            except FileNotFoundError:
+                pass
+        return 200, {"applied": out}
+    add("POST", "/v1/approvers/recovery/cancel", cancel)
 
     # -- asks
     def asks(req):

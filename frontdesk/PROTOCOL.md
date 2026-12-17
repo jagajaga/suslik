@@ -325,8 +325,10 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
   same way as `seal(effective_recovery_pub, "root", root)`, kept in `DATA_DIR/federation/root-sealed` as
   `{v, fp, root, recovery_sha256, sealed, at}` and backed up.
 - **The recovery code and its keys.** The recovery code is 128 random bits, typed as 26 base32 characters (§4). The
-  app keeps the recovery blob on the server: `anchor/recovery-blob.cbor`, written with the genesis and replaced by
-  each `recovery.rotate`, as `{v, salt, nonce, ct}`.
+  app keeps the recovery blob on the server as `{v, salt, nonce, ct}`: `anchor/recovery-blob.cbor`, written with the
+  genesis, and for each `recovery.rotate` a new one, `desk/recovery/<blob_sha256>.cbor`. desk-core serves the blob in
+  force: the newest rotation's once it has taken effect (§4), else the genesis's. It throws a cancelled rotation's blob
+  away. So the code whose recovery key is in force always opens the blob served.
   - **Derivation.** `out = Argon2id(password = the 16 code bytes, salt = blob.salt (16 bytes), t = 3,
     m = 262144 KiB, p = 1, length = 64)`.
   - **The two keys.** `out[0:32]` is the recovery X-Wing seed; its public key is `recovery_pub`. `out[32:64]` is the
