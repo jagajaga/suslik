@@ -4,12 +4,13 @@
 // "get the app" step; it loads nothing from anywhere else and carries no personal data. Its look is
 // held to suslik/assets/look.css by setup/test/look.test.mjs.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { SETUP_URL, build, usedImages } from '../build.mjs';
+import { JS, SETUP_URL, build, usedImages } from '../build.mjs';
 
 const page = build();
 // The lens (an SVG filter whose maps are data: images) is checked on its own; the rest of the page without it.
@@ -29,7 +30,12 @@ test('the command line writes index.html and every image it uses', () => {
         assert.ok(existsSync(join(out, file)), file);
       }
     }
-    for (const f of ['js/aurora.js', 'js/motion.js', 'js/arch.js', 'js/coaurora/index.js', 'js/coaurora/gl.js', 'js/coaurora/cpu.js']) assert.ok(existsSync(join(out, f)), f);
+    for (const f of ['aurora.js', 'motion.js', 'arch.js', ...['index', 'gl', 'cpu', 'shaders', 'store', 'curtains'].map((f) => `coaurora/${f}.js`)]) assert.ok(existsSync(join(out, JS, f)), f);
+    // a browser may hold last week's scripts with today's page, so the scripts' address changes when any of them does
+    assert.deepEqual(readdirSync(join(out, 'js')), [JS.slice(3)]);
+    const hash = createHash('sha256');
+    for (const f of readdirSync(join(out, JS), { recursive: true }).filter((n) => n.endsWith('.js')).sort()) hash.update(`${f}\0`).update(readFileSync(join(out, JS, f)));
+    assert.equal(JS, `js/${hash.digest('hex').slice(0, 12)}`);
     const shipped = readdirSync(join(out, 'img'));
     assert.deepEqual(shipped.sort(), usedImages(page), 'only the images the page uses');
     assert.deepEqual(readdirSync(join(import.meta.dirname, '../img')).sort(), usedImages(page), 'site/img holds no image the page does not use');
@@ -138,12 +144,12 @@ test('every screenshot has alt text and its size; those below the first screen l
 });
 
 test('it loads nothing from elsewhere: three scripts of its own (the aurora, the motion, the architecture panel), no stylesheet, no remote image; a CSP that says so', () => {
-  assert.deepEqual([...page.matchAll(/<script[^>]*>/g)].map((m) => m[0]), ['<script type="module" src="js/aurora.js">', '<script type="module" src="js/motion.js">', '<script type="module" src="js/arch.js">']);
+  assert.deepEqual([...page.matchAll(/<script[^>]*>/g)].map((m) => m[0]), [`<script type="module" src="${JS}/aurora.js">`, `<script type="module" src="${JS}/motion.js">`, `<script type="module" src="${JS}/arch.js">`]);
   for (const f of ['motion.js', 'arch.js']) assert.doesNotMatch(readFileSync(join(import.meta.dirname, '..', f), 'utf8'), /\bimport\b|fetch\(|XMLHttpRequest/, f);
   assert.doesNotMatch(page, /<link |<iframe|@import/i);
   const aurora = readFileSync(join(import.meta.dirname, '../aurora.js'), 'utf8');
   assert.deepEqual([...aurora.matchAll(/from '([^']+)'/g)].map((m) => m[1]), ['./coaurora/index.js']);
-  assert.doesNotMatch(page, /\b(?:src|srcset)="(?!img\/|data:|js\/(?:aurora|motion|arch)\.js")/);
+  assert.doesNotMatch(page, /\b(?:src|srcset)="(?!img\/|data:|js\/[0-9a-f]{12}\/(?:aurora|motion|arch)\.js")/);
   assert.doesNotMatch(page.replace(LENS, ''), /url\((?!data:|#liquid-lens\)|#ax-h-(?:pub|in|out)\))/);
   for (const [, href] of LENS.matchAll(/href="([^"]*)"/g)) assert.match(href, /^data:image\/svg\+xml,/);
   assert.ok(LENS.includes('<filter id="liquid-lens"'));
