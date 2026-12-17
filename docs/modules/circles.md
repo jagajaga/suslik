@@ -33,6 +33,18 @@ the open asks' clear text, the marks and the component keys (`connectors/platfor
 signer's own state (`day-signer/`: the automatic answers' ledger) and desk-export's (`desk-export/`: its sequence
 counters, which must never go back).
 
+## Keep the recovery code, and add a second device
+
+The app shows a recovery code once, when you set circles up. It is the way back in when you lose a device.
+
+- **You still have the code:** you can make a new one in the app, Settings ▸ Circles ▸ Recovery code.
+- **You lost the code, but still have an approving device:** that device keeps working. Nothing can replace the code,
+  so add a second device now (Settings ▸ Circles ▸ Approving devices). Then losing one doesn't lock you out.
+- **You lost the code and every approving device:** circles starts from scratch. Run
+  `./install module login circles --reset-approvers` on the server. Approving devices, invite links, your circles and
+  what each may get, the names of circles, contours and people, limits, wording, automatic answers, quote marks, trips,
+  calendar answers and home hours are not carried over: you set them up again. The contours themselves stay in Memory.
+
 ## On an experimental instance
 
 There public-edge is off: the machine's own Caddy terminates TLS for the asker name and proxies it to desk-edge on the
