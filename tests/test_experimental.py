@@ -317,17 +317,18 @@ def test_a_refresh_skipped_for_memory_leaves_no_text_index_behind(monkeypatch, t
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes what a read-only directory holds")
 def test_what_can_be_deleted_is_deleted_past_what_cannot(tmp_path):
-    where = tmp_path / "memgraph" / "data" / "text_indices"
-    for name in "abcde":
-        (where / name).mkdir(parents=True)
-        (where / name / "segment").write_text("texts")
-    first = next(os.scandir(where)).name          # the one a delete meets first, so it has the others left to do
-    (where / first).chmod(0o555)
-    try:
-        why = exp.discard_text_indexes(str(tmp_path))
-        assert "could not be deleted" in why and os.listdir(where) == [first], why
-    finally:
-        (where / first).chmod(0o755)
+    for locked in "abcde":            # each in turn: the order a delete takes them in depends on the Python version
+        data = tmp_path / locked
+        where = data / "memgraph" / "data" / "text_indices"
+        for name in "abcde":
+            (where / name).mkdir(parents=True)
+            (where / name / "segment").write_text("texts")
+        (where / locked).chmod(0o555)
+        try:
+            why = exp.discard_text_indexes(str(data))
+            assert "could not be deleted" in (why or "") and os.listdir(where) == [locked], (locked, why)
+        finally:
+            (where / locked).chmod(0o755)
 
 
 def test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load(monkeypatch, tmp_path):
