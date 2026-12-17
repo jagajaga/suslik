@@ -9,7 +9,8 @@ chains and signing approvals exactly as his app and desk-core would. The driver 
 interfaces only:
 
   1. genesis (with draft-check enrolled), root.pin of the root fed-signer made, and heads.accept once both readers
-     have looked (before that, nothing is released);
+     have looked (before that, nothing is released). An invite that leads dana's federation to her own server, by the
+     name her desk-egress refuses or by another name of the same address, goes nowhere;
   2. pairing: alex invites, dana accepts, each owner binds the other Suslik to a person (asker.peer);
   3. the same safety number on both sides, then each owner verifies;
   4. dana asks, alex receives it, dana receives federation's holding reply (ask.held);
@@ -56,6 +57,7 @@ import proto as P  # noqa: E402
 from frontdesk_kit import Owner  # noqa: E402
 
 PAD = 8192            # federation/server/src/api.rs PAD
+SUITE = 0x004D        # federation/proto/src/lib.rs SUITE
 SIDES = ("alex", "dana")
 SERVICES = ("alex-signer", "dana-signer", "alex-fed", "dana-fed", "caddy", "alex-egress", "dana-egress", "desk", "alex-core")
 NETWORKS = ("alex-desk", "dana-desk", "alex-public", "dana-public", "edge", "host")
@@ -374,6 +376,19 @@ def scenario(stack: Stack) -> None:
                        {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}}, ts=ts)
         check(True, f"{s.name}: root.pin and heads.accept committed")
 
+    say("an invite that leads back to dana's own server")
+    own_names = ("fed.dana.test", "other.dana.test")
+    for host in own_names:
+        bad = {"v": 1, "endpoint": f"https://{host}/federation/v1", "group": P.b64u(secrets.token_bytes(32)),
+               "token": P.b64u(secrets.token_bytes(16)), "fp": alex.fp, "suite": SUITE}
+        try:
+            dana.local.call("POST", "/v1/accept", {
+                "approval": dana.approval("peer.accept", "pr_alex", {"group": bad["group"], "fp": alex.fp, "person": "pr_alex"}),
+                "code": P.b64u(P.dcbor(bad))})
+            raise Failed(f"dana: reached her own server as {host}")
+        except Failed as e:
+            check(": 502 " in str(e) and "unreachable" in str(e), f"dana: {host} cannot be reached")
+
     say("pairing: alex invites, dana accepts, both bind the other")
     inv = alex.local.call("POST", "/v1/invite", {"approval": alex.approval("peer.invite", "pr_dana", {"person": "pr_dana"})})
     check(inv["payload"]["endpoint"] == "https://fed.alex.test/federation/v1" and inv["payload"]["fp"] == alex.fp,
@@ -463,7 +478,10 @@ def scenario(stack: Stack) -> None:
         check(f"fed.{other.name}.test" in tunnels and set(tunnels) == {f"fed.{other.name}.test"},
               f"{s.name}: reached {other.name}, and only {other.name}, through its own desk-egress ({len(tunnels)} tunnels)")
         refused = re.findall(r"^cx-egress: (?:\d{3} .*|closed .*)$", egress, re.M)
-        check(not refused, f"{s.name}'s desk-egress refused nothing" + (f": {refused[:3]}" if refused else ""))
+        want = ["cx-egress: 403 private address"] * (len(own_names) if s is dana else 0)
+        check(refused == want, f"{s.name}'s desk-egress refused {len(want) or 'nothing'}"
+                               + (", the ways to her own server" if want else "")
+                               + (f": {refused[:4]}" if refused != want else ""))
 
     say("alex's real desk-core beside his real federation: the module on, then off")
     stack.desk_core("peers")

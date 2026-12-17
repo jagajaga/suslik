@@ -76,11 +76,13 @@ x-egress: &egress
   environment:
     PYTHONUNBUFFERED: "1"
     PYTHONDONTWRITEBYTECODE: "1"
-  command: ["python3", "-I", "tests/federation-e2e/desk_egress.py", "--upstream", "caddy:443",
-            "--peer", "fed.alex.test", "--peer", "fed.dana.test", "--",
-            "--listen", "0.0.0.0:3128", "--static", "--stack-net", "10.213.7", "--heartbeat", "/tmp/heartbeat",
-            "--bearer", "federation", "/keys/desk-egress-federation/bearer", "--allow", "federation", "*",
-            "--max-tunnels", "federation", "64"]
+  # each side's `command` adds its own public name, refused as the stack refuses this server's names. other.dana.test
+  # is a second name of dana's server, which nobody told her desk-egress about
+  entrypoint: ["python3", "-I", "tests/federation-e2e/desk_egress.py", "--upstream", "caddy:443",
+               "--server", "fed.alex.test", "--server", "fed.dana.test,other.dana.test", "--",
+               "--listen", "0.0.0.0:3128", "--static", "--stack-net", "10.213.7", "--heartbeat", "/tmp/heartbeat",
+               "--bearer", "federation", "/keys/desk-egress-federation/bearer", "--allow", "federation", "*",
+               "--max-tunnels", "federation", "64"]
   tmpfs: ["/tmp:size=1m"]
   healthcheck:
     test: ["CMD", "python3", "stack/cxegress/proxy.py", "--check", "/tmp/heartbeat"]
@@ -182,6 +184,7 @@ services:
   alex-egress:
     <<: *egress
     container_name: "fede2e-alex-egress-${E2E_RUN:?}"
+    command: ["--refuse-name", "fed.alex.test"]
     volumes:
       - *egress-proxy
       - *egress-domains
@@ -196,6 +199,7 @@ services:
   dana-egress:
     <<: *egress
     container_name: "fede2e-dana-egress-${E2E_RUN:?}"
+    command: ["--refuse-name", "fed.dana.test"]
     volumes:
       - *egress-proxy
       - *egress-domains
