@@ -318,6 +318,30 @@ def _registered(front: Front):
     front.release_store()
 
 
+def test_a_device_confirmed_from_one_envelope_shows_its_code_before_the_gate_reads_the_chain(front):
+    """Both apps sign asker.pending and asker.nonce together. desk-core appends both and sends desk-gate the nonce's
+    leaf, which it stores and serves the new device at once, not only when it next reads the askers chain."""
+    front.owner_setup()
+    pub = front.register()
+    front.gate_round()
+    k, sha = front.kit, P.hx(P.unb64u(pub))
+    n = k.owner.state().versions[("askers", ASKER)]
+    body, nonce = {"asker": ASKER, "cred_sha256": sha}, P.b64u(os.urandom(8))
+    signed = k.owner.sign("asker.pending", [
+        k.owner.change("askers", "asker.pending", ASKER, body, base_version=n),
+        k.owner.change("askers", "asker.nonce", ASKER, {**body, "nonce": nonce, "ts": front.now_ms - 10},
+                       base_version=n + 1)], ts=front.now_ms)
+    s, out = k.call("POST", f"/v1/askers/{ASKER}/nonce", signed)
+    assert s == 200, out
+    front.gate.poll_outbound(wait_s=0)
+    assert front.gate.store.one("SELECT asker FROM nonces WHERE cred=?", (sha,)) == (ASKER,), "not relayed"
+    s, doc, _ = front.http("GET", "/v1/nonce", cookie=front.cookie)
+    assert s == 200 and nonce in json.dumps(doc), doc
+    s, out = k.call("POST", f"/v1/askers/{ASKER}/confirm", k.signed([("askers", "asker.confirm", ASKER, body)],
+                                                                    ts=front.now_ms))
+    assert s == 200 and front.desk.view().device_state(ASKER, sha) == "confirmed", out
+
+
 def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     _registered(front)
     t0 = front.now_ms

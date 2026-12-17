@@ -64,7 +64,9 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   `index`; bit *i* of `index` says whether the sibling at level *i* is on the left.
 - **Leaf types** (closed). Every leaf carries `t` and a 128-bit `salt`.
   - `change`: `{t, salt, chain, op, obj, base_version, body}`. It becomes a record of `chain` (§4). `base_version`
-    is the number of earlier records with the same `(chain, obj)`; a stale one is refused.
+    is the number of earlier records with the same `(chain, obj)`, counting those the envelope's own earlier leaves
+    make; a stale one is refused, and with it the envelope. desk-core takes no second change of one object in an
+    envelope of the `approvers` chain, nor beside a decision.
   - `decision.page`: `{t, salt, ask, ask_sha256, body_sha256, to, heads_approvers}`. This is the only leaf the
     asker page receives. `ask` is the ask id, so the signed answer is bound to its ask: the page leaf, the sender
     leaf and the outbound item name the same one, or the answer is refused.

@@ -2292,3 +2292,144 @@ def test_an_automatic_answers_summary_row_carries_the_owners_preview(kit):
     kit.cosign()
     (row,) = opened_summary(kit)["sent"]
     assert (row["ask"], row["body"], row["preview"]) == (a, card["body"]["text"], card["body"]["preview"])
+
+
+# -- two changes of one object in one envelope: each names the version the one before it makes
+
+def _new_device(kit) -> str:
+    import assertion as AS
+    import proto as P
+    pub = P.pub_of(P.new_key())
+    s, out = kit.call("POST", "/v1/inbound", {"type": "register", "asker": kit.asker, "cred": "bmV3", "cred_pub": pub},
+                      router=kit.gate)
+    assert s == 200, out
+    return AS.cred_sha256(pub)
+
+
+def _pending_and_nonce(kit, sha, versions=(0, 1), ops=("asker.pending", "asker.nonce"), **kw):
+    """What both apps sign to confirm a device: asker.pending and asker.nonce in one envelope, each at the asker's
+    version plus `versions`."""
+    import proto as P
+    n = kit.owner.state().versions.get(("askers", kit.asker), 0)
+    body = {"asker": kit.asker, "cred_sha256": sha}
+    nonce = {**body, "nonce": P.b64u(os.urandom(8)), "ts": kit.clock() - 10}
+    leaves = [kit.owner.change("askers", op, kit.asker, nonce if op == "asker.nonce" else body, base_version=n + d)
+              for op, d in zip(ops, versions)]
+    return kit.owner.sign(ops[0], leaves, ts=kit.clock(), **kw)
+
+
+def _files(kit) -> list:
+    return sorted(str(p) for p in Path(kit.dir, "log").rglob("*.cbor"))
+
+
+def _relayed(kit) -> list:
+    return [json.loads(r["item"]) for r in kit.desk.db.q("SELECT item FROM outbound ORDER BY cursor")
+            if json.loads(r["item"])["type"] in ("nonce", "narrow")]
+
+
+def test_a_device_is_confirmed_from_pending_and_nonce_in_one_envelope(kit):
+    """Both leaves are appended, in order; desk-gate is sent the nonce's leaf alone, the only one it relays; and the
+    same envelope again, its 200 lost on the way, is refused whole and writes nothing."""
+    kit.setup_person()
+    sha = _new_device(kit)
+    signed, before = _pending_and_nonce(kit, sha), len(_relayed(kit))
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/nonce", json.loads(json.dumps(signed)))
+    assert s == 200 and [r["chain"] for r in out["applied"]["records"]] == ["askers", "askers"], out
+    assert [r.op for r in kit.desk.state().records["askers"][-2:]] == ["asker.pending", "asker.nonce"]
+    assert kit.desk.view().device_state(kit.asker, sha) == "nonce_sent"
+    (item,) = _relayed(kit)[before:]
+    assert item == {"type": "nonce", "signed": {**{k: signed[k] for k in ("env", "sig")}, "leaves": signed["leaves"][1:]}}
+    files = _files(kit)
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/nonce", signed)
+    assert (s, out["code"]) == (409, "stale") and _files(kit) == files and len(_relayed(kit)) == before + 1
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/confirm", kit.signed([
+        ("askers", "asker.confirm", kit.asker, {"asker": kit.asker, "cred_sha256": sha})]))
+    assert s == 200 and kit.desk.view().device_state(kit.asker, sha) == "confirmed", out
+
+
+@pytest.mark.parametrize("versions, reverse", [((-1, 0), False), ((0, 2), False), ((0, 0), False), ((1, 1), False),
+                                               ((0, 1), True), ((1, 0), False)],
+                         ids=["stale_first", "gap", "same_twice", "first_ahead", "wrong_order", "versions_swapped"])
+def test_an_envelope_with_one_wrong_version_is_refused_whole(kit, versions, reverse):
+    kit.setup_person()
+    signed = _pending_and_nonce(kit, _new_device(kit), versions)
+    if reverse:
+        signed = {**signed, "leaves": signed["leaves"][::-1]}
+    files, sent = _files(kit), len(_relayed(kit))
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/nonce", signed)
+    assert (s, out["code"]) == (409, "stale"), out
+    n = kit.owner.state().versions[("askers", kit.asker)]
+    assert out["versions"] == {f"askers:{kit.asker}": n}                 # what the chain holds, to sign again at
+    assert _files(kit) == files and len(_relayed(kit)) == sent
+
+
+def test_every_standing_stop_is_lifted_in_one_envelope_and_desk_gate_hears_only_what_it_takes(kit):
+    """Two lift.stop leaves of one object go in together. Beside another change, a stop.all still reaches desk-gate,
+    alone: it refuses an envelope that shows it a leaf it does not take."""
+    kit.setup_person()
+    n = kit.owner.state().versions.get(("release", "stop"), 0)
+    tone = kit.owner.change("changes", "settings.set", "settings:tone", {"key": "tone", "value": "warm"})
+    stops = [kit.owner.change("release", "stop.all", "stop", {"on": True}, base_version=n + d) for d in (0, 1)]
+    signed = kit.owner.sign("settings.set", [tone, *stops], ts=kit.clock())
+    s, out = kit.call("POST", "/v1/circles/changes", signed)
+    assert s == 200, out
+    assert _relayed(kit)[-1]["signed"]["leaves"] == signed["leaves"][1:]
+    standing = [h for h, on in kit.desk.view().stops.items() if on]
+    assert len(standing) == 2
+    sent = len(_relayed(kit))
+    lifts = [kit.owner.change("release", "lift.stop", "stop", {"stop": h}, base_version=n + 2 + d)
+             for d, h in enumerate(standing)]
+    s, out = kit.call("POST", "/v1/circles/changes", kit.owner.sign("lift.stop", lifts, ts=kit.clock()))
+    assert s == 200 and not kit.desk.view().stopped and len(_relayed(kit)) == sent, out
+
+
+@pytest.mark.parametrize("order, off", [((False, True), False), ((True, False), True)], ids=["off_on", "on_off"])
+def test_desk_gate_hears_of_a_switch_only_as_the_envelope_leaves_it(kit, order, off):
+    kit.setup_person()
+    kit.desk.auto_answers = True
+    obj = f"auto:{kit.circle}:availability"
+    leaves = [kit.owner.change("release", "auto_switch.set", obj,
+                               {"circle": kit.circle, "intent": "availability", "on": on}, base_version=d)
+              for d, on in enumerate(order)]
+    signed, sent = kit.owner.sign("auto_switch.set", leaves, ts=kit.clock()), len(_relayed(kit))
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", signed)
+    assert s == 200, out
+    assert [i["signed"]["leaves"] for i in _relayed(kit)[sent:]] == ([signed["leaves"][1:]] if off else [])
+
+
+def test_a_second_approvers_change_of_one_object_in_an_envelope_is_refused(kit):
+    """The approvers rules are judged at the state before the envelope, so a second change of the same approver, which
+    in order each rule would judge after the first, is never taken with it."""
+    import proto as P
+    kit.setup_person()
+    pub = P.pub_of(P.new_key())
+    body = {"key": P.key_id(pub), "pub": pub, "kind": "hardware"}
+    obj = f"approver:{body['key']}"
+    add = kit.owner.change("approvers", "approver.add", obj, body)
+    for d in (0, 1):
+        again = {**add, "salt": P.salt(), "base_version": d}
+        files = _files(kit)
+        s, out = kit.call("POST", "/v1/approvers", kit.owner.sign("approver.add", [add, again], ts=kit.clock()))
+        assert (s, out["code"]) == (409, "stale") and _files(kit) == files, out
+    s, out = kit.call("POST", "/v1/approvers", kit.owner.sign("approver.add", [add], ts=kit.clock()))
+    assert s == 200, out                                                   # alone it is taken
+
+
+def test_a_decisions_envelope_takes_one_change_of_an_object(kit):
+    """A decision reads one change of a kind beside it, so a second one of the same object, which the chain would take
+    as the newest, is refused."""
+    import core_ops as OPS
+    import proto as P
+    from fdhttp import HttpError
+    kit.setup_person()
+    ask = "ak_" + "A" * 16
+    sub = kit.owner.change("release", "parse.substitute", f"parse:{ask}", {"ask": ask})
+    again = {**sub, "salt": P.salt(), "base_version": 1}
+
+    def verify(*leaves):
+        return kit.desk.verify_envelope(kit.owner.sign(P.DECIDE_ONE, list(leaves), ts=kit.clock()),
+                                        OPS.DECISION_CHANGES, decision=True)
+    assert len(verify(sub)["changes"]) == 1
+    with pytest.raises(HttpError) as e:
+        verify(sub, again)
+    assert (e.value.status, e.value.code) == (409, "stale")

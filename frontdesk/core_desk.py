@@ -228,6 +228,7 @@ class Desk:
         if not narrow and (st.suspended(env["key"]) or st.suspended(env["key"], ap)):
             raise HttpError(403, "suspended", "this device's revocation is pending: it only narrows")
         out = {"changes": [], "texts": [], "pages": [], "senders": [], "signer": env["key"], "items": []}
+        before: dict = {}                 # (chain, obj) -> how many records this envelope's earlier leaves will add
         for item in leaves:
             if not isinstance(item, dict) or set(item) != {"leaf", "index", "path"}:
                 raise HttpError(400, "bad_leaf", "a leaf is {leaf, index, path}")
@@ -241,8 +242,13 @@ class Desk:
                     raise HttpError(400, "bad_leaf", "a change leaf")
                 if leaf["op"] not in ops or not OPS.obj_ok(leaf):
                     raise HttpError(400, "op_not_here", f"{leaf.get('op')} does not belong on this route")
-                cur = st.versions.get((leaf["chain"], leaf["obj"]), 0)
-                if leaf["base_version"] != cur:
+                # the leaves are appended in their order, so one for an object an earlier leaf here changes names the
+                # version that leaf makes (asker.pending, then asker.nonce). Not on the approvers chain, whose rules
+                # below are judged at the state before the envelope, nor beside a decision, which reads one change of
+                # a kind: there a second change of an object stays stale
+                vk = (leaf["chain"], leaf["obj"])
+                cur = st.versions.get(vk, 0)
+                if leaf["base_version"] != cur + before.get(vk, 0):
                     raise HttpError(409, "stale", "replay the logs and sign again",
                                     versions={f"{leaf['chain']}:{leaf['obj']}": cur})
                 if leaf["chain"] == "approvers":
@@ -252,6 +258,8 @@ class Desk:
                         raise self._approver_refused(e, st) from e
                 if leaf["op"] == "heads.accept":
                     self._heads_accept_ok(env, leaf["body"], st, leaves)
+                if not decision and leaf["chain"] != "approvers" and leaf["op"] not in OPS.NEVER_APPENDED:
+                    before[vk] = before.get(vk, 0) + 1
                 out["changes"].append(item)
             elif t == "text":
                 if set(leaf) != {"t", "salt", "sha256"} or env["op"] not in text_ops:

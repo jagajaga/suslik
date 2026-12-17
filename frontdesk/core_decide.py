@@ -1018,10 +1018,13 @@ def outbound_after(desk: Desk, cursor: int, limit: int = 100) -> dict:
     return {"items": items, "cursor": last}
 
 
-def queue_signed_for_gate(desk: Desk, signed: dict, kind: str = "narrow") -> None:
-    """Narrowings and the confirmation nonce go to desk-gate too (it relays the nonce to the page, §9.1)."""
-    desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": kind, "signed": _strip(signed)}),
-              desk.clock())
+def queue_signed_for_gate(desk: Desk, signed: dict, kind: str = "narrow", leaves: list | None = None) -> None:
+    """Narrowings and the confirmation nonce go to desk-gate too (it relays the nonce to the page, §9.1). `leaves`:
+    those it takes, each with its own path; it refuses an envelope that shows it any other."""
+    sent = {**_strip(signed), **({"leaves": leaves} if leaves is not None else {})}
+    if sent["leaves"]:
+        desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": kind, "signed": sent}),
+                  desk.clock())
 
 
 # ------------------------------------------------------------------------------------------------ the digest

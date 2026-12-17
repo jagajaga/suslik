@@ -356,8 +356,8 @@ def owner_router(desk: Desk) -> Router:
             if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:
                 raise HttpError(422, "not_template", "only template intents answer automatically")
         out = desk.apply(b, checked)
-        if any(not i["leaf"]["body"].get("on") for i in checked["changes"]):
-            D.queue_signed_for_gate(desk, b)
+        last = {i["leaf"]["obj"]: i for i in checked["changes"]}            # a switch off, then on again, is on
+        D.queue_signed_for_gate(desk, b, leaves=[i for i in last.values() if not i["leaf"]["body"].get("on")])
         return 200, {"applied": out}
     add("PUT", "/v1/trust-circles/:id/auto", auto_put)
 
@@ -440,8 +440,8 @@ def owner_router(desk: Desk) -> Router:
                 if len(P.unb64u(body.get("nonce") or "")) != 8:
                     raise HttpError(400, "bad_leaf", "the nonce is 64 bits")
         out = desk.apply(b, checked)
-        if any(i["leaf"]["op"] == "asker.nonce" for i in checked["changes"]):
-            D.queue_signed_for_gate(desk, b, kind="nonce")
+        D.queue_signed_for_gate(desk, b, kind="nonce",
+                                leaves=[i for i in checked["changes"] if i["leaf"]["op"] == "asker.nonce"])
         return 200, {"applied": out}
     add("POST", "/v1/askers/:id/nonce", nonce)
 
@@ -510,8 +510,8 @@ def owner_router(desk: Desk) -> Router:
                 # desk-gate draws when an answer leaves and never sees this setting: it would promise what isn't so
                 raise HttpError(409, "delivery_unavailable", words(_lang(desk))["delivery.nowUnavailable"])
         out = desk.apply(b, checked)
-        if any(i["leaf"]["op"] in ("stop.all", "heads.min") for i in checked["changes"]):
-            D.queue_signed_for_gate(desk, b)
+        D.queue_signed_for_gate(desk, b, leaves=[i for i in checked["changes"]
+                                                 if i["leaf"]["op"] in ("stop.all", "heads.min")])
         return 200, {"applied": out}
     add("POST", "/v1/circles/changes", changes)
 
