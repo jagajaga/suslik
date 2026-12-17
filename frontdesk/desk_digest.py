@@ -5,7 +5,8 @@ relays them without reading them and cannot seal a question of its own.
 
     obj       = {v, k: "digest", id, kind, seq, sealed_sha256}          signed, kind "digest"
     plaintext = {v, kind, text, detail, answers: [{id, label, change: {chain, op, obj, body}}]}, and for "seen"
-                lines: [{item: [event id, updated, event_sha], text}], one per signed item, in the same order
+                entries: [{item, kind, label, date, time, title}], one per signed item, in the same order;
+                for "calendar" name: the calendar's own
     sealed    = seal(newest effective audit_pub, "digest", dCBOR(plaintext))
     file      = digest/<horizon | export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), and head.cbor beside them
 
@@ -17,8 +18,10 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import unicodedata
 from zoneinfo import ZoneInfo
 
+import canonical as C
 import chains as CH
 import compkey
 import proto as P
@@ -27,7 +30,21 @@ import render as R
 import sender as S
 
 MAX_SEEN = 200
+MAX_TITLE = 200
 KINDS = ("calendar", "trip", "event", "seen", "lapsed")   # no builder makes "trip" or "event" questions yet: known gaps
+
+
+def plain(text) -> str:
+    """A name or title from outside (anyone can send the owner an invitation), as one line that shows what it has: no
+    line breaks, controls, hidden or direction-changing characters, and at most MAX_TITLE characters."""
+    out = []
+    for c in str(text or ""):
+        if c.isspace() or unicodedata.category(c) in ("Zl", "Zp", "Zs"):
+            out.append(" ")
+        elif unicodedata.category(c)[0] != "C" and not C._is("default_ignorable", ord(c)) and c != "\u2800":
+            out.append(c)
+    s = " ".join("".join(out).split())
+    return s if len(s) <= MAX_TITLE else s[:MAX_TITLE - 1].rstrip() + "…"
 
 
 def question(kind: str, text: str, detail: str, answers: list, **more) -> dict:
@@ -97,9 +114,10 @@ def horizon_questions(st: CH.State, circles_dir: str, cals: list, events: list, 
             continue
         answers = [answer(cls, t(f"digest.{cls}"), "changes", "calendar.classify", f"calendar:{h}",
                           {"calendar": h, "class": cls}) for cls in ("mine", "shared", "not_mine")]
-        qs.append(question("calendar", t("digest.calendar", name=str(c.get("name") or "")),
-                           t("digest.calendar_detail", account=str(c.get("account") or ""),
-                             events=ahead.get(c["id"], 0)), answers))
+        name = plain(c.get("name"))
+        qs.append(question("calendar", t("digest.calendar", name=name),
+                           t("digest.calendar_detail", account=plain(c.get("account")),
+                             events=ahead.get(c["id"], 0)), answers, name=name))
     try:
         tz = ZoneInfo((ch.get("home") or {}).get("tz") or "UTC")
     except Exception:                                    # an unknown zone: show UTC
@@ -111,23 +129,23 @@ def horizon_questions(st: CH.State, circles_dir: str, cals: list, events: list, 
             continue
         unseen.append(e)
 
-    pack = R._T(t.lang, None)                   # never the owner's wording: an edit could blank or split a signed line
+    pack = R._T(t.lang, None)                   # never the owner's wording: an edit could blank or split a signed row
+    # "Seen all" signs exactly the rows shown (§7.4, §8.2): each signed item is made with its own entry, never apart
+    shown = []                                  # (start, event id, entry)
 
-    def line(key: str, v: dict, **kw) -> str:
+    def show(kind: str, item: list, v: dict, title: str | None) -> None:
         try:
             d = dt.datetime.fromtimestamp(DS._ms(v["start"], bool(v.get("all_day")), tz) / 1000, tz)
-            when = pack("digest.allday") if v.get("all_day") else f"{d.hour:02d}:{d.minute:02d}"
-            date = pack.date(d.date())
         except (KeyError, ValueError, TypeError):
-            when, date = "", ""
-        return pack(key, date=date, when=when, **kw)
+            return                              # no date to show: never signed for, so never counted either
+        shown.append((str(v["start"]), item[0], {
+            "item": item, "kind": kind, "label": pack(f"digest.{kind}"), "date": pack.date(d.date()),
+            "time": pack("digest.allday") if v.get("all_day") else f"{d.hour:02d}:{d.minute:02d}", "title": title}))
 
-    # "Seen all" signs exactly the list shown (§7.4): each signed item is made with its own line, never apart from it
-    shown = []                                  # (start, event id, its signed item, its line)
     for e in unseen:
-        title = " ".join(str(e.get("summary") or "").split())       # one line each: a title's line break adds none
-        shown.append((str(e.get("start")), str(e.get("id")), [str(e.get("id")), str(e.get("updated")), DS.event_sha(e)],
-                      line("digest.seen_line", e, title=title or pack("digest.untitled"))))
+        eid = str(e.get("id"))
+        show("changed" if ch["seen"].get(eid) else "new", [eid, str(e.get("updated")), DS.event_sha(e)], e,
+             plain(e.get("summary")) or pack("digest.untitled"))
     seen_ids = {str(e.get("id")) for e in events}
     versions = ch.get("versions") or {}
     for eid, vs in sorted(ch["seen"].items()):  # seen events that left the calendar and had not ended yet
@@ -139,15 +157,15 @@ def horizon_questions(st: CH.State, circles_dir: str, cals: list, events: list, 
                 continue
         except (KeyError, ValueError, TypeError):
             continue
-        # the versions store keeps times only, never a title: the line has the date and time he last saw it at
-        shown.append((str(v.get("start")), eid, [eid, "", ""], line("digest.removed_line", v)))
+        show("removed", [eid, "", ""], v, None)          # as he last saw it; the versions store keeps no titles
     if shown or not ch["seen_any"]:
         shown.sort(key=lambda x: x[:2])
-        part = shown[:MAX_SEEN]                 # the rest is asked once these are signed
-        qs.append(question("seen", t("digest.seen", count=len(shown)), "\n".join(x[3] for x in part),
-                           [answer("seen_all", t("digest.seen_all"), "changes", "calendar.seen", "seen",
-                                   {"items": [x[2] for x in part]})],
-                           lines=[{"item": x[2], "text": x[3]} for x in part]))
+        entries = [x[2] for x in shown[:MAX_SEEN]]       # the rest is asked once these are signed
+        qs.append(question("seen", t("digest.seen", count=len(shown)), "\n".join(
+            pack("digest.seen_line", date=x["date"], when=x["time"], title=x["title"] or f"({x['label']})")
+            for x in entries),
+            [answer("seen_all", t("digest.seen_all"), "changes", "calendar.seen", "seen",
+                    {"items": [x["item"] for x in entries]})], entries=entries))
     return publish(circles_dir, DS.NAME, "horizon", priv, st, qs, state_dir, now)
 
 

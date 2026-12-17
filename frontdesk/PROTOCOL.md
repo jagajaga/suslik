@@ -416,17 +416,31 @@ release objects:
   over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
   quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
   is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
-  - **What "Seen all" signs is what it shows.** A `seen` question's plaintext also has `lines` =
-    `[{item: [event id, updated, event_sha], text}]`: one entry per signed item, in the same order, `item` equal to it.
-    `text` is one line, from the pack and never the owner's wording: an event's date, time and title, or for a deletion
-    the date and time he last saw it at (the day signer keeps no titles) and that it was removed. `detail` is the
-    `text`s joined by line breaks, for an app older than `lines`.
+  - **What "Seen all" signs is what it shows.** A `seen` question's plaintext also has `entries`, one per signed item,
+    in the same order: `{item, kind, label, date, time, title}`.
+    - `item` is the signed `[event id, updated, event_sha]`, whole.
+    - `kind` is `new` (no version of it seen yet), `changed`, or `removed`, which is exactly an item `[event id, "", ""]`.
+    - `label` is the pack's word for the kind. `date` ("Tue 12 Jan") and `time` ("08:00", or the pack's "all day") are in
+      the owner's home zone; a removed event's are the ones he last saw.
+    - `title` is one line of at most 200 characters, with line breaks, controls, hidden and direction-changing
+      characters removed ("(no title)" if nothing is left), and null exactly for `removed`: the day signer keeps no
+      titles.
+    - All of these come from the pack, never the owner's wording.
+    - `detail` repeats the entries as lines, for an app older than `entries`. No other kind of question has `entries`.
+  - A `calendar` question's plaintext also has `name`, the calendar's name, cleaned as a title is (empty if nothing is
+    left, and then the app says so and does not sign). Only `calendar` has it.
   - The day signer asks about at most 200 items at a time, by date, and nothing past them is in `items`; the rest is
-    asked once these are signed. `text` (the question's) counts them all.
-  - **The app** shows every `lines[].text`, not `detail`, and signs only when the change is `calendar.seen` on `seen`
-    in `changes`, its body is exactly `{items}`, `items` and `lines` have the same length (at most 200), each
-    `lines[i].item` equals `items[i]`, and each `text` is non-empty and has no line break. Otherwise (a missing
-    `lines` included) it refuses. Both lists may be empty: the first "Seen all" of an empty calendar.
+    asked once these are signed. `text` (the question's) counts them all. An event with no readable date is neither
+    shown nor signed, and counts on no day.
+  - **The app** draws one row per entry, never `detail`, and signs only when all of this holds, and otherwise refuses (a
+    missing `entries` included):
+    - the change is `calendar.seen`, chain `changes`, obj `seen`, its body exactly `{items}`;
+    - `items` and `entries` have the same length, at most 200, and each `entries[i].item` equals `items[i]`;
+    - each `kind` is one of the three, `removed` exactly where `updated` and `event_sha` are both empty;
+    - `label`, `date` and `time` are non-empty, and so is `title` unless the kind is `removed`, when it is null;
+    - none of them has a line break, a control, or a hidden or direction-changing character.
+
+    Both lists may be empty: the first "Seen all" of an empty calendar.
   `event_sha` = `dhash({start, end, all_day, status, transparency, self_response, organizer_self, event_type,
   calendar_id})` of the horizon record (`frontdesk/daysign.py`).
 - **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least

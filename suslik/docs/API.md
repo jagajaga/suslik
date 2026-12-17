@@ -1012,7 +1012,14 @@ reads come from the cache).
   `wording.edited` marks one the owner changed, `wording.useDefault` drops his change. A template may use
   only the placeholders of its pack text (the cards ignore any other change): an app refuses one that names another
   with `wording.placeholders` ({list} being those it may use), or `wording.noPlaceholders` when its pack text has none.
-  `digest.seen_line` and `digest.removed_line` always keep the pack's text: they stand under a signature.
+  The digest's calendar rows always keep the pack's text: they stand under a signature.
+  Signing: `sign.cancelled` (he cancelled the prompt), `sign.keyGone` (the device's key no longer works),
+  `grant.unshown` (the app can't show an item it would sign, so it refuses), `grant.unnamed` (something in it has no
+  signed name), `name.unsigned` (beside such a name in a list), `leftOut` (over the parts that don't go out),
+  `withdrawQuote` (the button for a lapsed quote), `on` and `off`. A narrowing on its way (Stop all, a revoke, an undo):
+  `narrow.waiting` until a path has confirmed it, `narrow.server` and `narrow.page` once that path has, and
+  `narrow.no_page` with no asker address to send it to. `quotesAuto` is the policy row for its quotes_auto: with it
+  off, a card that quotes is always for review.
   Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
   `date.weekday_day` (the cards' form) and `date.range` (with its own dash and spacing), the same names and forms
@@ -1267,7 +1274,7 @@ GET /api/v1/asks/digest → {
   "questions": [{"id", "from": "day-signer" | "desk-export", "item": {"obj", "sig", "by"}, "sealed": "<base64url>"}],
   // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9; the app signs the `change`
   // leaf inside the opened question verbatim (calendar.classify, calendar.seen, trip.confirm), and "Seen all" only
-  // when every item it signs has its own entry in the question's `lines`, each shown (PROTOCOL.md §9)
+  // when every item it signs has its own entry in the question's `entries`, each shown (PROTOCOL.md §9)
   "marks": [{"obj", "sig", "by"}],
   "summary": null | AutoSummary }
 ```
