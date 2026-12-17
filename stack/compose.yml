@@ -1341,8 +1341,10 @@ services:
       start_period: 20s
 
   # desk-egress: stack/cxegress/proxy.py in its static mode. A bearer per client, each with its own hosts: desk-gate the
-  # push hosts of DESK_PUSH_HOSTS, desk-llm-proxy the provider's API host. After DNS, pinned; never a private, stack or
-  # own address. The scheduler image, with only the files the proxy imports mounted, as cx-egress.
+  # push hosts of DESK_PUSH_HOSTS, desk-llm-proxy the provider's API host, and federation (module federation; only while
+  # stack-init has made its bearer) any public host on 443, since peers are wherever they are, with a tunnel cap of its
+  # own. After DNS, pinned; never a private, stack or own address. The scheduler image, with only the files the proxy
+  # imports mounted, as cx-egress.
   desk-egress:
     <<: *hardening
     image: ${IMAGE_PREFIX:-mybot}/scheduler:${IMAGE_TAG:-latest}
@@ -1380,8 +1382,8 @@ services:
       desk-llm:
         ipv4_address: ${STACK_NET:-10.213.7}.253
       egress:
-    # It listens on its own two addresses only (desk-public for desk-gate, desk-llm for desk-llm-proxy), never on the
-    # egress network. Each setting becomes the --allow list of its client, split on spaces as desk-gate splits
+    # It listens on its own two addresses only (desk-public for desk-gate and federation, desk-llm for desk-llm-proxy),
+    # never on the egress network. Each setting becomes the --allow list of its client, split on spaces as desk-gate splits
     # DESK_PUSH_HOSTS (a comma stops both); `set -f`: a `*.` entry is never a shell glob. A client with no host is left
     # out (no notices: no push). This server's own public names become --refuse-name: their addresses, looked up again
     # every few minutes, are refused to every client, and until each has first answered every CONNECT is.

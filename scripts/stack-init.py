@@ -169,6 +169,8 @@ def public_caddyfile(values: dict[str, str], modules: frozenset = frozenset()) -
     if "federation" in modules and mode == "full":
         if fed_name and not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", fed_name):
             raise ValueError(f"FEDERATION_PUBLIC_NAME is not a host name (got {fed_name!r})")
+        if "circles" in on and fed_name == asker:       # two sites of one name: Caddy would not start at all
+            raise ValueError(f"FEDERATION_PUBLIC_NAME and ASKER_PUBLIC_NAME must be different names (both {asker!r})")
         # the main name (or its fallback) as the federation name too: the path on the main site, never a second
         # block for the same name
         fed = "site" if fed_name and fed_name not in (name.lower(), fallback.lower()) else "path"
@@ -776,7 +778,8 @@ def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     root = os.path.join(data_dir, "circles")
     subs = [(d, m) for d, m, _ in CIRCLES_DIRS] + [(f"keys/{c}", 0o700) for c in CIRCLES_COMPONENTS] \
         + [(f"pub/{c}", 0o755) for c in CIRCLES_COMPONENTS] + [(f"marks/{r}", 0o755) for r in CIRCLES_READERS] \
-        + [(f"keys/{b}", 0o750 if b in GROUP_READABLE_BEARERS else 0o700) for b in CIRCLES_BEARERS]
+        + [(f"keys/{b}", 0o750 if b in GROUP_READABLE_BEARERS else 0o700) for b in CIRCLES_BEARERS] \
+        + [("keys/desk-egress-federation", 0o750)]      # desk-egress mounts it; empty until federation is on
     out = []
     for sub, mode in subs:
         path = os.path.join(root, sub)

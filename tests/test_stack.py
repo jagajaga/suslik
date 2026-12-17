@@ -1974,7 +1974,7 @@ DESK_MOUNT_SOURCES = {
                        "C/keys/desk-llm-proxy-desk-egress": RO, "C/marks/desk-llm-proxy": RW, "C/llm-proxy": RW},
     "desk-egress": {"./stack/cxegress/proxy.py": RO, "./selfadmin/domains.py": RO, "./connectors/engine": RO,
                     "./connectors/schema.json": RO, "C/keys/desk-gate-desk-egress": RO,
-                    "C/keys/desk-llm-proxy-desk-egress": RO},
+                    "C/keys/desk-llm-proxy-desk-egress": RO, "C/keys/desk-egress-federation": RO},
     "day-signer": {"C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO, "C/check-in/auto": RO,
                    "C/check-in/flags": RO, "C/pub": RO, "C/pub/day-signer": RW, "C/keys/day-signer": RW,
                    "C/marks/day-signer": RW, "C/days": RW, "C/days-head": RW, "C/digest/horizon": RW,
@@ -2360,8 +2360,8 @@ def test_the_four_desk_networks_sit_in_the_free_224_27_with_their_members():
         assert nets[name]["driver_opts"] == {"com.docker.network.bridge.inhibit_ipv4": "true"}, name
         assert "gateway" not in nets[name]["ipam"]["config"][0], name
     members = lambda net: {n for n, s in SERVICES.items() if net in (s.get("networks") or [])}  # noqa: E731
-    assert members("desk") == {"suslik-gateway", "desk-core"}
-    assert members("desk-public") == {"public-edge", "desk-gate", "desk-egress"}
+    assert members("desk") == {"suslik-gateway", "desk-core", "federation"}
+    assert members("desk-public") == {"public-edge", "desk-gate", "desk-egress", "federation"}
     assert members("desk-core") == {"desk-gate", "desk-core"}
     assert members("desk-llm") == {"desk-core", "desk-llm", "desk-llm-proxy", "desk-egress"}
 
@@ -2374,7 +2374,8 @@ def test_desk_egress_gives_each_client_its_own_bearer_and_hosts():
     assert f"--bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy {_egress_provider()};" in cmd
     assert "--bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS" in cmd
     assert eg["environment"]["DESK_PUSH_HOSTS"] == "${DESK_PUSH_HOSTS:-}"            # a setting, empty by default
-    assert sorted(_mounts("desk-egress"))[:2] == ["${DATA_DIR}/circles/keys/desk-gate-desk-egress:/bearers/desk-gate:ro",
+    assert sorted(_mounts("desk-egress"))[:3] == ["${DATA_DIR}/circles/keys/desk-egress-federation:/bearers/federation:ro",
+                                                  "${DATA_DIR}/circles/keys/desk-gate-desk-egress:/bearers/desk-gate:ro",
                                                   "${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro"]
 
 
@@ -2775,7 +2776,8 @@ def test_the_gateway_s_bearer_under_its_old_name_is_removed_once_renamed(tmp_pat
     assert not os.path.lexists(old) and (outside / "keep").read_text() == "x"
     # and nothing else under keys/ goes
     assert sorted(p.name for p in keys.iterdir()) == sorted(
-        {*init.CIRCLES_BEARERS, *(c for c in init.CIRCLES_COMPONENTS)})
+        {*init.CIRCLES_BEARERS, *(c for c in init.CIRCLES_COMPONENTS), "desk-egress-federation"})
+    assert not list((keys / "desk-egress-federation").iterdir())      # federation's client exists only with its bearer
 
 
 def _circles_excludes():
@@ -2978,21 +2980,24 @@ def test_federation_is_on_desk_and_desk_public_only_and_binds_each_listener_to_i
 
 def test_desk_egress_is_the_only_new_service_on_egress_and_serves_federation_only_with_its_bearer():
     egr = SERVICES["desk-egress"]
-    assert egr["profiles"] == ["circles"] and set(egr["networks"]) == {"desk-public", "egress"}
+    assert egr["profiles"] == ["circles"] and set(egr["networks"]) == {"desk-public", "desk-llm", "egress"}
     cmd = egr["command"][-1]
     assert "--static" in cmd and "--control" not in cmd
-    assert "if [ -s /keys/desk-egress-federation/bearer ]; then" in cmd and "--allow federation \"*\"" in cmd
+    assert "if [ -s /bearers/federation/bearer ]; then" in cmd and "--allow federation \"*\"" in cmd
     for name in ("federation", "fed-signer"):
         assert "egress" not in SERVICES[name].get("networks", [])
 
 
 def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_path):
     """The compose command, run by sh up to its exec, gives argv the merged proxy takes: federation with its bearer,
-    any public host, and a tunnel cap of its own; with no bearer file, no federation client at all."""
+    any public host, and a tunnel cap of its own, beside desk-llm-proxy; with no bearer file, no federation client."""
     import subprocess
     import sys
     cmd = SERVICES["desk-egress"]["command"][-1].replace("$$", "$")
-    cmd = cmd.replace("/keys/desk-egress-federation", str(tmp_path / "keys"))
+    cmd = cmd.replace("/bearers/federation/", str(tmp_path / "keys") + "/")
+    cmd = cmd.replace("/bearers/desk-llm-proxy/", str(tmp_path / "llm") + "/")
+    (tmp_path / "llm").mkdir()
+    (tmp_path / "llm" / "bearer").write_text("l" * 48)
     cmd = cmd.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
     cmd = cmd.replace("${STACK_NET:-10.213.7}", "10.213.7")
     sys.path.insert(0, os.path.join(ROOT, "stack", "cxegress"))
@@ -3003,7 +3008,7 @@ def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_pa
                              env={"PATH": os.environ["PATH"], "CX_EGRESS_REFUSE": ""}).stdout
         return proxy.parse_args(out.splitlines())
 
-    assert argv().bearer == [] and argv().max_tunnels == []
+    assert [n for n, _ in argv().bearer] == ["desk-llm-proxy"] and argv().max_tunnels == []
     (tmp_path / "keys").mkdir()
     (tmp_path / "keys" / "bearer").write_text("b" * 48)
     args = argv()
@@ -3011,7 +3016,8 @@ def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_pa
     caps = {name: int(n) for name, n in args.max_tunnels}
     assert set(caps) == {"federation"}
     p = proxy.StaticProxy(proxy.static_clients(args.bearer, args.allow), args.stack_net, max_tunnels=caps)
-    assert set(p._bearers) == {"federation"} and p._grants["federation"].max_tunnels == caps["federation"]
+    assert set(p._bearers) == {"desk-llm-proxy", "federation"}
+    assert p._grants["federation"].max_tunnels == caps["federation"]
 
 
 def test_federation_dirs_and_bearers_are_made_once_with_the_module_on(tmp_path, monkeypatch):
@@ -3069,6 +3075,13 @@ def test_federation_gets_its_own_name_or_a_path_and_only_json_without_script():
     same = render({"suslik", "federation"}, FEDERATION_PUBLIC_NAME="203-0-113-7.sslip.io")
     assert same.count("203-0-113-7.sslip.io {") == 1 and "handle /federation/v1/*" in same
     assert same == render({"suslik", "federation"})
+    # beside the asker host: each name its own site; one name for both is refused (Caddy would not start)
+    three = render({"suslik", "circles", "federation"}, FEDERATION_PUBLIC_NAME="fed.alex.example",
+                   ASKER_PUBLIC_NAME="ask.alex.example").splitlines()
+    assert all(three.count(f"{n} {{") == 1 for n in ("203-0-113-7.sslip.io", "fed.alex.example", "ask.alex.example"))
+    with pytest.raises(ValueError):
+        render({"suslik", "circles", "federation"}, FEDERATION_PUBLIC_NAME="ask.alex.example",
+               ASKER_PUBLIC_NAME="ask.alex.example")
     # the setup page's own render passes no modules
     assert "public_caddyfile(values)" in open(os.path.join(ROOT, "scripts", "setup_boot.py"), encoding="utf-8").read()
 
