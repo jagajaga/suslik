@@ -13,7 +13,8 @@ COPIED = ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/
           "tests/extension_guards.py")
 # where a mutant file's paths start; desk-egress names no file: its mutants are all in the proxy
 ROOTS = {"test_contours_mutants": ROOT / "graph-tools", "test_keyring_mutants": ROOT, "test_sealed_copy_mutants": ROOT,
-         "test_extension_shrink_mutants": ROOT}
+         "test_extension_shrink_mutants": ROOT,
+         "test_sealed_units_mutants": ROOT}
 FIXED = {"test_desk_egress_mutants": ROOT / "stack" / "cxegress" / "proxy.py"}
 
 
