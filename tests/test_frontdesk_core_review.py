@@ -2969,12 +2969,12 @@ def test_a_second_approvers_change_of_one_object_in_an_envelope_is_refused(kit):
     body = {"key": P.key_id(pub), "pub": pub, "kind": "hardware"}
     obj = f"approver:{body['key']}"
     add = kit.owner.change("approvers", "approver.add", obj, body)
-    for d in (0, 1):
+    for d, refusal in ((0, (400, "bad_leaf")), (1, (409, "stale"))):        # one approvers change at a time
         again = {**add, "salt": P.salt(), "base_version": d}
         files = _files(kit)
         s, out = kit.call("POST", "/v1/approvers", kit.owner.sign("approver.add", [add, again], ts=kit.clock()))
-        assert (s, out["code"]) == (409, "stale") and _files(kit) == files, out
-    s, out = kit.call("POST", "/v1/approvers", kit.owner.sign("approver.add", [add], ts=kit.clock()))
+        assert (s, out["code"]) == refusal and _files(kit) == files, out
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([("approvers", "approver.add", obj, body)]))
     assert s == 200, out                                                   # alone it is taken
 
 
