@@ -320,8 +320,8 @@ def test_every_reload_goes_through_the_pass():
 class _Refresh:
     """refresh_graph with the machine stood in for: `fail` says which step of the load fails, if any."""
 
-    def __init__(self, monkeypatch, tmp_path, fail=None):
-        self.data, self.calls, self.fail = tmp_path / "data", [], fail
+    def __init__(self, monkeypatch, tmp_path, fail=None, stuck=False):
+        self.data, self.calls, self.fail, self.logs = tmp_path / "data", [], fail, []
         self.index = self.data / "memgraph" / "data" / "text_indices"
         self.index.mkdir(parents=True)
         (self.index / "segment").write_text("every text of the last load")
@@ -331,15 +331,21 @@ class _Refresh:
                          "settings_problems": lambda s: [], "live_call": lambda p: False,
                          "snapshot_entries": lambda d: snap, "snapshot_problem": lambda a, b, now: None,
                          "newest_snapshot": lambda entries: entries[-1],
-                         "dir_size": lambda d: 0, "disk_problem": lambda *a: None, "memory_problem": lambda *a: None,
+                         "dir_size": lambda d: 0, "disk_problem": lambda *a: None,
+                         "memory_problem": lambda *a: "too little memory" if self.fail == "memory" else None,
                          "stack": self.stack, "wait_healthy": lambda s, t: self.fail != "healthy",
                          "graph_nodes": lambda: 0 if self.fail == "nodes" else 5, "snapshot_files_open": list,
                          "serve_after_load": lambda: "the pass failed" if self.fail == "pass" else None,
-                         "container": lambda s: s, "log": lambda m: None}.items():
+                         "container": lambda s: s, "log": self.logs.append}.items():
             monkeypatch.setattr(exp, name, fn)
         monkeypatch.setattr(exp.time, "sleep", lambda s: None)
         monkeypatch.setattr(exp.shutil, "disk_usage", lambda p: type("Usage", (), {"free": 100 * GB})())
         monkeypatch.setattr(exp.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "/", ""))
+        if stuck:                                    # a file it may not delete (another owner, a read-only mount)
+            def rmtree(path, ignore_errors=False):
+                if not ignore_errors:
+                    raise PermissionError(13, "Permission denied", os.path.join(path, "segment"))
+            monkeypatch.setattr(exp.shutil, "rmtree", rmtree)
 
     def stack(self, *args, check=True, capture=False):
         self.calls.append((args, self.index.exists()))
@@ -362,3 +368,53 @@ def test_a_failed_load_leaves_no_text_index_behind(monkeypatch, tmp_path, step):
     assert exp.refresh_graph(None, False) == 1
     assert not r.index.exists()
     assert r.calls[-1][0] == ("stop", "graph-tools", "memgraph")          # stopped first: nothing writes them again
+
+
+def test_a_refresh_skipped_for_memory_leaves_no_text_index_behind(monkeypatch, tmp_path):
+    """Its Memgraph stays stopped until the next refresh, maybe a day: so do the last load's texts not stay."""
+    r = _Refresh(monkeypatch, tmp_path, fail="memory")
+    assert exp.refresh_graph(None, False) == 2
+    assert not r.index.exists() and not any(args[:1] == ("up",) for args, _ in r.calls)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes what a read-only directory holds")
+def test_what_can_be_deleted_is_deleted_past_what_cannot(tmp_path):
+    for locked in "abcde":            # each in turn: the order a delete takes them in depends on the Python version
+        data = tmp_path / locked
+        where = data / "memgraph" / "data" / "text_indices"
+        for name in "abcde":
+            (where / name).mkdir(parents=True)
+            (where / name / "segment").write_text("texts")
+        (where / locked).chmod(0o555)
+        try:
+            why = exp.discard_text_indexes(str(data))
+            assert "could not be deleted" in (why or "") and os.listdir(where) == [locked], (locked, why)
+        finally:
+            (where / locked).chmod(0o755)
+
+
+def test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load(monkeypatch, tmp_path):
+    r = _Refresh(monkeypatch, tmp_path, stuck=True)
+    assert exp.refresh_graph(None, False) == 1
+    assert not any(args[:1] == ("up",) for args, _ in r.calls) and (r.index / "segment").exists()
+    assert any(m.startswith("failed, and this graph stays stopped: the text indexes in ") and "could not be deleted"
+               in m for m in r.logs), r.logs
+
+
+def test_a_failed_load_says_when_its_text_indexes_could_not_be_deleted(monkeypatch, tmp_path):
+    r = _Refresh(monkeypatch, tmp_path, fail="pass")
+    # the delete before the load works; the one after the failed load does not
+    said = iter([None, "the text indexes in x could not be deleted: no"])
+    monkeypatch.setattr(exp, "discard_text_indexes", lambda data: next(said))
+    assert exp.refresh_graph(None, False) == 1
+    assert r.logs[-1] == "failed, and this graph stays stopped: the text indexes in x could not be deleted: no"
+
+
+def test_text_indexes_still_there_after_the_delete_are_reported(monkeypatch, tmp_path):
+    where = tmp_path / "memgraph" / "data" / "text_indices"
+    where.mkdir(parents=True)
+    with monkeypatch.context() as m:
+        m.setattr(exp.shutil, "rmtree", lambda path, **kw: None)           # a delete that says it worked
+        assert exp.discard_text_indexes(str(tmp_path)) == f"the text indexes in {where} are still there"
+    assert exp.discard_text_indexes(str(tmp_path)) is None and not where.exists()
+    assert exp.discard_text_indexes(str(tmp_path)) is None                             # nothing to delete
