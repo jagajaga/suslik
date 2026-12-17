@@ -274,6 +274,16 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     `release` head at or after the `heads.accept`, with `seqs` their positions. An older or rolled-back head needs a
     fresh one. The reader then writes its mark. So that one `heads.accept` is enough, desk-core refuses any change
     signed before the newest one: against an older `release` head 409 `heads`, dated before it 422 `clock`.
+  - **A fresh set-up needs no `heads.accept`** (`chains.check_marks`). A reader that finds its marks missing notes it in
+    `marks/<reader>/restored.json`: `{at, genesis, first}`, with the ms of that look, the genesis fingerprint, and
+    whether it had never written any mark. It removes the file once every mark is written; one about another genesis
+    counts as none. With `first` true and `0 <= at - ts <= 3,600,000`, `ts` being the genesis' own, it takes the chains
+    and writes its marks. Otherwise it waits for a `heads.accept` signed after `at`.
+    - A look before `ts` (the device that signed is a little fast) is no look yet: nothing is written, and the reader
+      looks again by itself when its clock reaches `ts`. desk-core and the host's login take a genesis dated at most 2
+      minutes ahead of their clock.
+    - **Its limit:** within that hour a reader cannot tell a fresh set-up from a folder whose marks were all deleted. Who
+      can delete them in the first hour can also show it shortened logs.
 - `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 
@@ -1025,7 +1035,7 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     read at the slot, it waits for them and nothing is refused;
   - desk-gate sends these in order and stops at the first failure (desk-core down, 5xx, 408 or 429), and drops an
     item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it;
-  - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce` and `narrow`:
+  - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce`, `narrow` and `withdraw`:
     `{items: [{cursor, item}], cursor}`, cursors being integers; the gate keeps the last one and asks after it.
     Asking after `N` acknowledges every item up to `N`, so desk-gate moves its cursor past an item in the same
     transaction that stores the item for its slot or queues its refusal notice. Any other item is safe to apply
@@ -1033,6 +1043,14 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     the round where it is. desk-core then deletes the acknowledged items' clear text, except an answer that a stale
     refusal could still re-queue (until desk-gate has told its slot and that has passed by 15 minutes). No item's clear text is kept longer than
     two days, acknowledged or not.
+  - `withdraw` is `{type: "withdraw", ask, C}`. The day signer has flagged a day that the answer `C` tells since the owner
+    signed it, and his signature does not say `flagged: true` (or it is an automatic answer). Because the slot's check
+    keeps the signer's head as it was at the fetch, desk-core asks for the answer back: once, and only when the store
+    holds a valid statement of the signer's newest run over the same days with `flag: true`. Nothing else is a reason:
+    not the same statement signed again, not a missing one. If desk-gate still holds `C`, it takes it back as at a refusal and sends `refused` with
+    `gate_withdrawn`, and the card is in front of the owner again (`changed`). If `C` has gone, or another answer is
+    there, nothing happens. Like every item it can be applied twice. A change that the day signer has not seen yet (it
+    runs at least every 15 minutes) is not caught.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker

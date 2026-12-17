@@ -255,6 +255,7 @@ class View:
     nonces: dict = field(default_factory=dict)         # cred key hash -> (asker, page form of asker.nonce)
     shared: dict = field(default_factory=dict)         # cred key hash -> the askers that named it, when two or more
     sig: tuple = ()
+    again_at: int | None = None                        # ms: look again then, though nothing signed has changed
 
 
 def _drop_invites(v: View, asker: str) -> None:
@@ -553,16 +554,18 @@ class Gate:
     def view(self) -> View:
         sig = _dir_sig(self.cfg.circles_dir)
         with self._view_lock:
-            if self._view.sig == sig and sig:
+            now_ms = int(self.clock() * 1000)
+            if self._view.sig == sig and sig and (self._view.again_at is None or now_ms < self._view.again_at):
                 return self._view
             try:
                 st = CH.verify(self.cfg.circles_dir, chains=GATE_CHAINS)
-                marks = CH.check_marks(self.cfg.circles_dir, READER, st, now_ms=int(self.clock() * 1000),
-                                       chains=GATE_CHAINS)
+                marks = CH.check_marks(self.cfg.circles_dir, READER, st, now_ms=now_ms, chains=GATE_CHAINS)
                 v = fold(st)
                 v.marks_ok = all(x == "ok" for x in marks.values())
                 if v.marks_ok:
                     self._sign_mark(st)
+                else:
+                    v.again_at = CH.looks_again_at(self.cfg.circles_dir, READER, st, now_ms)
             except (CH.ChainError, P.ProtoError, OSError) as e:
                 v = View(error=type(e).__name__)
                 log(f"chains refused: {type(e).__name__}")
@@ -953,6 +956,8 @@ class Gate:
             self.relay_nonce(item.get("signed"))
         elif kind == "narrow":
             self.narrow(item.get("signed"), forward=False)
+        elif kind == "withdraw":
+            self._withdraw(item)
         else:
             raise Refuse("unknown item")
 
@@ -1060,6 +1065,19 @@ class Gate:
             self._take_back(ask_id, json.loads(row[1]))
             self.store.q("INSERT OR IGNORE INTO taken(ask, c) VALUES(?,?)", (ask_id, c))
             self.enqueue("undone", {"type": "undone", "ask": ask_id, "C": c})
+
+    def _withdraw(self, item: dict) -> None:
+        """desk-core's {type: "withdraw", ask, C}: the day signer has flagged a day that the stored answer `C` tells, and
+        the owner signed it without that line. Taken back as an undo takes it back, and desk-core hears the refusal
+        `gate_withdrawn`. One that has gone, or is not the answer named, stays as it is."""
+        if set(item) != {"type", "ask", "C"} or not isinstance(item["ask"], str) or not isinstance(item["C"], str):
+            raise Refuse("unknown item")
+        with self._slot_lock, self.store.tx():
+            row = self.store.one("SELECT item, ctx FROM pending WHERE ask=?", (item["ask"],))
+            if row is None or P.item_commitment(json.loads(row[0])) != item["C"]:
+                return
+            self._take_back(item["ask"], json.loads(row[1]))
+            self.enqueue("refused", {"type": "refused", "ask": item["ask"], "C": item["C"], "code": "gate_withdrawn"})
 
     @staticmethod
     def _undos_in_chain(ask_id: str, v: View) -> set:

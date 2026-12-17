@@ -90,11 +90,13 @@ def owner_router(desk: Desk) -> Router:
         out = {"genesis": "done" if g else "none", "host_path": os.environ.get("SETUP_HOST_PATH", "terminal"),
                "fingerprint": None, "short_fingerprint": None, "asker_host": desk.host or None,
                "can_invite": bool(desk.host), "invite_refused": None if desk.host else
-               words(_lang(desk))["invite.refused.no_host"], "approver": None, "readers": [], "unset": []}
+               words(_lang(desk))["invite.refused.no_host"], "approver": None, "readers": [], "jobs": [],
+               "unset": []}
         if g:
             st = desk.state()
             out["fingerprint"], out["short_fingerprint"] = st.fingerprint, P.short_fingerprint(st.fingerprint)
-            out["readers"] = RDS.readers(desk.dir, st, words(_lang(desk)), desk.peers)
+            out["readers"] = RDS.readers(desk.dir, st, words(_lang(desk)), desk.clock(), desk.peers)
+            out["jobs"] = RDS.jobs(desk.dir, words(_lang(desk)), desk.clock())
             out["unset"] = RDS.unset(desk, words(_lang(desk)))
             k = req["headers"].get("x-approver-key")
             if k:
@@ -227,9 +229,10 @@ def owner_router(desk: Desk) -> Router:
         state = req["query"].get("state", "open")
         if state not in ("open", "closed"):
             raise HttpError(400, "bad_state")
+        # an answer of his that has not gone yet stays in the open list with its card: he can still take it back
         sql = "SELECT a.* FROM asks a WHERE " + \
-            ("a.state='open'" if state == "open" else "a.state IN ('decided','dismissed','closed')") + \
-            " AND a.id > ? ORDER BY a.id LIMIT 100"
+            (f"(a.state='open' OR a.state='decided' AND {ON_ITS_WAY})" if state == "open"
+             else "a.state IN ('decided','dismissed','closed')") + " AND a.id > ? ORDER BY a.id LIMIT 100"
         rows = desk.db.q(sql, req["query"].get("cursor", ""))
         items, collapsed = [], {}
         w = words(_lang(desk))
@@ -238,12 +241,14 @@ def owner_router(desk: Desk) -> Router:
         for x in rows:
             lc = desk.load_card(x["id"])
             if lc is None:                     # decided or closed: its question and card are gone (§7.6)
+                if state == "open" and x["state"] != "open":
+                    continue
                 d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", x["id"])
                 items.append({"card": None, "ask": x["id"], "state": x["state"],
                               "decided": _decided(w, d, held_by)})
                 continue
             card, sig, sha = lc
-            if state == "open" and x["collapsed"] and card["ready_reason"] in ("hold", "over_budget"):
+            if x["state"] == "open" and x["collapsed"] and card["ready_reason"] in ("hold", "over_budget"):
                 c = collapsed.setdefault(x["person"], {"person": x["person"], "count": 0, "asks": [], "held":
                                                        card["ready_reason"] == "hold"})
                 c["count"] += 1
@@ -259,8 +264,10 @@ def owner_router(desk: Desk) -> Router:
                           "check": None if chk["state"] == "none" else {"state": chk["state"],
                                                                          "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
-                          "learned": S.learned(desk, card), **_waits(w, card, chk, held_by, unset, desk.clock()),
-                          "decided": _decided(w, d, held_by)})
+                          "learned": S.learned(desk, card),
+                          **(_waits(w, card, chk, held_by, unset, desk.clock()) if x["state"] == "open" else NO_WAIT),
+                          # an ask that came back is as open as any other: what became of the answer before says nothing
+                          "decided": None if x["state"] == "open" else _decided(w, d, held_by)})
         for c in collapsed.values():
             c["line"] = PL.counted(w, "collapsed.line", c["count"] - 1)
         return 200, page(desk, "asks", {"banner": None, "cards": items,
@@ -701,6 +708,12 @@ def _auto_explainer(desk: Desk, w: dict) -> str:
     return w["auto.explainer" if desk.auto_answers else "auto.unavailable"]
 
 
+# a decision of the owner's that has not gone and that an undo still takes back (an automatic one is in the summary)
+ON_ITS_WAY = "EXISTS(SELECT 1 FROM decisions d WHERE d.ask=a.id AND d.state IN ('queued','undoing','suspended') " \
+    "AND d.kind != 'auto')"
+NO_WAIT = {"unset": [], "waits_for": [], "waits_line": None}
+
+
 def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list, now: int) -> dict:
     """What a card waits for, and the line that says so: `unset`, what the owner has not set and its draft needs;
     `waits_for`, the readers it needs that hold it back now (core_readers), and the day signer while the card has no
@@ -729,15 +742,15 @@ def _waits_line(w: dict, waits: list) -> str | None:
 def _decided(w: dict, d, held_by: tuple | list = ()) -> dict | None:
     """An ask's decision for the Asks list: its state, slot and line; a refused one (a peer answer that will not go)
     with the reason it was given. A queued one's {time} is its slot_at, which the app fills; without one the line has
-    no {time}. One that waits for desk-gate (its marks are missing), or for a reader to take in the owner's last change,
-    names it: `waits_for`, the components."""
+    no {time}. One that waits names what for, `waits_for`: the readers that must take in the owner's last change (desk-gate
+    has looked at it and said so), else desk-gate itself while it takes nothing (its marks are missing)."""
     if d is None:
         return None
     line = w.get(f"decided.{d['state']}", "")
     if d["state"] == "queued" and d["slot_at"] is None:
         line = w["decided.queued.untimed"]
     payload = json.loads(d["payload"] or "{}")
-    waits = ([r for r in held_by if r == "desk-gate"] or payload.get("waits") or []) if d["state"] == "queued" else []
+    waits = (payload.get("waits") or [r for r in held_by if r == "desk-gate"]) if d["state"] == "queued" else []
     if d["state"] == "refused":
         code = payload.get("refused")
         line = line.replace("{reason}", w.get(f"peer.refused.{code}") or w.get("peer.refused.other", ""))

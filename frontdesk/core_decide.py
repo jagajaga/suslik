@@ -430,6 +430,41 @@ def resume_waiting(desk: Desk) -> None:
                 desk._wake.notify_all()
 
 
+def withdraw_flagged(desk: Desk) -> int:
+    """An answer on its way whose days the day signer has flagged since: desk-gate checks an answer it holds against the
+    signer's head as it was at the fetch, so it would still leave. desk-core asks for it back, once per answer, and the
+    refusal puts the card in front of the owner again with its line. Only on a statement over the same days that says
+    `flag: true` (the store gives out none but of the signer's newest run, and valid now), and only for a drafted answer
+    he did not sign with that line shown (`flagged`)."""
+    from core_release import ReleaseStore
+    store, n = None, 0
+    for d in desk.db.q("SELECT * FROM decisions WHERE state='queued' AND kind IN ('template', 'auto')"):
+        payload = json.loads(d["payload"] or "{}")
+        cur = payload.get("cursor")
+        if payload.get("waits") or not isinstance(cur, int) or payload.get("withdrawn") == cur:
+            continue                                 # (waiting: desk-gate holds nothing, _with_newer_heads looks itself)
+        item = outbound_item(desk, cur)
+        old = ((item or {}).get("flag") or {}).get("obj") or {}
+        leaf = ((item or {}).get("decision") or {}).get("sender", {}).get("leaf") or {}
+        if not old or leaf.get("flagged") is True:
+            continue
+        store = store or ReleaseStore(desk.dir, desk.state().components, desk.clock())
+        new = store.flag(old["person"], {"from": old["from"], "to": old["to"]})
+        if new is None or new["obj"].get("flag") is not True:
+            continue
+        with desk.db.tx() as db:
+            if db.one("SELECT 1 FROM decisions WHERE ask=? AND state='queued' AND payload=?", d["ask"], d["payload"]) is None:
+                continue                             # undone, gone or sent again since it was read
+            db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "withdraw", "ask": d["ask"],
+                                                                             "C": payload["C"]}), desk.clock())
+            db.x("UPDATE decisions SET payload=? WHERE ask=?", json.dumps({**payload, "withdrawn": cur}), d["ask"])
+        n += 1
+    if n:
+        with desk._wake:
+            desk._wake.notify_all()
+    return n
+
+
 def resume_suspended(desk: Desk, asker: str) -> None:
     """A lifted suspension: each decision the senders held for it is fetched again and re-queued, or, if what the
     owner signed no longer comes out, put back in front of him."""

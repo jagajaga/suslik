@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 
 import chains as CH
+import job_status as JS
 import proto as P
 
 # (reader, the chains it keeps marks for, after how many seconds a signed mark behind the chains is late: None where
@@ -23,6 +25,7 @@ READERS = (("desk-gate", ("approvers", "askers", "release"), 60), ("day-signer",
 KEYRING = ("keyring", P.CHAINS, None)          # signs no mark; only where it runs (its published key)
 FEDERATION = ("federation", "fed-signer")      # with the peers module, which says where they stand
 OK, WAITING, REFUSED, NOT_STARTED, UNREACHABLE = "ok", "waiting", "refused", "not_started", "unreachable"
+AGAIN = "again"                                # no fault: it looks by itself at `again_at` (chains.looks_again_at)
 
 
 def signed_mark(circles_dir: str, reader: str) -> dict | None:
@@ -35,11 +38,13 @@ def signed_mark(circles_dir: str, reader: str) -> dict | None:
     return m if isinstance(m, dict) and set(m) == {"obj", "sig", "by"} and m["by"] == reader else None
 
 
-def standing(circles_dir: str, reader: str, chains, st: CH.State) -> tuple[str, int | None]:
+def standing(circles_dir: str, reader: str, chains, st: CH.State, now_ms: int) -> tuple[str, int | None]:
     """(state, since): what the reader's own check comes to, read from the files it keeps."""
     d = os.path.join(circles_dir, "marks", reader)
+    if CH.looks_again_at(circles_dir, reader, st, now_ms) is not None:
+        return AGAIN, None
     try:
-        CH.check_marks(circles_dir, reader, st, write=False, chains=chains)
+        CH.check_marks(circles_dir, reader, st, write=False, now_ms=now_ms, chains=chains)
     except CH.ChainError:
         return REFUSED, None
     if all(os.path.exists(os.path.join(d, f"{c}.json")) for c in chains):
@@ -63,26 +68,34 @@ def _peers(module) -> list:
         got = {x["reader"]: x for x in listed()}
     except Exception:                                              # noqa: BLE001 - unknown is never "ok"
         got = {}
-    none = {"state": UNREACHABLE, "since": None, "mark": None, "late_after_s": None}
+    none = {"state": UNREACHABLE, "since": None, "mark": None, "late_after_s": None, "again_at": None}
     return [{"reader": r, **{k: got.get(r, none).get(k) for k in none}} for r in FEDERATION]
 
 
-def readers(circles_dir: str, st: CH.State, w: dict, peers=None) -> list:
+def readers(circles_dir: str, st: CH.State, w: dict, now_ms: int, peers=None) -> list:
     """Every reader, always by name: one that never started is in the list too."""
     rows = []
     here = READERS + ((KEYRING,) if os.path.exists(os.path.join(circles_dir, "pub", "keyring", "key.pub")) else ())
     for reader, chains, late in here:
-        state, since = standing(circles_dir, reader, chains, st)
+        state, since = standing(circles_dir, reader, chains, st, now_ms)
         rows.append({"reader": reader, "state": state, "since": since, "mark": signed_mark(circles_dir, reader),
-                     "late_after_s": late})
+                     "late_after_s": late, "again_at": st.genesis["ts"] if state == AGAIN else None})
     return [{**x, "name": w.get(f"reader.{x['reader']}", x["reader"]),
              "why": None if x["state"] == OK else w.get(f"reader.why.{x['state']}", "")} for x in rows + _peers(peers)]
+
+
+def jobs(circles_dir: str, w: dict, now_ms: int) -> list:
+    """The scheduled jobs (job_status.rows), each with its name and, unless it is well, one sentence. The rows' own
+    `why` and `failure` are the log's words, in English and for the terminal: they stay out."""
+    keep = ("job", "state", "at", "ok_at", "late_after_s", "failed_at")
+    return [{**{k: r[k] for k in keep}, "name": w.get(f"job.{r['job']}", r["job"]),
+             "line": None if r["state"] == JS.OK else w[f"job.state.{r['state']}"]} for r in JS.rows(circles_dir, now_ms)]
 
 
 def holding(desk, names) -> list:
     """Those of `names` that hold answers back now: any whose marks do not stand."""
     chains = {r: c for r, c, _ in READERS}
-    return [n for n in names if standing(desk.dir, n, chains[n], desk.state())[0] != OK]
+    return [n for n in names if standing(desk.dir, n, chains[n], desk.state(), desk.clock())[0] != OK]
 
 
 def unset(desk, w: dict) -> list:
@@ -103,13 +116,13 @@ def main() -> int:
         print(w["text.state.none"])
         return 0
     try:
-        rows = readers(d, CH.verify(d), w)
+        rows = readers(d, CH.verify(d), w, int(time.time() * 1000))
     except CH.ChainError as e:
         print(f"The signed changes do not verify: {e}")
         return 1
     for x in rows:
         print(f"{x['reader']}: {x['why'] or 'follows your signed changes'}")
-    return 0 if all(x["state"] == OK for x in rows) else 1
+    return 0 if all(x["state"] in (OK, AGAIN) for x in rows) else 1
 
 
 if __name__ == "__main__":

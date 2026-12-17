@@ -837,19 +837,29 @@ def heartbeat_ok(heartbeat: str, now_s: float | None = None) -> bool:
 def serve(circles_dir: str, heartbeat: str | None = None, stop=None, sleep=time.sleep, clock=time.monotonic,
           poll_s: float = POLL_S, recompute_s: float = RECOMPUTE_S) -> None:
     """The day signer as a service: co-sign automatic answers every `poll_s`, and sign rows, flags and the head
-    every `recompute_s` or at once when `log/` or `calendar/` changed. `stop()` ends it (SIGTERM in main)."""
+    every `recompute_s` or at once when `log/` or `calendar/` changed. A set-up dated a moment ahead of this clock is
+    tried again at every poll: nothing changes when its time comes. `stop()` ends it (SIGTERM in main)."""
     stop = stop or (lambda: False)
-    last_full, last_key = None, None
+    last_full, last_key, early = None, None, False
     while not stop():
         key = _watch_key(circles_dir)
-        if last_full is None or clock() - last_full >= recompute_s or key != last_key:
+        if last_full is None or clock() - last_full >= recompute_s or key != last_key or early:
+            was, early = early, False
             try:
                 r = run(circles_dir)
                 print(f"day-signer: {r['people']} people, {r['flags']} flag statements, {r['questions']} "
                       f"questions, run {r['export_seq']}", flush=True)
+            except RD.TooEarly as e:
+                early = True
+                if not was:
+                    print(f"day-signer: nothing signed: {e}", flush=True)
             except RD.NotReady as e:
                 print(f"day-signer: nothing signed: {e}", flush=True)
             last_full, last_key = clock(), key
+            if early:
+                beat(heartbeat)
+                sleep(poll_s)
+                continue                             # and nothing to co-sign before the first look
         try:
             r = cosign(circles_dir)
             if r["signed"] or r["refused"] or r["expired"]:

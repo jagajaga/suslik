@@ -27,6 +27,7 @@ def tick(desk: Desk) -> None:
     _expire(desk, now)
     desk.refresh_flags()
     desk.redraft_waiting()
+    D.withdraw_flagged(desk)                          # an answer desk-gate holds, flagged since he signed it
     D.resume_waiting(desk)                            # an answer older than the owner's newest change, its rows newer now
     drop_sent(desk, now)
     D.send_peer_answers(desk)                         # a peer answer a crash or a failed hand-off left queued
