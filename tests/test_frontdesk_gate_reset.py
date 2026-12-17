@@ -296,6 +296,32 @@ def test_what_desk_core_hands_over_while_the_chains_go_is_fetched_again(tmp_path
     assert w.gate.store.one("SELECT 1 FROM pending WHERE ask=?", (ask_id,))
 
 
+@pytest.mark.parametrize("second", ["stop", "answer"])
+def test_chains_that_go_between_two_items_of_a_round_lose_neither(tmp_path, monkeypatch, second):
+    w = World(tmp_path)
+    ask_id, ask = _asked(w)
+    first = {"type": "narrow", "signed": w.narrow("asks.undo", {"ask": "ak_" + "A" * 16})}
+    stop = {"type": "narrow", "signed": w.narrow("stop.all", {"on": True})}
+    w.core.items = [first, stop if second == "stop" else w.answer(ask_id, ask)]
+    log, real = os.path.join(w.circles, "log"), w.gate.handle_outbound
+
+    def then_gone(item):
+        real(item)
+        shutil.move(log, str(tmp_path / "log"))
+    with monkeypatch.context() as m:
+        m.setattr(w.gate, "handle_outbound", lambda item: then_gone(item) if item == first else real(item))
+        assert w.gate.poll_outbound() == 0
+    shutil.move(str(tmp_path / "log"), log)
+    assert w.gate.store.kv("outbound_cursor") == "1" and len(w.gate.narrowings("asks.undo")) == 1
+    w.gate.push_inbound()
+    assert [i for i in w.core.got if i.get("type") == "refused"] == []
+    assert w.gate.poll_outbound() == 1
+    if second == "stop":
+        assert len(w.gate.narrowings("stop.all")) == 1
+    else:
+        assert w.gate.store.one("SELECT 1 FROM pending WHERE ask=?", (ask_id,))
+
+
 def test_a_stop_checked_while_the_start_over_happens_is_the_set_up_s_that_signed_it(tmp_path, monkeypatch):
     """Another request reads the new chains between this one's check and its keeping: it is kept under the genesis it
     was checked against, so the old set-up's stop holds nothing of the new one's."""

@@ -955,6 +955,8 @@ class Gate:
                         raise Refuse("unknown item")
                     self.handle_outbound(item)
                 except Refuse as r:
+                    if self.waits(self.view()):      # the chains went during the round: it is no refusal of this
+                        return 0                     # item, which is fetched again with what follows it
                     log(f"outbound refused: {r.why}")
                     self.notify_refused(item, r)
                 except sqlite3.Error:
