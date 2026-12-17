@@ -193,11 +193,12 @@ def reasons(ft, where, fid):
     errors = []
     st = {p: ft.get(p) for p in PLATFORMS}
     # A feature on no app is allowed only while the apps build it against routes the server already serves: missing
-    # everywhere, each with its open issue (below), and its routes named (FEATURES.md, Shipping a feature, step 1).
-    building = all(st[p] == "missing" for p in PLATFORMS) and gateway_entries(ft)
+    # on every app it belongs to (the others platform_specific: a Mac-only feature), each with its open issue (below),
+    # and its routes named (FEATURES.md, Shipping a feature, step 1).
+    building = any(st[p] == "missing" for p in PLATFORMS) and gateway_entries(ft)
     if not any(st[p] in HAS for p in PLATFORMS) and not building:
         errors.append("%s: %s is on no app: a feature in the registry is done or partial somewhere, or missing "
-                      "everywhere with the gateway routes the apps are building it on" % (where, fid))
+                      "on every app it belongs to with the gateway routes the apps are building it on" % (where, fid))
     specific = [p for p in PLATFORMS if st[p] == "platform_specific"]
     if specific and not ft.get("platform_specific"):
         errors.append("%s: %s is platform_specific on %s: say why it belongs to the other apps only "
