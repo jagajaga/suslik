@@ -15,7 +15,7 @@ ARG TOOLS_STAGE=tools-compile
 # The Go version here must equal GO_VERSION in tools/build.sh (build.sh enforces it via GOTOOLCHAIN).
 # The tools stage runs on the build machine and cross-compiles for the target, so an arm64
 # image does not compile Go under emulation.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS tools-compile
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS tools-compile
 ARG TARGETARCH
 COPY tools/ /src/tools/
 RUN echo "telegram-backup: no prebuilt Go tools for linux/${TARGETARCH:-$(dpkg --print-architecture)}: compiling them (about 3 GB of memory)" \
