@@ -1792,6 +1792,11 @@ def test_task_profiles_are_one_setting_for_the_gateway_the_assistant_and_graph_t
         assert SERVICES[name]["environment"]["SUSLIK_TASK_PROFILES"] == "${SUSLIK_TASK_PROFILES:-}", name
 
 
+def test_the_gateway_knows_whether_this_instance_runs_the_keyring():
+    """"Locked away" is offered on a contour only where the keyring runs (suslik/src/contours.js)."""
+    assert SERVICES["suslik-gateway"]["environment"]["SUSLIK_KEYRING"] == "${SUSLIK_KEYRING:-}"
+
+
 def _mounts(svc):
     return [v if isinstance(v, str) else f"{v.get('source')}:{v.get('target')}" for v in SERVICES[svc].get("volumes") or []]
 

@@ -828,6 +828,8 @@ services:
       GRAPH_TOOLS_URL: http://graph-tools:8000
       # Memory ▸ Contours (src/contours.js; docs/CIRCLES.md): /circles when the instance turns circles on; empty: off.
       SUSLIK_CIRCLES_DIR: ${SUSLIK_CIRCLES_DIR:-}
+      # on: this instance runs the keyring, so the apps offer "Locked away" on a contour (src/contours.js)
+      SUSLIK_KEYRING: ${SUSLIK_KEYRING:-}
       # Task profiles for the owner's own agent (src/task-profiles.js; docs/CIRCLES.md §12b): on only with circles.
       SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
       SUSLIK_CIRCLES_BEARER_FILE: /circles-bearer/token
