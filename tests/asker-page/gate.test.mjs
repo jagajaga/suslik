@@ -20,15 +20,16 @@ const UNCHECKED = "An answer arrived that this page could not check, so it is no
 const CASES = ["auto_text", "auto_ask", "auto_ask_sha256", "auto_asker", "auto_id", "owner_ask", "owner_asker",
                "owner_again"];
 
-// [what, text in app.js (exactly once), replacement, the file when not app.js]
+// [what, the case that must show its text, text in app.js (exactly once), replacement, the file when not app.js]
 const MUTANTS = [
-  ["answers matched by the gate's ask hash too", "(x) => x.id === item.id)",
+  ["answers matched by the gate's ask hash too", "auto_id", "(x) => x.id === item.id)",
    "(x) => x.id === item.id || x.h === item.ask_sha256)"],
-  ["the gate's ask hash checked against itself", "askSha256: mine?.h,", "askSha256: item.ask_sha256,"],
-  ["the session's asker taken over the invite's", '  $("ask").hidden = false;\n',
+  ["the gate's ask hash checked against itself", "auto_ask_sha256", "askSha256: mine?.h,", "askSha256: item.ask_sha256,"],
+  ["the session's asker taken over the invite's", "auto_asker", '  $("ask").hidden = false;\n',
    '  if (store.asker && session.asker !== store.asker) store.asker = session.asker;\n' +
    '  $("ask").hidden = false;\n'],
-  ["the owner's answer matched by its ask hash alone (lib.js)", "  if (l.ask !== askId || l.ask_sha256 !== askSha256)",
+  ["the owner's answer matched by its ask hash alone (lib.js)", "owner_again",
+   "  if (l.ask !== askId || l.ask_sha256 !== askSha256)",
    "  if (l.ask_sha256 !== askSha256)", "lib.js"],
 ];
 
@@ -40,9 +41,9 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-/** Enrol one browser on a fresh stand, then each case on its own new ask: {case: forged text it showed, or ""}.
+/** Enrol one browser on a fresh stand, then each of `cases` on its own new ask: {case: forged text it showed, or ""}.
  *  `strict`: also check that each case adds one refused answer, in its own card, and take the screenshots. */
-async function run(env = {}, strict = false) {
+async function run(env = {}, strict = false, cases = CASES) {
   const stand = await startStand(env);
   const { base, fragment, control } = stand;
   const { ctx, page } = await pageWithAuthenticator(browser, WIDTHS[0]);
@@ -55,7 +56,7 @@ async function run(env = {}, strict = false) {
     await control("confirm");
     await page.reload();
     await page.locator("#question").waitFor();
-    for (const [i, c] of CASES.entries()) {
+    for (const [i, c] of cases.entries()) {
       const q = `Question ${i + 1}: are you free on Friday?`;
       await page.locator("#question").fill(q);
       await page.getByRole("button", { name: "Send" }).click();
@@ -98,10 +99,10 @@ test("a compromised gate gets no changed answer shown as the owner's", { skip },
 test("each check the page makes for itself is one a case sees fail", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "asker-page-mut-"));
   try {
-    for (const [i, [what, text, repl, file]] of MUTANTS.entries()) {
-      const shown = await run({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl, file) });
-      assert.ok(Object.values(shown).some(Boolean), `no case caught the mutant: ${what}`);
-      console.log(`mutant caught: ${what}: ${Object.keys(shown).filter((c) => shown[c]).join(", ")}`);
+    for (const [i, [what, want, text, repl, file]] of MUTANTS.entries()) {
+      const shown = await run({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl, file) }, false, [want]);
+      assert.ok(shown[want], `${want} did not catch the mutant: ${what}`);
+      console.log(`mutant caught: ${what}: ${want}`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

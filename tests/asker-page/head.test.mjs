@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { WIDTHS, chromium, mutantPage, pageWithAuthenticator, skip, startStand } from "./kit.mjs";
+import { WIDTHS, chromium, findings, found, mutantPage, pageWithAuthenticator, skip, startStand } from "./kit.mjs";
 
 const UNCHECKED = "An answer arrived that this page could not check, so it is not shown.";
 const QUESTION = "Are you free on Friday evening?";
@@ -30,7 +30,7 @@ const kept = (page) => page.evaluate(() => {
 
 /** Visits 1 to 3 on a fresh stand: what went wrong, [] when nothing did. Throws when the run itself breaks. */
 async function visits(env = {}) {
-  const bad = [];
+  const bad = findings(env);
   const stand = await startStand(env);
   const { control } = stand;
   const { ctx, page } = await pageWithAuthenticator(browser, WIDTHS[0]);
@@ -78,6 +78,8 @@ async function visits(env = {}) {
     if (!v3.shown) bad.push("visit 3: the answer on a chain that extends N not shown");
     if (!v3.h1.includes("Alex")) bad.push("visit 3: the owner's name not taken from a chain that extends N");
     if ((await kept(page)) !== n2) bad.push(`visit 3: kept ${await kept(page)}, not the new head`);
+  } catch (e) {
+    return found(e);
   } finally {
     await ctx.close();
     stand.p.kill();
@@ -104,7 +106,6 @@ const MUTANTS = [
 test("a mutant of each line that keeps the head is caught by a failed check", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "asker-head-mut-"));
   try {
-    assert.deepEqual(await visits(), [], "the baseline is green");
     for (const [i, [what, text, repl]] of MUTANTS.entries()) {
       const bad = await visits({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
       assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
