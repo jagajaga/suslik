@@ -443,6 +443,8 @@ def scenario(stack: Stack) -> None:
     commits = [i for i, x in enumerate(to_alex) if x[0] == "POST" and x[2].endswith("/commit") and x[3] == 200]
     delivers = [i for i, x in enumerate(to_alex) if x[0] == "POST" and x[2].endswith("/deliver")]
     check(commits and delivers and commits[0] < delivers[0], "dana committed an Update before her first delivery")
+    held2, d_cur = dana.local.wait_for("ask.held", d_cur, 60)
+    check(held2["frame"].get("re") == sent2["id"], "dana: alex still reaches her after her Update (ask.held)")
 
     say("the public side and the way out")
     for host in ("fed.alex.test", "fed.dana.test"):
@@ -518,6 +520,7 @@ def through_desk_core(stack: Stack, alex: Side, dana: Side, ask_frame: dict, d_c
     check(out["state"] == "checking" and out["body_sha256"] == sha, "his words go to draft-check")
     decision, verdict = answer_decision(alex, ask_frame, words, "pr_dana", "as_dana", card["card_sha256"])
     CH.write_atomic(os.path.join(alex.dir, "circles", "check-out", f"{ask_id}.json"), json.dumps(verdict).encode())
+    until("draft-check's verdict", lambda: stack.owner_route(f"/v1/asks/{ask_id}/check")[1]["state"] == "done")
     t0 = now_ms()
     out = post("/v1/asks/decisions", {"env": decision["env"], "leaves": [decision["page"], decision["sender"]],
                                       "sig": decision["sig"]})
@@ -527,9 +530,9 @@ def through_desk_core(stack: Stack, alex: Side, dana: Side, ask_frame: dict, d_c
         d = next((c["decided"] for c in cards if c.get("ask") == ask_id
                   or c["card"] and c["card"]["obj"]["ask"] == ask_id), None)
         return d if d and soon(d["slot_at"], t0) else None
-    check(out["results"][0]["state"] == "queued", f"decided: {out['results'][0]['state']}")
+    check(out["results"][0]["state"] == "queued", f"decided: {out['results'][0]}")
     d = until("the decision's slot, in ms, at federation's time", decided)
-    check(d["state"] == "queued", f"he sees it queued, for {d['slot_at'] - t0} ms after he decided")
+    check(d["state"] == "queued", "he sees it queued, at a time within this minute")
     ans, d_cur = dana.local.wait_for("answer", d_cur, 60)
     check(ans["frame"]["body"] == words and ans["frame"]["re"] == ask_id, "dana: alex's own words, to her ask")
 
