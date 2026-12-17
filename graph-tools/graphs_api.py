@@ -635,6 +635,10 @@ class Graphs:
         self._queued: set = set()
         self._asked: dict = {}                  # (view, query) -> when the apps last asked (monotonic)
         self._tl = threading.local()
+        # () -> what changes when the graph under these caches is replaced, raising while it may not be read
+        # (server.py: sealed_copy.Gate.check on a read-only copy). Every cached answer is dropped when it changes.
+        self.epoch = None
+        self.not_ready = "Your memory is being prepared. Try again in a few minutes."   # 503's message (server.py)
 
     # ── who actually shares a place with whom (evidence.py) ───────────────────────────────────────
     def contexts(self) -> _ev.Contexts:
@@ -857,13 +861,28 @@ class Graphs:
             with self._lock:
                 self._asked[(view, tuple(sorted(q.items())))] = time.monotonic()
         self._tl.built = None
+        before = self._epoch_now()
         body = self._view(view, q)
         built = self._tl.built
         out = dict(body)
+        if before is not None:
+            # a pass while it was built: parts of it may be from the graph before (the gateway keys its cache on this)
+            if self._epoch_now() != before:
+                raise ApiError(503, self.not_ready, not_ready="copy")
+            out["copyPass"] = before
         out["builtAt"] = datetime.fromtimestamp(
             time.time() - (time.monotonic() - built if built is not None else 0), tz=timezone.utc
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
         return out
+
+    def _epoch_now(self):
+        """The graph's epoch (a read-only copy's pass id), None without one; ApiError 503 while it may not be read."""
+        if self.__dict__.get("epoch") is None:
+            return None
+        try:
+            return self.epoch()
+        except Exception as e:                       # noqa: BLE001 - not ready is not "no data"
+            raise ApiError(503, self.not_ready, not_ready="copy") from e
 
     def _view(self, view: str, q: dict) -> dict:
         self.eng.reload_if_changed()
@@ -892,12 +911,16 @@ class Graphs:
         """`build()`'s value, kept for `ttl` seconds. Past that, with the background worker on (start_background), a
         request gets the old value at once and the worker builds a new one; without it (tests, tools), or for a value
         never built, the caller builds it. One build per key at a time: concurrent callers wait for the same build."""
+        epoch = self._epoch_now()                       # raises: nothing is read
         gone = self._not_people()
         tl = self.__dict__.setdefault("_tl", threading.local())
         flights = self.__dict__.setdefault("_flights", {})
         with self._lock:
+            if self._cache.get("_epoch") != epoch:         # another graph: nothing cached from the last one is kept
+                self._meeting_ids, self._names, self._totals = None, {}, {}
+                self._cache = {"_not_people": gone, "_epoch": epoch}
             if self._cache.get("_not_people") != gone:   # the owner marked or unmarked a "person": every view changes
-                self._cache = {"_not_people": gone}
+                self._cache = {"_not_people": gone, "_epoch": epoch}
             hit = self._cache.get(key)
             if hit and time.monotonic() - hit[0] < ttl:
                 tl.built = hit[0]               # the outermost call returns last: its time is the answer's
@@ -906,10 +929,10 @@ class Graphs:
                 self._enqueue(key, ttl, build)
                 tl.built = hit[0]
                 return hit[1]
-            flight = flights.get(key)
+            flight = flights.get((epoch, key))           # a build from the graph before is not joined
             own = flight is None
             if own:
-                flight = flights[key] = _Flight()
+                flight = flights[(epoch, key)] = _Flight()
         if not own:
             flight.done.wait()
             if flight.error is not None:
@@ -920,13 +943,14 @@ class Graphs:
             flight.value = build()
             flight.at = time.monotonic()
             with self._lock:
-                self._cache[key] = (flight.at, flight.value)
+                if self._cache.get("_epoch") == epoch:   # not if a pass came while it was built: that is the old graph
+                    self._cache[key] = (flight.at, flight.value)
         except BaseException as e:
             flight.error = e
             raise
         finally:
             with self._lock:
-                flights.pop(key, None)
+                flights.pop((epoch, key), None)
             flight.done.set()
         tl.built = flight.at
         return flight.value
@@ -1964,6 +1988,8 @@ class Graphs:
         where = ("WHERE coalesce(e.date_ok, false) = false AND e.invalid_at IS NOT NULL AND e.valid_at IS NOT NULL "
                  "AND e.invalid_at < e.valid_at AND e.valid_at >= $recent")
         recent = now - timedelta(days=REVIEW_DAYS)
+        with self._lock:
+            epoch = self._cache.get("_epoch")             # the graph this count is read from (a copy's pass)
         with self.eng.driver.session() as s:
             rows = [r.data() for r in s.run(
                 "MATCH (a:Entity)-[e:RELATES_TO]->(b:Entity) " + where + " "
@@ -1974,7 +2000,9 @@ class Graphs:
         for r in rows:
             pl = place(self.eng, r["g"] or "", self.titles)
             out.append(date_issue(r, pl, place_text(pl)))
-        self._totals["bad_date"] = max(int(total or 0), len(out))
+        with self._lock:
+            if self._cache.get("_epoch") == epoch:       # not over a newer pass's: this count is from the graph before
+                self._totals["bad_date"] = max(int(total or 0), len(out))
         return out
 
     HISTORY_TTL = 3600.0
