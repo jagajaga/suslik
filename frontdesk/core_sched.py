@@ -26,6 +26,7 @@ def tick(desk: Desk) -> None:
     now = desk.clock()
     _expire(desk, now)
     desk.refresh_flags()
+    D.resume_waiting(desk)                            # an answer older than the owner's newest change, its rows newer now
     drop_sent(desk, now)
     D.send_peer_answers(desk)                         # a peer answer a crash or a failed hand-off left queued
     collect_cosigns(desk, now)

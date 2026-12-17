@@ -295,7 +295,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 - `budgets.set`'s scope is its `obj`: `budgets:default`, then `budgets:<circle>`, then `budgets:<person>`, over the
   defaults. Senders use `days_ask`, `days_month` and `gate_share`.
 - A `stop.all` holds until a `lift.stop` names its hash; `heads.min` raises the oldest heads a sender accepts, per
-  chain, and never lowers them.
+  chain, and never lowers them. On the direct path desk-gate holds an answer to it by its slices (§12).
 - An `asks.undo` takes back every decision for its ask that did not see it. A decision may leave only if its signed
   `env.heads.release` is at or after the ask's newest `asks.undo` in `release` (`chains.decided_after_undo`): the order
   is the chain's, never the clocks'. So the decision taken back stays taken back, and the owner can decide the ask
@@ -823,6 +823,12 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     held the same way. A `recovery.cancel` in the chain ends it here too: every copy of the target's waiting
     revocation signed on an approvers head before the cancel counts no more, whether the chain ever had that copy or
     not. One signed on a head at or after the cancel suspends again.
+    A `heads.min` names record hashes by chain (`heads`; any other shape is refused). From then on desk-gate lets out
+    only answers whose rows and manifest were computed at or after every head it names, of the chains desk-gate
+    mounts, and nothing at all while one of them is not in its chain: desk-core then left out a record the owner's app
+    saw. The owner's own text and a refusal (`kind` `owner` or `refusal`) are computed from no slice and carry no
+    manifest, so only the chain is asked; any other answer without a manifest is refused. A `lift.stop` of its leaf
+    hash lifts it, as any narrowing here.
     An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
     signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
     An `asks.undo` of an answer that has not left yet takes it back as a refusal at the slot does: its stored answer,
@@ -965,13 +971,19 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     On a freshness code (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core fetches
     the rows, manifest and flag again and queues the same owner-signed decision (or automatic answer) at a new cursor,
     with no new signature, while the body still renders to the signed `body_sha256` and `preview_sha256` (for an
-    automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
+    automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. On
+    `gate_heads_min` and `gate_heads_min_ahead_of_the_chain` (the direct path's `heads.min`, above) it does the same,
+    but only once the fetched slices come from other heads than the refused copy's (for an answer without slices: once
+    the chains have moved), and these rounds count towards nothing. Until then the decision stays `queued` and waits,
+    with `payload.waits` naming the components it waits for (the signers behind the chains, or `desk-core` when its
+    chain lacks the record); the app reads them as `decided.waits_for`. An undo ends the wait at once, and the end of
+    the ask ends it with the event `changed`. Any
     other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
     owner gets the event `changed`. The code `asker_suspended` is a hold, not a void: the gate sends it when it holds
     an item back because its asker is suspended (§7.2), and desk-core keeps the decision (state `suspended`) and
     queues the same item again once the owner lifts the suspension, while its copy is kept. A second copy of an
     answer desk-gate already holds or has sent (the same `C`) is acknowledged with no notice. It answers
-    `{ok, state: "reissued" | "held" | "changed" | "unknown"}`. The asker sees
+    `{ok, state: "reissued" | "waiting" | "held" | "changed" | "unknown"}`. The asker sees
     nothing of it: the ask stays as any unanswered ask does on the page, and a later item for it is checked afresh.
     The gate sends it from two places: when it fetches the item, and at the item's slot (or release moment). An item
     that passed at the fetch is stored but not shown; when its slot comes, on the gate's own clock, the gate runs its

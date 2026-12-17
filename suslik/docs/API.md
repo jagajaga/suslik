@@ -1226,7 +1226,9 @@ CardItem = {
   "names": {"person": "<hint>", "circle": "<hint>" | null},
   "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",
              "slot_at": 1795620000000 | null,         // the sender's own time; null until it has told it
-             "line": "<one sentence>"} }
+             "line": "<one sentence>",
+             "waits_for"?: ["day-signer"]} }          // only while a queued answer waits for these components to take
+                                                      // in the owner's last change; "line" names the first
 Collapsed = {"person": "pe_…", "count": 14, "asks": ["ak_…"], "line": "<'Dana sent 14 more'>", "held": true}
 ```
 

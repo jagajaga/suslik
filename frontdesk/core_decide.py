@@ -292,6 +292,8 @@ SUSPENDED = "asker_suspended"   # one code: desk-core's refusal, and the senders
 MAX_REISSUES = 3
 REISSUE_WINDOW_MS = 15 * 60_000
 _CODE = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
+# desk-gate's own check: older than the heads the owner asked for (a `heads.min` his app posted after a change)
+HEADS_MIN = ("gate_heads_min", "gate_heads_min_ahead_of_the_chain")
 UNDONE = ("gate_undone", "undone")                   # desk-gate's own check, or the senders': his asks.undo stopped it
 _ASK_ID = re.compile(r"^ak_[A-Z2-7]{16}$")
 _C = re.compile(r"^[0-9a-f]{64}$")
@@ -315,7 +317,8 @@ def _told_of(desk: Desk, b: dict):
 def refused(desk: Desk, b: dict) -> dict:
     """desk-gate's {type: "refused", ask, C, code}: the senders' check refused a queued item. A stale slice (a signer ran
     since) is fetched again and the same owner-signed decision re-queued, only while the body still renders to what
-    he signed; anything else, or more than MAX_REISSUES times, puts the card back in front of him as "changed"."""
+    he signed; anything else, or more than MAX_REISSUES times, puts the card back in front of him as "changed". One
+    older than his own newest change (HEADS_MIN) is no failed try: it goes again as often as he makes one."""
     ask_id, code = _notice(b, "bad_refusal", "code"), b["code"]
     if not isinstance(code, str) or not _CODE.match(code):
         raise HttpError(400, "bad_refusal")
@@ -333,6 +336,8 @@ def refused(desk: Desk, b: dict) -> dict:
         # held, not voided: the same signed item goes again once the owner lifts the suspension (resume_suspended)
         desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", ask_id)
         return {"ok": True, "state": "held"}
+    if code in HEADS_MIN and prev is not None and lc is not None:
+        return {"ok": True, "state": _with_newer_heads(desk, r, d, lc[0], prev, code)}
     item = None
     if (code in FRESHNESS or code == SUSPENDED) and n < MAX_REISSUES and prev is not None and lc is not None:
         item = _rematerialise(desk, r, lc[0], prev)       # (suspended, but lifted since: it can go now)
@@ -345,6 +350,69 @@ def refused(desk: Desk, b: dict) -> dict:
              json.dumps({**payload, "cursor": cur, "reissued": n + 1}), ask_id)
     desk.audit.append("message.sent", r["person"], ask_id, {"reissue": n + 1, "code": code}, now_ms=desk.clock())
     return {"ok": True, "state": "reissued"}
+
+
+def _slices(item: dict) -> list:
+    """An item's signed rows and manifest: none for the owner's own text or a refusal."""
+    return [x for x in (*(item.get("rows") or ()), item.get("manifest")) if x]
+
+
+def _computed_from(desk: Desk, item: dict) -> str:
+    """Which heads an item was computed from: its slices', or the chains' own for one without any."""
+    return P.dhash(sorted(P.dhash(x["obj"]["heads"]) for x in _slices(item)) or [P.dhash(dict(desk.state().heads))])
+
+
+def _behind(desk: Desk, item: dict, code: str) -> list:
+    """Which component an item desk-gate refused as too old waits for: each signer whose slices are older than the
+    chains, or desk-core itself when its chain lacks a record the owner's app saw."""
+    heads = dict(desk.state().heads)
+    late = sorted({x["by"] for x in _slices(item) if x["obj"]["heads"] != heads})
+    return late if late and code == HEADS_MIN[0] else ["desk-core"]
+
+
+def _with_newer_heads(desk: Desk, r, d, card: dict, prev: dict, code: str) -> str:
+    """The decision again, once it is computed from other heads than the copy desk-gate refused as too old. Until a
+    signer has run since the owner's change it is not, and the same item would only be refused again: the decision
+    waits, with no time and the name of what it waits for (`waits`, which the card says), and core_sched.tick asks
+    again until the ask ends. Returns the state the refusal is answered with."""
+    payload = json.loads(d["payload"] or "{}")
+    item = _rematerialise(desk, r, card, prev)
+    if item is None:
+        _back_to_owner(desk, r)
+        return "changed"
+    now_from = _computed_from(desk, item)
+    go = now_from != (payload.get("from") or (_computed_from(desk, prev) if _slices(prev) else None))
+    if not go and payload.get("waits"):
+        return "waiting"
+    new = {k: x for k, x in payload.items() if k != "waits"}
+    with desk.db.tx() as db:
+        if db.one("SELECT 1 FROM decisions WHERE ask=? AND state='queued' AND payload=?", r["id"],
+                  d["payload"]) is None:
+            return "unknown"                         # undone, or sent again, since it was read
+        new.update({"cursor": put_outbound(desk, db, item), "from": now_from} if go
+                   else {"waits": _behind(desk, item, code)})
+        db.x("UPDATE decisions SET payload=?, slot_at=NULL WHERE ask=?", json.dumps(new), r["id"])
+    if not go:
+        return "waiting"
+    desk.audit.append("message.sent", r["person"], r["id"], {"reissue": int(payload.get("reissued") or 0),
+                                                             "code": code}, now_ms=desk.clock())
+    return "reissued"
+
+
+def resume_waiting(desk: Desk) -> None:
+    """The decisions that wait for newer rows (_with_newer_heads): sent again as soon as there are any. One whose ask
+    has ended meanwhile goes the way of every late refusal: the owner is told it did not leave."""
+    for d in desk.db.q("SELECT * FROM decisions WHERE state='queued'"):
+        payload = json.loads(d["payload"] or "{}")
+        r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='decided'", d["ask"]) if payload.get("waits") else None
+        if r is None:
+            continue
+        prev, lc = outbound_item(desk, payload["cursor"]), desk.load_card(d["ask"])
+        if prev is None or lc is None:
+            _back_to_owner(desk, r)
+        elif _with_newer_heads(desk, r, d, lc[0], prev, HEADS_MIN[0]) == "reissued":
+            with desk._wake:
+                desk._wake.notify_all()
 
 
 def resume_suspended(desk: Desk, asker: str) -> None:
@@ -648,7 +716,8 @@ def undo(desk: Desk, ask_id: str, signed: dict) -> dict:
         db.x("UPDATE decisions SET state='undoing' WHERE ask=? AND state='queued'", ask_id)
         db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": "narrow", "ask": ask_id,
                                                                          "signed": _strip(signed)}), desk.clock())
-    if desk.db.one("SELECT 1 FROM decisions WHERE ask=? AND state='suspended'", ask_id):
+    d = desk.db.one("SELECT * FROM decisions WHERE ask=?", ask_id)
+    if d["state"] == "suspended" or (d["state"] == "undoing" and json.loads(d["payload"] or "{}").get("waits")):
         _undone(desk, r)                             # refused and held: desk-gate has nothing of it to take back
     with desk._wake:
         desk._wake.notify_all()

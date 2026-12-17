@@ -169,6 +169,44 @@ def test_minimum_heads_the_chain_has_not_reached_refuse_everything(w):
     assert e.value.why == "heads.min ahead of the chain"
 
 
+def _without_a_slice(w, ask_id, ask, **kw):
+    """As desk-core sends what no slice was computed for: no rows and no manifest (core_decide._answer_item)."""
+    return {**w.answer(ask_id, ask, rows=[], **kw), "manifest": None}
+
+
+@pytest.mark.parametrize("kind", ["owner", "refusal"])
+def test_an_answer_computed_from_no_slice_needs_only_the_chain_to_have_reached_the_minimum(w, kind):
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.narrow(w.narrow("heads.min", {"heads": dict(w.owner.state().heads)}))
+    ahead = w.narrow("heads.min", {"heads": {"release": "cd" * 32}})
+    w.gate.narrow(ahead)
+    with pytest.raises(G.Refuse, match="heads.min ahead of the chain"):
+        w.gate.accept_answer(_without_a_slice(w, ask_id, ask, kind=kind))
+    w.owner.commit("release", "lift.stop", "stop", {"stop": P.leaf_hash(ahead["leaves"][0]["leaf"]).hex()})
+    w.gate.accept_answer(_without_a_slice(w, ask_id, ask, kind=kind))
+
+
+def test_an_answer_from_slices_is_not_let_past_the_minimum_by_leaving_them_out(w):
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.narrow(w.narrow("heads.min", {"heads": dict(w.owner.state().heads)}))
+    with pytest.raises(G.Refuse, match="^heads.min$"):
+        w.gate.accept_answer(_without_a_slice(w, ask_id, ask))
+    w.gate.accept_answer(w.answer(ask_id, ask))
+
+
+@pytest.mark.parametrize("heads", [None, "x", ["release"], {"nonsense": "cd" * 32}, {"release": 1}, {"release": "cd"},
+                                   {"release": "CD" * 32}], ids=str)
+def test_a_minimum_nobody_can_read_is_refused_and_one_already_kept_stops_nothing(w, heads):
+    auth, sess, ask_id, ask = _asked(w)
+    signed = w.narrow("heads.min", {"heads": heads})
+    with pytest.raises(G.Refuse, match="^heads$"):
+        w.gate.narrow(signed)
+    assert w.gate.store.q("SELECT 1 FROM narrow") == []
+    w.gate.store.q("INSERT INTO narrow(hash, op, body, page, at, ts) VALUES('ab', 'heads.min', ?, '{}', 0, 0)",
+                   (json.dumps({"heads": heads}),))
+    w.gate.accept_answer(w.answer(ask_id, ask))
+
+
 # ---------------------------------------------------------------------------------------------------- the narrowing path
 
 def test_an_approver_revoked_on_the_direct_path_signs_no_narrowing(w):

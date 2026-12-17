@@ -697,16 +697,20 @@ def _auto_explainer(desk: Desk, w: dict) -> str:
 def _decided(w: dict, d) -> dict | None:
     """An ask's decision for the Asks list: its state, slot and line; a refused one (a peer answer that will not go)
     with the reason it was given. A queued one's {time} is its slot_at, which the app fills; without one the line has
-    no {time}."""
+    no {time}. One that waits for a reader to take in the owner's last change names it: `waits_for`, the components."""
     if d is None:
         return None
     line = w.get(f"decided.{d['state']}", "")
     if d["state"] == "queued" and d["slot_at"] is None:
         line = w["decided.queued.untimed"]
+    payload = json.loads(d["payload"] or "{}")
+    waits = payload.get("waits") if d["state"] == "queued" else None
+    if waits:
+        line = w["decided.queued.waits"].replace("{reader}", w[f"reader.{waits[0]}"])
     if d["state"] == "refused":
-        code = json.loads(d["payload"] or "{}").get("refused")
+        code = payload.get("refused")
         line = line.replace("{reason}", w.get(f"peer.refused.{code}") or w.get("peer.refused.other", ""))
-    return {"state": d["state"], "slot_at": d["slot_at"], "line": line}
+    return {"state": d["state"], "slot_at": d["slot_at"], "line": line, **({"waits_for": waits} if waits else {})}
 
 
 def mount_peers(router: Router, desk: Desk, module) -> int:

@@ -982,6 +982,108 @@ def test_an_automatic_answer_is_named_by_its_bound_object_and_the_owner_s_by_its
         assert P.item_commitment(bad) is None
 
 
+def _told(kit, a):
+    """What his app reads of the decision."""
+    s, page = kit.call("GET", "/v1/asks", query={"state": "closed"})
+    return next(c["decided"] for c in page["cards"] if (c.get("ask") or c["card"]["obj"]["ask"]) == a)
+
+
+def _older_than_his_change(kit):
+    """An answer desk-gate holds a time for, then a change of his: at its time it is refused as too old."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    kit.slot_drawn(a)
+    kit.budget("default", days_ask=20)
+    assert _gate_says(kit, a, type="refused", code="gate_heads_min") == "waiting"
+    return a
+
+
+def test_an_answer_older_than_his_newest_change_waits_for_the_signers_and_goes_again_as_often_as_he_changes(kit):
+    a = _older_than_his_change(kit)
+    n = len(answers(kit, a))
+    for i in range(D.MAX_REISSUES + 2):
+        told = _told(kit, a)
+        assert told == {"state": "queued", "slot_at": None, "waits_for": ["day-signer"],
+                        "line": "Waiting for the calendar check"}
+        S.tick(kit.desk)
+        assert _gate_says(kit, a, type="refused", code="gate_heads_min") == "waiting"
+        assert len(answers(kit, a)) == n + i                           # not again until a signer has run
+        kit.release_run()
+        S.tick(kit.desk)
+        assert len(answers(kit, a)) == n + i + 1 and "waits_for" not in _told(kit, a)
+        kit.slot_drawn(a)
+        kit.budget("default", days_ask=21 + i)
+        assert _gate_says(kit, a, type="refused", code="gate_heads_min") == "waiting"
+    kit.release_run()
+    assert _gate_says(kit, a, type="refused", code="gate_heads_min") == "reissued"      # the signers were faster
+    for _ in range(D.MAX_REISSUES):                                    # and the three tries of a stale one are whole
+        assert _gate_says(kit, a, type="refused", code="stale") == "reissued"
+    assert _gate_says(kit, a, type="refused", code="stale") == "changed"
+
+
+def test_an_answer_from_no_slice_goes_again_once_per_state_of_the_chains(kit):
+    a = ready_ask(kit)
+    rb = kit.desk.refusal_body(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+    kit.decide(kit.decision_leaves(a, kind="refusal", body_text=rb["text"], preview_text=rb["preview"]))
+    ahead = {"type": "refused", "code": "gate_heads_min_ahead_of_the_chain"}
+    assert [_gate_says(kit, a, **ahead) for _ in range(3)] == ["reissued", "waiting", "waiting"]
+    assert _told(kit, a)["waits_for"] == ["desk-core"] and _told(kit, a)["line"] == "Waiting for the server"
+    n = len(answers(kit, a))
+    S.tick(kit.desk)
+    assert len(answers(kit, a)) == n
+    kit.budget("default", days_ask=20)                                 # the chain moved: the missing record may be in
+    S.tick(kit.desk)
+    assert len(answers(kit, a)) == n + 1
+    assert _gate_says(kit, a, **ahead) == "waiting"
+
+
+def test_an_undo_while_an_answer_waits_is_done_at_once_and_it_is_not_sent(kit):
+    a = _older_than_his_change(kit)
+    n = len(answers(kit, a))
+    s, out = _undo(kit, a)
+    assert s == 200 and out["decided"]["state"] == "undone" and "waits_for" not in out["decided"], out
+    kit.release_run()
+    S.tick(kit.desk)
+    assert len(answers(kit, a)) == n
+
+
+def test_an_answer_undone_meanwhile_is_not_sent_by_the_clock_that_read_it_before(kit):
+    a = _older_than_his_change(kit)
+    kit.release_run()
+    d = kit.desk.db.one("SELECT * FROM decisions WHERE ask=?", a)
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    prev = D.outbound_item(kit.desk, json.loads(d["payload"])["cursor"])
+    card = kit.desk.load_card(a)[0]
+    n = len(answers(kit, a))
+    kit.desk.db.x("UPDATE decisions SET state='undoing' WHERE ask=?", a)
+    assert D._with_newer_heads(kit.desk, r, d, card, prev, "gate_heads_min") == "unknown"
+    assert len(answers(kit, a)) == n
+
+
+def test_the_wait_ends_with_the_ask_and_he_hears_of_it(kit):
+    a = _older_than_his_change(kit)
+    kit.clock.t = kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", a)["expires_at"] + 1
+    S.tick(kit.desk)
+    S.tick(kit.desk)
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "changed"
+    assert [e["kind"] for e in kit.desk.events_after(0)].count("changed") == 1
+
+
+def test_which_reader_an_answer_waits_for(kit):
+    now = dict(kit.desk.state().heads)
+    old = {**now, "release": "ab" * 32}
+
+    def part(by, heads):
+        return {"obj": {"heads": heads}, "by": by}
+    day, quote = part("day-signer", old), part("desk-export", old)
+    for rows, manifest, code, want in [
+            ([day, quote], day, "gate_heads_min", ["day-signer", "desk-export"]),
+            ([quote], part("day-signer", now), "gate_heads_min", ["desk-export"]),
+            ([day], day, "gate_heads_min_ahead_of_the_chain", ["desk-core"]),
+            ([], None, "gate_heads_min", ["desk-core"])]:
+        assert D._behind(kit.desk, {"rows": rows, "manifest": manifest}, code) == want
+
+
 def test_a_decision_must_have_seen_every_undo_of_its_ask(kit):
     """409 `heads`, as for a heads.accept, with the heads to sign at; nothing is spent, and another ask's undo asks
     for nothing. By the chain's order: a later clock does not help."""

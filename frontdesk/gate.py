@@ -492,6 +492,12 @@ def notice_code(r: Refuse) -> str:
     return code if isinstance(code, str) and NOTICE_CODE_RE.fullmatch(code) else "refused"
 
 
+def _is_heads(m) -> bool:
+    """A minimum-heads record's `heads`: a map of chains to record hashes."""
+    return isinstance(m, dict) and set(m) <= set(P.CHAINS) and \
+        all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in m.values())
+
+
 def body_sha256(text: str) -> str:
     """What a decision binds a body by (PROTOCOL.md §10): dhash({"text": T}) over the canonical body."""
     return P.dhash({"text": text})
@@ -986,6 +992,8 @@ class Gate:
             leaf = it["leaf"]
             if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:
                 raise Refuse("widens")                 # only "off" travels on the narrowing path
+            if leaf["op"] == "heads.min" and not _is_heads(leaf["body"].get("heads")):
+                raise Refuse("heads")                  # kept, it would be a floor nobody can read
             effective = None
             if leaf["op"] == "approver.revoke":
                 # the approvers chain's rules, on this reader's clock (chains.approver_rule): refused as the chain
@@ -1436,24 +1444,24 @@ class Gate:
         return t
 
     def check_heads_min(self, item: dict, v: View) -> None:
-        """Slices computed from heads older than a minimum-heads record on the direct path are refused (§8.2)."""
-        mins = [n["body"].get("heads") or {} for n in self.narrowings("heads.min")]
-        if not mins:
-            return
+        """Slices computed from heads older than a minimum-heads record on the direct path are refused, and while the
+        chain lacks a record such a one names, everything is (§8.2). The owner's own text and a refusal are computed
+        from no slice: desk-core sends no manifest with them, and only the chain is asked. Any other answer needs one,
+        so leaving it out gains nothing."""
+        mins = [m for n in self.narrowings("heads.min") if _is_heads(m := n["body"].get("heads"))]
+        wants = [(c, m[c]) for m in mins for c in GATE_CHAINS if c in m]
+        if any(head not in v.state.positions[c] for c, head in wants):
+            raise Refuse("heads.min ahead of the chain")
         objs = [(r or {}).get("obj") or {} for r in (item.get("rows") or [])]
-        objs.append(((item.get("manifest") or {}).get("obj")) or {})
+        sender = ((item.get("decision") or {}).get("sender") or {}).get("leaf") or {}
+        no_slice = item.get("type") == "answer" and sender.get("kind") in ("owner", "refusal")
+        if item.get("manifest") is not None or not no_slice:
+            objs.append(((item.get("manifest") or {}).get("obj")) or {})
         for obj in objs:
             heads = obj.get("heads") or {}
-            for m in mins:
-                for chain in GATE_CHAINS:
-                    want = m.get(chain)
-                    if not isinstance(want, str):
-                        continue
-                    pos = v.state.positions[chain]
-                    if want not in pos:
-                        raise Refuse("heads.min ahead of the chain")
-                    if pos.get(heads.get(chain), -1) < pos[want]:
-                        raise Refuse("heads.min")
+            pos = v.state.positions
+            if any(pos[c].get(heads.get(c), -1) < pos[c][head] for c, head in wants):
+                raise Refuse("heads.min")
 
     def slot_after(self, t: float) -> float:
         k = int(t // SLOT_S)
