@@ -1188,6 +1188,11 @@ calendar-horizon) have network access, so a parser bug there would matter more.
   The app checks them against the heads it last saw and the revocations it knows. The writer refuses that signature
   unless it names the chains' current heads, and bounds its `ts` as for approver changes (above), so a signature
   over older heads, or dated ahead, never accepts a rolled-back chain later.
+- **On a first start** there are no marks either. A reader that has never written one accepts the chains by itself if the
+  genesis was signed at most an hour before it first reads it, and not ahead of its clock. desk-core cannot forge that
+  record. The cost: within that hour, a hijacked desk-core could show such a reader a shortened log once, and the app's
+  alarm on signed marks (below) is what catches it. A reader that starts later waits for the owner's signature, as after
+  a restore, and the module's status and the app both say that it waits.
 - **Signed marks.** Every reader signs the head it accepted with its component key. The app collects these, and alarms
   whenever any head or mark is behind the head it last saw. That catches a narrowing desk-core left out, and also a
   disk image that restored logs and marks together.
