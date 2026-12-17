@@ -127,6 +127,9 @@ def test_the_doctor_names_a_part_that_signs_with_another_key(tmp_path, monkeypat
     gate(d).view()
     st = CH.verify(d)
     assert RDS.other_keys(d, st) == []
+    monkeypatch.setenv("CIRCLES_DIR", d)
+    monkeypatch.setattr(RDS, "readers", lambda *a: [])        # the marks are fine: only a key can be the fault here
+    assert RDS.main() == 0
     mark = os.path.join(d, "marks", "desk-gate", "mark.cbor")
     with open(mark, "rb") as f:
         obj = P.dcbor_decode(f.read())["obj"]
@@ -134,6 +137,5 @@ def test_the_doctor_names_a_part_that_signs_with_another_key(tmp_path, monkeypat
     assert RDS.other_keys(d, st) == ["desk-gate"]             # what it published is still the pinned one
     CH.write_atomic(compkey.key_paths(d, "draft-check")[1], P.pub_of(P.new_key()).encode())
     assert RDS.other_keys(d, st) == [c for c in pinned if c in ("desk-gate", "draft-check")]
-    monkeypatch.setenv("CIRCLES_DIR", d)
     assert RDS.main() == 1
     assert "desk-gate: signs with another key than your set-up pinned" in capsys.readouterr().out
