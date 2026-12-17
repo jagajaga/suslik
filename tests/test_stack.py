@@ -2217,13 +2217,23 @@ def test_the_frontdesk_services_get_the_code_their_modules_reach_outside_frontde
                 assert FRONTDESK_OUTSIDE[p] is not None, (name, m, p)
                 src, target = FRONTDESK_OUTSIDE[p]
                 assert f"./{src}:{target}:ro" in svc.get("volumes", []), (name, m, src)
-    for src, _ in filter(None, FRONTDESK_OUTSIDE.values()):
+    # every import, also inside a function or under an `if`: export.py imports neo4j only where NEO4J_URI is set, which
+    # is only in its container. One for a module of frontdesk/ itself needs no line in the requirements.
+    entries = {os.path.basename(s["command"][0])[:-3] for s in users.values()}
+    modules = set().union(*map(_frontdesk_closure, entries))
+    outside = {os.path.basename(src)[:-3]: src for src, _ in filter(None, FRONTDESK_OUTSIDE.values())}
+    lock = open(os.path.join(ROOT, "frontdesk", "requirements.txt"), encoding="utf-8").read()
+    asked = set()
+    for src in (*(f"frontdesk/{m}.py" for m in modules), *outside.values()):
         for n in ast.walk(ast.parse(open(os.path.join(ROOT, src), encoding="utf-8").read())):
             names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
                 [n.module] if isinstance(n, ast.ImportFrom) and n.module and not n.level else []
-            for top in {x.split(".")[0] for x in names} - set(sys.stdlib_module_names):
+            for top in {x.split(".")[0] for x in names} - set(sys.stdlib_module_names) - modules - set(outside):
                 if top not in ("babel",):                # lexicon's month names: optional, it degrades without
                     assert re.search(rf"^{re.escape(top)}==", reqs, re.M), (src, top)
+                    assert re.search(rf"^{re.escape(top)}==", lock, re.M), (src, top)
+                    asked.add(top)
+    assert asked == {"anyascii", "cryptography", "neo4j"}
 
 def test_desk_gate_mounts_no_store_of_owner_data():
     targets = [m.split(":")[1] for m in _mounts("desk-gate")]
