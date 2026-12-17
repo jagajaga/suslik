@@ -1038,6 +1038,8 @@ Settings offers "New recovery code", which needs the **current** code:
 - every device is told. The rotation takes effect after 24 hours unless an approver cancels it. If it is also signed
   by a hardware approver that was enrolled more than 72 hours ago, it takes effect at once. It then revokes every
   device the old recovery approver added, and devices added by it cannot cancel it;
+- until it takes effect, the server keeps handing out the **old** blob, and a cancelled rotation's blob is thrown away.
+  So the code in force always opens the blob the server serves;
 - new audit rows are then sealed to the new audit key, and fed-signer re-encrypts the root key to **the newest
   effective recovery public key in `log/approvers/`**, never to one whose rotation is still pending.
 
@@ -1192,6 +1194,8 @@ calendar-horizon) have network access, so a parser bug there would matter more.
   desk-core: to `https://<asker host>/v1/narrow` for desk-gate, and to `/federation/v1/narrow` for federation and
   fed-signer.
   - **What goes there:** revoke an asker or device, `approver.revoke`, `auto_switch` off, and "stop all release".
+  - **When.** The app posts there at the same moment as to the gateway, and never waits for the gateway's answer, so a
+    dead or hijacked gateway cannot delay a stop. Each path retries on its own, and the app shows which one confirmed.
   - **Minimum heads.** After every change he signs, the app also posts a **minimum heads** record: the newest record of
     each chain. Senders and fed-signer refuse slices computed from older heads. A narrowing that desk-core leaves out of
     the log therefore stops releases, instead of being silently ignored.
@@ -1269,6 +1273,11 @@ payload = { "id": "<hex>", "op": "asks.decide", "ts": <ms>, "nonce": "<…>", "k
     digest question likewise only its own kind. The app refuses to sign a proposal that carries any other change.
   - Every item under a signature has a line on screen: each event (removed ones too), each text, each part left out.
     If the app cannot render an item, it does not sign.
+  - Lines come from structured entries, one per signed item, and the app refuses if the two do not match one to one. A
+    name or title from outside is drawn on one line, with line breaks and hidden characters removed, so it cannot pass
+    as another line.
+  - Anything the owner grants from (a contour, a circle, a preset, a person) is shown under its name from the signed
+    records. If that name is blank, missing or unsigned, the app says so and does not sign.
   - A card is shown as sent or sending only once its signature exists. Cancelling the biometric prompt leaves the cards
     open, and the app says so.
 
