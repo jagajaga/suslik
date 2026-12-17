@@ -17,9 +17,7 @@ Hooks agreed with phase 2:
                                                                  clear text, which is never backed up
   start(ctx)                                                     the receive loop, a thread of desk-core's process
 
-Settings (desk-core's environment):
-  FEDERATION_URL          federation's local interface on `desk`              (default http://10.213.7.228:8461)
-  FEDERATION_BEARER_FILE  its bearer                     (default <CIRCLES_DIR>/keys/federation-local/bearer)
+It reads no setting: desk-core gives it federation's address and bearer (connect), from its own SETTINGS.
 
 Nothing a peer sends reaches the owner's assistant: asks become cards, answers are kept for Asks ▸ Asked by me (in
 clear only for OPEN_KEEP_MS) and sealed into the audit.
@@ -67,16 +65,8 @@ def _circles() -> str:
 class Federation:
     """federation's local interface (§10.1): JSON over HTTP with desk-core's bearer."""
 
-    def __init__(self, url: str | None = None, bearer: str | None = None, opener=None):
-        self.url = (url or os.environ.get("FEDERATION_URL") or "http://10.213.7.228:8461").rstrip("/")
-        if bearer is None:
-            path = os.environ.get("FEDERATION_BEARER_FILE") or os.path.join(_circles(), "keys", "federation-local", "bearer")
-            try:
-                with open(path, encoding="ascii") as f:
-                    bearer = f.read().strip()
-            except OSError:
-                bearer = ""
-        self.bearer = bearer
+    def __init__(self, url: str, bearer: str, opener=None):
+        self.url, self.bearer = url.rstrip("/"), bearer
         self.opener = opener or urllib.request.urlopen
 
     def call(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
@@ -99,10 +89,15 @@ class Federation:
 FED: Federation | None = None
 
 
-def fed() -> Federation:
+def connect(url: str, bearer: str) -> None:
+    """Where federation answers, and the bearer it takes: desk-core calls it once, before it mounts this module."""
     global FED
+    FED = Federation(url, bearer)
+
+
+def fed() -> Federation:
     if FED is None:
-        FED = Federation()
+        raise FedError(503, {"error": "unreachable", "detail": "not connected"})
     return FED
 
 
