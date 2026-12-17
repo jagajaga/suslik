@@ -105,6 +105,8 @@ pub struct Revocation {
     pub effective_ms: i64,
     pub cancelled: Option<u64>,
     pub settled: bool,
+    /// a device revoked the target at once meanwhile: the target is gone, and nothing of this is left to cancel
+    pub overtaken: bool,
 }
 
 /// An audit key the chain set: the genesis's (seq 0), a revocation's, a rotation's or a rotation's cancel's.
@@ -705,7 +707,7 @@ fn judge(st: &State, key: &str, op: &str, body: &Value, t: i64, signed: i64) -> 
                 return no("bad_cancel", "a cancel names a pending change by its seq, an integer");
             };
             let rot = st.rotations.iter().find(|r| r.seq == seq);
-            let rev = st.revocations.iter().find(|r| r.seq == seq);
+            let rev = st.revocations.iter().find(|r| r.seq == seq && !r.overtaken);
             let live = rot.map(|r| (r.cancelled, r.effective_ms)).or(rev.map(|r| (r.cancelled, r.effective_ms)));
             match live {
                 Some((None, eff)) if eff > t => {}
@@ -772,11 +774,11 @@ fn apply_approver(st: &mut State, rec: &Record, circles_dir: &Path) -> Result<()
             if rule.at_once {
                 st.approvers.get_mut(&target).unwrap().revoked_at = Some(i); // a device may retire itself
                 for r in st.revocations.iter_mut().filter(|r| r.target == target && r.cancelled.is_none()) {
-                    r.settled = true;
+                    (r.settled, r.overtaken) = (true, true);
                 }
             } else {
                 st.revocations.push(Revocation { seq: i, target, by: signer_key, effective_ms: rule.effective_ms.unwrap(), cancelled: None,
-                                                 settled: false });
+                                                 settled: false, overtaken: false });
             }
         }
         "component.add" => {
