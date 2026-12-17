@@ -198,6 +198,10 @@ test('a contour locked away before the keyring was off shows its switch, and can
   const flag = (id) => t.c.contourView(t.c.contour(id)).flags.find((f) => f.id === 'separate_storage');
   assert.equal(flag(on.k.id).on, true);
   assert.match(flag(on.k.id).help, /does not run the keyring/, 'nothing says it is encrypted');
+  assert.ok(!t.c.contourView(t.c.contour(on.k.id)).badges.includes(WORDS.separate_storage), 'no badge says it is locked away');
+  const said = async (c) => (await c.preview({ op: 'merge', id: on.k.id, into: on.e.id })).narrows.join(' ');
+  assert.match(await said(on.c), /locked away under a key/);
+  assert.doesNotMatch(await said(t.c), /locked away/);
   assert.equal(flag(on.e.id), undefined);
   await t.c.patch(on.k.id, { version: 1, separate_storage: true, rank: 5 }, 'x');            // as it is: not a new promise
   await t.c.patch(on.k.id, { version: 1, separate_storage: false }, 'x');
@@ -207,6 +211,13 @@ test('a contour locked away before the keyring was off shows its switch, and can
 
 test('the instance says whether it runs the keyring (SUSLIK_KEYRING=on)', () => {
   assert.equal(loadConfig({ SUSLIK_KEYRING: 'on' }).circles.keyring, true);
+  const of = (env) => Contours.from(loadConfig({ SUSLIK_CIRCLES_DIR: circlesDir(), ...env })).keyring;
+  assert.deepEqual([of({ SUSLIK_KEYRING: 'on' }), of({})], [true, false]);
+  for (const f of ['main.js', 'server.js']) {
+    const src = fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+    assert.match(src, /Contours\.from\(config, /);
+    assert.doesNotMatch(src, /new Contours\(/, `${f} makes the contours from the settings, all of them`);
+  }
   for (const v of [undefined, '', 'off', '1']) assert.equal(loadConfig(v === undefined ? {} : { SUSLIK_KEYRING: v }).circles.keyring, false);
 });
 

@@ -82,7 +82,9 @@ const FLAG_HELP = {
   separate_storage: 'Its facts and conversations are kept encrypted under a key of their own, and only what you allow can open them: your assistant while it reads mail, for example, cannot. Your notes are not covered: they stay readable in your vault, on your devices and to your assistant.',
 };
 
-const NO_KEYRING = 'Nothing can be locked away yet: this server does not run the keyring, which keeps the keys.';
+const NO_KEYRING = 'Nothing can be locked away here: this server does not run the keyring, which keeps the keys.';
+// the help of a contour that has the flag all the same (from a version that offered it, or a merge with such a one)
+const NOT_LOCKED = 'This server does not run the keyring, so nothing new with this contour is encrypted. Tasks that read outside content still may not read it, unless you allow it.';
 
 /** The owner's flags on a contour, in the order the apps show them. separate_storage is phase 5 (docs/CIRCLES.md §11) and
  *  offered only where the keyring is on (SUSLIK_KEYRING=on): without it nothing is locked away. */
@@ -156,6 +158,12 @@ export class Contours {
       this.db.exec('ALTER TABLE contour ADD COLUMN separate_storage INTEGER NOT NULL DEFAULT 0');
     }
     if (!fs.existsSync(this.defsFile)) this.publish();
+  }
+
+  /** The contours of this instance's settings (src/config.js). */
+  static from (config, log) {
+    const { dir, bearerFile, keyring } = config.circles || {};
+    return new Contours({ dir, graphTools: config.graphTools?.url, bearerFile, keyring, log });
   }
 
   get enabled () { return !!this.dir; }
@@ -350,7 +358,7 @@ export class Contours {
    *  earlier version offered it everywhere), so that he can turn it off. */
   offered (id, c) { return id !== 'separate_storage' || this.keyring || !!c[id]; }
 
-  help (id) { return id === 'separate_storage' && !this.keyring ? NO_KEYRING : FLAG_HELP[id]; }
+  help (id) { return id === 'separate_storage' && !this.keyring ? NOT_LOCKED : FLAG_HELP[id]; }
 
   /** Locking away is refused without the keyring: it would promise what nothing here does. */
   mayLock (on) { if (on && !this.keyring) throw new ContoursError(400, NO_KEYRING); }
@@ -363,7 +371,7 @@ export class Contours {
       items, queue: n?.queue || 0, shares: { floor: share('floor'), model: share('model'), owner: share('owner') },
       line: `${plural(items, 'item', 'items')} · ${num(n?.queue || 0)} to check`,
       flags: FLAGS.filter((id) => this.offered(id, c)).map((id) => ({ id, label: WORDS[id], on: !!c[id], help: this.help(id) })),
-      badges: FLAGS.filter((id) => c[id]).map((id) => WORDS[id]),
+      badges: FLAGS.filter((id) => c[id] && (id !== 'separate_storage' || this.keyring)).map((id) => WORDS[id]),
     };
   }
 
@@ -535,7 +543,10 @@ export class Contours {
       items = 0;
       narrows.push(`Everything labelled ${a.name} gets ${b.name}.`);
       if (a.never_out !== b.never_out) narrows.push(`${b.name} becomes a contour that never leaves.`);
-      if (a.separate_storage !== b.separate_storage) narrows.push(`${b.name} is locked away under a key of its own.`);
+      if (a.separate_storage !== b.separate_storage) {
+        narrows.push(this.keyring ? `${b.name} is locked away under a key of its own.`
+          : `Tasks that read outside content may not read ${b.name}, unless you allow it.`);
+      }
       if (b.quotable_ok && !a.quotable_ok) narrows.push(`Facts of ${b.name} may no longer be quoted.`);
       if (a.quotable_ok || b.quotable_ok) narrows.push('Facts marked to be quoted from either are unmarked.');
     } else if (op === 'add') {
