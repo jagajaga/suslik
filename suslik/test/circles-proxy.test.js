@@ -22,7 +22,7 @@ import { FakeOpenClaw } from './fake-openclaw.js';
 const SECRET = Buffer.from('12345678901234567890');
 
 /** desk-core, in memory: records each call and answers with what it got. */
-function fakeDesk ({ down = false, events = [] } = {}) {
+function fakeDesk ({ down = false, events = [], refuseUnsigned = false } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
@@ -35,16 +35,20 @@ function fakeDesk ({ down = false, events = [] } = {}) {
       return { status: 200, json: async () => ({ events: ev, cursor: ev.at(-1)?.id ?? after }) };
     }
     if (u.pathname === '/v1/asks/decisions') return { status: 409, json: async () => ({ error: 'stale', code: 'replay' }) };
+    if (refuseUnsigned && init.method !== 'GET' && /^\/v1\/(peers|asks\/outgoing)/.test(u.pathname) && !/\/cards\/[^/]+\/dismiss$/.test(u.pathname) &&
+        !(init.body && JSON.parse(init.body).signed)) {
+      return { status: 400, json: async () => ({ error: 'the body carries the owner\'s envelope as `signed`', code: 'bad_request' }) };
+    }
     return { status: 200, json: async () => ({ path: u.pathname, echo: init.body ? JSON.parse(init.body) : null, words: { send: 'Send' } }) };
   };
   return { fetchImpl, calls };
 }
 
-async function setup ({ down = false, connect = null } = {}) {
+async function setup ({ down = false, connect = null, refuseUnsigned = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-'));
   fs.writeFileSync(path.join(tmp, 'desk.bearer'), 'gw-desk-bearer\n');
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
-  const fake = fakeDesk({ down });
+  const fake = fakeDesk({ down, refuseUnsigned });
   const circlesDesk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'desk.bearer'), fetchImpl: fake.fetchImpl, connect });
   const db = openDb(':memory:');
   const store = new Store(db);
@@ -95,6 +99,55 @@ test('the bot-listener secret, another account and no token are refused on every
     }
   }
   assert.equal(fake.calls.length, 0, 'nothing reached desk-core');
+});
+
+// Phase 4 (Suslik to Suslik): the connected-Susliks routes, written out here so that none can leave CIRCLES_ROUTES, or
+// be registered anywhere else, without this failing. The writes that change what can leave carry the owner's envelope
+// (CIRCLES.md §14.1), which desk-core verifies; dismissing one of federation's cards is unsigned, like Deny.
+const PEER_ROUTES = [
+  ['post', '/api/v1/peers/invites', 'signed'],
+  ['post', '/api/v1/peers/accept', 'signed'],
+  ['get', '/api/v1/peers'],
+  ['get', '/api/v1/peers/cards'],
+  ['post', '/api/v1/peers/cards/:id/dismiss', 'unsigned'],
+  ['post', '/api/v1/peers/rejoin', 'signed'],
+  ['post', '/api/v1/peers/rejoin/accept', 'signed'],
+  ['post', '/api/v1/peers/revocation', 'signed'],
+  ['get', '/api/v1/peers/:fp/safety'],
+  ['post', '/api/v1/peers/:fp/verify', 'signed'],
+  ['post', '/api/v1/peers/:fp/bind', 'signed'],
+  ['post', '/api/v1/peers/:fp/asks', 'signed'],
+  ['delete', '/api/v1/peers/:fp', 'signed'],
+  ['get', '/api/v1/asks/outgoing'],
+];
+
+test('phase 4: every connected-Susliks route is owner only, behind the device token', async () => {
+  const listed = CIRCLES_ROUTES.filter(([, r]) => r.startsWith('/api/v1/peers') || r === '/api/v1/asks/outgoing').map(([m, r]) => `${m} ${r}`);
+  assert.deepEqual(listed.sort(), PEER_ROUTES.map(([m, r]) => `${m} ${r}`).sort());
+  const { app, fake, testToken, config } = await setup();
+  for (const [method, route] of PEER_ROUTES) {
+    for (const [auth, want] of [[null, 401], ['Bearer not-a-token', 401], [`Bearer ${config.botToken}`, 401], [`Bearer ${testToken}`, 403]]) {
+      const r = await app.inject({ method: method.toUpperCase(), url: filled(route), headers: auth ? { authorization: auth } : {}, payload: method === 'get' ? undefined : { signed: { env: { op: 'peer.invite' }, leaves: [], sig: 'AA' } } });
+      assert.equal(r.statusCode, want, `${method} ${route} with ${auth ? auth.slice(0, 12) : 'nothing'}`);
+    }
+  }
+  assert.equal(fake.calls.length, 0, 'nothing reached desk-core');
+});
+
+test('phase 4: a write without the owner\'s envelope is refused, and the refusal comes back unchanged', async () => {
+  const { app, fake, h } = await setup({ refuseUnsigned: true });
+  for (const [method, route, kind] of PEER_ROUTES.filter(([m]) => m !== 'get')) {
+    const r = await app.inject({ method: method.toUpperCase(), url: filled(route), headers: h, payload: { text: 'Free on Friday?' } });
+    const c = fake.calls.at(-1);
+    assert.equal(c.method, method.toUpperCase());
+    assert.deepEqual(c.body, { text: 'Free on Friday?' }, 'the gateway adds no signature of its own');
+    if (kind === 'signed') {
+      assert.equal(r.statusCode, 400, `${method} ${route}: ${r.body}`);
+      assert.equal(r.json().code, 'bad_request');
+    } else {
+      assert.equal(r.statusCode, 200, `${method} ${route}`);
+    }
+  }
 });
 
 test('without desk-core every route is a 404; desk-core down is a 503 the apps read from their cache', async () => {
