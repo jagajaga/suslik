@@ -1088,7 +1088,7 @@ def run_copy(tmp_path, tests, k=None, only=()):
 REVIEW_GROUPS = 4
 CONTROLS = (((CORE, 0, 1), (REVIEW, 0, REVIEW_GROUPS)), ((PEERS, 0, 1),), ((GEN, 0, 1),),
             ((REVIEW, 1, REVIEW_GROUPS), (REVIEW, 2, REVIEW_GROUPS)), ((ENTRY, 0, 1), (REVIEW, 3, REVIEW_GROUPS)),
-            ((RULES, 0, 1),))
+            ((RULES, 0, 1), (DEVICES, 0, 1)))
 # mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
 # runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its
 # shards: one after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py
