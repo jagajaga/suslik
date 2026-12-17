@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import threading
 import time
 
@@ -257,3 +258,10 @@ class Server:
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
+
+
+def told(got: list, kind: str, ask: str | None = None) -> list[dict]:
+    """desk-gate's notices of one kind to desk-core, each without the decision's commitment it must name."""
+    out = [dict(i) for i in got if i.get("type") == kind and ask in (None, i.get("ask"))]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", n.pop("C", None) or "") for n in out), out
+    return out

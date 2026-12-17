@@ -138,10 +138,20 @@ class Kit:
         return s
 
     # -- what desk-gate tells desk-core of an answer it stored
+    def commitment(self, ask):
+        """Which decision desk-core holds for the ask, as desk-gate names it in a notice."""
+        d = self.desk.db.one("SELECT payload FROM decisions WHERE ask=?", ask)
+        return json.loads(d["payload"])["C"] if d is not None else "0" * 64
+
+    def notice(self, kind, ask, **more):
+        """One notice of desk-gate's about the ask's answer: the decision desk-core holds now, or the `C` given."""
+        return self.call("POST", "/v1/inbound", {"type": kind, "ask": ask, "C": self.commitment(ask), **more},
+                         router=self.gate)
+
     def slot_drawn(self, ask, after_ms=20 * 60_000):
         """desk-gate drew a time for the answer: its notice, and that time."""
         at = self.clock() + after_ms
-        s, out = self.call("POST", "/v1/inbound", {"type": "slot", "ask": ask, "slot_at": at}, router=self.gate)
+        s, out = self.notice("slot", ask, slot_at=at)
         assert s == 200 and out["state"] == "queued", out
         return at
 

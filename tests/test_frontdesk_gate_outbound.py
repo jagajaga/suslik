@@ -8,7 +8,7 @@ import json
 import sqlite3
 
 import gate as G
-from gate_kit import World, Yes
+from gate_kit import World, Yes, told
 
 
 class Crash(BaseException):
@@ -33,7 +33,7 @@ def _stored_once(w, ask_id):
     assert [a for (a,) in w.gate.store.q("SELECT ask FROM ledger")] == [ask_id]
     assert [a for (a,) in w.gate.store.q("SELECT ask FROM pending")] == [ask_id]
     w.gate.push_inbound()
-    assert [i for i in w.core.got if i.get("type") == "refused"] == []
+    assert told(w.core.got, "refused") == []
 
 
 def test_a_crash_after_the_fetch_and_before_the_store_fetches_the_answer_again(tmp_path, monkeypatch):
@@ -110,8 +110,7 @@ def test_a_crash_after_a_refusal_notice_is_queued_sends_it_once(tmp_path, monkey
         pass
     _restart(w).poll_outbound(wait_s=0)
     w.gate.push_inbound()
-    assert [i for i in w.core.got if i.get("type") == "refused"] == [{"type": "refused", "ask": ask_id,
-                                                                     "code": "refused"}]
+    assert told(w.core.got, "refused") == [{"type": "refused", "ask": ask_id, "code": "refused"}]
 
 
 def test_a_failing_database_acknowledges_nothing_and_the_answer_comes_again(tmp_path, monkeypatch):
@@ -129,7 +128,7 @@ def test_a_failing_database_acknowledges_nothing_and_the_answer_comes_again(tmp_
         pass
     assert w.gate.store.kv("outbound_cursor", "") == ""
     w.gate.push_inbound()
-    assert [i for i in w.core.got if i.get("type") == "refused"] == []    # not refused: it was never looked at
+    assert told(w.core.got, "refused") == []    # not refused: it was never looked at
     monkeypatch.setattr(w.gate, "accept_answer", real)
     w.gate.poll_outbound(wait_s=0)
     _stored_once(w, ask_id)
@@ -146,8 +145,7 @@ def test_an_item_that_fails_for_another_reason_is_reported_and_passed(tmp_path, 
     assert w.gate.poll_outbound(wait_s=0) == 2
     assert w.gate.store.kv("outbound_cursor") == "2"
     w.gate.push_inbound()
-    assert [i for i in w.core.got if i.get("type") == "refused"] == [{"type": "refused", "ask": ask_id,
-                                                                     "code": "gate_failed"}]
+    assert told(w.core.got, "refused") == [{"type": "refused", "ask": ask_id, "code": "gate_failed"}]
 
 
 def test_transactions_nest(tmp_path):

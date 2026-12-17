@@ -252,7 +252,7 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
                                             "body": sent["body"], "preview": sent["preview"]}]
     _poll(kit, _poll(kit, 0)["cursor"])                       # desk-gate has handled both
     for x in (proof, a, second):                              # and sent them
-        s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": x}, router=kit.gate)
+        s, r = kit.notice("sent", x)
         assert r["state"] == "sent", r
     kit.clock.t = release_at + D.REISSUE_WINDOW_MS
     S.tick(kit.desk)
@@ -310,7 +310,7 @@ def test_a_refusal_after_the_copy_has_gone_puts_the_card_back(kit):
     kit.clock.t = slot + D.REISSUE_WINDOW_MS + 1
     S.tick(kit.desk)
     assert not os.listdir(os.path.join(kit.desk.open_dir, "out"))           # the copy has gone
-    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": "stale"}, router=kit.gate)
+    s, r = kit.notice("refused", a, code="stale")
     assert r["state"] == "changed", r
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
     assert kit.desk.load_card(a) is not None
@@ -323,7 +323,7 @@ def test_a_refusal_after_the_question_has_gone_closes_the_ask_and_says_so(kit):
     kit.clock.t = kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", a)["expires_at"]       # ask_ttl passed
     S.tick(kit.desk)
     assert kit.desk.read_open(a) is None
-    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": "stale"}, router=kit.gate)
+    s, r = kit.notice("refused", a, code="stale")
     assert r["state"] == "changed", r
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "closed"
     assert any(e["kind"] == "changed" for e in kit.desk.events_after(0))
@@ -357,13 +357,13 @@ def test_desk_gate_saying_an_answer_went_drops_its_question_card_and_copy(kit):
     import os
     a = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a))
-    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": a}, router=kit.gate)
+    s, r = kit.notice("sent", a)
     assert r["state"] == "sent", r
     assert kit.desk.read_open(a) is None and kit.desk.load_card(a) is None
     assert not os.listdir(os.path.join(kit.desk.open_dir, "out")) and answers(kit, a) == []
-    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": a}, router=kit.gate)
+    s, r = kit.notice("sent", a)
     assert r["state"] == "unknown"
-    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": "../x"}, router=kit.gate)
+    s, r = kit.notice("sent", "../x")
     assert s == 400
 
 
@@ -615,7 +615,7 @@ def test_an_item_desk_gate_has_acknowledged_loses_its_clear_text(kit):
     kit.release_run()
     (old,) = answers(kit, a)
     code = SND.check_outbound(old, sender_state(kit, a), SND.Ledger(), NOW).code
-    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": code}, router=kit.gate)
+    s, r = kit.notice("refused", a, code=code)
     assert r["state"] == "reissued", r                        # from the acknowledged copy
     second = _poll(kit, first)["cursor"]
     _poll(kit, second)
@@ -813,7 +813,7 @@ def _undo(kit, a, **kw):
 
 
 def _gate_says(kit, a, **b):
-    s, out = kit.call("POST", "/v1/inbound", {"ask": a, **b}, router=kit.gate)
+    s, out = kit.notice(b.pop("type"), a, **b)
     assert s == 200, out
     return out["state"]
 
@@ -931,16 +931,54 @@ def test_an_undo_of_an_answer_desk_gate_has_called_sent_is_too_late(kit):
 
 @pytest.mark.parametrize("b", [{"type": "slot"}, {"type": "slot", "slot_at": "soon"}, {"type": "slot", "slot_at": True},
                                {"type": "slot", "slot_at": 0}, {"type": "slot", "slot_at": NOW, "x": 1},
-                               {"type": "undone", "x": 1}])
+                               {"type": "undone", "x": 1}, {"type": "undone", "C": None}, {"type": "sent", "C": "AB" * 32},
+                               {"type": "sent", "x": 1}, {"type": "refused", "code": "stale", "x": 1}, {"type": "refused"},
+                               {"type": "refused", "code": "stale", "C": "ab"}, {"type": "refused", "code": 7}])
 def test_desk_gate_s_notices_have_one_shape(kit, b):
     a = ready_ask(kit)
     kit.decide(kit.decision_leaves(a))
-    s, out = kit.call("POST", "/v1/inbound", {"ask": a, **b}, router=kit.gate)
+    s, out = kit.notice(b["type"], a, **{k: v for k, v in b.items() if k != "type"})
     assert s == 400, out
     d = kit.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", a)
     assert (d["state"], d["slot_at"]) == ("queued", None)
-    for bad in ({"type": "slot", "ask": "ak_x", "slot_at": NOW}, {"type": "undone", "ask": None}):
+    c = kit.commitment(a)
+    for bad in ({"type": "slot", "ask": "ak_x", "slot_at": NOW, "C": c}, {"type": "undone", "ask": None, "C": c},
+                {"type": "undone", "ask": a}, {"type": "sent", "ask": a}, {"type": "refused", "ask": a, "code": "stale"}):
         assert kit.call("POST", "/v1/inbound", bad, router=kit.gate)[0] == 400
+
+
+@pytest.mark.parametrize("says", [{"type": "slot", "slot_at": NOW + 1}, {"type": "undone"}, {"type": "sent"},
+                                  {"type": "refused", "code": "stale"}, {"type": "refused", "code": "gate_undone"}],
+                         ids=["slot", "undone", "sent", "stale", "gate_undone"])
+def test_a_notice_about_the_decision_before_changes_nothing(kit, says):
+    """It is answered as done, so desk-gate stops sending it; the decision it names is the one before."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    old = kit.commitment(a)
+    s, out = _undo(kit, a)
+    assert _gate_says(kit, a, type="undone") == "undone"
+    (s, r), _ = kit.decide(kit.decision_leaves(a), heads=out["applied"]["heads"])
+    assert r["results"][0]["state"] == "queued" and kit.commitment(a) != old, r
+
+    def all_of_it():
+        return (kit.desk.db.one("SELECT * FROM decisions WHERE ask=?", a), kit.desk.db.q("SELECT * FROM released"),
+                kit.desk.db.one("SELECT state FROM asks WHERE id=?", a), answers(kit, a))
+    before = [list(x) if x is not None and not isinstance(x, list) else x for x in all_of_it()]
+    assert _gate_says(kit, a, C=old, **says) == "unknown"
+    assert [list(x) if x is not None and not isinstance(x, list) else x for x in all_of_it()] == before
+    assert _gate_says(kit, a, **says) != "unknown"                      # the same words about this decision count
+
+
+def test_an_automatic_answer_is_named_by_its_bound_object_and_the_owner_s_by_its_envelope(kit):
+    a = ready_ask(kit)
+    (_, signed) = kit.decide(kit.decision_leaves(a))
+    (item,) = answers(kit, a)
+    assert kit.commitment(a) == P.commitment(signed["env"]).hex() == P.item_commitment({**item, "rows": []})
+    obj = {"v": 1, "k": "auto", "ask": a}
+    auto = {"type": "auto", "ask": a, "bind": {"obj": obj, "sig": "x", "by": "desk-core"}}
+    assert P.item_commitment(auto) == P.dhash(obj) != P.item_commitment({**auto, "bind": {"obj": {**obj, "ask": "b"}}})
+    for bad in ({}, {"type": "auto"}, {"type": "auto", "bind": None}, {"type": "answer", "decision": {"env": {}}}, None):
+        assert P.item_commitment(bad) is None
 
 
 def test_a_decision_must_have_seen_every_undo_of_its_ask(kit):
@@ -2090,7 +2128,7 @@ def test_a_sender_finding_the_asker_suspended_holds_the_answer_until_the_lift(ki
     kit.decide(kit.decision_leaves(a))
     (before,) = answers(kit, a)
     _suspend(kit, True)
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": D.SUSPENDED}, router=kit.gate)
+    s, out = kit.notice("refused", a, code=D.SUSPENDED)
     assert (s, out["state"]) == (200, "held"), out
     assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "suspended"
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "decided"

@@ -910,12 +910,21 @@ class Gate:
     def notify_refused(self, item, r: Refuse) -> None:
         """Tell desk-core that an answer it sent did not leave, and why, so it can send it again with fresh rows or
         put it back to the owner (PROTOCOL.md §12). Over the inbound queue, never to the asker: the ask stays as it
-        was on the page, "asking the owner", exactly as for any ask not yet answered."""
+        was on the page, "asking the owner", exactly as for any ask not yet answered. A second copy of an answer already
+        stored (desk-core queued it again for a notice it had heard before) is no refusal: that answer still goes."""
         ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None
         if isinstance(ask, str) and 0 < len(ask) <= 64:
+            c = P.item_commitment(item)
             with self.store.tx():
-                self.enqueue("refused", {"type": "refused", "ask": ask, "code": notice_code(r)})
+                if r.why != "answered" or c is None or self._stored(ask) != c:
+                    self.enqueue("refused", {"type": "refused", "ask": ask, "C": c, "code": notice_code(r)})
                 self._ack_outbound()
+
+    def _stored(self, ask_id: str) -> str | None:
+        """The commitment of the answer stored for an ask, or gone out for it."""
+        row = self.store.one("SELECT answer FROM asks WHERE id=? AND delivered=1", (ask_id,))
+        answer = json.loads(row[0]) if row and row[0] else {}
+        return P.item_commitment({"type": "auto", "bind": answer["bind"]}) if answer.get("auto") else answer.get("C")
 
     def handle_outbound(self, item: dict) -> None:
         kind = (item or {}).get("type")
@@ -1017,7 +1026,7 @@ class Gate:
             if row is None or not self.undone(json.loads(row[0]), v):
                 return
             self._take_back(ask_id, json.loads(row[1]))
-            self.enqueue("undone", {"type": "undone", "ask": ask_id})
+            self.enqueue("undone", {"type": "undone", "ask": ask_id, "C": P.item_commitment(json.loads(row[0]))})
 
     def undone(self, item: dict, v: View) -> bool:
         """Whether the owner took this item's ask back (PROTOCOL.md §4). An automatic answer, which no one signs per
@@ -1254,7 +1263,8 @@ class Gate:
             self.store.q("INSERT OR REPLACE INTO pending(ask, kind, item, ctx) VALUES(?,?,?,?)",
                          (ask_id, kind, json.dumps(item), json.dumps(ctx)))
             # the one time the owner is shown: this gate drew it, desk-core only repeats it
-            self.enqueue("slot", {"type": "slot", "ask": ask_id, "slot_at": int(deliver_at * 1000)})
+            self.enqueue("slot", {"type": "slot", "ask": ask_id, "C": P.item_commitment(item),
+                                  "slot_at": int(deliver_at * 1000)})
 
     # ── the slot: everything checked again, on the chains as they are then ──
     def release_due(self) -> int:
@@ -1288,7 +1298,7 @@ class Gate:
                 continue
             with self.store.tx():                # released, and desk-core told it went (it then drops the question)
                 self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
-                self.enqueue("sent", {"type": "sent", "ask": ask_id})
+                self.enqueue("sent", {"type": "sent", "ask": ask_id, "C": P.item_commitment(item)})
             n += 1
         return n
 

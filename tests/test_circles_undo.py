@@ -112,9 +112,9 @@ def test_an_answer_sent_again_shows_its_new_time_only(front):
     decide(front, ask_id)
     first = fetched(front, ask_id)
     front.gate.push_inbound()
-    front.gate.notify_refused({"type": "answer", "ask": ask_id}, _stale())
+    item, ctx = front.gate.store.one("SELECT item, ctx FROM pending WHERE ask=?", (ask_id,))
+    front.gate.notify_refused(json.loads(item), _stale())
     with front.gate.store.tx():
-        ctx = front.gate.store.one("SELECT ctx FROM pending WHERE ask=?", (ask_id,))[0]
         front.gate._take_back(ask_id, json.loads(ctx))
     assert shown(front, ask_id)["slot_at"] == first
     front.gate.push_inbound()
@@ -352,3 +352,98 @@ def test_an_undone_ask_gets_no_automatic_answer(front):
     taken_back(front, ask_id)
     assert front.gate.undone({"type": "auto", "ask": ask_id}, front.gate.view())
     assert not front.gate.undone({"type": "auto", "ask": "ak_" + "A" * 16}, front.gate.view())
+
+
+# ------------------------------------------------------------------------- a notice that comes again after a new answer
+
+def losing_acks(front, kind):
+    """desk-core takes desk-gate's notices of one kind, but its answer to them is lost on the way: desk-gate keeps the
+    notice, and everything behind it, to send again. Returns what it kept sending, and a function that ends the loss."""
+    real, kept = front.gate.core.inbound, []
+
+    def inbound(item):
+        took = real(item)
+        if item.get("type") != kind:
+            return took
+        kept.append(json.loads(json.dumps(item)))
+        return False
+    front.gate.core.inbound = inbound
+    return kept, lambda: setattr(front.gate.core, "inbound", real)
+
+
+def test_an_undone_notice_whose_answer_was_lost_does_not_undo_the_next_decision(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    kept, heal = losing_acks(front, "undone")
+    signed = sign_undo(front, ask_id)
+    to_gate(front, signed)
+    s, out = to_core(front, ask_id, signed)
+    assert s == 200, out
+    front.gate.push_inbound()
+    assert len(kept) == 1 and shown(front, ask_id)["state"] == "undone"
+    decide(front, ask_id)                                                    # the owner answers again
+    heal()
+    front.gate.push_inbound()                                                # and the same notice comes again
+    assert not front.gate.store.q("SELECT 1 FROM inbound")                   # taken as done: desk-gate stops sending it
+    assert shown(front, ask_id)["state"] == "queued"
+    leaves_once(front, ask_id)
+
+
+def test_a_refused_notice_whose_answer_was_lost_does_not_void_the_next_decision(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    signed = sign_undo(front, ask_id)
+    to_gate(front, signed)                                                   # before desk-gate fetched the answer
+    kept, heal = losing_acks(front, "refused")
+    front.gate.push_inbound()
+    front.gate.poll_outbound(wait_s=0)
+    front.gate.push_inbound()
+    assert [k["code"] for k in kept] == ["gate_undone"] and shown(front, ask_id)["state"] == "undone"
+    s, out = to_core(front, ask_id, signed)
+    assert s == 200, out
+    decide(front, ask_id)
+    heal()
+    front.gate.push_inbound()
+    assert not front.gate.store.q("SELECT 1 FROM inbound") and shown(front, ask_id)["state"] == "queued"
+    assert not front.desk.db.q("SELECT 1 FROM events WHERE kind='changed'")
+    leaves_once(front, ask_id)
+
+
+def test_a_slot_notice_of_the_decision_before_never_gives_its_time_to_the_next(front):
+    """desk-gate sends in order, so the old time comes late only when desk-gate itself goes back, as one restored from
+    a copy does: the notice is the real one, sent once more."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    sent = []
+    real = front.gate.core.inbound
+    front.gate.core.inbound = lambda item: sent.append(json.loads(json.dumps(item))) or real(item)
+    fetched(front, ask_id)
+    taken_back(front, ask_id)
+    decide(front, ask_id)
+    (old,) = [i for i in sent if i["type"] == "slot"]
+    assert real(old) is True
+    assert shown(front, ask_id).get("slot_at") is None                       # no time until desk-gate draws its own
+    at = fetched(front, ask_id)
+    front.gate.push_inbound()
+    assert real(old) is True and shown(front, ask_id)["slot_at"] == at != old["slot_at"]
+    leaves_once(front, ask_id)
+
+
+def test_a_stale_refusal_heard_twice_still_sends_the_answer_once(front):
+    """desk-core queues the same decision again for each time it hears the refusal, so desk-gate gets two copies: it
+    stores the first, and the second is no refusal, for the answer still goes."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    front.release_store()                                                    # a newer signer run: the copy is stale
+    kept, heal = losing_acks(front, "refused")
+    front.gate.push_inbound()
+    front.gate.poll_outbound(wait_s=0)
+    front.gate.push_inbound()
+    assert len(kept) == 1 and kept[0]["code"] == "older_than_head"
+    heal()
+    front.gate.push_inbound()                                                # heard again: a second copy
+    assert len([i for i in front.desk.db.q("SELECT item FROM outbound") if json.loads(i["item"])["type"] == "answer"]) >= 2
+    leaves_once(front, ask_id)
+    far_past_any_slot(front)
+    assert shown(front, ask_id)["state"] == "sent" and not front.desk.db.q("SELECT 1 FROM events WHERE kind='changed'")

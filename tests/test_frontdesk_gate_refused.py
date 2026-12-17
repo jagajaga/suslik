@@ -9,7 +9,8 @@ import json
 import pytest
 
 import gate as G
-from gate_kit import World, Yes
+import proto as P
+from gate_kit import World, Yes, told
 
 
 class Says(Yes):
@@ -33,7 +34,7 @@ def _asked(w):
 
 
 def _notices(w):
-    return [i for i in w.core.got if i.get("type") == "refused"]
+    return told(w.core.got, "refused")
 
 
 def _page(w, sess):
@@ -92,8 +93,9 @@ def test_the_gates_own_refusals_are_reported_by_the_gate_as_slugs(tmp_path):
     w.core.items.append({"type": "auto", "ask": ask_id})                       # no switch, rows or moment
     w.gate.poll_outbound(wait_s=0)
     w.gate.push_inbound()
-    got = _notices(w)
-    assert [n["ask"] for n in got] == [ask_id, ask_id] and all(set(n) == {"type", "ask", "code"} for n in got)
+    got = [i for i in w.core.got if i.get("type") == "refused"]
+    assert [n["ask"] for n in got] == [ask_id, ask_id] and all(set(n) == {"type", "ask", "C", "code"} for n in got)
+    assert got[0]["C"] == P.item_commitment(w.core.items[0]) and got[1]["C"] is None       # this one names no decision
     assert got[0]["code"] == "gate_body_hash" and all(G.NOTICE_CODE_RE.fullmatch(n["code"]) for n in got)
     assert got[1]["code"].startswith("gate_") and got[1]["code"] != "gate_body_hash"
 
@@ -170,3 +172,41 @@ def test_desk_cores_answer_to_an_inbound_item(status, want, monkeypatch):
     c = G.CoreClient("http://desk-core.example.test:8793", "b" * 43)
     monkeypatch.setattr(c, "_call", lambda *a, **k: None if status is None else (status, json.dumps({}).encode()))
     assert c.inbound({"type": "refused", "ask": "ak_X"}) == want
+
+
+@pytest.mark.parametrize("when", ["stored", "gone out"])
+def test_a_second_copy_of_a_stored_answer_is_no_refusal(tmp_path, when):
+    """desk-core queues a decision again whenever it hears a stale refusal, also one it had heard before: the second
+    copy stores nothing and says nothing, for the answer still goes. Another decision's answer is refused."""
+    w = World(tmp_path)
+    sess, ask_id, ask = _asked(w)
+    item = w.answer(ask_id, ask)
+    w.core.items += [item, {**item, "rows": item["rows"] * 2}]
+    if when == "gone out":
+        w.gate.accept_answer(item)
+        w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0] + 1
+        w.gate.tick()
+    assert w.gate.poll_outbound(wait_s=0) == 2 and w.gate.store.kv("outbound_cursor") == "2"
+    w.gate.push_inbound()
+    assert _notices(w) == [] and w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 1
+    other = w.answer(ask_id, ask)
+    w.core.items.append(other)
+    w.gate.poll_outbound(wait_s=0)
+    w.gate.push_inbound()
+    (n,) = [i for i in w.core.got if i.get("type") == "refused"]
+    assert n == {"type": "refused", "ask": ask_id, "C": P.commitment(other["decision"]["env"]).hex(),
+                 "code": "gate_answered"}
+
+
+def test_each_notice_names_the_decision_it_is_about(tmp_path):
+    w = World(tmp_path)
+    sess, ask_id, ask = _asked(w)
+    first, second = w.answer(ask_id, ask), w.answer(ask_id, ask)
+    w.gate.accept_answer(first)
+    signed = w.narrow("asks.undo", {"ask": ask_id}, obj=f"undo:{ask_id}")
+    w.gate.narrow(signed, forward=False)
+    w.core.items.append(second)                                             # signed before the undo: refused
+    w.gate.poll_outbound(wait_s=0)
+    w.gate.push_inbound()
+    c1, c2 = (P.commitment(i["decision"]["env"]).hex() for i in (first, second))
+    assert [(i["type"], i["C"]) for i in w.core.got if "C" in i] == [("slot", c1), ("undone", c1), ("refused", c2)]

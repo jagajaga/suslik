@@ -14,7 +14,7 @@ import chains as CH
 import gate as G
 import proto as P
 import webauthn as W
-from gate_kit import ORIGIN, RP, Server, World
+from gate_kit import ORIGIN, RP, Server, World, told
 
 ASK = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
 
@@ -559,7 +559,7 @@ def test_a_cancel_in_the_chain_ends_the_suspension_of_every_copy_posted_before_i
 # ---------------------------------------------------------------------------------------------------- undo, and the slot
 
 def _queued(w, kind):
-    return [json.loads(i) for (i,) in w.gate.store.q("SELECT item FROM inbound WHERE kind=? ORDER BY seq", (kind,))]
+    return told([json.loads(i) for (i,) in w.gate.store.q("SELECT item FROM inbound ORDER BY seq")], kind)
 
 
 def _undo(w, ask_id):

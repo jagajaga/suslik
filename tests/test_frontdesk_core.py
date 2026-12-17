@@ -217,7 +217,7 @@ def test_a_refusal_after_a_signer_run_reissues_the_same_decision(kit):
     state = sender_state(kit, ask_id)
     code = SND.check_outbound(old, state, SND.Ledger(), NOW).code
     assert code in D.FRESHNESS, code
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+    s, out = kit.notice("refused", ask_id, code=code)
     assert s == 200 and out["state"] == "reissued", out
     new = answers(kit, ask_id)[-1]
     assert new["decision"] == old["decision"] and new["rows"] != old["rows"]
@@ -225,12 +225,11 @@ def test_a_refusal_after_a_signer_run_reissues_the_same_decision(kit):
     assert res.ok, res.code
     assert kit.desk.db.one("SELECT COUNT(*) AS n FROM audit WHERE ask_id=? AND kind='message.sent'", ask_id)["n"] == 1
     for _ in range(D.MAX_REISSUES - 1):
-        s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+        s, out = kit.notice("refused", ask_id, code=code)
         assert out["state"] == "reissued"
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": code}, router=kit.gate)
+    s, out = kit.notice("refused", ask_id, code=code)
     assert out["state"] == "changed"                       # the cap: the owner looks again instead
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": "ak_" + "A" * 16, "code": code},
-                      router=kit.gate)
+    s, out = kit.notice("refused", "ak_" + "A" * 16, code=code)
     assert out["state"] == "unknown"
 
 
@@ -239,8 +238,7 @@ def test_a_signer_run_that_changes_the_days_puts_the_card_back_and_never_sends(k
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
     n = len(answers(kit, ask_id))
     kit.days(kit.person, "2027-01-20", 3, state="free", at=NOW + 60_000)
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": "older_than_head"},
-                      router=kit.gate)
+    s, out = kit.notice("refused", ask_id, code="older_than_head")
     assert out["state"] == "changed", out
     assert len(answers(kit, ask_id)) == n
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
@@ -257,8 +255,7 @@ def test_a_reissue_whose_body_would_differ_goes_back_to_the_owner(kit):
     s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
         ("release", "owner.name", "owner.name", {"name": "Alexander", "lang": "en"})]))
     assert s == 200, out
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": ask_id, "code": "older_than_head"},
-                      router=kit.gate)
+    s, out = kit.notice("refused", ask_id, code="older_than_head")
     assert out["state"] == "changed", out
     assert len(answers(kit, ask_id)) == n
 
@@ -400,7 +397,7 @@ def test_undo_until_the_slot(kit):
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "decided"
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     assert ob["items"][-1]["item"]["type"] == "narrow"
-    s, out = kit.call("POST", "/v1/inbound", {"type": "undone", "ask": ask_id}, router=kit.gate)     # desk-gate's word
+    s, out = kit.notice("undone", ask_id)     # desk-gate's word
     assert s == 200 and out["state"] == "undone", out
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
     assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released")["n"] == 0

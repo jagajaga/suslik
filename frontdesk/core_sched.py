@@ -226,7 +226,8 @@ def collect_cosigns(desk: Desk, now: int) -> None:
             item = {**mine["item"], "bind": mine["bind"], "cosig": cosig}
             with desk.db.tx() as db:
                 cur = D.put_outbound(desk, db, item)
-                db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?", json.dumps({"cursor": cur}), a)
+                db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?",
+                     json.dumps({"cursor": cur, "C": P.item_commitment(item)}), a)
             _unlink(_cosign_in(desk, a))
             # the card the bind was signed from: a decided ask is never drafted again
             shown = (desk.load_card(a) or [{}])[0].get("body") or {}
