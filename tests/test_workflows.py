@@ -409,17 +409,28 @@ def test_only_the_shard_holding_the_graph_tests_starts_the_scratch_graph():
     assert next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")["if"] == \
         "steps.passed.outputs.cache-hit != 'true' && (steps.graph.outputs.need == 'true')"
     script = decide["run"].split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit("PY", 1)[0]
-    for total in (3, 4):
+    spec = importlib.util.spec_from_file_location("conftest_for_workflows", os.path.join(ROOT, "tests", "conftest.py"))
+    conftest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(conftest)
+    # the test files that read the scratch graph's address (test_people_graph.py, the read-only copy's route tests
+    # and their mutants): their shards, and only theirs, start one
+    readers = []
+    for name in sorted(os.listdir(os.path.join(ROOT, "tests"))):
+        if name.startswith("test_") and name.endswith(".py"):
+            with open(os.path.join(ROOT, "tests", name), encoding="utf-8") as f:
+                if re.search(r'^\w+ = os\.environ\.get\("PEOPLE_GRAPH_TEST_BOLT"\)', f.read(), re.M):
+                    readers.append(f"tests/{name}")
+    assert "tests/test_people_graph.py" in readers and "tests/test_sealed_copy_routes.py" in readers
+    for total in (3, 4, 8):
         said = []
         for index in range(1, total + 1):
             r = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True,
                                env={**os.environ, "PYTEST_SHARD": f"{index}/{total}"})
             said.append(r.stdout.strip())
-        assert said.count("need=true") == 1 and said.count("need=false") == total - 1, said
-        spec = importlib.util.spec_from_file_location("conftest_for_workflows", os.path.join(ROOT, "tests", "conftest.py"))
-        conftest = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(conftest)
-        assert said[conftest.shard_of("tests/test_people_graph.py", total) - 1] == "need=true", said
+        holding = {conftest.shard_of(f, total) for f in readers}
+        assert said == ["need=true" if i in holding else "need=false" for i in range(1, total + 1)], (said, holding)
+        if total > len(readers):                            # a shard without the graph tests starts none
+            assert "need=false" in said, said
 
 
 def test_dependabot_covers_every_place_a_pin_lives():
@@ -1336,6 +1347,60 @@ def test_the_go_check_runs_once_for_the_same_inputs():
     assert body and "go vet" in body.group(1) and "\n}\n" not in body.group(1)
     with open(os.path.join(ROOT, "telegram-backup", "tools", "release-build.sh"), encoding="utf-8") as f:
         assert "$HERE/../Dockerfile" in f.read()          # the golang image it builds with: in the key above
+
+
+def _pins(rel) -> dict:
+    """{normalised name: version} of a hashed lock file."""
+    with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+        return {re.sub(r"[-_.]+", "-", m.group(1)).lower(): m.group(2)
+                for m in re.finditer(r"^([A-Za-z0-9_.-]+)==([^ \\\n]+)", f.read(), re.M)}
+
+
+def _shared_pin_conflicts(locks) -> list:
+    """The packages two of `locks` pin at different versions: pip refuses to install them in one call."""
+    pins = {rel: _pins(rel) for rel in locks}
+    out = []
+    for i, a in enumerate(locks):
+        for b in locks[i + 1:]:
+            out += [f"{n}: {a} {pins[a][n]}, {b} {pins[b][n]}" for n in sorted(pins[a].keys() & pins[b].keys())
+                    if pins[a][n] != pins[b][n]]
+    return out
+
+
+def _locks_installed_together(text) -> set:
+    """The lock files each `pip install` of a workflow's text installs in one call, when it is more than one: its
+    `-r`/`--requirement` arguments, also on the lines a trailing backslash continues it onto."""
+    out = set()
+    for line in re.sub(r"\\\n\s*", " ", text).splitlines():
+        if "pip install" in line:
+            locks = re.findall(r"(?:^|\s)(?:-r|--requirement)(?:\s+|=)(\S+)", line.split("pip install", 1)[1])
+            if len(locks) > 1:
+                out.add(tuple(locks))
+    return out
+
+
+def test_the_locks_installed_together_agree_on_every_shared_package():
+    """A job that installs several locks in one pip call (`-r a -r b`) fails when two pin a package differently
+    (a dev lock that pulled a newer idna than the scheduler's did)."""
+    together = set()
+    for name in sorted(os.listdir(os.path.join(ROOT, ".github", "workflows"))):
+        together |= _locks_installed_together(_text(name))
+    assert ("requirements-dev.txt", "stack/scheduler/requirements.txt") in together
+    for locks in sorted(together):
+        assert _shared_pin_conflicts(list(locks)) == [], locks
+
+
+def test_a_pip_install_is_read_across_its_continuation_lines():
+    text = ("      - run: |\n          pip install --require-hashes \\\n            -r requirements-dev.txt \\\n"
+            "            --requirement=stack/scheduler/requirements.txt\n          pip install -r one.txt\n")
+    assert _locks_installed_together(text) == {("requirements-dev.txt", "stack/scheduler/requirements.txt")}
+
+
+def test_a_shared_package_pinned_twice_is_found(tmp_path, monkeypatch):
+    (tmp_path / "a.txt").write_text("idna==3.20 \\\n    --hash=sha256:00\nruff==0.1\n")
+    (tmp_path / "b.txt").write_text("IDNA==3.22 \\\n    --hash=sha256:11\nruff==0.1\n")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", str(tmp_path))
+    assert _shared_pin_conflicts(["a.txt", "b.txt"]) == ["idna: a.txt 3.20, b.txt 3.22"]
 
 
 # Two tiers (owner, 14 Dec 2026): a push to a pull request runs the fast tier ("fast verdict": what changed, lint, the

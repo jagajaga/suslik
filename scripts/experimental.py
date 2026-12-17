@@ -23,9 +23,11 @@
         on the machine (cron, right after each label pass): one pass of contour-seal (graph-tools/contour_seal.py,
         docs/CIRCLES.md §11, §18 step 6) where circles and the keyring are on (SUSLIK_KEYRING=on): items of the
         owner's separately kept contours are sealed into this instance's own DATA_DIR/circles/sealed through its own
-        keyring, and graph-tools masks them. Never `--delete`: this instance's graph is the main one's snapshot, read
-        only, so nothing is ever deleted or re-encrypted in it (GRAPH_READ_ONLY_COPY, which the job also checks).
-        Resumable, and quiet when nothing changed. The same guards as label. Exit 0: ran; 2: skipped; 1: failed.
+        keyring. Never `--delete`: this instance's graph is the main one's snapshot, so nothing is deleted from that
+        snapshot or re-encrypted in it (GRAPH_READ_ONLY_COPY, which the job also checks); instead the pass ends by
+        deleting every sealed item from this Memgraph's copy, in memory only (contour-seal --prune,
+        graph-tools/sealed_copy.py), and graph-tools serves nothing until that copy is clean. Resumable, and quiet
+        when nothing changed. The same guards as label. Exit 0: ran; 2: skipped; 1: failed.
     experimental.py horizon [--dry-run]
         on the machine (cron, hourly, after the main instance's calendar export), where circles is on: this instance
         has no scheduler and no Google token, so it turns what the main instance already exports
@@ -303,19 +305,77 @@ def refresh_graph(until: str | None, dry_run: bool) -> int:
     if why:
         log(f"skipped, and this graph stays stopped until the next refresh: {why}")
         return 2
-    shutil.rmtree(os.path.join(data, "memgraph", "data", "text_indices"), ignore_errors=True)
+    discard_text_indexes(data)                   # rebuilt from this snapshot alone: none from an older one is kept
     started = time.time()
     stack("up", "-d", "--no-deps", "memgraph")
     if not wait_healthy("memgraph", 3600):
         log("failed: this Memgraph did not become healthy (docker logs " + container("memgraph") + ")")
-        return 1
+        return failed_load(data)
     nodes, held = graph_nodes(), snapshot_files_open()
-    stack("up", "-d", "--no-deps", "graph-tools")
     if not nodes or held:
         log(f"failed: loaded {newest[0]}, nodes {nodes}, snapshot files still open: {held or 'none'}")
-        return 1
+        return failed_load(data)
+    if (why := serve_after_load()) is not None:
+        log(f"failed, and graph-tools stays stopped: {why}")
+        return failed_load(data)
     log(f"refreshed: {newest[0]} ({newest[2] / GB:.1f} GB), {nodes} nodes, in {int(time.time() - started)} s")
     return 0
+
+
+SNAPSHOTS_IN_MEMGRAPH = "/var/lib/memgraph/snapshots"
+
+
+def text_indexes(data: str) -> str:
+    """This Memgraph's text indexes, in this instance's own DATA_DIR (its data directory, stack/compose.yml)."""
+    return os.path.join(data, "memgraph", "data", "text_indices")
+
+
+def discard_text_indexes(data: str) -> None:
+    """They hold every text of the copy as loaded, sealed ones included (an index keeps a deleted text in its files
+    until it merges them): deleted before every load, and after a failed one, so they never hold more than the main
+    snapshot they were built from, which is on this machine anyway."""
+    shutil.rmtree(text_indexes(data), ignore_errors=True)
+
+
+def failed_load(data: str) -> int:
+    """A load that failed: this Memgraph is stopped and its text indexes deleted. graph-tools stays stopped."""
+    stack("stop", "graph-tools", "memgraph", check=False)
+    discard_text_indexes(data)
+    return 1
+
+
+def snapshot_mount_problem(mounts: list) -> str | None:
+    """`docker inspect`'s Mounts of this Memgraph: its snapshot directory must be the main instance's, read-only."""
+    got = [m for m in mounts if isinstance(m, dict) and m.get("Destination") == SNAPSHOTS_IN_MEMGRAPH]
+    if len(got) != 1:
+        return f"{SNAPSHOTS_IN_MEMGRAPH} is not mounted on its own in this Memgraph"
+    if got[0].get("RW") is not False:
+        return f"{SNAPSHOTS_IN_MEMGRAPH} is mounted writable in this Memgraph"
+    return None
+
+
+def memgraph_mounts() -> list:
+    r = subprocess.run(["docker", "inspect", "-f", "{{json .Mounts}}", container("memgraph")], capture_output=True,
+                       text=True, timeout=60)
+    try:
+        return json.loads(r.stdout) if r.returncode == 0 else []
+    except ValueError:
+        return []
+
+
+def serve_after_load(runner=None, mounts=None) -> str | None:
+    """After this instance's Memgraph has loaded the main snapshot, and before graph-tools serves it: the sealed items
+    of the owner's separately kept contours are deleted from this copy (contour-seal --prune; graph-tools/sealed_copy.py),
+    in memory only. The snapshot directory must be read-only (here) and Memgraph must keep no log or snapshot (the job
+    checks). Any failure: graph-tools is not started, and its gate would refuse anyway. None when graph-tools is up."""
+    run = runner or stack
+    if (why := snapshot_mount_problem(memgraph_mounts() if mounts is None else mounts)) is not None:
+        return why
+    r = run("run", "--rm", "--no-deps", "contour-seal", "--prune", check=False, capture=True)
+    if r.returncode != 0:
+        return f"the pass over the sealed items failed (exit {r.returncode}); see the job's output"
+    run("up", "-d", "--no-deps", "graph-tools")
+    return None
 
 
 LABEL_DISK = 512 * 1024 ** 2   # labels.db and the job's own state, with room to spare

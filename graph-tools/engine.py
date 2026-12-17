@@ -986,6 +986,7 @@ class Engine:
             return None
         lock = self.__dict__.setdefault("_net_lock", threading.Lock())
         with lock:
+            gen = self.__dict__.get("_net_gen", 0)
             net = getattr(self, "_net", None)
             gone = pl.not_people() if hasattr(pl, "not_people") else frozenset()
             fresh = net is not None and time.monotonic() - net["at"] < self._NET_TTL_S
@@ -1009,11 +1010,21 @@ class Engine:
             g, where = _nw.build(facts, presence, meetings, ns_owner, skip_ns=ASSISTANT_NAMESPACES)
             core = g.without(skip | ({owner.id} if owner else set()))
             circles = [c for c in _nw.louvain(core) if len(c) >= 3]
-            self._net = net = {
+            net = {
                 "g": g, "core": core, "where": where, "owner": owner.id if owner else None, "skip": skip,
                 "circles": circles, "circle_of": {p: i for i, c in enumerate(circles) for p in c},
                 "bridges": _nw.betweenness(core), "at": time.monotonic(), "not_people": gone}
+            with self.__dict__.setdefault("_net_gen_lock", threading.Lock()):
+                if self.__dict__.get("_net_gen", 0) == gen:   # not if the graph was replaced while it was built
+                    self._net = net
             return net
+
+    def forget_network(self) -> None:
+        """The graph under it was replaced (a read-only copy's new pass): the network is built again, and one being
+        built now is not kept."""
+        with self.__dict__.setdefault("_net_gen_lock", threading.Lock()):
+            self.__dict__["_net_gen"] = self.__dict__.get("_net_gen", 0) + 1
+            self.__dict__["_net"] = None
 
     def _place(self, ns: str) -> str:
         """A namespace as the owner knows it: a group's name, 'recorded meetings', 'Anna's chat'."""
