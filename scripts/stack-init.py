@@ -773,14 +773,54 @@ GROUP_READABLE_BEARERS = ("desk-core-desk-llm", "desk-llm-desk-llm-proxy")
 RENAMED_BEARER = "gateway-desk-core"
 
 
-def gateway_desk_bearer() -> str:
-    """The file in DATA_DIR/suslik/keys (the gateway's /keys) its copy of that bearer goes to: the name
-    stack/compose.yml gives the gateway, written there alone."""
-    with open(os.path.join(ROOT, "stack", "compose.yml"), encoding="utf-8") as f:
-        names = re.findall(r"^ +SUSLIK_DESK_BEARER_FILE: /keys/([a-z-]+\.token)$", f.read(), re.M)
+EXPERIMENTAL_COMPOSE = "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml"
+
+
+def gateway_key_file(setting: str = "SUSLIK_DESK_BEARER_FILE", compose: str = "stack/compose.yml") -> str:
+    """The file in DATA_DIR/suslik/keys (the gateway's /keys) its copy of a bearer goes to: the name the compose file
+    gives the gateway in `setting`, written there alone."""
+    with open(os.path.join(ROOT, compose), encoding="utf-8") as f:
+        names = re.findall(rf"^ +{setting}: /keys/([a-z-]+\.token)$", f.read(), re.M)
     if len(names) != 1:
-        raise LookupError("stack/compose.yml does not name the gateway's SUSLIK_DESK_BEARER_FILE once, in /keys")
+        raise LookupError(f"{compose} does not name the gateway's {setting} once, in /keys")
     return names[0]
+
+
+def gateway_copy(data_dir: str, name: str, token: str, uid: int, gid: int) -> None:
+    copy = os.path.join(data_dir, "suslik", "keys", name)
+    os.makedirs(os.path.dirname(copy), exist_ok=True)
+    write_private(copy, token)
+    if os.getuid() == 0:
+        os.chown(copy, uid, gid)
+
+
+def make_bearer(path: str, mode: int, uid: int, gid: int) -> str:
+    """The bearer in `path`, made once and kept, its mode and owner re-applied."""
+    try:
+        with open(path, encoding="ascii") as f:
+            token = f.read().strip()
+    except (FileNotFoundError, UnicodeDecodeError):
+        token = ""
+    if len(token) < 43:
+        token = pysecrets.token_urlsafe(32)
+        write_private(path, token, mode=mode)
+    os.chmod(path, mode)
+    if os.getuid() == 0:
+        os.chown(path, uid, gid)
+    return token
+
+
+def make_setup_bearer(data_dir: str, uid: int, gid: int) -> str:
+    """An experimental instance's: the gateway's bearer for circles-setup, which takes the app's genesis bundle there
+    in suslik-connect's place (stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml)."""
+    d = os.path.join(data_dir, "circles", "keys", "suslik-gateway-circles-setup")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    os.chmod(d, 0o700)
+    if os.getuid() == 0:
+        os.chown(d, uid, gid)
+    gateway_copy(data_dir, gateway_key_file("SUSLIK_CIRCLES_SETUP_BEARER_FILE", EXPERIMENTAL_COMPOSE),
+                 make_bearer(os.path.join(d, "bearer"), 0o600, uid, gid), uid, gid)
+    return d
 
 
 def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
@@ -801,24 +841,10 @@ def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
             os.chown(path, uid, gid)
         out.append(path)
     for b in CIRCLES_BEARERS:
-        path = os.path.join(root, "keys", b, "bearer")
-        try:
-            with open(path, encoding="ascii") as f:
-                token = f.read().strip()
-        except (FileNotFoundError, UnicodeDecodeError):
-            token = ""
-        if len(token) < 43:
-            token = pysecrets.token_urlsafe(32)
-            write_private(path, token, mode=0o640 if b in GROUP_READABLE_BEARERS else 0o600)
-        os.chmod(path, 0o640 if b in GROUP_READABLE_BEARERS else 0o600)
-        if os.getuid() == 0:
-            os.chown(path, uid, gid)
+        token = make_bearer(os.path.join(root, "keys", b, "bearer"), 0o640 if b in GROUP_READABLE_BEARERS else 0o600,
+                            uid, gid)
         if b == "suslik-gateway-desk-core":
-            copy = os.path.join(data_dir, "suslik", "keys", gateway_desk_bearer())
-            os.makedirs(os.path.dirname(copy), exist_ok=True)
-            write_private(copy, token)
-            if os.getuid() == 0:
-                os.chown(copy, uid, gid)
+            gateway_copy(data_dir, gateway_key_file(), token, uid, gid)
     # The gateway's bearer under its name before #140 (keys/gateway-desk-core): the renamed one exists by now and the
     # gateway's copy follows it, so the old one is a secret nothing reads and nothing rotates, and it goes. A link is
     # removed as a link, never followed.
@@ -906,7 +932,10 @@ def front_desk_alone(get, modules, docker_version=docker_server_version) -> int:
         print("circles: the front desk is off; nothing done")
         return 0
     # the ones every installation has, which the front desk's services mount too (its logs, labels and definitions)
-    made += make_circles_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
+    owner = int(get("PUID") or 1000), int(get("PGID") or 1000)
+    made += make_circles_dirs(get("DATA_DIR"), *owner)
+    if get("EXPERIMENTAL_OF_DATA_DIR"):
+        made.append(make_setup_bearer(get("DATA_DIR"), *owner))
     print(f"circles: {len(set(made))} front-desk directories and their bearers in place")
     return 0
 

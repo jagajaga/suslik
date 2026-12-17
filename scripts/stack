@@ -74,10 +74,12 @@ if [ "${STACK_LAYOUT:-legacy}" = legacy ]; then
   cd "$ROOT" && exec "${COMPOSE[@]}" "$@"
 fi
 
+# a caller that says --pull itself is taken at its word (./install module login circles: never)
 if [ "${IMAGE_SOURCE:-build}" = pull ]; then
-  case "${1:-}" in
-    up) set -- up --no-build --pull missing "${@:2}" ;;
-    run|create) set -- "$1" --pull missing "${@:2}" ;;
+  case "${1:-} $*" in
+    *" --pull "*) ;;
+    "up "*) set -- up --no-build --pull missing "${@:2}" ;;
+    "run "*|"create "*) set -- "$1" --pull missing "${@:2}" ;;
   esac
 fi
 

@@ -271,3 +271,26 @@ def test_with_circles_off_every_route_is_not_found(tmp_path, gateway_dir, routes
         assert {k: a for k, a in said.items() if a != (404, {"error": "Not found"})} == {}
     finally:
         inst.stop()
+
+
+@pytest.mark.parametrize("head,status", [
+    ("Authorization: Bearer wrong\r\nContent-Length: %d", 401), (f"Authorization: Bearer {'b' * 43}\r\nContent-Length: 99999999", 413),
+    (f"Authorization: Bearer {'b' * 43}\r\nTransfer-Encoding: chunked", 411)])
+def test_a_body_the_front_desk_did_not_read_is_never_the_next_request(head, status):
+    """The gateway keeps its connections: what is left of one request must not be read as another."""
+    H, asked = _load("fdhttp_reach", "frontdesk/fdhttp.py"), []
+    router = H.Router()
+    router.add("POST", "/v1/x", lambda q: asked.append(q["method"]) or (200, {}))
+    srv = H.serve(router, "127.0.0.1", 0, "b" * 43, "t")
+    body = f"POST /v1/x HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {'b' * 43}\r\nContent-Length: 0\r\n\r\n"
+    try:
+        with socket.create_connection(srv.server_address, 5) as s:
+            s.sendall(f"POST /v1/x HTTP/1.1\r\nHost: h\r\n{head % len(body) if '%d' in head else head}\r\n\r\n{body}".encode())
+            got = b""
+            while chunk := s.recv(65536):
+                got += chunk
+    except ConnectionResetError:
+        pass                                                    # closed with the rest still unread
+    finally:
+        srv.shutdown()
+    assert got.startswith(f"HTTP/1.1 {status} ".encode()) and got.count(b"HTTP/1.1 ") == 1 and asked == []

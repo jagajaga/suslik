@@ -1111,6 +1111,7 @@ only a hint.
         "audit_pub", "recovery_pub", "components": {name: pub}, "blob_sha256", "ts", "hmac"},
         "blob": "<base64url of anchor/recovery-blob.cbor: dCBOR {v, salt, nonce, ct}>"}
    → the genesis answer (state "received"), 400 {code: "bad_bundle" | "bad_blob"}, 409 {code: "anchored"} (a genesis exists)
+      or {code: "no_session"} (no login is waiting, or another one than `session`: GET again)
    ```
 
    `blob_sha256` = hex(sha256(blob bytes)). The terminal checks the HMAC and that `components` is exactly what it

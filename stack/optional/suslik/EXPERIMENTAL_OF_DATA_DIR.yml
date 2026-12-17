@@ -82,6 +82,10 @@ services:
       SUSLIK_TELEGRAM_MIRROR: "0"
       # graph-tools serves a read-only copy: no memory view is cached or kept on disk here (suslik/src/graphs.js)
       GRAPH_READ_ONLY_COPY: "1"
+      # suslik-connect is off here, so the app's genesis bundle goes to circles-setup, which runs only while a set-up
+      # is open. scripts/stack-init.py writes the bearer under the name given here.
+      SUSLIK_CIRCLES_SETUP_URL: http://${STACK_NET:-10.213.7}.229:8795
+      SUSLIK_CIRCLES_SETUP_BEARER_FILE: /keys/circles-setup.token
     ports:
       - "127.0.0.1:${EXPERIMENTAL_GATEWAY_PORT:?}:8000"
     memswap_limit: 512m
@@ -122,6 +126,67 @@ services:
   desk-llm-proxy: *circles
   desk-egress: *circles
   day-signer: *circles
+
+  # Setting circles up (the genesis), here only: elsewhere suslik-connect does both. No `up` starts either: `./install
+  # module login circles` (scripts/installer.py) starts circles-setup, runs circles-login in the terminal and removes
+  # both at the end. circles-setup takes the app's bundle from the gateway and leaves it for the login, which checks
+  # it and writes anchor/ (frontdesk/circles_setup.py, genesis.py). Their image is the front desk's, which ship
+  # delivers; nothing is pulled or built here.
+  circles-setup:
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["experimental-off"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    mem_limit: 96m
+    memswap_limit: 96m
+    oom_score_adj: 1000
+    cpus: 0.25
+    pids_limit: 64
+    environment:
+      CIRCLES_DIR: /circles
+      SETUP_LISTEN: ${STACK_NET:-10.213.7}.229:8795
+    volumes:
+      - ${DATA_DIR}/circles/enrol:/circles/enrol:ro
+      - ${DATA_DIR}/circles/enrol-in:/circles/enrol-in
+      - ${DATA_DIR}/circles/keys/suslik-gateway-circles-setup:/circles/keys/suslik-gateway-circles-setup:ro
+    command: ["circles_setup.py"]
+    healthcheck:
+      test: ["CMD", "python3", "circles_setup.py", "--check"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    networks:
+      desk:
+        ipv4_address: ${STACK_NET:-10.213.7}.229
+
+  circles-login:
+    image: ${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}
+    profiles: ["experimental-off"]
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    network_mode: none
+    mem_limit: 128m
+    memswap_limit: 128m
+    oom_score_adj: 1000
+    cpus: 0.5
+    pids_limit: 64
+    environment:
+      CIRCLES_DIR: /circles
+    volumes:
+      # all of it: it makes missing component keys, writes anchor/, and a reset moves anchor/ and log/ aside
+      - ${DATA_DIR}/circles:/circles
+      - ./scripts/qr_text.py:/scripts/qr_text.py:ro        # the QR, drawn in the terminal (genesis.py qr_symbol)
+    command: ["genesis.py", "login"]
 
   # The asker host's edge, here only: public-edge is off, so the machine's own Caddy terminates TLS for the asker name
   # and proxies it to this port on the loopback; this serves the static page and forces the headers on /v1/*

@@ -197,8 +197,26 @@ missing. Component keys are made by each component on its first start (`compkey.
 `enrol-app/`, `check-in/`, `queue/`, `log/names/`, `llm-proxy/`, `bearer/` (stack-init makes its token again when
 missing) and the release path's directories above that are not (connectors/platform/circles, the circles design §4).
 
+## circles-setup (`python circles_setup.py`)
+
+An experimental instance's only (`stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml`), where suslik-connect is off: it
+takes the app's genesis bundle from the gateway and leaves it for the login in the terminal. No `up` starts it:
+`./install module login circles` does, beside `circles-login` (`genesis.py login`, the whole of `C`, no network), and
+removes both at the end, also on Ctrl-C. It ends by itself after 46 minutes.
+
+| | |
+|---|---|
+| networks | `desk` (the gateway calls it) |
+| env | `CIRCLES_DIR=/circles`, `SETUP_LISTEN=<its address on desk>:8795` |
+| read-only | `C/enrol` (the open session), `C/keys/suslik-gateway-circles-setup` |
+| read-write | `C/enrol-in` (the app's bundle, for the login to check) |
+| bearers | `C/keys/suslik-gateway-circles-setup/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/circles-setup.token`) |
+| healthcheck | `python circles_setup.py --check` |
+| limits | 96 MB, 0.25 CPU, 64 processes |
+
 ## The genesis (`./install module login circles`)
 
 Runs `python3 frontdesk/genesis.py login` in suslik-connect's image (`stack run --rm --no-deps suslik-connect`, with
-`CIRCLES_DIR=$DATA_DIR/circles`). suslik-connect's `GET/POST /v1/logins/circles` reads `SETUP_ORIGIN` from
+`CIRCLES_DIR=$DATA_DIR/circles`); on an experimental instance in the front desk's own (circles-setup, above).
+suslik-connect's `GET/POST /v1/logins/circles` reads `SETUP_ORIGIN` from
 `config/instance.env` (written by `scripts/setup_boot.py`): on `cloud` and `mac` it writes `anchor/` itself, once.

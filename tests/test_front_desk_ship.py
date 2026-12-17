@@ -183,7 +183,8 @@ def test_ship_starts_the_front_desk_after_its_directories_and_the_gateway(machin
     assert m.ship() == 0, m.said
     assert m.files() == first and m.started() == ["suslik-gateway", *exp.FRONT_DESK]
     secrets = [t.strip() for t in first.values() if len(t.strip()) >= 32]
-    assert len(secrets) == len(init.CIRCLES_BEARERS) + 2          # the gateway's copy, and graph-tools's own
+    # the gateway's copy, graph-tools's own, and circles-setup's with the gateway's copy of it
+    assert len(secrets) == len(init.CIRCLES_BEARERS) + 4
     assert [s for s in secrets if s in said + m.said + m.asked()] == []
 
 
@@ -262,14 +263,15 @@ def test_the_directories_alone_are_all_the_services_mount_and_nothing_else(tmp_p
     r = _stack_init(tmp_path, _on(tmp_path))
     assert r.returncode == 0, r.stderr
     made = _tree(tmp_path)
-    token = "data/suslik/keys/" + init.gateway_desk_bearer()
-    assert {p.split("/")[1] for p in made if "/" in p} == {"circles", "suslik"} and token in made
-    assert [p for p in made if p.startswith("data/suslik") and p not in ("data/suslik", "data/suslik/keys", token)] == []
-    assert made[token][0] & 0o777 == 0o600
+    tokens = {"data/suslik/keys/" + init.gateway_key_file(),
+              "data/suslik/keys/" + init.gateway_key_file("SUSLIK_CIRCLES_SETUP_BEARER_FILE", init.EXPERIMENTAL_COMPOSE)}
+    assert {p.split("/")[1] for p in made if "/" in p} == {"circles", "suslik"} and len(tokens) == 2
+    assert {p for p in made if p.startswith("data/suslik")} == {"data/suslik", "data/suslik/keys"} | tokens
+    assert {made[t][0] & 0o777 for t in tokens} == {0o600}
     _, args = handed_over(tmp_path, {**_on(tmp_path), "STATE_DIR": str(tmp_path / "s")} | {
         "EXPERIMENTAL_OF_ASSISTANT_DIR": "/srv/main-home", "OPENCLAW_CONFIG_DIR": "/srv/exp/home", "STACK_NET": "10.213.9",
         "SETUP_STATE_DIR": "/srv/exp/setup", "COMPOSE_PROJECT_NAME": "exp", "EXPERIMENTAL_GATEWAY_PORT": "18793"})
-    for s in exp.FRONT_DESK:
+    for s in (*exp.FRONT_DESK, "circles-setup", "circles-login"):
         for v in service(s, args).get("volumes") or []:
             src = v.split(":")[0]
             if src.startswith("${DATA_DIR}/"):

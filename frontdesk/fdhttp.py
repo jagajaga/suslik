@@ -74,13 +74,16 @@ def serve(router: Router, host: str, port: int, bearer: str | None, name: str) -
             pass
 
         def _do(self):
-            pattern, status, unread = "?", 500, self.headers.get("Content-Length") not in (None, "0")
+            chunked = self.headers.get("Transfer-Encoding") is not None
+            pattern, status, unread = "?", 500, chunked or self.headers.get("Content-Length") not in (None, "0")
             try:
                 u = urllib.parse.urlsplit(self.path)
                 if bearer is not None:
                     got = self.headers.get("Authorization", "")
                     if not hmac.compare_digest(got.encode(), f"Bearer {bearer}".encode()):
                         raise HttpError(401, "bearer")
+                if chunked:                   # the front desk's own services send a length
+                    raise HttpError(411, "length_required")
                 n = int(self.headers.get("Content-Length") or 0)
                 if n > MAX_BODY:
                     raise HttpError(413, "too_large")
