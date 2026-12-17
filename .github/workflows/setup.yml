@@ -17,6 +17,10 @@ on:
         # scripts/ci-changes.py's plan: "all", or the screens a pull request's changes can move (setup/e2e/visual.spec.mjs)
         type: string
         default: all
+      retries:
+        # SUSLIK_TEST_RETRIES: "1" in test.yml's full tier (one retry, a flaky pass named), "0" otherwise
+        type: string
+        default: "0"
   workflow_dispatch:
 
 permissions:
@@ -197,7 +201,9 @@ jobs:
       - name: The page can send nothing the gate does not
         run: node setup/check-network.mjs
       - name: node --test setup/test/*.test.mjs
-        run: node --test setup/test/*.test.mjs
+        env:
+          SUSLIK_TEST_RETRIES: ${{ inputs.retries || '0' }}
+        run: python3 scripts/ci-quarantine.py node --title "node --test setup/test" -- setup/test/*.test.mjs
       - name: Build suslik-setup.html
         run: node setup/build.mjs --commit "$GITHUB_SHA"
       - name: Upload suslik-setup.html
@@ -344,6 +350,7 @@ jobs:
           RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
+          SUSLIK_TEST_RETRIES: ${{ inputs.retries || '0' }}
         run: |
           echo "screens pictured: $SETUP_VISUAL" | tee -a "$GITHUB_STEP_SUMMARY"
           name="setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -352,7 +359,8 @@ jobs:
             docker run --rm --init --ipc=host --label "suslik.ci=$GITHUB_RUN_ID" --name "setup-browsers-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
               --cgroup-parent ghr-browsers.slice --cpus 8 -e LP_NUM_THREADS=2 \
               -v "$PWD:/work" -w /work -e CI=true -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e SETUP_COMMIT="$GITHUB_SHA" \
-              -e SETUP_VISUAL="$SETUP_VISUAL" \
+              -e SETUP_VISUAL="$SETUP_VISUAL" -e SUSLIK_TEST_RETRIES="${SUSLIK_TEST_RETRIES:-0}" -e GITHUB_ACTIONS \
+              -v "$GITHUB_STEP_SUMMARY:/tmp/step-summary.md" -e GITHUB_STEP_SUMMARY=/tmp/step-summary.md \
               "$PLAYWRIGHT_IMAGE" scripts/ci-browsers.sh &
             suite=$!
             yielded=0

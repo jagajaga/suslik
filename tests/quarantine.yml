@@ -19,3 +19,8 @@
 # Every value but a date and an https:// address is written in double quotes (one JSON string): this file is read
 # without PyYAML, and an unquoted yes, no or "a: b" would not mean what it says.
 quarantine:
+  - id: "setup/e2e/flow.spec.mjs::digitalocean: the page makes a Spaces key and gives its halves to the server only"
+    project: "webkit"
+    reason: "WebKit only: the region picker (cloud-region) does not appear within 20 s; 6 timeouts in 69 jobs on 14 Dec, passes in Chromium and Firefox in the same runs"
+    since: 2026-12-14
+    link: https://github.com/jagajaga/suslik/actions/runs/49362616772/job/151923470662
