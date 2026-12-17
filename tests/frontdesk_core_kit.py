@@ -103,6 +103,8 @@ class Kit:
             _write_key(self.dir, c, self.owner.comp_keys[c])
         RD.write_json(os.path.join(self.dir, "registry", "names.json"),
                       {"v": 1, "at": NOW, "owner": ["alex"], "others": [], "merged": {}})
+        RD.write_json(os.path.join(self.dir, "defs", "defs.json"), {"v": 1, "contours": []})    # the gateway's, at its start
+        os.makedirs(os.path.join(self.dir, "calendar"), exist_ok=True)                          # stack-init's
 
     # -- the parser stand-in: what desk-llm-proxy returns
     def llm(self, ask, signature):

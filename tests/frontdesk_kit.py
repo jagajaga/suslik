@@ -10,6 +10,12 @@ import chains as CH
 import proto as P
 
 
+def log_dirs(circles_dir: str) -> None:
+    """The four chains' folders as scripts/stack-init.py makes them: a reader refuses a chain whose folder is missing."""
+    for c in P.CHAINS:
+        os.makedirs(os.path.join(circles_dir, "log", c), exist_ok=True)
+
+
 class Owner:
     def __init__(self, circles_dir: str, components=("desk-core",), now_ms: int | None = None, pubs: dict | None = None):
         """`pubs`: the keys the running services published, which a real genesis enrols; else keys made here."""
@@ -32,6 +38,7 @@ class Owner:
              "blob_sha256": "00" * 32, "ts": self.now_ms, "salt": P.salt(), "hmac": ""}
         g["hmac"] = P.genesis_mac(self.secret, g)
         self.genesis = g
+        log_dirs(circles_dir)
         CH.write_atomic(os.path.join(circles_dir, "anchor", "genesis.cbor"), P.dcbor(g))
         for c, k in self.comp_keys.items():
             self.publish(c, k)

@@ -42,6 +42,12 @@ MUTANTS = [
     ("desk-export trusts a statement's content without its hash", "export.py",
      "    if P.hx(raw) != h:\n        return None", "    if False:\n        return None",
      ["test_a_statement_whose_content_file_was_changed_is_not_exported"]),
+    ("desk-export signs without the definitions", "export.py",
+     '        raise RD.NotReady("the definitions (defs/defs.json) cannot be read") from e', "        return set()",
+     ["test_without_the_definitions_or_a_chain_nothing_is_signed"]),
+    ("a chain nobody can see is an empty one", "chains.py",
+     '            raise ChainError(f"log/{chain} cannot be read") from e', "            names = []",
+     ["test_without_the_definitions_or_a_chain_nothing_is_signed"]),
 ]
 
 test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)

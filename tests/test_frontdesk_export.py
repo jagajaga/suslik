@@ -5,6 +5,7 @@ naming anyone else. A stand-in for the graph's Bolt session; invented names and 
 import hashlib
 import json
 import os
+import shutil
 
 import pytest
 
@@ -234,3 +235,27 @@ def test_a_statement_whose_content_file_was_changed_is_not_exported(shop):
     raw = P.dcbor_decode(open(path, "rb").read())
     CH.write_atomic(path, P.dcbor({"salt": raw["salt"], "text": "I mostly drive to work."}))
     assert shop.texts(shop.compute()) == [FACT]
+
+
+def test_without_the_definitions_or_a_chain_nothing_is_signed(shop):
+    """defs/defs.json is the gateway's, written at its own start, and stack-init makes every chain's folder: what cannot
+    be read is never taken as empty, or a contour kept in separate storage would pass for an open one."""
+    defs = os.path.join(shop.dir, "defs", "defs.json")
+    good = open(defs, "rb").read()
+    driver, st = FakeDriver({UUID: FACT}), shop.w.state()
+    with pytest.raises(RD.NotReady, match="a mark is missing"):                                  # its first look
+        EX.run(shop.dir, driver, NOW - 2 * HOUR, shop.state)
+    shop.w.commit("release", "heads.accept", "heads.accept",
+                  {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    for broken in (None, b"", b"[]", b'{"contours":[1]}'):
+        os.unlink(defs) if broken is None else CH.write_atomic(defs, broken)
+        with pytest.raises(RD.NotReady, match="the definitions"):
+            EX.run(shop.dir, driver, NOW, shop.state)
+    CH.write_atomic(defs, good)
+    shutil.move(os.path.join(shop.dir, "log", "changes"), os.path.join(shop.dir, "elsewhere"))
+    with pytest.raises(RD.NotReady, match="log/changes cannot be read"):
+        EX.run(shop.dir, driver, NOW, shop.state)
+    assert not os.path.exists(os.path.join(shop.dir, "release-head"))
+    shutil.move(os.path.join(shop.dir, "elsewhere"), os.path.join(shop.dir, "log", "changes"))
+    EX.run(shop.dir, driver, NOW, shop.state)
+    assert os.path.exists(os.path.join(shop.dir, "release-head", "head.json"))

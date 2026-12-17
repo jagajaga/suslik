@@ -318,7 +318,10 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
         st.heads[chain] = gh
         st.positions[chain] = {gh: 0}
         d = os.path.join(circles_dir, "log", chain)
-        names = sorted(n for n in os.listdir(d) if n.endswith(".cbor")) if os.path.isdir(d) else []
+        try:
+            names = sorted(n for n in os.listdir(d) if n.endswith(".cbor"))
+        except OSError as e:                            # stack-init makes all four: a chain nobody can see is no empty one
+            raise ChainError(f"log/{chain} cannot be read") from e
         if len(names) > MAX_RECORDS:
             raise ChainError("too many records")
         for i, name in enumerate(names, start=1):

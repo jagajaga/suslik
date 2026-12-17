@@ -40,6 +40,9 @@ MUTANTS = [
      "        if False:\n            pass", ["test_a_body_outside_canonical_form_or_without_a_registry_fails"]),
     ("draft-check accepts another op", "draftcheck.py", '        if env["op"] != "draft.check" or len(leaves) != 1:',
      "        if len(leaves) != 1:", ["test_only_owner_signed_texts_get_a_verdict"]),
+    ("draft-check calls a text clean without the calendar", "draftcheck.py",
+     '        missing = missing or "no_calendar"', "        pass",
+     ["test_without_the_calendar_folder_nothing_proceeds_and_an_empty_one_is_no_fetch_yet"]),
 ]
 
 test_names_are_unique, test_every_selector_passes_unbroken, test_mutants_are_caught = harness(TESTS, MUTANTS)

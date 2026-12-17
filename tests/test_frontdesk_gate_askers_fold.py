@@ -15,6 +15,7 @@ sys.path[:0] = [os.path.join(ROOT, "frontdesk")]
 import chains as CH  # noqa: E402
 import gate as G  # noqa: E402
 import proto as P  # noqa: E402
+from frontdesk_kit import log_dirs  # noqa: E402
 
 VECTOR = os.path.join(ROOT, "frontdesk", "vectors", "askers-fold.json")
 # the vector as fd-release made it (wip/askers-fold-on-core at 7748ce82), byte for byte: a re-vendor changes this pin
@@ -64,6 +65,7 @@ def steps():
 def views(tmp_path_factory):
     """Each step's view: the genesis and the records up to it, verified (chains.verify) and folded (gate.fold)."""
     d = str(tmp_path_factory.mktemp("fold"))
+    log_dirs(d)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(VEC["genesis_hex"]))
     out = []
     for step in VEC["steps"]:

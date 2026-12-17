@@ -9,7 +9,7 @@ import pytest
 
 import chains as CH
 import proto as P
-from frontdesk_kit import Owner
+from frontdesk_kit import Owner, log_dirs
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -19,9 +19,23 @@ def owner(tmp_path):
     return Owner(str(tmp_path / "circles"))
 
 
+def test_a_chain_whose_folder_cannot_be_seen_is_refused_not_read_as_empty(tmp_path):
+    """stack-init makes the four folders, so a missing one is a container that was not given it (or a lost disk): read
+    as an empty chain, a reader would miss every circle, contour or Stop in it and say nothing."""
+    for c in P.CHAINS:
+        o = Owner(str(tmp_path / c))
+        assert CH.verify(o.dir).seq(c) == 0                                   # the folder there and empty: no records
+        os.rmdir(os.path.join(o.dir, "log", c))
+        with pytest.raises(CH.ChainError, match=f"log/{c} cannot be read"):
+            CH.verify(o.dir)
+        if c != "approvers":                                                  # a reader that does not ask for it goes on
+            CH.verify(o.dir, chains=tuple(x for x in P.CHAINS if x != c))
+
+
 def test_the_vector_directory_replays_to_its_heads(tmp_path):
     v = json.load(open(os.path.join(ROOT, "frontdesk", "vectors", "chain.json"), encoding="utf-8"))
     d = str(tmp_path)
+    log_dirs(d)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(v["genesis_hex"]))
     seqs = {}
     for r in v["records"]:

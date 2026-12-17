@@ -53,6 +53,10 @@ class World:
              "blob_sha256": "e5" * 32, "ts": now - 30 * 24 * HOUR, "salt": P.b64u(det(f"{label}:gsalt", 16)), "hmac": ""}
         g["hmac"] = P.genesis_mac(det(f"{label}:enrol", 16), g)
         self.genesis_raw = P.dcbor(g)
+        for c in P.CHAINS:                              # as scripts/stack-init.py makes them
+            os.makedirs(os.path.join(circles_dir, "log", c), exist_ok=True)
+        os.makedirs(os.path.join(circles_dir, "calendar"), exist_ok=True)
+        CH.write_atomic(os.path.join(circles_dir, "defs", "defs.json"), b'{"v":1,"contours":[]}')    # the gateway's
         CH.write_atomic(os.path.join(circles_dir, "anchor", "genesis.cbor"), self.genesis_raw)
         for c, k in self.comp.items():
             CH.write_atomic(os.path.join(circles_dir, "pub", c, "key.pub"), P.pub_of(k).encode())

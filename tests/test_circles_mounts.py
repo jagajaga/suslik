@@ -96,6 +96,7 @@ class World:
         init = _stack_init()
         init.make_circles_dirs(self.home, os.getuid(), os.getgid())
         init.make_desk_dirs(self.home, os.getuid(), os.getgid())
+        RD.write_json(os.path.join(self.circles, "defs", "defs.json"), {"v": 1, "contours": []})    # the gateway's start
         for d in ("vault", "standins"):
             os.makedirs(os.path.join(self.home, d), exist_ok=True)
         with open(os.path.join(self.home, "standins", "neo4j.py"), "w") as f:
@@ -314,7 +315,7 @@ FAULTS = [
      lambda s: _volume(s, "draft-check", "/circles/marks/draft-check"),
      "draft-check writes /circles/marks: not mounted: the container's own root is read-only"),
     ("three logs missing", "draft-check", _logs_but_one,
-     "draft-check reads /circles/log/changes: not mounted: it finds nothing"),
+     "draft-check reads /circles/log/askers: not mounted: it finds nothing"),
     ("the definitions missing", "desk-export", lambda s: _volume(s, "desk-export", "/circles/defs"),
      "desk-export reads /circles/defs/defs.json: not mounted: it finds nothing"),
     ("a folder mounted read-only", "desk-export",
