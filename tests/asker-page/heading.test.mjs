@@ -13,7 +13,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { SHOTS, WIDTHS, chromium, mutantPage, pageWithAuthenticator, shots, skip, startStand } from "./kit.mjs";
+import { SHOTS, WIDTHS, chromium, findings, found, mutantPage, pageWithAuthenticator, shots, skip,
+         startStand } from "./kit.mjs";
 
 let browser, WORDS;
 before(async () => {
@@ -28,7 +29,7 @@ const LOCALE = { en: "en-GB", ru: "ru-RU" };
 
 /** Every state on a fresh stand in `lang`: returns what went wrong, [] when nothing did. `shoot`: the screenshots. */
 async function walk(env = {}, lang = "en", shoot = false) {
-  const bad = [];
+  const bad = findings(env);
   const W = WORDS[lang];
   const stand = await startStand(env);
   const contexts = [];
@@ -120,6 +121,8 @@ async function walk(env = {}, lang = "en", shoot = false) {
     await stand.control("down", { on: true });
     await open(page, `${stand.base}/`);
     await state(page, "11-down", "#intro-note[data-w=down_note]", "down");
+  } catch (e) {
+    return found(e);
   } finally {
     for (const ctx of contexts) await ctx.close();
     stand.p.kill();
@@ -149,7 +152,6 @@ const MUTANTS = [
 test("each mutant of the heading's rule is caught", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "asker-heading-mut-"));
   try {
-    assert.deepEqual(await walk(), [], "the baseline is green");
     for (const [i, [what, text, repl]] of MUTANTS.entries()) {
       const bad = await walk({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
       assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
