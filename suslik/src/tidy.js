@@ -943,12 +943,11 @@ export class Tidy {
     if (first) this.store.updateChat(chat.id, { emoji: first.custom_emoji || first.emoji, category: first.category || '' });
     const seed = this.store.addMessage(chat.id, { role: 'assistant', text: ctx.message });
     this.store.updateChat(chat.id, { last_read_id: seed.id, updated_at: nowSec() });
-    const folderIds = [];
-    for (const f of this.folderRows(userId)) {
-      const mem = new Set(this.folderMembers(f.id));
-      if (f.id === p.folder || chats.every((c) => mem.has(c.id))) folderIds.push(f.id);
-    }
-    for (const fid of folderIds) this.folders?.addChat(userId, fid, chat.id, { emit: false });
+    // In the folder it was combined from, else the one its chats share: one folder, filed by Suslik.
+    const rows = this.folderRows(userId);
+    const home = rows.find((f) => f.id === p.folder) || rows.find((f) => { const mem = new Set(this.folderMembers(f.id)); return chats.every((c) => mem.has(c.id)); });
+    const folderIds = home ? [home.id] : [];
+    for (const fid of folderIds) this.folders?.link(chat.id, fid, 0.9, 'auto');
     p.folders = folderIds;
     this.saveJob(job, { chat_id: chat.id, seed_id: seed.id, step: 'summarising', progress: p });
     this.bridge.emitChat(this.store.chatById(chat.id));

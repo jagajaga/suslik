@@ -197,24 +197,27 @@ export const guards = {
     assert.ok(org.meta(ids.stale).keep_visible, 'twice: Keep visible');
   },
 
-  /** Sure picks into a folder of the owner's own make are only shown for two weeks, then filed with Undo. */
-  async 'sure filing waits two weeks as would-file' (m) {
-    const { folders, store, ids } = setup(m);
-    const f = folders.create(1, { title: 'Travel bits', emoji: '🧳', chatIds: [ids.d1, ids.d2, ids.fav] });
-    folders.ask = async () => JSON.stringify({ chats: [{ id: ids.stale, ref: `f${f.id}`, confidence: 0.95, why: 'A flight question' }] });
+  /** A sure pick is filed at once, logged with Undo, but only once he approved the folder rules; before that it asks. */
+  async 'sure filing acts with Undo once the rules are approved' (m) {
+    const { folders, org, ids } = setup(m);
+    const f = folders.create(1, { title: 'Travel bits', emoji: '🧳', chatIds: [ids.fav] });
     folders.budget.take = () => true;
-    await folders.review(1, [ids.stale]);
-    const s = folders.suggestionsJson(1).find((x) => x.chatIds.includes(ids.stale));
-    assert.ok(s && s.wouldFile, 'shown as would-file during the trial');
-    assert.ok(!folders.isMember(ids.stale, f.id));
-    folders.db.prepare('UPDATE folder_state SET file_trial_until = 1 WHERE user_id = 1').run();
-    folders.decide(1, s.id, false); // he said no to that one; another chat
-    let filed = null;
-    folders.onFiled = (...a) => { filed = a; };
-    folders.ask = async () => JSON.stringify({ chats: [{ id: ids.stale2, ref: `f${f.id}`, confidence: 0.95, why: 'Printing for travel' }] });
-    await folders.review(1, [ids.stale2]);
-    assert.ok(folders.isMember(ids.stale2, f.id) && filed && filed[2] === f.id, 'after the trial: filed and logged');
-    void store;
+    folders.onFiled = (...a) => org.logFiled(...a);
+    const pick = (id, confidence) => { folders.ask = async () => JSON.stringify({ chats: [{ id, ref: `f${f.id}`, confidence, why: 'A flight question' }] }); return folders.review(1, [id]); };
+    await pick(ids.fresh, 0.95);
+    assert.ok(!folders.isMember(ids.fresh, f.id) && folders.pendingAdds(1).length === 1, 'not approved yet: a question, nothing filed');
+    org.setState(1, { approved_at: 1, rules_ok: m.RULES });
+    await pick(ids.young, 0.95);
+    assert.ok(folders.isMember(ids.young, f.id), 'approved and sure: filed');
+    await pick(ids.other, 0.95);
+    await pick(ids.pinned, 0.85);
+    assert.ok(!folders.isMember(ids.pinned, f.id), 'fairly sure: asked');
+    await pick(ids.d2, 0.95); // a digest is not the model's to file
+    const note = org.view(1).note;
+    assert.equal(note.text, 'Filed New chat in 🧳 Travel bits');
+    await org.undo(1, { run: note.run });
+    assert.ok(!folders.isMember(ids.young, f.id) && folders.isRemoved(ids.young, f.id), 'Undo takes it out, for good');
+    assert.equal(org.view(1).note, null);
   },
 
   /**
@@ -406,12 +409,12 @@ const planIds = async (org, level, opts = {}) => (await org.plan(1, { level, ...
 
 Object.assign(guards, {
   /**
-   * Open loops are never archived, at any level, whatever the clock says: the bot waits for his answer (the model's
+   * Open loops are never archived at Gentle and Normal, whatever the clock says: the bot waits for his answer (the model's
    * call, or a question mark when it cannot be asked), his promise, his own last word, an open card or send card, an
    * Inbox item, an unread reply for him.
    */
   async 'open-loop chats are never archived' (m) {
-    for (const level of ['gentle', 'normal', 'aggressive']) {
+    for (const level of ['gentle', 'normal']) {
       const L = setupLevels(m, { loops: (id, ids) => ({ id, waits: id === ids.waits || id === ids.asks, promise: id === ids.promise }),
         answer: null });
       const { mk, org, store, ids } = L;
@@ -445,7 +448,7 @@ Object.assign(guards, {
     }
   },
 
-  /** Marked unread, in a folder he made himself, the newest of a dated series: never archived. */
+  /** Marked unread, in a folder he made himself, the newest of a dated series: never archived at Gentle and Normal. */
   async 'his own markers are never archived' (m) {
     const { mk, org, store, folders } = setupLevels(m);
     const old = [['user', 40, 'Question'], ['assistant', 40, 'Answer']];
@@ -455,53 +458,49 @@ Object.assign(guards, {
     folders.create(1, { title: 'Mine', chatIds: [filed] });
     const older = mk('Digest · 1 May', [['assistant', 40, 'Digest']], { created: 41 });
     const newest = mk('Digest · 2 May', [['assistant', 30, 'Digest']], { created: 31 });
-    for (const level of ['gentle', 'normal', 'aggressive']) {
+    for (const level of ['gentle', 'normal']) {
       const got = await planIds(org, level);
       for (const id of [unread, filed, newest]) assert.ok(!got.includes(id), `${level}: never archived`);
       assert.ok(got.includes(older), `${level}: the older digest goes`);
     }
   },
 
-  /** A conversation goes by its own rhythm: a monthly chat quiet 3 weeks stays; a daily chat quiet 5 days is fading. */
+  /** A conversation goes by its own rhythm: a monthly chat quiet 3 weeks stays; a daily or weekly one gone quiet goes. */
   async 'a chat goes by its own rhythm' (m) {
     const { mk, org } = setupLevels(m);
-    const monthly = mk('Monthly', talk(25, 4, 21), { created: 120 });
-    const daily = mk('Daily', talk(1, 10, 5), { created: 30 });
-    const weekly = mk('Weekly', talk(7, 6, 20), { created: 70 });
-    let got = await planIds(org, 'aggressive');
-    assert.ok(!got.includes(monthly), 'monthly, quiet 3 weeks: normal for it');
-    assert.ok(got.includes(daily), 'daily, quiet 5 days: fading');
-    assert.ok(got.includes(weekly), 'weekly, quiet 3 weeks: fading');
-    got = await planIds(org, 'normal');
-    assert.ok(!got.includes(daily) && !got.includes(weekly) && !got.includes(monthly), 'Normal waits longer');
-    const p = await org.plan(1, { level: 'aggressive' });
-    assert.equal(p.archive.find((a) => a.chatId === daily).reason, 'Quiet 5 days; you usually talk daily');
-    assert.equal(p.archive.find((a) => a.chatId === weekly).reason, 'Quiet 3 weeks; you usually talk weekly');
+    const monthly = mk('Monthly', talk(25, 4, 23), { created: 120 });
+    const daily = mk('Daily', talk(1, 10, 22), { created: 40 });
+    const recent = mk('Daily, quiet 5 days', talk(1, 10, 5), { created: 30 });
+    const weekly = mk('Weekly', talk(7, 6, 29), { created: 80 });
+    const p = await org.plan(1, { level: 'normal' });
+    const got = p.archive.map((a) => a.chatId);
+    assert.ok(!got.includes(monthly) && !got.includes(recent), 'normal for their rhythm');
+    assert.ok(got.includes(daily) && got.includes(weekly), 'fading');
+    assert.equal(p.archive.find((a) => a.chatId === daily).reason, 'Quiet 3 weeks; you usually talk daily');
+    assert.equal(p.archive.find((a) => a.chatId === weekly).reason, 'Quiet 4 weeks; you usually talk weekly');
   },
 
-  /** Feeds and muted chats go after 2 days unopened at Aggressive, a week at Normal, never while he reads them. */
+  /** Feeds and muted chats go after a week unopened at Normal, never while he reads them. */
   async 'feeds go fast unless he reads them' (m) {
     const { mk, org } = setupLevels(m);
-    const posts = [['assistant', 10, 'Morning report'], ['assistant', 5, 'Morning report'], ['assistant', 1, 'Morning report']];
-    const feed = mk('Report feed', posts, { opened: [3], read: false });
-    const read = mk('Read feed', posts, { opened: [3, 5, 8], read: false });
-    const muted = mk('Muted', talk(2, 5, 3), { muted: true, opened: [3] });
-    // Read in Telegram: he answered 2 of 11 posts there, the last 8 days ago.
-    const tgPosts = (reply) => [30, 25, 20, 18, 16, 15, 12, 10, 9, 5, 1].flatMap((d) => (d === 9 ? [['assistant', d, 'Report'], ['user', reply, 'ok']] : [['assistant', d, 'Report']]));
-    const tg = mk('Telegram feed', tgPosts(8), { origin: 'telegram', viaTelegram: true, read: false });
-    let got = await planIds(org, 'aggressive');
-    assert.ok(got.includes(feed) && got.includes(muted), 'unopened 3 days: gone at Aggressive');
+    const posts = [['assistant', 20, 'Morning report'], ['assistant', 9, 'Morning report'], ['assistant', 1, 'Morning report']];
+    const feed = mk('Report feed', posts, { opened: [8], read: false });
+    const read = mk('Read feed', posts, { opened: [8, 10, 12], read: false });
+    const muted = mk('Muted', talk(2, 5, 8), { muted: true, opened: [8] });
+    // Read in Telegram: he answered one of 11 posts there.
+    const tgPosts = (reply) => [50, 46, 42, 38, 34, 30, 24, 15, 10, 5, 1].flatMap((d) => (d === 24 ? [['assistant', d, 'Report'], ['user', reply, 'ok']] : [['assistant', d, 'Report']]));
+    const tg = mk('Telegram feed', tgPosts(23), { origin: 'telegram', viaTelegram: true, read: false });
+    const p = await org.plan(1, { level: 'normal' });
+    const got = p.archive.map((a) => a.chatId);
+    assert.ok(got.includes(feed) && got.includes(muted), 'unopened 8 days: gone');
     assert.ok(!got.includes(read), 'a feed he opens often stays');
-    got = await planIds(org, 'normal');
-    assert.ok(!got.includes(feed) && !got.includes(muted), 'Normal waits a week');
-    const p = await org.plan(1, { level: 'aggressive' });
-    assert.equal(p.archive.find((a) => a.chatId === feed).reason, "Posts only; you haven't opened it in 3 days");
+    assert.equal(p.archive.find((a) => a.chatId === feed).reason, "Posts only; you haven't opened it in 8 days");
     const t = p.archive.find((a) => a.chatId === tg);
-    assert.ok(t && t.reason === 'No reply from you in 8 days', 'a Telegram feed is told by his replies, never by "opened"');
+    assert.ok(t && t.reason === 'No reply from you in 3 weeks', 'a Telegram feed is told by his replies, never by "opened"');
     const e = m.engagement([{ role: 'assistant', date: T - 10 * DAY }, { role: 'user', date: T - 8 * DAY }, { role: 'assistant', date: T - 5 * DAY }, { role: 'assistant', date: T - 5 * DAY + 5 }]);
     assert.deepEqual([e.posts, e.replied, e.writes], [2, 1, 1], 'a post days after his message is a post; a second bubble is not');
-    const tgFresh = mk('Telegram fresh', tgPosts(8).map((x) => (x[0] === 'user' ? ['user', 4, 'ok'] : x)), { origin: 'telegram', viaTelegram: true, read: false });
-    assert.ok(!(await planIds(org, 'aggressive')).includes(tgFresh), 'a Telegram feed he replied to 4 days ago stays (3× clock)');
+    const tgFresh = mk('Telegram fresh', tgPosts(20), { origin: 'telegram', viaTelegram: true, read: false });
+    assert.ok(!(await planIds(org, 'normal')).includes(tgFresh), 'a Telegram feed he replied to 20 days ago stays (3× clock)');
   },
 
   /** The clocks count the days he used Suslik at all: ten days away from the app do not empty his list. */
@@ -526,14 +525,14 @@ Object.assign(guards, {
     const soon = mk('Chat B', q('Bo Tamsin'));
     const later = mk('Chat C', q('Cy Orrin'));
     const word = mk('Chat D', q('mark the date'));
-    const got = await planIds(org, 'aggressive');
+    const got = await planIds(org, 'normal');
     assert.ok(!got.includes(close), 'someone close: kept');
     assert.ok(!got.includes(soon), 'an event with someone in it in 10 days: kept');
     assert.ok(got.includes(later), 'an event in 20 days does not hold it');
     assert.ok(got.includes(word), 'a one-word name never matches a common word');
     const { mk: mk2, org: org2 } = setupLevels(m, { people: Array.from({ length: 30 }, (_, i) => ({ id: `p${i}`, name: `Person Number${i}`, rank: 0.1 })) });
     const many = Array.from({ length: 30 }, (_, i) => mk2(`Chat ${i}`, q(`Person Number${i}`)));
-    const p = await org2.plan(1, { level: 'aggressive' });
+    const p = await org2.plan(1, { level: 'normal' });
     assert.ok(p.counts.upcomingUnchecked >= 30 - m.EVENT_LOOKUPS && p.archive.length <= m.EVENT_LOOKUPS, 'past the cap a chat stays this run');
     void many;
   },
@@ -542,8 +541,8 @@ Object.assign(guards, {
   async 'reference chats stay unless he tidies' (m) {
     const { mk, org } = setupLevels(m);
     const ref = mk('Reference', [['user', 200, 'x'.repeat(600)], ['assistant', 200, 'Saved.'], ['user', 100, 'And this'], ['assistant', 100, 'Ok']], { created: 201 });
-    assert.ok(!(await planIds(org, 'aggressive')).includes(ref), 'not in an unattended run');
-    const p = await org.plan(1, { level: 'aggressive', manual: true });
+    assert.ok(!(await planIds(org, 'normal')).includes(ref), 'not in an unattended run');
+    const p = await org.plan(1, { level: 'normal', manual: true });
     const it = p.archive.find((a) => a.chatId === ref);
     assert.ok(it && it.reference, 'a manual Tidy may offer it, marked reference');
     assert.equal(p.archive[0].chatId, ref, 'riskiest first');
@@ -552,10 +551,10 @@ Object.assign(guards, {
   /** A chat he kept (unticked, undid, brought back) is never archived again for that reason, nor by an unattended run. */
   async 'a kept reason never comes back' (m) {
     const { mk, org, store, bridge } = setupLevels(m);
-    const a = mk('One-off A', [['user', 20, 'Question'], ['assistant', 20, 'Answer']]);
-    const b = mk('One-off B', [['user', 20, 'Question'], ['assistant', 20, 'Answer']]);
-    const c = mk('One-off C', [['user', 20, 'Question'], ['assistant', 20, 'Answer']]);
-    org.setLevel(1, 'aggressive');
+    const a = mk('One-off A', [['user', 80, 'Question'], ['assistant', 80, 'Answer']]);
+    const b = mk('One-off B', [['user', 80, 'Question'], ['assistant', 80, 'Answer']]);
+    const c = mk('One-off C', [['user', 80, 'Question'], ['assistant', 80, 'Answer']]);
+    org.setLevel(1, 'normal');
     let v = await org.tidy(1);
     assert.ok(v.preview.manual && v.preview.title === `Archive ${v.preview.count} chats?`);
     await org.approve(1, { exclude: [a] }); await org.settled(1);
@@ -565,12 +564,12 @@ Object.assign(guards, {
     assert.deepEqual(org.keptCodes(b), ['oneOff']);
     await org.undo(1, { chatId: c });
     assert.deepEqual(org.keptCodes(c), ['oneOff'], 'undone: remembered too');
-    for (const id of [a, b, c]) assert.ok(!(await planIds(org, 'aggressive')).includes(id), 'never in an unattended run again');
-    for (const id of [a, b, c]) assert.ok(!(await planIds(org, 'aggressive', { manual: true })).includes(id), 'not even in a Tidy for the same reason');
-    const d = mk('One-off D', [['user', 20, 'Question'], ['assistant', 20, 'Answer']]);
+    for (const id of [a, b, c]) assert.ok(!(await planIds(org, 'normal')).includes(id), 'never in an unattended run again');
+    for (const id of [a, b, c]) assert.ok(!(await planIds(org, 'normal', { manual: true })).includes(id), 'not even in a Tidy for the same reason');
+    const d = mk('One-off D', [['user', 80, 'Question'], ['assistant', 80, 'Answer']]);
     org.rejectReason(d, 'faded'); // kept once for another reason
-    assert.ok(!(await planIds(org, 'aggressive')).includes(d), 'a Keep is a promise: no unattended run takes it, whatever the reason');
-    assert.ok((await planIds(org, 'aggressive', { manual: true })).includes(d), 'a Tidy he asks for may offer it for a new reason');
+    assert.ok(!(await planIds(org, 'normal')).includes(d), 'a Keep is a promise: no unattended run takes it, whatever the reason');
+    assert.ok((await planIds(org, 'normal', { manual: true })).includes(d), 'a Tidy he asks for may offer it for a new reason');
     const row = org.db.prepare("SELECT undone FROM organiser_bars WHERE user_id = 1 AND kind = 'oneOff'").get();
     assert.ok(row && row.undone >= 3, 'each counted against the kind');
   },
@@ -580,31 +579,31 @@ Object.assign(guards, {
     const old = [['user', 40, 'Can you look into this?'], ['assistant', 40, 'Done; anything else?']];
     const used = setupLevels(m, { capState: { window: T + 3 * DAY, share: 0.3, total: 0.5, paused_until: T + 3 * DAY } });
     used.mk('Chat A', old);
-    await used.org.plan(1, { level: 'aggressive' });
+    await used.org.plan(1, { level: 'normal' });
     assert.equal(used.loopCalls.length, 0, 'share used up: no call; the rule decides');
     const free = setupLevels(m, { capState: { window: T + 3 * DAY, share: 0.1, total: 0.5 } });
     free.mk('Chat A', old);
-    await free.org.plan(1, { level: 'aggressive' });
+    await free.org.plan(1, { level: 'normal' });
     assert.equal(free.loopCalls.length, 1, 'share left: one call');
     assert.match(free.loopCalls[0].system, /waits/);
-    await free.org.plan(1, { level: 'aggressive' });
+    await free.org.plan(1, { level: 'normal' });
     assert.equal(free.loopCalls.length, 1, 'same last message: answered from the cache');
     const stop = setupLevels(m, { capState: { window: T + 3 * DAY, share: 0.1, total: 0.96 } });
     stop.mk('Chat A', old);
-    await stop.org.plan(1, { level: 'aggressive' });
+    await stop.org.plan(1, { level: 'normal' });
     assert.equal(stop.loopCalls.length, 0, 'the week at its hard stop: no call');
   },
 
   /** A raised level previews first and waits for his tap; approving it lets the daily runs archive at that level. */
   async 'a raised level previews first' (m) {
     const { mk, org, store } = setupLevels(m);
-    org.setState(1, { approved_at: T - 30 * DAY, last_run_at: 0 });
+    org.setState(1, { approved_at: T - 30 * DAY, last_run_at: 0, rules_ok: m.RULES });
     const one = mk('One-off', [['user', 20, 'Question'], ['assistant', 20, 'Answer']]);
     org.setLevel(1, 'aggressive');
     const r = await org.run(1, { force: true });
     assert.ok(r.preview, 'a preview');
     assert.ok(!store.chatById(one).archived, 'nothing archived before his tap');
-    assert.ok(org.view(1).preview.items.some((i) => i.chatId === one && i.code === 'oneOff'));
+    assert.ok(org.view(1).preview.items.some((i) => i.chatId === one && i.code === 'unused'));
     await org.approve(1); await org.settled(1);
     assert.equal(org.state(1).level_ok, 'aggressive');
     const two = mk('One-off 2', [['user', 20, 'Question'], ['assistant', 20, 'Answer']]);
@@ -646,9 +645,10 @@ Object.assign(guards, {
     mk('Feed', [['assistant', 9, 'Report']], { opened: [9] });
     mk('One-off', [['user', 70, 'Question'], ['assistant', 70, 'Answer']]);
     mk('No rhythm', [['user', 50, 'a'], ['assistant', 50, 'b'], ['user', 49, 'c'], ['assistant', 49, 'd'], ['user', 48, 'e']].concat([['assistant', 47.9, 'f']]));
-    const p = await org.plan(1, { level: 'aggressive' });
-    assert.ok(p.archive.length >= 3);
-    for (const a of p.archive) {
+    const normal = await org.plan(1, { level: 'normal' });
+    const aggressive = await org.plan(1, { level: 'aggressive' });
+    assert.ok(normal.archive.length >= 3 && aggressive.archive.length >= 3);
+    for (const a of [...normal.archive, ...aggressive.archive]) {
       assert.ok(a.reason && a.reason.length <= 60, `short: ${a.reason}`);
       assert.doesNotMatch(a.reason, /\d{4}-\d{2}|\d+\/\d+/, 'no raw dates');
       assert.ok(a.code, 'with its code');
@@ -660,6 +660,7 @@ Object.assign(guards, {
     for (const level of ['gentle', 'aggressive']) {
       const { org, mk, ids } = setupLevels(m);
       mk('One-off', [['user', 20, 'Question'], ['assistant', 20, 'Answer']]);
+      mk('Ten days ago', [['user', 10, 'Question'], ['assistant', 10, 'Answer']]);
       org.setLevel(1, level);
       let asked = 0;
       const base = org.ask;
@@ -676,5 +677,182 @@ Object.assign(guards, {
     const v = await org.tidy(1);
     assert.ok(v.preview && v.preview.items.some((i) => i.chatId === ids.stale), 'the cached judgement still archives');
     void store;
+  },
+});
+
+// ------------------------------------------------------------------ Aggressive keeps only what he uses; new rules
+
+const QA = (ago) => [['user', ago, 'Question'], ['assistant', ago, 'Answer']];
+const inboxTable = (store) => store.db.exec("CREATE TABLE IF NOT EXISTS inbox (id TEXT PRIMARY KEY, user_id INTEGER, title TEXT, created_at INTEGER, expires_at INTEGER, dismissed_at INTEGER, chat_id INTEGER)");
+const button = (id) => JSON.stringify({ kind: 'buttons', title: 'Pick', options: [{ id, label: 'A' }] });
+const card = (store, id, chatId, spec, ago, messageId) => store.db.prepare("INSERT INTO cards (id, chat_id, user_id, message_id, spec, state, created_at) VALUES (?, ?, 1, ?, ?, 'open', ?)").run(id, chatId, messageId, spec, T - ago * DAY);
+const lastId = (store, id) => store.db.prepare('SELECT MAX(id) AS id FROM messages WHERE chat_id = ?').get(id).id;
+
+/** Aggressive, approved long ago under the old rules, with folders from before the folder rules: [his, auto x n]. */
+async function oldUser (m, { level = 'aggressive', autos = 10 } = {}) {
+  const L = setupLevels(m);
+  const { org, folders, mk, store } = L;
+  folders.budget.take = () => true;
+  org.setState(1, { approved_at: T - 30 * DAY, last_run_at: 0, level, level_ok: level });
+  const his = folders.create(1, { title: 'His own', emoji: '🎈' }).id;
+  const auto = Array.from({ length: autos }, (_, i) => folders.insertAuto(1, { title: `Topic ${String.fromCharCode(65 + i)}`, emoji: '📁', kind: 'area' }));
+  const old = mk('Old one', QA(20)); const used = mk('Used one', QA(2)); const hand = mk('Filed by hand', QA(20));
+  folders.link(old, auto[0], 0.7, 'auto'); folders.link(old, auto[1], 0.8, 'auto'); folders.link(old, his, 0.9, 'manual');
+  folders.link(used, auto[1], 0.7, 'auto'); folders.link(used, auto[9] || auto[2], 0.65, 'auto');
+  folders.addChat(1, auto[2], hand); folders.addChat(1, auto[3], hand); folders.link(hand, auto[0], 0.95, 'auto');
+  const seen = [];
+  folders.ask = async (system, text, schema, opts) => {
+    seen.push({ text, opts });
+    if (opts.purpose === 'tidy') return JSON.stringify({ folders: [{ keep: `f${auto[0]}`, merge: auto.slice(7).map((i) => `f${i}`), title: 'Broad topic', emoji: '🗂️', description: 'All of it' }, ...auto.slice(1, 7).map((i) => ({ keep: `f${i}`, merge: [], title: '', emoji: '', description: '' }))] });
+    if (opts.purpose === 'pick') return JSON.stringify({ chats: [{ id: old, ref: `f${auto[1]}`, confidence: 0.9, why: 'x' }, { id: used, ref: `f${auto[0]}`, confidence: 0.6, why: 'x' }] });
+    return '{"chats":[]}';
+  };
+  const dump = () => JSON.stringify(['SELECT id, title, emoji, description, deleted FROM folders ORDER BY id', 'SELECT chat_id, folder_id, source, removed, score FROM chat_folders ORDER BY 1, 2', 'SELECT id, status FROM folder_suggestions ORDER BY id', 'SELECT id, archived FROM chats ORDER BY id'].map((q) => store.db.prepare(q).all()));
+  return { ...L, his, auto, old, used, hand, seen, dump };
+}
+
+Object.assign(guards, {
+  /** Aggressive: a week without use is enough; a folder, a person, length or a favourite message does not hold a chat. */
+  async 'aggressive keeps only what he used this week' (m) {
+    const { mk, org, folders, store } = setupLevels(m, { people: [{ id: 'p', name: 'Ada Kestrel', rank: 1 }] });
+    const wrote = mk('Wrote', QA(6));
+    const opened = mk('Opened', QA(40), { opened: [3] });
+    const made = mk('Just made', [['assistant', 5, 'Hello']], { created: 5, read: false });
+    const gone = {
+      plain: mk('Plain', QA(8)),
+      filed: mk('In his folder', QA(20)),
+      person: mk('Person', [['user', 20, 'Notes for Ada Kestrel'], ['assistant', 20, 'Here.']]),
+      reference: mk('Reference', [['user', 200, 'x'.repeat(600)], ['assistant', 200, 'Saved.'], ['user', 60, 'And'], ['assistant', 60, 'Ok']], { created: 201 }),
+      favourite: mk('Favourite', QA(20)),
+      daily: mk('Feed', [['assistant', 20, 'Report'], ['assistant', 1, 'Report']], { opened: [9], read: false }),
+    };
+    folders.create(1, { title: 'Mine', chatIds: [gone.filed] });
+    store.db.prepare('UPDATE messages SET favourite_at = 1 WHERE chat_id = ?').run(gone.favourite);
+    const p = await org.plan(1, { level: 'aggressive' });
+    const got = p.archive.map((a) => a.chatId);
+    for (const [k, id] of Object.entries(gone)) assert.ok(got.includes(id), `${k}: not used this week, goes`);
+    assert.ok(![wrote, opened, made].some((id) => got.includes(id)), 'written in, opened or made this week: stay');
+    assert.equal(p.archive.find((a) => a.chatId === gone.filed).reason, 'Not used in 3 weeks');
+    // Ten days away from Suslik: the list is as he left it.
+    store.db.prepare("DELETE FROM messages WHERE role = 'user' AND date > ?").run(T - 10 * DAY);
+    store.db.prepare('DELETE FROM chat_views WHERE at > ?').run(T - 10 * DAY);
+    const before = mk('Before he left', QA(12));
+    assert.ok(!(await planIds(org, 'aggressive')).includes(before), 'counted back from the last day he used Suslik');
+  },
+
+  /** Aggressive still keeps his own marks and what he kept: pinned, main chat, draft, running work, Keep, marked unread. */
+  async 'aggressive keeps what he marked' (m) {
+    const { mk, org, store } = setupLevels(m);
+    const k = Object.fromEntries(['pinned', 'draft', 'work', 'keep', 'kept', 'unread'].map((n) => [n, mk(n, QA(30))]));
+    store.db.prepare('UPDATE chats SET pin_rank = 1 WHERE id = ?').run(k.pinned);
+    store.db.prepare("INSERT INTO drafts (user_id, chat_id, body, updated_at) VALUES (1, ?, '{\"text\":\"hi\"}', 1)").run(k.draft);
+    const cols = store.db.prepare('PRAGMA table_info(background_work)').all().filter((c) => c.notnull && c.dflt_value === null && !['chat_id', 'status'].includes(c.name) && !c.pk);
+    store.db.prepare(`INSERT INTO background_work (chat_id, status${cols.map((c) => `, ${c.name}`).join('')}) VALUES (?, 'running'${cols.map((c) => (/INT/i.test(c.type) ? ', 1' : ", 'x'")).join('')})`).run(k.work);
+    org.setMeta(k.keep, { keep_visible: 1 });
+    org.rejectReason(k.kept, 'faded');
+    store.db.prepare('UPDATE chats SET marked_unread = 1 WHERE id = ?').run(k.unread);
+    for (const manual of [false, true]) {
+      const got = await planIds(org, 'aggressive', { manual });
+      for (const [n, id] of Object.entries(k)) assert.ok(!got.includes(id), `${n}: stays`);
+    }
+  },
+
+  /** Aggressive: an Inbox item, an open card or a question holds a chat for two weeks, no longer. */
+  async 'what waits for him holds a chat two weeks' (m) {
+    const { mk, org, store, ids } = setupLevels(m, { loops: (id, ids) => ({ id, waits: [ids.asks, ids.asksOld].includes(id), promise: true }) });
+    inboxTable(store);
+    const holds = {}; const not = {};
+    for (const [set, ago] of [[holds, 10], [not, 16]]) {
+      set.inbox = mk(`Inbox ${ago}`, QA(30)); store.db.prepare('INSERT INTO inbox (id, user_id, title, created_at, chat_id) VALUES (?, 1, ?, ?, ?)').run(`i${ago}`, 'x', T - ago * DAY, set.inbox);
+      set.card = mk(`Card ${ago}`, QA(30)); card(store, `c${ago}`, set.card, button('a'), ago, lastId(store, set.card));
+      set.send = mk(`Send ${ago}`, [...QA(31), ['user', 30, 'ok']]); card(store, `s${ago}`, set.send, button('send'), ago, 1);
+    }
+    holds.asks = ids.asks = mk('Asks', [['user', 11, 'Book it'], ['assistant', 10, 'Which date works for you?']]);
+    not.asksOld = ids.asksOld = mk('Asked long ago', [['user', 17, 'Book it'], ['assistant', 16, 'Which date works for you?']]);
+    not.statement = mk('Says', [['user', 11, 'Book it'], ['assistant', 10, 'Booked.']]);
+    const got = await planIds(org, 'aggressive');
+    for (const [n, id] of Object.entries(holds)) assert.ok(!got.includes(id), `${n}, 10 days old: holds it`);
+    for (const [n, id] of Object.entries(not)) assert.ok(got.includes(id), `${n}: does not hold it`);
+    org.loopBudget.take = () => false;
+    org.setMeta(ids.asks, { loop_msg: 0 });
+    assert.ok(!(await planIds(org, 'aggressive')).includes(ids.asks), 'no model: a question mark holds it');
+  },
+
+  /** A new message brings back a chat archived for a week without use; a feed's post does not, nor an old message changed. */
+  async 'a new message brings an unused chat back' (m) {
+    const { mk, org, store, fire } = setupLevels(m);
+    const talkId = mk('Talk', [...QA(20), ['user', 19, 'And this'], ['assistant', 19, 'Ok'], ['user', 18, 'Good']]);
+    const feed = mk('Feed', [['assistant', 20, 'Report']], { opened: [15] });
+    org.setState(1, { level: 'aggressive' });
+    await org.archiveItems(1, (await org.plan(1)).archive);
+    assert.ok(store.chatById(talkId).archived && store.chatById(feed).archived);
+    const back = async (m2) => { fire('message', { role: 'assistant', text: 'News.', streaming: false, ...m2 }); await new Promise((r) => setImmediate(r)); return !store.chatById(m2.chatId).archived; };
+    assert.ok(!(await back({ chatId: talkId, date: T - 19 * DAY })), 'an old message edited: stays');
+    assert.ok(!(await back({ chatId: feed, date: T + 5 })), 'a post in a feed: stays');
+    assert.ok(await back({ chatId: talkId, date: T + 5 }), 'a new message: back');
+    store.addMessage(talkId, { role: 'assistant', text: 'News.', date: T + 5 });
+    assert.ok(!(await planIds(org, 'aggressive')).includes(talkId), 'and it stays a week');
+  },
+
+  /** New rules, existing user: one preview of chats and folders, nothing changed before his tap, one Undo for it all. */
+  async 'new rules wait for one approval and one Undo' (m) {
+    const { org, folders, store, his, auto, old, used, hand, dump } = await oldUser(m);
+    for (let i = 0; i < 2; i++) folders.record(1, 'add', { folderId: auto[i + 3], chatIds: [[old, used][i]], why: `x${i}` });
+    const before = dump();
+    assert.ok((await org.run(1)).preview);
+    assert.equal(dump(), before, 'the preview changes nothing');
+    const p = org.view(1).preview;
+    assert.ok(p.items.some((i) => i.chatId === old) && !p.items.some((i) => i.chatId === used));
+    assert.deepEqual([p.folders.before, p.folders.after, p.folders.closed, p.folders.text], [11, 8, 2, '11 folders become 8']);
+    const broad = p.folders.rows.find((r) => r.id === auto[0]);
+    assert.deepEqual([broad.title, broad.was, broad.from.length], ['Broad topic', 'Topic A', 3]);
+    assert.ok(p.folders.rows.find((r) => r.id === his).yours);
+    await org.run(1, { force: true });
+    assert.equal(dump(), before, 'a daily run meanwhile archives nothing');
+    await org.approve(1, { folders: true }); await org.settled(1);
+    assert.ok(store.chatById(old).archived && !store.chatById(used).archived);
+    assert.deepEqual([old, used, hand].map((id) => folders.foldersOf(id).map((f) => f.id)), [[auto[1]], [auto[0]], [auto[2], auto[3]]], 'one folder each: the pick, the pick; the one he filed stays where he put it');
+    assert.equal(folders.rows(1).length, 8);
+    const note = org.view(1).note;
+    assert.match(note.text, /^Archived .*; 11 folders are now 8$/);
+    await org.undo(1, { run: note.run });
+    assert.equal(dump(), before, 'one Undo: the chats, the folders and the questions as they were');
+    assert.equal(org.view(1).preview, null, 'and not offered again');
+  },
+
+  /** An app that does not show the folder part cannot approve it: the chats go, the folders stay offered. */
+  async 'folders change only when he was shown them' (m) {
+    const { org, folders, store, old } = await oldUser(m);
+    await org.run(1);
+    await org.approve(1); await org.settled(1);
+    assert.ok(store.chatById(old).archived);
+    assert.equal(folders.rows(1).length, 11, 'the folders are as they were');
+    const v = org.view(1);
+    assert.ok(v.preview.count === 0 && v.preview.folders.after === 8 && v.preview.title === 'Tidy your folders?', 'still offered');
+    await org.approve(1, { folders: false });
+    assert.equal(folders.rows(1).length, 11);
+    assert.equal(org.view(1).preview, null, 'he said no: gone');
+  },
+
+  /** Gentle and Normal go on as they are: the folders are offered, the daily run does not wait for them. */
+  async 'the other levels only get the folder part' (m) {
+    const { org, store, hand } = await oldUser(m, { level: 'normal' });
+    org.setState(1, { level_ok: 'aggressive' }); // he was at Aggressive once, under the old rules
+    const r = await org.run(1);
+    assert.ok(r.archived >= 1 && store.chatById(hand).archived, 'the daily run at Normal archives as before');
+    assert.ok(org.view(1).preview.count === 0 && org.view(1).preview.folders, 'the folders wait for him');
+    await org.approve(1, { folders: true });
+    org.setLevel(1, 'aggressive');
+    assert.ok((await org.run(1, { force: true })).preview, 'Aggressive is previewed when he turns to it');
+  },
+
+  /** He used a chat between the preview and his tap: it stays. */
+  async 'a chat used since the preview stays' (m) {
+    const { org, store, old } = await oldUser(m);
+    await org.run(1);
+    store.addMessage(old, { role: 'user', text: 'Back to this', date: T - 60 });
+    store.addMessage(old, { role: 'assistant', text: 'Sure.', date: T - 50 });
+    await org.approve(1, { folders: true }); await org.settled(1);
+    assert.ok(!store.chatById(old).archived);
   },
 });
