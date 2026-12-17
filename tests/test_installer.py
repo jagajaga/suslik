@@ -967,6 +967,57 @@ def test_root_hand_over_keeps_the_public_edge_certificates_root_owned(tmp_path, 
     assert all(owner[p] == 0 for p in edge) and owner[str(data / "neo4j" / "db")] == 1000
 
 
+
+def test_root_hand_over_keeps_the_circles_ownership_map(tmp_path, monkeypatch):
+    """The circles design §13: circles/ and federation/ carry stack-init's ownership map (desk-llm's bearer belongs to
+    group PGID, fed-signer's key to a UID of its own). The hand-over never sweeps them, and when DATA_DIR sits inside
+    the checkout, whose sweep reaches them, it puts back each owner and group it found."""
+    data, vault, root = tmp_path / "data", tmp_path / "vault", tmp_path / "repo"
+    bearer = data / "circles" / "keys" / "desk-llm-desk-llm-proxy" / "bearer"
+    fed = data / "federation" / "signer" / "root.key"
+    for f in (bearer, fed, data / "neo4j" / "db", vault / "note.md", root / "README"):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("")
+    real_lstat = os.lstat
+    owner = {str(p): (0, 0) for p in tmp_path.rglob("*")}  # path -> (uid, gid), as this fake root sees them
+    for top, ids in ((data / "circles", (1000, 1500)), (data / "federation", (2001, 1500))):
+        for p in [top, *top.rglob("*")]:
+            owner[str(p)] = ids
+
+    def fake_lstat(p, *a, **kw):
+        st = real_lstat(p, *a, **kw)
+        if str(p) not in owner:
+            return st
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, *owner[str(p)], *tuple(st)[6:10]))
+
+    swept = []
+
+    def fake_run(cmd, **kw):
+        if cmd[0] == "chown":
+            swept.append(cmd[-1])
+            uid, gid = (int(x) for x in cmd[-2].split(":"))
+            for path in list(owner) + [cmd[-1]]:
+                if path == cmd[-1] or ("-R" in cmd and path.startswith(cmd[-1] + os.sep)):
+                    owner[path] = (uid, gid)
+        return ins.subprocess.CompletedProcess(cmd, 0)
+
+    def fake_chown(p, uid, gid, follow_symlinks=True):
+        assert follow_symlinks is False
+        owner[str(p)] = (uid, gid)
+
+    monkeypatch.setattr(ins.os, "getuid", lambda: 0)
+    monkeypatch.setattr(ins.os, "lstat", fake_lstat)
+    monkeypatch.setattr(ins.os, "chown", fake_chown)
+    monkeypatch.setattr(ins.subprocess, "run", fake_run)
+    for checkout in (root, tmp_path):                       # beside the checkout, then inside it
+        monkeypatch.setattr(ins, "ROOT", str(checkout))
+        ins.take_ownership({"VAULT_HOST_DIR": str(vault), "DATA_DIR": str(data)})
+        assert owner[str(bearer)] == owner[str(bearer.parent)] == (1000, 1500), checkout
+        assert owner[str(fed)] == (2001, 1500), checkout
+        assert owner[str(data / "neo4j" / "db")] == (1000, 1000) and owner[str(data)] == (1000, 1000)
+    assert ins.OWN_MAP_DATA == ("circles", "federation")
+    assert not {str(data / "circles"), str(data / "federation")} & set(swept)     # never swept on their own
+
 def test_chatgpt_subscription_is_refused_while_the_assistant_cannot_store_it():
     base = {"OWNER_NAME": "Sam", "OWNER_TZ": "Europe/Berlin", "COMPOSE_PROJECT_NAME": "bot",
             "PROJECT_ROOT": "/a", "VAULT_HOST_DIR": "/b", "DATA_DIR": "/c"}

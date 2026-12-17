@@ -87,19 +87,26 @@ ALWAYS_ON_TABLE = "ALWAYS_ON"
 MANIFEST = "config/jobs.toml"
 COMPOSE = "stack/compose.yml"
 STACK_INIT = "scripts/stack-init.py"
-# shrink_only's one sanctioned growth, approved by the owner: exact names only, each with its reason. Nothing else may
-# be added to installer.MODULES, jobs.toml's job names or stack/compose.yml's profiles. NEEDS OWNER APPROVAL.
+# shrink_only's one sanctioned growth, the platform exception the owner approved for circles and federation
+# (2026-12-15): exact names only, each with its reason. Nothing else may be added to installer.MODULES, jobs.toml's job
+# names or stack/compose.yml's profiles (tests/test_extension_shrink_mutants.py widens this and must be caught).
 SHRINK_ONLY_ALLOWED: dict[str, dict[str, str]] = {
     MODULES_TABLE: {
+        "circles": "docs/CIRCLES.md §13 (Modules): phases 2 and 3, the front desk; platform services on networks of "
+                   "their own that the extension shape cannot host, reviewed with the code like selfadmin; off by default",
         "federation": "docs/CIRCLES.md §13 (Modules): phase 4's module, Suslik-to-Suslik over MLS; off by default",
     },
     "profiles": {
         "circles": "docs/CIRCLES.md §13: the circles module's services, desk-gate, desk-core, desk-llm, desk-llm-proxy "
                    "and desk-egress",
+        "experimental-circles": "docs/CIRCLES.md §13: the experimental instance's opt-in for the circles module",
         "federation": "docs/CIRCLES.md §13: the federation module's services, federation and fed-signer",
         "experimental-federation": "docs/CIRCLES.md §13: the experimental instance's opt-in for the federation module",
     },
-    "jobs": {},
+    "jobs": {
+        "desk-dirty": "docs/CIRCLES.md §13: the circles module's 1-minute check of each log's head against desk-export's mark",
+        "calendar-horizon": "docs/CIRCLES.md §13: the circles module's raw calendar fetch for the day signer",
+    },
 }
 SCOPES_TABLE = "SCOPES"
 SCHEMA = "connectors/schema.json"
