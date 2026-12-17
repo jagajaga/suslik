@@ -122,7 +122,7 @@ FEDERATION_PREFIXES = ("federation/", "frontdesk/vectors/", ".github/workflows/f
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
 # The asker page's tests (tests/asker-page) use the harness's Playwright and run in the same job: the page, the gate
 # it talks to (frontdesk/) and the tests themselves.
-HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json",
+HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/ci-offline-browser.sh", "scripts/release-assets.sh", "suslik/package.json",
                     "tests/asker-page/", "stack/public/asker/", "frontdesk/")
 # The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:
 # a page module pictures the screens it draws, a file with no pixels of its own pictures only the smoke screens, and

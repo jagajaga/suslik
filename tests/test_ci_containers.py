@@ -39,7 +39,7 @@ HOST_SCRIPTS = ["scripts/ci-image-scan.sh", "scripts/ci-browsers.sh", "scripts/c
                 "scripts/e2e-modules.sh", "setup/gate/wasm/build.sh", "scripts/ci-containers.sh",
                 "telegram-backup/tools/release-build.sh", "scripts/ci-buildkit.sh", "scripts/ci-tmpfs.sh",
                 "scripts/ci-slot.sh", "scripts/ci-images.sh", "scripts/ci-janitor.sh", "tests/federation_kat.sh",
-                "scripts/ci-push-base.sh"]
+                "scripts/ci-push-base.sh", "scripts/ci-offline-browser.sh"]
 
 # A stop, kill or removal whose target is computed (a filter, a list, a project, a prune) instead of
 # a name the job gave its own container.
@@ -238,6 +238,27 @@ def test_every_named_container_of_a_workflow_is_removed_by_name_however_the_job_
                     assert later and all(0 < s.get("timeout-minutes", 0) <= 10 for s in later), (name, job)
                     seen.add((name, job))
     assert seen == set(ALWAYS_REMOVED)
+
+
+# The same for the containers scripts/ci-offline-browser.sh starts under the name it is given.
+OFFLINE = re.compile(r'scripts/ci-offline-browser\.sh "([\w-]+-\$GITHUB_RUN_ID-\$GITHUB_RUN_ATTEMPT)" ')
+
+
+def test_every_offline_browser_container_is_removed_by_name_however_its_job_ends():
+    names = []
+    for wf in NAMES:
+        for job, spec in _load(wf)["jobs"].items():
+            steps = spec.get("steps", [])
+            for i, step in enumerate(steps):
+                run = step.get("run", "")
+                if "ci-offline-browser.sh" not in run:
+                    continue
+                m = OFFLINE.search(run)
+                assert m and run.count("ci-offline-browser.sh") == 1, (wf, job, run)
+                assert any(s.get("if") == "always()" and 0 < s.get("timeout-minutes", 0) <= 10
+                           and s.get("run") == f'{HELPER} remove-own "{m[1]}"' for s in steps[i + 1:]), (wf, job, m[1])
+                names.append(m[1])
+    assert names and len(names) == len(set(names))
 
 
 # The Go builds run in the foreground with --rm from scripts, not from a workflow line. A job killed at its time limit
