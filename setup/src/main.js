@@ -43,9 +43,11 @@ watchPaths(document.body);
 root.dataset.build = info.release === null ? 'dev' : 'release';
 root.dataset.lockdownMissed = lockdownMissed.join(' ');
 // The landing page's aurora (site/aurora.js, the same options: setup/test/look.test.mjs holds them
-// equal), drawn dark and turned light by look.css (html.liquid.light body > canvas). look.css scales the
-// canvas up by 1.12 (its faded rim stays outside the viewport): the pixel cap (coaurora's default 4.2e6)
-// grows by the same area, so a big screen keeps a dither pixel per pixel.
+// equal). On the light look (<html class="light">) coaurora turns it light itself, before its dither
+// (`light`, with `saturate`): a CSS filter on the canvas ran after the dither and brought bands back.
+// look.css scales the canvas up by 1.12 (its faded rim stays outside the viewport): the pixel cap
+// (coaurora's default 4.2e6) grows by the same area, so a big screen keeps a dither pixel per pixel.
+const daylight = document.documentElement.classList.contains('light');
 aurora(document.body, {
   hue: [105, 185],
   thickness: 0.75,
@@ -53,6 +55,8 @@ aurora(document.body, {
   speed: 0.6,
   tilt: -16,
   floor: '#050605',
+  light: daylight,
+  saturate: daylight ? 1.6 : 1,
   reducedMotion: 'auto',
   resolutionCap: 4.2e6 * 1.12 * 1.12,
 });
