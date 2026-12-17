@@ -66,7 +66,7 @@ class CategoryCore:
         self.answers, self.notices, self.back_up, self.slot = {}, [], False, set()
 
     def inbound(self, item):
-        if item.get("type") == "sent":
+        if item.get("type") in ("slot", "sent"):
             return True
         if item.get("type") == "refused":
             with self.lock:
