@@ -24,6 +24,9 @@ from test_sealed_copy_mutants import COPY, _killed, run_copy  # noqa: E402
 TESTS = ["conftest.py", "test_sealed_units.py", "test_sealed_units_routes.py", "test_sealed_copy_routes.py",
          "test_contour_seal.py", "test_contour_label.py", "test_graphtools_ask.py"]
 DIRS = COPY + ["keyring"]
+# what it breaks, for the planner (scripts/ci-changes.py MUTANT_TARGETS)
+COPIED = ("graph-tools/server.py", "graph-tools/contour_label.py", "graph-tools/contour_seal.py",
+          "graph-tools/contours.py", "graph-tools/rawindex.py", "graph-tools/vault_search.py", "graph-tools/ask.py")
 U = "test_sealed_units.py::"
 R = "test_sealed_units_routes.py::"
 SERVE = [f"{R}test_the_copy_serves_the_open_unit_and_no_locked_one[{n}]" for n in ("ask", "/memory/ask",

@@ -11,7 +11,8 @@ FILES = sorted(p.stem for p in (ROOT / "tests").glob("test_*mutant*.py") if p.st
 # what it reads, for the planner (scripts/ci-changes.py MUTANT_TARGETS): every harness's sources, in place
 COPIED = ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/experimental.py")
 # where a mutant file's paths start; desk-egress names no file: its mutants are all in the proxy
-ROOTS = {"test_contours_mutants": ROOT / "graph-tools", "test_keyring_mutants": ROOT, "test_sealed_copy_mutants": ROOT}
+ROOTS = {"test_contours_mutants": ROOT / "graph-tools", "test_keyring_mutants": ROOT, "test_sealed_copy_mutants": ROOT,
+         "test_sealed_units_mutants": ROOT}
 FIXED = {"test_desk_egress_mutants": ROOT / "stack" / "cxegress" / "proxy.py"}
 
 
