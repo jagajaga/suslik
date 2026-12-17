@@ -192,6 +192,12 @@ change.
   replay refuses (a shape such as an `approver.add` whose key is not a string) is answered `refused`: desk-core's
   append replays the chain with it on. Every rule has a step a writer takes and one it refuses, and each 72-hour,
   2-second and 5-second boundary has a step 1 ms past it and one exactly on it.
+- **The asker page has no times at all**: it gets the committed forms (§2), so it counts a waiting revocation or
+  rotation at once, as a hold that `recovery.cancel` ends. The key counts again from the cancel on; what it signed on
+  an approvers head within the hold stays refused. While a rotation waits, or once it took effect (the page cannot
+  tell which), a record by the old recovery key only narrows: a device it adds is held until the rotation is
+  cancelled, and a component key it sets is dropped. The steps of `vectors/approvers-fold.json` where the page must
+  therefore differ are listed in `tests/asker-page/chain.test.mjs`.
 - **Replay limits: they need an honest writer.** A replay has no clock, so two things only desk-core's checks stop.
   A writer that bypassed desk-core could do both, and every reader would take the result.
   - (a) A forward-dated approvers record settles pending 72-hour waits early on replay. For example, the recovery key
@@ -814,7 +820,9 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     clock: one the chain would refuse is refused, and nothing of it is kept. A recovery-key revocation that waits
     suspends its target at once: that key signs nothing that leaves, only what `chains.SUSPENDED_MAY` names, and the
     revocation is not served on `/v1/approvers` (the page would count it for good). A key suspended in the chain is
-    held the same way.
+    held the same way. A `recovery.cancel` in the chain ends it here too: every copy of the target's waiting
+    revocation signed on an approvers head before the cancel counts no more, whether the chain ever had that copy or
+    not. One signed on a head at or after the cancel suspends again.
     An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
     signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
     An `asks.undo` of an answer that has not left yet takes it back as a refusal at the slot does: its stored answer,
@@ -930,23 +938,28 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     desk-core flags that device with the time it heard it (`copied_at` on `GET /askers`) until the device is revoked
     or its asker invited again. It answers `{ok: true}`, also for a hash it does not know, which changes nothing;
     another field or a malformed hash is `400 bad_cred_count`;
-  - `POST /v1/inbound {type: "slot", ask, slot_at}`: desk-gate has stored an answer and will send it at `slot_at`
+  - The four notices below name the decision they are about in `C`: its envelope's commitment, or for an automatic
+    answer the `dhash` of its bound `obj` (§10), hex, the same when desk-core queues that decision again. desk-core
+    applies a notice only to the decision it holds under that `C`. One about an earlier decision of the ask, sent again
+    because desk-core's answer to it was lost, changes nothing and gets `state: "unknown"`, so desk-gate stops sending
+    it. Another field, or a `C` of another form, is a 400;
+  - `POST /v1/inbound {type: "slot", ask, C, slot_at}`: desk-gate has stored an answer and will send it at `slot_at`
     (ms). desk-gate alone draws that time (at random, 10 minutes after the ask at the earliest, and at most an hour
     after that or after it stored the answer). It queues this in the transaction that stores the answer. desk-core
     shows the owner no other time; until this arrives the decision has none. It answers
     `{ok, state: "queued" | "unknown"}`. *Not built yet, and required before automatic answers can be switched on*: the
     answers the owner signs in a digest leave at the same moment as that digest's automatic ones (§7.2 of the circles
     design), so that the time does not show which were automatic;
-  - `POST /v1/inbound {type: "undone", ask}`: an `asks.undo` took back an answer desk-gate had stored, and it will not
+  - `POST /v1/inbound {type: "undone", ask, C}`: an `asks.undo` took back an answer desk-gate had stored, and it will not
     leave. For each answer it fetched desk-gate says exactly one of `sent`, `refused` and `undone`. After an undo
     desk-core holds the decision as `undoing` until it hears one of them, so the owner never reads "taken back" of an
     answer that went: `undone` or `refused` opens the ask again, and `sent` means the undo came too late. It answers
     `{ok, state: "undone" | "unknown"}`;
-  - `POST /v1/inbound {type: "sent", ask}`: an answer or automatic answer passed its slot's check and is now the
+  - `POST /v1/inbound {type: "sent", ask, C}`: an answer or automatic answer passed its slot's check and is now the
     page's to show. desk-gate queues it in the transaction that releases the answer, so it goes once, and never for
     one taken back. desk-core then drops the ask's question, card and queued copy at once. It answers
     `{ok, state: "sent" | "unknown"}`;
-  - `POST /v1/inbound {type: "refused", ask, code}`: an `answer` or `auto` item that did not leave. `code` is the
+  - `POST /v1/inbound {type: "refused", ask, C, code}`: an `answer` or `auto` item that did not leave. `code` is the
     senders' own code (such as `older_than_head`; `error` when the check itself failed), or `gate_` and the gate's
     reason as a slug (such as `gate_auto_off`) when the gate's own checks refused it, always `[a-z][a-z0-9_]{0,39}`.
     On a freshness code (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core fetches
@@ -956,7 +969,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
     owner gets the event `changed`. The code `asker_suspended` is a hold, not a void: the gate sends it when it holds
     an item back because its asker is suspended (§7.2), and desk-core keeps the decision (state `suspended`) and
-    queues the same item again once the owner lifts the suspension, while its copy is kept. It answers
+    queues the same item again once the owner lifts the suspension, while its copy is kept. A second copy of an
+    answer desk-gate already holds or has sent (the same `C`) is acknowledged with no notice. It answers
     `{ok, state: "reissued" | "held" | "changed" | "unknown"}`. The asker sees
     nothing of it: the ask stays as any unanswered ask does on the page, and a later item for it is checked afresh.
     The gate sends it from two places: when it fetches the item, and at the item's slot (or release moment). An item
