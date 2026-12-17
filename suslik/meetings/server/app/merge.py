@@ -11,17 +11,23 @@ transcript and the owner's own summary/notes, linked both ways:
 GET /v1/recordings lists the recording only (one meeting, not two); the recording's detail carries the Live
 notes and says MERGED_NOTICE. It does not matter which arrives first: every job is linked when the pipeline
 dates it (link_new). Two recordings of one call are not merged here: the Fireflies importer skips the second.
+
+They are the same call when the recording covers at least half of what the Live session heard. A minute of Live in an
+hour's call is part of it; a short call taken while Live listens to another one is not that one, and must never take
+its notes away. Live's time is that of its words, not of the session: one left on, or closed late because the Mac was
+asleep, ends long after the call.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 
 from .jobs import JobStore, _epoch
 
 log = logging.getLogger("suslik.meetings.merge")
 
-OVERLAP = 0.5  # share of the shorter meeting that makes two recordings the same meeting
+OVERLAP = 0.5  # share of the shorter meeting (of the Live session: link_new) that makes two recordings the same meeting
 MERGED_NOTICE = "Merged with your Live notes"
 
 
@@ -48,14 +54,36 @@ def job_span(meta: dict) -> tuple[float, float] | None:
     return start, start + duration
 
 
+def words_span(store: JobStore, live: dict) -> tuple[float, float] | None:
+    """(start, end) of what a Live session heard: its first to its last word (job_span when they can't be read)."""
+    span = job_span(live)
+    start = _epoch(live.get("recorded_at"))
+    try:
+        words = json.loads((store.dir(live["id"]) / "scribe.json").read_text())["words"]
+        said = [w for w in words if w.get("type") == "word" and w.get("text")]
+        first, last = min(float(w["start"]) for w in said), max(float(w["end"]) for w in said)
+    except (OSError, ValueError, KeyError, TypeError):
+        return span
+    if span is not None:
+        last = min(last, span[1] - span[0])
+    return (start + first, start + last) if start is not None and last > first else span
+
+
+def covered(live: tuple[float, float], recording: tuple[float, float]) -> float:
+    """The share of the Live session that the recording covers."""
+    return max(min(live[1], recording[1]) - max(live[0], recording[0]), 0.0) / (live[1] - live[0])
+
+
 def link_new(store: JobStore, job_id: str) -> list[str]:
     """Link a job to the jobs of the other kind (Live vs recording) that cover the same call. Idempotent.
     Returns the ids newly linked."""
     meta = store.read(job_id)
-    span = job_span(meta or {})
-    if not meta or span is None or meta.get("merged_into"):
+    if not meta or meta.get("merged_into"):
         return []
     live = is_live(meta)
+    span = words_span(store, meta) if live else job_span(meta)
+    if span is None:
+        return []
     found: list[tuple[float, dict]] = []
     for d in store.jobs.iterdir():
         other = store.read(d.name) if d.is_dir() and d.name != job_id else None
@@ -63,8 +91,8 @@ def link_new(store: JobStore, job_id: str) -> list[str]:
             continue
         if other.get("merged_into"):  # a Live job already part of another recording
             continue
-        o_span = job_span(other)
-        if o_span and (share := overlap(span, o_span)) >= OVERLAP:
+        o_span = job_span(other) if live else words_span(store, other)
+        if o_span and (share := covered(span, o_span) if live else covered(o_span, span)) >= OVERLAP:
             found.append((share, other))
     if not found:
         return []
