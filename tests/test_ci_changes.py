@@ -408,7 +408,8 @@ def test_the_federation_jobs_run_for_federation_its_vectors_and_its_workflow():
     for f in ("federation/server/src/api.rs", "federation/Cargo.lock", "federation/Dockerfile", "frontdesk/vectors/envelope.json",
               ".github/workflows/federation.yml", "tests/federation_kat.sh", "tests/federation-e2e/run.py",
               "tests/federation-e2e/compose.yml", "tests/federation-e2e/desk_egress.py", "frontdesk/proto.py",
-              "tests/frontdesk_kit.py", "stack/cxegress/proxy.py"):
+              "tests/frontdesk_kit.py", "stack/cxegress/proxy.py", "frontdesk/Dockerfile", "frontdesk/core.py",
+              "frontdesk/core_db.py", "frontdesk/core_decide.py", "frontdesk/core_routes.py", "frontdesk/peers.py"):
         assert plan(f)["federation"] is True, f
     for f in ("frontdesk/PROTOCOL.md", "suslik/src/server.js", "stack/compose.yml", "docs/CIRCLES.md", "setup/src/app.js",
               ".github/workflows/test.yml", "tests/test_desk_egress.py"):

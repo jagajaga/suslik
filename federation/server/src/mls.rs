@@ -319,7 +319,8 @@ pub enum Processed {
     App { sender: Box<Identity>, frame: Box<Frame> },
     /// a frame of a type this release does not know: dropped and counted
     Unknown,
-    Commit { epoch: u64, removed_self: bool },
+    /// `committer`: the fingerprint of the member that made it
+    Commit { epoch: u64, committer: String, removed_self: bool },
     Proposal,
 }
 
@@ -382,7 +383,7 @@ pub fn process(db: &Db, gid: &[u8], pm: ProtocolMessage) -> Result<Processed, Er
             if removed_self {
                 db.conn.execute("UPDATE groups SET state = 'removed' WHERE gid = ?1", params![gid])?;
             }
-            Ok(Processed::Commit { epoch: g.epoch().as_u64(), removed_self })
+            Ok(Processed::Commit { epoch: g.epoch().as_u64(), committer: sender.fp(), removed_self })
         }
         _ => Err(Error::Refused("external join proposals are refused".into())),
     }

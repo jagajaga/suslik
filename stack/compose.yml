@@ -1220,6 +1220,9 @@ services:
       DESK_LLM_URL: http://${STACK_NET:-10.213.7}.251:8793
       ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
       ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+      # `peers` while module federation is on (scripts/stack sets it), else empty: no connected Susliks
+      FRONTDESK_PEERS: ${FRONTDESK_PEERS:-}
+      FEDERATION_URL: http://${STACK_NET:-10.213.7}.228:8461
       TZ: ${OWNER_TZ:-UTC}
     volumes:
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
@@ -1242,6 +1245,7 @@ services:
       - ${DATA_DIR}/circles/keys/suslik-gateway-desk-core:/circles/keys/suslik-gateway-desk-core:ro
       - ${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro
       - ${DATA_DIR}/circles/keys/desk-core-desk-llm:/circles/keys/desk-core-desk-llm:ro
+      - ${DATA_DIR}/circles/keys/federation-local:/circles/keys/federation-local:ro
     networks:
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.227
@@ -1370,6 +1374,7 @@ services:
       SUSLIK_FALLBACK_NAME: ${SUSLIK_FALLBACK_NAME:-}
       FEDERATION_PUBLIC_NAME: ${FEDERATION_PUBLIC_NAME:-}
       ASKER_PUBLIC_NAME: ${ASKER_PUBLIC_NAME:-}          # only beside federation, the one client with any public host
+      FRONTDESK_PEERS: ${FRONTDESK_PEERS:-}              # set while module federation is on: its client, only then
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     working_dir: /app
@@ -1396,7 +1401,7 @@ services:
     # every few minutes, are refused to every client, and until each has first answered every CONNECT is. The asker's
     # name joins them only with federation's client: it alone may reach any public host, and without it a name that does
     # not resolve yet never stops desk-llm-proxy.
-    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy api.anthropic.com; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; if [ -s /bearers/federation/bearer ]; then set -- "$$@" --bearer federation /bearers/federation/bearer --allow federation "*" --max-tunnels federation 64; if [ -n "$$ASKER_PUBLIC_NAME" ]; then set -- "$$@" --refuse-name "$$ASKER_PUBLIC_NAME"; fi; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; for n in $$SUSLIK_PUBLIC_NAME $$SUSLIK_FALLBACK_NAME $$FEDERATION_PUBLIC_NAME; do set -- "$$@" --refuse-name "$$n"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy api.anthropic.com; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; if [ -n "$$FRONTDESK_PEERS" ] && [ -s /bearers/federation/bearer ]; then set -- "$$@" --bearer federation /bearers/federation/bearer --allow federation "*" --max-tunnels federation 64; if [ -n "$$ASKER_PUBLIC_NAME" ]; then set -- "$$@" --refuse-name "$$ASKER_PUBLIC_NAME"; fi; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; for n in $$SUSLIK_PUBLIC_NAME $$SUSLIK_FALLBACK_NAME $$FEDERATION_PUBLIC_NAME; do set -- "$$@" --refuse-name "$$n"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
     tmpfs:
       - /tmp:size=1m,mode=1777,noexec
     healthcheck:

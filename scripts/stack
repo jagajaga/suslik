@@ -105,6 +105,11 @@ if [ "${GRAPH_STATE:-on}" != off-small-machine ]; then profiles+=(--profile embe
 export SUSLIK_DESK_URL=
 desk_core_url="http://${STACK_NET:-10.213.7}.227:8791"
 if instance_list MODULES | grep -qx circles; then SUSLIK_DESK_URL="$desk_core_url"; fi
+# federation: desk-core loads the peers module, and desk-egress takes federation's client, only while the module is on.
+# Both read it at start; as part of their settings, turning the module on or off recreates them at the next `up`.
+FRONTDESK_PEERS=
+if instance_list MODULES | grep -qx federation; then FRONTDESK_PEERS=peers; fi
+export FRONTDESK_PEERS
 # An experimental instance switches a trial's services on deliberately (docs/CHANNELS.md): the `experimental-*`
 # profiles named in COMPOSE_PROFILES of its own settings, and nothing else of that variable (the --profile flags
 # above would otherwise make compose ignore it).

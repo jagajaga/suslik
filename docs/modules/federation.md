@@ -12,6 +12,12 @@ Needs module `circles`.
 ./install module add federation
 ```
 
+Use that command, not `MODULES` in the settings file: it makes federation's keys before it starts anything. If the
+module was switched on by hand and the app says federation's bearer is missing, run the command above, then
+`scripts/stack restart desk-egress`: desk-egress reads federation's bearer only when it starts, and without it
+federation has no way out. The front desk itself keeps working meanwhile. `./install module remove federation` turns
+the connected Susliks' routes and that way out off again; the keys and the paired Susliks' data stay.
+
 Pairing is in the app: **Connected Susliks**, then either the other owner scans your code or you both read the
 safety number aloud and confirm it on both sides. Nothing is shared before both owners confirm.
 
@@ -24,7 +30,8 @@ and co-signs every message that leaves, after checking your approval). Restoring
 old group state: both services stop until you accept the current state in the app.
 
 **State: experimental.** Checked by the tests: two Susliks end to end in CI (pairing, safety numbers, an ask, the
-holding reply, an approved answer, a restart, padded public answers, the way out through desk-egress), openmls
+holding reply, an approved answer, a restart, padded public answers, the way out through desk-egress, the owner's list from the real desk-core with the module on and
+404 with it off), openmls
 against RFC 9420's vectors, the adversarial cases (replays, forged and reused frames, a sender that is not the
 asker, a held answer without the second step), and fed-signer's refusals. Not checked: two real hosts over the
 internet, and pairing between two real apps.

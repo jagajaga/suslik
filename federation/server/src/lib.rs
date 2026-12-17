@@ -21,8 +21,14 @@ pub enum Error {
     As(String),
     #[error("mls: {0}")]
     Mls(String),
+    /// fed-signer refused: its own checks said no. Final: the same request is refused again.
     #[error("signer: {0}")]
     Signer(String),
+    /// fed-signer was not reached, or gave no answer that could be read (connect, write, read, parse). Temporary:
+    /// nothing was queued, and the same request may pass once fed-signer is back. It may have co-signed the frame: an
+    /// answer's repeat is the same frame, which it co-signs again.
+    #[error("fed-signer unreachable: {0}")]
+    SignerUnreachable(String),
     /// fed-signer held a co-signature: the asker is suspended (chains::HELD_SUSPENDED). Retry once the owner lifts it;
     /// nothing was queued and the ask stays open.
     #[error("held: {0}")]

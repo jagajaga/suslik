@@ -1642,6 +1642,9 @@ def cmd_module(args: list[str]) -> int:
             stack("--profile", name, "--profile", "google", "--profile", "authelia", "rm", "-sf", *gone,
                   check=False, quiet=True, timeout=300)
             say(f"stopped and removed: {', '.join(gone)}")
+        if name == "federation" and "--no-start" not in args:
+            # desk-core's peers routes and desk-egress's federation client go with it: their settings changed
+            stack("up", "-d", "--no-build", "--no-deps", "desk-core", "desk-egress", quiet=True, timeout=300)
         say(f"MODULES is now: {', '.join(new) or '(core only)'}. The module's data was not touched.")
         return 0
     if action == "login":

@@ -115,10 +115,12 @@ COMPOSE_PREFIXES = ("stack/", "config/", "secrets.template.env", "connectors/eng
                     "tests/test_cx_sandbox_live.py", "tests/fixtures/connectors/hostile/")
 GO_PREFIXES = ("telegram-backup/tools/",)
 # What federation.yml builds, holds to and drives (federation/Cargo.toml includes the vectors; the e2e signs with the
-# frontdesk code and its test owner, and goes out through the stack's desk-egress).
+# frontdesk code and its test owner, starts the front desk's own image as desk-core, and goes out through the stack's
+# desk-egress).
 FEDERATION_PREFIXES = ("federation/", "frontdesk/vectors/", ".github/workflows/federation.yml", "tests/federation_kat.sh",
                        "tests/federation-e2e/", "frontdesk/proto.py", "frontdesk/chains.py", "tests/frontdesk_kit.py",
-                       "stack/cxegress/proxy.py")
+                       "frontdesk/Dockerfile", "frontdesk/core.py", "frontdesk/core_db.py", "frontdesk/core_decide.py",
+                       "frontdesk/core_routes.py", "frontdesk/peers.py", "stack/cxegress/proxy.py")
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
 # The asker page's tests (tests/asker-page) use the harness's Playwright and run in the same job: the page, the gate
 # it talks to (frontdesk/) and the tests themselves.
@@ -316,7 +318,7 @@ MUTANT_TARGETS = {
         "openclaw/skills/people-registry/", "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
         "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_peers.py", "tests/test_frontdesk_core_review.py",
         "tests/test_frontdesk_entrypoints.py", "tests/test_frontdesk_approver_rules.py",
-        "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py"),
+        "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py", "tests/test_frontdesk_peers.py"),
     # the read-only copy's pass, gate and refresh: the files its mutants break, and the tests each mutant runs
     "tests/test_sealed_copy_mutant*.py": (
         "graph-tools/sealed_copy.py", "graph-tools/server.py", "graph-tools/profiles.py", "graph-tools/engine.py",

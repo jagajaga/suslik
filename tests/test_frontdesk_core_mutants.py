@@ -19,7 +19,8 @@ CORE, PEERS, GEN, LLM = ("test_frontdesk_core.py", "test_frontdesk_core_peers.py
 REVIEW = "test_frontdesk_core_review.py"           # imports the core and peers tests' helpers: copied with the kits
 ENTRY = "test_frontdesk_entrypoints.py"           # desk-core, desk-llm and the proxy's entry points
 RULES = "test_frontdesk_approver_rules.py"         # the approvers chain's 72-hour rules (chains.approver_rule)
-KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS)
+FED = "test_frontdesk_peers.py"                    # frontdesk/peers.py, the federation module, against a fake
+KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS, FED)      # PEERS uses FED's stand-in federation
 # what copy_tree copies, for the planner (scripts/ci-changes.py MUTANT_TARGETS); the kits and tests come from tests/
 COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
@@ -1099,6 +1100,31 @@ MUTANTS = [
     ("a group decision may name any roots", "core_decide.py",
      '        want["members"] = [(desk.read_open(ask_id) or {}).get("peer")]',
      '        want["members"] = sl["to"]["members"]', PEERS, "peers_module"),
+    # the federation module takes an answer once per decision commitment (core_routes.mount_peers)
+    ("a repeated answer is handed to federation again", "peers.py",
+     '        if done and done[0]["taken"]:\n', "        if False:\n", FED, "taken_once"),
+    ("an attempt counts as sent", "peers.py", '        if done and done[0]["taken"]:\n', "        if done:\n", FED,
+     "reply_was_lost or never_arrived"),
+    ("a refusal after a lost attempt counts as sent", "peers.py",
+     "        return fed().call(method, path, body, timeout)\n    except FedError as e:\n",
+     "        return fed().call(method, path, body, timeout)\n    except FedError as e:\n"
+     '        if e.status == 403 and path == "/v1/send":\n            return {}\n', FED, "never_arrived"),
+    ("a lost hand-off goes again as a new frame", "peers.py",
+     'frame_id = done[0]["frame"] if done else os.urandom(16).hex()', "frame_id = os.urandom(16).hex()", FED,
+     "reply_was_lost"),
+    ("the audit refuses the peers module's entries", "core_db.py",
+     '"peer.invite", "peer.ask.sent", "peer.answer.sent", "peer.answer", ', "", PEERS,
+     "makes_an_invite or ask_and_its_answer or federations_time"),
+    ("federation's seconds are read as milliseconds", "peers.py", "return seconds * 1000 if", "return seconds if", PEERS,
+     "ask_and_its_answer or federations_time"),
+    ("one item desk-core fails on holds back the rest", "peers.py",
+     "        except Exception:                                 # its message may hold a peer's words: never logged\n"
+     "            now = _now_ms()\n", "        except ZeroDivisionError:\n            now = _now_ms()\n", FED, "holds_back"),
+    ("an item set aside is never tried again", "peers.py", "    _retry_parked(ctx, s)\n", "", FED, "holds_back"),
+    ("an item set aside stays for ever", "peers.py",
+     '        self.x("DELETE FROM open.parked WHERE at < ?", now_ms - OPEN_KEEP_MS)\n', "", FED, "fourteen"),
+    ("an answer needs no decision commitment", "peers.py",
+     "    if not isinstance(c, str) or not C_RE.fullmatch(c):", "    if False:", FED, "commitment"),
     ("a decided ask's text goes at once", "core_decide.py", "    if group:\n        desk.drop_open(ask_id)\n",
      "    desk.drop_open(ask_id)\n", REVIEW, "undo"),
     ("a batch carries a change leaf", "core_decide.py", "    if checked[\"changes\"] and not one:",
@@ -1202,7 +1228,7 @@ def run_copy(tmp_path, tests, k=None, only=()):
 REVIEW_GROUPS = 4
 CONTROLS = (((CORE, 0, 1),), ((PEERS, 0, 1),), ((GEN, 0, 1),),
             ((REVIEW, 1, REVIEW_GROUPS), (REVIEW, 2, REVIEW_GROUPS)), ((ENTRY, 0, 1), (REVIEW, 3, REVIEW_GROUPS)),
-            ((RULES, 0, 1),), ((REVIEW, 0, REVIEW_GROUPS),))
+            ((RULES, 0, 1), (FED, 0, 1)), ((REVIEW, 0, REVIEW_GROUPS),))
 # mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
 # runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its
 # shards: one after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py

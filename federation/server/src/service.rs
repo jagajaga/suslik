@@ -433,7 +433,8 @@ impl Fed {
     }
 
     /// desk-core hands over an owner-approved `ask`, `proposal`, `proposal.reply` or `answer`: fed-signer co-signs
-    /// it (after its own checks), and it leaves at the next slot.
+    /// it (after its own checks), and it leaves at the next slot. An answer handed over again under its frame id gets
+    /// the reply it got when it was queued, or is tried again as the very same frame: it is queued once.
     pub fn send(&self, req: &Value) -> Result<Value, Error> {
         let peer = req.get("peer").and_then(Value::as_str).ok_or_else(|| Error::Bad("peer".into()))?.to_owned();
         let mut fv = req.get("frame").cloned().ok_or_else(|| Error::Bad("frame".into()))?;
@@ -454,7 +455,16 @@ impl Fed {
         // an ask carries the owner's peer.ask approval; an answer the decision desk-core's outbound item carries
         let approval = req.get("approval").or_else(|| req.get("decision")).cloned().ok_or_else(|| Error::Bad("approval".into()))?;
         let verdict = req.get("verdict").cloned().unwrap_or(Value::Null);
+        if f.kind == Kind::Answer {
+            // its own transaction: kept when fed-signer's answer is lost, or this dies before the frame is queued
+            f.at = self.with_db(|db| Self::handed_over(db, &peer, &f))?;
+        }
         self.with_db(|db| {
+            if f.kind == Kind::Answer {
+                if let Some(first) = Self::queued_before(db, &f)? {
+                    return Ok(first);
+                }
+            }
             // federation checks the owner's approval too; fed-signer checks it again, and more, before co-signing
             let op = if f.kind == Kind::Answer { "asks.decide" } else { "peer.ask" };
             if op == "peer.ask" {
@@ -491,6 +501,10 @@ impl Fed {
             match f.kind {
                 Kind::Answer => {
                     db.conn.execute("UPDATE open_asks SET answered = 1 WHERE gid = ?1 AND id = ?2", params![gid, f.re])?;
+                    db.conn.execute(
+                        "UPDATE handed_answers SET gid = ?2, send_at = ?3 WHERE id = ?1",
+                        params![f.id, gid, send_at as i64],
+                    )?;
                 }
                 Kind::Ask => {
                     db.conn.execute(
@@ -503,6 +517,35 @@ impl Fed {
             db.log("send", Some(&gid), f.kind.as_str())?;
             Ok(json!({"id": f.id, "group": b64(&gid), "send_at": send_at}))
         })
+    }
+
+    /// Note an answer's hand-off before anything is signed; returns its frame's minute, the first one's for a repeat.
+    /// The same frame id for another peer, ask or body is refused.
+    fn handed_over(db: &Db, peer: &str, f: &Frame) -> Result<i64, Error> {
+        let body_h = hex::encode(Sha256::digest(dcbor::encode(&f.body).map_err(|e| Error::Bad(e.to_string()))?));
+        db.conn.execute(
+            "INSERT OR IGNORE INTO handed_answers (id, peer_fp, re, body_h, frame_at, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![f.id, peer, f.re, body_h, f.at, now_s() as i64],
+        )?;
+        db.conn
+            .query_row(
+                "SELECT frame_at FROM handed_answers WHERE id = ?1 AND peer_fp = ?2 AND re = ?3 AND body_h = ?4",
+                params![f.id, peer, f.re, body_h],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| Error::Refused("that frame id was used for another answer".into()))
+    }
+
+    /// The reply an answer got when it was queued: the ask may have closed, or its asker gone, since.
+    fn queued_before(db: &Db, f: &Frame) -> Result<Option<Value>, Error> {
+        Ok(db
+            .conn
+            .query_row("SELECT gid, send_at FROM handed_answers WHERE id = ?1 AND send_at IS NOT NULL", params![f.id], |r| {
+                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, i64>(1)?))
+            })
+            .optional()?
+            .map(|(gid, send_at)| json!({"id": f.id, "group": b64(&gid), "send_at": send_at})))
     }
 
     fn queue_frame(&self, db: &Db, gid: &[u8], f: &Frame, send_at: u64) -> Result<(), Error> {
@@ -841,13 +884,14 @@ impl Fed {
                 let missing = s.query_map(params![gid, epoch as i64], |r| r.get::<_, Vec<u8>>(0))?.collect::<Result<Vec<_>, _>>()?;
                 return Ok(Err(missing.iter().map(|m| b64(m)).collect()));
             }
-            match mls::process(db, gid, pm)? {
-                mls::Processed::Commit { .. } => {}
+            let committer = match mls::process(db, gid, pm)? {
+                mls::Processed::Commit { committer, .. } => committer,
                 _ => return Err(Error::Bad("not a commit".into())),
-            }
+            };
             db.conn.execute("INSERT OR REPLACE INTO hub_commits (gid, epoch, msg) VALUES (?1, ?2, ?3)", params![gid, epoch as i64, msg])?;
-            let committer: Option<String> = None;
-            self.queue_to_members(db, gid, "/deliver", msg, committer.as_deref(), "commit-relay")?;
+            // never back to the member that made it: it has that epoch already, could not process its own commit, and
+            // would report a mismatch that quarantines the group here
+            self.queue_to_members(db, gid, "/deliver", msg, Some(&committer), "commit-relay")?;
             self.issue_token(db, gid)?;
             Ok(Ok(()))
         })
@@ -1032,6 +1076,8 @@ impl Fed {
             Ok(Reply { status: 200, .. }) => {
                 self.with_db(|db| {
                     mls::merge_pending(db, gid)?;
+                    // a copy of it that comes back is a duplicate, not a mismatch
+                    db.conn.execute("INSERT OR IGNORE INTO seen_wire (gid, h, at) VALUES (?1, ?2, ?3)", params![gid, sha_hex(&commit), now_s() as i64])?;
                     self.issue_token(db, gid)
                 })?;
                 self.flush().await;
@@ -1097,6 +1143,8 @@ impl Fed {
             let keep = (self.cfg.retry_for_s + self.cfg.ask_ttl_s) as i64;
             db.conn.execute("DELETE FROM seen_wire WHERE at < ?1", params![now_s() as i64 - keep])?;
             db.conn.execute("DELETE FROM seen_frames WHERE at < ?1", params![now_s() as i64 - keep])?;
+            // desk-core repeats a hand-off for as long as it keeps the answer (peers.py OPEN_KEEP_MS, the same 14 days)
+            db.conn.execute("DELETE FROM handed_answers WHERE at < ?1", params![now_s() as i64 - keep])?;
             db.conn.execute("DELETE FROM meta_log WHERE at < ?1", params![now_s() as i64 - 30 * 86400])?;
             db.conn.execute("DELETE FROM invites WHERE expires < ?1", params![now_s() as i64 - 86400])?;
             Ok(())

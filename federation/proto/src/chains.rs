@@ -15,7 +15,7 @@ use crate::approval::{check_env, commitment, signed_message, Approval, ApprovalE
 use crate::crypto::{h, p256_key_id, p256_verify, unb64};
 use crate::dcbor;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -185,6 +185,8 @@ pub struct State {
     pub approvers_ts: Option<i64>,
     pub root_pin: Option<String>,
     pub peers: BTreeMap<String, PeerBinding>,
+    /// the hashes of the `stop.all` records no `lift.stop` has named yet
+    pub stops: BTreeSet<String>,
 }
 
 impl State {
@@ -273,6 +275,11 @@ impl State {
     /// After a restore: an approval made against exactly the current heads proves the owner saw them.
     pub fn at_current_heads(&self, a: &Approval) -> bool {
         CHAINS.iter().all(|c| a.head(c) == self.heads[*c])
+    }
+
+    /// The owner's brake is on: no answer leaves.
+    pub fn stopped(&self) -> bool {
+        !self.stops.is_empty()
     }
 
     pub fn peer_by_fp(&self, fp: &str) -> Option<&PeerBinding> {
@@ -429,6 +436,7 @@ pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, C
         approvers_ts: None,
         root_pin: None,
         peers: BTreeMap::new(),
+        stops: BTreeSet::new(),
     };
     for a in g["approvers"].as_array().unwrap() {
         let key = a["key"].as_str().unwrap().to_owned();
@@ -527,6 +535,7 @@ pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, C
         }
     }
     derive_peers(&mut st);
+    derive_stops(&mut st);
     Ok(st)
 }
 
@@ -805,6 +814,22 @@ fn settle_by(st: &mut State, now_ms: i64, at_seq: Option<u64>) {
 /// that began them (on replay, verify settles what had passed by each approvers record's own time, at that record).
 pub fn settle_rotations(st: &mut State, now_ms: i64) {
     settle_by(st, now_ms, None);
+}
+
+/// Stop all release (PROTOCOL.md §4): each `stop.all` holds until a `lift.stop` names its hash, as the senders fold it
+/// (frontdesk/sender.py release_state).
+fn derive_stops(st: &mut State) {
+    for r in st.records["release"].iter().filter(|r| !r.in_batch()) {
+        match r.op() {
+            "stop.all" => {
+                st.stops.insert(r.hash.clone());
+            }
+            "lift.stop" => {
+                st.stops.remove(r.body()["stop"].as_str().unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
 }
 
 fn derive_peers(st: &mut State) {
