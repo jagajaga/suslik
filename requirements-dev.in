@@ -13,3 +13,4 @@ ruff==0.17.6
 starlette==1.7.0       # the server's routes (mcp's), at the version graph-tools' image installs
 tree-sitter==0.27.0
 tree-sitter-javascript==0.25.0
+tzdata==2026.2         # every time zone name, old ones too, at the version the front desk's image installs

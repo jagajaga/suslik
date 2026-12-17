@@ -29,6 +29,8 @@ import json
 import os
 import re
 
+import proto as P
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 INTENTS = ("availability", "whereabouts", "plans", "recommendation", "preference", "status", "meeting_request",
            "other")
@@ -149,14 +151,11 @@ def told_days(parts: list) -> list[str]:
                    for d in dates_of(p["range"])})
 
 
-def _tz(name):
-    from zoneinfo import ZoneInfo
-    try:
-        return ZoneInfo(name) if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", name) else None
-    except (ValueError, OSError, KeyError):
-        return None
-    except Exception:                                   # ZoneInfoNotFoundError and friends
-        return None
+def hours_ok(where: str) -> bool:
+    """Whether someone told `where` he is may be told clock hours of his day. Beside the asker's own clock they tell
+    his time zone, and in a country with several zones that is finer than the country: so only with "city". The one
+    rule for the day signer (which rows carry hours), the senders (which rows they take) and the words here."""
+    return rank("whereabouts", where) >= rank("whereabouts", "city")
 
 
 def _hm(ms: int, tz) -> str:
@@ -200,7 +199,7 @@ def _availability(t: _T, part: dict, rows: dict, person: str, owner: str, asker_
     if p != "segments":
         by = {s: [d for d, r in zip(dates, rs) if _coarse_state(r, p) == s] for s in STATES}
         return [t(f"avail.{s}", owner=owner, dates=t.runs(by[s], year)) for s in STATES if by[s]]
-    times_ok = rank("whereabouts", part.get("where", "none")) >= rank("whereabouts", "country") and asker_tz
+    times_ok = hours_ok(part.get("where", "none")) and asker_tz
     out = []
     for d, r in zip(dates, rs):
         segs = _seg_states(r)
@@ -315,7 +314,7 @@ def _meeting(t: _T, part: dict, rows: dict, person: str, owner: str, asker_tz, p
     if part["range"] != _clip(week_of(part["slot"]["start"]), dates[0]):
         raise RenderError("a suggestion looks in the slot's week")
     rs = {d: day_row(rows, person, d) for d in dates}
-    times_ok = p == "segments" and rank("whereabouts", part.get("where", "none")) >= 1 and asker_tz
+    times_ok = p == "segments" and hours_ok(part.get("where", "none")) and asker_tz
     if times_ok:
         found = []
         for d in dates:
@@ -386,7 +385,7 @@ def render_one(parts: list, rows: dict, lang: str, wording: dict | None, owner_n
     if not isinstance(parts, list) or not parts:
         raise RenderError("no parts")
     t = _T(lang, wording)
-    tz = _tz(asker_tz)
+    tz = P.zone(asker_tz)
     lines: list[str] = []
     for part in parts:
         lines.extend(_part(t, part, rows, person, owner_name, tz, preview))

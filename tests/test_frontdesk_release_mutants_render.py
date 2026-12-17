@@ -15,10 +15,12 @@ MUTANTS = [
      ["test_every_digest_question_kind_has_its_words_in_both_languages"]),
     ("travel shows at day precision", "render.py",
      '    if s == "travel" and rank("availability", precision) < rank("availability", "free_busy_travel_day"):',
-     "    if False:", ["test_times_only_with_whereabouts_and_travel_only_where_allowed"]),
+     "    if False:", ["test_hours_only_with_the_city_and_travel_only_where_allowed"]),
     ("clock times show without whereabouts", "render.py",
      '            times = r.get("times") if times_ok else None', '            times = r.get("times")',
-     ["test_times_only_with_whereabouts_and_travel_only_where_allowed"]),
+     ["test_hours_only_with_the_city_and_travel_only_where_allowed"]),
+    ("hours show for a country", "render.py", 'return rank("whereabouts", where) >= rank("whereabouts", "city")',
+     'return rank("whereabouts", where) >= 1', ["test_hours_only_with_the_city_and_travel_only_where_allowed"]),
     # ---- review of #130: render
     ("a missing day row renders", "render.py", '        raise RenderError("a day row is missing")',
      '        return {"k": "day", "state": "free", "segs": {"morning": "free", "afternoon": "free", '
@@ -43,7 +45,7 @@ MUTANTS = [
      "        raise RenderError(\"a suggestion looks in the slot's week\")", "        pass",
      ["test_a_suggestion_looks_only_in_the_slots_week_and_shows_times_only_with_whereabouts"]),
     ("suggested times show without whereabouts", "render.py",
-     'times_ok = p == "segments" and rank("whereabouts", part.get("where", "none")) >= 1 and asker_tz',
+     'times_ok = p == "segments" and hours_ok(part.get("where", "none")) and asker_tz',
      'times_ok = p == "segments" and asker_tz',
      ["test_a_suggestion_looks_only_in_the_slots_week_and_shows_times_only_with_whereabouts"]),
 ]

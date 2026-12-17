@@ -38,7 +38,7 @@ import parse_schema as PS
 import proto as P
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROMPTS = {"parse": "36163ee90e52a90ecaa9532c34557ad465ccc4a42ab68f33806acc2c1dfb4da2",
+PROMPTS = {"parse": "c937ef68de4c3ee588372abe3679bc8f8bd9e2f375ef7dd0b8888b8223a1fd9d",
            "translate_a": "95c92e1e26a90ab554605ad1a47fee370e62840a02f4ceeed00d7daa55919da2",
            "translate_b": "21043d333d4fd50702d4e992f943a9d520b6cc96147c10baed4aeb1c7033047f"}
 MODEL = "claude-haiku-5-5"                 # small and fast; thinking off (docs/CIRCLES.md D9)
@@ -135,8 +135,11 @@ def load_prompts() -> dict:
     return out
 
 
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")      # for the prompt
+
+
 def preamble(today: dt.date, ask: dict, owner_lang: str, target: str | None = None) -> str:
-    lines = [f"Today: {today.isoformat()}", f"Asker's time zone: {ask['tz']}",
+    lines = [f"Today: {today.isoformat()} ({WEEKDAYS[today.weekday()]})", f"Asker's time zone: {ask['tz']}",
              f"Asker's language tag: {ask['lang']}", f"Owner's language: {owner_lang}",
              f"Language tags: {', '.join(LANGS)}"]
     if target:
@@ -235,6 +238,8 @@ class Proxy:
             raise Refused("ask")
         if ask["owner_only"]:
             raise Refused("owner_only")
+        if P.zone(ask["tz"]) is None:       # its days cannot be worked out: the question waits for the owner, unread
+            raise Refused("zone")
         if not isinstance(sig, dict) or sig.get("kind") not in SIG_KEYS or set(sig) != SIG_KEYS[sig["kind"]]:
             raise Refused("signature")
         st = self.chains()
@@ -287,7 +292,7 @@ class Proxy:
         for rec in st.records["release"]:
             if rec.op == "owner.name" and isinstance(rec.body.get("lang"), str):
                 owner_lang = rec.body["lang"]
-        return ask, h, name, owner_lang, who
+        return ask, h, name, owner_lang, who, signed_at
 
     # -- one parse and two translations per signed ask, kept as hashes only
     def _floor(self) -> int:
@@ -333,14 +338,11 @@ class Proxy:
                 continue
 
     def parse(self, req) -> dict:
-        ask, h, name, owner_lang, who = self.check(req)
+        ask, h, name, owner_lang, who, asked_at = self.check(req)
         self.claim(name)
-        try:
-            from zoneinfo import ZoneInfo
-            z = ZoneInfo(ask["tz"])
-        except Exception:
-            z = dt.timezone.utc
-        today = dt.datetime.fromtimestamp(self.clock() / 1000, z).date()
+        # the day it was asked, by the time signed with it and the asker's clock: however late it is read (the model was
+        # away, a hold was lifted, a restart), "tomorrow" is the day after that one
+        today = dt.datetime.fromtimestamp(asked_at / 1000, P.zone(ask["tz"])).date()
         system = self.prompts["parse"] + "\n\n" + preamble(today, ask, owner_lang)
         p = PS.fallback(owner_lang)
         try:
@@ -362,10 +364,11 @@ class Proxy:
                     t = ""
                 if t:
                     translations.append({"lang": owner_lang, "text": t[:4000]})
-        # who asked, in what language and zone (§12, option B): the asker page checks them against its own ask
+        # who asked, in what language and zone (§12, option B): the asker page checks them against its own ask. And the
+        # time signed with the ask, whose day the parse's days are counted from
         obj = {"v": 1, "k": "parse", "ask_sha256": h, "asker": who["asker"], "cred_sha256": who["cred_sha256"],
-               "ask_lang": ask["lang"], "ask_tz": ask["tz"], "parse": p, "translations": translations, "model": MODEL,
-               "at": self.clock()}
+               "ask_lang": ask["lang"], "ask_tz": ask["tz"], "asked_at": asked_at, "parse": p, "translations": translations,
+               "model": MODEL, "at": self.clock()}
         return compkey.sign_obj(self.priv, "desk-llm-proxy", "parse", obj)
 
 

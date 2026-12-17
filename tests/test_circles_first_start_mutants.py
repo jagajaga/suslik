@@ -36,6 +36,8 @@ HALF = "test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login"
 FIVE = "test_five_in_an_hour_raise_a_hold_and_once_lifted_only_five_more_do"
 ONLY = "test_a_person_only_over_budget_gets_what_waits_read_and_no_count_starts_anew"
 DOCTOR = "test_the_doctor_names_a_part_that_signs_with_another_key"
+DAY = "test_circles_asked_day.py"
+OVER = "test_no_draft_once_the_day_is_over_for_the_asker_and_an_open_card_says_so"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
@@ -239,7 +241,7 @@ MUTANTS = [
     ("a failed try is audited as read", "core_desk.py", "        if signed is not None:\n            self.audit.append(",
      "        if True:\n            self.audit.append(", READ, LATER),
     ("the card never shows that it was read", "core_desk.py",
-     "            renew = read = lc is not None and self._read_since(r, lc[0])", "            renew = read = False", READ, LATER),
+     "            read = lc is not None and self._read_since(r, lc[0])", "            read = False", READ, LATER),
     ("the card under his hands is renewed", "core_desk.py", 'if o is None or self._writing(r["id"]) or', "if o is None or", READ,
      "test_a_card_he_is_writing_on_stays_and_is_renewed_afterwards"),
     ("an unread question reads as one asked for him alone", "core_desk.py", '                return "unread"\n',
@@ -271,18 +273,38 @@ MUTANTS = [
     ("a peer's unsigned field makes another ask", "llmproxy.py", 'served_name("peer", P.hx(signed))',
      'served_name("peer", P.dhash(f))', PEERS, "test_the_proxy_checks_the_cosignature_against_the_pinned_root"),
     ("an older reading of the same words is taken", "core_desk.py",
-     'obj["at"] < asked_at - AS.MAX_SKEW_MS:', "False:", READ, AGAIN),
+     "        if not SND.read_for(obj, asked_at):", "        if False:", READ, AGAIN),
     ("a reading made before the ask is taken for a peer", "core_desk.py",
      'o["frame"]["at"] * 60_000 if r["channel"]', 'o["frame"]["at"] if r["channel"]', READ,
      "test_a_peers_question_takes_no_reading_from_before_it"),
     ("a preview takes an older reading", "core_decide.py", 'signed["env"]["ts"]):', "0):", READ,
      "test_a_preview_takes_no_reading_from_before_it"),
-    ("a reading is refused when the gate's clock is ahead", "core_desk.py", "asked_at - AS.MAX_SKEW_MS", "asked_at", READ,
+    ("a reading is refused when the gate's clock is ahead", "sender.py", "asked_at - READ_SKEW_MS", "asked_at", READ,
      "test_a_phone_whose_clock_runs_ahead_is_still_read"),
     ("an ask the record has forgotten is read again", "llmproxy.py", "not now - self.ttl_ms <= signed_at <= now", "not signed_at <= now",
      READ, "test_an_ask_older_than_the_record_is_refused_whoever_signed_it"),
     ("a peer's question counts as signed before the start", "llmproxy.py", 'sig["frame"]["at"] * 60_000', 'sig["frame"]["at"]',
      READ, AGAIN),
+    # the day a question is about
+    ("the day is counted from when it is read", "llmproxy.py", "dt.datetime.fromtimestamp(asked_at / 1000,",
+     "dt.datetime.fromtimestamp(self.clock() / 1000,", DAY, "test_a_held_question_keeps_its_day_over_midnight"),
+    ("the reading says when it was read, not when it was asked", "llmproxy.py", '"asked_at": asked_at, "parse"',
+     '"asked_at": self.clock(), "parse"', DAY, "test_a_preview_counts_from_the_time_he_signed_it"),
+    ("a zone that does not exist is read in UTC", "llmproxy.py", """        if P.zone(ask["tz"]) is None:""",
+     "        if False:", DAY, "test_a_zone_that_does_not_exist_is_never_read_as_another[Mars/Olympus]"),
+    ("a day that is over for the asker is drafted", "core_desk.py", '        if self.over(part["range"], tz):',
+     "        if False:", DAY, OVER),
+    ("an open card keeps the answer about a day that is over", "core_desk.py",
+     "            renew = read or lc is not None and self._outlived(r, lc[0])", "            renew = read", DAY, OVER),
+    ("a draft is made from hours the senders refuse", "core_desk.py",
+     '        if not R.hours_ok(policy["where"]) and any(', "        if False and any(", DAY,
+     "test_days_signed_with_hours_this_person_may_not_hear_wait_for_the_next_run"),
+    ("desk-gate does not tell the senders when the question was signed", "gate.py",
+     '"asked_at": json.loads(assertion)["ts"] if assertion else None,', '"asked_at": None,', DAY,
+     "test_desk_gate_holds_a_reading_to_the_time_in_the_question_it_received"),
+    ("desk-gate forgets the question's time with its text", "gate.py",
+     'json.dumps({"ts": ts}) if ts else None', "None", DAY,
+     "test_an_answer_taken_back_at_its_slot_and_sent_again_keeps_the_questions_time"),
 ]
 CHUNK = 6
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]

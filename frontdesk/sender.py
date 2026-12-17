@@ -376,7 +376,7 @@ GATE_CHAINS = ("approvers", "askers", "release")   # desk-gate's mounts (docs/CI
 class SenderState:
     """What the sender verified itself: the chains (chains.verify of its own mounts), the fold, the newest signed heads
     it has seen of each signer ({obj, sig, by}: days-head/ and release-head/), its channel, and the asks it received,
-    by ask id: {asker, ask: {text, owner_only, lang, tz}, received_at}."""
+    by ask id: {asker, ask: {text, owner_only, lang, tz}, received_at, asked_at: the ms signed with it}."""
     rel: ReleaseState
     heads: dict
     channel: str
@@ -666,7 +666,7 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
         _check_verdict(item.get("verdict"), snd, text, rel, single)
         return _ok(base, text, 0, now)
     # template
-    parse = _parse_of(item, dec, env, rel, ask_hash)
+    parse = _parse_of(item, dec, env, rel, ask_hash, asked)
     policy = rel.policy_for(person, ask_id)
     head_days, head_rel = _head(state, "day-signer"), _head(state, "desk-export")
     manifest = _day_manifest(item, rel, person, head_days, now, state.chains)
@@ -733,12 +733,32 @@ def _check_verdict(v, snd: dict, text: str, rel: ReleaseState, single: bool) -> 
     _need(cls == "proceed" or (cls == "held" and snd.get("second") is True and single), "held")
 
 
-def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str) -> dict:
+READ_SKEW_MS = 5 * 60 * 1000          # the gate's clock, which times an ask, and the proxy's may differ this much
+
+
+def read_for(parse: dict, asked_at, before_field: bool = True) -> bool:
+    """Whether this signed parse was made for the question signed at `asked_at` (ms), not for the same words signed
+    another day, whose "tomorrow" is another: the hash, the asker and the device of both are the same. One signed
+    before the field came (`before_field`) has its own time alone: not more than 5 minutes before the question's."""
+    if not CH.is_int(asked_at):
+        return False
+    if "asked_at" in parse:
+        return CH.is_int(parse["asked_at"]) and parse["asked_at"] == asked_at
+    return before_field and CH.is_int(parse.get("at")) and parse["at"] >= asked_at - READ_SKEW_MS
+
+
+def _asked_at(asked: dict):
+    """The time signed with an ask, as this sender received it; one it kept before it kept that time has its arrival."""
+    return asked["received_at"] if asked.get("asked_at") is None else asked["asked_at"]
+
+
+def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str, asked: dict) -> dict:
     """The proxy-signed parse of this ask, or the owner's substitute parse ("No AI reads this"), a change leaf
     under the same signature."""
     if item.get("parse") is not None:
         obj = _signed(item["parse"], "parse", rel, "desk-llm-proxy")
         _need(obj.get("k") == "parse" and obj.get("ask_sha256") == ask_hash, "wrong_parse")
+        _need(read_for(obj, _asked_at(asked)), "wrong_parse")
         return check_parse(obj.get("parse"))
     sub = dec.get("substitute")
     _need(isinstance(sub, dict) and set(sub) == {"leaf", "index", "path"}, "no_parse")
@@ -770,7 +790,7 @@ def _rows(signed_rows, person: str, policy: dict, manifest: dict, rel: ReleaseSt
             _need(R.rank("availability", obj.get("precision", "segments")) <= R.rank("availability", avail),
                   "row_precision")
             if obj.get("times") is not None:
-                _need(R.rank("whereabouts", policy["where"]) >= 1, "row_precision")
+                _need(R.hours_ok(policy["where"]), "row_precision")
         elif k == "trip":
             _need(obj["id"] == f"t:{person}:{obj.get('trip')}", "wrong_row")
             t = rel.trips.get(obj.get("record"))
@@ -874,6 +894,7 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
     _need(item["ask"] not in ledger.asks and item["ask"] not in rel.undone, "replay")
     parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
     _need(parse.get("k") == "parse" and parse.get("ask_sha256") == ask_hash, "wrong_parse")
+    _need(read_for(parse, _asked_at(asked), before_field=False), "wrong_parse")
     _need(parse.get("asker") == asked["asker"] and parse.get("cred_sha256") == asked.get("cred")
           and parse.get("ask_lang") == asked["ask"]["lang"] and parse.get("ask_tz") == asked["ask"]["tz"], "auto_bind")
     check_approved(item.get("approved"), rel, person)

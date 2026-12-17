@@ -1497,10 +1497,12 @@ class Gate:
         self._senders_check(item, v, now, recheck=ctx)
 
     def _take_back(self, ask_id: str, ctx: dict) -> None:
-        asked = ((ctx.get("asks") or {}).get(ask_id) or {}).get("ask")    # the text, for the decision sent again
+        kept = (ctx.get("asks") or {}).get(ask_id) or {}    # the text and its signed time, for the decision sent again
+        asked, ts = kept.get("ask"), kept.get("asked_at")
         with self.store.tx():
             self.store.q("UPDATE asks SET delivered=0, deliver_at=NULL, answer=NULL, visible_until=NULL, "
-                         "ask=COALESCE(ask, ?) WHERE id=?", (json.dumps(asked) if asked else None, ask_id))
+                         "ask=COALESCE(ask, ?), assertion=COALESCE(assertion, ?) WHERE id=?",
+                         (json.dumps(asked) if asked else None, json.dumps({"ts": ts}) if ts else None, ask_id))
             self.store.q("DELETE FROM ledger WHERE ask=?", (ask_id,))
             self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
             delta = ctx.get("delta")
@@ -1653,9 +1655,10 @@ class Gate:
             asks, heads, before = recheck.get("asks") or {}, recheck.get("heads") or {}, recheck.get("ledger") or ""
         else:
             asks = {}
-            for ask_id, asker, cred, ask, received in self.store.q(
-                    "SELECT id, asker, cred, ask, received FROM asks WHERE id=?", (item.get("ask"),)):
+            for ask_id, asker, cred, ask, assertion, received in self.store.q(
+                    "SELECT id, asker, cred, ask, assertion, received FROM asks WHERE id=?", (item.get("ask"),)):
                 asks[ask_id] = {"asker": asker, "cred": cred, "ask": json.loads(ask) if ask else None,
+                                "asked_at": json.loads(assertion)["ts"] if assertion else None,
                                 "received_at": int(received * 1000)}
             heads, before = self.signed_heads(), self.store.kv("sender_ledger", "")
         # only the chains this reader verified can be compared (it never mounts `changes`)

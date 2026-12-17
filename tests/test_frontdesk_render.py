@@ -64,11 +64,13 @@ def test_missing_or_coarser_rows_make_no_body():
         R.render([part], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_eve")     # another person's rows
 
 
-def test_times_only_with_whereabouts_and_travel_only_where_allowed():
+def test_hours_only_with_the_city_and_travel_only_where_allowed():
     rows = RV["rows"]
     seg = {"n": 0, "intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"}, "slot": None,
            "precision": "segments", "where": "none", "meeting": None, "quotes": []}
-    assert ":00" not in R.render([seg], rows, "en", {}, "Alex", "America/New_York", "en", "pe_dana")[0]
+    for where, hours in (("none", False), ("country", False), ("city", True)):
+        for text in R.render([{**seg, "where": where}], rows, "en", {}, "Alex", "America/New_York", "en", "pe_dana"):
+            assert (":00" in text) == hours, (where, text)                # the owner's preview, too
     day = {**seg, "range": {"from": "2027-01-14", "to": "2027-01-14"}, "precision": "free_busy_day"}
     assert "away" not in R.render([day], rows, "en", {}, "Alex", "UTC", "en", "pe_dana")[0]
 
@@ -148,8 +150,9 @@ WEEK_RV = {"from": "2027-01-11", "to": "2027-01-17"}
 def test_a_suggestion_looks_only_in_the_slots_week_and_shows_times_only_with_whereabouts():
     slot = {"start": "2027-01-13T10:00", "minutes": 60}
     sug = _p("meeting_request", "segments", {"from": "2027-01-12", "to": "2027-01-17"}, slot=slot, meeting="suggest")
-    with_times = R.render([{**sug, "where": "country"}], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_dana")[0]
+    with_times = R.render([{**sug, "where": "city"}], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_dana")[0]
     no_times = R.render([sug], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_dana")[0]
+    assert R.render([{**sug, "where": "country"}], RV["rows"], "en", {}, "Alex", "UTC", "en", "pe_dana")[0] == no_times
     assert re.search(r"\d\d:\d\d–\d\d:\d\d", with_times)
     assert not re.search(r"\d\d:\d\d–\d\d:\d\d", no_times)          # whole free days, at the asked time only
     wider = {**sug, "range": {"from": "2027-01-12", "to": "2027-01-24"}}

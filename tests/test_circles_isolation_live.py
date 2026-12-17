@@ -55,6 +55,7 @@ for _tag in ("!override", "!reset"):
 
 NET = os.environ.get("CIRCLES_LIVE_NET", "10.213.250")
 EDGE_IMAGE = os.environ.get("CIRCLES_LIVE_EDGE_IMAGE") or "circles-iso/public-edge:test"
+FRONT_IMAGE = os.environ.get("CIRCLES_LIVE_FRONT_IMAGE") or "circles-iso/frontdesk:test"
 CGROUP_PARENT = os.environ.get("CIRCLES_LIVE_CGROUP_PARENT", "")
 # what the CI server's janitor removes when a killed job could not (scripts/ci-janitor.sh)
 CI_LABEL = {"suslik.ci": os.environ["GITHUB_RUN_ID"]} if os.environ.get("GITHUB_RUN_ID") else {}
@@ -228,6 +229,52 @@ def basic(who: str, bearer: str) -> str:
 
 def every_address(stack, service: str) -> list[str]:
     return sorted(set(stack["addr"][service].values()))
+
+
+# ── what is in the front desk's own image ──
+# every zone and every old name in the tz data's own source, read by the one function the front desk reads zones with;
+# then the day signer over a circles directory whose home zone has an old name
+IN_IMAGE = r"""
+import glob, importlib.util, json, os, sys
+sys.path.insert(0, "/app")
+import daysign, proto
+src = [os.path.join(d, "tzdata.zi") for d in ("/usr/share/zoneinfo", os.path.join(os.path.dirname(
+    importlib.util.find_spec("tzdata").origin), "zoneinfo"))]
+names = set()
+for path in filter(os.path.exists, src):
+    for line in open(path, encoding="utf-8"):
+        f = line.split()
+        if f and f[0] in ("Z", "L"):
+            names.add(f[1] if f[0] == "Z" else f[2])
+got = daysign.run("/circles", int(sys.argv[1]), state_dir="/circles/again")
+(manifest,) = glob.glob("/circles/days/*/manifest.json")
+print(json.dumps({"names": len(names), "unknown": sorted(n for n in names if proto.zone(n) is None),
+                  "people": got["people"], "from": json.load(open(manifest, encoding="utf-8"))["obj"]["from"]}))
+"""
+
+
+def test_the_front_desks_image_knows_every_time_zone_a_browser_may_name(tmp_path):
+    """Browsers still send the names IANA has replaced (Asia/Calcutta), and a home zone may be saved under one. The
+    base image leaves them out, so only the built image can show that they are there."""
+    from frontdesk_core_kit import NOW, Kit
+    kit = Kit(tmp_path)
+    kit.home_zone = "Asia/Calcutta"
+    kit.setup_person()
+    kit.clock.t = NOW + 12 * 3600_000                         # the 15th in UTC, the 16th there
+    kit.days(kit.person, "2027-01-20", 3)
+    shutil.rmtree(os.path.join(kit.dir, "days", kit.person))  # what the image's own run must write
+    labels = [x for k, v in CI_LABEL.items() for x in ("--label", f"{k}={v}")]
+    try:
+        sh("docker", "build", "-q", *labels, "-t", FRONT_IMAGE, os.path.join(ROOT, "frontdesk"), timeout=600)
+        r = sh("docker", "run", "--rm", *labels, *(["--cgroup-parent", CGROUP_PARENT] if CGROUP_PARENT else []),
+               "--network", "none", "--read-only", "--cap-drop", "ALL", "--memory", "512m", "--pids-limit", "64",
+               "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{kit.dir}:/circles", FRONT_IMAGE, "-c", IN_IMAGE,
+               str(kit.clock.t), timeout=120)
+    finally:
+        sh("docker", "image", "rm", FRONT_IMAGE, check=False, timeout=120)
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["names"] > 500 and out["unknown"] == []
+    assert out["people"] == 1 and out["from"] == "2027-01-16", out
 
 
 # ── from desk-llm, nothing but desk-llm-proxy (and desk-egress refuses it: it holds no bearer) ──

@@ -590,15 +590,16 @@ jobs:
           CIRCLES_LIVE: "1"
           CIRCLES_LIVE_PROJECT: circles-iso-${{ github.run_id }}-${{ github.run_attempt }}
           CIRCLES_LIVE_EDGE_IMAGE: circles-iso/public-edge:ci-${{ github.run_id }}-${{ github.run_attempt }}
+          CIRCLES_LIVE_FRONT_IMAGE: circles-iso/frontdesk:ci-${{ github.run_id }}-${{ github.run_attempt }}
           CIRCLES_LIVE_CGROUP_PARENT: ghr-browsers.slice
         run: python -m pytest -p no:cacheprovider -m docker tests/test_circles_isolation_live.py
       - name: Give the isolation slot back
         if: always()
         run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
-      - name: Remove this run's edge image
+      - name: Remove this run's images
         if: always()
         timeout-minutes: 2
-        run: scripts/ci-images.sh remove "circles-iso/public-edge:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        run: scripts/ci-images.sh remove "circles-iso/public-edge:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "circles-iso/frontdesk:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   go:
     name: go tools (modules verify, vet, tests, one amd64 build)
