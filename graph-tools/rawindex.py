@@ -57,6 +57,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from bisect import bisect_left
 from dataclasses import asdict, dataclass
 from functools import cached_property
 from pathlib import Path
@@ -315,11 +316,11 @@ def read_note(path) -> str:
 
 def lines_of(text: str, at) -> set[int]:
     """The numbers (1-based, lines ending in \\n, as grep counts them) of every line any of the spans touches."""
+    ends = [m.start() for m in re.finditer("\n", text)]          # found once: a long log has many thousands of spans
     out: set[int] = set()
     for a, b in at:
         if b > a:
-            first = text.count("\n", 0, a) + 1
-            out.update(range(first, first + text.count("\n", a, b - 1) + 1))
+            out.update(range(bisect_left(ends, a) + 1, bisect_left(ends, b - 1) + 2))
     return out
 
 

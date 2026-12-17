@@ -92,7 +92,7 @@ class View:
         locked = w.locked(min(rels), shas)
         if locked and b"\r" in raw.replace(b"\r\n", b""):
             return None
-        return frozenset().union(*(_R.lines_of(text, u.at) for u, _ in units if u.n in locked))
+        return frozenset(_R.lines_of(text, [span for u, _ in units if u.n in locked for span in u.at]))
 
     def whole(self, path) -> bool:
         """Whether all of a note may be served."""
