@@ -178,7 +178,9 @@ MUTANTS = [
      "                    os.rename(os.path.join(p, n), os.path.join(kept, n))\n",
      "                os.rename(p, kept)\n", [G + "test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running"]),
 ]
-COPIED = ("config", "scripts", "frontdesk")
+TREES = ("config", "scripts", "frontdesk")
+COPIED = ("scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "frontdesk/job_status.py",
+          "frontdesk/dirty.py", "frontdesk/daysign.py", "frontdesk/genesis.py")      # what a mutant changes
 OWN = re.compile(r"^E\s+(AssertionError|assert |Failed: DID NOT RAISE)", re.M)
 LIMIT_S = 240
 CHUNK = 8
@@ -189,7 +191,7 @@ def copy_tree(dest: Path) -> None:
     """The checkout as the tests read it: what a mutant changes and the tests are copies, the rest is linked."""
     dest.mkdir()
     for p in ROOT.iterdir():
-        if p.name in COPIED:
+        if p.name in TREES:
             shutil.copytree(p, dest / p.name, ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
         elif p.name not in ("tests", ".git", "data", "pytest.ini"):
             (dest / p.name).symlink_to(p)
@@ -234,8 +236,8 @@ def verdict(dest: Path, mutant) -> str:
     return "" if code == 1 and OWN.search(out) else f"no assertion failed (exit {code}): {out[-1500:]}"
 
 
-def test_names_are_unique():
-    assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
+def test_each_mutant_has_its_own_name_and_the_list_of_files_is_whole():
+    assert len({m[0] for m in MUTANTS}) == len(MUTANTS) and {m[1] for m in MUTANTS} == set(COPIED)
 
 
 @pytest.mark.parametrize("part", range(4))
