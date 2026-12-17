@@ -87,7 +87,7 @@ MUTANTS = [
      "        pub.verify(signature_der, msg, ec.ECDSA(hashes.SHA256()))", "        pass"),
     ("a used invite again", "gate.py",
      '        if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (h,)):', "        if False:"),
-    ("an expired invite", "gate.py", ' or inv["expires_ms"] < self.clock() * 1000:', ":"),
+    ("an expired invite", "gate.py", ' or inv["expires_ms"] < self.clock() * 1000 \\', " \\"),
     ("a challenge used twice", "gate.py", "            c = (self._open_challenges if kind in OPEN_KINDS else self._challenges).pop(nonce, None)",
      "            c = (self._open_challenges if kind in OPEN_KINDS else self._challenges).get(nonce)"),
     ("another device's assertion", "gate.py", ' or a.get("cred") != sess["cred_id"]:', ":"),
@@ -140,8 +140,8 @@ MUTANTS = [
     ("a query in the log", "gate.py", '        log(f"{method} {route} {status}', '        log(f"{method} {self.path} {status}'),
     ("no nosniff", "gate.py", '        self.send_header("X-Content-Type-Options", "nosniff")\n', ""),
     ("an answer sooner than ten minutes", "gate.py", "max(now, received + MIN_AFTER_ASK_S)", "now"),
-    ("released without marks", "gate.py", "        if v.state is None or not v.marks_ok:\n            raise Refuse(\"chains\")",
-     "        if v.state is None:\n            raise Refuse(\"chains\")"),
+    ("released without marks", "gate.py", "        return v.state is None or not v.marks_ok or self.standing(v).held",
+     "        return v.state is None or self.standing(v).held"),
     ("an answer after the close", "gate.py", "        if self.clock() >= close_at:\n            raise Refuse(\"closed\")",
      "        if False:\n            raise Refuse(\"closed\")"),
 ]
@@ -245,7 +245,7 @@ MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
     ("two clocks take one answer back twice", "gate.py",
      "        with self._slot_lock:\n            return self._release_due()", "        return self._release_due()"),
     ("chains that cannot be read refuse at the slot", "gate.py",
-     "            if v.state is None or not v.marks_ok:\n                break",
+     "            if self.waits(v):\n                break",
      "            if False:\n                break"),
     ("desk-core never told an answer went", "gate.py",
      '                self.enqueue("sent", {"type": "sent", "ask": ask_id, "C": P.item_commitment(item)})\n', ""),
@@ -334,8 +334,8 @@ MUTANTS += [(what, file, text, repl, ACCESS) for what, file, text, repl in [
      'mine = "" if (sess["asker"], sess.get("cred")) in self.view().confirmed else " AND cred=?"',
      'mine = "" if sess.get("cred") in self.view().known_creds else " AND cred=?"'),
     ("matrix: a device cut off keeps its session", "gate.py",
-     "        if cred is None or v.state is None or self.cut_off(v, row[0], cred[0]):",
-     "        if cred is None or v.state is None:"),
+     "        if cred is None or v.state is None or self.cut_off(v, row[0], cred[0]) \\",
+     "        if cred is None or v.state is None \\"),
     ("matrix: another asker's asks read", "gate.py", '"id IN (SELECT ask FROM pending) FROM asks WHERE asker=?" + mine',
      '"id IN (SELECT ask FROM pending) FROM asks WHERE (asker=? OR 1)" + mine'),
     ("matrix: the session's asker and device taken from the body", "gate.py",
@@ -415,6 +415,43 @@ MUTANTS += [(what, file, text, repl, FOLD) for what, file, text, repl in [
 ]]
 CHECKS = "test_frontdesk_gate_checks.py"
 BATCH = "test_frontdesk_gate_batch.py"
+REMOVED = "test_frontdesk_gate_removed.py"
+MUTANTS += [(what, file, text, repl, REMOVED) for what, file, text, repl in [
+    ("removed: what it signs on holds nothing", "gate.py", "lifted), bool(late) or any(", "lifted), any("),
+    ("removed: a head the chain does not have holds nothing", "gate.py",
+     "bool(late) or any(min(after.values()) < 0 for after, _, _ in still),", "bool(late),"),
+    ("removed: holds for good", "gate.py", "a is None or a.revoked_at is not None or \\", "a is None or \\"),
+    ("removed: a waiting removal holds for good", "gate.py",
+     '(st.suspended(n["key"]) or self._cancelled(n, st))', "self._cancelled(n, st)"),
+    ("removed: a waiting removal is taken as in the chain", "gate.py", '(n["waits"] and (st.suspended(', '(n["waits"] or (st.suspended('),
+    ("removed: a waiting one may not narrow", "gate.py",
+     'and not (removal["waits"] and CH.narrows(c, rec.op, rec.body)):', "and True:"),
+    ("removed: one removed at once may still narrow", "gate.py",
+     'not (removal["waits"] and CH.narrows(', "not (True and CH.narrows("),
+    ("removed: a device it added is free", "gate.py",
+     "                    keys |= {a.key for a in st.approvers.values() if a.added[0] == rec.seq}", "                    pass"),
+    ("removed: all it ever signed counts as after", "gate.py", "st.records[c][max(after[c], 0):]", "st.records[c]"),
+    ("removed: the record the removal saw counts as after", "gate.py", "max(after[c], 0):]", "max(after[c] - 1, 0):]"),
+    ("removed: the first record after it is missed", "gate.py", "max(after[c], 0):]", "max(after[c], 0) + 1:]"),
+    ("removed: it lifts stops and its own removal", "gate.py",
+     'if not any(h not in lifted and signer in keys and seq > after["release"]', "if not any(False"),
+    ("removed: its lifts from before count no more", "gate.py", ' and seq > after["release"]', ""),
+    ("removed: one brought back lifts nothing", "gate.py", "any(h not in lifted and signer in keys", "any(signer in keys"),
+    ("removed: nobody else lifts", "gate.py", "not any(h not in lifted and signer in keys and", "not any(h not in lifted and"),
+    ("removed: a lifted removal holds on", "gate.py", "for h, x in open_.items() if h not in lifted]", "for h, x in open_.items()]"),
+    ("removed: its invite opens", "gate.py", ' \\\n                or inv["asker"] in self.standing(v).askers:', ":"),
+    ("removed: whom it invited signs in", "gate.py",
+     "        if self.cut_off(v, asker, cred) or asker in self.standing(v).askers:", "        if self.cut_off(v, asker, cred):"),
+    ("removed: whom it invited stays signed in", "gate.py", " \\\n                or row[0] in self.standing(v).askers:", ":"),
+    ("removed: fetched while it holds", "gate.py", "        if self.waits(self.view()):", "        if not self.view().marks_ok:"),
+    ("removed: taken while it holds", "gate.py", '        if self.waits(v):\n            raise Refuse("chains")',
+     '        if v.state is None or not v.marks_ok:\n            raise Refuse("chains")'),
+    ("removed: released while it holds", "gate.py", "            if self.waits(v):\n                break",
+     "            if v.state is None or not v.marks_ok:\n                break"),
+    ("removed: a new removal is not seen", "gate.py", "if was[0] is v and was[1] == kept:", "if was[0] is v:"),
+    ("removed: the chain's news is not seen", "gate.py", "if was[0] is v and was[1] == kept:", "if was[1] == kept:"),
+    ("removed: the heads are not kept", "gate.py", 'json.dumps(signed["env"]["heads"]))', "None)"),
+]]
 MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
     ("a device record with no key hash folded", "gate.py",
      "                not (isinstance(cred, str) and CRED_RE.match(cred)):", "                not isinstance(cred, str):"),
@@ -457,7 +494,7 @@ MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
 ]]
 MUTANTS += [(what, file, text, repl, TESTS) for what, file, text, repl in [
     ("a lifted approver revoke still served", "gate.py",
-     "AND effective IS NULL\") if h not in v.lifted]", "AND effective IS NULL\") if True]"),
+     "AND effective IS NULL\") if h not in lifted]", "AND effective IS NULL\") if True]"),
 ]]
 MUTANTS.append(('an answer notice to every device of the asker', 'gate.py', '            if cred == ask_cred or (asker, cred) in confirmed:', '            if True:', ACCESS))
 MUTANTS.append(('a registration not one transaction', 'gate.py', "        with self.store.tx():\n            # a key is one asker's", "        with self.store.lock:\n            # a key is one asker's", CHECKS))
@@ -568,7 +605,7 @@ def copy_tree(tmp_path):
     for f in FILES:
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, COUNT):
+    for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
     shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
@@ -585,7 +622,7 @@ def run_copy(tmp_path, tests=TESTS):
                           capture_output=True, text=True, timeout=600)
 
 
-UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, COUNT)
+UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT)
 # mutants per test, run side by side, each in its own copy and its own pytest process (as tests/frontdesk_mutants.py
 # runs the release path's): one after another, the whole list outgrew a CI shard's time. And dealt to PARTS files
 # (this one, test_frontdesk_gate_mutants_2.py to _6.py), whole files being what CI deals to its shards: side by side

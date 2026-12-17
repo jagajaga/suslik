@@ -871,6 +871,30 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     saw. The owner's own text and a refusal (`kind` `owner` or `refusal`) are computed from no slice and carry no
     manifest, so only the chain is asked; any other answer without a manifest is refused. A `lift.stop` of its leaf
     hash lifts it, as any narrowing here.
+    **A device removed here undoes nothing** (`Gate.standing`). The `approvers` chain may get an `approver.revoke`
+    later than desk-gate, or never, if desk-core withholds it, and until then the chains take what the device signs. So
+    while the chain does not have a removal kept here, and no counting `lift.stop` took it back, any record the removed
+    device signed after it, of any kind, holds everything: desk-gate fetches no outbound item and releases no stored
+    answer, and refuses and voids none of them, as when it cannot read its chains.
+    - "After" is a place in the chain: the record's position in its chain against the head of that chain in the
+      *removing* device's envelope (`env.heads`, kept with the removal). Nothing the removed device signs says when,
+      neither its `ts` nor its `heads`. If the removing device was behind, a record of before counts as after. If
+      desk-gate's chain does not have one of those heads, or the store kept none, everything is held too.
+    - A device that such a record adds counts as the removed one, and so does any it adds.
+    - A `lift.stop` signed by the removed device after its removal takes nothing back: no stop, not its own removal, nor
+      another's. One from before goes on counting, and so does one by any other valid device. What another device's
+      lift brings back starts to count from that lift on, never what it signed while it was out.
+    - An asker whom such a record names (a late invite) cannot register or sign in, and her sessions read as none.
+    - For a removal that waits 72 hours, what `chains.narrows` allows its target still counts as nothing signed.
+    - The hold ends by itself, with no restart, as soon as the chain has the removal (for one that waits, as soon as it
+      waits there): from then on the chains' own rules apply. It is read from the chains and the kept narrowings each
+      time, so neither a restart nor the order in which the two arrive changes it. A removed device that signs nothing
+      more holds nothing.
+    - **Known limit.** What the removed device signed before its removal reached the chain stays valid there, for every
+      reader. A taken-over desk-core could withhold the removal, append a device the removed one adds, and only then
+      append the removal: the hold ends, and the added device signs answers. Closing this needs the chains to refuse an
+      `approver.revoke` that was not signed at the newest `approvers` head. Nor does desk-gate see the `changes` chain,
+      so a late record there holds nothing here.
     An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
     signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
     An `asks.undo` of an answer that has not left yet takes it back as a refusal at the slot does: its stored answer,

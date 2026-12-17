@@ -467,8 +467,9 @@ def test_a_lifted_approver_revoke_is_neither_kept_nor_served(w):
     signed = w.narrow("approver.revoke", {"key": P.key_id(P.pub_of(w.owner.phone))}, chain="approvers", key=tablet)
     w.gate.narrow(signed)
     assert len(w.gate.approvers_doc()["narrowed"]) == 1
-    w.owner.commit("release", "lift.stop", "stop", {"stop": P.leaf_hash(signed["leaves"][0]["leaf"]).hex()})
-    w.accept_heads()
+    w.owner.commit("release", "lift.stop", "stop", {"stop": P.leaf_hash(signed["leaves"][0]["leaf"]).hex()},
+                   key=tablet)
+    w.accept_heads(key=tablet)
     assert w.gate.approvers_doc()["narrowed"] == []
     w.gate.accept_answer(w.answer(ask_id, ask))
 

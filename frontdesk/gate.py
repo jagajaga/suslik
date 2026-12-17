@@ -251,7 +251,7 @@ class View:
     confirmed: set = field(default_factory=set)        # (asker, cred key hash) pairs the owner confirmed
     pending_askers: set = field(default_factory=set)   # askers with a registered device (their invite is used)
     words: list = field(default_factory=list)          # page forms of owner.name and wording.set
-    lifted: set = field(default_factory=set)           # leaf hashes of narrowings an in-chain lift.stop names
+    lifts: list = field(default_factory=list)          # (seq, signer, leaf hash of the narrowing it names) per lift.stop
     nonces: dict = field(default_factory=dict)         # cred key hash -> (asker, page form of asker.nonce)
     shared: dict = field(default_factory=dict)         # cred key hash -> the askers that named it, when two or more
     sig: tuple = ()
@@ -361,12 +361,39 @@ def fold(st: CH.State) -> View:
             named = rec.body.get("stop")
             seq = st.positions["release"].get(named) if isinstance(named, str) else None
             if seq:
-                v.lifted.add(P.leaf_hash(st.records["release"][seq - 1].leaf).hex())
-            elif isinstance(named, str):
-                v.lifted.add(named)
+                named = P.leaf_hash(st.records["release"][seq - 1].leaf).hex()
+            if isinstance(named, str):
+                v.lifts.append((rec.seq, rec.env["key"], named))
     for rec in ([newest_name] if newest_name else []) + list(wording.values()):
         v.words.append(page_form(rec.env, rec.leaf, rec.index, rec.path, rec.sig))
     return v
+
+
+@dataclass(frozen=True)
+class Standing:
+    """What the narrowings kept from the direct path come to on one reading of the chains (Gate.standing)."""
+    lifted: frozenset = frozenset()        # leaf hashes of those a lift.stop in the chain took back
+    held: bool = False                     # a device removed here signed on before the chain had its removal
+    askers: frozenset = frozenset()        # whom what it signed since names: they come in again once the hold ends
+
+
+def signed_on(removal: dict, st: CH.State) -> tuple[dict, set, list]:
+    """What a device removed on the direct path signed after its removal: the positions the removal was signed at, the
+    device's key with every key it let in since, and those keys' records after these positions.
+
+    "After" is a place in the chain against the heads the *removing* device signed, never a time or a head of the
+    removed one, which chooses both. A head this reader's chain does not have tells nothing: then all it ever signed
+    came after. Only what a waiting revocation's target may still sign (chains.narrows) is left out."""
+    heads = removal["heads"] or {}
+    after = {c: st.positions[c].get(heads.get(c), -1) for c in GATE_CHAINS}
+    keys, late = {removal["key"]}, []
+    for c in GATE_CHAINS:                                       # approvers first: a key let in there signs elsewhere
+        for rec in st.records[c][max(after[c], 0):]:
+            if rec.env["key"] in keys and not (removal["waits"] and CH.narrows(c, rec.op, rec.body)):
+                late.append(rec)
+                if c == "approvers":
+                    keys |= {a.key for a in st.approvers.values() if a.added[0] == rec.seq}
+    return after, keys, late
 
 
 def _dir_sig(circles_dir: str) -> tuple:
@@ -399,7 +426,7 @@ CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, a
   dates TEXT NOT NULL, released_days INTEGER NOT NULL, at REAL NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, sub TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
-  at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT);
+  at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT, heads TEXT);
 CREATE TABLE IF NOT EXISTS taken (ask TEXT NOT NULL, c TEXT NOT NULL, PRIMARY KEY (ask, c));
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
@@ -424,6 +451,9 @@ class Store:
         # a store from before the undos kept the release head they were signed at: theirs is unknown, so they count on
         if "release" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             self.db.execute("ALTER TABLE narrow ADD COLUMN release TEXT")
+        # nor did it keep all the heads a removal was signed at: with none, all its target ever signed came after it
+        if "heads" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
+            self.db.execute("ALTER TABLE narrow ADD COLUMN heads TEXT")
         # a store from before the sign count: each credential's starts at 0, as a new one's does
         if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
@@ -541,6 +571,7 @@ class Gate:
         publish_key(cfg.circles_dir, self.key)
         self._view = View(error="not read yet")
         self._view_lock = threading.Lock()
+        self._standing: tuple = (None, 0, Standing())      # the last one, for its reading of the chains and its narrowings
         self._snd = threading.local()          # the senders' inputs at a fetch, and the ones a slot's re-check reuses
         self._slot_lock = threading.Lock()     # one slot check at a time: each answer is released or taken back once
         self._challenges: dict[str, dict] = {}          # signed-in: ask, push
@@ -638,7 +669,8 @@ class Gate:
         h = hashlib.sha256(tok).hexdigest()
         v = self.view()
         inv = v.invites.get(h)
-        if inv is None or inv["asker"] in v.revoked_askers or inv["expires_ms"] < self.clock() * 1000:
+        if inv is None or inv["asker"] in v.revoked_askers or inv["expires_ms"] < self.clock() * 1000 \
+                or inv["asker"] in self.standing(v).askers:
             return None
         if self.store.one("SELECT 1 FROM invites_used WHERE token_sha256=?", (h,)):
             return None
@@ -690,7 +722,7 @@ class Gate:
         if c is None or row is None or v.state is None:
             raise Refuse("link")
         asker, cred = row
-        if self.cut_off(v, asker, cred):
+        if self.cut_off(v, asker, cred) or asker in self.standing(v).askers:
             raise Refuse("link")
         self.verify_passkey(body["id"], body, P.unb64u(body["nonce"]), "link")
         return self.new_session(asker, body["id"]), asker
@@ -764,7 +796,8 @@ class Gate:
             return None
         cred = self.store.one("SELECT cred FROM creds WHERE cred_id=?", (row[1],))
         v = self.view()
-        if cred is None or v.state is None or self.cut_off(v, row[0], cred[0]):
+        if cred is None or v.state is None or self.cut_off(v, row[0], cred[0]) \
+                or row[0] in self.standing(v).askers:
             return None
         return {"id": h, "asker": row[0], "cred_id": row[1], "cred": cred[0], "hits": json.loads(row[3])}
 
@@ -872,7 +905,7 @@ class Gate:
         answer for its slot) or queued its refusal notice; any other item is one that can be applied twice. A crash
         before that commit fetches the item again; one after it never does. A failing database stops the round
         where it is, to fetch the rest again later."""
-        if not self.view().marks_ok:
+        if self.waits(self.view()):
             return 0                     # as at a slot: what cannot be checked now is neither sent nor refused
         cursor = self.store.kv("outbound_cursor", "")
         got = self.core.outbound(cursor, wait_s)
@@ -1019,7 +1052,7 @@ class Gate:
                 if not rule["at_once"]:
                     effective = rule["effective_ms"]
             row = (P.leaf_hash(leaf).hex(), leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
-                   signed["env"]["ts"], effective, signed["env"]["heads"]["release"])
+                   signed["env"]["ts"], effective, signed["env"]["heads"]["release"], json.dumps(signed["env"]["heads"]))
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
                 self._undo(leaf["body"]["ask"], row)
             else:
@@ -1037,8 +1070,8 @@ class Gate:
         """Keep a narrowing, once however often it is posted; whether it is new here."""
         with self.store.tx():
             new = self.store.one("SELECT 1 FROM narrow WHERE hash=?", row[:1]) is None
-            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective, release) "
-                         "VALUES(?,?,?,?,?,?,?,?)", row)
+            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective, release, heads) "
+                         "VALUES(?,?,?,?,?,?,?,?,?)", row)
         return new
 
     def _undo(self, ask_id: str, kept: tuple) -> None:
@@ -1103,8 +1136,48 @@ class Gate:
         env = (item.get("decision") or {}).get("env") if item.get("type") == "answer" else None
         return waiting or not isinstance(env, dict) or not CH.decided_after_undo(v.state, env, ask_id)
 
+    def standing(self, v: View) -> Standing:
+        """A device removed on the direct path undoes nothing while the chain does not have its removal (PROTOCOL.md
+        §12). If it signed anything after it (signed_on), in any chain this reader mounts, everything waits: the one
+        rule, whatever it signed. A lift.stop it signed then takes nothing back, its own removal least of all. Once
+        the chain has the removal the chains' own rules apply, and nothing waits for it here. Read from the chains and
+        the narrowings kept, never remembered, so a restart or another order of arrival changes nothing."""
+        with self.store.lock:
+            kept = self.store.one("SELECT COUNT(*) FROM narrow WHERE op='approver.revoke'")[0]     # none is ever deleted
+            was = self._standing
+            if was[0] is v and was[1] == kept:
+                return was[2]
+            rows = self.store.q("SELECT hash, body, page, effective, heads FROM narrow WHERE op='approver.revoke'")
+        st, open_ = v.state, {}                                  # open: kept here, and not in the chain yet
+        for h, body, page, effective, heads in rows if st is not None else ():
+            n = {"body": json.loads(body), "heads_approvers": json.loads(page).get("heads_approvers"),
+                 "key": json.loads(body).get("key"), "waits": effective is not None,
+                 "heads": json.loads(heads) if heads else None}
+            a = st.approvers.get(n["key"])
+            if a is None or a.revoked_at is not None or \
+                    (n["waits"] and (st.suspended(n["key"]) or self._cancelled(n, st))):
+                continue                                         # the chain has it, or took it back
+            open_[h] = signed_on(n, st)
+        lifted: set = set()
+        for seq, signer, named in v.lifts:                       # in the chain's order: one taken back here frees the next
+            if not any(h not in lifted and signer in keys and seq > after["release"]
+                       for h, (after, keys, _) in open_.items()):
+                lifted.add(named)
+        still = [x for h, x in open_.items() if h not in lifted]
+        late = [rec for _, _, recs in still for rec in recs]
+        out = Standing(frozenset(lifted), bool(late) or any(min(after.values()) < 0 for after, _, _ in still),
+                       frozenset(x for rec in late if rec.chain == "askers"
+                                 for x in (rec.leaf["obj"], rec.body.get("asker")) if isinstance(x, str)))
+        self._standing = (v, kept, out)
+        return out
+
+    def waits(self, v: View) -> bool:
+        """Nothing goes out and nothing is refused: the chains cannot be told right now, or a removed device signed on
+        (standing)."""
+        return v.state is None or not v.marks_ok or self.standing(v).held
+
     def narrowings(self, op: str | None = None) -> list[dict]:
-        lifted = self.view().lifted
+        lifted = self.standing(self.view()).lifted
         rows = self.store.q("SELECT hash, op, body, page, ts, at, effective, release FROM narrow"
                             + (" WHERE op=?" if op else ""), (op,) if op else ())
         return [{"hash": h, "op": o, "body": json.loads(b), "heads_approvers": json.loads(p).get("heads_approvers"),
@@ -1186,7 +1259,7 @@ class Gate:
         if self.clock() >= close_at:
             raise Refuse("closed")
         v = self.view()
-        if v.state is None or not v.marks_ok:
+        if self.waits(v):
             raise Refuse("chains")
         return ask_id, asker, cred, ask_h, received, v
 
@@ -1347,7 +1420,7 @@ class Gate:
                 "WHERE a.delivered=1 AND a.deliver_at<=? ORDER BY a.deliver_at", (now,)):
             item, ctx = json.loads(item_s), json.loads(ctx_s)
             v = self.view()
-            if v.state is None or not v.marks_ok:
+            if self.waits(v):
                 break                    # the chains cannot be told right now: nothing goes out, nothing is refused
             try:
                 self._recheck(kind, item, ctx, now, v)
@@ -1662,10 +1735,11 @@ class Gate:
         for rec in v.state.records["approvers"]:
             with open(CH.record_path(d, "approvers", rec.seq), "rb") as f:
                 records.append(P.b64u(P.dcbor(CH.committed(P.dcbor_decode(f.read())))))
-        # only what still holds: one an in-chain lift.stop names is no longer served (the #131 review's L1)
+        # only what still holds: one a lift.stop in the chain took back is no longer served (the #131 review's L1)
         # nor one that waits (it suspends here, and the page would count it as a revocation for good)
+        lifted = self.standing(v).lifted
         narrowed = [json.loads(p) for h, p in self.store.q(
-            "SELECT hash, page FROM narrow WHERE op='approver.revoke' AND effective IS NULL") if h not in v.lifted]
+            "SELECT hash, page FROM narrow WHERE op='approver.revoke' AND effective IS NULL") if h not in lifted]
         return {"genesis": P.b64u(genesis), "records": records, "words": v.words, "narrowed": narrowed,
                 "vapid": P.pub_of(self.vapid) if self.cfg.push_hosts and self.cfg.egress else None}
 
