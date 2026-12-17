@@ -1068,9 +1068,9 @@ A rotation (audit key, recovery key) follows.
 **Recovery.** On a new device the owner types the code. The app fetches the blob, which is authenticated by a key only
 the code gives, so the gateway cannot forge it. It decrypts the recovery approver key and the pins, signs an
 `approver.add` for the new device, and then offers "Revoke the lost devices". **Before it trusts anything
-the server sends**, the app compares the genesis's component keys and recovery key with the blob's pins. If they differ,
-it stops, says so, and signs nothing. A key changed since the genesis counts only if signed records in the approver log,
-checked from that genesis, carry the change.
+the server sends**, the app compares the genesis's component keys, and the recovery key now in force, with the blob's
+pins (each `recovery.rotate` writes a new blob). If they differ, it stops, says so, and signs nothing. A key changed
+since the genesis counts only if signed records in the approver log, checked from that genesis, carry the change.
 
 **Losing both the code and every device** means circles must be reset with `./install module login circles
 --reset-approvers`, on the host. A server made by the setup page has no other path: `selfadmin` is not set up there
