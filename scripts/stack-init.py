@@ -875,8 +875,10 @@ def circles_on(get, modules) -> bool:
 
 def front_desk(get, modules, docker_version=docker_server_version) -> tuple[list[str], list[str]]:
     """(why it may not run, the directories made): the circles refusals, then make_desk_dirs, whichever way the front
-    desk came on (circles_on). Off: ([], []), and Docker is not asked."""
+    desk came on (circles_on). Off: ([], []), and Docker is not asked; federation without it is refused."""
     if not circles_on(get, modules):
+        if "federation" in modules:      # set by hand: ./install adds what a module needs
+            return ["module federation needs module circles: ./install module add federation turns both on"], []
         return [], []
     refused = circles_refusals(get, set(modules) | {"circles"}, docker_version())
     if refused:

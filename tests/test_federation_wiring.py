@@ -67,7 +67,7 @@ class Stack:
     def __init__(self, tmp_path, modules: str, compose: str = COMPOSE):
         self.tmp, self.data = tmp_path, tmp_path / "data"
         net = f"127.{random.randrange(64, 250)}.{random.randrange(1, 250)}"
-        init = _stack_init()
+        self.init = init = _stack_init()
         init.make_desk_dirs(str(self.data), os.getuid(), os.getgid())
         if "federation" in modules.split(","):
             init.make_federation_dirs(str(self.data), os.getuid(), os.getgid())
@@ -85,6 +85,17 @@ class Stack:
         pairs = [_interpolated(v, self.values).split(":")[:2] for v in self.services[service]["volumes"]]
         src, target = max((p for p in pairs if path.startswith(p[1] + "/")), key=lambda p: len(p[1]))
         return src + path[len(target):]
+
+    def egress_clients(self) -> list:
+        """The clients desk-egress's own command would give the proxy, with its environment and mounts."""
+        service = self.services["desk-egress"]
+        script = _interpolated(service["command"][2], self.values).replace("$$", "$")
+        for bearer in re.findall(r"/bearers/[a-z-]+/bearer", script):
+            script = script.replace(bearer, self.host_path("desk-egress", bearer))
+        script = script.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
+        argv = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True,
+                              env={"PATH": os.environ["PATH"], **self.env("desk-egress")}).stdout.splitlines()
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "--bearer"]
 
     def start_federation(self):
         """What federation's service listens on and which bearer it takes, both from its own service in compose."""
@@ -187,27 +198,51 @@ def test_with_the_module_off_desk_core_has_no_peers_routes(stack):
     assert not list((s.data / "circles" / "keys" / "federation-local").iterdir())
 
 
-@pytest.mark.parametrize("what, text, repl, outcome", [
+@pytest.mark.parametrize("what, text, repl, status", [
     ("desk-core is not told to load the peers module",
      "      FRONTDESK_PEERS: ${FRONTDESK_PEERS:-}\n      FEDERATION_URL", "      FEDERATION_URL", 404),
     ("desk-core has no bearer for federation",
-     "      - ${DATA_DIR}/circles/keys/federation-local:/circles/keys/federation-local:ro\n", "", "federation-local/bearer"),
-    ("desk-core has no address for federation", "      FEDERATION_URL: http://${STACK_NET:-10.213.7}.228:8461\n", "",
-     "FEDERATION_URL is not set"),
+     "      - ${DATA_DIR}/circles/keys/federation-local:/circles/keys/federation-local:ro\n", "", 503),
+    ("desk-core has no address for federation", "      FEDERATION_URL: http://${STACK_NET:-10.213.7}.228:8461\n", "", 503),
     ("desk-core asks at an address of no service", "FEDERATION_URL: http://${STACK_NET:-10.213.7}.228:8461",
      "FEDERATION_URL: http://${STACK_NET:-10.213.7}.229:8461", 503),
     ("desk-core asks at the wrong port", "FEDERATION_URL: http://${STACK_NET:-10.213.7}.228:8461",
      "FEDERATION_URL: http://${STACK_NET:-10.213.7}.228:8460", 503),
 ])
-def test_a_stack_that_leaves_the_owner_without_peers_is_caught(stack, what, text, repl, outcome):
-    """Each way the wiring can be wrong: the owner gets that status, or desk-core stops at start and says why."""
+def test_a_stack_that_leaves_the_owner_without_peers_is_caught(stack, what, text, repl, status):
+    """Each way the wiring can be wrong, and what the owner gets: never a 200, and never a front desk that is down."""
     assert COMPOSE.count(text) == 1, text
-    s = stack("suslik,circles,federation", COMPOSE.replace(text, repl))
-    if isinstance(outcome, int):
-        assert _peers(s)[0] == outcome
-    else:
-        with pytest.raises(NotStarted, match=outcome):
-            _peers(s)
+    assert _peers(stack("suslik,circles,federation", COMPOSE.replace(text, repl)))[0] == status
+
+
+def test_without_federation_s_bearer_the_front_desk_stays_up_and_the_peers_come_back_with_it(stack):
+    """MODULES set by hand and `up` without stack-init: the bearer is not there. Only connected Susliks are down, and
+    they come back once it is, with desk-core still running."""
+    s = stack("suslik,circles,federation")
+    bearer = s.data / "circles" / "keys" / "federation-local" / "bearer"
+    s.start_federation()
+    kept = bearer.read_text()
+    for held in ("", "too-short"):
+        bearer.write_text(held)
+        if s.proc is None:
+            s.start_desk_core()
+        status, body = s.owner("GET", "/v1/peers")
+        assert status == 503 and "module add federation" in body["error"], (status, body)
+        assert s.owner("GET", "/v1/asks")[0] == 200                          # the front desk itself
+    bearer.write_text(kept)
+    assert s.owner("GET", "/v1/peers")[0] == 200 and s.proc.poll() is None
+
+
+def test_turning_the_module_off_takes_its_routes_and_its_way_out_though_its_bearers_stay(stack):
+    s = stack("suslik,circles")
+    s.init.make_federation_dirs(str(s.data), os.getuid(), os.getgid())       # left from when it was on
+    s.start_desk_core()
+    assert s.owner("GET", "/v1/peers")[0] == 404
+    assert "federation" not in s.egress_clients()
+
+
+def test_turning_the_module_on_gives_federation_its_way_out(stack):
+    assert "federation" in stack("suslik,circles,federation").egress_clients()
 
 
 def test_turning_the_module_on_changes_both_services_so_up_recreates_them(tmp_path):
@@ -218,3 +253,81 @@ def test_turning_the_module_on_changes_both_services_so_up_recreates_them(tmp_pa
     on, off = Stack(tmp_path / "on", "suslik,circles,federation"), Stack(tmp_path / "off", "suslik,circles")
     for service in ("desk-core", "desk-egress"):
         assert on.env(service)["FRONTDESK_PEERS"] == "peers" and off.env(service)["FRONTDESK_PEERS"] == "", service
+
+
+# ── the order on a server: the installer, stack-init, up ──
+
+def _installer(tmp_path, monkeypatch, modules: str):
+    """scripts/installer.py over a server's settings, with what it runs recorded: stack-init's federation part is the
+    real one, and each `scripts/stack up` notes whether federation's two bearers were there."""
+    spec = importlib.util.spec_from_file_location("installer_wiring", os.path.join(ROOT, "scripts", "installer.py"))
+    ins = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ins)
+    init, data, ran = _stack_init(), tmp_path / "data", []
+    init.make_desk_dirs(str(data), os.getuid(), os.getgid())                 # circles already runs here
+    env = tmp_path / "instance.env"
+    env.write_text(f"STACK_LAYOUT=hardened\nMODULES={modules}\nDATA_DIR={data}\nSTATE_DIR={tmp_path}\n")
+    monkeypatch.setattr(ins, "INSTANCE_ENV", str(env))
+
+    def run(cmd, **kw):
+        name, on = os.path.basename(cmd[1] if cmd[0] == sys.executable else cmd[0]), ins.settings_now()["MODULES"].split(",")
+        if name == "stack-init.py" and "federation" in on:
+            init.make_federation_dirs(str(data), os.getuid(), os.getgid())
+        keys = data / "circles" / "keys"
+        held = all((keys / b / "bearer").is_file() and (keys / b / "bearer").stat().st_size >= 32
+                   for b in init.FEDERATION_BEARERS)
+        ran.append((name, [a for a in cmd[1:] if not a.startswith("/")], held, "federation" in on))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(ins, "run", run)
+    for quiet in ("take_ownership", "fetch_images", "module_setup", "module_questions"):
+        monkeypatch.setattr(ins, quiet, lambda *a, **k: None)
+    monkeypatch.setattr(ins, "wait_healthy", lambda *a, **k: [])
+    monkeypatch.setattr(ins, "secret_names", lambda *a, **k: set())
+    return ins, ran
+
+
+def test_module_add_writes_federation_s_bearers_before_up_where_circles_already_runs(tmp_path, monkeypatch):
+    ins, ran = _installer(tmp_path, monkeypatch, "suslik,circles")
+    assert ins.cmd_module(["add", "federation"]) == 0
+    ups = [i for i, (name, args, _, _) in enumerate(ran) if name == "stack" and args[:1] == ["up"]]
+    inits = [i for i, r in enumerate(ran) if r[0] == "stack-init.py"]
+    assert ups and inits and inits[0] < ups[0]
+    assert all(ran[i][2] and ran[i][3] for i in ups), ran                    # both bearers, and the module on
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert '\n    if "federation" in modules:\n        make_federation_dirs(' in src[src.index("def main("):]
+
+
+def test_module_add_stops_before_up_when_stack_init_fails(tmp_path, monkeypatch):
+    ins, ran = _installer(tmp_path, monkeypatch, "suslik,circles")
+    real = ins.run
+
+    def run(cmd, **kw):
+        if any(a.endswith("stack-init.py") for a in cmd):
+            raise ins.Stop("stack-init failed")
+        return real(cmd, **kw)
+    monkeypatch.setattr(ins, "run", run)
+    with pytest.raises(ins.Stop):
+        ins.cmd_module(["add", "federation"])
+    assert not [r for r in ran if r[0] == "stack" and r[1][:1] == ["up"]]
+
+
+def test_module_remove_recreates_the_two_services_that_held_federation_s_part(tmp_path, monkeypatch):
+    ins, ran = _installer(tmp_path, monkeypatch, "suslik,circles,federation")
+    assert ins.cmd_module(["remove", "federation"]) == 0
+    (up,) = [r for r in ran if r[0] == "stack" and r[1][:1] == ["up"]]
+    assert up[1][-2:] == ["desk-core", "desk-egress"] and up[3] is False     # with the module already off
+
+
+def test_circles_is_never_removed_from_under_federation(tmp_path, monkeypatch):
+    ins, ran = _installer(tmp_path, monkeypatch, "suslik,circles,federation")
+    with pytest.raises(ins.Stop, match="needed by: federation"):
+        ins.cmd_module(["remove", "circles"])
+    assert ran == []
+
+
+def test_federation_without_circles_is_refused_and_says_what_to_run(tmp_path):
+    init = _stack_init()
+    get = {"DATA_DIR": str(tmp_path)}.get
+    refused, made = init.front_desk(get, {"suslik", "federation"}, docker_version=lambda: pytest.fail("asked Docker"))
+    assert made == [] and len(refused) == 1 and "./install module add federation" in refused[0]
+    assert not list(tmp_path.iterdir())

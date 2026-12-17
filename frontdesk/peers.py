@@ -87,17 +87,28 @@ class Federation:
 
 
 FED: Federation | None = None
+_CONNECT: tuple | None = None                             # (url, read_bearer), from desk-core
 
 
-def connect(url: str, bearer: str) -> None:
-    """Where federation answers, and the bearer it takes: desk-core calls it once, before it mounts this module."""
-    global FED
-    FED = Federation(url, bearer)
+def connect(url: str, read_bearer) -> None:
+    """Where federation answers, and how to read the bearer it takes: desk-core calls it once, before it mounts this
+    module. The bearer is read on first use and, while it is missing, on every use: until then each call is a 503."""
+    global FED, _CONNECT
+    FED, _CONNECT = None, (url, read_bearer)
 
 
 def fed() -> Federation:
+    global FED
     if FED is None:
-        raise FedError(503, {"error": "unreachable", "detail": "not connected"})
+        url, read_bearer = _CONNECT or ("", None)
+        try:
+            bearer = read_bearer() if url else ""
+        except (OSError, ValueError):                     # not there yet, or not a bearer
+            bearer = ""
+        if not bearer:
+            raise FedError(503, {"error": "unreachable", "detail": "federation's address or bearer is missing: "
+                                                                   "./install module add federation"})
+        FED = Federation(url, bearer)
     return FED
 
 

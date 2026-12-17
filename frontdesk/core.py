@@ -93,10 +93,10 @@ def main() -> None:
                 audit_days=int(s("AUDIT_DAYS")))
     owner = R.owner_router(desk)
     if s("FRONTDESK_PEERS"):
-        if not s("FEDERATION_URL"):
-            raise SystemExit("FEDERATION_URL is not set, and FRONTDESK_PEERS is")
         peers = importlib.import_module(s("FRONTDESK_PEERS"))
-        peers.connect(s("FEDERATION_URL"), H.read_bearer(H.setting_file(SETTINGS, "federation_bearer")))
+        path = H.setting_file(SETTINGS, "federation_bearer")
+        # read when first needed, again until it is there: without it connected Susliks are down, never the front desk
+        peers.connect(s("FEDERATION_URL") or "", lambda: H.read_bearer(path))
         R.mount_peers(owner, desk, peers)
     for name, host, port, bearer in lst:
         H.serve(owner if name == "desk" else R.gate_router(desk), host, port, H.read_bearer(bearer), name)
