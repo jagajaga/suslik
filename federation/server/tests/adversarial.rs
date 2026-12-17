@@ -376,6 +376,34 @@ async fn a_disk_image_at_the_same_epoch_updates_before_it_sends() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_members_update_leaves_both_sides_talking() {
+    // Dana is the follower: her Update (weekly, and after every start) goes to the hub. It must not come back to her as
+    // a message she cannot process, whose notice would make Alex's hub quarantine the group
+    let (net, mut a, mut b, gid) = two().await;
+    b.restart(&net);
+    assert_eq!(b.fed.start_check().unwrap(), 0);
+    b.fed.updates().await.unwrap();
+    for _ in 0..2 {
+        a.fed.flush().await;
+        b.fed.flush().await;
+    }
+    for n in [&a, &b] {
+        assert_eq!(n.fed.status().unwrap()["groups"], json!({"active": 1}));
+        assert_eq!(counter(n, "mls.failed"), 0);
+    }
+    ask(&mut a, &b, "Are you back?").await;
+    assert_eq!(kinds(&b), ["ask"]);
+    ask(&mut b, &a, "I am. Friday?").await;
+    assert_eq!(kinds(&a), ["ask"]);
+    // a copy of her own commit that reaches her anyway (a hub before this rule) is a duplicate, with no notice
+    let mine: Vec<u8> = a.side.db().conn.query_row("SELECT msg FROM hub_commits WHERE gid = ?1 ORDER BY epoch DESC", rusqlite::params![gid], |r| r.get(0)).unwrap();
+    b.fed.deliver(&gid, &mine).unwrap();
+    b.fed.flush().await;
+    assert_eq!((counter(&b, "deliver.duplicate"), counter(&b, "mls.failed")), (1, 0));
+    assert_eq!(a.fed.status().unwrap()["groups"], json!({"active": 1}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_disk_image_behind_the_group_is_quarantined() {
     let (net, a, mut b, _gid) = two().await;
     let image = b.side.dir.join("image");

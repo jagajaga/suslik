@@ -215,6 +215,11 @@ async fn an_answer_co_signed_but_never_queued_goes_with_its_repeat() {
     assert!(matches!(a.fed.send(&other), Err(federation::Error::Signer(m)) if m.contains("already used")));
     let first = a.fed.send(&req).unwrap();
     assert_eq!((&first["id"], queued(&a)), (&req["frame"]["id"], 1));
+    // the frame's minute is the first hand-off's, five minutes ago by now
+    let (frame, first_at): (Vec<u8>, i64) = a.side.db().conn
+        .query_row("SELECT p.frame, h.frame_at FROM pending_frames p, handed_answers h WHERE h.send_at IS NOT NULL", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(suslik_fedproto::frame::Frame::decode(&frame).unwrap().at, first_at);
+    assert!(first_at <= (federation::now_s() / 60) as i64 - 5);
     assert_eq!(a.fed.send(&req).unwrap(), first);
     a.fed.flush().await;
     assert_eq!(kinds(&inbox(&b)).iter().filter(|k| *k == "answer").count(), 1);

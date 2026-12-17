@@ -884,13 +884,14 @@ impl Fed {
                 let missing = s.query_map(params![gid, epoch as i64], |r| r.get::<_, Vec<u8>>(0))?.collect::<Result<Vec<_>, _>>()?;
                 return Ok(Err(missing.iter().map(|m| b64(m)).collect()));
             }
-            match mls::process(db, gid, pm)? {
-                mls::Processed::Commit { .. } => {}
+            let committer = match mls::process(db, gid, pm)? {
+                mls::Processed::Commit { committer, .. } => committer,
                 _ => return Err(Error::Bad("not a commit".into())),
-            }
+            };
             db.conn.execute("INSERT OR REPLACE INTO hub_commits (gid, epoch, msg) VALUES (?1, ?2, ?3)", params![gid, epoch as i64, msg])?;
-            let committer: Option<String> = None;
-            self.queue_to_members(db, gid, "/deliver", msg, committer.as_deref(), "commit-relay")?;
+            // never back to the member that made it: it has that epoch already, could not process its own commit, and
+            // would report a mismatch that quarantines the group here
+            self.queue_to_members(db, gid, "/deliver", msg, Some(&committer), "commit-relay")?;
             self.issue_token(db, gid)?;
             Ok(Ok(()))
         })
@@ -1075,6 +1076,8 @@ impl Fed {
             Ok(Reply { status: 200, .. }) => {
                 self.with_db(|db| {
                     mls::merge_pending(db, gid)?;
+                    // a copy of it that comes back is a duplicate, not a mismatch
+                    db.conn.execute("INSERT OR IGNORE INTO seen_wire (gid, h, at) VALUES (?1, ?2, ?3)", params![gid, sha_hex(&commit), now_s() as i64])?;
                     self.issue_token(db, gid)
                 })?;
                 self.flush().await;
