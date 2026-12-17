@@ -31,6 +31,7 @@ ONE = "test_questions_are_read_one_at_a_time_and_waiting_holds_up_nothing"
 TRIES = "test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothing"
 PINS = "test_the_set_up_pins_the_key_the_part_signs_with"
 STAYS = "test_a_set_up_done_again_leaves_every_mounted_folder_where_it_is"
+ASKED = "test_a_question_still_open_is_asked_again_under_the_new_set_up"
 HALF = "test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login"
 DOCTOR = "test_the_doctor_names_a_part_that_signs_with_another_key"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
@@ -63,7 +64,11 @@ MUTANTS = [
      "                os.mkdir(folder)\n                os.rmdir(folder + '.old')\n", KEYS, STAYS),
     ("a reset moves the logs before the genesis", "genesis.py",
      '    if anchored(d):\n        _move(os.path.join(anchor, "genesis.cbor"), os.path.join(d, f"anchor-before-{stamp}", '
-     '"genesis.cbor"))\n    for sub in ("anchor", "log"):', '    for sub in ("log", "anchor"):', KEYS, f"{HALF}[plain login]"),
+     '"genesis.cbor"))\n    for sub in ("anchor", "log", "digest"):', '    for sub in ("log", "anchor", "digest"):', KEYS, f"{HALF}[plain login]"),
+    ("the old calendar questions stay", "genesis.py", '("anchor", "log", "digest"):', '("anchor", "log"):', KEYS,
+     f"{ASKED}[day-signer]"),
+    ("the old quote questions stay", "genesis.py", '("anchor", "log", "digest"):', '("anchor", "log", "digest/horizon"):',
+     KEYS, f"{ASKED}[desk-export]"),
     ("a genesis is written beside half-moved logs", "genesis.py",
      '    if unfinished_reset(d) is not None:\n        raise', "    if False:\n        raise", KEYS, f"{HALF}[plain login]"),
     ("the app is offered a set-up beside half-moved logs", "genesis.py",
