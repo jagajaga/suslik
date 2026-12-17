@@ -9,8 +9,9 @@ A change is checked three times, each tier slower and wider than the one before:
 
 1. **Before every push, on your machine: `scripts/ci-local`** (seconds to about two minutes).
    It takes the files changed since the merge base with the pull request's base branch
-   (before there is one, the branch it was made from: the branch it tracks, else the nearer of
-   `origin/main` and `origin/experimental`), uncommitted edits included, asks CI's planner
+   (with none open, or no network, the nearer of `origin/main` and `origin/experimental`; the
+   first line says which and why, and `CI_LOCAL_BASE` names another), uncommitted edits included,
+   asks CI's planner
    (`scripts/ci-changes.py`) what they touch, and runs only what can see them: ruff, the
    vocabulary, pins, docs and workflows checks, the language pack's test, gitleaks on the
    branch's commits, the pytest files and node tests that name or import a changed file, and the
