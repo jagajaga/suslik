@@ -480,6 +480,20 @@ def test_a_calendar_question_names_the_calendar_on_one_line(cal):
     assert q["name"] == "Family Mine?" and q["text"] == "Is this your calendar? Family Mine?"
 
 
+@pytest.mark.parametrize("name", ["", None, " \n\u200b\u202e"])
+def test_a_calendar_with_no_visible_name_can_still_be_classified(cal, name):
+    """The app refuses a calendar question with no name, so a blank one carries the pack's word for it."""
+    cal.cals = [{"account": "personal", "id": MINE, "name": name, "access_role": "reader"}]
+    st = cal.w.state()
+    DG.horizon_questions(st, cal.dir, cal.cals, [], DS.changes_state(st, cal.dir), cal.w.comp["day-signer"],
+                         cal.state_dir, NOW)
+    d = os.path.join(cal.dir, "digest", "horizon")
+    qs = [P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", P.dcbor_decode(
+        open(os.path.join(d, n), "rb").read())["sealed"])) for n in os.listdir(d) if n != "head.cbor"]
+    (q,) = [q for q in qs if q["kind"] == "calendar"]
+    assert q["name"] == "(no title)" and q["text"] == "Is this your calendar? (no title)"
+
+
 def test_an_event_with_no_readable_date_is_neither_shown_nor_signed(cal):
     cal.ready()
     cal.events = [_hour_ev("a", 12, 8), {**_hour_ev("b", 12, 8), "start": "soon"}]

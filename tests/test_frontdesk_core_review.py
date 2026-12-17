@@ -781,6 +781,72 @@ def test_a_remember_refused_where_it_appends_leaves_its_card_open_for_the_retry(
     _sender_ok(kit, a)
 
 
+@pytest.mark.parametrize("op", ["policy.widen", "slot.accept"])
+@pytest.mark.parametrize("fault", ["counter", "chain_refuses", "disk"])
+def test_a_decision_whose_change_is_not_appended_leaves_its_card_open(kit, monkeypatch, op, fault):
+    """A Remember or an accepted slot rides with its card's answer, all or nothing. A counter an earlier change used is
+    refused before anything is written; an append the chains refuse, or a disk that fails under it, undoes the
+    decision: the card open, nothing queued, released or left in clear, and the change on no chain. Signed again, it
+    goes through."""
+    import chains as CH
+    import proto as P
+    kit.setup_person(intents={"availability": "free_busy_day"} if op == "slot.accept" else {"whereabouts": "country"})
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    out_dir = os.path.join(kit.desk.open_dir, "out")
+    before = sorted(os.listdir(out_dir)) if os.path.isdir(out_dir) else []
+
+    def decide(**kw):
+        if op == "policy.widen":
+            leaf = kit.owner.change("release", op, f"widen:{kit.person}:availability", {
+                "person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
+                "from_ask": a, "once": False, "void": False})
+            content = {}
+        else:
+            h, row = CH.content_row(json.dumps({"start": "2027-01-21T10:00", "minutes": 30, "tz": "Europe/Lisbon"}))
+            leaf, content = kit.owner.change("changes", op, f"slot:{a}", {"ask": a, "sha": h}), {h: P.dcbor_decode(row)}
+        eff = kit.desk.draft(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a), kit.desk.read_open(a), pending=[leaf])
+        extra = {"widen": P.leaf_hash(leaf).hex()} if op == "policy.widen" else None
+        leaves = kit.decision_leaves(a, body_text=eff["body"]["text"], preview_text=eff["body"]["preview"],
+                                     extra=extra) + [leaf]
+        return kit.call("POST", "/v1/asks/decisions", {**kit.owner.sign(P.DECIDE_ONE, leaves, **kw), "content": content})
+
+    if fault == "counter":
+        used = kit.owner.state().records["release"][-1].env["ctr"]
+        writes = []
+        with monkeypatch.context() as m:
+            m.setattr(D, "_decide_one", lambda *a, **kw: writes.append(a))
+            s, out = decide(ctr=used)
+        assert (s, out["code"], writes) == (409, "replay", []), out
+    else:
+        real = CH.write_atomic
+
+        def fails(path, data, **kw):
+            if f"{os.sep}log{os.sep}" in path and path.endswith(".cbor") and "content" not in path:
+                raise OSError(28, "No space left on device") if fault == "disk" else CH.ChainError("refused")
+            return real(path, data, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(CH, "write_atomic", fails)
+            if fault == "disk":
+                with pytest.raises(OSError):
+                    decide()
+            else:
+                s, out = decide()
+                assert (s, out["code"]) == (422, "refused"), out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert answers(kit, a) == []
+    for table, col in (("decisions", "ask"), ("released", "ask_id")):
+        assert kit.desk.db.q(f"SELECT 1 FROM {table} WHERE {col}=?", a) == [], table
+    assert (sorted(os.listdir(out_dir)) if os.path.isdir(out_dir) else []) == before
+    st = kit.owner.state()
+    assert not any(r.op == op for c in P.CHAINS for r in st.records[c])
+    s, out = decide()
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    assert [r["chain"] for r in out["applied"]["records"]] == ["release" if op == "policy.widen" else "changes"]
+
+
 @pytest.mark.parametrize("wrong", ["unnamed", "another_person", "another_ask"])
 def test_a_remember_is_the_widen_its_card_names_for_its_person_and_ask(kit, wrong):
     """As the senders check (wrong_widen): desk-core refuses a Remember its sender leaf does not name, or one for

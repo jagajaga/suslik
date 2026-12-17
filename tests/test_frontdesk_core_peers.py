@@ -520,8 +520,8 @@ def test_a_peer_answer_whose_file_is_gone_is_refused_as_lost(kit, monkeypatch):
 
 
 class SlowOncePeers(OncePeers):
-    """#127's module as it is: sends one at a time, and a repeat of an answer already sent is 403 refused ("that ask
-    was answered or closed"). Each call waits on `gate` first; `fail_first` makes the first call's reply a 503."""
+    """The peers module as it is: sends one at a time, and answers a repeat of an answer already sent as it answered
+    the first. Each call waits on `gate` first; `fail_first` makes the first call's reply a 503."""
 
     def __init__(self, fail_first=False):
         super().__init__()
@@ -538,7 +538,7 @@ class SlowOncePeers(OncePeers):
                 c = item["decision"]["C"]
                 self.calls.append(c)
                 if c in self.taken:
-                    raise HttpError(403, "refused", "that ask was answered or closed")
+                    return self.taken[c]
                 self.sent.append(item)
                 self.taken[c] = {"id": "m1", "send_at": NOW + 60_000}
                 if self.fail_first:
@@ -570,7 +570,7 @@ def test_a_hand_off_slower_than_its_time_is_sent_once_and_ends_done(kit, monkeyp
     for _ in range(5):
         kit.clock.t += 60 * 60_000
         core_sched.tick(kit.desk)
-    assert mod.most == 1 and kit.desk.db.one("SELECT done, timed_out, tries FROM peer_out")[:] == (0, 1, 0)
+    assert mod.most == 1 and kit.desk.db.one("SELECT done, tries FROM peer_out")[:] == (0, 0)
     mod.gate.set()
     _wait_hand_offs(kit)
     core_sched.tick(kit.desk)
@@ -579,9 +579,9 @@ def test_a_hand_off_slower_than_its_time_is_sent_once_and_ends_done(kit, monkeyp
     assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "queued"
 
 
-def test_answered_after_our_own_late_hand_off_is_not_refused(kit, monkeypatch):
-    """Our hand-off ran past its time and its reply was lost (a 503 after the module had sent it): the next try is
-    told "answered or closed". That is our own answer having gone, never a refusal: done, the decision stays."""
+def test_a_late_hand_off_whose_reply_is_lost_ends_sent_once_with_its_slot(kit, monkeypatch):
+    """Our hand-off ran past its time and its reply was lost (a 503 after the module had sent it): the module answers
+    the repeat as it answered the first, so the answer ends sent, once, at the module's time."""
     import core_decide as D
     import core_sched
     peer, ask, card, sha = _group_card(kit)
@@ -594,11 +594,30 @@ def test_answered_after_our_own_late_hand_off_is_not_refused(kit, monkeypatch):
     core_sched.tick(kit.desk)                              # the late 503: failed for now, tried again after its wait
     kit.clock.t += 30_000
     core_sched.tick(kit.desk)
-    _wait_hand_offs(kit)
-    core_sched.tick(kit.desk)
     assert len(mod.sent) == 1 and len(mod.calls) == 2, mod.calls
-    assert kit.desk.db.one("SELECT done, outcome FROM peer_out")[:] == (1, "sent_unconfirmed")
-    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "queued"
+    assert kit.desk.db.one("SELECT done, outcome FROM peer_out")[:] == (1, "sent")
+    assert kit.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", ask)[:] == ("queued", NOW + 60_000)
+
+
+def test_with_federation_off_a_waiting_answer_still_ends_with_its_24_hours(kit):
+    """Federation switched off while an answer waits: nothing is handed over, and once its 24 hours are over the
+    answer is "Not sent" and its clear text gone."""
+    import core_sched
+    from fdhttp import HttpError
+    peer, ask, card, sha = _group_card(kit)
+    mount_peers(__import__("fdhttp").Router(), kit.desk, RefusingPeers([HttpError(502, "unreachable", "federation is down")]))
+    kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    d = os.path.join(kit.desk.open_dir, "peer-out")
+    (path,) = [os.path.join(d, n) for n in os.listdir(d)]
+    kit.desk.peers = None
+    kit.clock.t += 3600_000
+    core_sched.tick(kit.desk)
+    assert os.path.exists(path) and kit.desk.db.one("SELECT done FROM peer_out")["done"] == 0
+    kit.clock.t += 24 * 3600_000
+    core_sched.tick(kit.desk)
+    assert not os.path.exists(path)
+    assert kit.desk.db.one("SELECT done, outcome FROM peer_out")[:] == (1, "refused")
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "refused"
 
 
 def test_hand_offs_running_at_once_stay_bounded_under_a_stuck_module(kit, monkeypatch):
