@@ -966,6 +966,32 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     two days, acknowledged or not.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
+- **desk-core → its federation module** (`frontdesk/peers.py`, mounted by `core_routes.mount_peers`): the module's
+  answer hand-off. `send_answer(ctx, item)` takes a peer's answer item once per `item.decision.C` and answers a repeat
+  as it answered the first: `{id, send_at}`, `send_at` in epoch ms. Sent means exactly that answer, whatever happened to
+  an earlier attempt; the module writes `peer.answer.sent` into the audit once, with it. What it raises, as status and
+  code:
+  - final, recorded at once: `400 bad_item` (not an answer, not a send, no body, no 64-hex `C`), `404 no_peer_ask`,
+    `409 template_to_peer`, `400 bad_request`, `403 refused` (no open ask, answered or closed, the peer not bound or
+    revoked, the decision does not verify), `403 signer_refused` (fed-signer's own checks refused the co-signature);
+  - a hold, kept by its code: `409 asker_suspended`, as above, handed over again once the owner lifts the suspension;
+  - temporary, tried again: `503 signer_unreachable` (fed-signer not reached or its answer not read: it may have
+    co-signed the frame, but nothing was queued), `503 unreachable` (federation not reached or timed out), `502 internal`
+    and `502 unauthorized` (federation's 500 and 401).
+
+  A repeat is the same frame at every step, so an answer goes once or not at all:
+  - the module keeps one frame id per `C`, whatever the attempts before came to;
+  - federation notes the frame (its id, peer, ask, body and minute) before it asks fed-signer. A frame id it has queued
+    gets its first reply again, also after the ask closed, before any other check; the same id for another peer, ask or
+    body is refused. It keeps this for 14 days, beside the MLS secrets and, like them, outside the backup;
+  - fed-signer gives the same decision the same co-signature again for the very same signed bytes, through every check
+    anew (Stop all, the approval's age and keys, the binding, the suspension). Anything else stays
+    "approval already used". A Stop all refuses every answer (`stopped`), first, as the senders do (§10).
+- **federation → desk-core**, the module's receive loop (`GET /v1/receive`, then `POST /v1/ack`): `received_at` is in
+  epoch ms. An item desk-core fails on is set aside in the module's own store, acknowledged, and tried again after 5
+  seconds, doubling to an hour, for 14 days; the items after it are handled meanwhile. federation's other times
+  (`send_at`, `paired_at`, `expires`, a card's `at`) are in epoch seconds: the module gives `send_at` on in ms, and the
+  owner's routes say the unit of each (suslik/docs/API.md, "Connected Susliks").
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
   assertion or the owner's `preview` envelope. It returns `{obj, sig, by}` (the parse).
 - **The keyring → desk-export** (phase 5) runs on a Unix socket, `DATA_DIR/circles/keyring-sock/desk-export/kr.sock`,

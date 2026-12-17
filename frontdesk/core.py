@@ -31,7 +31,9 @@ SETTINGS = {
         "AUTO_ANSWERS": {"required": False, "default": None,
                          "about": "`on`: automatic answers can be switched on. Never set in a deployment until the "
                                   "sender signs the daily summary and the apps check it: only tests set it"},
-        "FRONTDESK_PEERS": {"required": False, "default": None, "about": "a federation module to mount (phase 4)"},
+        "FRONTDESK_PEERS": {"required": False, "default": None, "about": "the peers module to mount (`peers`); empty: none"},
+        "FEDERATION_URL": {"required": False, "default": None,
+                           "about": "federation's local interface, on `desk`; needed with FRONTDESK_PEERS"},
     },
     "files": {
         "gateway_bearer": {"under": "CIRCLES_DIR", "path": "keys/suslik-gateway-desk-core/bearer", "when": "DESK_LISTEN",
@@ -40,6 +42,8 @@ SETTINGS = {
                         "about": "what desk-gate presents on DESK_GATE_LISTEN"},
         "llm_bearer": {"under": "CIRCLES_DIR", "path": "keys/desk-core-desk-llm/bearer", "when": "DESK_LLM_URL",
                        "about": "what desk-core presents to desk-llm"},
+        "federation_bearer": {"under": "CIRCLES_DIR", "path": "keys/federation-local/bearer", "when": "FRONTDESK_PEERS",
+                              "about": "what the peers module presents to federation"},
     },
 }
 
@@ -92,7 +96,11 @@ def main() -> None:
                 audit_days=int(s("AUDIT_DAYS")), auto_answers=s("AUTO_ANSWERS") == "on")
     owner = R.owner_router(desk)
     if s("FRONTDESK_PEERS"):
-        R.mount_peers(owner, desk, importlib.import_module(s("FRONTDESK_PEERS")))
+        peers = importlib.import_module(s("FRONTDESK_PEERS"))
+        path = H.setting_file(SETTINGS, "federation_bearer")
+        # read when first needed, again until it is there: without it connected Susliks are down, never the front desk
+        peers.connect(s("FEDERATION_URL") or "", lambda: H.read_bearer(path))
+        R.mount_peers(owner, desk, peers)
     for name, host, port, bearer in lst:
         H.serve(owner if name == "desk" else R.gate_router(desk), host, port, H.read_bearer(bearer), name)
     stop = threading.Event()

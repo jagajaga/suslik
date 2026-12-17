@@ -127,11 +127,12 @@ jobs:
           REMOVE_DEADLINE: "45"
         run: |
           rc=0
-          for s in alex-signer dana-signer alex-fed dana-fed caddy alex-egress dana-egress desk; do
+          for s in alex-signer dana-signer alex-fed dana-fed caddy alex-egress dana-egress desk alex-core; do
             scripts/ci-containers.sh remove-own "fede2e-$s-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || rc=1
           done
           for n in alex-desk dana-desk alex-public dana-public edge host; do
             docker network rm "fede2e-$n-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null 2>&1 || true
           done
-          scripts/ci-images.sh remove "suslik-federation:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          scripts/ci-images.sh remove "suslik-federation:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || rc=1
+          scripts/ci-images.sh remove "suslik-frontdesk:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || rc=1
           exit "$rc"

@@ -1905,7 +1905,8 @@ def test_the_front_desk_services_give_their_entry_points_exactly_their_settings(
             under = env.get(f["under"]) or table["env"][f["under"]]["default"]
             src = _container_file(svc, f"{under.rstrip('/')}/{f['path']}")
             assert src is not None, (svc, key, f"{under}/{f['path']}")
-            assert re.fullmatch(r"C/keys/[a-z-]+(/bearer)?", src) and src.split("/")[2] in init.CIRCLES_BEARERS, (svc, src)
+            assert re.fullmatch(r"C/keys/[a-z-]+(/bearer)?", src) and src.split("/")[2] in (
+                *init.CIRCLES_BEARERS, *init.FEDERATION_BEARERS), (svc, src)
             files[(svc, key)] = src.removesuffix("/bearer")
     # the two ends of each link read one bearer, and each address a client is given is its server's listener
     core, llm, proxy = (SERVICES[n]["environment"] for n in ("desk-core", "desk-llm", "desk-llm-proxy"))
@@ -2017,7 +2018,7 @@ DESK_MOUNT_SOURCES = {
                   "C/release": RO, "C/release-head": RO, "C/days": RO, "C/days-head": RO, "C/digest": RO,
                   "C/marks": RO, "C/pub": RO, "C/pub/desk-core": RW, "C/keys/desk-core": RW,
                   "C/keys/suslik-gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO,
-                  "C/keys/desk-core-desk-llm": RO},
+                  "C/keys/desk-core-desk-llm": RO, "C/keys/federation-local": RO},
     "desk-llm": {"C/keys/desk-core-desk-llm/bearer": RO, "C/keys/desk-llm-desk-llm-proxy/bearer": RO},
     "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
                        "C/pub/desk-llm-proxy": RW, "C/keys/desk-llm-proxy": RW, "C/keys/desk-llm-desk-llm-proxy": RO,
@@ -2464,7 +2465,7 @@ def _asker_refusals(command, tmp_path, asker):
     for held in (False, True):
         bearer.write_text("b" * 48 if held else "")
         argv = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True,
-                              env={"PATH": os.environ["PATH"], "ASKER_PUBLIC_NAME": asker,
+                              env={"PATH": os.environ["PATH"], "ASKER_PUBLIC_NAME": asker, "FRONTDESK_PEERS": "peers",
                                    "SUSLIK_PUBLIC_NAME": "suslik.example.org"}).stdout.splitlines()
         assert ("federation" in argv) is held
         out.append([argv[i + 1] for i, a in enumerate(argv) if a == "--refuse-name"])
@@ -2869,8 +2870,8 @@ def test_the_gateway_s_bearer_under_its_old_name_is_removed_once_renamed(tmp_pat
     assert not os.path.lexists(old) and (outside / "keep").read_text() == "x"
     # and nothing else under keys/ goes
     assert sorted(p.name for p in keys.iterdir()) == sorted(
-        {*init.CIRCLES_BEARERS, *(c for c in init.CIRCLES_COMPONENTS), "desk-egress-federation"})
-    assert not list((keys / "desk-egress-federation").iterdir())      # federation's client exists only with its bearer
+        {*init.CIRCLES_BEARERS, *(c for c in init.CIRCLES_COMPONENTS), *init.FEDERATION_BEARERS})
+    assert not any(list((keys / b).iterdir()) for b in init.FEDERATION_BEARERS)        # made with module federation
 
 
 def _circles_excludes():
@@ -3076,7 +3077,7 @@ def test_desk_egress_is_the_only_new_service_on_egress_and_serves_federation_onl
     assert egr["profiles"] == ["circles"] and set(egr["networks"]) == {"desk-public", "desk-llm", "egress"}
     cmd = egr["command"][-1]
     assert "--static" in cmd and "--control" not in cmd
-    assert "if [ -s /bearers/federation/bearer ]; then" in cmd and "--allow federation \"*\"" in cmd
+    assert "[ -s /bearers/federation/bearer ]; then" in cmd and "--allow federation \"*\"" in cmd
     for name in ("federation", "fed-signer"):
         assert "egress" not in SERVICES[name].get("networks", [])
 
@@ -3096,14 +3097,15 @@ def test_desk_egress_command_starts_a_static_proxy_with_federation_capped(tmp_pa
     sys.path.insert(0, os.path.join(ROOT, "stack", "cxegress"))
     proxy = _load("cxegress_for_compose", "stack/cxegress/proxy.py")
 
-    def argv():
+    def argv(peers="peers"):
         out = subprocess.run(["sh", "-c", cmd, "sh"], capture_output=True, text=True, check=True,
-                             env={"PATH": os.environ["PATH"], "CX_EGRESS_REFUSE": ""}).stdout
+                             env={"PATH": os.environ["PATH"], "CX_EGRESS_REFUSE": "", "FRONTDESK_PEERS": peers}).stdout
         return proxy.parse_args(out.splitlines())
 
     assert [n for n, _ in argv().bearer] == ["desk-llm-proxy"] and argv().max_tunnels == []
     (tmp_path / "keys").mkdir()
     (tmp_path / "keys" / "bearer").write_text("b" * 48)
+    assert [n for n, _ in argv(peers="").bearer] == ["desk-llm-proxy"]      # the module off again: its bearer stays
     args = argv()
     assert args.static and args.control is None
     caps = {name: int(n) for name, n in args.max_tunnels}

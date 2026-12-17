@@ -767,6 +767,9 @@ CIRCLES_BEARERS = ("suslik-gateway-desk-core", "desk-gate-desk-core", "desk-core
 # desk-llm runs as nobody with the installation's group added (stack/compose.yml group_add): its two bearers are 0640
 # in a 0750 directory, readable by the user and that group, never by others. Every other bearer is 0600 in a 0700 one.
 GROUP_READABLE_BEARERS = ("desk-core-desk-llm", "desk-llm-desk-llm-proxy")
+# module federation's two bearers (make_federation_dirs): their directories are mounted into desk-core and desk-egress,
+# so they are there, empty, before the module is on
+FEDERATION_BEARERS = ("federation-local", "desk-egress-federation")
 # the gateway's bearer's name before it was suslik-gateway-desk-core (make_desk_dirs removes it)
 RENAMED_BEARER = "gateway-desk-core"
 
@@ -779,7 +782,7 @@ def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     subs = [(d, m) for d, m, _ in CIRCLES_DIRS] + [(f"keys/{c}", 0o700) for c in CIRCLES_COMPONENTS] \
         + [(f"pub/{c}", 0o755) for c in CIRCLES_COMPONENTS] + [(f"marks/{r}", 0o755) for r in CIRCLES_READERS] \
         + [(f"keys/{b}", 0o750 if b in GROUP_READABLE_BEARERS else 0o700) for b in CIRCLES_BEARERS] \
-        + [("keys/desk-egress-federation", 0o750)]      # desk-egress mounts it; empty until federation is on
+        + [(f"keys/{b}", 0o750) for b in FEDERATION_BEARERS]
     out = []
     for sub, mode in subs:
         path = os.path.join(root, sub)
@@ -872,8 +875,10 @@ def circles_on(get, modules) -> bool:
 
 def front_desk(get, modules, docker_version=docker_server_version) -> tuple[list[str], list[str]]:
     """(why it may not run, the directories made): the circles refusals, then make_desk_dirs, whichever way the front
-    desk came on (circles_on). Off: ([], []), and Docker is not asked."""
+    desk came on (circles_on). Off: ([], []), and Docker is not asked; federation without it is refused."""
     if not circles_on(get, modules):
+        if "federation" in modules:      # set by hand: ./install adds what a module needs
+            return ["module federation needs module circles: ./install module add federation turns both on"], []
         return [], []
     refused = circles_refusals(get, set(modules) | {"circles"}, docker_version())
     if refused:
@@ -928,7 +933,7 @@ def make_federation_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
         if os.getuid() == 0 and (made or os.stat(path).st_uid == 0):
             os.chown(path, uid, gid)
         out.append(path)
-    for name in ("federation-local", "desk-egress-federation"):
+    for name in FEDERATION_BEARERS:
         token = os.path.join(data_dir, "circles", "keys", name, "bearer")
         try:
             with open(token, encoding="utf-8") as f:
