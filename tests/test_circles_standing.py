@@ -121,6 +121,18 @@ def test_a_reader_whose_marks_are_gone_waits_for_his_signature_however_its_clock
         f.close()
 
 
+def test_the_doctor_takes_a_reader_that_looks_again_by_itself_for_no_fault(tmp_path, monkeypatch, capsys):
+    f = Front(tmp_path)
+    try:
+        monkeypatch.setenv("CIRCLES_DIR", f.kit.dir)
+        monkeypatch.setattr(RDS.time, "time", lambda: (NOW - 1000) / 1000)
+        assert RDS.main() == 0 and capsys.readouterr().out.count("goes on by itself") == 4
+        monkeypatch.setattr(RDS.time, "time", lambda: NOW / 1000)
+        assert RDS.main() == 1, "its time has come and none has looked"
+    finally:
+        f.close()
+
+
 def test_the_state_shows_each_job_with_its_last_success_and_one_sentence(tmp_path):
     f = Front(tmp_path)
     try:

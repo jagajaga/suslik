@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""The rules that a first set-up and the first answers stand on can fail: each mutant breaks one in a copy of the front
+desk, and the test written for it, on the real services, must then fail (tests/frontdesk_mutants.py runs them)."""
+import os
+import shutil
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+import frontdesk_mutants as FM
+
+COPIED = ("frontdesk/", "stack/public/asker/")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
+EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late_flag.py", "test_circles_open_list.py",
+                            "test_circles_standing.py")
+KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY)
+FAST = "test_a_set_up_from_a_device_with_a_fast_clock_is_taken_once_its_time_has_come[90000]"
+GONE = "test_a_reader_whose_marks_are_gone_waits_for_his_signature_however_its_clock_goes"
+POLLS = "test_the_day_signer_computes_no_more_often_once_it_has_looked"
+LATE = "test_a_flag_after_desk_gate_took_the_answer_brings_the_card_back"
+OWN = "test_his_own_words_and_the_polite_no_never_wait_for_a_flag"
+SENT = "test_a_sent_answer_stays_in_the_open_list_until_it_has_gone"
+WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
+
+# (what breaks, file, text, replacement, the test file, the test that must fail)
+MUTANTS = [
+    # a set-up from a device with a fast clock
+    ("desk-gate keeps a view from before the set-up's time", "gate.py",
+     " and (self._view.again_at is None or now_ms < self._view.again_at):", ":", STAND, FAST),
+    ("desk-gate does not know when to look again", "gate.py",
+     "                    v.again_at = CH.looks_again_at(self.cfg.circles_dir, READER, st, now_ms)\n",
+     "                    pass\n", STAND, FAST),
+    ("the day signer looks again after a quarter of an hour", "daysign.py", "key != last_key or early:",
+     "key != last_key:", STAND, POLLS),
+    ("the day signer computes at every poll once it was early", "daysign.py", "            was, early = early, False\n",
+     "            was = early\n", STAND, POLLS),
+    ("a reader that is early says no more than that it is not ready", "reader.py",
+     "        if CH.looks_again_at(circles_dir, reader, st, now) is not None:", "        if False:", STAND, POLLS),
+    ("a reader with a mark left looks again by itself", "chains.py",
+     '(*(f"{c}.json" for c in P.CHAINS), "mark.cbor"))\n', '(f"{c}.json" for c in P.CHAINS))\n', STAND, GONE),
+    ("a reader that waits for him looks again by itself", "chains.py",
+     'return None if json.load(f).get("genesis") == st.fingerprint else at', "return at", STAND, GONE),
+    ("the state calls it a reader that never started", "core_readers.py", "        return AGAIN, None\n",
+     "        pass\n", STAND, FAST),
+    ("the state leaves out when it looks again", "core_readers.py",
+     'st.genesis["ts"] if state == AGAIN else None', "None", STAND, FAST),
+    ("the doctor calls it a fault", "core_readers.py", 'x["state"] in (OK, AGAIN)', 'x["state"] == OK', STAND,
+     "test_the_doctor_takes_a_reader_that_looks_again_by_itself_for_no_fault"),
+    # the scheduled jobs in the state
+    ("the log's words reach the app", "core_readers.py", '"late_after_s", "failed_at")', '"late_after_s", "failed_at", "why")',
+     STAND, "test_the_state_shows_each_job_with_its_last_success_and_one_sentence"),
+    ("a job that is well has a sentence of trouble", "core_readers.py", 'None if r["state"] == JS.OK else ', "",
+     STAND, "test_the_state_shows_each_job_with_its_last_success_and_one_sentence"),
+    # what an answer about days needs, and what needs none
+    ("his own words wait for the day signer", "core_decide.py",
+     'if kind == "template" and desk.told_range(eff["parts"])', 'if desk.told_range(eff["parts"])', EVERY,
+     f"{OWN}[own words-no statement]"),
+    ("the polite no waits for the day signer", "core_decide.py",
+     'if kind == "template" and desk.told_range(eff["parts"])', 'if kind != "owner" and desk.told_range(eff["parts"])',
+     EVERY, f"{OWN}[polite no-no statement]"),
+    ("the polite no needs the flag line signed", "core_decide.py", 'blocking = kind == "template" and any(',
+     "blocking = any(", EVERY, f"{OWN}[polite no-flagged]"),
+    ("a no is not sent again without a statement", "core_decide.py",
+     'if item.get("type") == "answer" and item["decision"]["sender"]["leaf"]["kind"] != "template":', "if False:", FLAG,
+     "test_a_polite_no_is_sent_again_whatever_the_day_signer_says_meanwhile"),
+    ("a change of his brings in a flagged day unseen", "core_decide.py",
+     '    if kind == "template" and eff.get("flag") is not None and eff["flag"]["obj"].get("flag") is True \\\n',
+     "    if False \\\n", FLAG, "test_a_remember_that_brings_in_a_flagged_day_is_refused_before_anything_is_written"),
+    ("a day past the calendar reads as one that will come", "core_desk.py",
+     '"beyond_calendar" if res["range"]["to"] > manifest["obj"]["to"] else "stale"', '"stale"', EVERY,
+     "test_days_past_the_calendar_are_never_told_and_the_card_says_why[whereabouts]"),
+    ("desk-core asks for no statement about a place", "core_desk.py",
+     'told = R.told_days([p for p in parts if p["status"] == "draft"])',
+     'told = R.told_days([p for p in parts if p["status"] == "draft" and p["intent"] != "whereabouts"])', EVERY,
+     "test_every_kind_of_question_can_be_answered_three_ways[whereabouts]"),
+    # a flag raised after he signed
+    ("no one asks for a flagged answer back", "core_sched.py", "    D.withdraw_flagged(desk)", "    pass", FLAG, LATE),
+    ("an answer signed with its warning is asked back", "core_decide.py",
+     '        if not old or leaf.get("flagged") is True:', "        if not old:", FLAG,
+     "test_an_answer_signed_with_the_warning_stays"),
+    ("any newer statement asks an answer back", "core_decide.py",
+     '        if new is None or new["obj"].get("flag") is not True:', "        if new is None:", FLAG,
+     "test_nothing_but_a_new_flag_takes_an_answer_back[the same again]"),
+    ("no statement at all asks an answer back", "core_decide.py",
+     '        if new is None or new["obj"].get("flag") is not True:',
+     '        if new is not None and new["obj"].get("flag") is not True:', FLAG,
+     "test_nothing_but_a_new_flag_takes_an_answer_back[none]"),
+    ("a polite no is asked back", "core_decide.py", "AND kind IN ('template', 'auto')\"", '"', FLAG,
+     "test_nothing_but_a_new_flag_takes_an_answer_back[the polite no]"),
+    ("desk-core asks at every tick", "core_decide.py", ' or payload.get("withdrawn") == cur:', ":", FLAG,
+     "test_desk_core_asks_once_and_a_second_request_for_it_changes_nothing"),
+    ("a request takes back whatever answer is there", "gate.py",
+     'if row is None or P.item_commitment(json.loads(row[0])) != item["C"]:', "if row is None:", FLAG,
+     "test_a_request_about_the_answer_before_never_takes_back_the_new_one"),
+    ("desk-gate takes back an answer that has gone", "gate.py",
+     'if row is None or P.item_commitment(json.loads(row[0])) != item["C"]:\n                return\n'
+     '            self._take_back(item["ask"], json.loads(row[1]))',
+     'if row is not None and P.item_commitment(json.loads(row[0])) != item["C"]:\n                return\n'
+     '            self._take_back(item["ask"], json.loads(row[1]) if row else {})', FLAG,
+     "test_an_answer_that_has_gone_stays_sent"),
+    ("desk-gate takes it back and tells no one", "gate.py",
+     '"C": item["C"], "code": "gate_withdrawn"})', '"C": "0" * 64, "code": "gate_withdrawn"})', FLAG, LATE),
+    ("a request of another shape is taken", "gate.py",
+     'if set(item) != {"type", "ask", "C"} or not isinstance(item["ask"], str) or not isinstance(item["C"], str):',
+     "if False:", FLAG, "test_a_request_about_the_answer_before_never_takes_back_the_new_one"),
+    # the open list
+    ("an answer on its way leaves the open list", "core_routes.py",
+     """(f"(a.state='open' OR a.state='decided' AND {ON_ITS_WAY})" if""", """("a.state='open'" if""", LIST, SENT),
+    ("an answer being taken back leaves the open list", "core_routes.py", "('queued','undoing','suspended')",
+     "('queued','suspended')", LIST, "test_after_an_undo_the_ask_is_open_again_and_can_be_answered"),
+    ("an answer held for a suspended asker leaves the open list", "core_routes.py", "('queued','undoing','suspended')",
+     "('queued','undoing')", LIST, WAY),
+    ("an automatic answer is in the open list", "core_routes.py", """ " \\\n    "AND d.kind != 'auto')\"""", ')"', LIST, WAY),
+    ("an answer on its way is collapsed", "core_routes.py", 'if x["state"] == "open" and x["collapsed"]',
+     'if state == "open" and x["collapsed"]', LIST, WAY),
+    ("an open ask still shows the decision before", "core_routes.py",
+     '"decided": None if x["state"] == "open" else _decided(w, d, held_by)})', '"decided": _decided(w, d, held_by)})',
+     LIST, "test_after_a_late_refusal_the_ask_is_open_again"),
+    ("the undo route asks for an argument no one gives", "core_routes.py",
+     "def _decided(w: dict, d, held_by: tuple | list = ()) -> dict | None:",
+     "def _decided(w: dict, d, held_by: tuple | list) -> dict | None:", LIST,
+     "test_after_an_undo_the_ask_is_open_again_and_can_be_answered"),
+]
+CHUNK = 6
+CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
+
+
+def copy_tree(dest: Path) -> None:
+    FM.copy_tree(dest)
+    shutil.copytree(FM.ROOT / "stack" / "public" / "asker", dest / "stack" / "public" / "asker")
+    for k in KITS:
+        shutil.copy(FM.ROOT / "tests" / k, dest / "tests" / k)
+
+
+def _mutate_and_run(dest: Path, mutant) -> tuple[str, int, str]:
+    """('count', n, '') when the text is not in its file exactly once; else ('ran', caught, output tail)."""
+    what, file, text, repl, tests, node = mutant
+    copy_tree(dest)
+    path = dest / "frontdesk" / file
+    src = path.read_text(encoding="utf-8")
+    if src.count(text) != 1:
+        return "count", src.count(text), ""
+    path.write_text(src.replace(text, repl), encoding="utf-8")
+    r = FM.run_copy(dest, tests, [node])
+    shutil.rmtree(dest, ignore_errors=True)
+    return "ran", int(r.returncode == 1 and " failed" in r.stdout), r.stdout[-2000:]
+
+
+def test_mutant_names_are_unique():
+    assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
+
+
+NODES = sorted({(m[4], m[5]) for m in MUTANTS})
+
+
+@pytest.mark.parametrize("tests", sorted({t for t, _ in NODES}))
+def test_the_unbroken_copy_passes(tmp_path, tests):
+    """Every test a mutant names exists and passes on the copy."""
+    nodes = [n for t, n in NODES if t == tests]
+    k = max(1, min(FM._workers(), len(nodes)))
+
+    def one(i: int):
+        copy_tree(tmp_path / f"s{i}")
+        return FM.run_copy(tmp_path / f"s{i}", tests, nodes[i::k], stop_first=False)
+    with ThreadPoolExecutor(max_workers=k) as ex:
+        for r in ex.map(one, range(k)):
+            assert r.returncode == 0, (r.stdout + r.stderr)[-3000:]
+
+
+@pytest.mark.parametrize("chunk", range(len(CHUNKS)))
+def test_mutants_are_caught(tmp_path, chunk):
+    mutants = CHUNKS[chunk]
+    with ThreadPoolExecutor(max_workers=max(1, min(FM._workers(), len(mutants)))) as ex:
+        got = list(ex.map(lambda im: _mutate_and_run(tmp_path / f"m{im[0]}", im[1]), enumerate(mutants)))
+    miscounted = [f"{m[0]} ({m[1]}: {n} times)" for m, (kind, n, _) in zip(mutants, got) if kind != "ran"]
+    survived = [f"{m[0]}\n{out}" for m, (kind, caught, out) in zip(mutants, got) if kind == "ran" and not caught]
+    assert not miscounted, "the mutant's text is not in its file exactly once: " + "; ".join(miscounted)
+    assert not survived, "no test caught: " + "\n\n".join(survived)

@@ -86,12 +86,16 @@ def test_after_a_late_refusal_the_ask_is_open_again(front):
     assert front.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "changed"
 
 
-def test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed(front):
-    a = asked(front)
+def test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed(front, monkeypatch):
+    a, b = asked(front), asked(front, "Where is Alex on the 21st?")
     approve(front, a)
-    front.desk.db.x("UPDATE asks SET collapsed=1 WHERE id=?", a)
+    front.desk.db.x("INSERT INTO decisions(ask, state, kind, payload) VALUES(?,'queued','template','{}')", b)
+    front.desk.db.x("UPDATE asks SET state='decided' WHERE id=?", b)
+    front.desk.db.x("UPDATE asks SET collapsed=1")
+    real = front.desk.load_card
+    monkeypatch.setattr(front.desk, "load_card", lambda i: (lambda c, *x: ({**c, "ready_reason": "over_budget"}, *x))(*real(i)))
     s, page = front.kit.call("GET", "/v1/asks", query={"state": "open"})
-    assert len(page["cards"]) == 1 and page["collapsed"] == []
+    assert len(page["cards"]) == 2 and page["collapsed"] == []
     front.desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", a)
     assert listed(front)[a]["decided"]["state"] == "suspended"
     front.desk.db.x("UPDATE decisions SET state='queued', kind='auto' WHERE ask=?", a)

@@ -306,6 +306,11 @@ MUTANT_TARGETS = {
         "config/instance_settings.sh", "config/instance_settings.py", "frontdesk/",
         "tests/test_circles_jobs.py", "tests/test_desk_inputs.py", "tests/test_frontdesk_daysign.py",
         "tests/test_frontdesk_genesis.py", "tests/frontdesk_kit.py"),
+    "tests/test_circles_first_start_mutants.py": (
+        "frontdesk/", "stack/public/asker/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
+        "tests/frontdesk_kit.py", "tests/gate_kit.py", "tests/test_circles_e2e.py", "tests/test_circles_undo.py",
+        "tests/test_circles_every_question.py", "tests/test_circles_late_flag.py", "tests/test_circles_open_list.py",
+        "tests/test_circles_standing.py"),
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
     "tests/test_frontdesk_gate_mutants*.py": ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py",

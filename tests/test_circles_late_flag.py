@@ -235,6 +235,24 @@ def test_a_remember_that_brings_in_a_flagged_day_is_refused_before_anything_is_w
     assert sign(flagged=True)["state"] == "queued" and len(k.owner.state().records["release"]) > n
 
 
+def test_a_polite_no_is_sent_again_whatever_the_day_signer_says_meanwhile(front):
+    """desk-gate refused the copy as too old: the no goes again, with a flag on the day or with no statement at all."""
+    a, _ = front.ask("Is Alex free on the 21st?")
+    front.gate_round()
+    r = front.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    no = front.desk.refusal_body(r)
+    (s, out), _ = front.kit.decide(front.kit.decision_leaves(a, kind="refusal", body_text=no["text"],
+                                                             preview_text=no["preview"]), ts=front.now_ms)
+    assert out["results"][0]["state"] == "queued", out
+    cur = json.loads(front.desk.db.one("SELECT payload FROM decisions WHERE ask=?", a)["payload"])["cursor"]
+    item = D.outbound_item(front.desk, cur)
+    flag(front)
+    for _ in range(2):
+        again = D._rematerialise(front.desk, r, front.kit.card(a)[0], item)
+        assert again is not None and again["decision"] == item["decision"]
+        shutil.rmtree(os.path.join(front.kit.dir, "days", "flags"), ignore_errors=True)
+
+
 def test_a_flag_elsewhere_in_the_calendar_takes_nothing_back(front):
     a, slot = sent(front)
     front.events = [{**NEW, "start": "2027-02-11T08:00:00Z", "end": "2027-02-11T18:00:00Z", "calendar_id": CALENDAR}]
