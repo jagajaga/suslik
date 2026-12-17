@@ -188,6 +188,25 @@ calls a model or runs contour-label.
   `./install doctor circles` and the owner's apps show it. A job that cannot even start writes nothing, so its age is
   the alarm. The logs are `DATA_DIR/experimental/circles-jobs.log` and `circles-cron.log`.
 
+**How it starts.** `scripts/experimental.py ship` starts them at every ship, right after the gateway, and starts none
+while the profile is off. First it makes their directories, keys and bearers (`scripts/stack-init.py --front-desk`),
+which keeps every key that is already there, and then it waits until each service is healthy. Before anything on the
+machine changes, the gateway included, it checks that there is room: with every service at its memory cap the machine
+keeps `EXPERIMENTAL_MIN_MEMORY_LEFT_GB` (4) available, with up to 3 GB of new images Docker's disk keeps
+`EXPERIMENTAL_MIN_DOCKER_FREE_GB` (5) free, and this instance's own disk has `EXPERIMENTAL_MIN_FREE_GB` (8) free. If
+not, it stops there. The graph's refresh at the end of ship counts the memory in use at that moment, not the caps:
+should everything reach its cap during a refresh, less than that is left for a while. If the front desk cannot start for
+another reason (an old Docker, a missing setting), the gateway and the graph are still updated and ship ends with an
+error. Until the front desk runs, the gateway answers every one of its routes with 503 `desk_down`, never with an empty
+list.
+
+**Setting it up.** In this instance's own checkout: `./install module login circles`, the same command as on a normal
+installation. It first says which installation it sets up, and it refuses, before it starts or writes anything, where
+circles is not switched on. suslik-connect is off here, so for as long as the command runs, and no longer, a small
+service beside it (`circles-setup`, 96 MB) takes the app's enrolment from the gateway and leaves it for the login in the
+terminal, which checks it. It needs the front desk's image, which ship brings: nothing is pulled or built. A code lasts
+15 minutes. After that, run the command again: the recovery code the app already showed stays good.
+
 **The asker host.** public-edge is off here. The machine's own front door terminates TLS for the asker name, which is
 set on the machine only, and proxies it to desk-edge on the loopback (`EXPERIMENTAL_ASKER_PORT`, default 18794).
 desk-edge serves the static page and forces the asker site's headers on `/v1/*`, exactly as public-edge does

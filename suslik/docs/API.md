@@ -1135,7 +1135,8 @@ only a hint.
         "audit_pub", "recovery_pub", "components": {name: pub}, "blob_sha256", "ts", "hmac"},
         "blob": "<base64url of anchor/recovery-blob.cbor: dCBOR {v, salt, nonce, ct}>"}
    → the genesis answer (state "received"), 400 {code: "bad_bundle" | "bad_blob"}, 409 {code: "anchored"} (a genesis
-     exists), 422 {code: "clock", "server_time": 1795620000000}
+     exists) or {code: "no_session"} (no login is waiting, or another one than `session`: GET again),
+     422 {code: "clock", "server_time": 1795620000000}
    ```
 
    `ts` is the device's own time. One more than 10 minutes behind the server's clock or 2 minutes ahead of it gets 422

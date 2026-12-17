@@ -8,7 +8,8 @@
 // nothing: every write that matters is an owner signature desk-core and the senders check themselves.
 //
 // The genesis (§8.2) goes to suslik-connect's `circles` login (/v1/logins/circles), never to desk-core: desk-core
-// cannot write anchor/.
+// cannot write anchor/. An installation without suslik-connect (an experimental one) has circles-setup for it, which
+// runs only while a set-up is open (frontdesk/circles_setup.py).
 //
 // The gateway also long-polls desk-core's /v1/events: a new digest, an urgent ask, a device to confirm, a draft-check
 // result or a security item becomes an inbox item of kind `asks` (no question text; its own limit; target
@@ -76,14 +77,17 @@ export const CIRCLES_ROUTES = [
 ];
 
 const PASS_HEADERS = ['x-approver-key'];
+/** What an app gets while desk-core does not answer this gateway: never an empty list, which would read as no asks. */
+const DESK_DOWN = { error: 'The front desk is not reachable', code: 'desk_down' };
 const SEGMENT = /^[A-Za-z0-9_.:-]{1,80}$/;
 
 export class CirclesDesk {
   /** url: desk-core's listener on `desk` (empty: circles is off, every route answers 404). */
-  constructor ({ url = '', bearerFile = '', connect = null, fetchImpl = globalThis.fetch, log = () => {} } = {}) {
+  constructor ({ url = '', bearerFile = '', connect = null, setup = null, fetchImpl = globalThis.fetch, log = () => {} } = {}) {
     this.url = url.replace(/\/+$/, '');
     this.bearerFile = bearerFile;
     this.connect = connect;
+    this.setup = setup;
     this.fetch = fetchImpl;
     this.log = log;
   }
@@ -136,7 +140,12 @@ export function registerCircles (api, desk) {
       r = await desk.call(method, path, { body: method === 'get' ? null : (req.body ?? {}), headers, query: queryOf(req) });
     } catch (e) {
       desk.log(`circles: ${method.toUpperCase()} ${route}: ${e.name}`);
-      return reply.code(503).send({ error: 'The front desk is not reachable', code: 'desk_down' });
+      return reply.code(503).send(DESK_DOWN);
+    }
+    // desk-core's only 401 is for this gateway's own bearer: to an app a 401 would mean its own sign-in has ended
+    if (r.status === 401) {
+      desk.log(`circles: ${method.toUpperCase()} ${route}: desk-core refused the gateway's bearer`);
+      return reply.code(503).send(DESK_DOWN);
     }
     return reply.code(r.status).send(r.body);
   };
@@ -148,6 +157,7 @@ export function registerCircles (api, desk) {
   const genesis = (method) => async (req, reply) => {
     if (!desk?.enabled) return reply.code(404).send({ error: 'Not found' });
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Circles are only available to the owner' });
+    if (desk.setup) return setupGenesis(desk, method, req, reply);
     if (!desk.connect) return reply.code(501).send({ error: 'This server cannot enrol from the apps', code: 'no_connect' });
     try {
       const out = await desk.connect.client.call(method, '/v1/logins/circles', method === 'POST' ? (req.body || {}) : undefined);
@@ -158,6 +168,35 @@ export function registerCircles (api, desk) {
   };
   api.get('/api/v1/circles/genesis', genesis('GET'));
   api.post('/api/v1/circles/genesis', { bodyLimit: 128 * 1024 }, genesis('POST'));
+}
+
+/** The genesis through circles-setup. It runs only while the terminal's login does, and sees no anchor: whether circles
+ *  is set up is desk-core's to say, and with nobody there the answer is "run the login on the server". */
+async function setupGenesis (desk, method, req, reply) {
+  let open = null;
+  let refused = null;
+  try {
+    open = await desk.setup.call(method, '/v1/logins/circles', method === 'POST' ? (req.body || {}) : undefined);
+  } catch (e) {
+    if (e.code !== 'connector_unreachable') refused = e;
+  }
+  if (refused) return reply.code(refused.status || 502).send({ error: refused.message, code: refused.code, ...refused.extra });
+  if (open && !['none', 'done'].includes(open.state)) return reply.send(open);
+  let st;
+  try { st = await desk.call('GET', '/v1/circles/state'); } catch { st = null; }
+  if (st?.status !== 200) return reply.code(503).send(DESK_DOWN);
+  const done = st.body.genesis === 'done';
+  // the login has just written anchor/ and desk-core has not looked yet
+  if (!done && open?.state === 'done') return reply.send({ ...open, state: 'confirmed' });
+  const words = st.body.words || {};
+  if (method === 'POST') {
+    return reply.code(409).send(done ? { error: words['text.genesis.done'] || 'Circles is set up', code: 'anchored' }
+      : { error: words['text.genesis.none'] || 'Run the login on the server', code: 'no_session' });
+  }
+  const state = done ? 'done' : 'none';
+  return reply.send({ state, path: 'terminal', session: null, components: null, components_mac: null, tofu_secret: null,
+    fingerprint: st.body.fingerprint ?? null, short_fingerprint: st.body.short_fingerprint ?? null, expires_at: null,
+    title: st.body.title, text: words[`text.genesis.${state}`] || '', words });
 }
 
 /** The inbox item for one desk-core event: fixed words, no question text, kind `asks`, target suslik://asks (§8.1). */

@@ -32,10 +32,12 @@ from __future__ import annotations
 
 import fcntl
 import getpass
+import importlib.util
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -1793,17 +1795,76 @@ def circles_login(settings: dict[str, str], flags: list[str]) -> int:
     """The circles genesis on the host (frontdesk/genesis.py; suslik/docs/API.md "The state, and the genesis"): the
     component keys, the enrolment QR text and typed code, the app's bundle, the fingerprint compared here, anchor/.
     It runs in suslik-connect's image (Python with cryptography), with the data directory at its host path, so the
-    files it writes are the ones the front desk reads."""
+    files it writes are the ones the front desk reads. An experimental instance has no suslik-connect:
+    circles_login_experimental."""
     bad = [f for f in flags if f not in CIRCLES_LOGIN_FLAGS]
     if bad:
         raise Stop(f"usage: ./install module login circles [{' | '.join(CIRCLES_LOGIN_FLAGS)}]")
     data = settings.get("DATA_DIR", "")
     if not data:
         raise Stop("DATA_DIR is not set in config/instance.env")
+    # two installations may share this machine, and the command is the same in both: say which, before any code
+    main = settings.get("EXPERIMENTAL_OF_PROJECT", "") if settings.get("EXPERIMENTAL_OF_DATA_DIR") else ""
+    which = f"{settings.get('COMPOSE_PROJECT_NAME', 'mybot')} in {ROOT}" + \
+            (f" (the experimental instance beside {main or 'the main one'})" if settings.get("EXPERIMENTAL_OF_DATA_DIR") else "")
+    if not stack_init().circles_on(lambda k, d="": settings.get(k) or d, set(csv(settings.get("MODULES", "")))):
+        raise Stop(f"circles is not switched on in {which}: nothing was started and nothing written")
+    say(f"Setting up circles for {which}.\nIts data: {os.path.join(data, 'circles')}")
+    if settings.get("EXPERIMENTAL_OF_DATA_DIR"):
+        return circles_login_experimental(settings, flags)
     os.makedirs(os.path.join(data, "circles"), mode=0o700, exist_ok=True)
     take_ownership(settings)
     return stack("run", "--rm", "--no-deps", "-e", f"CIRCLES_DIR={os.path.join(data, 'circles')}", "suslik-connect",
                  "python3", "frontdesk/genesis.py", "login", *flags, check=False).returncode
+
+
+def stack_init():
+    """scripts/stack-init.py, for the rules it and this script share."""
+    spec = importlib.util.spec_from_file_location("stack_init", os.path.join(ROOT, "scripts", "stack-init.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SETUP_SERVICE, LOGIN_SERVICE = "circles-setup", "circles-login"
+SETUP_LAST_LOOK_S = 6          # the app asks every 2 s: it still sees how the login ended
+
+
+def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> int:
+    """The circles genesis on an experimental instance (stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml): the login
+    in the front desk's own image, and beside it, only while it runs, the small service that takes the app's bundle
+    from the gateway. Nothing is pulled or built: ship delivered the image. Only this instance's own circles
+    directories are made or handed over (never take_ownership: the notes may be the main instance's)."""
+    project = settings.get("COMPOSE_PROJECT_NAME", "")
+    login, setup = f"{project}-{LOGIN_SERVICE}", f"{project}-{SETUP_SERVICE}-1"
+    if out_of(["docker", "inspect", "-f", "{{.State.Running}}", login]) == "true":
+        raise Stop("a set-up of circles is already open in another terminal: finish it there, or stop it with Ctrl-C")
+    if run([sys.executable, os.path.join(ROOT, "scripts", "stack-init.py"), "--front-desk"], check=False).returncode:
+        raise Stop("circles may not run here (the reason is above)")
+
+    def interrupted(*_):
+        raise KeyboardInterrupt
+    before = {s: signal.signal(s, interrupted) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        quiet_remove(login)                                    # one a killed login left behind
+        if stack("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--wait", "--wait-timeout", "60", SETUP_SERVICE,
+                 check=False).returncode:
+            raise Stop(f"{SETUP_SERVICE} did not start, so the app could not reach this login. Its image is the front "
+                       "desk's, which the deploy brings: deploy this release first (scripts/experimental.py ship)")
+        rc = stack("run", "--rm", "--no-deps", "--pull", "never", "--name", login, LOGIN_SERVICE, "genesis.py", "login", *flags,
+                   check=False).returncode
+        time.sleep(SETUP_LAST_LOOK_S)
+        return rc
+    finally:
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)                   # a second Ctrl-C must not leave the service running
+        quiet_remove(login, setup)
+        for s, h in {**before, signal.SIGINT: signal.default_int_handler}.items():
+            signal.signal(s, h)
+
+
+def quiet_remove(*containers: str) -> None:
+    subprocess.run(["docker", "rm", "-f", *containers], capture_output=True, text=True, check=False)
 
 
 def module_login(name: str, settings: dict[str, str]) -> int:
