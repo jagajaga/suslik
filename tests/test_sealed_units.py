@@ -65,7 +65,9 @@ def notes(tmp_path):
 
 
 def unit(path, n, text):
-    return {u.n: u for u in R.note_units(path, text)}[n]
+    got = [u for u in R.note_units(path, text) if u.n == n]
+    assert len(got) == 1, f"{path} has no unit {n}"
+    return got[0]
 
 
 def stored_key(path, n, text):
@@ -669,9 +671,9 @@ def test_contour_seal_seals_the_units_of_a_separate_contour(setup, notes):  # no
     assert stats["sealed"] == 5 and stats["checked"] == 5
     rows = S.Reader(os.path.join(cdir, "sealed")).rows()
     key = stored_key(CHAT_PATH, 1, CHAT)
+    assert [k for k in rows if k[0] == "unit"] == [("unit", key)]
     assert rows[("unit", key)]["sha256"] == R.text_sha(us[1].text)
     assert rows[("unit", key)]["state"] == "sealed"                   # never deleted: the vault is not changed
-    assert [k for k in rows if k[0] == "unit"] == [("unit", key)]
     raw = open(os.path.join(cdir, "sealed", "sealed.db"), "rb").read()
     assert b"vexlorn" not in raw
     opened = setup["export"].open([(S.ref("unit", key), rows[("unit", key)]["envelope"])])
