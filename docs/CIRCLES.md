@@ -1018,8 +1018,9 @@ is missing, and never makes keys.)
    - a **recovery approver key**.
 
    From the code, Argon2id (m = 256 MiB, t = 3) derives an X-Wing recovery key pair and a symmetric key. The app
-   encrypts the recovery approver key, the audit key and the pins (the genesis bundle's fingerprint) under that
-   symmetric key, as an authenticated blob.
+   encrypts the recovery approver key, the audit key and the pins under that symmetric key, as an authenticated blob.
+   The pins are a hash of the genesis (without the blob's own hash and the HMAC), the component keys, and the
+   recovery key in force.
 4. **The bundle.** The app sends the **genesis bundle**: all public halves, the blob's hash and `ts`, under one
    `HMAC(secret, canonical bundle)`. It pins the component keys **from the QR**, never from a response.
 5. **Confirming.** The terminal shows one fingerprint over the whole bundle, and the app shows the same. The owner
