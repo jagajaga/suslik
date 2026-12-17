@@ -1363,6 +1363,7 @@ services:
       SUSLIK_PUBLIC_NAME: ${SUSLIK_PUBLIC_NAME:-}
       SUSLIK_FALLBACK_NAME: ${SUSLIK_FALLBACK_NAME:-}
       FEDERATION_PUBLIC_NAME: ${FEDERATION_PUBLIC_NAME:-}
+      ASKER_PUBLIC_NAME: ${ASKER_PUBLIC_NAME:-}          # only beside federation, the one client with any public host
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     working_dir: /app
@@ -1386,8 +1387,10 @@ services:
     # never on the egress network. Each setting becomes the --allow list of its client, split on spaces as desk-gate splits
     # DESK_PUSH_HOSTS (a comma stops both); `set -f`: a `*.` entry is never a shell glob. A client with no host is left
     # out (no notices: no push). This server's own public names become --refuse-name: their addresses, looked up again
-    # every few minutes, are refused to every client, and until each has first answered every CONNECT is.
-    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy api.anthropic.com; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; if [ -s /bearers/federation/bearer ]; then set -- "$$@" --bearer federation /bearers/federation/bearer --allow federation "*" --max-tunnels federation 64; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; for n in $$SUSLIK_PUBLIC_NAME $$SUSLIK_FALLBACK_NAME $$FEDERATION_PUBLIC_NAME; do set -- "$$@" --refuse-name "$$n"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    # every few minutes, are refused to every client, and until each has first answered every CONNECT is. The asker's
+    # name joins them only with federation's client: it alone may reach any public host, and without it a name that does
+    # not resolve yet never stops desk-llm-proxy.
+    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy api.anthropic.com; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; if [ -s /bearers/federation/bearer ]; then set -- "$$@" --bearer federation /bearers/federation/bearer --allow federation "*" --max-tunnels federation 64; if [ -n "$$ASKER_PUBLIC_NAME" ]; then set -- "$$@" --refuse-name "$$ASKER_PUBLIC_NAME"; fi; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; for n in $$SUSLIK_PUBLIC_NAME $$SUSLIK_FALLBACK_NAME $$FEDERATION_PUBLIC_NAME; do set -- "$$@" --refuse-name "$$n"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
     tmpfs:
       - /tmp:size=1m,mode=1777,noexec
     healthcheck:
