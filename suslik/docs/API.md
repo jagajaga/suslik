@@ -800,9 +800,12 @@ contours; delete makes **every** item that carried A unsorted until it is sorted
 delete never weakens an item; adding a contour sorts every item again. Before a description change, merge, split,
 delete or add the app shows `preview`'s `text` and `narrows`, and asks with `confirm`.
 
-**Locked away** (`separate_storage`, circles phase 5, the circles spec §11): the contour's items are sealed under a key
-of its own in the keyring and leave the main graph; only what holds a grant for it can read them. A merge keeps it if
-either contour had it, and a split's parts keep it. The apps show it as one more entry of `flags`, with its `help`.
+**Locked away** (`separate_storage`, circles phase 5, the circles spec §11): the contour's items are sealed under a
+key of its own in the keyring and leave the main graph; only what holds a grant for it can read them. A merge keeps it
+if either contour had it, and a split's parts keep it. The apps show it as one more entry of `flags`, with its `help`.
+It covers facts and conversations, not the vault's notes, and its `help` says so. It is in `flags` only where the
+instance runs the keyring (`SUSLIK_KEYRING=on`); elsewhere only on a contour that already has it (or got it from a
+merge with one), to turn it off, and turning it on is a 400.
 
 ### Task profiles: what the owner's assistant may read (circles phase 5)
 
