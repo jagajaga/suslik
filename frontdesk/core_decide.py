@@ -257,6 +257,11 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             (eff.get("flag") is None or flag_content(desk.fresh_flag(eff)) != flag_content(eff["flag"])):
         desk.draft_and_sign(ask_id)
         return res("changed", "changed")
+    # his own change (a Remember, a picked parse) can bring in days the card did not tell, and their flag with them: he
+    # has not seen its line, so nothing is written and nothing queued, as the senders would refuse it
+    if kind == "template" and eff.get("flag") is not None and eff["flag"]["obj"].get("flag") is True \
+            and sl.get("flagged") is not True:
+        return res("refused", "flagged")
     if v.askers.get(r["asker"]) is None or v.askers[r["asker"]].revoked:
         return res("refused", "recipient")
     if not group and latest_slot(desk, r["received_at"]) > env["ts"] + DECISION_VALID_MS:
