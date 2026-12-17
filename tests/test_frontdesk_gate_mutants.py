@@ -223,6 +223,9 @@ SLOT = "test_frontdesk_gate_slot.py"
 MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
     ("no second check at the slot", "gate.py", "                self._recheck(kind, item, ctx, now, v)",
      "                pass"),
+    ("a key removed on the direct path signs", "gate.py",
+     "        if not v.state.key_valid(key) or key in self.narrow_revoked_keys() or key in self.narrow_suspended_keys():",
+     "        if not v.state.key_valid(key) or key in self.narrow_suspended_keys():"),
     ("the slot never comes", "gate.py", "        self.release_due()\n        self.view() ", "        self.view() "),
     ("an answer shows before its slot let it go", "gate.py", "if delivered and deliver_at <= now and not held:",
      "if delivered and deliver_at <= now:"),
