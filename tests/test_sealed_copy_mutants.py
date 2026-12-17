@@ -21,6 +21,9 @@ import pytest
 SCRATCH_URI = os.environ.get("PEOPLE_GRAPH_TEST_BOLT")
 ROOT = Path(__file__).resolve().parent.parent
 COPY = ["graph-tools", "config", "scripts", "openclaw/skills", "tests/fixtures", "connectors"]
+# the last three: what test_experimental.py checks the asker's host block against
+COPY_FILES = ["pytest.ini", "docs/modules/circles.md", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
+              "stack/public/Caddyfile.tmpl"]
 COPIED = ("graph-tools/sealed_copy.py", "graph-tools/server.py", "graph-tools/profiles.py", "graph-tools/engine.py",
           "graph-tools/graphs_api.py", "scripts/experimental.py")   # what it breaks, for the planner (MUTANT_TARGETS)
 TESTS = ["conftest.py", "test_sealed_copy_routes.py", "test_sealed_copy.py", "test_experimental.py",
@@ -189,7 +192,9 @@ def run_copy(tmp_path: Path, mutate=None, only=None) -> dict:
     (tmp_path / "tests").mkdir(exist_ok=True)
     for t in TESTS:
         shutil.copy(ROOT / "tests" / t, tmp_path / "tests" / t)
-    shutil.copy(ROOT / "pytest.ini", tmp_path / "pytest.ini")
+    for f in COPY_FILES:
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / f, tmp_path / f)
     if mutate:
         mutate(tmp_path)
     for cache in tmp_path.rglob("__pycache__"):
