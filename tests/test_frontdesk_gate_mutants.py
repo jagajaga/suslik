@@ -503,13 +503,13 @@ def run_copy(tmp_path, tests=TESTS):
 UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, COUNT)
 # mutants per test, run side by side, each in its own copy and its own pytest process (as tests/frontdesk_mutants.py
 # runs the release path's): one after another, the whole list outgrew a CI shard's time. And dealt to PARTS files
-# (this one, test_frontdesk_gate_mutants_2.py, _3.py), whole files being what CI deals to its shards: side by side
-# in one file, the list still took 23 minutes on four CPUs, past a shard's 20
+# (this one, test_frontdesk_gate_mutants_2.py to _6.py), whole files being what CI deals to its shards: side by side
+# in one file, the list still took 23 minutes on four CPUs, past a shard's 20, and a third of it 19 on a busy box
 # Four per test, one round of four workers: each test stays well inside pytest.ini's per-test 300 s (eight, two rounds,
 # took over 300 s on a busy box)
 CHUNK = 4
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
-PARTS = 3
+PARTS = 6
 
 
 def part(i: int) -> list:
