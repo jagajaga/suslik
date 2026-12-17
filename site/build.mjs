@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-only
-// Builds the landing page into site/dist/: index.html (the look and the layout inline, no script) and
-// img/ (the app screenshots it shows, AVIF and WebP at 1x and 2x, with a PNG for a browser without either).
-// Serving it is copying the folder.
+// Builds the landing page into site/dist/: index.html (the look and the layout inline, no script),
+// img/ (the app screenshots it shows, AVIF and WebP at 1x and 2x, with a PNG for a browser without either) and
+// js/<hash>/ (its scripts, in a folder named after their contents).
+// Serving it is copying the folder over the last one, whose js/<hash>/ stays for pages already open or cached.
 //   node site/build.mjs [--out <dir>] [--setup-url <url>]
 // --setup-url: where "Start the setup" leads, for a site that serves the setup page somewhere else.
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -86,12 +88,21 @@ function hub(list) {
     + '<div class="hub-core" aria-hidden="true"><strong>Suslik</strong><span>one memory</span></div></figure>';
 }
 
+// The page's scripts. The page and they change together (the page's colours, the aurora's palette), but a browser
+// caches each file on its own: one old and one new drew a black page. So the folder's name changes with them.
+const SCRIPTS = [
+  ...['aurora.js', 'motion.js', 'arch.js'].map((f) => [f, join(here, f)]),
+  ...readdirSync(COAURORA).map((f) => [`coaurora/${f}`, join(COAURORA, f)]),
+].sort(([a], [b]) => (a < b ? -1 : 1));
+export const JS = `js/${SCRIPTS.reduce((h, [name, file]) => h.update(`${name}\0`).update(readFileSync(file)), createHash('sha256')).digest('hex').slice(0, 12)}`;
+
 /** The page as a string. */
 export function build({ setupUrl = SETUP_URL } = {}) {
   if (!/^https:\/\/[a-z0-9.-]+(:\d+)?\/[^\s"'<>]*$/.test(setupUrl)) throw new Error(`--setup-url must be an https URL: ${setupUrl}`);
   const style = readFileSync(LOOK, 'utf8') + readFileSync(join(here, 'style.css'), 'utf8');
   const page = readFileSync(join(here, 'index.html'), 'utf8')
     .replace('{{STYLE}}', () => style)
+    .replaceAll('{{JS}}', () => JS)
     .replace(/\{\{HUB ([^}]+)\}\}/, (_, list) => hub(list))
     .replace('{{ARCH}}', () => svg() + stack() + LEGEND + details() + PANEL)
     .replaceAll('{{NEED_AI}}', () => NEED_AI)
@@ -110,9 +121,10 @@ export function write(out, opts = {}) {
   mkdirSync(join(out, 'img'), { recursive: true });
   const page = build(opts);
   writeFileSync(join(out, 'index.html'), page);
-  mkdirSync(join(out, 'js', 'coaurora'), { recursive: true });
-  for (const f of ['aurora.js', 'motion.js', 'arch.js']) copyFileSync(join(here, f), join(out, 'js', f));
-  for (const f of readdirSync(COAURORA)) copyFileSync(join(COAURORA, f), join(out, 'js', 'coaurora', f));
+  for (const [name, file] of SCRIPTS) {
+    mkdirSync(dirname(join(out, JS, name)), { recursive: true });
+    copyFileSync(file, join(out, JS, name));
+  }
   for (const f of usedImages(page)) {
     if (!existsSync(join(IMG, f))) throw new Error(`site/img/${f} is missing`);
     copyFileSync(join(IMG, f), join(out, 'img', f));

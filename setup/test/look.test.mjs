@@ -69,7 +69,7 @@ test('the guard catches each way of drifting', () => {
 });
 
 // The setup page draws the landing page's aurora: the same coaurora options, so the two light pages
-// are one look (look.css turns the dark aurora light for both).
+// are one look (coaurora turns it light for both, on <html class="light">).
 test('the setup page and the landing page draw the same aurora', () => {
   const opts = (src) => {
     const m = /aurora\(document\.body, \{([\s\S]*?)\}\);/.exec(src);

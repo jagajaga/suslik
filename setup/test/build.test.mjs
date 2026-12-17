@@ -264,7 +264,7 @@ test('coaurora is built with dither on', () => {
 test('vendored coaurora matches the pinned commit', () => {
   const dir = join(setupDir, 'vendor/coaurora');
   const [head, ...files] = readFileSync(join(dir, 'VERSION'), 'utf8').trim().split('\n');
-  assert.equal(head, '0.2.0 00ef89a76960b290e6731b3c0d5f379880467495');
+  assert.equal(head, '0.2.0 c69c17233eb4f53578277b51a27cfcdb0edf6bb0');
   assert.equal(files.length, 7);
   for (const line of files) {
     const [hash, path] = line.split(/\s+/);

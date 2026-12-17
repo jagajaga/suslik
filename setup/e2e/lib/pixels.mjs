@@ -6,7 +6,7 @@ import { crc32, deflateSync, inflateSync } from 'node:zlib';
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 // The page's floor colour: the light look's (look.css :root.light --backdrop, and coaurora's dark floor
-// turned light by html.liquid.light body > canvas), measured on the page: the commonest colour of the bare
+// turned light by its `light` option), measured on the page: the commonest colour of the bare
 // background, 246..249 in each channel.
 export const FLOOR = [247, 249, 247];
 
@@ -135,6 +135,32 @@ export function medianFlatRun(rgba, width, height, region, along = 'rows') {
 export function meanFlatRun(rgba, width, height, region, along = 'rows') {
   const runs = flatRuns(rgba, width, height, region, along);
   return runs.reduce((a, b) => a + b, 0) / runs.length;
+}
+
+/** How stepped the slow gradients of one channel (0 red, 1 green, 2 blue) are, down the columns. The dither is
+ *  averaged away first (7x7 box), so steps it cannot hide, made before it or after it, are what is left: over each
+ *  48 px with a rise of 2 to 9 levels, the rises of its six 8 px parts are compared (their second differences, RMS).
+ *  A straight or evenly bent gradient gives nearly nothing, a staircase about its step. The mean, in levels. */
+export function stairs(rgba, width, height, channel) {
+  const R = 3, PART = 8, PARTS = 6, w = width + 1;
+  const sum = new Float64Array(w * (height + 1));
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    sum[(y + 1) * w + x + 1] = rgba[(y * width + x) * 4 + channel] + sum[y * w + x + 1] + sum[(y + 1) * w + x] - sum[y * w + x];
+  }
+  const n = (2 * R + 1) ** 2;
+  const at = (x, y) => (sum[(y + R + 1) * w + x + R + 1] - sum[(y - R) * w + x + R + 1] - sum[(y + R + 1) * w + x - R] + sum[(y - R) * w + x - R]) / n;
+  let total = 0, count = 0;
+  for (let x = R; x < width - R; x++) for (let y = R; y + PART * PARTS < height - R; y++) {
+    const m = Array.from({ length: PARTS + 1 }, (_, i) => at(x, y + i * PART));
+    const rise = Math.abs(m[PARTS] - m[0]);
+    if (rise <= 2 || rise >= 9) continue;
+    let e = 0;
+    for (let i = 0; i + 3 <= PARTS; i++) e += (m[i + 3] - 3 * m[i + 2] + 3 * m[i + 1] - m[i]) ** 2;
+    total += Math.sqrt(e / (PARTS - 2));
+    count++;
+  }
+  if (count < width * height / 100) throw new Error(`only ${count} px of slow gradient in ${width}x${height}: is a frame drawn?`);
+  return total / count;
 }
 
 const lumaOf = (rgba, width, height) => {
