@@ -9,7 +9,9 @@
 
 The changed files are those between the merge base with the base branch and the working tree (commits, staged and
 unstaged edits, new untracked files). The base is --base, else $CI_LOCAL_BASE, else $GITHUB_BASE_REF, else the base
-branch of this branch's open pull request (gh), else main; as origin/<base> when the remote has it.
+branch of this branch's open pull request (gh), else the branch it tracks when that is another branch, else the
+nearer of main and experimental (fewer commits from it to HEAD; main on a tie); as origin/<base> when the remote has
+it.
 
 What runs is chosen from the changed files with CI's own planner (scripts/ci-changes.py: which suites a pull request
 needs) and then narrowed to the tests that can see the change, with local tools only and never Docker:
@@ -95,6 +97,9 @@ def git(*args: str, root: str | None = None, check: bool = True) -> str:
     return r.stdout
 
 
+BASES = ("main", "experimental")    # the long-lived branches a branch is made from, the default first
+
+
 def pr_base() -> str:
     """The base branch of this branch's open pull request, or "" (no gh, no pull request, no network)."""
     if not shutil.which("gh"):
@@ -116,6 +121,19 @@ def resolve_base(explicit: str = "", root: str = ROOT, ask_github=pr_base) -> tu
     name = ask_github()
     if name:
         return _remote_ref(name, root), "the pull request's base"
+    # No pull request yet: the branch it was made from. That is its upstream when it tracks another branch (git
+    # checkout -b x origin/experimental), else whichever of the long-lived branches it has the fewest commits past.
+    up = git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", root=root, check=False).strip()
+    own = git("rev-parse", "--abbrev-ref", "HEAD", root=root, check=False).strip()
+    if up and up != "HEAD" and up.split("/", 1)[-1] != own:
+        return up, "the upstream branch"
+    ahead = {}
+    for long_lived in BASES:
+        ref = _remote_ref(long_lived, root)
+        if git("rev-parse", "--verify", "-q", ref + "^{commit}", root=root, check=False).strip():
+            ahead[ref] = int(git("rev-list", "--count", f"{ref}..HEAD", root=root, check=False).strip() or 1 << 30)
+    if ahead:       # a tie goes to the first: a branch from main stays on main after experimental merges main
+        return min(ahead, key=lambda ref: (ahead[ref], list(ahead).index(ref))), "the nearest of " + ", ".join(BASES)
     return _remote_ref("main", root), "default"
 
 
