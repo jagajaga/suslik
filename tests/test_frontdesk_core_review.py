@@ -2293,3 +2293,48 @@ def test_an_automatic_answers_summary_row_carries_the_owners_preview(kit):
     kit.cosign()
     (row,) = opened_summary(kit)["sent"]
     assert (row["ask"], row["body"], row["preview"]) == (a, card["body"]["text"], card["body"]["preview"])
+
+
+@pytest.mark.parametrize("what", ["an automatic switch", "Stop all", "a suspension"])
+@pytest.mark.parametrize("first", ["the narrowing", "the widening"])
+def test_the_second_of_two_changes_signed_at_one_version_is_stale(kit, what, first):
+    """The owner signs a widening that gets stuck, then the narrowing that takes it back, both at the version his log
+    shows. Whichever reaches desk-core first is taken. The other is 409 `stale` with the version to sign at, and
+    changes nothing; the narrowing signed again there is taken, so his last word can hold (PROTOCOL.md §4)."""
+    kit.setup_person()
+    stop = None
+    if what == "Stop all":                          # an older stop is on: the widening lifts that one
+        s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "stop.all", "stop", {"on": True})]))
+        assert s == 200, out
+        stop = out["applied"]["heads"]["release"]
+
+    def leaf(on):                                   # on: the widening
+        return {"an automatic switch": ("release", "auto_switch.set", f"auto:{kit.circle}:availability",
+                                        {"circle": kit.circle, "intent": "availability", "on": on}),
+                "Stop all": ("release", "lift.stop" if on else "stop.all", "stop",
+                             {"stop": stop} if on else {"on": True}),
+                "a suspension": ("askers", "asker.suspend", kit.asker, {"asker": kit.asker, "on": not on})}[what]
+
+    def post(signed):
+        if what == "an automatic switch":
+            return kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", signed)
+        return kit.call("POST", "/v1/circles/changes", signed)
+
+    def narrowed():
+        v = kit.desk.view()
+        return {"an automatic switch": not v.auto.get((kit.circle, "availability")), "Stop all": bool(v.stopped),
+                "a suspension": v.askers[kit.asker].suspended}[what]
+    widening = kit.signed([leaf(True)])
+    narrowing = kit.signed([leaf(False)])
+    order = [narrowing, widening] if first == "the narrowing" else [widening, narrowing]
+    s, out = post(order[0])
+    assert s == 200, out
+    n = kit.owner.state().seq(leaf(True)[0])
+    s, out = post(order[1])
+    assert (s, out["code"]) == (409, "stale"), out
+    assert kit.owner.state().seq(leaf(True)[0]) == n and narrowed() == (first == "the narrowing")
+    assert list(out["versions"].values()) == [kit.owner.state().versions[(leaf(True)[0], leaf(True)[2])]]
+    if first == "the widening":
+        s, out = post(kit.signed([leaf(False)]))
+        assert s == 200, out
+    assert narrowed()
