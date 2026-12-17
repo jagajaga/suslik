@@ -1486,6 +1486,7 @@ GET   /api/v1/circles-settings → {
   "delivery": "slots", "send_now_line": "<why answers can't be sent at once yet, one sentence>",
   "urgent": ["tc_…"],
   "wording": [{"lang": "en", "templates": {"<template id>": "<text>"}, "defaults": {"<template id>": "<text>"}}],
+                                             // every language there is a pack for; templates {}: he changed none
   "calendars": [{"id", "class": "mine" | "shared" | "not_mine" | null, "line"}],
   "segments": {"tz": "<IANA zone>" | null, "days": [{"weekday": 1, "morning": ["08:00", "13:00"], …}]},
   "trips": [{"id": "tr_…", "sha", "state": "confirmed" | "candidate", "line"}],

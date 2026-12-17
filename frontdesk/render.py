@@ -51,6 +51,11 @@ class RenderError(ValueError):
 
 
 @functools.lru_cache(maxsize=32)
+def languages() -> list[str]:
+    """The languages there is a pack for, in order."""
+    return sorted(n[:-5] for n in os.listdir(os.path.join(HERE, "lang")) if re.fullmatch(r"[a-z]{2,3}\.json", n))
+
+
 def pack(lang: str) -> dict:
     if not isinstance(lang, str) or not re.fullmatch(r"[a-z]{2,3}", lang):
         raise RenderError("no language pack")

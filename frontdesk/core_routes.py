@@ -548,7 +548,8 @@ def owner_router(desk: Desk) -> Router:
             "owner_name": {"value": v.owner_name}, "digest": v.settings.get("digest") or {"times": ["09:00", "19:00"]},
             "quiet": v.settings.get("quiet"), "delivery": "slots",       # the only one there is: a stored value is ignored
             "send_now_line": w["delivery.nowUnavailable"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
-            "wording": [{"lang": k, "templates": t, "defaults": dict(RN.pack(k)["t"])} for k, t in v.wording.items()],
+            "wording": [{"lang": k, "templates": v.wording.get(k) or {}, "defaults": dict(RN.pack(k)["t"])}
+                        for k in RN.languages()],
             "calendars": [{"id": k, "class": c, "line": w[f"calendar.{c}" if c else "isThisYourCalendar"]}
                           for k, c in v.calendars.items()],
             "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
