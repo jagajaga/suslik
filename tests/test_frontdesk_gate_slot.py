@@ -288,6 +288,27 @@ def test_no_answer_shows_after_its_ask_closed(tmp_path):
         {"type": "refused", "ask": ask2, "code": "gate_closed"}]
 
 
+def test_an_undo_that_meets_the_slot_waits_for_it_and_one_thing_is_said(tmp_path):
+    """The undo arrives while the slot's check runs: the answer goes, or is taken back, and desk-core never hears
+    both."""
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    signed = w.narrow("asks.undo", {"ask": ask_id}, obj=f"undo:{ask_id}")
+    undo = threading.Thread(target=w.gate.narrow, args=(signed,))
+
+    def during(item, state, ledger, now):
+        undo.start()
+        undo.join(0.5)                  # held by the slot's lock until this check and its release have ended
+        return {"ok": True}
+    w.gate.sender = during
+    w.clock.t = deliver_at
+    w.gate.release_due()
+    undo.join(10)
+    w.gate.push_inbound()
+    said = [i["type"] for i in w.core.got if i.get("type") in ("sent", "undone")]
+    assert said == ["sent"] and _page(w, sess, ask_id)["state"] == "answered"
+
+
 def test_two_clocks_at_one_slot_take_an_answer_back_once(tmp_path):
     """Each slot is checked once even when two ticks meet (a worker and a restart's first tick): one notice."""
     w = World(tmp_path)

@@ -1036,10 +1036,10 @@ class Gate:
 
     def narrowings(self, op: str | None = None) -> list[dict]:
         lifted = self.view().lifted
-        rows = self.store.q("SELECT hash, op, body, ts, at, effective FROM narrow" + (" WHERE op=?" if op else ""),
-                            (op,) if op else ())
-        return [{"hash": h, "op": o, "body": json.loads(b), "ts": ts, "at": at, "effective": e}
-                for h, o, b, ts, at, e in rows if h not in lifted]
+        rows = self.store.q("SELECT hash, op, body, page, ts, at, effective FROM narrow"
+                            + (" WHERE op=?" if op else ""), (op,) if op else ())
+        return [{"hash": h, "op": o, "body": json.loads(b), "heads_approvers": json.loads(p).get("heads_approvers"),
+                 "ts": ts, "at": at, "effective": e} for h, o, b, p, ts, at, e in rows if h not in lifted]
 
     def narrow_revoked_keys(self) -> set:
         """Approver keys revoked at once on the narrowing path."""
@@ -1047,9 +1047,19 @@ class Gate:
 
     def narrow_suspended_keys(self) -> set:
         """Approver keys whose revocation on the narrowing path waits (a recovery-key revocation of a seasoned device,
-        chains.approver_rule): suspended, so they sign nothing that leaves, until the chain revokes them, or a
-        lift.stop lifts it."""
-        return {n["body"].get("key") for n in self.narrowings("approver.revoke") if n["effective"] is not None}
+        chains.approver_rule): suspended, so they sign nothing that leaves, until the chain revokes them, cancels the
+        revocation, or a lift.stop lifts it. The cancel lifts every copy signed before it, by the approvers head each
+        names: desk-core may refuse one the app had already posted here, which then signs another, so this path can
+        hold one the chain never had. A revocation signed with the cancel in sight suspends again."""
+        st = self.view().state
+        return {n["body"].get("key") for n in self.narrowings("approver.revoke") if n["effective"] is not None
+                and not self._cancelled(n, st)}
+
+    @staticmethod
+    def _cancelled(n: dict, st) -> bool:
+        at = st.positions["approvers"].get(n["heads_approvers"]) if st is not None else None
+        return at is not None and any(r["target"] == n["body"].get("key") and r["cancelled"] is not None
+                                      and r["cancelled"] > at for r in st.pending_revocations)
 
     def narrowed_out(self, asker: str, cred: str, registered: float | None = None) -> bool:
         """A revoke on the direct path holds until the chain says otherwise. One of the whole asker ends when the owner

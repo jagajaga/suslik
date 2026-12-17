@@ -851,6 +851,65 @@ def test_an_undo_is_done_only_when_desk_gate_says_so(kit, says, state, ask):
     assert s == (422 if state == "sent" else 200), out
 
 
+@pytest.mark.parametrize("says", [{"type": "undone"}, {"type": "refused", "code": "gate_undone"},
+                                  {"type": "refused", "code": "undone"}], ids=["undone", "gate_undone", "senders_undone"])
+def test_an_undo_desk_gate_had_first_takes_the_answer_back_here_too(kit, says):
+    """The app posts an undo on the direct path as well, and that one may be first: nothing is sent again, and the
+    app's own post to desk-core is still taken (the chain needs the record)."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    assert _gate_says(kit, a, **says) == "undone"
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "undone"
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and len(answers(kit, a)) <= 1
+    assert not kit.desk.db.q("SELECT 1 FROM events WHERE kind='changed'")
+    s, out = _undo(kit, a)
+    assert (s, out["decided"]["state"]) == (200, "undone") and kit.owner.state().records["release"][-1].op == "asks.undo"
+
+
+def test_the_released_log_and_the_decision_take_the_time_desk_gate_drew(kit):
+    """Also for one being taken back (he may read when it would have gone), never for one that has gone."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+
+    def times():
+        return (kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", a)["slot_at"],
+                kit.desk.db.one("SELECT sent_at FROM released WHERE ask_id=?", a)["sent_at"])
+    at = kit.slot_drawn(a)
+    assert times() == (at, at)
+    _undo(kit, a)
+    at = kit.slot_drawn(a, after_ms=40 * 60_000)
+    assert times() == (at, at)
+    assert _gate_says(kit, a, type="sent") == "sent"
+    assert _gate_says(kit, a, type="slot", slot_at=at + 1) == "unknown" and times()[0] == at
+
+
+def test_an_answer_queued_again_has_no_time_until_desk_gate_draws_one(kit):
+    """The time of the copy that did not leave is no one's: a re-issue and a lifted suspension start without one."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+
+    def slot():
+        d = kit.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", a)
+        return d["state"], d["slot_at"]
+    kit.slot_drawn(a)
+    assert _gate_says(kit, a, type="refused", code="stale") == "reissued" and slot() == ("queued", None)
+    kit.slot_drawn(a)
+    _suspend(kit, True)
+    assert _gate_says(kit, a, type="refused", code="asker_suspended") == "held" and slot()[0] == "suspended"
+    _suspend(kit, False)
+    assert slot() == ("queued", None)
+
+
+def test_revoking_the_asker_ends_an_undo_still_waiting_for_desk_gate(kit):
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    _undo(kit, a)
+    s, out = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker})]))
+    assert s == 200, out
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "closed"
+
+
 def test_an_undo_of_an_answer_held_for_a_suspended_asker_is_done_at_once(kit):
     """The senders refused and desk-core holds it: desk-gate has nothing to take back, so nothing to say."""
     a = ready_ask(kit)
