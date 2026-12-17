@@ -1128,6 +1128,7 @@ def test_desk_core_judges_an_approvers_change_again_at_its_clock_where_it_append
     (rev,) = kit.call("GET", "/v1/approvers")[1]["revocations"]
     kit.clock.t = rev["effective_at"] - 5000
     signed = kit.signed([("approvers", "recovery.cancel", "recovery", {"seq": rev["seq"]})])
+    signed.pop("wraps")                         # it goes beside the envelope; the route takes it out
     checked = kit.desk.verify_envelope(signed, frozenset({"recovery.cancel"}))
     kit.clock.t = rev["effective_at"]
     with pytest.raises(HttpError) as e:
