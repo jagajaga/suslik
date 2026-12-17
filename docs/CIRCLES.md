@@ -1215,11 +1215,14 @@ calendar-horizon) have network access, so a parser bug there would matter more.
     the log therefore stops releases, instead of being silently ignored.
   - **Ordering.** Narrowings are sticky. A narrowing on the direct path is undone only by an in-chain record that
     names it by hash ("lift stop {hash}"). When two records conflict, the narrower state wins.
-  - **A removed device can undo nothing.** From the moment desk-gate or federation holds an `approver.revoke` on the
-    direct path, nothing that device signs counts there: no lift of its own removal or of any stop, no new device,
-    invite or widening, and no switch to automatic answers. If the chain shows a record it signed after the removal was
-    received, every answer is held until the removal itself is in the chain. Removing an old device that signs nothing
-    more holds nothing.
+  - **A removed device can undo nothing.** Once desk-gate or federation holds an `approver.revoke` from the direct
+    path, a lift signed by that device is refused there. If the chain shows any other record it signed that the reader
+    had not accepted before the removal arrived (a new device, an invite, a widening, automatic answers on), every
+    answer is held until the removal itself is in the chain. Nothing is voided: what the device signed before its
+    removal arrived stays valid, and removing an old device that signs nothing more holds nothing.
+  - **Open, before the main channel:** a compromised desk-core could keep a removal back, record a device the thief
+    adds, and only then record the removal. That added device would stay valid. The chain rules, the Rust reader and
+    both apps have to refuse it.
 
 **Cards are signed by desk-core**, and the app verifies each card, refusing one that fails. The app renders the meaning
 of a choice itself, from structured fields:
