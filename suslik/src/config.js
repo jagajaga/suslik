@@ -115,8 +115,9 @@ export function loadConfig (env = process.env) {
     },
     /** New threads (src/new-thread.js): the naming model's digest calls per day. */
     newThread: { perDay: Number(env.SUSLIK_NEW_THREAD_PER_DAY ?? 60) },
-    /** graph-tools' JSON graph routes (src/graphs.js) on the bot's compose network; empty = Graphs off. */
-    graphTools: { url: env.GRAPH_TOOLS_URL || '' },
+    /** graph-tools' JSON graph routes (src/graphs.js) on the bot's compose network; empty = Graphs off. readOnlyCopy: it
+     *  serves the experimental instance's read-only copy of the main graph (GRAPH_READ_ONLY_COPY=1): nothing cached. */
+    graphTools: { url: env.GRAPH_TOOLS_URL || '', readOnlyCopy: env.GRAPH_READ_ONLY_COPY === '1' },
     /** Circles (src/contours.js): the circles directory (empty = off: the routes answer 404) and graph-tools's bearer. */
     circles: { dir: env.SUSLIK_CIRCLES_DIR || '', bearerFile: env.SUSLIK_CIRCLES_BEARER_FILE || '' },
     /** Circles phases 2 and 3 (src/circles-proxy.js): desk-core on `desk` (empty = off: the routes answer 404) and the

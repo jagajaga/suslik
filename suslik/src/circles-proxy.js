@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Circles (phases 2 and 3): the owner's routes for asks, approval, circles and askers, passed to desk-core
+// Circles (phases 2 to 4): the owner's routes for asks, approval, circles, askers and connected Susliks, passed to desk-core
 // (frontdesk/core_routes.py) literally: /api/v1/<route> → <SUSLIK_DESK_URL>/v1/<route>, request and response bodies
 // unchanged (docs/API.md "Circles: asks, approval, circles, askers"; the circles design, jagajaga/suslik#94, §8.1,
 // §14.1). Owner only, behind the device token (requireDevice on the `api` scope): the assistant holds the bot-listener
@@ -58,6 +58,21 @@ export const CIRCLES_ROUTES = [
   ['get', '/api/v1/circles-settings'],
   ['post', '/api/v1/circles/changes', 256 * 1024],
   ['get', '/api/v1/logs'],
+  // Phase 4, Suslik to Suslik: desk-core's peers module (frontdesk/peers.py), which talks to federation
+  ['post', '/api/v1/peers/invites'],
+  ['post', '/api/v1/peers/accept'],
+  ['get', '/api/v1/peers'],
+  ['get', '/api/v1/peers/cards'],
+  ['post', '/api/v1/peers/cards/:id/dismiss'],
+  ['post', '/api/v1/peers/rejoin'],
+  ['post', '/api/v1/peers/rejoin/accept'],
+  ['post', '/api/v1/peers/revocation'],
+  ['get', '/api/v1/peers/:fp/safety'],
+  ['post', '/api/v1/peers/:fp/verify'],
+  ['post', '/api/v1/peers/:fp/bind'],
+  ['post', '/api/v1/peers/:fp/asks'],
+  ['delete', '/api/v1/peers/:fp'],
+  ['get', '/api/v1/asks/outgoing'],
 ];
 
 const PASS_HEADERS = ['x-approver-key'];

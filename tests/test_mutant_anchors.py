@@ -9,9 +9,10 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 FILES = sorted(p.stem for p in (ROOT / "tests").glob("test_*mutant*.py") if p.stem != "test_mutant_anchors")
 # what it reads, for the planner (scripts/ci-changes.py MUTANT_TARGETS): every harness's sources, in place
-COPIED = ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "tests/extension_guards.py")
+COPIED = ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/", "scripts/experimental.py",
+          "tests/extension_guards.py")
 # where a mutant file's paths start; desk-egress names no file: its mutants are all in the proxy
-ROOTS = {"test_contours_mutants": ROOT / "graph-tools", "test_keyring_mutants": ROOT,
+ROOTS = {"test_contours_mutants": ROOT / "graph-tools", "test_keyring_mutants": ROOT, "test_sealed_copy_mutants": ROOT,
          "test_extension_shrink_mutants": ROOT}
 FIXED = {"test_desk_egress_mutants": ROOT / "stack" / "cxegress" / "proxy.py"}
 
@@ -22,7 +23,9 @@ def anchors(mod: str):
         if mod in FIXED:
             yield t[0], FIXED[mod], t[1]
         else:
-            yield t[0], ROOTS.get(mod, ROOT / "frontdesk") / t[1], t[2]
+            # a mutant of several changes (test_sealed_copy_mutants: no replacement, a list of (text, replacement))
+            for text in ([old for old, _ in t[2]] if isinstance(t[2], list) else [t[2]]):
+                yield t[0], ROOTS.get(mod, ROOT / "frontdesk") / t[1], text
 
 
 @pytest.mark.parametrize("mod", FILES)

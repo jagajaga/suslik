@@ -1417,6 +1417,56 @@ features:
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
+  - id: peers.pair
+    title: "Settings ▸ Connected Susliks: connect a Suslik (this owner's invite as a QR and a link; theirs scanned, pasted or opened from suslik://peer), whose Suslik it is, and federation's cards"
+    android: done
+    mac: done
+    ios: done
+    gateway: "POST /api/v1/peers/invites, POST /api/v1/peers/accept, GET /api/v1/peers, POST /api/v1/peers/:fp/bind, GET /api/v1/peers/cards, POST /api/v1/peers/cards/:id/dismiss"
+    notes: "circles phase 4, Suslik to Suslik (docs/CIRCLES.md §10.4, §14.1, §15); without federation every route answers 404 and the apps show no entry"
+  - id: peers.verify
+    title: "A connected Suslik's safety number, worked out on the device, its QR, and Matches"
+    android: done
+    mac: done
+    ios: done
+    gateway: "GET /api/v1/peers/:fp/safety, POST /api/v1/peers/:fp/verify"
+    notes: "circles phase 4, Suslik to Suslik (docs/CIRCLES.md §10.4, §14.1, §15); without federation every route answers 404 and the apps show no entry"
+  - id: peers.ask
+    title: "Ask their Suslik, from a connected Suslik's page and from the person's page"
+    android: done
+    mac: done
+    ios: done
+    gateway: "POST /api/v1/peers/:fp/asks"
+    notes: "circles phase 4, Suslik to Suslik (docs/CIRCLES.md §10.4, §14.1, §15); without federation every route answers 404 and the apps show no entry"
+  - id: peers.remove
+    title: "Remove a connected Suslik, and optionally block it"
+    android: done
+    mac: done
+    ios: done
+    gateway: "DELETE /api/v1/peers/:fp"
+    notes: "circles phase 4, Suslik to Suslik (docs/CIRCLES.md §10.4, §14.1, §15); without federation every route answers 404 and the apps show no entry"
+  - id: peers.rejoin
+    title: "After a restore: rejoin the connected Susliks, and accept a restored Suslik's rejoin"
+    android: done
+    mac: done
+    ios: done
+    gateway: "POST /api/v1/peers/rejoin, POST /api/v1/peers/rejoin/accept"
+    notes: "circles phase 4, Suslik to Suslik (docs/CIRCLES.md §10.4, §14.1, §15); without federation every route answers 404 and the apps show no entry"
+  - id: peers.revoke
+    title: "The pre-signed revocation: kept on the device, sent straight to every connected Suslik if the server is taken over"
+    android: done
+    mac: done
+    ios: done
+    gateway: "POST /api/v1/peers/revocation"
+    direct: "POST federation:/notice"
+    notes: "circles phase 4, Suslik to Suslik (docs/CIRCLES.md §10.4, §14.1, §15); without federation every route answers 404 and the apps show no entry"
+  - id: asks.outgoing
+    title: "Asks ▸ Asked by me: questions to other people's Susliks and their answers"
+    android: done
+    mac: done
+    ios: done
+    gateway: "GET /api/v1/asks/outgoing"
+    notes: "circles phase 4, Suslik to Suslik (docs/CIRCLES.md §10.4, §14.1, §15); without federation every route answers 404 and the apps show no entry"
   - id: notify.push
     title: "Notifications for new replies"
     android: done

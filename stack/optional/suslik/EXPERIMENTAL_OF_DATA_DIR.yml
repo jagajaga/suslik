@@ -26,8 +26,10 @@ x-circles: &circles
 services:
   # The main instance's graph, loaded from its newest snapshot: the snapshot directory is mounted read-only, and
   # this Memgraph writes no durability file at all (no write-ahead log, no periodic snapshot, none on exit), so its
-  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes are
-  # rebuilt in its own data directory.
+  # changes live in memory until the next start (scripts/experimental.py refresh-graph). Its text indexes are rebuilt
+  # at each start in its own data directory, from the snapshot alone: refresh-graph deletes them before every load
+  # and after a failed one, and nothing backs this instance up. An index keeps a deleted text in its files until it
+  # merges them, so they may hold what the pass deleted: never more than the main snapshot beside them holds.
   memgraph:
     command:
       - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-4608}
@@ -51,6 +53,10 @@ services:
     cpus: 2
 
   graph-tools:
+    environment:
+      # The copy's gate (graph-tools/sealed_copy.py): nothing is read from this graph until a pass has deleted the
+      # sealed items from it (in memory) and marked it, after every load (scripts/experimental.py refresh-graph).
+      GRAPH_READ_ONLY_COPY: "1"
     volumes:
       - ${EXPERIMENTAL_OF_DATA_DIR:?}/home/.local/state/suslik/roster:/roster:ro
       - ${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry:/people-db:ro
@@ -67,6 +73,8 @@ services:
       # the experimental apps' builds only (suslik/src/app-releases.js)
       SUSLIK_APP_CHANNEL: experimental
       SUSLIK_TELEGRAM_MIRROR: "0"
+      # graph-tools serves a read-only copy: no memory view is cached or kept on disk here (suslik/src/graphs.js)
+      GRAPH_READ_ONLY_COPY: "1"
     ports:
       - "127.0.0.1:${EXPERIMENTAL_GATEWAY_PORT:?}:8000"
     memswap_limit: 512m
@@ -78,8 +86,9 @@ services:
   keyring:
     oom_score_adj: 1000
 
-  # contour-seal (scripts/experimental.py seal): copy and check only. The graph here is the main instance's snapshot,
-  # read-only: nothing is ever deleted or re-encrypted in it, and graph-tools masks the sealed items instead.
+  # contour-seal (scripts/experimental.py seal, and --prune after each load): seals and checks, and never --delete.
+  # The graph here is the main instance's snapshot, in this Memgraph's memory only: each pass then deletes every sealed
+  # item from that copy (graph-tools/sealed_copy.py), so it answers as the main instance does.
   contour-seal:
     environment:
       GRAPH_READ_ONLY_COPY: "1"

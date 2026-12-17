@@ -301,9 +301,15 @@ MUTANT_TARGETS = {
         "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_peers.py", "tests/test_frontdesk_core_review.py",
         "tests/test_frontdesk_entrypoints.py", "tests/test_frontdesk_approver_rules.py",
         "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py"),
+    # the read-only copy's pass, gate and refresh: the files its mutants break, and the tests each mutant runs
+    "tests/test_sealed_copy_mutant*.py": (
+        "graph-tools/sealed_copy.py", "graph-tools/server.py", "graph-tools/profiles.py", "graph-tools/engine.py",
+        "graph-tools/graphs_api.py", "scripts/experimental.py", "tests/conftest.py",
+        "tests/test_sealed_copy_mutants.py", "tests/test_sealed_copy_routes.py", "tests/test_sealed_copy.py",
+        "tests/test_experimental.py", "tests/test_graphtools_graphs_api.py", "tests/test_graphtools_network.py"),
     # not a harness: every mutant's text, read in place where each harness copies it from
     "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/",
-                                     "tests/extension_guards.py"),
+                                     "scripts/experimental.py", "tests/extension_guards.py"),
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier

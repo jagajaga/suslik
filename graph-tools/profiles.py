@@ -227,6 +227,9 @@ def sealed_lines(terms, profile: Profile, view: View, keyring=None, limit: int =
 
 # ── the tools ────────────────────────────────────────────────────────────────────────────────────────────────────
 FILTER, DENY, VERIFY = "filter", "deny", "verify"
+# server.py on a read-only copy: sealed_copy.Gate.check, raising while the copy may not be read
+copy_gate = None
+COPY_REFUSAL = "Your memory is being prepared after its nightly reload. Try again in a few minutes."
 REFUSAL = ("This tool is not available in this task: Suslik limits what your memory tools show while a task reads "
            "outside content (mail, web pages, forwarded messages). The owner can widen it in Settings.")
 
@@ -239,8 +242,28 @@ def guard(name: str, mode: str, view_factory=View, take_fn=None, fallback=None):
         sig = inspect.signature(fn)
         returns_dict = sig.return_annotation in (dict, "dict")
 
+        def not_ready(why):
+            print(f"profiles: {name}: the copy is not ready ({why})", file=sys.stderr)
+            return {"ok": False, "error": COPY_REFUSAL} if returns_dict else COPY_REFUSAL
+
         @functools.wraps(fn)
         def wrapper(*a, **kw):
+            if copy_gate is None:
+                return served(*a, **kw)
+            try:
+                before = copy_gate()
+            except Exception as e:  # noqa: BLE001 - not clean, or cannot tell: nothing is read
+                return not_ready(type(e).__name__)
+            out = served(*a, **kw)
+            try:
+                after = copy_gate()
+            except Exception as e:  # noqa: BLE001 - the copy changed under the call: what it read may be stale
+                return not_ready(type(e).__name__)
+            if after != before:                          # a pass while it read: parts may be from the graph before
+                return not_ready("a pass ran during the call")
+            return out
+
+        def served(*a, **kw):
             args = dict(sig.bind(*a, **kw).arguments)
             view = view_factory()
             if enforced():

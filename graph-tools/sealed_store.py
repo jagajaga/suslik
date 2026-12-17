@@ -8,7 +8,7 @@ text in clear (as `labels/labels.db` already has them), and its content, embeddi
 envelope (keyring/krstore.py), wrapped by the key of every separate contour it carries. Nothing here holds a key.
 
     state  sealed    copied and checked; still in the main graph (or, on an instance whose graph is a read-only copy,
-                     masked there by graph-tools instead of deleted)
+                     deleted from that copy in memory by every pass of sealed_copy.py, never from its files)
            deleted   also deleted from the main graph (the step that is not reversible)
 """
 from __future__ import annotations
@@ -88,11 +88,16 @@ class Reader:
         self._key, self._rows = None, {}
         self._lock = threading.Lock()
 
-    def rows(self) -> dict:
+    def rows(self, strict: bool = False) -> dict:
+        """strict (sealed_copy.py): only a store that is not there yet reads as empty; any other failure raises."""
         path = path_of(self.dir) if self.dir else ""
         try:
             st = os.stat(path)
+        except FileNotFoundError:
+            return {}
         except OSError:
+            if strict:
+                raise
             return {}
         key = (st.st_ino, st.st_mtime_ns, st.st_size)
         with self._lock:
