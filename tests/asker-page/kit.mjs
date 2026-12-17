@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -48,10 +49,24 @@ export async function startStand(env = {}) {
   return { p, port, fragment, base, control, log: () => err };
 }
 
+// Requests a page lost (net::ERR_NETWORK_CHANGED where the machine's network interfaces come and go, say) and what it
+// threw, printed when its test fails: a screen that never came says nothing by itself.
+const lost = [];
+const watch = (page) => {
+  const note = (what) => lost.push(`${new Date().toISOString()} ${what}`);
+  page.on("requestfailed", (r) => note(`${r.method()} ${r.url()}: ${r.failure()?.errorText}`));
+  page.on("pageerror", (e) => note(`page error: ${e.message}`));
+};
+afterEach((t) => {
+  const all = lost.splice(0);
+  if (!t.passed && all.length) console.log(`lost while "${t.name}" ran:\n  ${all.join("\n  ")}`);
+});
+
 export async function pageWithAuthenticator(browser, width, locale = "en-GB") {
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 2,
                                           locale, timezoneId: "Europe/Lisbon" });
   const page = await ctx.newPage();
+  watch(page);
   const cdp = await ctx.newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {

@@ -288,7 +288,13 @@ def owner_router(desk: Desk) -> Router:
     add("POST", "/v1/asks/decisions", decisions)
     add("POST", "/v1/asks/dismiss", lambda q: (200, {"dismissed": D.dismiss(desk, _body(q).get("asks")),
                                                      "words": words(_lang(desk))}))
-    add("POST", "/v1/asks/:id/undo", lambda q: (200, {"applied": D.undo(desk, q["params"]["id"], _body(q))}))
+
+    def undo(req):
+        a = req["params"]["id"]
+        applied = D.undo(desk, a, _body(req))
+        d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", a)
+        return 200, {"applied": applied, "ask": a, "decided": _decided(words(_lang(desk)), d)}
+    add("POST", "/v1/asks/:id/undo", undo)
     add("POST", "/v1/asks/:id/release-hold",
         lambda q: (200, {**D.release_hold(desk, q["params"]["id"], _body(q)), "words": words(_lang(desk))}))
 
@@ -476,7 +482,7 @@ def owner_router(desk: Desk) -> Router:
         for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state IN ('open', 'new', 'decided')",
                            req["params"]["id"]):
             desk.db.x("UPDATE asks SET state='closed' WHERE id=?", x["id"])
-            desk.db.x("UPDATE decisions SET state='closed' WHERE ask=? AND state='queued'", x["id"])
+            desk.db.x("UPDATE decisions SET state='closed' WHERE ask=? AND state IN ('queued', 'undoing')", x["id"])
             desk.drop_open(x["id"])
         return 200, {"applied": out}
     add("DELETE", "/v1/askers/:id", revoke)
@@ -716,18 +722,20 @@ def _waits_line(w: dict, waits: list) -> str | None:
     return w["decided.queued.waits"].replace("{reader}", w[f"reader.{waits[0]}"]) if waits else None
 
 
-def _decided(w: dict, d, held_by: list) -> dict | None:
+def _decided(w: dict, d, held_by: tuple | list = ()) -> dict | None:
     """An ask's decision for the Asks list: its state, slot and line; a refused one (a peer answer that will not go)
     with the reason it was given. A queued one's {time} is its slot_at, which the app fills; without one the line has
-    no {time}. While desk-gate takes nothing (its marks are missing), a queued one names it in `waits_for`."""
+    no {time}. One that waits for desk-gate (its marks are missing), or for a reader to take in the owner's last change,
+    names it: `waits_for`, the components."""
     if d is None:
         return None
-    waits = [r for r in held_by if r == "desk-gate"] if d["state"] == "queued" else []
     line = w.get(f"decided.{d['state']}", "")
     if d["state"] == "queued" and d["slot_at"] is None:
         line = w["decided.queued.untimed"]
+    payload = json.loads(d["payload"] or "{}")
+    waits = ([r for r in held_by if r == "desk-gate"] or payload.get("waits") or []) if d["state"] == "queued" else []
     if d["state"] == "refused":
-        code = json.loads(d["payload"] or "{}").get("refused")
+        code = payload.get("refused")
         line = line.replace("{reason}", w.get(f"peer.refused.{code}") or w.get("peer.refused.other", ""))
     return {"state": d["state"], "slot_at": d["slot_at"], "line": _waits_line(w, waits) or line,
             **({"waits_for": waits} if waits else {})}

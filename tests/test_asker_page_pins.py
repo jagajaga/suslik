@@ -9,6 +9,7 @@ every language, each text byte for byte. The service worker's notice (sw.js) is 
 `asker.notify_body` from the same file, in every language."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,8 @@ import sys
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PINNED = ("style.css", "lib.js", "words.js", "app.js")
+PINNED = ("boot.js", "style.css", "lib.js", "words.js", "app.js")
+SERVED = {"index.html", "sw.js", *PINNED}                # every file of the page the edge may answer with, by name
 
 
 def _copy(tmp_path):
@@ -220,3 +222,48 @@ def test_the_check_itself_can_fail(tmp_path):
     lib = root / "stack" / "public" / "asker" / "lib.js"
     lib.write_bytes(lib.read_bytes() + b"\n")
     assert _check(root).returncode == 0                    # the mutant lets the stale pin through
+
+
+def _edge_lists(root) -> dict:
+    """The page files each edge serves, by the file that names them: its one `@page path` line, "/" aside."""
+    out = {}
+    for name in ("Caddyfile.tmpl", "asker-edge.Caddyfile"):
+        with open(os.path.join(root, "stack", "public", name), encoding="utf-8") as f:
+            lines = re.findall(r"^\s*@page path (.+)$", f.read(), re.M)
+        assert len(lines) == 1, name
+        out[name] = sorted(p.lstrip("/") for p in lines[0].split() if p != "/")
+    return out
+
+
+def test_the_edges_serve_the_pages_files_and_no_other():
+    """Both edges, SHA256SUMS and the generator name the same files: one too few leaves the page without a script, one
+    too many serves a file nobody pinned."""
+    for name, files in _edge_lists(ROOT).items():
+        assert files == sorted(SERVED), name
+    with open(os.path.join(ROOT, "stack", "public", "asker", "SHA256SUMS"), encoding="utf-8") as f:
+        assert sorted(line.split()[1] for line in f) == sorted(SERVED)
+
+
+def test_every_script_and_style_the_page_loads_is_pinned():
+    with open(os.path.join(ROOT, "stack", "public", "asker", "index.html"), encoding="utf-8") as f:
+        tags = re.findall(r"<(?:script|link)\b[^>]*>", f.read())
+    loaded = {}
+    for tag in tags:
+        src = re.search(r'(?:src|href)="/([^"]+)"', tag)
+        if src:
+            loaded[src[1]] = 'integrity="sha256-' in tag
+    assert loaded == dict.fromkeys(PINNED, True)
+
+
+def test_the_line_without_scripts_is_in_every_language(tmp_path):
+    """index.html itself says to reload, in every language, for a load that lost its scripts; a language without the
+    words stops the generator."""
+    root = _copy(tmp_path)
+    html = (root / "stack" / "public" / "asker" / "index.html").read_text(encoding="utf-8")
+    core = _core(root)
+    for lang, words in core.items():
+        assert f'<p lang="{lang}">{words["asker.stuck"]}</p>' in html, lang
+    core["ru"].pop("asker.stuck")
+    (root / "frontdesk" / "core_words.json").write_text(json.dumps(core, ensure_ascii=False), encoding="utf-8")
+    r = _check(root)
+    assert r.returncode == 1 and "asker.stuck in ru" in r.stderr

@@ -398,7 +398,8 @@ CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, a
   dates TEXT NOT NULL, released_days INTEGER NOT NULL, at REAL NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, sub TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
-  at REAL NOT NULL, ts INTEGER, effective INTEGER);
+  at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT);
+CREATE TABLE IF NOT EXISTS taken (ask TEXT NOT NULL, c TEXT NOT NULL, PRIMARY KEY (ask, c));
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
@@ -419,6 +420,9 @@ class Store:
         # a store from before the approver rules: every approver revoke it kept took effect at once, as then
         if "effective" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             self.db.execute("ALTER TABLE narrow ADD COLUMN effective INTEGER")
+        # a store from before the undos kept the release head they were signed at: theirs is unknown, so they count on
+        if "release" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
+            self.db.execute("ALTER TABLE narrow ADD COLUMN release TEXT")
         # a store from before the sign count: each credential's starts at 0, as a new one's does
         if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
@@ -490,6 +494,12 @@ def notice_code(r: Refuse) -> str:
         return SUSPENDED_CODE
     code = r.code if r.by == "sender" else ("gate_" + re.sub(r"[^a-z0-9]+", "_", r.why.lower()).strip("_"))[:40]
     return code if isinstance(code, str) and NOTICE_CODE_RE.fullmatch(code) else "refused"
+
+
+def _is_heads(m) -> bool:
+    """A minimum-heads record's `heads`: a map of chains to record hashes."""
+    return isinstance(m, dict) and set(m) <= set(P.CHAINS) and \
+        all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in m.values())
 
 
 def body_sha256(text: str) -> str:
@@ -913,12 +923,21 @@ class Gate:
     def notify_refused(self, item, r: Refuse) -> None:
         """Tell desk-core that an answer it sent did not leave, and why, so it can send it again with fresh rows or
         put it back to the owner (PROTOCOL.md §12). Over the inbound queue, never to the asker: the ask stays as it
-        was on the page, "asking the owner", exactly as for any ask not yet answered."""
+        was on the page, "asking the owner", exactly as for any ask not yet answered. A second copy of an answer already
+        stored (desk-core queued it again for a notice it had heard before) is no refusal: that answer still goes."""
         ask = item.get("ask") if isinstance(item, dict) and item.get("type") in ("answer", "auto") else None
         if isinstance(ask, str) and 0 < len(ask) <= 64:
+            c = P.item_commitment(item)
             with self.store.tx():
-                self.enqueue("refused", {"type": "refused", "ask": ask, "code": notice_code(r)})
+                if r.why != "answered" or c is None or self._stored(ask) != c:
+                    self.enqueue("refused", {"type": "refused", "ask": ask, "C": c, "code": notice_code(r)})
                 self._ack_outbound()
+
+    def _stored(self, ask_id: str) -> str | None:
+        """The commitment of the answer stored for an ask, or gone out for it."""
+        row = self.store.one("SELECT answer FROM asks WHERE id=? AND delivered=1", (ask_id,))
+        answer = json.loads(row[0]) if row and row[0] else {}
+        return P.item_commitment({"type": "auto", "bind": answer["bind"]}) if answer.get("auto") else answer.get("C")
 
     def handle_outbound(self, item: dict) -> None:
         kind = (item or {}).get("type")
@@ -980,6 +999,8 @@ class Gate:
             leaf = it["leaf"]
             if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:
                 raise Refuse("widens")                 # only "off" travels on the narrowing path
+            if leaf["op"] == "heads.min" and not _is_heads(leaf["body"].get("heads")):
+                raise Refuse("heads")                  # kept, it would be a floor nobody can read
             effective = None
             if leaf["op"] == "approver.revoke":
                 # the approvers chain's rules, on this reader's clock (chains.approver_rule): refused as the chain
@@ -992,19 +1013,12 @@ class Gate:
                     raise Refuse(e.code) from e
                 if not rule["at_once"]:
                     effective = rule["effective_ms"]
-            h = P.leaf_hash(leaf).hex()
-            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective) VALUES(?,?,?,?,?,?,?)",
-                         (h, leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
-                          signed["env"]["ts"], effective))
+            row = (P.leaf_hash(leaf).hex(), leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
+                   signed["env"]["ts"], effective, signed["env"]["heads"]["release"])
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
-                # not yet at its slot: it never leaves, and is taken back as a refusal at the slot would be (its
-                # answer, its ledger row and the senders' record of it)
-                with self.store.tx():
-                    undone = self.store.q(
-                        "SELECT a.id, p.ctx FROM asks a LEFT JOIN pending p ON p.ask = a.id "
-                        "WHERE a.id=? AND a.delivered=1 AND a.deliver_at > ?", (leaf["body"]["ask"], self.clock()))
-                    for ask_id, ctx in undone:
-                        self._take_back(ask_id, json.loads(ctx) if ctx else {})
+                self._undo(leaf["body"]["ask"], row)
+            else:
+                self._keep(row)
             n += 1
         if n:
             v = self.view()
@@ -1014,12 +1028,70 @@ class Gate:
             self.enqueue("narrow", {"type": "narrow", "signed": signed})
         return n
 
+    def _keep(self, row: tuple) -> bool:
+        """Keep a narrowing, once however often it is posted; whether it is new here."""
+        with self.store.tx():
+            new = self.store.one("SELECT 1 FROM narrow WHERE hash=?", row[:1]) is None
+            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective, release) "
+                         "VALUES(?,?,?,?,?,?,?,?)", row)
+        return new
+
+    def _undo(self, ask_id: str, kept: tuple) -> None:
+        """Keep an undo, and take back what it stops. An answer that has not left (`pending`: no page shows it, also when its slot has come and its check has
+        not) never does: it is taken back as a refusal at the slot would be (its answer, its ledger row and the
+        senders' record of it), and desk-core is told, or neither. Under the slot's lock, so an answer is either
+        released or taken back, and desk-core hears exactly one of the two. Nothing pending: the answer has gone (`sent`
+        says so), or is still to be fetched and refused.
+
+        An undo names the ask, not the answer, and a device whose logs are behind signs it at an old head. So when it
+        first arrives it takes back the answer held here whatever that head says, unless the chain has this very undo
+        and the answer was signed with it in sight (a late copy). What was taken back never leaves again: it is kept
+        by its commitment, in the same transaction, so a crash in between leaves the undo to come again as new."""
+        v = self.view()
+        with self._slot_lock, self.store.tx():
+            new = self._keep(kept)
+            row = self.store.one("SELECT item, ctx FROM pending WHERE ask=?", (ask_id,))
+            if row is None:
+                return
+            item = json.loads(row[0])
+            if not self.undone(item, v) and not (new and kept[0] not in self._undos_in_chain(ask_id, v)):
+                return
+            c = P.item_commitment(item)
+            self._take_back(ask_id, json.loads(row[1]))
+            self.store.q("INSERT OR IGNORE INTO taken(ask, c) VALUES(?,?)", (ask_id, c))
+            self.enqueue("undone", {"type": "undone", "ask": ask_id, "C": c})
+
+    @staticmethod
+    def _undos_in_chain(ask_id: str, v: View) -> set:
+        return {P.leaf_hash(r.leaf).hex() for r in v.state.records["release"]
+                if r.op == "asks.undo" and not r.in_batch and r.body.get("ask") == ask_id}
+
+    def undone(self, item: dict, v: View) -> bool:
+        """Whether the owner took this item's ask back (PROTOCOL.md §4). An automatic answer, which no one signs per
+        ask: for good. A decision: if it was taken back here once, or unless he signed it with the newest undo in
+        sight, by its release head's place in the chain. An undo so far only on the direct path has no place yet, and
+        stops every decision until the chain has it, or a newer undo of the ask than the release head it was signed
+        at: then it is a second copy desk-core refused (two taps, two devices), and that newer one counts. A head the
+        chain does not have tells nothing, and the copy counts on."""
+        ask_id = item.get("ask")
+        if self.store.one("SELECT 1 FROM taken WHERE ask=? AND c=?", (ask_id, P.item_commitment(item))) is not None:
+            return True
+        direct = [n for n in self.narrowings("asks.undo") if n["body"].get("ask") == ask_id]
+        in_chain = self._undos_in_chain(ask_id, v)
+        if not direct and not in_chain:
+            return False
+        newest, at = CH.undo_seq(v.state, ask_id), v.state.positions["release"]
+        waiting = any(n["hash"] not in in_chain and at.get(n["release"], newest) >= newest for n in direct)
+        env = (item.get("decision") or {}).get("env") if item.get("type") == "answer" else None
+        return waiting or not isinstance(env, dict) or not CH.decided_after_undo(v.state, env, ask_id)
+
     def narrowings(self, op: str | None = None) -> list[dict]:
         lifted = self.view().lifted
-        rows = self.store.q("SELECT hash, op, body, ts, at, effective FROM narrow" + (" WHERE op=?" if op else ""),
-                            (op,) if op else ())
-        return [{"hash": h, "op": o, "body": json.loads(b), "ts": ts, "at": at, "effective": e}
-                for h, o, b, ts, at, e in rows if h not in lifted]
+        rows = self.store.q("SELECT hash, op, body, page, ts, at, effective, release FROM narrow"
+                            + (" WHERE op=?" if op else ""), (op,) if op else ())
+        return [{"hash": h, "op": o, "body": json.loads(b), "heads_approvers": json.loads(p).get("heads_approvers"),
+                 "ts": ts, "at": at, "effective": e, "release": r}
+                for h, o, b, p, ts, at, e, r in rows if h not in lifted]
 
     def narrow_revoked_keys(self) -> set:
         """Approver keys revoked at once on the narrowing path."""
@@ -1027,9 +1099,19 @@ class Gate:
 
     def narrow_suspended_keys(self) -> set:
         """Approver keys whose revocation on the narrowing path waits (a recovery-key revocation of a seasoned device,
-        chains.approver_rule): suspended, so they sign nothing that leaves, until the chain revokes them, or a
-        lift.stop lifts it."""
-        return {n["body"].get("key") for n in self.narrowings("approver.revoke") if n["effective"] is not None}
+        chains.approver_rule): suspended, so they sign nothing that leaves, until the chain revokes them, cancels the
+        revocation, or a lift.stop lifts it. The cancel lifts every copy signed before it, by the approvers head each
+        names: desk-core may refuse one the app had already posted here, which then signs another, so this path can
+        hold one the chain never had. A revocation signed with the cancel in sight suspends again."""
+        st = self.view().state
+        return {n["body"].get("key") for n in self.narrowings("approver.revoke") if n["effective"] is not None
+                and not self._cancelled(n, st)}
+
+    @staticmethod
+    def _cancelled(n: dict, st) -> bool:
+        at = st.positions["approvers"].get(n["heads_approvers"]) if st is not None else None
+        return at is not None and any(r["target"] == n["body"].get("key") and r["cancelled"] is not None
+                                      and r["cancelled"] > at for r in st.pending_revocations)
 
     def narrowed_out(self, asker: str, cred: str, registered: float | None = None) -> bool:
         """A revoke on the direct path holds until the chain says otherwise. One of the whole asker ends when the owner
@@ -1223,6 +1305,9 @@ class Gate:
                                                     now, json.dumps(signed_receipt)))
             self.store.q("INSERT OR REPLACE INTO pending(ask, kind, item, ctx) VALUES(?,?,?,?)",
                          (ask_id, kind, json.dumps(item), json.dumps(ctx)))
+            # the one time the owner is shown: this gate drew it, desk-core only repeats it
+            self.enqueue("slot", {"type": "slot", "ask": ask_id, "C": P.item_commitment(item),
+                                  "slot_at": int(deliver_at * 1000)})
 
     # ── the slot: everything checked again, on the chains as they are then ──
     def release_due(self) -> int:
@@ -1256,7 +1341,7 @@ class Gate:
                 continue
             with self.store.tx():                # released, and desk-core told it went (it then drops the question)
                 self.store.q("DELETE FROM pending WHERE ask=?", (ask_id,))
-                self.enqueue("sent", {"type": "sent", "ask": ask_id})
+                self.enqueue("sent", {"type": "sent", "ask": ask_id, "C": P.item_commitment(item)})
             n += 1
         return n
 
@@ -1346,7 +1431,7 @@ class Gate:
             raise Refuse("revoked")
         if asker in v.suspended_askers:
             raise Refuse("suspended")
-        if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):
+        if self.undone(item, v):
             raise Refuse("undone")
 
     def auto_switches(self, item: dict, v: View) -> list[dict]:
@@ -1394,24 +1479,24 @@ class Gate:
         return t
 
     def check_heads_min(self, item: dict, v: View) -> None:
-        """Slices computed from heads older than a minimum-heads record on the direct path are refused (§8.2)."""
-        mins = [n["body"].get("heads") or {} for n in self.narrowings("heads.min")]
-        if not mins:
-            return
+        """Slices computed from heads older than a minimum-heads record on the direct path are refused, and while the
+        chain lacks a record such a one names, everything is (§8.2). The owner's own text and a refusal are computed
+        from no slice: desk-core sends no manifest with them, and only the chain is asked. Any other answer needs one,
+        so leaving it out gains nothing."""
+        mins = [m for n in self.narrowings("heads.min") if _is_heads(m := n["body"].get("heads"))]
+        wants = [(c, m[c]) for m in mins for c in GATE_CHAINS if c in m]
+        if any(head not in v.state.positions[c] for c, head in wants):
+            raise Refuse("heads.min ahead of the chain")
         objs = [(r or {}).get("obj") or {} for r in (item.get("rows") or [])]
-        objs.append(((item.get("manifest") or {}).get("obj")) or {})
+        sender = ((item.get("decision") or {}).get("sender") or {}).get("leaf") or {}
+        no_slice = item.get("type") == "answer" and sender.get("kind") in ("owner", "refusal")
+        if item.get("manifest") is not None or not no_slice:
+            objs.append(((item.get("manifest") or {}).get("obj")) or {})
         for obj in objs:
             heads = obj.get("heads") or {}
-            for m in mins:
-                for chain in GATE_CHAINS:
-                    want = m.get(chain)
-                    if not isinstance(want, str):
-                        continue
-                    pos = v.state.positions[chain]
-                    if want not in pos:
-                        raise Refuse("heads.min ahead of the chain")
-                    if pos.get(heads.get(chain), -1) < pos[want]:
-                        raise Refuse("heads.min")
+            pos = v.state.positions
+            if any(pos[c].get(heads.get(c), -1) < pos[c][head] for c, head in wants):
+                raise Refuse("heads.min")
 
     def slot_after(self, t: float) -> float:
         k = int(t // SLOT_S)

@@ -10,10 +10,11 @@ import shutil
 
 import pytest
 
+import chains as CH
 import gate as G
 import proto as P
 import webauthn as W
-from gate_kit import ORIGIN, RP, Server, World
+from gate_kit import ORIGIN, RP, Server, World, told
 
 ASK = {"text": "Are you free on Friday?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
 
@@ -166,6 +167,44 @@ def test_minimum_heads_the_chain_has_not_reached_refuse_everything(w):
     with pytest.raises(G.Refuse) as e:
         w.gate.accept_answer(w.answer(ask_id, ask))
     assert e.value.why == "heads.min ahead of the chain"
+
+
+def _without_a_slice(w, ask_id, ask, **kw):
+    """As desk-core sends what no slice was computed for: no rows and no manifest (core_decide._answer_item)."""
+    return {**w.answer(ask_id, ask, rows=[], **kw), "manifest": None}
+
+
+@pytest.mark.parametrize("kind", ["owner", "refusal"])
+def test_an_answer_computed_from_no_slice_needs_only_the_chain_to_have_reached_the_minimum(w, kind):
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.narrow(w.narrow("heads.min", {"heads": dict(w.owner.state().heads)}))
+    ahead = w.narrow("heads.min", {"heads": {"release": "cd" * 32}})
+    w.gate.narrow(ahead)
+    with pytest.raises(G.Refuse, match="heads.min ahead of the chain"):
+        w.gate.accept_answer(_without_a_slice(w, ask_id, ask, kind=kind))
+    w.owner.commit("release", "lift.stop", "stop", {"stop": P.leaf_hash(ahead["leaves"][0]["leaf"]).hex()})
+    w.gate.accept_answer(_without_a_slice(w, ask_id, ask, kind=kind))
+
+
+def test_an_answer_from_slices_is_not_let_past_the_minimum_by_leaving_them_out(w):
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.narrow(w.narrow("heads.min", {"heads": dict(w.owner.state().heads)}))
+    with pytest.raises(G.Refuse, match="^heads.min$"):
+        w.gate.accept_answer(_without_a_slice(w, ask_id, ask))
+    w.gate.accept_answer(w.answer(ask_id, ask))
+
+
+@pytest.mark.parametrize("heads", [None, "x", ["release"], {"nonsense": "cd" * 32}, {"release": 1}, {"release": "cd"},
+                                   {"release": "CD" * 32}], ids=str)
+def test_a_minimum_nobody_can_read_is_refused_and_one_already_kept_stops_nothing(w, heads):
+    auth, sess, ask_id, ask = _asked(w)
+    signed = w.narrow("heads.min", {"heads": heads})
+    with pytest.raises(G.Refuse, match="^heads$"):
+        w.gate.narrow(signed)
+    assert w.gate.store.q("SELECT 1 FROM narrow") == []
+    w.gate.store.q("INSERT INTO narrow(hash, op, body, page, at, ts) VALUES('ab', 'heads.min', ?, '{}', 0, 0)",
+                   (json.dumps({"heads": heads}),))
+    w.gate.accept_answer(w.answer(ask_id, ask))
 
 
 # ---------------------------------------------------------------------------------------------------- the narrowing path
@@ -513,6 +552,181 @@ def test_a_waiting_revocation_on_the_direct_path_suspends_its_target_at_once(w):
     with pytest.raises(G.Refuse, match="key"):
         w.gate.narrow(w.narrow("heads.min", {"heads": {}}))
     assert w.gate.approvers_doc()["narrowed"] == []
+
+
+def _second_device(w):
+    mac = P.new_key()
+    w.owner.commit("approvers", "approver.add", f"approver:{_kid(mac)}",
+                   {"key": _kid(mac), "pub": P.pub_of(mac), "kind": "hardware"})
+    return mac
+
+
+def test_a_cancel_in_the_chain_ends_the_suspension_of_every_copy_posted_before_it(w):
+    """The app posts a recovery-key revocation here before desk-core answers. desk-core refuses the first, so the app
+    signs another: this path holds both, the chain only the second. The owner's other device cancels that one, and
+    his phone signs answers again. A revocation signed after the cancel suspends it again; another key's cancel lifts
+    nothing here."""
+    auth, sess, ask_id, ask = _asked(w)
+    mac, pad = _second_device(w), _second_device(w)
+    _on_the_gates_clock(w, 73)
+    w.accept_heads()
+    phone = {"key": _kid(w.owner.phone)}
+
+    def revoked():
+        return w.narrow("approver.revoke", phone, chain="approvers", obj=f"revoke:{phone['key']}", key=w.owner.recovery)
+    first, second = revoked(), revoked()
+    w.gate.narrow(first)
+    w.gate.narrow(second)
+    assert len(w.gate.narrowings("approver.revoke")) == 2
+    assert w.gate.narrow_suspended_keys() == {phone["key"]}
+    w.owner.commit("approvers", "approver.revoke", f"revoke:{_kid(pad)}", {"key": _kid(pad)}, key=w.owner.recovery)
+    w.owner.commit("approvers", "recovery.cancel", "recovery", {"seq": w.owner.state().seq("approvers")}, key=mac)
+    assert w.gate.narrow_suspended_keys() == {phone["key"]}                     # the pad's cancel
+    second = revoked()
+    w.gate.narrow(second)
+    CH.append(w.circles, second)
+    assert w.gate.narrow_suspended_keys() == {phone["key"]}
+    w.owner.commit("approvers", "recovery.cancel", "recovery", {"seq": w.owner.state().seq("approvers")}, key=mac)
+    w.accept_heads()
+    assert w.gate.narrow_suspended_keys() == set()
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    w.gate.narrow(revoked())
+    assert w.gate.narrow_suspended_keys() == {phone["key"]}
+
+
+# ---------------------------------------------------------------------------------------------------- undo, and the slot
+
+def _queued(w, kind):
+    return told([json.loads(i) for (i,) in w.gate.store.q("SELECT item FROM inbound ORDER BY seq")], kind)
+
+
+def _undo(w, ask_id):
+    return w.narrow("asks.undo", {"ask": ask_id}, obj=f"undo:{ask_id}")
+
+
+def test_an_undo_in_the_chain_stops_what_was_signed_before_it_only(w):
+    """By its place in the chain, not by `ts`, and the newest one counts (PROTOCOL.md §4); another ask's stops nothing."""
+    auth, sess, ask_id, ask = _asked(w)
+    for _ in range(2):
+        before = w.answer(ask_id, ask)
+        w.owner.commit("release", "asks.undo", "undo:ak_other", {"ask": "ak_other"})
+        assert not w.gate.undone(before, w.gate.view())
+        CH.append(w.circles, _undo(w, ask_id))
+        with pytest.raises(G.Refuse, match="undone"):
+            w.gate.accept_answer(before)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+
+
+def test_an_undo_on_the_direct_path_alone_stops_every_decision_until_the_chain_has_it(w):
+    auth, sess, ask_id, ask = _asked(w)
+    signed = _undo(w, ask_id)
+    w.gate.narrow(signed)
+    with pytest.raises(G.Refuse, match="undone"):
+        w.gate.accept_answer(w.answer(ask_id, ask))
+    CH.append(w.circles, signed)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+
+
+def _undo_at(w, ask_id, heads):
+    """An undo signed by a device that last saw the chains at `heads`."""
+    leaf = w.owner.change("release", "asks.undo", f"undo:{ask_id}", {"ask": ask_id})
+    return P.sign_envelope(w.owner.phone, w.owner.envelope("asks.undo", heads=heads), [leaf])
+
+
+def test_a_second_copy_of_an_undo_counts_only_until_the_chain_has_one_newer_than_the_head_it_was_signed_at(w):
+    auth, sess, ask_id, ask = _asked(w)
+    heads = dict(w.owner.state().heads)
+    first, second = _undo_at(w, ask_id, heads), _undo_at(w, ask_id, heads)
+    w.gate.narrow(first)
+    w.gate.narrow(second)                                          # desk-core takes the first and refuses this one
+    with pytest.raises(G.Refuse, match="undone"):
+        w.gate.accept_answer(w.answer(ask_id, ask))
+    CH.append(w.circles, first)
+    later = _undo_at(w, ask_id, dict(w.owner.state().heads))       # signed with the first in sight, and not in the chain
+    item = w.answer(ask_id, ask)
+    assert not w.gate.undone(item, w.gate.view())
+    w.gate.narrow(later)
+    assert w.gate.undone(item, w.gate.view())
+
+
+@pytest.mark.parametrize("head", ["ab" * 32, None], ids=["unknown", "not_kept"])
+def test_a_second_copy_signed_at_a_head_the_chain_does_not_have_counts_on(w, head):
+    auth, sess, ask_id, ask = _asked(w)
+    signed = _undo_at(w, ask_id, {**w.owner.state().heads, "release": "ab" * 32})
+    w.gate.narrow(signed)
+    w.gate.store.q("UPDATE narrow SET release=?", (head,))
+    CH.append(w.circles, _undo(w, ask_id))
+    with pytest.raises(G.Refuse, match="undone"):
+        w.gate.accept_answer(w.answer(ask_id, ask))
+
+
+def test_an_undo_takes_back_the_answer_held_here_for_good_whatever_head_it_was_signed_at(w):
+    """A device whose logs are behind: its undo names no answer, and its head is from before the first undo."""
+    auth, sess, ask_id, ask = _asked(w)
+    old = dict(w.owner.state().heads)
+    CH.append(w.circles, _undo(w, ask_id))
+    item = w.answer(ask_id, ask)
+    w.gate.accept_answer(item)
+    stale = _undo_at(w, ask_id, old)
+    w.gate.narrow(stale)
+    assert _queued(w, "undone") == [{"type": "undone", "ask": ask_id}]
+    with pytest.raises(G.Refuse, match="undone"):
+        w.gate.accept_answer(json.loads(json.dumps(item)))        # the same signed decision, sent again
+    again = G.Gate(w.gate.cfg, clock=w.clock, sender=w.gate.sender)
+    assert again.undone(item, again.view())
+    w.gate.accept_answer(w.answer(ask_id, ask))                    # another decision has another commitment
+    w.gate.narrow(stale)                                           # and only an undo's first arrival takes one back
+    again.narrow(stale)
+    assert len(_queued(w, "undone")) == 1
+    assert w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 1
+
+
+def test_an_undone_ask_gets_no_automatic_answer_ever(w):
+    """No one signs an automatic answer for its ask, so none can have the undo in sight."""
+    item = {"type": "auto", "ask": "ak_1", "decision": w.answer("ak_1", ASK)["decision"]}
+    assert not w.gate.undone(item, w.gate.view())
+    CH.append(w.circles, _undo(w, "ak_1"))
+    item["decision"] = w.answer("ak_1", ASK)["decision"]                        # one it has no business carrying
+    assert w.gate.undone(item, w.gate.view())
+    assert not w.gate.undone({**item, "type": "answer"}, w.gate.view())
+
+
+def test_an_undo_at_the_slot_before_the_answer_was_let_go_takes_it_back_and_says_so(w):
+    """Its time has come and the clock has not let it go yet: no page shows it, so the undo is in time, and desk-core
+    is told once. After it was let go it is told nothing: `sent` says it went."""
+    auth, sess, ask_id, ask = _asked(w)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    at = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    assert _queued(w, "slot") == [{"type": "slot", "ask": ask_id, "slot_at": int(at * 1000)}]
+    w.clock.t = at + 5
+    signed = _undo(w, ask_id)
+    w.gate.narrow(signed)
+    w.gate.narrow(signed)
+    assert _queued(w, "undone") == [{"type": "undone", "ask": ask_id}]
+    w.gate.tick()
+    assert "answer" not in _delivered(w, sess, ask_id) and _queued(w, "sent") == []
+    CH.append(w.circles, signed)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    w.gate.narrow(signed)                                           # a late copy: this answer was signed after it
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.gate.tick()
+    assert _delivered(w, sess, ask_id)["state"] == "answered" and len(_queued(w, "sent")) == 1
+    w.gate.narrow(_undo(w, ask_id))
+    assert len(_queued(w, "undone")) == 1 and _delivered(w, sess, ask_id)["state"] == "answered"
+
+
+def test_an_undo_first_seen_here_after_the_chain_had_it_leaves_the_answer_signed_after_it(w):
+    """desk-core had the undo while the direct post could not get through; he decided again, and only then does the
+    direct copy arrive, new to desk-gate: it is about the earlier answer, so the new one stays and leaves."""
+    auth, sess, ask_id, ask = _asked(w)
+    signed = _undo(w, ask_id)
+    CH.append(w.circles, signed)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    w.gate.narrow(signed)
+    assert _queued(w, "undone") == []
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.gate.tick()
+    assert _delivered(w, sess, ask_id)["state"] == "answered" and len(_queued(w, "sent")) == 1
 
 
 def test_a_device_suspended_in_the_chain_signs_no_decision_through_the_gate(w):

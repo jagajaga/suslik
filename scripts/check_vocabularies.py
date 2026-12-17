@@ -106,6 +106,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/daysign.py", "event_sha"): "a wire format's field names: what an event's seen hash covers (PROTOCOL.md §9)",
     ("frontdesk/daysign.py", "Interval.__slots__"): "a class's attribute names",
     ("frontdesk/desk_digest.py", "KINDS"): "protocol ids: the kinds of digest question (PROTOCOL.md §9)",
+    ("frontdesk/core_decide.py", "UNDOABLE"): "the states of a decision that an undo is taken in",
     ("frontdesk/core_decide.py", "flag_content"): "a wire format's field names: what a flags statement says (PROTOCOL.md §10)",
     ("frontdesk/core_decide.py", "OUTBOUND_KEYS"): "a wire format's field names: desk-core's outbound items (frontdesk/PROTOCOL.md §10)",
     ("frontdesk/core_decide.py", "_decide_one.need"): "a wire format's field names: the decision.sender leaf",

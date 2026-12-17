@@ -8,15 +8,22 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Ask</title>
-<link rel="stylesheet" href="/style.css" integrity="sha256-ZVkcSquUiJAuIuGCAJ0lshgy8VvxUcjMkgK8rYe+35I=">
-<script type="module" src="/lib.js" integrity="sha256-ZMdadf7/PDflLwLHBZCp1WAo8sD8yex0qhOmtM+Tzkc="></script>
-<script type="module" src="/words.js" integrity="sha256-8wAdUiPBToCvQcV1y/FLoFYmBttdDjNZDWl8spuwHfU="></script>
-<script type="module" src="/app.js" integrity="sha256-cy0IBz3YdZmyfp5+0HEU+A4oAVBa5mvUCnZ6y+W3L1g="></script>
+<script src="/boot.js" integrity="sha256-yRzuoBBSc1qntwY1Hn9GI+DA0SR2YhGElmgeyyNCuPU="></script>
+<link rel="stylesheet" href="/style.css" integrity="sha256-OQN/C/DJjf8d0n+WgqEUqP/wVenNbDkpV06XrVg/Vwg=">
+<script type="module" src="/lib.js" integrity="sha256-GC7b+T/+s2MQmaJclQuLFCIa0dNnVw8RRN1/BaY1aBM="></script>
+<script type="module" src="/words.js" integrity="sha256-PjeJmC/kzeSpazWmiqK2kplCQ6cCYBNObFqSqrrvWvc="></script>
+<script type="module" src="/app.js" integrity="sha256-EvSRpxufY7c/7qbWLZSANwTtfQWjCtg7oTZfcqn2KWY="></script>
 </head>
 <body>
 <main>
+  <div id="stuck" class="muted"><p lang="en">If nothing happens, reload this page.</p><p lang="ru">Если ничего не происходит, обновите страницу.</p></div>
+
   <h1 id="intro" data-w="intro" hidden></h1>
   <p id="intro-note" class="muted" data-w="intro_note" hidden></p>
+
+  <section id="again" class="card notify" hidden>
+    <button id="try-again" type="button" data-w="try_again"></button>
+  </section>
 
   <section id="message" class="card notice" hidden><p></p></section>
   <section id="holding" class="card" hidden><p></p></section>

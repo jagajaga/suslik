@@ -1230,8 +1230,11 @@ CardItem = {
   "partial": null | {"parts": [{"n": 0}], "text", "preview"},
   "learned": null | Learned,
   "names": {"person": "<hint>", "circle": "<hint>" | null},
-  "decided": null | {"state": "queued" | "sent" | "undone" | "refused" | "suspended", "slot_at": 1795620000000 | null,
-             "line": "<one sentence>"} }
+  "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",
+             "slot_at": 1795620000000 | null,         // the sender's own time; null until it has told it
+             "line": "<one sentence>",
+             "waits_for"?: ["day-signer"]} }          // only while a queued answer waits for these components to take
+                                                      // in the owner's last change; "line" names the first
 Collapsed = {"person": "pe_…", "count": 14, "asks": ["ak_…"], "line": "<'Dana sent 14 more'>", "held": true}
 ```
 
@@ -1298,13 +1301,14 @@ them and sealed to the approver devices (purpose `digest`): desk-core relays the
 verifies the signature, opens the seal, and shows the words inside it. Their answers are signed changes
 (`calendar.seen`, `calendar.classify`, `trip.confirm`) posted to `POST /api/v1/circles/changes`; answering triggers a
 re-export, and affected cards are redrafted in place. `marks`: every reader's signed mark, for the head-behind alarm.
-`release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers and the
-decisions taken in it go out.
+`release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers
+go out. An answer he signs goes out at the sender's own time (`decided.slot_at`).
 
 ```json
 POST /api/v1/asks/decisions      signed: op "asks.decide" (PROTOCOL.md §3 and §10)
 → {"results": [{"ask": "ak_…", "state": "queued" | "changed" | "refused", "code": null | "<why>",
-               "slot_at": 1795620000000 | null, "line": "<one sentence>"}],
+               "slot_at": 1795620000000 | null,       // null for a link answer: desk-gate draws the time a moment later
+               "line": "<one sentence>"}],
    "applied": {...}, "words": Words}
 ```
 
@@ -1322,10 +1326,11 @@ leaf at index 0 and the sender leaf at 1, its change leaves after them. A decisi
 stays valid for 24 hours; desk-core accepts a queued offline one if the card's body and the rows behind it are
 unchanged, otherwise the card returns as `changed` ("Decide again"). A decision is taken signed up to 5 minutes after
 desk-core's clock (the senders allow the same): a phone's clock drifts, and the margin only stretches the decision's
-own 24 hours. It never outlives its key: the signer's key is judged when the decision arrives, at the current
+own 24 hours. A decision for an ask with an undo must be signed at release heads that hold it: 409 `{code: "heads",
+heads, seqs}` otherwise, and the app replays the logs and signs again. It never outlives its key: the signer's key is judged when the decision arrives, at the current
 approvers head and at the one it names, on a state settled by desk-core's clock (403 once revoked or suspended), and
 the senders judge it again at the slot. Every other deadline is desk-core's clock too, never the signed ts: the ask's
-expiry and open state (`expired`, `decided`), the slot within 24 hours of the signed ts, undo before the slot, holds
+expiry and open state (`expired`, `decided`), the latest slot within 24 hours of the signed ts, holds
 and the asker's suspension, the card's freshness (`changed`) and the peer approval window. `results[].code`: `changed`, `decided` (decided
 already), `expired`, `stale_card` (the card was redrafted: `card_sha256` differs), `batch_change` (a change leaf in a
 batch), `blocking_in_batch` (a card with a blocking flag in a batch), `owner_in_batch`, `no_check` (an owner body
@@ -1333,7 +1338,8 @@ without a finished check), `held_needs_second` (a held verdict without `second: 
 
 ```json
 POST /api/v1/asks/dismiss {"asks": ["ak_…"]}                → {"dismissed": ["ak_…"], "words": Words}
-POST /api/v1/asks/:id/undo       signed: asks.undo (release) → the card item
+POST /api/v1/asks/:id/undo       signed: asks.undo (release) → {"applied": {"records", "heads", "marks"}, "ask": "ak_…",
+                                     "decided": {"state", "slot_at", "line"}}
 POST /api/v1/asks/:id/release-hold   signed: hold.lift (changes) → {"person", "released": ["ak_…"], "applied", "words"}
 POST /api/v1/asks/:id/check      signed: op "draft.check", one text leaf; + {"text": "<body>", "lang": "<tag>"}
      → {"state": "checking", "body": "<the canonical form>", "body_sha256", "words"}
@@ -1344,9 +1350,12 @@ GET  /api/v1/asks/:id/check      → {"state": "none" | "checking" | "done" | "f
 
 - **Dismiss** is Deny: unsigned, sends nothing; the ask closes on desk-gate's clock at `ask_ttl`. "Dismiss all
   no-draft asks" sends the list.
-- **Undo** until the delivery slot: the app signs `asks.undo` (`obj: "undo:<ask>"`, body `{ask}`) and posts it here
+- **Undo** until the answer has left: the app signs `asks.undo` (`obj: "undo:<ask>"`, body `{ask}`) and posts it here
   **and** on the direct path (desk-gate `POST /v1/narrow`), so the sender holds it back even if desk-core does not pass
-  it on. The card goes back to `open`.
+  it on. Only desk-gate knows whether it came in time, so `decided.state` is `undoing` until it has said: then
+  `undone`, with the card `open` again, or `sent`. An answer known to have gone is refused as `too_late`. To decide the
+  card again, the app signs at the release head of `applied.heads` (or a later one); an undo that reached only the
+  direct path stops a new decision until it is posted here too.
 - **Release hold** lifts the probe hold of the ask's person (`obj: "hold:<person>"`, body `{person}`); the held asks
   are redrafted.
 - **Owner-written bodies** (Edit, "Add a sentence"): the server puts the text in the canonical form
