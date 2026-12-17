@@ -119,7 +119,8 @@ GO_PREFIXES = ("telegram-backup/tools/",)
 # desk-egress).
 FEDERATION_PREFIXES = ("federation/", "frontdesk/vectors/", ".github/workflows/federation.yml", "tests/federation_kat.sh",
                        "tests/federation-e2e/", "frontdesk/proto.py", "frontdesk/chains.py", "tests/frontdesk_kit.py",
-                       "frontdesk/Dockerfile", "frontdesk/core.py", "frontdesk/peers.py", "stack/cxegress/proxy.py")
+                       "frontdesk/Dockerfile", "frontdesk/core.py", "frontdesk/core_db.py", "frontdesk/core_decide.py",
+                       "frontdesk/core_routes.py", "frontdesk/peers.py", "stack/cxegress/proxy.py")
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
 # The asker page's tests (tests/asker-page) use the harness's Playwright and run in the same job: the page, the gate
 # it talks to (frontdesk/) and the tests themselves.
