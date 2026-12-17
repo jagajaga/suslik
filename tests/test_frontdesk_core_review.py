@@ -379,6 +379,55 @@ def _auto_waiting(kit):
         return a, json.load(f)
 
 
+@pytest.mark.parametrize("lang", ["en", "ru"])
+def test_a_line_the_server_returns_is_filled_except_the_three_the_app_fills(kit, lang):
+    """suslik/docs/API.md: only decided.line ({time} from slot_at), an invite's line ({date} from opened_at) and a
+    collapsed group's ({person}) are the app's to fill, each with its field beside it; a queued answer with no slot_at
+    has a line without {time}. The kit checks every answer of every test for any other (frontdesk_core_kit.unfilled)."""
+    from frontdesk_core_kit import APP_FILLS, unfilled
+    a = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    assert out["results"][0]["state"] == "queued", out
+    kit.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": lang})
+
+    def decided():
+        _s, page = kit.call("GET", "/v1/asks", query={"state": "closed"})
+        return page, next(c["decided"] for c in page["cards"] if a in (c.get("ask"), c["card"] and c["card"]["obj"]["ask"]))
+    page, d = decided()
+    assert "{time}" in d["line"] and d["slot_at"] and unfilled(page) == [("decided", "{time}", "slot_at")]
+    kit.desk.db.x("UPDATE decisions SET slot_at=NULL WHERE ask=?", a)
+    page, d = decided()
+    assert d["slot_at"] is None and d["line"] == page["words"]["decided.queued.untimed"] and unfilled(page) == []
+    kit.desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", a)
+    assert decided()[1]["line"] == page["words"]["decided.suspended"]
+    _s, people = kit.call("GET", "/v1/askers")
+    assert set(unfilled(people)) == {("invites", "{date}", "opened_at")} < APP_FILLS
+    for path in ("/v1/circles/state", "/v1/approvers", "/v1/asks", "/v1/asks/digest", "/v1/trust-circles",
+                 f"/v1/trust-circles/{kit.circle}/auto", "/v1/circles-settings"):
+        s, got = kit.call("GET", path)
+        assert s == 200 and unfilled(got) == [], (path, got)
+
+
+def test_sending_at_once_is_refused_and_said_to_be_unavailable(kit):
+    """desk-gate draws when an answer leaves and never sees the setting, so "now" is not offered: refused with the
+    owner's line, a value stored before ignored by the settings answer and by the slot."""
+    a = ready_ask(kit)
+
+    def put(v):
+        return kit.call("POST", "/v1/circles/changes", kit.signed([
+            ("changes", "settings.set", "settings:delivery", {"key": "delivery", "value": v})]))
+    for v in ("now", "digest", None):
+        s, out = put(v)
+        assert (s, out["code"]) == (409, "delivery_unavailable") and "isn't available yet" in out["error"], out
+    assert put("slots")[0] == 200
+    kit.owner.commit("changes", "settings.set", "settings:delivery", {"key": "delivery", "value": "now"})
+    _s, st = kit.call("GET", "/v1/circles-settings")
+    assert st["delivery"] == "slots" and st["send_now_line"] == out["error"]
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    assert out["results"][0]["state"] == "queued", out
+    assert kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", a)["slot_at"] > kit.clock()
+
+
 @pytest.mark.parametrize("lang, says", [("en", "aren't available yet"), ("ru", "пока недоступны")])
 def test_while_unavailable_automatic_answers_cannot_be_switched_on(kit, lang, says):
     """Without AUTO_ANSWERS: no row may be switched on or is recommended, `on: true` is refused with its own code and

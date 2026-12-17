@@ -488,8 +488,8 @@ def owner_router(desk: Desk) -> Router:
         w = words(_lang(desk))
         return 200, page(desk, "settings", {
             "owner_name": {"value": v.owner_name}, "digest": v.settings.get("digest") or {"times": ["09:00", "19:00"]},
-            "quiet": v.settings.get("quiet"), "delivery": v.settings.get("delivery") or "slots",
-            "send_now_line": w["send_now"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
+            "quiet": v.settings.get("quiet"), "delivery": "slots",       # the only one there is: a stored value is ignored
+            "send_now_line": w["delivery.nowUnavailable"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
             "wording": [{"lang": k, "templates": t, "defaults": dict(RN.pack(k)["t"])} for k, t in v.wording.items()],
             "calendars": [{"id": k, "class": c, "line": w[f"calendar.{c}" if c else "isThisYourCalendar"]}
                           for k, c in v.calendars.items()],
@@ -504,6 +504,11 @@ def owner_router(desk: Desk) -> Router:
     def changes(req):
         b = _body(req)
         checked = desk.verify_envelope(b, OPS.CHANGES_ROUTE)
+        for i in checked["changes"]:
+            x = i["leaf"]
+            if x["op"] == "settings.set" and x["body"].get("key") == "delivery" and x["body"].get("value") != "slots":
+                # desk-gate draws when an answer leaves and never sees this setting: it would promise what isn't so
+                raise HttpError(409, "delivery_unavailable", words(_lang(desk))["delivery.nowUnavailable"])
         out = desk.apply(b, checked)
         if any(i["leaf"]["op"] in ("stop.all", "heads.min") for i in checked["changes"]):
             D.queue_signed_for_gate(desk, b)
@@ -685,10 +690,13 @@ def _auto_explainer(desk: Desk, w: dict) -> str:
 
 def _decided(w: dict, d) -> dict | None:
     """An ask's decision for the Asks list: its state, slot and line; a refused one (a peer answer that will not go)
-    with the reason it was given."""
+    with the reason it was given. A queued one's {time} is its slot_at, which the app fills; without one the line has
+    no {time}."""
     if d is None:
         return None
     line = w.get(f"decided.{d['state']}", "")
+    if d["state"] == "queued" and d["slot_at"] is None:
+        line = w["decided.queued.untimed"]
     if d["state"] == "refused":
         code = json.loads(d["payload"] or "{}").get("refused")
         line = line.replace("{reason}", w.get(f"peer.refused.{code}") or w.get("peer.refused.other", ""))

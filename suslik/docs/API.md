@@ -1024,8 +1024,13 @@ reads come from the cache).
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
   `date.weekday_day` (the cards' form) and `date.range` (with its own dash and spacing), the same names and forms
   as the language pack the cards are rendered with; `frontdesk/vectors/dates.json` pins the output.
-  `{…}` placeholders are filled by the app from fields beside them. Words are in sentence case; an app that
+  `digest.unverified` stands in for a digest question that fails its check.
+  `{…}` placeholders in the words are filled by the app from fields beside them. Words are in sentence case; an app that
   title-cases its buttons (macOS) does so itself, for English only.
+- **Lines.** A `line` or `text` the server returns is already filled, except these three, which the app fills from a
+  field beside the line, in its own zone and from its own names: `decided.line` ({time}, from `slot_at`; with `slot_at`
+  null the line has no {time}), an invite's `line` ({date}, from `opened_at`) and a collapsed group's `line`
+  ({person}, from `person`).
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an
   `Idempotency-Key`, and are refused when stale and shown again (§15.4). Approver changes are the exception: they
   are signed at send time and never queued. Refused offline, with `words.needsServer`:
@@ -1219,7 +1224,7 @@ CardItem = {
   "partial": null | {"parts": [{"n": 0}], "text", "preview"},
   "learned": null | Learned,
   "names": {"person": "<hint>", "circle": "<hint>" | null},
-  "decided": null | {"state": "queued" | "sent" | "undone" | "refused", "slot_at": 1795620000000 | null,
+  "decided": null | {"state": "queued" | "sent" | "undone" | "refused" | "suspended", "slot_at": 1795620000000 | null,
              "line": "<one sentence>"} }
 Collapsed = {"person": "pe_…", "count": 14, "asks": ["ak_…"], "line": "<'Dana sent 14 more'>", "held": true}
 ```
@@ -1446,7 +1451,7 @@ GET   /api/v1/circles-settings → {
   "title", "text", "words": Words,
   "owner_name": {"value": "<as signed>" | null},
   "digest": {"times": ["09:00", "19:00"]}, "quiet": {"from": "22:00", "to": "08:00"} | null,
-  "delivery": "slots" | "digest" , "send_now_line": "<what Send now shows, one sentence>",
+  "delivery": "slots", "send_now_line": "<why answers can't be sent at once yet, one sentence>",
   "urgent": ["tc_…"],
   "wording": [{"lang": "en", "templates": {"<template id>": "<text>"}, "defaults": {"<template id>": "<text>"}}],
   "calendars": [{"id", "class": "mine" | "shared" | "not_mine" | null, "line"}],
@@ -1458,6 +1463,9 @@ POST  /api/v1/circles/changes   signed: any of the ops in the table below marked
 ```
 
 Settings are saved as signed changes through `POST /api/v1/circles/changes`; each Save of a screen is one envelope.
+`delivery` is always `slots` for now: the sender draws when an answer leaves and takes no instruction about it. A
+`settings.set` of `delivery` to anything else is 409 `delivery_unavailable` (its `error` is `send_now_line`), and a
+value stored before is ignored. The apps show `send_now_line` under Delivery and offer no other choice.
 Times are the owner's own home zone (`segments.tz`). `asker_host`: set on the host (the installer asks), or before the
 first invite through suslik-connect's signed `asker_host.set` where the server allows it (`can_set`); on the
 experimental instance it is set on the host only.

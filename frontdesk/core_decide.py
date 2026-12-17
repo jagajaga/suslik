@@ -254,8 +254,6 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     if v.askers.get(r["asker"]) is None or v.askers[r["asker"]].revoked:
         return res("refused", "recipient")
     slot = next_slot(desk, r["received_at"])
-    send_now = bool(desk.view().settings.get("delivery") == "now")
-    slot = slot if not send_now else desk.clock()
     held_to = release_moment(desk, desk.view())
     if held_to is not None and not group:
         # §7.2: decisions in a digest go with its automatic answers, at its release moment (never under 10 minutes
