@@ -744,6 +744,8 @@ CIRCLES_DIRS = (
     ("log/changes", 0o755, True), ("log/content", 0o755, True),          # desk-core
     ("log/names", 0o755, False),                         # desk-core: the names-only snapshot for graph-tools
     ("desk", 0o700, True),                               # desk-core: circles.db
+    # the devices' key-agreement keys and the wrapped audit keys: desk-core, and the genesis login once
+    ("devices", 0o700, True),
     (OPEN_DIR, 0o700, False),                            # desk-core: open asks' clear text (§7.6)
     ("check-in", 0o700, False), ("check-out", 0o755, False),             # desk-core -> draft-check -> desk-core
     ("check-in/auto", 0o700, False), ("check-in/flags", 0o700, False),   # desk-core -> the day signer (its binds)

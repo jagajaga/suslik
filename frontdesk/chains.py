@@ -58,6 +58,8 @@ class Approver:
     pub: str
     kind: str                       # hardware | recovery
     added: tuple                    # (chain position in approvers: seq; 0 = genesis)
+    agree_sha256: str = ""          # a device's key-agreement key, by hash (devices.py); the recovery approver has none
+    via: str = ""                   # the recovery key that added it, or that added the device that did while provisional
     revoked_at: int | None = None   # approvers seq of the revocation
     added_ms: int = 0               # when it was enrolled: its approver.add's env.ts (the genesis's ts)
     provisional_until: int = 0      # added through recovery: until then it revokes no older approver, cancels nothing
@@ -98,7 +100,7 @@ class State:
     approvers: dict = field(default_factory=dict)        # key id -> Approver
     components: dict = field(default_factory=dict)       # name -> pub
     recovery_pub: str = ""
-    audit_pub: str = ""
+    audit_gens: list = field(default_factory=list)       # each audit key the chain set: {seq, pub, rotation | None}
     pending_rotations: list = field(default_factory=list)
     pending_revocations: list = field(default_factory=list)   # recovery-key revocations waiting APPROVER_WAIT_MS
     records: dict = field(default_factory=lambda: {c: [] for c in P.CHAINS})
@@ -161,6 +163,59 @@ class State:
             if not r["cancelled"] and r["effective_ms"] <= now_ms:
                 pub = r["recovery_pub"]
         return pub
+
+    def effective_audit_pub(self, now_ms: int) -> str:
+        """The audit key everything is sealed to: the one set by the newest approvers record that has taken effect.
+        The genesis's, a revocation's and a rotation's cancel's from its record on (a waiting revocation's too), a
+        rotation's once its day has passed; a cancelled one's never, as its cancel's is newer. Newest by seq: a
+        rotation that takes effect after a later revocation does not bring back a key the revoked device was given."""
+        pub = ""
+        for g in self.audit_gens:
+            rot = g["rotation"]
+            if rot is None or rot["effective_ms"] <= now_ms:
+                pub = g["pub"]
+        return pub
+
+    def recovery_pubs(self, now_ms: int) -> list:
+        """The recovery key in effect, then a pending rotation's."""
+        return [self.effective_recovery_pub(now_ms)] + [r["recovery_pub"] for r in self.pending_rotations
+                                                        if r["cancelled"] is None and r["effective_ms"] > now_ms]
+
+    def wrap_recovery(self, op: str, body: dict, now_ms: int) -> list:
+        """The recovery keys an approvers change wraps the audit keys for, exactly (PROTOCOL.md §14), in the state
+        before it:
+        - approver.revoke: a pending rotation's, else the one in effect. Once a rotation is pending the old code gets
+          nothing new: it may be the leaked one;
+        - recovery.rotate: the new one;
+        - recovery.cancel of a rotation: the one in effect, which missed what was set while the rotation was pending."""
+        if op == "recovery.rotate":
+            return [body.get("recovery_pub")]
+        pubs = self.recovery_pubs(now_ms)
+        if op == "approver.revoke":
+            return pubs[1:] or pubs
+        return pubs[:1] if op == "recovery.cancel" and not self._cancels_revocation(body) else []
+
+    def _cancels_revocation(self, body: dict) -> bool:
+        return any(r["seq"] == body["seq"] for r in self.pending_revocations)
+
+    def wrap_devices(self, op: str, body: dict, signer: str, now_ms: int) -> set:
+        """The devices an approvers change carries a wrapped audit key for, exactly (PROTOCOL.md §14), in the state
+        before it, settled at `now_ms`:
+        - approver.add: the new device;
+        - approver.revoke: every device still an approver, provisional ones too, but not the target nor a suspended
+          one;
+        - recovery.rotate: the same, but not a device the old recovery key (the signer) added;
+        - recovery.cancel of a revocation: its target, which got no wrap while it was suspended. Of a rotation: as for
+          a revocation, with no target."""
+        if op == "approver.add":
+            return {body["key"]}
+        if op == "recovery.cancel" and self._cancels_revocation(body):
+            return {r["target"] for r in self.pending_revocations if r["seq"] == body["seq"]}
+        out = {k for k, a in self.approvers.items() if a.kind == "hardware" and a.revoked_at is None
+               and not self.suspended(k) and not self.removed_by(k, now_ms)}
+        if op == "approver.revoke":
+            return out - {body["key"]}
+        return out if op == "recovery.cancel" else {k for k in out if self.approvers[k].via != signer}
 
 
 # ------------------------------------------------------------------------------------------------ files
@@ -225,6 +280,9 @@ def load_genesis(circles_dir: str) -> tuple[dict, bytes]:
     return g, raw
 
 
+GENESIS_FORM = 2               # what check_genesis takes; a change to what a genesis must hold raises it (1: no agree_sha256)
+
+
 def check_genesis(g: dict) -> None:
     if not isinstance(g, dict) or set(g) != P.GENESIS_KEYS or g.get("v") != P.VERSION:
         raise ChainError("the genesis has the wrong fields")
@@ -235,9 +293,17 @@ def check_genesis(g: dict) -> None:
     if kinds.count("recovery") != 1 or kinds.count("hardware") < 1 or len(kinds) != len(apps):
         raise ChainError("the genesis has one recovery approver and at least one device")
     for a in apps:
-        if set(a) != {"key", "pub", "kind"} or P.key_id(a["pub"]) != a["key"]:
+        want = {"key", "pub", "kind"} | ({"agree_sha256"} if a["kind"] == "hardware" else set())
+        if set(a) != want:
+            raise ChainError("a device is {key, pub, kind, agree_sha256}, the recovery approver {key, pub, kind}")
+        if P.key_id(a["pub"]) != a["key"]:
             raise ChainError("an approver's key id does not match its key")
         P.load_pub(a["pub"])
+        if a["kind"] == "hardware" and not P.sha_ok(a["agree_sha256"]):
+            raise ChainError("a device names its key-agreement key by its sha256")
+    agree = [a["agree_sha256"] for a in apps if a["kind"] == "hardware"]
+    if len(set(agree)) != len(agree):
+        raise ChainError("two devices name one key-agreement key")
     if not isinstance(g["components"], dict):
         raise ChainError("components is a map")
     for name, pub in g["components"].items():
@@ -245,7 +311,7 @@ def check_genesis(g: dict) -> None:
             raise ChainError(f"unknown component {name}")
         P.load_pub(pub)
     for k in ("audit_pub", "recovery_pub"):
-        if len(P.unb64u(g[k])) != 1216:
+        if not P.xwing_ok(g[k]):
             raise ChainError(f"{k} is not an X-Wing public key")
     if not isinstance(g["ts"], int) or not isinstance(g["salt"], str) or len(P.unb64u(g["salt"])) != 16:
         raise ChainError("the genesis commits its time with a 128-bit salt")
@@ -320,9 +386,11 @@ def verify(circles_dir: str, chains=P.CHAINS, published=None) -> State:
     pub/<component>/key.pub); a component.add that differs from it is refused (§8.2)."""
     g, graw = load_genesis(circles_dir)
     gh = P.fingerprint(graw)
-    st = State(genesis=g, fingerprint=gh, recovery_pub=g["recovery_pub"], audit_pub=g["audit_pub"])
+    st = State(genesis=g, fingerprint=gh, recovery_pub=g["recovery_pub"],
+               audit_gens=[{"seq": 0, "pub": g["audit_pub"], "rotation": None}])
     for a in g["approvers"]:
-        st.approvers[a["key"]] = Approver(a["key"], a["pub"], a["kind"], (0,), added_ms=g["ts"])
+        st.approvers[a["key"]] = Approver(a["key"], a["pub"], a["kind"], (0,), a.get("agree_sha256", ""),
+                                          added_ms=g["ts"])
     st.components = dict(g["components"])
     pub_of = published or (lambda c: published_pub(circles_dir, c))
     ctr_env: dict = {}
@@ -541,7 +609,7 @@ def _judge(st: State, key: str, op: str, body: dict, t: int, signed: int) -> dic
         rot = next((r for r in st.pending_rotations if r["seq"] == seq), None)
         rev = next((r for r in st.pending_revocations if r["seq"] == seq), None)
         live = rot or rev
-        if live is None or live["cancelled"] is not None or live["effective_ms"] <= t:
+        if live is None or live["cancelled"] is not None or live["effective_ms"] <= t or live.get("overtaken"):
             no("bad_cancel", "nothing pending to cancel")
         if rot is not None:                       # a device, not provisional: never the recovery key, which would
             if s.kind != "hardware":              # veto every rotation away from a leaked code
@@ -565,20 +633,31 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
         raise ChainError(f"approvers #{i}: {e}") from e
     at = st.approvers_at(rec.env["ts"])                    # when it takes effect (verify has counted this record)
     if op == "approver.add":
-        if set(b) - {"key", "pub", "kind", "audit_wrap"} or b.get("kind") != "hardware" \
-                or not isinstance(b.get("key"), str) or not isinstance(b.get("pub"), str) \
-                or P.key_id(b["pub"]) != b["key"] or b["key"] in st.approvers:
+        if set(b) != {"key", "pub", "kind", "agree_sha256", "wraps_sha256"} or b["kind"] != "hardware" \
+                or not isinstance(b["key"], str) or not isinstance(b["pub"], str) \
+                or P.key_id(b["pub"]) != b["key"] or b["key"] in st.approvers \
+                or not P.sha_ok(b["agree_sha256"]) or not P.sha_ok(b["wraps_sha256"]):
             raise ChainError(f"approvers #{i}: a bad approver.add")
-        st.approvers[b["key"]] = Approver(b["key"], b["pub"], "hardware", (i,), added_ms=at,
+        try:
+            P.load_pub(b["pub"])              # a chain that names no real key stops every reader that loads it, for good
+        except P.ProtoError as e:
+            raise ChainError(f"approvers #{i}: an approver.add whose pub is no P-256 point") from e
+        if any(a.agree_sha256 == b["agree_sha256"] for a in st.approvers.values()):
+            raise ChainError(f"approvers #{i}: another device named that key-agreement key")
+        via = signer.key if signer.kind == "recovery" else signer.via if rule["provisional_until"] else ""
+        st.approvers[b["key"]] = Approver(b["key"], b["pub"], "hardware", (i,), b["agree_sha256"], via, added_ms=at,
                                           provisional_until=rule["provisional_until"])
     elif op == "approver.revoke":
+        if set(b) != {"key", "audit_pub", "wraps_sha256"} or not P.sha_ok(b["wraps_sha256"]):
+            raise ChainError(f"approvers #{i}: a revocation is {{key, audit_pub, wraps_sha256}}")
+        _new_audit_pub(st, i, b["audit_pub"], None)
         target = st.approvers[b["key"]]
         signer.last_revoke_ms = at
         if rule["at_once"]:
             target.revoked_at = i                              # a device may retire itself
             for r in st.pending_revocations:
                 if r["target"] == target.key and r["cancelled"] is None:
-                    r["settled"] = True
+                    r["settled"] = r["overtaken"] = True     # nothing of it is left to cancel: its target is gone
         else:
             st.pending_revocations.append({"seq": i, "target": target.key, "by": signer.key,
                                            "effective_ms": rule["effective_ms"], "cancelled": None})
@@ -591,21 +670,41 @@ def _apply_approver(st: State, rec: Record, pub_of) -> None:
             raise ChainError(f"approvers #{i}: {name}'s key is not the one it published")
         st.components[name] = pub
     elif op == "recovery.rotate":
-        new = b.get("new")
-        if not isinstance(new, dict) or not isinstance(new.get("key"), str) or not isinstance(new.get("pub"), str) \
-                or P.key_id(new["pub"]) != new["key"] or new["key"] in st.approvers:
+        if set(b) != {"new", "recovery_pub", "audit_pub", "wraps_sha256", "blob_sha256"} \
+                or not P.sha_ok(b["wraps_sha256"]) or not P.sha_ok(b["blob_sha256"]):
+            raise ChainError(f"approvers #{i}: a rotation is {{new, recovery_pub, audit_pub, wraps_sha256, "
+                             "blob_sha256}")
+        new = b["new"]
+        if not isinstance(new, dict) or set(new) != {"key", "pub"} or not isinstance(new["key"], str) \
+                or not isinstance(new["pub"], str) or P.key_id(new["pub"]) != new["key"] or new["key"] in st.approvers:
             raise ChainError(f"approvers #{i}: a bad new recovery key")
-        for k in ("recovery_pub", "audit_pub"):
-            if not isinstance(b.get(k), str) or len(P.unb64u(b[k])) != 1216:
-                raise ChainError(f"approvers #{i}: {k} is not an X-Wing key")
-        st.pending_rotations.append({"seq": i, "effective_ms": at + RECOVERY_DELAY_MS,
-                                     "recovery_pub": b["recovery_pub"], "audit_pub": b["audit_pub"],
-                                     "old": signer.key, "new": new, "cancelled": None})
+        if not P.xwing_ok(b["recovery_pub"]):
+            raise ChainError(f"approvers #{i}: recovery_pub is not an X-Wing key")
+        rot = {"seq": i, "effective_ms": at + RECOVERY_DELAY_MS, "recovery_pub": b["recovery_pub"],
+               "old": signer.key, "new": new, "cancelled": None}
+        _new_audit_pub(st, i, b["audit_pub"], rot)
+        st.pending_rotations.append(rot)
     elif op == "recovery.cancel":
-        pending = st.pending_rotations if rule["cancels"] == "rotation" else st.pending_revocations
+        # a cancelled revocation gives its target the audit keys it missed while suspended; a cancelled rotation sets a
+        # new audit key, so the cancelled recovery key opens nothing sealed afterwards
+        rotation = rule["cancels"] == "rotation"
+        want = {"seq", "audit_pub", "wraps_sha256"} if rotation else {"seq", "wraps_sha256"}
+        if set(b) != want or not P.sha_ok(b["wraps_sha256"]):
+            raise ChainError(f"approvers #{i}: this cancel is {{{', '.join(sorted(want))}}}")
+        if rotation:
+            _new_audit_pub(st, i, b["audit_pub"], None)
+        pending = st.pending_rotations if rotation else st.pending_revocations
         next(r for r in pending if r["seq"] == b["seq"])["cancelled"] = i
     else:
         raise ChainError(f"approvers #{i}: {op} does not belong in this chain")
+
+
+def _new_audit_pub(st: State, i: int, pub, rotation: dict | None) -> None:
+    """A revocation, a rotation or a rotation's cancel sets a new audit key: an X-Wing key that was never an audit key of this chain, so
+    none that a revoked device holds comes back."""
+    if not P.xwing_ok(pub) or pub in [g["pub"] for g in st.audit_gens]:
+        raise ChainError(f"approvers #{i}: audit_pub is not a new X-Wing key")
+    st.audit_gens.append({"seq": i, "pub": pub, "rotation": rotation})
 
 
 def _settle_by(st: State, now_ms: int, at_seq: int | None) -> None:
@@ -620,7 +719,7 @@ def _settle_by(st: State, now_ms: int, at_seq: int | None) -> None:
             old.revoked_at = r["seq"] if at_seq is None else at_seq
         st.approvers[r["new"]["key"]] = Approver(r["new"]["key"], r["new"]["pub"], "recovery", (r["seq"],),
                                                  added_ms=r["effective_ms"])
-        st.recovery_pub, st.audit_pub = r["recovery_pub"], r["audit_pub"]
+        st.recovery_pub = r["recovery_pub"]
         r["settled"] = True
     for r in st.pending_revocations:
         if r["cancelled"] is not None or r["effective_ms"] > now_ms or r.get("settled"):

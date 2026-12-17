@@ -11,6 +11,9 @@
    "ops": [
     "approver.add",
     "approver.name"
+   ],
+   "once": [
+    "approver.add"
    ]
   },
   {
@@ -35,6 +38,9 @@
    ],
    "ops": [
     "recovery.cancel"
+   ],
+   "once": [
+    "recovery.cancel"
    ]
   },
   {
@@ -44,6 +50,9 @@
     "recovery.rotate"
    ],
    "ops": [
+    "recovery.rotate"
+   ],
+   "once": [
     "recovery.rotate"
    ]
   },

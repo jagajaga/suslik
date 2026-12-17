@@ -29,6 +29,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import chains as CH  # noqa: E402
 import compkey  # noqa: E402
+import devices as DV  # noqa: E402
 import proto as P  # noqa: E402
 
 PHASE2 = P.COMPONENTS[:6]                     # the phase-2 components the genesis names (desk-core .. draft-check)
@@ -117,11 +118,26 @@ def _in_time(bundle, now_ms: int, age_ms: int) -> None:
         raise GenesisError(422, "clock", _words()["approvers.refused.clock"], server_time=now_ms)
 
 
-def write_anchor(d: str, genesis: bytes, blob: bytes) -> str:
+def agree_rows(d: str, bundle: dict, agree_pubs) -> list:
+    """(path, bytes) of each device's key-agreement key, sent beside the bundle that names it by hash (PROTOCOL.md
+    §14): one for every device, and no other."""
+    devices = {a["key"]: a["agree_sha256"] for a in bundle["approvers"] if a["kind"] == "hardware"}
+    if not isinstance(agree_pubs, dict) or set(agree_pubs) != set(devices):
+        raise GenesisError(400, "bad_bundle", "agree_pubs holds every device's key-agreement key")
+    try:
+        return [DV.agree_row(d, agree_pubs[k], sha) for k, sha in devices.items()]
+    except DV.BadWraps as e:
+        raise GenesisError(400, "bad_bundle", str(e)) from e
+
+
+def write_anchor(d: str, genesis: bytes, blob: bytes, agree: list) -> str:
     """Once only, and the first writer's blob with it: genesis.cbor is claimed (a fully written file hard-linked into
-    place, which fails if one is there) before the recovery blob is written, so a second writer touches nothing."""
+    place, which fails if one is there) before the recovery blob is written, so a second writer touches nothing in
+    anchor/. The device keys go first, under their own hashes: a genesis never names one that is missing."""
     a = os.path.join(d, "anchor")
     os.makedirs(a, exist_ok=True)
+    for path, raw in agree:
+        CH.write_atomic(path, raw, mode=0o600)
     fd, tmp = tempfile.mkstemp(dir=a, prefix=".genesis-")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -158,7 +174,7 @@ def _page(st: dict) -> dict:
     language the app asked for)."""
     w = _words()
     key = "app" if st["path"] == "app" and st["state"] == "waiting" else st["state"]
-    return {**st, "title": w.get("title.state", ""), "text": w.get(f"text.genesis.{key}", ""), "words": w}
+    return {**st, "form": CH.GENESIS_FORM, "title": w.get("title.state", ""), "text": w.get(f"text.genesis.{key}", ""), "words": w}
 
 
 def app_get(d: str, origin: str, now: float | None = None) -> dict:
@@ -203,7 +219,7 @@ def _state(d: str, origin: str, now: float | None = None) -> dict:
 
 
 def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
-    """POST /v1/logins/circles {session?, bundle, blob}: the terminal path relays it to the waiting login; the app
+    """POST /v1/logins/circles {session?, bundle, blob, agree_pubs}: the terminal path relays it to the waiting login; the app
     path (trust on first use) checks it and writes anchor/ once."""
     now = now or time.time()
     if anchored(d):
@@ -218,7 +234,7 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
             raise GenesisError(409, "not_ready", "the front desk has not published its keys yet")
         g, b = check_bundle(bundle, blob, P.unb64u(st["tofu_secret"]), st["components"])
         _in_time(bundle, now_ms, POST_AGE_MS)
-        fp = write_anchor(d, g, b)
+        fp = write_anchor(d, g, b, agree_rows(d, bundle, body.get("agree_pubs")))
         try:
             os.unlink(os.path.join(d, "enrol-app", "tofu.json"))
         except FileNotFoundError:
@@ -235,7 +251,8 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
     except P.ProtoError as e:
         raise GenesisError(400, "bad_bundle", str(e)) from e
     CH.write_atomic(os.path.join(d, "enrol-in", f"{st['session']}.json"),
-                    json.dumps({"bundle": bundle, "blob": blob}).encode(), mode=0o600)
+                    json.dumps({"bundle": bundle, "blob": blob, "agree_pubs": body.get("agree_pubs")}).encode(),
+                    mode=0o600)
     return _page({**st, "state": "received", "fingerprint": fp, "short_fingerprint": P.short_fingerprint(fp)})
 
 
@@ -300,6 +317,7 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             got = json.load(f)
         try:
             g, b = check_bundle(got.get("bundle"), got.get("blob"), secret, comps)
+            agree = agree_rows(d, got["bundle"], got.get("agree_pubs"))
         except GenesisError as e:
             session["state"] = "refused"
             CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
@@ -321,7 +339,7 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
             return 1
         session["state"] = "confirmed"
         CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
-        write_anchor(d, g, b)
+        write_anchor(d, g, b, agree)
         session["state"] = "done"
         CH.write_atomic(os.path.join(d, "enrol", "session.json"), json.dumps(session).encode())
         say(f"Done. The genesis fingerprint is {fp}.")

@@ -772,6 +772,27 @@ def test_settings_fill_every_line_from_the_words(kit):
     assert out["asker_host"]["line"] == w["invite.refused.no_host"]
 
 
+def test_settings_list_every_languages_templates_changed_or_not(kit):
+    """The standard texts are there to edit before the owner has changed any: one entry per language pack, with his
+    own texts where he has some. A change for a language with no pack shows nowhere and breaks nothing."""
+    import render as RN
+    kit.setup_person()
+
+    def wording():
+        s, out = kit.call("GET", "/v1/circles-settings")
+        assert s == 200, out
+        return {x["lang"]: x for x in out["wording"]}
+    w = wording()
+    assert list(w) == RN.languages() and {"en", "ru"} <= set(w)
+    assert all(x["templates"] == {} and x["defaults"] == RN.pack(k)["t"] for k, x in w.items())
+    mine = {"refusal": RN.pack("en")["t"]["refusal"] + " Sorry."}
+    for lang in ("en", "zz"):
+        kit.owner.commit("release", "wording.set", f"wording:{lang}", {"lang": lang, "templates": mine})
+    w = wording()
+    assert list(w) == RN.languages()
+    assert w["en"]["templates"] == mine and w["en"]["defaults"] == RN.pack("en")["t"] and w["ru"]["templates"] == {}
+
+
 def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit):
     """Phase 3: at a release moment desk-core hands desk-gate {type: "auto", ask, switches, rows, manifest, flag, parse,
     slot_at} for an open ask the owner's signed switch covers, and the sender (_check_auto) accepts exactly that item."""

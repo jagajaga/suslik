@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import functools
+import glob
 import json
 import os
 import re
@@ -48,6 +49,11 @@ _PH = re.compile(r"\{([a-z_]+)\}")
 
 class RenderError(ValueError):
     """The inputs cannot make a body. Fail closed: no draft, or a refused send."""
+
+
+def languages() -> list[str]:
+    """The languages there is a pack for, in order."""
+    return sorted(os.path.basename(p)[:-5] for p in glob.glob(os.path.join(HERE, "lang", "*.json")))
 
 
 @functools.lru_cache(maxsize=32)

@@ -593,6 +593,7 @@ def approvers_view(st: CH.State, now_ms: int, names: dict) -> dict:
         if st.suspended(k):
             return "suspended"
         return "provisional" if st.provisional(k, now_ms) else "valid"
+    recovery = next(k for k, a in st.approvers.items() if a.kind == "recovery" and a.revoked_at is None)
     return {
         "approvers": {names[k]: {"kind": a.kind, "state": state(k, a), "added": a.added[0], "added_ms": a.added_ms,
                                  "revoked_at": a.revoked_at, "provisional_until": a.provisional_until,
@@ -605,7 +606,11 @@ def approvers_view(st: CH.State, now_ms: int, names: dict) -> dict:
         "pending_rotations": [{"seq": r["seq"], "old": names[r["old"]], "new": names[r["new"]["key"]],
                                "effective_ms": r["effective_ms"], "cancelled": r["cancelled"],
                                "settled": bool(r.get("settled"))} for r in st.pending_rotations],
-        "recovery_pub": st.effective_recovery_pub(now_ms)}
+        "recovery_pub": st.effective_recovery_pub(now_ms),
+        "audit_sha256": P.hx(P.unb64u(st.effective_audit_pub(now_ms))),
+        "wraps": {op: sorted(names[k] for k in st.wrap_devices(op, {"key": None}, recovery, now_ms))
+                  for op in ("approver.revoke", "recovery.rotate")},
+        "revocation_recovery_pub": st.wrap_recovery("approver.revoke", {}, now_ms)[0]}
 
 
 class _Labelled(dict):
@@ -633,13 +638,16 @@ def approvers_fold_vectors() -> dict:
         kid = _Labelled(lambda n: P.key_id(P.pub_of(keys[n])))
         out = []
 
-        def step(what, at, chain, op, by, body, obj=None, now=None, expect=None, float_seq=None, heads=None):
+        def step(what, at, chain, op, by, body, obj=None, now=None, expect=None, float_seq=None, heads=None, drop=(),
+                 changed=None):
             now = at if now is None else now
             st = w.state()
             if float_seq is not None:                 # the body's seq stands in for a float, which dCBOR refuses
                 body = {**body, "seq": "float-stand-in"}
             env = w.envelope(op, keys[by], ts=at, heads=dict(heads or st.heads))   # `heads`: signed against older
-            signed = w.sign_leaves(env, [w.change(chain, op, obj or OPS.OPS[op][1](body), body, st)], keys[by])
+            leaf = w.change(chain, op, obj or OPS.OPS[op][1](body), body, st)
+            leaf["body"] = {k: v for k, v in {**leaf["body"], **(changed or {})}.items() if k not in drop}
+            signed = w.sign_leaves(env, [leaf], keys[by])
             seq = st.seq(chain) + 1
             settled = w.state()
             CH.settle_rotations(settled, now)
@@ -784,10 +792,12 @@ def approvers_fold_vectors() -> dict:
                "recovery", "mini", expect="accepted")
         revoke("another seasoned device revokes the first young one", t4 + 2 * HOUR + W, "air", "young",
                expect="accepted")
-        revoke("the recovery key revokes it exactly 72 hours after it revoked: it waits", t4 + 2 * HOUR + 2 * W,
-               "recovery", "air", expect="accepted")
+        r_air = revoke("the recovery key revokes it exactly 72 hours after it revoked: it waits", t4 + 2 * HOUR + 2 * W,
+                       "recovery", "air", expect="accepted")
         revoke("a device revokes the suspended device: taken at once", t4 + 3 * HOUR + 2 * W, "phone", "air",
                expect="accepted")
+        cancel("the recovery key's revocation of it is cancelled then: refused, the device is revoked already",
+               t4 + 4 * HOUR + 2 * W, "phone", r_air, expect="bad_cancel")
         # the recovery key's rotation: the first pending one wins; a provisional device cancels none
         t5 = t4 + 3 * W
         rot = rotate("the recovery key rotates: in effect after a day", t5, "recovery", "recovery2",
@@ -841,11 +851,16 @@ def approvers_fold_vectors() -> dict:
         cancel("a cancel whose seq is the float 1.0: not dCBOR, so no record", t7, "phone", 0,
                float_seq=bytes.fromhex("f93c00"), expect="malformed")
         # shapes approver_rule passes and the replay refuses (_apply_approver): the writer's append refuses them
+        both = {"kind": "hardware", "agree_sha256": P.hx(b"apf:shape:agree"), "wraps_sha256": P.hx(b"apf:shape:wraps")}
         step("an approver.add whose key is not a string: refused when the writer appends it", t7, "approvers",
-             "approver.add", "phone", {"key": 7, "pub": P.pub_of(keys["shape"]), "kind": "hardware"},
-             obj="approver:x", expect="refused")
+             "approver.add", "phone", {"key": 7, "pub": P.pub_of(keys["shape"]), **both}, obj="approver:x",
+             expect="refused")
         step("an approver.add whose pub is not a string: refused", t7, "approvers", "approver.add", "phone",
-             {"key": kid["shape"], "pub": 7, "kind": "hardware"}, expect="refused")
+             {"key": kid["shape"], "pub": 7, **both}, expect="refused")
+        off = P.b64u(b"\x04" + b"\x01" * 64)
+        step("an approver.add whose pub is no point of the curve, under its own key id: refused", t7, "approvers",
+             "approver.add", "phone", {"key": P.key_id(off), "pub": off, **both}, obj=f"approver:{P.key_id(off)}",
+             expect="refused")
         step("a rotation whose new key is not a map: refused", t7, "approvers", "recovery.rotate", "recovery3",
              {"new": kid["shape"], "recovery_pub": P.xwing_pub(det("apf:shape:rseed")),
               "audit_pub": P.xwing_pub(det("apf:shape:audit"))}, expect="refused")
@@ -1010,6 +1025,56 @@ def approvers_fold_vectors() -> dict:
                n2 + DAY - 2000, "phone", rot7, expect="accepted")
         revoke("the recovery key revokes young3 72 hours less 1 ms after the newest time of its revocation: at once",
                n0 + W - 1, "recovery6", "young3", expect="accepted")
+        # the audit key (PROTOCOL.md §14): every device names its key-agreement key, every record that must wrap names
+        # its wraps, and each revocation and rotation sets a key the chain never had
+        a0 = n2 + 2 * W
+        for what, drop in (("without its key-agreement key", "agree_sha256"), ("without its wraps", "wraps_sha256")):
+            add(f"an approver.add {what}: refused", a0, "phone", "agree1", drop=(drop,), expect="refused")
+        add("an approver.add whose agree_sha256 is in uppercase: refused", a0, "phone", "agree1",
+            changed={"agree_sha256": w.agree(kid["agree1"]).upper()}, expect="refused")
+        add("an approver.add naming the phone's key-agreement key: refused", a0, "phone", "agree1",
+            changed={"agree_sha256": w.agree(kid["phone"])}, expect="refused")
+        add("an approver.add that carries the wrap itself: refused", a0, "phone", "agree1",
+            changed={"audit_wrap": "AA"}, expect="refused")
+        add("the same with the five fields: taken", a0, "phone", "agree1", expect="accepted")
+        for what, drop in (("without a new audit key", "audit_pub"), ("without its wraps", "wraps_sha256")):
+            revoke(f"a revocation {what}: refused", a0 + HOUR, "phone", "agree1", drop=(drop,), expect="refused")
+        revoke("a revocation that sets the genesis's audit key again: refused", a0 + HOUR, "phone", "agree1",
+               changed={"audit_pub": P.dcbor_decode(w.genesis_raw)["audit_pub"]}, expect="refused")
+        revoke("a revocation whose audit key is 32 bytes: refused", a0 + HOUR, "phone", "agree1",
+               changed={"audit_pub": P.b64u(det("apf:short"))}, expect="refused")
+        rotate("a rotation without its wraps: refused", a0 + HOUR, "recovery6", "recovery8", drop=("wraps_sha256",),
+               expect="refused")
+        rotate("a rotation without its blob's hash: refused", a0 + HOUR, "recovery6", "recovery8",
+               drop=("blob_sha256",), expect="refused")
+        # a rotation pending while a device is revoked: the revocation's audit key stays the one in force when the
+        # rotation, older in the chain, takes effect, since the revoked device was given the rotation's
+        rot8 = rotate("recovery6 rotates to recovery8: its audit key is not in force yet", a0 + 2 * HOUR, "recovery6",
+                      "recovery8", expect="accepted")
+        revoke("the phone revokes agree1 while it is pending: the revocation's audit key is in force at once",
+               a0 + 3 * HOUR, "phone", "agree1", expect="accepted")
+        add("the rotation falls due: recovery8 in force, the audit key still the revocation's", a0 + 2 * HOUR + DAY,
+            "phone", "agree2", expect="accepted")
+        add("recovery8 adds a device", a0 + 3 * HOUR + DAY, "recovery8", "agree3", expect="accepted")
+        add("that device, still provisional, adds another: neither gets a wrap from recovery8's rotation",
+            a0 + 4 * HOUR + DAY, "agree3", "agree4", expect="accepted")
+        a1 = a0 + 4 * HOUR + DAY + W
+        add("the first one, past its 72 hours, adds a third: it gets a wrap like any device", a1, "agree3", "agree5",
+            expect="accepted")
+        rot9 = rotate("recovery8 rotates to recovery9", a1 + HOUR, "recovery8", "recovery9", expect="accepted")
+        for what, drop in (("without a new audit key", "audit_pub"), ("without its wraps", "wraps_sha256")):
+            cancel(f"a rotation's cancel {what}: refused", a1 + 2 * HOUR, "phone", rot9, drop=(drop,), expect="refused")
+        cancel("the phone cancels it: the cancel's audit key is in force at once, the rotation's never",
+               a1 + 2 * HOUR, "phone", rot9, expect="accepted")
+        r_agree = revoke("recovery8 revokes agree2, enrolled more than 72 hours ago: it waits, and the new audit key "
+                         "is in force at once", a1 + 3 * HOUR, "recovery8", "agree2", expect="accepted")
+        cancel("a revocation's cancel without wraps: refused, the device would miss the new audit key",
+               a1 + 4 * HOUR, "phone", r_agree, drop=("wraps_sha256",), expect="refused")
+        cancel("a revocation's cancel that sets a new audit key: refused", a1 + 4 * HOUR, "phone", r_agree,
+               changed={"audit_pub": P.xwing_pub(det("apf:extra"))}, expect="refused")
+        cancel("the phone cancels it with a wrap for agree2: the audit key stays the revocation's", a1 + 4 * HOUR,
+               "phone", r_agree, expect="accepted")
+        assert rot8 and rot9
         return {"about": "The approvers chain's rules every chain reader applies (docs/CIRCLES.md §8.2; PROTOCOL.md "
                          "§4; frontdesk/chains.py approver_rule). Each step is one signed change, `by` the named "
                          "key, signed at `ts` (its env.ts) and offered to a writer whose clock is `now_ms`. "
@@ -1039,7 +1104,13 @@ def approvers_fold_vectors() -> dict:
                          "suspended, provisional or valid, in that order), `added` (its approvers seq; 0 the "
                          "genesis), `added_ms`, `revoked_at`, `provisional_until`, `last_revoke_ms` and key_valid at "
                          "the head for a decision and for a narrowing; every pending revocation and rotation with "
-                         "`cancelled` (the cancel's seq, or null) and `settled`; and the effective recovery_pub. "
+                         "`cancelled` (the cancel's seq, or null) and `settled`; and the effective recovery_pub; "
+                         "`audit_sha256`, sha256 of the audit key in force (State.effective_audit_pub: the newest by "
+                         "seq that the genesis, a revocation, a rotation in effect or a rotation's cancel set); `wraps`, the devices a "
+                         "revocation (its own target aside) and a rotation signed now would carry a wrap for "
+                         "(State.wrap_devices); and revocation_recovery_pub, the recovery key a revocation signed now "
+                         "would wrap for (State.wrap_recovery). `wraps_sha256` and `blob_sha256` are stand-ins: no chain reader sees "
+                         "what they name. "
                          "Boundaries: provisional while provisional_until > ts; seasoned once more than 72 hours "
                          "enrolled (exactly 72 hours is not); a recovery-key revocation waits unless its target is "
                          "not seasoned or revoked another less than 72 hours before; a pending revocation or "

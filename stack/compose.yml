@@ -1230,6 +1230,7 @@ services:
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log:/circles/log
       - ${DATA_DIR}/circles/desk:/circles/desk
+      - ${DATA_DIR}/circles/devices:/circles/devices
       - ${DATA_DIR}/circles/desk-open:/circles/desk-open
       - ${DATA_DIR}/circles/check-in:/circles/check-in
       - ${DATA_DIR}/circles/check-out:/circles/check-out:ro

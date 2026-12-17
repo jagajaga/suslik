@@ -41,7 +41,8 @@ function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUns
         !(init.body && JSON.parse(init.body).signed)) {
       return { status: 400, json: async () => ({ error: 'the body carries the owner\'s envelope as `signed`', code: 'bad_request' }) };
     }
-    return { status: 200, json: async () => ({ path: u.pathname, echo: init.body ? JSON.parse(init.body) : null, words: { send: 'Send' } }) };
+    return { status: 200, json: async () => ({ path: u.pathname, echo: init.body ? JSON.parse(init.body) : null, words: { send: 'Send' },
+      ...(u.pathname === '/v1/circles/state' && { genesis_form: 2 }) }) };
   };
   return { fetchImpl, calls };
 }
@@ -214,6 +215,7 @@ test('without suslik-connect the genesis goes to circles-setup while a set-up is
   // nobody there, and the moment the login has written the anchor before desk-core looked
   open = refusal('connector_unreachable', 502);
   assert.equal((await ask('GET'))[1].state, 'none');
+  assert.equal((await ask('GET'))[1].form, 2, 'the form of a genesis this server takes, in this state too');
   assert.deepEqual((await ask('POST', {}))[1].code, 'no_session');
   open = { state: 'done', path: 'terminal', fingerprint: 'ab' };
   assert.deepEqual(await ask('GET'), [200, { ...open, state: 'confirmed' }]);

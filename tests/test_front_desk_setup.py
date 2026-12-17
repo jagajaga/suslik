@@ -101,8 +101,10 @@ class App:
     def __init__(self, desk: "Instance"):
         self.desk, phone, recovery = desk, P.new_key(), P.new_key()
         self.blob = P.dcbor({"v": 1, "salt": P.salt(), "nonce": P.salt(), "ct": P.b64u(os.urandom(48))})
-        self.fixed = {"approvers": [{"key": P.key_id(P.pub_of(k)), "pub": P.pub_of(k), "kind": kind}
-                                    for k, kind in ((phone, "hardware"), (recovery, "recovery"))],
+        agree = P.xwing_pub(os.urandom(32))                      # beside the bundle, which names it by its hash
+        self.agree_pubs = {P.key_id(P.pub_of(phone)): agree}
+        self.fixed = {"approvers": [{"key": P.key_id(P.pub_of(k)), "pub": P.pub_of(k), **kind} for k, kind in (
+            (phone, {"kind": "hardware", "agree_sha256": P.agree_sha256(agree)}), (recovery, {"kind": "recovery"}))],
                       "audit_pub": P.xwing_pub(os.urandom(32)), "recovery_pub": P.xwing_pub(os.urandom(32))}
 
     def get(self) -> dict:
@@ -116,7 +118,8 @@ class App:
         g["hmac"] = P.genesis_mac(P.untyped_code(code), g)
         self.genesis = g
         return _ask(f"http://127.0.0.1:{self.desk.inst.port}{ROUTE}", "POST",
-                    {"session": session, "bundle": g, "blob": P.b64u(self.blob)}, self.desk.inst.token)
+                    {"session": session, "bundle": g, "blob": P.b64u(self.blob), "agree_pubs": self.agree_pubs},
+                    self.desk.inst.token)
 
     def enrol(self, code: str, typed: str = "") -> dict:
         """Type the code in: the open session, its components checked under the code, the bundle."""

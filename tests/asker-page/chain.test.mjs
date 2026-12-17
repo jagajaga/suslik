@@ -23,22 +23,26 @@ const CASES = JSON.parse(execFileSync(process.env.ASKER_PYTHON || "python3",
                                       { encoding: "utf8", maxBuffer: 1 << 28 }));
 const { fold: FOLD, ...CHAINS } = CASES;
 
-// The steps the writer refuses by a clock or an age the page is not given, and that the page therefore takes. None
+// The steps the writer refuses by what the page is not given or does not read, and that the page therefore takes. None
 // reaches it from an honest desk-core, and each needs the signature of one of the owner's own keys.
 const TAKEN = {
-  "a provisional or young device's revocation or cancel": [10, 12, 14, 25, 37, 53],
-  "a cancel of what has taken effect": [42, 58, 85],
-  "the old recovery key after its rotation took effect: held, so it only narrows": [59, 132],
-  "signed out of order or too far from the writer's clock": [16, 62, 63, 64, 68, 89, 105, 106, 108, 109, 110, 111, 115,
-                                                              116, 119, 122, 123, 126],
+  "a provisional or young device's revocation or cancel": [10, 12, 14, 25, 37, 54],
+  "a cancel of what has taken effect": [42, 59, 87],
+  "the old recovery key after its rotation took effect: held, so it only narrows": [60, 134],
+  "a device whose key is no point of the curve: the page loads a key only to check a signature": [77],
+  "device keys, audit keys and wraps, which the page has no use for and does not read": [
+    139, 140, 141, 142, 143, 145, 146, 147, 148, 149, 150, 158, 159, 162, 163],
+  "signed out of order or too far from the writer's clock": [16, 63, 64, 65, 69, 91, 107, 108, 110, 111, 112, 113, 117,
+                                                              118, 121, 124, 125, 128],
 };
 // The keys the page judges otherwise than the chain after a step: the new recovery key counts from the rotation on and
 // the old one not at all, instead of from a day later; `late`, which the old recovery key added in that day, is held.
-const ROTATING = { 0: "recovery recovery0", 49: "recovery recovery2", 52: "found3 recovery recovery2", 56: "recovery recovery3",
-                   57: "late recovery recovery3", 121: "recovery3 recovery4", 125: "recovery3 recovery5",
-                   127: "recovery5 recovery6", 128: "recovery5 recovery6", 129: "recovery5 recovery6",
-                   130: "recovery5 recovery6", 134: "recovery6 recovery7" };
-const LATE_FROM = 57, LATE_TO = 98;          // at 99 the chain suspends `late` too
+const ROTATING = { 0: "recovery recovery0", 50: "recovery recovery2", 53: "found3 recovery recovery2", 57: "recovery recovery3",
+                   58: "late recovery recovery3", 123: "recovery3 recovery4", 127: "recovery3 recovery5",
+                   129: "recovery5 recovery6", 130: "recovery5 recovery6", 131: "recovery5 recovery6",
+                   132: "recovery5 recovery6", 136: "recovery6 recovery7", 151: "recovery6 recovery8",
+                   152: "recovery6 recovery8", 157: "recovery8 recovery9" };
+const LATE_FROM = 58, LATE_TO = 100;          // at 101 the chain suspends `late` too
 
 /** The shared vectors through the page's replay: what went otherwise than the chain and the lists above say; `first`:
  *  only the first such step. */
@@ -156,7 +160,7 @@ test("the page replays the committed forms, counts every revocation at once, and
   assert.deepEqual(await expectations(L), []);
 });
 
-test("the page replays the shared approvers vectors, and differs only where it lacks the times", async () => {
+test("the page replays the shared approvers vectors, and differs only where it lacks the times or the keys", async () => {
   assert.ok(FOLD.steps.length > 120);
   assert.deepEqual(await foldExpectations(L), []);
 });
