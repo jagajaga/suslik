@@ -14,6 +14,7 @@ import sys
 import time
 
 import chains as CH
+import compkey
 import job_status as JS
 import proto as P
 
@@ -108,6 +109,15 @@ def unset(desk, w: dict) -> list:
     return out
 
 
+def other_keys(circles_dir: str, st: CH.State) -> list:
+    """The enrolled parts that don't sign with the key the owner's set-up pinned: by the key they published, and by
+    their signed mark. The apps refuse what such a part signs."""
+    def own(c: str, pub: str) -> bool:
+        mark = signed_mark(circles_dir, c)
+        return CH.published_pub(circles_dir, c) == pub and (mark is None or compkey.verify_obj(mark, c, "mark", pub))
+    return [c for c, pub in st.components.items() if not own(c, pub)]
+
+
 def main() -> int:
     d = os.environ.get("CIRCLES_DIR", "/circles")
     from core_routes import words
@@ -116,13 +126,16 @@ def main() -> int:
         print(w["text.state.none"])
         return 0
     try:
-        rows = readers(d, CH.verify(d), w, int(time.time() * 1000))
+        st = CH.verify(d)
+        rows, strange = readers(d, st, w, int(time.time() * 1000)), other_keys(d, st)
     except CH.ChainError as e:
         print(f"The signed changes do not verify: {e}")
         return 1
     for x in rows:
         print(f"{x['reader']}: {x['why'] or 'follows your signed changes'}")
-    return 0 if all(x["state"] in (OK, AGAIN) for x in rows) else 1
+    for c in strange:
+        print(f"{c}: signs with another key than your set-up pinned, so the apps refuse what it signs")
+    return 0 if all(x["state"] in (OK, AGAIN) for x in rows) and not strange else 1
 
 
 if __name__ == "__main__":

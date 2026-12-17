@@ -38,6 +38,7 @@ SND = pytest.importorskip("sender", reason="the senders' check (frontdesk/sender
 DS = pytest.importorskip("daysign", reason="the day signer (frontdesk/daysign.py) is not in this tree")
 EX = pytest.importorskip("export", reason="desk-export (frontdesk/export.py) is not in this tree")
 
+import compkey  # noqa: E402
 import core_routes as R  # noqa: E402
 import core_sched as S  # noqa: E402
 import fdhttp as H  # noqa: E402
@@ -45,7 +46,6 @@ import gate as G  # noqa: E402
 import proto as P  # noqa: E402
 import reader as RD  # noqa: E402
 import webauthn as W  # noqa: E402
-from cryptography.hazmat.primitives import serialization  # noqa: E402
 from frontdesk_core_kit import HOST, NOW, Kit, _write_key  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -81,10 +81,7 @@ class Front:
         bearer = P.b64u(os.urandom(32))
         self.core_srv = H.serve(R.gate_router(self.desk), "127.0.0.1", 0, bearer, "desk-core")
         key_dir = os.path.join(self.kit.dir, "keys", "desk-gate")          # each path as compose gives it
-        os.makedirs(key_dir, exist_ok=True)
-        with open(os.path.join(key_dir, "key.pem"), "wb") as f:       # the key the genesis enrolled for desk-gate
-            f.write(self.kit.owner.comp_keys["desk-gate"].private_bytes(
-                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        _write_key(self.kit.dir, "desk-gate", self.kit.owner.comp_keys["desk-gate"])       # as the set-up pinned it
         cfg = G.Config(circles_dir=self.kit.dir, queue_dir=os.path.join(self.kit.dir, "queue"), key_dir=key_dir,
                        rp_id=HOST, origin=ORIGIN, egress="desk-egress:3128", egress_bearer="b" * 43, push_hosts=[],
                        ask_ttl_s=7 * 86400, listen="127.0.0.1:0")
@@ -409,6 +406,8 @@ def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     assert item["ask_sha256"] == P.ask_sha256(ask)
     verdict = page_verdict(front, item, ask, tmp_path)
     assert verdict == "" if shutil.which("node") else verdict is None, verdict
+    receipt = json.loads(front.gate.store.one("SELECT receipt FROM ledger WHERE ask=?", (ask_id,))[0])
+    assert compkey.verify_obj(receipt, "desk-gate", "receipt", front.kit.owner.state().components["desk-gate"])
 
 
 @pytest.mark.parametrize("window", ["between the draft and the approval", "between the approval and the fetch"])

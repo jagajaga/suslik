@@ -13,7 +13,7 @@ import frontdesk_mutants as FM
 COPIED = ("frontdesk/", "stack/public/asker/")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
 EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late_flag.py", "test_circles_open_list.py",
                             "test_circles_standing.py")
-READ = "test_circles_reading.py"
+READ, KEYS = "test_circles_reading.py", "test_circles_own_keys.py"
 ASKS, PEERS = "test_frontdesk_llm.py", "test_frontdesk_core_peers.py"
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY,
         LIST, ASKS, PEERS)
@@ -28,10 +28,25 @@ NEVER = "test_a_question_that_will_not_be_read_says_so_and_is_asked_no_more"
 AGAIN = "test_the_same_words_asked_again_are_read_again_and_an_older_reading_is_refused"
 ONE = "test_questions_are_read_one_at_a_time_and_waiting_holds_up_nothing"
 TRIES = "test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothing"
+PINS = "test_the_set_up_pins_the_key_the_part_signs_with"
+DOCTOR = "test_the_doctor_names_a_part_that_signs_with_another_key"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
 
 # (what breaks, file, text, replacement, the test file, the test that must fail)
 MUTANTS = [
+    # each part's own key is the one the set-up pins
+    ("desk-gate signs with a key of its own", "gate.py", "        self.key = compkey.load_or_make(cfg.circles_dir, READER)",
+     "        self.key = load_or_make_vapid(cfg.key_dir)", KEYS, f"{PINS}[desk-gate-the part]"),
+    ("the set-up pins a key of its own", "genesis.py", "P.pub_of(compkey.load_or_make(d, c)) if make",
+     "P.pub_of(P.new_key()) if make", KEYS, f"{PINS}[day-signer-the part]"),
+    ("a key made at the same time put over the one there", "compkey.py", "            os.link(tmp, path)",
+     "            CH.write_atomic(path, scalar.encode(), mode=0o600)", KEYS, "test_a_key_that_is_there_is_never_replaced"),
+    ("a part goes on with the key that came second", "compkey.py", "        _make(kpath)\n        priv = _load(kpath)",
+     "        priv = P.new_key()\n        _make(kpath)", KEYS, "test_a_start_and_a_set_up_at_once_have_one_key"),
+    ("the doctor looks only at the published key", "core_readers.py",
+     ' and (mark is None or compkey.verify_obj(mark, c, "mark", pub))', "", KEYS, DOCTOR),
+    ("the doctor looks only at the mark", "core_readers.py", "CH.published_pub(circles_dir, c) == pub and ", "", KEYS, DOCTOR),
+    ("another key is no fault for the doctor", "core_readers.py", " and not strange else 1", " else 1", KEYS, DOCTOR),
     # a set-up from a device with a fast clock
     ("desk-gate keeps a view from before the set-up's time", "gate.py",
      " and (self._view.again_at is None or now_ms < self._view.again_at):", ":", STAND, FAST),

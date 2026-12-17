@@ -46,6 +46,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 import chains as CH
+import compkey
 import proto as P
 import webauthn as W
 
@@ -202,8 +203,10 @@ def host_matches(host: str, patterns: list[str]) -> bool:
 
 # ---------------------------------------------------------------------------------------------------- its own key
 
-def load_or_make_key(key_dir: str, name: str = "key.pem"):
-    path = os.path.join(key_dir, name)
+def load_or_make_vapid(key_dir: str):
+    """The key of the web push subscriptions. The key that signs its marks and receipts is compkey's, like any
+    component's: the set-up pins that one."""
+    path = os.path.join(key_dir, "vapid.pem")
     try:
         with open(path, "rb") as f:
             return serialization.load_pem_private_key(f.read(), None)
@@ -212,18 +215,6 @@ def load_or_make_key(key_dir: str, name: str = "key.pem"):
         CH.write_atomic(path, k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                               serialization.NoEncryption()), mode=0o600)
         return k
-
-
-def publish_key(circles_dir: str, key) -> None:
-    path = os.path.join(circles_dir, "pub", READER, "key.pub")
-    pub = P.pub_of(key)
-    try:
-        with open(path, encoding="ascii") as f:
-            if f.read().strip() == pub:
-                return
-    except (FileNotFoundError, UnicodeDecodeError):
-        pass
-    CH.write_atomic(path, pub.encode())
 
 
 # ---------------------------------------------------------------------------------------------------- what it reads
@@ -566,9 +557,8 @@ class Gate:
         self.rand = rand or random.SystemRandom()
         self.sender = sender if sender is not None else (self.module_sender if SENDER else None)
         self.store = Store(os.path.join(cfg.queue_dir, "gate.db"))
-        self.key = load_or_make_key(cfg.key_dir)
-        self.vapid = load_or_make_key(cfg.key_dir, "vapid.pem")
-        publish_key(cfg.circles_dir, self.key)
+        self.key = compkey.load_or_make(cfg.circles_dir, READER)
+        self.vapid = load_or_make_vapid(cfg.key_dir)
         self._view = View(error="not read yet")
         self._view_lock = threading.Lock()
         self._standing: tuple = (None, 0, Standing())      # the last one, for its reading of the chains and its narrowings
