@@ -10,6 +10,7 @@ import os
 
 import pytest
 
+import core_sched as S
 import daysign as DS
 import proto as P
 import reader as RD
@@ -124,12 +125,157 @@ def test_the_first_questions_move_the_day_signers_mark(kit):
     assert mark["obj"]["heads"] == dict(kit.owner.state().heads)
 
 
-def test_an_ask_before_the_first_answers_gets_no_day(kit):
-    """An ask that comes first is not answered from a guess: its card says there is no calendar, and has no draft."""
-    set_home(kit)
+def test_an_ask_before_the_first_answers_is_drafted_when_the_rows_come(kit):
+    """No day is guessed while the questions wait, and he need not touch the ask once he has answered them."""
     kit.setup_person()
+    set_home(kit)
     ask_id, s, out = kit.ask()
     kit.desk.process_pending()
     assert "digest: 2" in run(kit) and rows(kit) == []
-    part = kit.card(ask_id)[0]["parts"][0]
-    assert (part["status"], part["reason"], part["rows"]) == ("no_draft", "stale", []) and kit.card(ask_id)[0]["body"] is None
+    S.tick(kit.desk)
+    card, _ = kit.card(ask_id)
+    assert (card["parts"][0]["status"], card["parts"][0]["rows"], card["body"]) == ("no_draft", [], None)
+    qs = questions(kit)
+    tap(kit, qs["calendar"], "mine")
+    tap(kit, qs["seen"], "seen_all")
+    assert run(kit) is None
+    S.tick(kit.desk)
+    card, _ = kit.card(ask_id)
+    assert card["parts"][0]["status"] == "draft" and "Alex" in card["body"]["text"]
+
+
+# ------------------------------------------------------------------------------------------------ time passes
+
+def ready_card(kit) -> str:
+    """A ready card about BUSY with a flag statement, his calendar sorted and one standard answer behind him."""
+    set_home(kit)
+    run(kit)
+    qs = questions(kit)
+    tap(kit, qs["calendar"], "mine")
+    tap(kit, qs["seen"], "seen_all")
+    kit.setup_person()
+    kit.parse["asks"][0]["range"] = {"from": BUSY, "to": BUSY}
+    run(kit)
+    ask_id, s, out = kit.ask()
+    kit.desk.process_pending()
+    run(kit)
+    S.tick(kit.desk)
+    card, _ = kit.card(ask_id)
+    assert card["flag"] and card["body"], card["parts"]
+    return ask_id
+
+
+def pass_time(kit, until: int, signer=True, each=None) -> None:
+    """The day signer every 15 minutes unless it is stopped, and desk-core's clock after it."""
+    while kit.clock.t < until:
+        kit.clock.t = min(kit.clock.t + 15 * MIN, until)
+        if signer:
+            run(kit)
+        S.tick(kit.desk)
+        if each:
+            each()
+
+
+def late_digest(kit) -> None:
+    """Every card is drafted again at the digest's times too: not in these hours."""
+    kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
+
+
+def pushed(kit) -> list:
+    return kit.desk.db.q("SELECT kind, dedupe FROM events WHERE kind != 'digest' ORDER BY dedupe")
+
+
+def listed(kit) -> dict:
+    """The one open ask as his app gets it."""
+    s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
+    assert s == 200 and len(out["cards"]) == 1, out
+    return out["cards"][0]
+
+
+def at(hour: int, day: int = 14) -> int:
+    return int(dt.datetime(2027, 1, day, hour, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+
+@pytest.mark.parametrize("until", [None, at(0, 15) + 20 * MIN, at(9, 15)], ids=["3 hours", "past midnight", "morning"])
+def test_an_open_card_never_outlives_its_flag(kit, until):
+    """Whenever he opens it, what he sees is still vouched for, for a while yet, and he can answer it. (At midnight in
+    his home zone every row ends: until the day signer's next run there is nothing to renew it with.)"""
+    ask_id = ready_card(kit)
+    events, ids, start = pushed(kit), set(), kit.clock.t
+
+    def each():
+        card, _ = kit.card(ask_id)
+        ids.add(card["id"])
+        midnight = at(0, 15) - 30 * MIN <= kit.clock.t < at(0, 15) + 15 * MIN
+        assert midnight or card["flag"]["obj"]["not_after"] - kit.clock.t > 15 * MIN, kit.clock.t - start
+    pass_time(kit, until or start + 180 * MIN, each=each)
+    assert 1 < len(ids) <= 2 + (kit.clock.t - start) // (60 * MIN) and pushed(kit) == events   # not once a run
+    kit.release_run()                                                         # desk-export's head, for the senders
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+    (item,) = answers(kit, ask_id)
+    assert SND.check_outbound(item, sender_state(kit, ask_id), SND.Ledger(), kit.clock()).ok
+
+
+def test_with_the_day_signer_stopped_a_card_waits_and_comes_back(kit):
+    """Nothing fresh is there to draft it from: it stays as it is, his answer is refused with a word and stays his to
+    give, and the signer's next run makes the card whole again."""
+    late_digest(kit)
+    ask_id = ready_card(kit)
+    was = kit.card(ask_id)[1]
+    pass_time(kit, kit.clock.t + 180 * MIN, signer=False)
+    assert kit.card(ask_id)[1] == was and listed(kit)["waits_for"][0] == "day-signer"
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "changed" and answers(kit, ask_id) == []
+    card, _ = kit.card(ask_id)
+    assert (card["body"], card["ready_reason"], card["parts"][0]["reason"]) == (None, "stale", "stale")
+    x = listed(kit)
+    assert x["waits_for"][0] == "day-signer" and x["waits_line"] == "Waiting for the calendar check"
+    run(kit)
+    S.tick(kit.desk)
+    S.tick(kit.desk)
+    assert "day-signer" not in listed(kit)["waits_for"]
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+
+
+def test_a_signature_over_the_card_before_is_answered_and_the_ask_stays_his(kit):
+    """He had the card open while it was drafted again: he is told that it changed, nothing leaves, nothing is
+    closed, and the new card takes his answer."""
+    ask_id = ready_card(kit)
+    old, was = kit.decision_leaves(ask_id), kit.card(ask_id)[1]
+    pass_time(kit, kit.clock.t + 180 * MIN)
+    assert kit.card(ask_id)[1] != was
+    (s, out), _ = kit.decide(old)
+    r = out["results"][0]
+    assert s == 200 and (r["ask"], r["state"], r["code"]) == (ask_id, "changed", "stale_card"), out
+    assert answers(kit, ask_id) == []
+    assert listed(kit)["card"]["obj"]["ask"] == ask_id
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+
+
+def test_a_card_renewed_under_a_warning_shows_it(kit, monkeypatch):
+    """Something he has not seen moved on that day: the card drafted again carries the warning and is not ready."""
+    late_digest(kit)
+    ask_id = ready_card(kit)
+    card, _ = kit.card(ask_id)
+    assert not card["flag"]["obj"]["flag"] and not any(x["blocking"] for x in card["risk"])
+    moved = {**EVENT, "updated": "2", "end": {"dateTime": f"{BUSY}T23:00:00Z"}}
+    monkeypatch.setattr(export, "upcoming_events", lambda tok, cid, days, now=None: [moved])
+    pass_time(kit, kit.clock.t + 120 * MIN)
+    card, _ = kit.card(ask_id)
+    assert card["flag"]["obj"]["flag"] and not card["ready"] and card["ready_reason"] == "blocking"
+    assert [x["code"] for x in card["risk"] if x["blocking"]] == ["blocking_run"]
+
+
+def test_a_card_he_is_writing_on_is_not_renewed(kit):
+    late_digest(kit)
+    ask_id = ready_card(kit)
+    text = "I will tell you on Monday."
+    s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", P.dhash({"text": text})),
+                                                           "text": text, "lang": "en"})
+    assert s == 200, out
+    was = kit.card(ask_id)[1]
+    pass_time(kit, kit.clock.t + 180 * MIN)
+    assert kit.card(ask_id)[1] == was

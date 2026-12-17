@@ -39,6 +39,9 @@ SLOT_MS = 30 * 60_000
 MIN_SLOT_DELAY_MS = 10 * 60_000
 QUOTE_THRESHOLD = 1.0
 LANGS = ("en", "ru")
+WAITING_PER_TICK = 20               # cards redraft_waiting drafts again in one pass of the clock
+RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
+#                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES, PROBE_OTHER = 5, 3, 4, 5
 POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
@@ -80,6 +83,7 @@ class Desk:
         self._st, self._st_key = None, None
         self._lock = threading.RLock()
         self._person_locks, self._person_locks_guard = {}, threading.Lock()
+        self._waiting_tried = {}                            # ask -> what redraft_waiting last drafted it from
         self._peer_out_lock = threading.Lock()              # one pass over peer_out at a time
         self._peer_live = {}                                # peer_out id -> its hand-off still running
         self._wake = threading.Condition()
@@ -993,6 +997,69 @@ class Desk:
                 self.draft_and_sign(x["id"])
                 n += 1
         return n
+
+    def redraft_waiting(self, at_most: int = WAITING_PER_TICK) -> int:
+        """Open cards that the day signer's newest run can make better are drafted again: those with no draft because
+        something of his was not there yet (no rows, no sorted calendar, no home zone, no name), and those whose flag
+        statement ends within RENEW_MS or has ended, once a later one is there. In the order they came, each once per
+        signer's run or name, at most `at_most` a pass. A waiting card that comes out the same keeps its id. One he
+        has begun to answer (a text at the draft check) is left alone, and nothing is pushed: the ask was. A decision
+        signed over the card before is answered `changed`, and the ask stays open (core_decide)."""
+        store, n = None, 0
+        named = bool((SND.release_state(self.state()).owner or {}).get("name"))
+        rows = self.db.q("SELECT * FROM asks WHERE state='open' AND id NOT IN (SELECT ask FROM checks) "
+                         "ORDER BY received_at, id")
+        self._waiting_tried = {k: v for k, v in self._waiting_tried.items() if k in {r["id"] for r in rows}}
+        for r in rows:
+            if n >= at_most:
+                break
+            lc = self.load_card(r["id"])
+            if lc is None or not (self._ends(lc[0]) or self._waits(lc[0])):
+                continue
+            store = store or ReleaseStore(self.dir, self.state().components, self.clock())
+            had = (named, *((h or {}).get("obj", {}).get("export_seq") for h in (store.day_head, store.export_head)))
+            renew = self._ends(lc[0]) and self._later_flag(store, lc[0])
+            if self._waiting_tried.get(r["id"]) == had or \
+                    not (renew or self._waits(lc[0]) and self._there(store, lc[0])):
+                continue
+            self._waiting_tried[r["id"]] = had
+            n += 1
+            with self.person_lock(r["person"]):                   # never between a decision's checks and its writes
+                o = self.read_open(r["id"])
+                if o is None or not self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", r["id"]):
+                    continue
+                if not renew:
+                    new = self.draft(r, o, held=self.held_now(r))
+                    if all(new[k] == lc[0][k] for k in ("body", "parts", "ready_reason")):
+                        continue
+                self.draft_and_sign(r["id"])
+        return n
+
+    def _ends(self, card: dict) -> bool:
+        """Its flag statement has ended or is about to: the card he sees would soon say what nothing vouches for."""
+        return card.get("flag") is not None and card["flag"]["obj"]["not_after"] <= self.clock() + RENEW_MS
+
+    def _later_flag(self, store, card: dict) -> bool:
+        """A statement for the same days that holds longer is there, with the rows it is about."""
+        f = self.fresh_flag(card, store)
+        return f is not None and f["obj"]["not_after"] > card["flag"]["obj"]["not_after"] and store.heads_ok() \
+            and store.day_manifest(card["person"]) is not None
+
+    @staticmethod
+    def _waits(card: dict) -> bool:
+        """No draft, and for want of rows, a calendar or his name: nothing he decides on the card itself. Rows of
+        another precision than the circle may hear now (policy_precision) wait for the signer's next run too."""
+        if card["body"] is not None or not card["parts"] or card["ready_reason"] not in ("stale", "no_draft"):
+            return False
+        return all(p["status"] == "draft" or p["reason"] in (
+            "stale", "no_calendar", "beyond_calendar", "policy_precision") for p in card["parts"])
+
+    @staticmethod
+    def _there(store, card: dict) -> bool:
+        """The rows the card's parts wanted are there and fresh."""
+        wants = [p for p in card["parts"] if p["status"] != "draft"]
+        return not wants or (store.day_manifest(card["person"]) is not None and store.heads_ok() and all(
+            p["range"] is None or store.days(card["person"], p["range"]) is not None for p in wants))
 
     def render_body(self, parse, adjust, policy, quotes_by_n, first_day, rows_used, rel, r) -> dict | None:
         """The body and preview the sender will render byte for byte, or None (no draft)."""

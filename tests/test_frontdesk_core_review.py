@@ -884,6 +884,203 @@ def test_after_undo_the_ask_can_be_decided_again(kit):
     assert out["results"][0]["state"] == "queued", out
 
 
+def _waiting(kit, n: int) -> list:
+    """Open asks with no row for their days: no draft."""
+    asks = [kit.ask()[0] for _ in range(n)]
+    kit.desk.process_pending()
+    S.tick(kit.desk)
+    for a in asks:
+        card, _ = kit.card(a)
+        assert card["body"] is None and card["parts"][0]["reason"] in ("stale", "beyond_calendar"), card["parts"]
+    return asks
+
+
+def test_a_card_that_waited_for_rows_is_drafted_when_they_come(kit):
+    """Not the one he has begun to answer in his own words, nor one he has closed; and he is not pushed again."""
+    kit.setup_person()
+    waits, writes, gone = _waiting(kit, 3)
+    assert kit.call("POST", "/v1/asks/dismiss", {"asks": [gone]})[0] == 200
+    text = "I will tell you on Monday."
+    s, out = kit.call("POST", f"/v1/asks/{writes}/check", {**kit.text_signed("draft.check", D.body_sha256(text)),
+                                                           "text": text, "lang": "en"})
+    assert s == 200, out
+    was = kit.card(writes)[1]
+
+    def pushes():                                             # but the digests', which come at their times
+        return [tuple(e) for e in kit.desk.db.q("SELECT kind, dedupe FROM events WHERE kind != 'digest'")]
+    pushed = pushes()
+    kit.days(kit.person, "2027-01-20", 3)
+    S.tick(kit.desk)
+    card, _ = kit.card(waits)
+    assert card["parts"][0]["status"] == "draft" and card["body"]["text"]
+    assert kit.card(writes)[1] == was and kit.desk.load_card(gone) is None
+    assert pushes() == pushed
+
+
+def test_a_card_that_waited_for_his_name_is_drafted_when_he_gives_it(kit):
+    kit.owner.commit("release", "owner.name", "owner.name", {"name": "", "lang": "en"})        # setup_person skips it
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    ask_id, s, out = kit.ask()
+    kit.desk.process_pending()
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] is None
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})]))
+    assert s == 200, out
+    S.tick(kit.desk)
+    assert "Alex" in kit.card(ask_id)[0]["body"]["text"]
+
+
+def test_a_card_that_still_cannot_be_drafted_keeps_its_reason_and_is_tried_once_a_run(kit, monkeypatch):
+    kit.setup_person()
+    (ask_id,) = _waiting(kit, 1)
+    (was, sha), draft, drafted = kit.card(ask_id), kit.desk.draft, []
+
+    def still_stale(r, *a, **kw):                             # a trip's row is missing, say
+        drafted.append(r["id"])
+        return {**draft(r, *a, **kw), **{k: was[k] for k in ("parts", "body", "ready_reason")}}
+    monkeypatch.setattr(kit.desk, "draft", still_stale)
+    kit.days(kit.person, "2027-01-20", 3)
+    for runs in (1, 2):
+        for _ in range(3):
+            S.tick(kit.desk)
+        assert drafted == [ask_id] * runs and kit.card(ask_id) == (was, sha)
+        kit.release_run()
+
+
+def _change_circle(kit, intents: dict) -> None:
+    """He changes what the circle may be told, from his app: his open cards are drafted again at once."""
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/policy", kit.signed([
+        ("release", "policy.set", f"policy:{kit.circle}", {"circle": kit.circle, "contours": [], "intents": intents,
+                                                           "trip_lead_days": 3, "quotes_auto": False})]))
+    assert s == 200, out
+
+
+def _ready(kit, precision="free_busy_day") -> str:
+    kit.setup_person(intents={"availability": precision})
+    kit.days(kit.person, "2027-01-20", 3)
+    ask_id, s, out = kit.ask()
+    kit.desk.process_pending()
+    kit.release_run()
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] and kit.card(ask_id)[0]["flag"]
+    return ask_id
+
+
+@pytest.mark.parametrize("was, now", [("free_busy_day", "segments"), ("segments", "free_busy_day")])
+def test_a_circle_changed_under_an_open_ask_leaves_no_card_without_a_draft(kit, was, now):
+    """The day signer's rows say less, or more, than the circle may hear now, so the card drafted at once has no
+    draft. The signer's next run brings it back within a tick, not at the next digest."""
+    ask_id = _ready(kit, was)
+    _change_circle(kit, {"availability": now})
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] is None
+    kit.release_run()
+    S.tick(kit.desk)                                          # the draft, and a request for its flag statement
+    kit.release_run()
+    S.tick(kit.desk)
+    card, _ = kit.card(ask_id)
+    assert card["body"] and card["parts"][0]["precision"] == now, card["parts"]
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+
+
+def _later(kit, minutes: int, signer=True) -> None:
+    kit.clock.t += minutes * 60_000
+    if signer:
+        kit.release_run()
+    S.tick(kit.desk)
+
+
+def test_a_card_is_drafted_again_before_its_flag_statement_ends(kit):
+    """Statements hold two hours, and a new one comes every 15 minutes: the card takes a new one near its end, once,
+    and only then. The one he is writing on stays."""
+    kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
+    ask_id, writes = _ready(kit), kit.ask()[0]
+    kit.desk.process_pending()
+    S.tick(kit.desk)
+    text = "I will tell you on Monday."
+    s, out = kit.call("POST", f"/v1/asks/{writes}/check", {**kit.text_signed("draft.check", D.body_sha256(text)),
+                                                           "text": text, "lang": "en"})
+    assert s == 200, out
+    (card, was), other, old = kit.card(ask_id), kit.card(writes)[1], kit.decision_leaves(ask_id)
+    assert kit.card(writes)[0]["flag"]
+    _later(kit, 80)
+    assert kit.card(ask_id)[1] == was
+    _later(kit, 15)
+    new, sha = kit.card(ask_id)
+    assert sha != was and new["flag"]["obj"]["not_after"] == card["flag"]["obj"]["not_after"] + 95 * 60_000
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[1] == sha and kit.card(writes)[1] == other
+    (s, out), _ = kit.decide(old)                             # signed over the card he had open
+    assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card"), out
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+
+
+def test_a_card_whose_rows_ended_says_that_it_waits_for_the_day_signer(kit):
+    """The day signer has stopped. The card is not touched until he answers it; then it has no draft any more."""
+    kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
+    ask_id = _ready(kit)
+
+    def listed():
+        s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
+        (x,) = out["cards"]
+        return x["card_sha256"], "day-signer" in x["waits_for"], x["waits_line"] == "Waiting for the calendar check"
+    was = kit.card(ask_id)[1]
+    assert listed() == (was, False, False)
+    _later(kit, 180, signer=False)
+    assert listed() == (was, True, True)
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "changed", out
+    assert (kit.card(ask_id)[0]["body"], kit.card(ask_id)[0]["ready_reason"]) == (None, "stale")
+    assert listed()[1:] == (True, True)
+    kit.days(kit.person, "2027-01-20", 3)
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] and not listed()[1]
+
+
+def test_a_permission_taken_away_takes_the_draft_with_it(kit):
+    """The card he had open offered the day; after the change neither the old card nor the new one does."""
+    ask_id = _ready(kit)
+    old = kit.decision_leaves(ask_id)
+    _change_circle(kit, {"availability": "none"})
+    for _ in range(2):
+        (s, out), _s = kit.decide(old)
+        assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card"), out
+        kit.release_run()
+        S.tick(kit.desk)
+    card, _ = kit.card(ask_id)
+    assert card["body"] is None and card["parts"][0]["rows"] == [] and card["flag"] is None
+    assert card["parts"][0]["reason"] in ("policy_intent", "policy_precision") and answers(kit, ask_id) == []
+
+
+def test_a_card_whose_days_have_no_row_waits_for_them(kit, monkeypatch):
+    """The signer ran, but its calendar ends before the days asked about: nothing this card wants has come."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-17", 1)
+    (ask_id,) = _waiting(kit, 1)
+    assert kit.card(ask_id)[0]["parts"][0]["range"] == {"from": "2027-01-20", "to": "2027-01-22"}
+    monkeypatch.setattr(kit.desk, "draft", lambda *a, **kw: pytest.fail("no row of its days is there"))
+    kit.release_run()
+    S.tick(kit.desk)
+    monkeypatch.undo()
+    kit.days(kit.person, "2027-01-20", 3)
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] is not None
+
+
+def test_only_so_many_cards_are_drafted_again_in_one_pass(kit):
+    kit.setup_person()
+    asks = sorted(_waiting(kit, 3))                           # received at one moment: then by id
+    kit.days(kit.person, "2027-01-20", 3)
+    assert kit.desk.redraft_waiting(at_most=2) == 2
+    assert [kit.card(a)[0]["body"] is not None for a in asks] == [True, True, False]
+    assert kit.desk.redraft_waiting(at_most=2) == 1 and kit.card(asks[2])[0]["body"] is not None
+    assert kit.desk.redraft_waiting() == 0
+
+
 def test_the_ledger_records_what_the_body_tells(kit):
     """An Adjust that keeps one day records that day only; a polite no records nothing (the person is still asking
     for the first time)."""

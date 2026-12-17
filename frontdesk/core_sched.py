@@ -26,6 +26,7 @@ def tick(desk: Desk) -> None:
     now = desk.clock()
     _expire(desk, now)
     desk.refresh_flags()
+    desk.redraft_waiting()
     drop_sent(desk, now)
     D.send_peer_answers(desk)                         # a peer answer a crash or a failed hand-off left queued
     collect_cosigns(desk, now)
