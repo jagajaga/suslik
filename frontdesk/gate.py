@@ -416,14 +416,19 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, asker TEXT NOT NULL,
   dates TEXT NOT NULL, released_days INTEGER NOT NULL, at REAL NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, sub TEXT NOT NULL, at REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
-  at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT, heads TEXT);
+CREATE TABLE IF NOT EXISTS narrow (hash TEXT NOT NULL, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
+  at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT, heads TEXT, genesis TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (genesis, hash));
 CREATE TABLE IF NOT EXISTS taken (ask TEXT NOT NULL, c TEXT NOT NULL, PRIMARY KEY (ask, c));
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS pending (ask TEXT PRIMARY KEY, kind TEXT NOT NULL, item TEXT NOT NULL, ctx TEXT NOT NULL);
 """
+
+
+# the narrowings that count under a genesis: its own, and any whose genesis is not known ('')
+OURS = "genesis IN ('', ?)"
 
 
 class Store:
@@ -445,6 +450,14 @@ class Store:
         # nor did it keep all the heads a removal was signed at: with none, all its target ever signed came after it
         if "heads" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             self.db.execute("ALTER TABLE narrow ADD COLUMN heads TEXT")
+        # nor the genesis: theirs is the one this store last read (none read: it stays unknown, and they count on)
+        if "genesis" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
+            cols = "hash, op, body, page, at, ts, effective, release, heads"
+            self.db.executescript(
+                "BEGIN IMMEDIATE; ALTER TABLE narrow RENAME TO narrow_before;" + SCHEMA
+                + f"INSERT INTO narrow({cols}, genesis) SELECT {cols}, "
+                  "COALESCE((SELECT v FROM kv WHERE k='genesis'), '') FROM narrow_before;"
+                  "DROP TABLE narrow_before; COMMIT;")
         # a store from before the sign count: each credential's starts at 0, as a new one's does
         if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
@@ -595,6 +608,13 @@ class Gate:
         if v.state is not None:
             self._after_fold(v)
         return v
+
+    def _genesis(self, v: View) -> str:
+        """The genesis whose narrowings count: the one read now, or the last one read while the chains cannot be. Each
+        is kept with the genesis it was verified under, so after a reset none of the old set-up's holds anything (a
+        `heads.min` names heads the new chains never have, and nobody could lift an old `stop.all`), and one of the new
+        set-up's is never lost, whichever comes first, it or the gate's own reading."""
+        return v.state.fingerprint if v.state is not None else self.store.kv("genesis") or ""
 
     def _after_fold(self, v: View) -> None:
         """What a newly read chain changes in the gate's own store. A new genesis (a reset) voids the nonces relayed
@@ -985,10 +1005,10 @@ class Gate:
             raise Refuse("unknown item")
 
     # ── the direct narrowing path (§8.2) ──
-    def _verify_owner(self, signed, ops: frozenset | None = None) -> list[tuple[dict, dict]]:
+    def _verify_owner(self, signed, ops: frozenset | None = None, v: View | None = None) -> list[tuple[dict, dict]]:
         """An approver-signed envelope {env, leaves, sig}: each leaf checked against a key valid at this reader's
         current approvers head and not revoked on the narrowing path. Returns [(leaf item, page form)]."""
-        v = self.view()
+        v = v or self.view()
         if v.state is None or not isinstance(signed, dict):
             raise Refuse("unsigned")
         env, leaves, sig = signed.get("env"), signed.get("leaves"), signed.get("sig")
@@ -1022,8 +1042,8 @@ class Gate:
         return out
 
     def narrow(self, signed, forward: bool = True) -> int:
-        n = 0
-        for it, page in self._verify_owner(signed, NARROW_OPS):
+        n, under = 0, self.view()
+        for it, page in self._verify_owner(signed, NARROW_OPS, under):
             leaf = it["leaf"]
             if leaf["op"] == "auto_switch.set" and leaf["body"].get("on") is not False:
                 raise Refuse("widens")                 # only "off" travels on the narrowing path
@@ -1035,14 +1055,15 @@ class Gate:
                 # would refuse it; a recovery-key revocation that waits suspends its target here at once, and
                 # revokes nothing until the chain says so
                 try:
-                    rule = CH.approver_rule(self.view().state, signed["env"]["key"], "approver.revoke", leaf["body"],
+                    rule = CH.approver_rule(under.state, signed["env"]["key"], "approver.revoke", leaf["body"],
                                             signed["env"]["ts"], now_ms=int(self.clock() * 1000))
                 except CH.ApproverRefused as e:
                     raise Refuse(e.code) from e
                 if not rule["at_once"]:
                     effective = rule["effective_ms"]
             row = (P.leaf_hash(leaf).hex(), leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
-                   signed["env"]["ts"], effective, signed["env"]["heads"]["release"], json.dumps(signed["env"]["heads"]))
+                   signed["env"]["ts"], effective, signed["env"]["heads"]["release"], json.dumps(signed["env"]["heads"]),
+                   self._genesis(under))
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
                 self._undo(leaf["body"]["ask"], row)
             else:
@@ -1059,9 +1080,10 @@ class Gate:
     def _keep(self, row: tuple) -> bool:
         """Keep a narrowing, once however often it is posted; whether it is new here."""
         with self.store.tx():
-            new = self.store.one("SELECT 1 FROM narrow WHERE hash=?", row[:1]) is None
-            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective, release, heads) "
-                         "VALUES(?,?,?,?,?,?,?,?,?)", row)
+            new = self.store.one("SELECT 1 FROM narrow WHERE hash=? AND " + OURS, (row[0], row[-1])) is None
+            if new:
+                self.store.q("INSERT INTO narrow(hash, op, body, page, at, ts, effective, release, heads, genesis) "
+                             "VALUES(?,?,?,?,?,?,?,?,?,?)", row)
         return new
 
     def _undo(self, ask_id: str, kept: tuple) -> None:
@@ -1133,11 +1155,13 @@ class Gate:
         the chain has the removal the chains' own rules apply, and nothing waits for it here. Read from the chains and
         the narrowings kept, never remembered, so a restart or another order of arrival changes nothing."""
         with self.store.lock:
-            kept = self.store.one("SELECT COUNT(*) FROM narrow WHERE op='approver.revoke'")[0]     # none is ever deleted
+            fp = (self._genesis(v),)
+            kept = self.store.one("SELECT COUNT(*) FROM narrow WHERE op='approver.revoke' AND " + OURS, fp)[0]
             was = self._standing
             if was[0] is v and was[1] == kept:
                 return was[2]
-            rows = self.store.q("SELECT hash, body, page, effective, heads FROM narrow WHERE op='approver.revoke'")
+            rows = self.store.q("SELECT hash, body, page, effective, heads FROM narrow WHERE op='approver.revoke' "
+                                "AND " + OURS, fp)
         st, open_ = v.state, {}                                  # open: kept here, and not in the chain yet
         for h, body, page, effective, heads in rows if st is not None else ():
             n = {"body": json.loads(body), "heads_approvers": json.loads(page).get("heads_approvers"),
@@ -1167,9 +1191,10 @@ class Gate:
         return v.state is None or not v.marks_ok or self.standing(v).held
 
     def narrowings(self, op: str | None = None) -> list[dict]:
-        lifted = self.standing(self.view()).lifted
-        rows = self.store.q("SELECT hash, op, body, page, ts, at, effective, release FROM narrow"
-                            + (" WHERE op=?" if op else ""), (op,) if op else ())
+        v = self.view()
+        lifted = self.standing(v).lifted
+        rows = self.store.q("SELECT hash, op, body, page, ts, at, effective, release FROM narrow WHERE " + OURS
+                            + (" AND op=?" if op else ""), (self._genesis(v), *((op,) if op else ())))
         return [{"hash": h, "op": o, "body": json.loads(b), "heads_approvers": json.loads(p).get("heads_approvers"),
                  "ts": ts, "at": at, "effective": e, "release": r}
                 for h, o, b, p, ts, at, e, r in rows if h not in lifted]
@@ -1729,7 +1754,8 @@ class Gate:
         # nor one that waits (it suspends here, and the page would count it as a revocation for good)
         lifted = self.standing(v).lifted
         narrowed = [json.loads(p) for h, p in self.store.q(
-            "SELECT hash, page FROM narrow WHERE op='approver.revoke' AND effective IS NULL") if h not in lifted]
+            "SELECT hash, page FROM narrow WHERE op='approver.revoke' AND effective IS NULL AND " + OURS,
+            (self._genesis(v),)) if h not in lifted]
         return {"genesis": P.b64u(genesis), "records": records, "words": v.words, "narrowed": narrowed,
                 "vapid": P.pub_of(self.vapid) if self.cfg.push_hosts and self.cfg.egress else None}
 
