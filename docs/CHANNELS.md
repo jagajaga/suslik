@@ -197,7 +197,8 @@ sealed units blank, and nothing of a note it cannot check or that the labeller n
 `_filtered`). A sealed text is withheld in whatever note it is, so a longer, renamed, moved or copied note does not
 bring it back; a note that no longer holds its sealed text is withheld whole until every unit of it is labelled again.
 A text nobody has labelled yet is served, as any new item is. **The gateway reads the vault itself** (its notes screen and
-note search), and none of this covers that: whether notes are locked away at all is not decided yet. The
+note search), and none of this covers that yet: decision D14
+has it leave the same parts out, with the files themselves staying in clear. The
 sealed store survives the nightly refresh, since it is keyed by the graph's own ids and the hashes of the texts; a
 pass after the refresh finds every item already sealed. The master key is escrowed to the owner's recovery key once
 the genesis exists (phase 2); this instance has no backup at all. Where an instance is backed up, the keyring's
