@@ -77,22 +77,25 @@ def anon_get(url, accept="application/vnd.github+json"):
 
 
 def anon_json(api, path):
+    """("HTTP 200", the data), or (what came instead, None): "HTTP 404", or "no answer (<why>)" when the request itself
+    failed, which says nothing about what a stranger may see."""
     status, body = anon_get(f"{api}/{path}")
     if status != 200:
-        return status, None
-    return status, json.loads(body)
+        return f"HTTP {status}" if status else f"no answer ({body.decode(errors='replace')})", None
+    return "HTTP 200", json.loads(body)
 
 
 def anon_list(api, path):
+    """(what came, the whole list), or (what came instead, None)."""
     out, page = [], 1
     while True:
         sep = "&" if "?" in path else "?"
         status, data = anon_json(api, f"{path}{sep}per_page=100&page={page}")
-        if status != 200:
-            return None
+        if data is None:
+            return status, None
         out.extend(data)
         if len(data) < 100:
-            return out
+            return status, out
         page += 1
 
 
@@ -116,18 +119,18 @@ def sha256(data):
 # ---------------------------------------------------------------- checks
 
 def check_repo(rep, repo, frozen, args, tmp):
-    _, info = anon_json(args.api_url, f"repos/{repo}")
+    got, info = anon_json(args.api_url, f"repos/{repo}")
     rep.check(repo, "public", bool(info) and info.get("private") is False and info.get("visibility") == "public",
-              "anonymous API: " + (f"visibility {info.get('visibility')}" if info else "not visible"))
+              "anonymous API: " + (f"visibility {info.get('visibility')}" if info else f"not visible: {got}"))
     policy = (gh_json(f"repos/{repo}/actions/permissions/fork-pr-contributor-approval") or {}).get("approval_policy")
     rep.check(repo, "approval", policy == APPROVAL, f"fork pull requests: {policy}")
     wf = gh_json(f"repos/{repo}/actions/permissions/workflow") or {}
     rep.check(repo, "workflow token", wf.get("default_workflow_permissions") == "read"
               and wf.get("can_approve_pull_request_reviews") is False, json.dumps(wf, sort_keys=True))
-    forks = anon_list(args.api_url, f"repos/{repo}/forks")
+    got, forks = anon_list(args.api_url, f"repos/{repo}/forks")
     unknown = sorted(set(f["full_name"] for f in forks or []) - set(frozen.get("forks") or []))
     rep.check(repo, "forks", forks is not None and not unknown,
-              "could not list" if forks is None else (f"unknown: {', '.join(unknown)}" if unknown else f"{len(forks)} known"))
+              f"could not list: {got}" if forks is None else (f"unknown: {', '.join(unknown)}" if unknown else f"{len(forks)} known"))
 
     mirror = os.path.join(tmp, repo.replace("/", "__") + ".git")
     env = clean_git_env(tmp)
@@ -171,14 +174,15 @@ def check_repo(rep, repo, frozen, args, tmp):
         except (RuntimeError, OSError) as e:
             rep.check(repo, "secrets", False, str(e)[-200:])
 
-    rels = anon_list(args.api_url, f"repos/{repo}/releases")
+    got, rels = anon_list(args.api_url, f"repos/{repo}/releases")
     unknown = sorted(str(x["id"]) for x in rels or [] if str(x["id"]) not in (frozen.get("releases") or {}))
     rep.check(repo, "releases", rels is not None and not unknown,
-              "could not list" if rels is None else (f"not frozen: {', '.join(unknown)}" if unknown else f"{len(rels)} frozen"))
+              f"could not list: {got}" if rels is None else (f"not frozen: {', '.join(unknown)}" if unknown else f"{len(rels)} frozen"))
 
 
-def check_release(rep, repo, frozen, rel, what):
-    if not rep.check(repo, f"release {what}", rel is not None, "visible anonymously" if rel else "not visible anonymously"):
+def check_release(rep, repo, frozen, answer, what):
+    got, rel = answer
+    if not rep.check(repo, f"release {what}", rel is not None, "visible anonymously" if rel else f"not visible anonymously: {got}"):
         return None
     want = (frozen.get("releases") or {}).get(str(rel["id"]))
     if not rep.check(repo, f"release {what} frozen", want is not None, f"id {rel['id']}"):
@@ -217,16 +221,15 @@ def main(argv=None):
             if not args.release:
                 continue
             if repo == args.page_repo:
-                _, rel = anon_json(args.api_url, f"repos/{repo}/releases/tags/{args.release}")
-                want = check_release(rep, repo, frozen, rel, args.release)
+                answer = anon_json(args.api_url, f"repos/{repo}/releases/tags/{args.release}")
+                want = check_release(rep, repo, frozen, answer, args.release)
                 page = (want or {}).get("assets", {}).get("suslik-setup.html")
                 status, body = anon_get(args.page_url, accept="text/html")
                 rep.check(repo, "page", page is not None and status == 200 and sha256(body) == page,
                           f"{args.page_url}: HTTP {status}, " + ("equal to the frozen suslik-setup.html" if page and status == 200
                                                                  and sha256(body) == page else "differs from the frozen page"))
             else:
-                _, rel = anon_json(args.api_url, f"repos/{repo}/releases/latest")
-                check_release(rep, repo, frozen, rel, "latest")
+                check_release(rep, repo, frozen, anon_json(args.api_url, f"repos/{repo}/releases/latest"), "latest")
     print(f"verify_public: {'all checks pass' if not rep.failed else f'{rep.failed} checks FAILED'}")
     return 0 if not rep.failed else 1
 

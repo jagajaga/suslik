@@ -6,6 +6,7 @@ import hashlib
 import http.server
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -129,6 +130,19 @@ def test_the_frozen_state_published_passes(world):
     r = verify(world, "--release", "v1")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PASS example/site page" in r.stdout and "PASS example/app release latest assets" in r.stdout
+
+
+def test_a_request_that_failed_is_told_from_a_repository_nobody_may_see(world):
+    """A refused connection once read "not visible", and nothing said why."""
+    for path in (f"/repos/{SITE}", f"/repos/{SITE}/forks", f"/repos/{SITE}/releases", f"/repos/{SITE}/releases/tags/v1"):
+        world["routes"].pop(path)
+    hidden = [f for f in failed(verify(world, "--release", "v1")) if SITE in f and " page:" not in f]
+    assert len(hidden) == 4 and all(f.endswith(": HTTP 404") for f in hidden), hidden
+    with socket.socket() as s:           # bound and not listening: every connection is refused
+        s.bind(("127.0.0.1", 0))
+        got = failed(verify(world, "--release", "v1", "--api-url", f"http://127.0.0.1:{s.getsockname()[1]}"))
+    refused = [f for f in got if "no answer (" in f and "refused" in f]
+    assert len(refused) == 8 and not any("HTTP" in f for f in refused), got
 
 
 def test_verify_fails_when_a_published_asset_differs_from_the_freeze(world):
