@@ -310,7 +310,7 @@ MUTANT_TARGETS = {
         "openclaw/skills/people-registry/", "tests/frontdesk_core_kit.py", "tests/frontdesk_kit.py",
         "tests/test_frontdesk_core.py", "tests/test_frontdesk_core_peers.py", "tests/test_frontdesk_core_review.py",
         "tests/test_frontdesk_entrypoints.py", "tests/test_frontdesk_approver_rules.py",
-        "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py"),
+        "tests/test_frontdesk_genesis.py", "tests/test_frontdesk_llm.py", "tests/test_frontdesk_peers.py"),
     # the read-only copy's pass, gate and refresh: the files its mutants break, and the tests each mutant runs
     "tests/test_sealed_copy_mutant*.py": (
         "graph-tools/sealed_copy.py", "graph-tools/server.py", "graph-tools/profiles.py", "graph-tools/engine.py",
