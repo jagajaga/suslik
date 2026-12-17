@@ -1259,7 +1259,7 @@ export class Organiser {
       const archived = named('archived'); const filed = named('filed');
       const tidied = rows.find((r) => r.kind === 'folders')?.reason || '';
       const into = [...new Set(rows.filter((r) => r.kind === 'filed').map((r) => r.folder_id))].map((id) => this.folders?.title(id)).filter(Boolean);
-      note = { run: runs.run, at: runs.at, count: archived.length || filed.length,
+      note = { run: runs.run, at: runs.at, count: archived.length || filed.length, kind: archived.length ? 'archived' : tidied ? 'folders' : 'filed',
         text: archived.length ? `Archived ${some(archived)}${tidied ? `; ${tidied}` : ''}` : tidied || `Filed ${some(filed)}${into.length === 1 ? ` in ${into[0]}` : ''}`,
         detail: archived.length ? "They're in Archive, each with the reason." : tidied ? 'Each chat is in one folder now.' : 'Undo takes them out again.' };
     }

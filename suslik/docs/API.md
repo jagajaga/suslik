@@ -371,8 +371,8 @@ reasons: { chatId: reason }, keepVisible: [chatId], undoRun }`.
   or deleted), `was` its title now when that changes ("" when not), `from` the folders merged into it. `moved` chats get
   another set of folders, `closed` open folder questions are closed. With no chats to archive `items` is empty, `count`
   0 and `title` "Tidy your folders?".
-- `note`: `{ run, at, count, text, detail }`, what Suslik did in the last day (archived, tidied the folders, or filed
-  chats by itself), with Undo for the whole run.
+- `note`: `{ run, at, count, kind, text, detail }`, what Suslik did in the last day, with Undo for the whole run. `kind`:
+  `archived` (and the folders tidied with it, when `text` says so), `folders` or `filed` (chats it filed by itself).
 - `archiving`: `{ count, done, archived, failed, reason, text }` while an approval is being carried out.
 - `undoRun`: the run of his last approval (what Undo after a Tidy puts back).
 

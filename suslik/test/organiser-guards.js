@@ -215,6 +215,7 @@ export const guards = {
     await pick(ids.d2, 0.95); // a digest is not the model's to file
     const note = org.view(1).note;
     assert.equal(note.text, 'Filed New chat in 🧳 Travel bits');
+    assert.equal(note.kind, 'filed');
     await org.undo(1, { run: note.run });
     assert.ok(!folders.isMember(ids.young, f.id) && folders.isRemoved(ids.young, f.id), 'Undo takes it out, for good');
     assert.equal(org.view(1).note, null);
