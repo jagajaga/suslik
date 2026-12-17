@@ -1020,7 +1020,8 @@ reads come from the cache).
   signed name), `name.unsigned` (beside such a name in a list), `leftOut` (over the parts that don't go out),
   `withdrawQuote` (the button for a lapsed quote), `on` and `off`. A narrowing on its way (Stop all, a revoke, an undo):
   `narrow.waiting` until a path has confirmed it, `narrow.server` and `narrow.page` once that path has, and
-  `narrow.no_page` with no asker address to send it to. A signed write the server keeps refusing or failing on stays in
+  `narrow.no_page` with no asker address to send it to. When the page took it and desk-core refused it (a 4xx), the app
+  shows `narrow.server_refused` in place of `narrow.page`, without its tick. A signed write the server keeps refusing or failing on stays in
   sight with `queue.discard`, the button that drops it; `queue.expired` is the line for a decision not sent within its
   24 hours. `quotesAuto` is the policy row for its quotes_auto: with it
   off, a card that quotes is always for review.
