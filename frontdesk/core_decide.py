@@ -793,9 +793,8 @@ def send_peer_answers(desk: Desk) -> int:
     (the decision `refused`, with its reason); a hold (`asker_suspended`) waits, with the decision `suspended`, for as
     long as the askers chain has the asker suspended, read on every pass, so no lift is ever missed; anything else is
     tried again with a doubling wait. Either way only until the answer's 24 hours are over. One hand-off per row is ever running: one past PEER_HANDOFF_S is left to finish, and its outcome is
-    taken on a later pass."""
-    if getattr(desk, "peers", None) is None:
-        return 0
+    taken on a later pass. With no module (federation switched off) nothing is handed over, and the rest still runs: a row
+    whose time is over ends, and its clear text with it."""
     from core_routes import PeerCtx
     n = 0
     # one pass at a time; never waited on: a caller finding one under way (the module calling back into desk-core
@@ -805,12 +804,12 @@ def send_peer_answers(desk: Desk) -> int:
     try:
         live = desk._peer_live                     # row id -> (thread, its outcome box), for hand-offs still running
         for rid in [k for k, (t, _) in live.items() if not t.is_alive()]:
-            row = desk.db.one("SELECT id, ask, at, tries, timed_out FROM peer_out WHERE id=? AND done=0", rid)
+            row = desk.db.one("SELECT id, ask, at, tries FROM peer_out WHERE id=? AND done=0", rid)
             _t, box = live.pop(rid)
             if row is not None:
                 n += _peer_outcome(desk, row, box, desk.clock())
         now = desk.clock()
-        for row in desk.db.q("SELECT id, ask, at, tries, timed_out, outcome FROM peer_out WHERE done=0 AND "
+        for row in desk.db.q("SELECT id, ask, at, tries, outcome FROM peer_out WHERE done=0 AND "
                              "next_at <= ? ORDER BY at", now):
             if row["id"] in live:
                 continue                           # its hand-off is still running: never a second one beside it
@@ -829,6 +828,8 @@ def send_peer_answers(desk: Desk) -> int:
                 _peer_refused(desk, row, gone)
                 n += 1
                 continue
+            if getattr(desk, "peers", None) is None:
+                continue
             if row["outcome"] == "held":
                 if _peer_suspended(desk, row):
                     continue                       # still held: not tried again until the owner lifts it
@@ -836,7 +837,6 @@ def send_peer_answers(desk: Desk) -> int:
             t, box = _hand_off(desk, PeerCtx(desk), item)
             if t.is_alive():                       # past its time: left running, its outcome taken later
                 live[row["id"]] = (t, box)
-                desk.db.x("UPDATE peer_out SET timed_out=1 WHERE id=?", row["id"])
                 continue
             n += _peer_outcome(desk, row, box, now)
     finally:
@@ -846,13 +846,12 @@ def send_peer_answers(desk: Desk) -> int:
 
 def _peer_outcome(desk: Desk, row, box: dict, now: int) -> int:
     """What a finished hand-off came to: taken (done, its send_at the decision's slot), held, failed for now (a
-    doubling wait), or refused for good. "Answered or closed" after one of our own hand-offs of it ran past its
-    time is that hand-off's answer having gone: done, not refused. Only 403 `refused` says so; any other code (a
-    co-signature refused, say) is a refusal."""
+    doubling wait), or refused for good. A repeat of one that had gone,
+    its reply lost, is answered by the module as the first was, so a refusal always means nothing was sent."""
     e = box.get("err")
     if e is None:
         send_at = (box.get("out") or {}).get("send_at")
-        _peer_sent(desk, row, send_at if isinstance(send_at, int) else None, "sent")
+        _peer_sent(desk, row, send_at if isinstance(send_at, int) else None)
         return 1
     if getattr(e, "code", None) == PEER_HELD and _peer_suspended(desk, row):     # (lifted since: tried again below)
         with desk.db.tx() as db:
@@ -860,22 +859,19 @@ def _peer_outcome(desk: Desk, row, box: dict, now: int) -> int:
             db.x("UPDATE decisions SET state='suspended' WHERE ask=? AND state='queued'", row["ask"])
         return 0
     if peer_refusal_is_final(e):
-        if row["timed_out"] and getattr(e, "status", None) == 403 and getattr(e, "code", None) == "refused":
-            _peer_sent(desk, row, None, "sent_unconfirmed")
-        else:
-            _peer_refused(desk, row, str(getattr(e, "code", "") or "refused"))
+        _peer_refused(desk, row, str(getattr(e, "code", "") or "refused"))
         return 1
     wait = min(PEER_RETRY_MS << min(row["tries"], 20), PEER_RETRY_MAX_MS)
     desk.db.x("UPDATE peer_out SET tries=tries+1, next_at=? WHERE id=?", now + wait, row["id"])
     return 0
 
 
-def _peer_sent(desk: Desk, row, send_at: int | None, outcome: str) -> None:
+def _peer_sent(desk: Desk, row, send_at: int | None) -> None:
     with desk.db.tx() as db:
         if send_at is not None:
             db.x("UPDATE decisions SET slot_at=? WHERE ask=? AND state='queued'", send_at, row["ask"])
             db.x("UPDATE released SET sent_at=? WHERE ask_id=?", send_at, row["ask"])
-        db.x("UPDATE peer_out SET done=1, outcome=? WHERE id=?", outcome, row["id"])
+        db.x("UPDATE peer_out SET done=1, outcome='sent' WHERE id=?", row["id"])
     _unlink(_peer_out_path(desk, row["id"]))
 
 
