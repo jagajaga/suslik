@@ -8,6 +8,8 @@ import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -1258,6 +1260,54 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     assert svcs["contour-seal"]["environment"]["GRAPH_READ_ONLY_COPY"] == "1"
     assert set(piece) == {"services", "x-off", "x-circles"} and f"`{EXPERIMENTAL}`" in SUSLIK_DOC and _example_value(EXPERIMENTAL) == ""
 
+
+
+def _copy_start(tmp_path, entry):
+    """The experimental Memgraph's entrypoint, run by sh with its paths under tmp_path and memgraph a stand-in."""
+    script = entry[2].replace("$$", "$").replace("/var/lib/memgraph", str(tmp_path / "data"))
+    script = script.replace("exec /usr/lib/memgraph/memgraph", "exec echo started")
+    return subprocess.run([entry[0], entry[1], script, *entry[3:], "--a", "--b"], capture_output=True, text=True)
+
+
+def _copy_start_problem(tmp_path, entry) -> str | None:
+    """What is wrong with how this entrypoint starts the copy's Memgraph, or None."""
+    data = tmp_path / "data"
+    shutil.rmtree(data, ignore_errors=True)
+    (data / "text_indices" / "episode_content").mkdir(parents=True)
+    (data / "text_indices" / "episode_content" / "segment").write_text("a sealed text")
+    (data / "snapshots").mkdir()
+    out = _copy_start(tmp_path, entry)
+    if out.returncode != 0 or out.stdout != "started --a --b\n":
+        return f"it does not start Memgraph with its flags: {out}"
+    if (data / "text_indices").exists() or not (data / "snapshots").is_dir():
+        return "it starts without deleting the text indexes, or deletes more"
+    if _copy_start(tmp_path, entry).returncode != 0:
+        return "with nothing to delete it does not start"
+    if os.geteuid() != 0:                       # root deletes what a read-only directory holds
+        kept = data / "text_indices" / "episode_content"
+        kept.mkdir(parents=True)
+        (kept / "segment").write_text("a sealed text")
+        kept.chmod(0o555)
+        try:
+            out = _copy_start(tmp_path, entry)
+        finally:
+            kept.chmod(0o755)
+        if out.returncode == 0 or "started" in out.stdout:
+            return "it starts over text indexes it could not delete"
+    return None
+
+
+def test_every_start_of_the_copy_s_memgraph_deletes_its_text_indexes_first(tmp_path):
+    """A restart after a crash or a reboot (restart: unless-stopped) loads again without refresh-graph: its old
+    text indexes may still hold the sealed texts, and those of the indexes the pass dropped are rebuilt. One it
+    cannot delete starts no Memgraph."""
+    entry = OPTIONAL["suslik"][EXPERIMENTAL]["services"]["memgraph"]["entrypoint"]
+    assert entry[:2] == ["/bin/sh", "-c"] and entry[3:] == ["memgraph"]
+    assert _copy_start_problem(tmp_path, entry) is None
+    # mutants: no delete; a delete that may fail and starts anyway; the image's own entrypoint
+    assert _copy_start_problem(tmp_path, [*entry[:2], entry[2].replace('rm -rf "$$d" && ', ""), *entry[3:]])
+    assert _copy_start_problem(tmp_path, [*entry[:2], entry[2].replace(" && ", "; "), *entry[3:]]) or os.geteuid() == 0
+    assert _copy_start_problem(tmp_path, ["/bin/sh", "-c", 'exec /usr/lib/memgraph/memgraph "$$@"', "memgraph"])
 
 def test_the_front_door_reaches_its_upstreams_on_its_own_network_under_the_names_it_proxies_to():
     pieces = {p: OPTIONAL[p]["SUSLIK_AUTH_NETWORK"] for p in FRONT_DOOR}
