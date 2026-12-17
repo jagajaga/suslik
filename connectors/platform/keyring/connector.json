@@ -1,0 +1,15 @@
+{
+  "id": "keyring", "kind": "platform", "version": 1, "title": "Keyring",
+  "blurb": "The keys of the circles you lock away, and what they lock, kept apart from the memory graph.",
+  "icon": {"sf": "key", "material": "key"},
+  "stores": [{"name": "keys", "what": "The locked circles' keys, sealed under the keyring's master key, their grants, and the master key sealed to your recovery key", "at": "data:circles/keyring"},
+             {"name": "sockets", "what": "The keyring's sockets, one for each service that may ask it", "at": "data:circles/keyring-sock"},
+             {"name": "identity", "what": "The keyring's own signing key", "at": "data:circles/keys/keyring"},
+             {"name": "marks", "what": "How far the keyring has read your signed changes", "at": "data:circles/marks/keyring"},
+             {"name": "sealed", "what": "The locked circles' items, encrypted under their keys", "at": "data:circles/sealed"}],
+  "backup": {"stores": ["keys", "sealed"], "consistency": "sqlite", "schedule": "daily",
+             "exclude": [{"store": "keys", "glob": "master.key*"},
+                         {"store": "sockets", "why": "Sockets of the running keyring: nothing to restore."},
+                         {"store": "identity", "why": "A restored keyring makes a new signing key, enrolled again."},
+                         {"store": "marks", "why": "After a restore nothing counts until you sign the current heads."}]}
+}

@@ -223,6 +223,55 @@ def _cat(*descriptions):
 SETTINGS = {"PROJECT_ROOT": "/opt/example", "DATA_DIR": "/srv/example/data", "VAULT_HOST_DIR": "/srv/example/vault"}
 
 
+# ── the keyring's directories (docs/CIRCLES.md §11, §4's directory table; connectors/platform/keyring) ─────────────
+KEYRING_KEPT = ("circles/keyring/keyring.db", "circles/keyring/escrow.json", "circles/sealed/sealed.db",
+                "circles/pub/keyring/key.pub")
+KEYRING_LEFT_OUT = ("circles/keyring/master.key", "circles/keyring/master.key.tmp",
+                    "circles/keyring-sock/graph-tools/sock", "circles/keyring-sock/graph-tools/token",
+                    "circles/keys/keyring/key.pem", "circles/marks/keyring/release.json")
+
+
+def _keyring_backup(cat, settings) -> tuple[list[str], list[str]]:
+    """(kept, left out) of the keyring's files, as the hardened backup decides them: kept is under a source and not
+    excluded (the same matcher find_sqlite uses: absolute paths, their subtrees and globs)."""
+    plan = g.backup_plan(cat, layout="hardened", settings=settings, extra=None).merged_with_legacy(
+        "hardened", b.LEGACY_PARTS)
+    data = settings["DATA_DIR"]
+
+    def kept(rel):
+        p = f"{data}/{rel}"
+        return any(p.startswith(s + "/") for s in plan.sources) and not b.is_excluded_dir(p, plan.excludes)
+    every = KEYRING_KEPT + KEYRING_LEFT_OUT
+    return [r for r in every if kept(r)], [r for r in every if not kept(r)]
+
+
+def test_the_keyring_is_backed_up_without_its_master_key_sockets_signing_key_or_marks(real_catalogue,
+                                                                                      fixture_settings):
+    """The sealed keys, grants and the escrow (keyring.db, escrow.json) and the sealed items go into the backup; the
+    master key never does in clear (keyring/krstore.py: only its escrow, sealed to the recovery key), nor the
+    sockets and per-start tokens, the component key or the marks (§4: keys/<component>/ and marks/<reader>/ are
+    not backed up)."""
+    settings = fixture_settings("hardened")
+    assert _keyring_backup(real_catalogue, settings) == (list(KEYRING_KEPT), list(KEYRING_LEFT_OUT))
+
+    def mutated(change):
+        ext = [json.loads(json.dumps(d)) for d in real_catalogue.extensions]
+        change(next(d for d in ext if d["id"] == "keyring"))
+        return cr.Catalogue(extensions=ext, destinations=list(real_catalogue.destinations))
+
+    # mutant: the master key's exclude is dropped, and it is backed up next to the keys it opens
+    cat = mutated(lambda d: d["backup"].update(exclude=[x for x in d["backup"]["exclude"] if x.get("glob") != "master.key*"]))
+    assert "circles/keyring/master.key" in _keyring_backup(cat, settings)[0]
+    # mutant: the sockets are named a store to back up
+    cat = mutated(lambda d: d["backup"].update(stores=[*d["backup"]["stores"], "sockets"],
+                                               exclude=[x for x in d["backup"]["exclude"] if x["store"] != "sockets"]))
+    assert "circles/keyring-sock/graph-tools/token" in _keyring_backup(cat, settings)[0]
+    # mutant: no keyring description (the whole data directory as before): everything is kept
+    cat = cr.Catalogue(extensions=[d for d in real_catalogue.extensions if d["id"] != "keyring"],
+                       destinations=list(real_catalogue.destinations))
+    assert _keyring_backup(cat, settings) == (list(KEYRING_KEPT + KEYRING_LEFT_OUT), [])
+
+
 def test_a_store_the_backup_does_not_name_is_left_out():
     d = {"id": "notes", "stores": [{"name": "kept", "what": "x", "at": "data:notes/kept"},
                                    {"name": "cache", "what": "x", "at": "data:notes/cache"}],

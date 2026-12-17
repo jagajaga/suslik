@@ -143,13 +143,32 @@ With `SUSLIK_KEYRING=on` the instance runs a fourth service, the keyring (`keyri
 network at all, 128 MB, its own master key and sealed keys in this instance's `DATA_DIR/circles/keyring`, and one Unix
 socket per caller under `DATA_DIR/circles/keyring-sock`. `scripts/experimental.py seal`, run from cron right after
 `label`, copies the items of the contours the owner locked away (`separate_storage`) into this instance's own sealed
-store (`DATA_DIR/circles/sealed`), encrypted under their contours' keys, and checks each copy. It never deletes,
-writes or re-encrypts anything in this instance's graph, which is the main instance's snapshot (`GRAPH_READ_ONLY_COPY`;
-the job refuses `--delete`). graph-tools masks the sealed items instead: they are never served from the graph in
-clear, and are read only through the keyring, by what holds a grant. The sealed store survives the nightly refresh,
-since it is keyed by the graph's own ids and the hashes of the texts; a pass after the refresh finds every item
-already sealed. The master key is escrowed to the owner's recovery key once the genesis exists (phase 2); until then
-this instance's keyring has no backup, which is acceptable for a disposable instance.
+store (`DATA_DIR/circles/sealed`), encrypted under their contours' keys, and checks each copy. This instance's graph is
+the main instance's snapshot (`GRAPH_READ_ONLY_COPY`), loaded by a Memgraph that writes nothing to disk (no WAL, no
+snapshots) from a read-only mount, so the job refuses `--delete` and removes the sealed items from the copy in memory
+only: after `seal`, and after every nightly reload before graph-tools starts (`contour-seal --prune`, run by
+`scripts/experimental.py refresh-graph`, which checks the mount first and leaves graph-tools stopped if anything
+fails). The pass deletes every sealed fact and conversation, checks that none is left, and marks the copy;
+graph-tools serves nothing, on any route or tool, until that mark is there and no sealed item is, and answers "being
+prepared" instead. Sealed items are read only through the keyring, by what holds a grant. The people and things they
+are about stay, by name, where open items still mention them, but lose the summary and name embedding the graph wrote
+from their facts, and so do the sagas holding a sealed conversation and the communities with such a member; one that
+only sealed items mention is deleted too, and when the pass cannot tell what a sealed item touched (the copy no longer
+holds it) every entity, saga and community loses its summary and embedding. Embeddings are cleared before anything is
+deleted, so no vector index keeps them. The pass also drops, with their files, the text indexes nothing on a copy
+reads (the conversations', the entities' and the communities'; only Graphiti's own search uses them); recall's index
+of facts stays. Its remaining text indexes are on this instance's disk and may keep a deleted text in
+their files until they merge them, so `refresh-graph` deletes them before every load and after a failed one: they are
+rebuilt from the current main snapshot alone and never hold more than that snapshot, on the same machine, holds in
+clear. Nothing backs them up (this instance has no backup; the graph's backup elsewhere copies a snapshot, never these
+files). A `seal` with nothing new to seal, on a copy still holding the last pass's mark, leaves it as it is.
+graph-tools drops what it cached from the graph before each new pass, and the gateway caches no memory view of a copy
+at all (`GRAPH_READ_ONLY_COPY` on it too). The
+sealed store survives the nightly refresh, since it is keyed by the graph's own ids and the hashes of the texts; a
+pass after the refresh finds every item already sealed. The master key is escrowed to the owner's recovery key once
+the genesis exists (phase 2); this instance has no backup at all. Where an instance is backed up, the keyring's
+description (`connectors/platform/keyring`) keeps `keyring.db`, the escrow and the sealed store, and leaves out the
+master key in clear, the sockets, the keyring's signing key and its marks.
 
 ### Deploying it
 
