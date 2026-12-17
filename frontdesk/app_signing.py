@@ -192,6 +192,8 @@ def replay(chain: dict, tmp: str) -> CH.State:
     """A vector's `chain`, verified from its genesis as an app does."""
     g = bytes.fromhex(chain["genesis_hex"])
     CH.write_atomic(os.path.join(tmp, "anchor", "genesis.cbor"), g)
+    for c in P.CHAINS:                                   # a chain without a record is a folder without a file
+        os.makedirs(os.path.join(tmp, "log", c), exist_ok=True)
     for raw in map(bytes.fromhex, chain["records_hex"]):
         rec = P.dcbor_decode(raw)
         CH.write_atomic(CH.record_path(tmp, rec["chain"], rec["seq"]), raw)

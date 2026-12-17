@@ -1464,6 +1464,8 @@ def widens(tmp_path_factory):
     os.makedirs(os.path.join(d, "anchor"))
     with open(os.path.join(d, "anchor", "genesis.cbor"), "wb") as f:
         f.write(bytes.fromhex(WIDENS["genesis_hex"]))
+    for c in P.CHAINS:                                   # a chain without a record is a folder without a file
+        os.makedirs(os.path.join(d, "log", c))
 
     def may(policy):
         return {"intents": {i: p for i, p in policy["intents"].items() if p != "none"}, "contours": sorted(policy["contours"])}

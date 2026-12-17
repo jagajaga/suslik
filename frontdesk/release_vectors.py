@@ -566,10 +566,13 @@ def widens_fold_vectors() -> dict:
                 **over}
         return ("policy.widen", f"widen:{person}:{what}", body)
 
+    def contour(version):
+        return ("contours.set", "contours", {"contours": [
+            {"id": "ct_open", "version": version, "never_out": False, "quotable_ok": False, "separate_storage": False,
+             "deleted": False}]})
+
     steps = [
-        ("one contour that may go out", ("contours.set", "contours", {"contours": [
-            {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
-             "deleted": False}]})),
+        ("one contour that may go out", contour(1)),
         ("a circle", policy(inner, {"availability": "free_busy_day"})),
         ("another circle", policy(wider, {"availability": "free_busy_day", "whereabouts": "country"})),
         ("two people in the first circle", members(inner, kim, lee)),
@@ -606,6 +609,15 @@ def widens_fold_vectors() -> dict:
         ("remembered meanwhile", widen(kim, "availability")),
         ("the other circle is deleted: that is a move too, and what was remembered before it is void",
          ("circle.delete", f"circle:{third}", {"circle": third})),
+        ("a contour is remembered", widen(kim, "ct_open")),
+        ("the same contour signed again: it still counts", contour(1)),
+        ("the contour has another version now, so it is not the one he remembered", contour(2)),
+        ("remembered again", widen(kim, "ct_open")),
+        ("out of the circle: in none, no contour either", members(fourth)),
+        ("a contour remembered for someone in no circle", widen(kim, "ct_open")),
+        ("a circle that has no policy gives nothing", members("tc_fifth", kim)),
+        ("nor does what is remembered there", widen(kim, "ct_open")),
+        ("until the circle has its policy", policy("tc_fifth", {"availability": "free_busy_day"})),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         d = os.path.join(tmp, "circles")

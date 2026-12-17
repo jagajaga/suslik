@@ -930,6 +930,28 @@ def test_a_widen_of_both_or_neither_is_refused_and_changes_nothing(kit, names):
     assert F.fold(kit.owner.state()).widenings[kit.person] == []      # a void only takes back: it needs to name neither
 
 
+def test_what_a_person_may_get_is_what_the_shared_file_says_after_each_record(tmp_path):
+    """desk-core's fold over the records of widens-fold.json, which the senders and the apps replay too: nothing without
+    a circle and its policy, and no contour remembered before it got another version. A person two lists name is in no
+    circle there; desk-core still shows him the newer one, so those steps are left out."""
+    import chains as CH
+    import core_fold as F
+    with open(os.path.join(os.path.dirname(F.__file__), "vectors", "widens-fold.json"), encoding="utf-8") as f:
+        vec = json.load(f)
+    CH.write_atomic(str(tmp_path / "anchor" / "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
+    log_dirs(str(tmp_path))
+    compared = 0
+    for n, step in enumerate(vec["steps"], 1):
+        CH.write_atomic(CH.record_path(str(tmp_path), "release", n), bytes.fromhex(step["record_hex"]))
+        v = F.fold(CH.verify(str(tmp_path)))
+        for p, may in step["may"].items():
+            if sum(p in (c.get("members") or []) for c in v.circles.values() if not c.get("deleted")) < 2:
+                assert {"intents": {i: a for i in F.INTENTS if (a := v.allowed(p, i)) != "none"},
+                        "contours": sorted(v.allowed_contours(p))} == may, (step["what"], p)
+                compared += 1
+    assert compared > 70
+
+
 def test_after_undo_the_ask_can_be_decided_again(kit):
     a = ready_ask(kit)
     kit.decide(kit.decision_leaves(a))

@@ -75,6 +75,7 @@ class View:
     calendars: dict = field(default_factory=dict)
     approver_names: dict = field(default_factory=dict)
     contour_names: dict = field(default_factory=dict)    # ct -> the newest signed name's content hash
+    contour_changed: dict = field(default_factory=dict)  # ct -> seq of the contours.set that gave it its version
 
     # -- policy questions ---------------------------------------------------------------------------------------
 
@@ -106,10 +107,14 @@ class View:
         return prec
 
     def allowed_contours(self, person: str) -> set:
-        pol = self.policy_of(person) or {}
+        """As the senders' policy_for: nothing without a circle and its policy, and a contour remembered for this person
+        counts while it is the one he remembered (a merge or a split gives it a new version)."""
+        pol = self.policy_of(person)
+        if pol is None:
+            return set()
         out = set(pol.get("contours") or [])
         for w in self.widenings.get(person, []):
-            if w.get("contour") and not w.get("once"):
+            if w.get("contour") and not w.get("once") and self.contour_changed.get(w["contour"], 0) <= w["seq"]:
                 out.add(w["contour"])
         return {c for c in out if c in self.contours and not self.contours[c].get("deleted")
                 and not self.contours[c].get("never_out")}
@@ -257,7 +262,13 @@ def _release(v: View, rec) -> None:
     elif op == "budgets.set":
         v.budgets[b.get("scope") or "default"] = b
     elif op == "contours.set":
-        v.contours = {c["id"]: dict(c) for c in b.get("contours") or [] if isinstance(c, dict) and "id" in c}
+        new = {c["id"]: dict(c) for c in b.get("contours") or [] if isinstance(c, dict) and "id" in c}
+
+        def same(c: str) -> bool:
+            was = v.contours.get(c)
+            return was is not None and (was.get("version"), bool(was.get("deleted"))) == (new[c].get("version"), bool(new[c].get("deleted")))
+        v.contour_changed = {c: v.contour_changed.get(c, 0) if same(c) else rec.seq for c in new}
+        v.contours = new
     elif op == "owner.name":
         v.owner_name, v.owner_lang = b.get("name"), b.get("lang") or v.owner_lang
     elif op == "wording.set":
