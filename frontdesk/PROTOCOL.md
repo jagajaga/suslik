@@ -413,11 +413,20 @@ release objects:
   audit key, and `plaintext` = `{v, kind, text, detail, answers: [{id, label, change: {chain, op, obj, body}}]}`.
   Every word is from the owner-language pack; each answer's `change` is exactly the change leaf content the app signs
   when the owner taps it (`calendar.classify` with `calendar` = hex(H(calendar id)); "Seen all" is `calendar.seen`
-  over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`: `detail` has
-  one line per item, in the same order, a deletion's with the date and time he last saw it at (the day signer keeps no
-  titles), and at most 200 at a time, the rest asked next; a lapsed
+  over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
   quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
   is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
+  - **What "Seen all" signs is what it shows.** A `seen` question's plaintext also has `lines` =
+    `[{item: [event id, updated, event_sha], text}]`: one entry per signed item, in the same order, `item` equal to it.
+    `text` is one line, from the pack and never the owner's wording: an event's date, time and title, or for a deletion
+    the date and time he last saw it at (the day signer keeps no titles) and that it was removed. `detail` is the
+    `text`s joined by line breaks, for an app older than `lines`.
+  - The day signer asks about at most 200 items at a time, by date, and nothing past them is in `items`; the rest is
+    asked once these are signed. `text` (the question's) counts them all.
+  - **The app** shows every `lines[].text`, not `detail`, and signs only when the change is `calendar.seen` on `seen`
+    in `changes`, its body is exactly `{items}`, `items` and `lines` have the same length (at most 200), each
+    `lines[i].item` equals `items[i]`, and each `text` is non-empty and has no line break. Otherwise (a missing
+    `lines` included) it refuses. Both lists may be empty: the first "Seen all" of an empty calendar.
   `event_sha` = `dhash({start, end, all_day, status, transparency, self_response, organizer_self, event_type,
   calendar_id})` of the horizon record (`frontdesk/daysign.py`).
 - **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least

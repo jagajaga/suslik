@@ -371,8 +371,11 @@ def _seen_question(cal):
             f = P.dcbor_decode(open(os.path.join(d, name), "rb").read())
             q = P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", f["sealed"]))
             if q["kind"] == "seen":
-                return q["text"], q["detail"].split("\n") if q["detail"] else [], \
-                    q["answers"][0]["change"]["body"]["items"]
+                lines = [x["text"] for x in q["lines"]]
+                items = q["answers"][0]["change"]["body"]["items"]
+                assert [x["item"] for x in q["lines"]] == items and q["detail"] == "\n".join(lines)
+                assert all(len(x.splitlines()) == 1 for x in lines), lines
+                return q["text"], lines, items
     return None
 
 
@@ -438,7 +441,27 @@ def test_a_removed_event_reads_removed_in_russian_too(cal):
     _seen_question(cal)
     cal.seen_all()
     cal.events = []
-    assert _seen_question(cal)[1] == ["вт, 12 янв 08:00 · (удалено из календаря)"]
+    _text, lines, _items = _seen_question(cal)
+    assert lines == ["вт, 12 янв 08:00 · (удалено из календаря)"]
+
+
+def test_the_owners_wording_never_blanks_or_splits_a_line_he_signs(cal):
+    """An edited wording may drop a placeholder or add a line break; the lines under "Seen all" keep the pack's text."""
+    cal.ready()
+    cal.events = [_hour_ev("a", 12, 8)]
+    _seen_question(cal)
+    cal.seen_all()
+    cal.w.commit("release", "wording.set", "wording", {"lang": "en", "templates": {
+        "digest.seen_line": "", "digest.removed_line": "x\ny", "date": "", "digest.allday": "\n"}})
+    assert S.release_state(cal.w.state()).wording["en"]["digest.seen_line"] == ""
+    cal.events = [_hour_ev("b", 13, 9)]
+    _text, lines, _items = _seen_question(cal)
+    assert lines == ["Tue 12 Jan 08:00 · (removed from the calendar)", "Wed 13 Jan 09:00 · Invented b"]
+
+
+def test_the_first_seen_all_of_an_empty_calendar_signs_nothing_unseen(cal):
+    cal.ready()
+    assert _seen_question(cal) == ("Calendar changes since you last looked: 0", [], [])
 
 
 # ------------------------------------------------------------------------------------------------ review #130

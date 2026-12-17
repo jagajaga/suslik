@@ -1012,6 +1012,7 @@ reads come from the cache).
   `wording.edited` marks one the owner changed, `wording.useDefault` drops his change. A template may use
   only the placeholders of its pack text (the cards ignore any other change): an app refuses one that names another
   with `wording.placeholders` ({list} being those it may use), or `wording.noPlaceholders` when its pack text has none.
+  `digest.seen_line` and `digest.removed_line` always keep the pack's text: they stand under a signature.
   Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
   `date.weekday_day` (the cards' form) and `date.range` (with its own dash and spacing), the same names and forms
@@ -1265,7 +1266,8 @@ GET /api/v1/asks/digest → {
   "expiring": ["cd_…"],
   "questions": [{"id", "from": "day-signer" | "desk-export", "item": {"obj", "sig", "by"}, "sealed": "<base64url>"}],
   // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9; the app signs the `change`
-  // leaf inside the opened question verbatim (calendar.classify, calendar.seen, trip.confirm)
+  // leaf inside the opened question verbatim (calendar.classify, calendar.seen, trip.confirm), and "Seen all" only
+  // when every item it signs has its own entry in the question's `lines`, each shown (PROTOCOL.md §9)
   "marks": [{"obj", "sig", "by"}],
   "summary": null | AutoSummary }
 ```
