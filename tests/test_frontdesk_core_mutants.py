@@ -900,7 +900,7 @@ MUTANTS = [
      '"risk.told_changed": "{n} day changed since {person} was last told",\n'
      '   "risk.told_changed#one": "{n} day changed since {person} was last told",', CORE, "plural_form"),
     ("an app word without its ru many", "vectors/words.json",
-     '   "risk.blocking_run#many": "{n} занятых дней подряд из того, что не выходит наружу, {from}–{to}",\n', "", CORE,
+     '   "risk.told_changed#many": "{person}: {n} дней изменились с последнего сообщения",\n', "", CORE,
      "plural_form"),
     ("the app's ru words say they are en", "vectors/words.json", '"lang": "ru"', '"lang": "en"', CORE, "plural_form"),
     ("a ru word guesses the gender", "vectors/words.json", '"risk.first_ask": "{person}: первый ответ"',
