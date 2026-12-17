@@ -443,10 +443,27 @@ def test_the_graphs_readers_of_the_vault_go_through_the_view(notes, view):
     assert titles.get("42") is None and senders.chats() == {} and mail.pairs() == {}
 
 
-def test_the_words_the_notes_use_are_counted_through_the_view(notes, view):
+def test_lexicon_is_a_file_of_its_own(tmp_path):
+    """draft-check's image takes lexicon.py without the rest of graph-tools, and does without its counts in silence when
+    it cannot be imported (frontdesk/draftcheck.py, _stats)."""
+    import shutil
+    import subprocess
+    import sys
+
+    import lexicon
+    shutil.copy(lexicon.__file__, tmp_path / "lexicon.py")
+    r = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path.insert(0, {str(tmp_path)!r}); import lexicon"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_the_words_the_notes_use_are_counted_through_the_view(notes, view, monkeypatch):
     import lexicon
     view.store.w = R.Withheld({}, "none")
-    cs = lexicon.CorpusStats(notes)
+    for name in ("Embedder", "CalendarIndex", "TextIndex", "Graph"):          # server.py's lexicon, without its network
+        monkeypatch.setattr(lexicon, name, lambda *a, **k: type("Off", (), {"refresh": lambda self: None})())
+    assert ask.default_lexicon(str(notes)).corpus.reader is VS
+    cs = ask.Asker(str(notes)).lex.corpus
     cs.build()
     assert "vexlorn" in cs.df and "brindle" in cs.df
     view.store.w = locked_chat(notes)

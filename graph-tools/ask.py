@@ -741,7 +741,7 @@ def default_lexicon(vault_dir: str, engine=None) -> Lexicon:
     """The full lexicon of a running server: the vault's statistics (built in the background), the
     owner's month names, the embedder, the graph's names and the calendar's titles."""
     import lexicon as lx
-    corpus = lx.CorpusStats(Path(vault_dir))
+    corpus = lx.CorpusStats(Path(vault_dir), reader=_vs)
     corpus.ensure()
     emb = lx.Embedder()
     cal = lx.CalendarIndex(Path(vault_dir), emb)
@@ -770,7 +770,7 @@ class Asker:
         self.meetings = MeetingIndex(self.vault)
         if lexicon is None:                     # no network: the vault's statistics and the month names
             import lexicon as lx
-            lexicon = Lexicon(corpus=lx.CorpusStats(self.vault), months=lx.Months(owner_languages()))
+            lexicon = Lexicon(corpus=lx.CorpusStats(self.vault, reader=_vs), months=lx.Months(owner_languages()))
         self.lex = lexicon
         self._variants: dict[str, list[str]] = {}
         self._deadline = 0.0
