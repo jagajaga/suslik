@@ -196,8 +196,8 @@ flowchart LR
 | **desk-llm** | `frontdesk/`, parser entry point | service, module `circles`; a fresh worker process per request | `desk-llm` only | no database and **no provider key**; one read-only mount, a directory holding only its bearer for desk-llm-proxy |
 | **desk-llm-proxy** | `frontdesk/`, proxy entry point | service, module `circles` | `desk-llm` | the model API key, its component key. Reads `anchor/`, `log/approvers/` and `log/askers/`. Accepts only desk-llm's bearer. It builds each provider request itself: one of three system prompts pinned by hash in its image (parse, and two independent translations), exactly one user message byte-equal to a text that carries a valid asker assertion, peer co-signature, or owner signature (for previews), the pinned model and fixed limits, and nothing else. It adds a fixed-format preamble it builds itself: today's date from its own clock, `tz` and `lang` from the signed
 ask, and the owner's language from a signed `log/release/` record; any such field supplied by desk-core is refused. It
-refuses `owner_only` asks, allows at most one parse and two translations per signed text, keeping only hashes of what it has served, pruned at
-`ask_ttl`, and signs the schema-checked parse, bound to the text's hash. Its only way out is desk-egress, to the provider's host |
+refuses `owner_only` asks, allows at most one parse and two translations per signed ask, keeping only hashes of the asks it has served, pruned
+at `ask_ttl`, and signs the schema-checked parse, bound to the text's hash, the asker and their device. Its only way out is desk-egress, to the provider's host |
 | **federation** | `federation/` (Rust, openmls) | service, module `federation` (phase 4) | `desk-public`, `desk` | MLS state, in two files (section 10.10). Reads `anchor/`, `log/approvers/`, `log/askers/`, `log/release/` and `release-head/`. Outbound only through desk-egress |
 | **fed-signer** | `federation/`, signer entry point | service, module `federation` | **none** (`network_mode: none`); a Unix socket on a volume shared with federation | the root key, under a UID of its own. Reads `anchor/`, `log/approvers/`, `log/askers/`, `log/release/`, `release-head/` and the image's templates. Keeps its own mark |
 | **desk-egress** | a new static mode of `stack/cxegress/proxy.py` | service, module `circles` | `desk-public`, `desk-llm`, `egress` | one bearer per client. desk-llm-proxy may reach only the model provider's API host; desk-gate only the Web Push hosts named in a setting; federation any public host on 443. Checks the address after DNS resolution and pins it; refuses private, loopback, link-local, CGNAT (`100.64/10`), IPv6 unique-local and IPv4-mapped addresses, the stack's own addresses and the server's public IP |
@@ -548,7 +548,7 @@ sequenceDiagram
      with the asker's times beside them ("Alex's morning, 09:00–14:00 your time"), from shared test vectors. desk-core
      keeps its own replay set, kept for `ask_ttl`, so asks that desk-gate queued while desk-core was down still pass. An
      assertion whose `ts` is older than `ask_ttl` is refused by desk-core, desk-llm-proxy and the app; the proxy keeps its
-     record of parsed texts on disk, so a restart does not reset it, and it is not backed up: after a restore the
+     record of parsed asks on disk, so a restart does not reset it, and it is not backed up: after a restore the
      proxy refuses every assertion older than its own start. The owner's app
      checks it a third time before showing the question. Neither a compromised gate nor a compromised core can ask as
      Dana, strip `owner_only`, or reword her question.
@@ -566,8 +566,16 @@ sequenceDiagram
 4. **Parse.** Only the question text, with its assertion or co-signature, goes to the parser. desk-llm-proxy forwards
    it only if the signature covers that exact text, so desk-core cannot use the parser to send owner data to the
    provider. desk-llm-proxy signs `{ask_sha256, parse, translation}`, and the app shows intents, range and translation
-   only from that signed object. Output that fails the schema makes the ask `other`. With "No AI reads this", no model
-   sees the question at all. The card then lets the owner pick the intent and range himself, as an approver-signed
+   only from that signed object. Output that fails the schema makes the ask `other`.
+   - **Once per signed ask, not per text.** An ask is known by who signed it (the asker's credential, the peer, or the
+     approver for a preview), its nonce or frame id, its time, and the hash of the canonical ask; never by the
+     signature's bytes, which can be altered and still verify. Two people who ask the same words each get a reading,
+     and so does one person who asks "are you free tomorrow?" again on another day.
+   - **A reading belongs to its own ask.** "Tomorrow" depends on the day, so a reading signed more than
+     5 minutes before the ask's own time (the slack is for a fast clock) is refused by desk-core, the senders and the
+     app, even if words, asker and device match.
+
+   With "No AI reads this", no model sees the question at all. The card then lets the owner pick the intent and range himself, as an approver-signed
    substitute parse that the senders accept, so a template answer is still possible; the card is labelled "Dana
    chose: no AI". The text still passes, in clear, through the front desk and the gateway to the owner.
 5. **Policy** (desk-core, code). The person's circle, policy and widenings give each part `draft` or `no_draft`. Every
@@ -1207,6 +1215,11 @@ calendar-horizon) have network access, so a parser bug there would matter more.
     the log therefore stops releases, instead of being silently ignored.
   - **Ordering.** Narrowings are sticky. A narrowing on the direct path is undone only by an in-chain record that
     names it by hash ("lift stop {hash}"). When two records conflict, the narrower state wins.
+  - **A removed device can undo nothing.** From the moment desk-gate or federation holds an `approver.revoke` on the
+    direct path, nothing that device signs counts there: no lift of its own removal or of any stop, no new device,
+    invite or widening, and no switch to automatic answers. If the chain shows a record it signed after the removal was
+    received, every answer is held until the removal itself is in the chain. Removing an old device that signs nothing
+    more holds nothing.
 
 **Cards are signed by desk-core**, and the app verifies each card, refusing one that fails. The app renders the meaning
 of a choice itself, from structured fields:
@@ -2432,7 +2445,8 @@ covers the cache in the Mac app's repository.
   - a caller without desk-llm's bearer;
   - a text without a valid asker assertion, co-signature or owner preview signature;
   - an `owner_only` ask;
-  - a second parse of the same text;
+  - a second parse of the same signed ask, also with its signature re-encoded (the same words from another asker, or
+    signed again later, are read);
   - any system prompt but the three pinned ones;
   - any extra message, endpoint, tool, server tool, file, beta field or model;
 - **from desk-llm-proxy:** any host but the provider's;
@@ -2759,7 +2773,7 @@ adversarial "break the front desk" pass.
   - pinned system prompts;
   - exactly one signed text;
   - no `owner_only`;
-  - one parse per text, which it signs;
+  - one parse per signed ask, which it signs;
   - only desk-llm's bearer accepted;
   - egress through desk-egress to the provider's host only.
 - **The digest's calendar and trip questions are sealed** to the approver devices, and desk-core only relays them.
