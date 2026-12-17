@@ -20,11 +20,12 @@ import fs from 'node:fs';
 export const CIRCLES_ROUTES = [
   ['get', '/api/v1/circles/state'],
   ['get', '/api/v1/approvers'],
-  ['post', '/api/v1/approvers'],
-  ['delete', '/api/v1/approvers/:key'],
+  ['post', '/api/v1/approvers', 128 * 1024],                      // the audit keys, wrapped for the devices
+  ['delete', '/api/v1/approvers/:key', 128 * 1024],
+  ['get', '/api/v1/approvers/audit-keys'],
   ['get', '/api/v1/approvers/recovery'],
-  ['post', '/api/v1/approvers/recovery/rotate', 128 * 1024],
-  ['post', '/api/v1/approvers/recovery/cancel'],
+  ['post', '/api/v1/approvers/recovery/rotate', 256 * 1024],
+  ['post', '/api/v1/approvers/recovery/cancel', 128 * 1024],
   ['get', '/api/v1/approvers/pending'],
   ['post', '/api/v1/approvers/pending'],
   ['get', '/api/v1/approvers/pending/pins'],

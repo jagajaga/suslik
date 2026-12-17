@@ -1101,9 +1101,10 @@ only a hint.
    enrolment secret:
 
    ```json
-   POST /api/v1/circles/genesis {"session": "<id>", "bundle": {"v": 1, "approvers": [{"key", "pub", "kind": "hardware" | "recovery"}],
+   POST /api/v1/circles/genesis {"session": "<id>", "bundle": {"v": 1, "approvers": [{"key", "pub", "kind": "hardware", "agree_sha256"}, {"key", "pub", "kind": "recovery"}],
         "audit_pub", "recovery_pub", "components": {name: pub}, "blob_sha256", "ts", "hmac"},
-        "blob": "<base64url of anchor/recovery-blob.cbor: dCBOR {v, salt, nonce, ct}>"}
+        "blob": "<base64url of anchor/recovery-blob.cbor: dCBOR {v, salt, nonce, ct}>",
+        "agree_pubs": {"<key id>": "<the device's key-agreement key, base64url, 1216 bytes>"}}
    → the genesis answer (state "received"), 400 {code: "bad_bundle" | "bad_blob"}, 409 {code: "anchored"} (a genesis exists)
    ```
 
@@ -1137,13 +1138,30 @@ GET /api/v1/approvers → {
   "revocations": [{"seq": 9, "key": "<key id>", "effective_at": 1795960000000}],
   "counters": {"<key id>": 41},
   "title", "text", "words": Words }
-POST   /api/v1/approvers              signed: approver.add (approvers) [+ approver.name (changes)]
-DELETE /api/v1/approvers/:key         signed: approver.revoke (approvers)
+POST   /api/v1/approvers              signed: approver.add (approvers) [+ approver.name (changes)], body + "agree_pub", "wraps"
+DELETE /api/v1/approvers/:key         signed: approver.revoke (approvers), body + "wraps"
+GET    /api/v1/approvers/audit-keys → {"audit_pub": "<the audit key in force>", "recovery_pubs": ["<in force>", "<a pending rotation's>"],
+                                       "agree_pubs": {"<key id>": "<base64url>"},
+                                       "generations": [{"seq", "op", "audit_pub": "<base64url>" | null, "wraps_sha256",
+                                                        "wraps": Wraps | null}]}
 GET    /api/v1/approvers/recovery  → {"blob": "<base64url recovery-blob.cbor>", "blob_sha256", "seq": 0,
                                        "audit_wraps": ["<seal(recovery_pub, \"audit\", audit seed)>"], "words": Words}
-POST   /api/v1/approvers/recovery/rotate   signed: recovery.rotate (approvers), body + "blob": "<base64url new blob>"
-POST   /api/v1/approvers/recovery/cancel   signed: recovery.cancel (approvers)
+POST   /api/v1/approvers/recovery/rotate   signed: recovery.rotate (approvers), body + "blob": "<base64url new blob>", "wraps"
+POST   /api/v1/approvers/recovery/cancel   signed: recovery.cancel (approvers) [+ "wraps", for a revocation]
+Wraps = {"v": 1, "devices": {"<key id>": "<wrap>"}, "recovery": {"<sha256 of the recovery key>": "<wrap>"}}
 ```
+
+**The audit key changes with every revocation and every new recovery code** (PROTOCOL.md §14, which says whom each
+record carries a wrap for, and `frontdesk/vectors/devices.json`). `agree_pub` and `wraps` are posted beside the signed
+envelope, in the same JSON object; the record names them by hash.
+- **To sign one,** the app reads `GET /api/v1/approvers/audit-keys`, checks each key against its `agree_sha256` in the
+  signed chain, draws the new seed and wraps it. `agree_pubs` leaves out a key the server has lost; `wraps` is null
+  for a file it has lost. The app then says so instead of signing without that device.
+- **To read,** each device opens its own entry in every item of `generations`, in order, and adds the seeds it does not
+  have. It does this whenever the approvers chain has grown, before it opens anything sealed.
+- 422 `bad_wraps`: what came beside the record does not match it, or is not for exactly the right devices (another
+  device was added or revoked meanwhile). Read the chain and the keys again, then sign again.
+- One approvers change at a time (400 `bad_leaf`).
 
 **Adding a device by typed code** (PROTOCOL.md §14; the gateway and desk-core only relay, each entry expires after 15
 minutes and is read once):
@@ -1157,8 +1175,9 @@ GET  /api/v1/approvers/pending/pins  → {"pins": null | {"pins", "mac"}}       
 
 `mac` = base64url(HMAC-SHA256(secret, `"suslik-approver-v1"` ‖ dCBOR({pub, agree_pub}))) and, for the pins,
 HMAC(secret, `"suslik-pins-v1"` ‖ dCBOR(pins)), with the 128-bit secret the new device shows as its typed code or QR.
-The enrolled device checks the mac, shows both fingerprints for comparison, signs `approver.add {key, pub, kind:
-"hardware", audit_wrap}` (`audit_wrap`: PROTOCOL.md §14) and posts it to `POST /api/v1/approvers`.
+`agree_pub` is an X-Wing key (PROTOCOL.md §14), 1622 characters.
+The enrolled device checks the mac, shows both fingerprints for comparison, signs `approver.add` and posts it, with
+`agree_pub` and `wraps` beside it, to `POST /api/v1/approvers`.
 
 **Component keys enrolled later** (federation in phase 4 and later): the host's `./install module login <module>`
 shows a typed code and publishes `{name, pub, mac, expires_at}`, `mac` = base64url(HMAC-SHA256(secret,
@@ -1204,8 +1223,8 @@ until then a later `component.add` is unpinned in the app.
 `counters` is the highest `ctr` the chains hold per key: an app that lost its own counter (a reinstall keeps the key
 only on the same device) continues above it. `blob` is the newest recovery blob: the genesis one, or the one a
 `recovery.rotate` names by `blob_sha256`. The app checks its hash against the chain before deriving anything, and the
-blob is authenticated by a key only the code gives, so the gateway cannot forge it. `audit_wraps`: each audit-key
-generation sealed to the recovery key, oldest first. Adding a device both ways (a phone scans the new device's QR,
+blob is authenticated by a key only the code gives, so the gateway cannot forge it. `audit_wraps`: every wrap to the recovery
+key in force, oldest first; each opens to a list of seeds, and the app keeps the union of them and the blob's. Adding a device both ways (a phone scans the new device's QR,
 or a Mac shows its own QR and typed code) happens between the two devices; the enrolled one posts `approver.add`.
 
 ### Asks
@@ -1503,10 +1522,10 @@ otherwise the route named above.
 
 | Chain | Op | obj | body | Route |
 |---|---|---|---|---|
-| approvers | `approver.add` | `approver:<key>` | `{key, pub, kind: "hardware", audit_wrap?}` | `POST /approvers` |
+| approvers | `approver.add` | `approver:<key>` | `{key, pub, kind: "hardware", agree_sha256, wraps_sha256}` | `POST /approvers` |
 | approvers | `approver.revoke` | `approver:<key>` | `{key}` | `DELETE /approvers/:key` |
 | approvers | `component.add` | `component:<name>` | `{name, pub}` | host only |
-| approvers | `recovery.rotate` | `recovery` | `{new: {key, pub}, recovery_pub, audit_pub, blob_sha256}` | `…/recovery/rotate` |
+| approvers | `recovery.rotate` | `recovery` | `{new: {key, pub}, recovery_pub, audit_pub, wraps_sha256, blob_sha256}` | `…/recovery/rotate` |
 | approvers | `recovery.cancel` | `recovery` | `{seq}` | `…/recovery/cancel` |
 | askers | `asker.invite` | `<asker>` | `{asker, person, token_sha256, expires_at, fingerprint}` | `POST /askers/invites` |
 | askers | `asker.pending` | `<asker>` | `{asker, cred_sha256}` | `…/:id/nonce` |

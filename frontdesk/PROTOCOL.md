@@ -99,10 +99,12 @@ Under `DATA_DIR/circles/`, each directory has one writer (the circles design §4
 | `pub/<component>/key.pub` | the component's own public key | each component |
 | `marks/<reader>/<chain>.json` | `{seq, head}`, the reader's high-water mark (not backed up) | each reader |
 
-**The genesis bundle**: `{v, approvers: [{key, pub, kind}], audit_pub, recovery_pub, components: {name: pub},
+**The genesis bundle**: `{v, approvers: [{key, pub, kind, agree_sha256?}], audit_pub, recovery_pub, components: {name: pub},
 blob_sha256, ts, salt, hmac}`.
 
-- `approvers` holds exactly one `kind: "recovery"` key and at least one `"hardware"` key.
+- `approvers` holds exactly one `kind: "recovery"` key and at least one `"hardware"` key. A hardware entry is exactly
+  `{key, pub, kind, agree_sha256}` and the recovery entry exactly `{key, pub, kind}`. `agree_sha256` names the device's
+  key-agreement key (§14); no two entries name the same one. A bundle where a device has none is refused.
 - `audit_pub` and `recovery_pub` are X-Wing public keys (§6).
 - `components` maps component names (`proto.COMPONENTS`) to their keys.
 - `hmac` is base64url of HMAC-SHA256(enrolment secret, `"suslik-genesis-v1" ‖ dCBOR(bundle without hmac)`).
@@ -149,11 +151,16 @@ opening of the record's committed form.
 
 | Op | Body | Rule |
 |---|---|---|
-| `approver.add` | `{key, pub, kind: "hardware", audit_wrap?}` | signed by a valid approver; `audit_wrap` is the audit key sealed to the new device; one the recovery key adds is provisional for 72 h |
-| `approver.revoke` | `{key}` | any approver, except that the recovery approver is replaced only by rotation; the recovery key's revocation of a device enrolled > 72 h ago waits 72 h |
+| `approver.add` | `{key, pub, kind: "hardware", agree_sha256, wraps_sha256}` | signed by a valid approver; one the recovery key adds is provisional for 72 h |
+| `approver.revoke` | `{key, audit_pub, wraps_sha256}` | sets a new audit key (§14); any approver, except that the recovery approver is replaced only by rotation; the recovery key's revocation of a device enrolled > 72 h ago waits 72 h |
 | `component.add` | `{name, pub}` | must equal what the component published in `pub/<name>/key.pub` |
-| `recovery.rotate` | `{new: {key, pub}, recovery_pub, audit_pub}` | signed by the old recovery key; takes effect 24 h after `env.ts` unless cancelled |
-| `recovery.cancel` | `{seq}` | cancels a pending rotation (a hardware approver, never the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target); `seq` is an integer, never a bool |
+| `recovery.rotate` | `{new: {key, pub}, recovery_pub, audit_pub, wraps_sha256, blob_sha256}` | signed by the old recovery key; takes effect, with its new audit key, 24 h after `env.ts` unless cancelled |
+| `recovery.cancel` | of a rotation `{seq}`, of a revocation `{seq, wraps_sha256}` | cancels a pending rotation (a hardware approver, never the recovery key) or a pending revocation (a device enrolled > 72 h ago, never its target); `seq` is an integer, never a bool |
+
+Each body has exactly the fields above. `agree_sha256`, `wraps_sha256` and `blob_sha256` are 64 lowercase hex digits.
+An `agree_sha256` names no key-agreement key another approver of the chain ever had, and an `audit_pub` is no audit key
+the chain ever had. A record that breaks one of these does not verify. What `agree_sha256` and `wraps_sha256` name is
+not in the chain (§14): a reader that is not the owner's device checks only their shape.
 
 **The 72-hour rules** (`chains.approver_rule(st, key, op, body, ts, now_ms=None)`; the circles design, §8.2). Every
 reader applies them on replay. desk-core calls the same function with its own clock before it takes an approvers
@@ -209,6 +216,13 @@ change.
     judges each rule at its clock too and refuses any change whose outcome differs (`clock`). What it takes still
     counts from the signed time, up to 30 s before desk-core's clock: a 72-hour or 24-hour wait a change starts can
     end up to 30 s sooner than one counted from its arrival, never more.
+
+**The audit key in force** (`State.effective_audit_pub(now)`) is the one set by the newest record, by `seq`, that has
+taken effect: the genesis; an `approver.revoke` from its record on, also one that waits 72 hours and one cancelled
+later; a `recovery.rotate` once its day has passed. So when a device is revoked while a rotation is pending, the
+revocation's key stays in force after the rotation takes effect: the revoked device was given the rotation's. Everything
+sealed to the owner's devices is sealed to this key: the audit log, digest questions, draft-check's verdicts and the
+daily summaries.
 
 `State.effective_recovery_pub(now)` is the newest recovery public key whose rotation has taken effect, never one
 still pending. The keyring escrows its master key to it, and fed-signer re-encrypts the root key to it.
@@ -306,7 +320,7 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
   `info` is `"suslik-seal-<purpose>-v1"` and `aad` is empty. The sealed value is base64url(enc ‖ ciphertext).
 - **Private keys** are 32-byte seeds. SHAKE256(seed, 96) gives `[0:64]` as ML-KEM-768's d‖z and `[64:96]` as the
   X25519 key. A public key is mlkem_pk (1184 bytes) ‖ x25519_pk (32 bytes).
-- **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
+- **Purposes:** `audit`, `device`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
   32-byte master key as `seal(effective_recovery_pub, "keyring", master)` (§4). fed-signer escrows its root key the
   same way as `seal(effective_recovery_pub, "root", root)`, kept in `DATA_DIR/federation/root-sealed` as
   `{v, fp, root, recovery_sha256, sealed, at}` and backed up.
@@ -988,19 +1002,56 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
 - **The ops' bodies** of every chain, and which owner route takes each, are listed in suslik/docs/API.md, "Circles:
   asks, approval, circles, askers", section "Ops".
 
-## 14. Adding a device, and the audit key's wrap
+## 14. The devices' key-agreement keys and the wrapped audit keys
 
-- **The relay.** The new device makes its approver key (P-256, signing) and a P-256 key-agreement key (the Secure
-  Enclave; on Android a Keystore `PURPOSE_AGREE_KEY` key). It shows a fresh 128-bit secret as a typed code (§4) or
-  QR, and posts `POST /api/v1/approvers/pending {pub, agree_pub, mac}`, where `mac` = base64url(HMAC-SHA256(secret,
-  "suslik-approver-v1" ‖ dCBOR({pub, agree_pub}))).
+**Key-agreement keys.** Each approver device has, beside its signing key, an X-Wing key pair (§6) that it makes itself.
+It keeps the 32-byte seed wrapped by a hardware key (the Secure Enclave; on Android a Keystore key), as it keeps the
+audit seeds. `agree_pub` is the public key, base64url of 1216 bytes, and `agree_sha256` = hex(H(those bytes)).
+
+**Wraps.** A device's wrap is `seal(agree_pub, "device", dCBOR({audit_seeds: [hex]}))`, and a recovery key's is
+`seal(recovery_pub, "audit", …)` of the same plaintext, with the seeds oldest first. The wraps of one record are:
+
+```
+wraps = {v: 1, devices: {<key id>: wrap}, recovery: {<hex(H(recovery_pub's bytes))>: wrap}}
+wraps_sha256 = hex(H(dCBOR(wraps)))
+```
+
+| Record | `devices`: exactly | Seeds in each | `recovery`: exactly |
+|---|---|---|---|
+| `approver.add` | the new device | all the signer holds | none |
+| `approver.revoke` | every device still an approver, provisional ones too, but not the target and no suspended device | the new one | the recovery key in force and a pending rotation's: all seeds, the new one last |
+| `recovery.rotate` | the same, but no device the old recovery key added | the new one | the new recovery key: all seeds, the new one last |
+| `recovery.cancel` of a revocation | its target, which got no wrap while it was suspended | all the signer holds | none |
+
+- **The new key.** The signer of an `approver.revoke` or a `recovery.rotate` draws a new 32-byte seed; `audit_pub` is its
+  public key. It keeps the seed itself, also when no wrap in the record is for it.
+- **A device the old recovery key added** is one its `approver.add` was signed by that key, or by such a device while
+  that device was provisional (`Approver.via`). One added by such a device after its 72 hours counts as any other.
+- **A cancelled rotation's** audit key never comes into force. Its seed stays in the lists; nothing is sealed to it.
+- **Where they are.** The chain holds only the hashes. The bytes sit in `devices/<sha256>.bin` (a key's 1216 bytes, or
+  `dCBOR(wraps)`), which desk-core alone mounts, and which is backed up. The genesis devices' keys are written there by
+  the login, before the genesis that names them. desk-core serves them only to the owner's devices
+  (`GET /v1/approvers/audit-keys`). No other reader sees a wrap or a key-agreement key.
+- **What desk-core checks** before it appends such a record, at the state it appends to: the hashes, that every key is
+  an X-Wing public key, that `devices` and `recovery` hold exactly the entries above, and that each wrap has the size of
+  the list it must hold. Else 422 `bad_wraps`, and nothing is appended. It cannot open a wrap.
+- **What an app checks** before it uses them: each hash against the signed record; that its own wrap opens; and that the
+  new seed's public key is the record's `audit_pub`. If one fails, it says so and keeps the seeds it has.
+- **What a rotation does not undo.** A revocation signed while a rotation is pending is also wrapped to the old recovery
+  key, since the rotation may be cancelled. So an old code, with the server's files, opens what is sealed until the next
+  revocation or rotation.
+
+Vectors: `vectors/devices.json` (every kind of record above with its files, and who holds which seed after it) and
+`vectors/approvers-fold.json` (the audit key in force and the devices to wrap for after every step).
+
+**Adding a device.**
+- **The relay.** The new device makes its approver key (P-256, signing) and its key-agreement key. It shows a fresh
+  128-bit secret as a typed code (§4) or QR, and posts `POST /api/v1/approvers/pending {pub, agree_pub, mac}`, where
+  `mac` = base64url(HMAC-SHA256(secret, "suslik-approver-v1" ‖ dCBOR({pub, agree_pub}))).
 - **The enrolled device** types or scans the code, fetches the entry, checks `mac`, shows both fingerprints for
-  comparison, and signs `approver.add {key, pub, kind: "hardware", audit_wrap}`. It then posts the pins with
-  `POST /api/v1/approvers/pending/pins {pins: {fingerprint}, mac}`, where `mac` = HMAC(secret, "suslik-pins-v1" ‖
+  comparison, and signs `approver.add`, which it posts with `agree_pub` and `wraps` beside it. It then posts the pins
+  with `POST /api/v1/approvers/pending/pins {pins: {fingerprint}, mac}`, where `mac` = HMAC(secret, "suslik-pins-v1" ‖
   dCBOR(pins)), and the new device reads them back with `GET`. The gateway and desk-core only relay, and each entry
   expires after 15 minutes, single use.
-- **`audit_wrap`** = base64url of HPKE base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, to
-  `agree_pub`. `info` is "suslik-audit-wrap-v1", `aad` is empty, and the output is `enc ‖ ct`. The plaintext is
-  dCBOR({audit_seeds: [hex, newest last]}). A device keeps its own copy wrapped by its own hardware key.
 - **Recovery blob pins** are `{components: hex(H(dCBOR(genesis.components))), recovery_pub}`, not the genesis
   fingerprint, which would be circular because the genesis carries `blob_sha256`.
