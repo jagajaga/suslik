@@ -11,13 +11,14 @@ import proto as P
 
 
 class Owner:
-    def __init__(self, circles_dir: str, components=("desk-core",), now_ms: int | None = None):
+    def __init__(self, circles_dir: str, components=("desk-core",), now_ms: int | None = None, pubs: dict | None = None):
+        """`pubs`: the keys the running services published, which a real genesis enrols; else keys made here."""
         self.dir = circles_dir
         self.phone = P.new_key()
         self.recovery = P.new_key()
         self.audit_seed = os.urandom(32)
         self.recovery_seed = os.urandom(32)
-        self.comp_keys = {c: P.new_key() for c in components}
+        self.comp_keys = {c: P.new_key() for c in components} if pubs is None else {}
         self.ctr = {}
         self.now_ms = now_ms or int(time.time() * 1000)
         self.clock = None                 # a test's clock, when it has one: envelopes are signed at its time
@@ -27,7 +28,7 @@ class Owner:
                            {"key": P.key_id(P.pub_of(self.recovery)), "pub": P.pub_of(self.recovery),
                             "kind": "recovery"}],
              "audit_pub": P.xwing_pub(self.audit_seed), "recovery_pub": P.xwing_pub(self.recovery_seed),
-             "components": {c: P.pub_of(k) for c, k in self.comp_keys.items()},
+             "components": pubs or {c: P.pub_of(k) for c, k in self.comp_keys.items()},
              "blob_sha256": "00" * 32, "ts": self.now_ms, "salt": P.salt(), "hmac": ""}
         g["hmac"] = P.genesis_mac(self.secret, g)
         self.genesis = g
