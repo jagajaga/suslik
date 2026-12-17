@@ -4,9 +4,13 @@ the part starts first, the set-up comes first or both come at once, after a rest
 Every key here is made by the real start-up code and the real set-up; no test puts one in place by hand."""
 import os
 import random
+import re
 import threading
+import time
+from pathlib import Path
 
 import pytest
+import yaml
 
 import chains as CH
 import compkey
@@ -139,3 +143,194 @@ def test_the_doctor_names_a_part_that_signs_with_another_key(tmp_path, monkeypat
     assert RDS.other_keys(d, st) == [c for c in pinned if c in ("desk-gate", "draft-check")]
     assert RDS.main() == 1
     assert "desk-gate: signs with another key than your set-up pinned" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------------------- the set-up done again
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPOSE = ("stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")
+
+
+def mounts():
+    """{service: {the folder under circles/ it mounts}}, from the compose files themselves."""
+    out = {}
+    for name in COMPOSE:
+        with open(ROOT / name, encoding="utf-8") as f:
+            services = yaml.load(f, Loader=Loose)["services"]
+        for s, svc in services.items():
+            for v in (svc or {}).get("volumes") or []:
+                m = re.match(r"\$\{DATA_DIR[^}]*\}/circles/?([^:]*)", v["source"] if isinstance(v, dict) else v)
+                if m:
+                    out.setdefault(s, set()).add(m.group(1))
+    return out
+
+
+class Loose(yaml.SafeLoader):
+    """Compose's own tags (!reset, !override) are nothing to this test."""
+
+
+Loose.add_multi_constructor("!", lambda loader, _tag, node: None)
+
+
+def held(d, service, top, fds):
+    """circles/ as a running container of this service has it: each folder it mounts, held open, whatever its name
+    becomes."""
+    v = str(top / f"as {service}")
+    for m in sorted(mounts()[service]):
+        os.makedirs(os.path.join(d, m), exist_ok=True)
+        os.makedirs(os.path.dirname(os.path.join(v, m)), exist_ok=True)
+        if not os.path.exists(os.path.join(v, m)):            # else it is in a folder that is mounted whole
+            fds.append(os.open(os.path.join(d, m), os.O_DIRECTORY | os.O_RDONLY))
+            os.symlink(f"/proc/self/fd/{fds[-1]}", os.path.join(v, m))
+    return v
+
+
+class Running:
+    """desk-gate and desk-llm-proxy, started before the set-up is done again and never restarted."""
+
+    def __init__(self, d, top):
+        self.fds = []
+        self.gate = gate(held(d, "desk-gate", top, self.fds))
+        self.proxy = LP.Proxy(held(d, "desk-llm-proxy", top, self.fds), HOST, None, str(top / "proxy-state"))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for fd in self.fds:
+            os.close(fd)
+
+    def read(self):
+        """(genesis, records on the approvers log) each of the two goes by; None where it refuses."""
+        try:
+            p = self.proxy.chains()
+        except LP.Refused:
+            p = None
+        v = self.gate.view()
+        return [st and (st.fingerprint, st.seq("approvers")) for st in (v.state if v.marks_ok else None, p)]
+
+
+def add_device(o):
+    o.now_ms, k = int(time.time() * 1000), P.pub_of(P.new_key())
+    o.commit("approvers", "approver.add", P.key_id(k), {"key": P.key_id(k), "pub": k, "kind": "hardware"})
+
+
+def again(d, reset=True, ask=lambda q: "RESET"):
+    """The real command at the host terminal, up to its code, which nobody types."""
+    said = []
+    assert genesis.login(d, say=said.append, ask=ask, wait_s=-1, reset=reset) == 1
+    return "\n".join(said)
+
+
+def files(top):
+    """{path: bytes} of every file, and every folder as None."""
+    return {str(p.relative_to(top)): None if p.is_dir() else p.read_bytes() for p in Path(top).rglob("*")}
+
+
+def test_a_set_up_done_again_leaves_every_mounted_folder_where_it_is(tmp_path):
+    """A container holds the folder it has mounted, not its name."""
+    d, folders = str(tmp_path / "circles"), set().union(*mounts().values())
+    assert {"anchor", "log", "log/approvers", "log/askers", "log/release"} <= folders
+    folders |= {f"log/{c}" for c in (*P.CHAINS, "content", "names")}
+    for m in folders:
+        os.makedirs(os.path.join(d, m), exist_ok=True)
+    add_device(Owner(d, pubs=genesis.published(d, make=True)))
+
+    def which():
+        return {m: (os.stat(os.path.join(d, m)).st_dev, os.stat(os.path.join(d, m)).st_ino) for m in folders}
+    before = which()
+    again(d)
+    assert which() == before
+    assert not any(files(os.path.join(d, "log")).values()) and not files(os.path.join(d, "anchor"))
+
+
+@pytest.mark.parametrize("records", [0, 2])
+def test_a_running_part_follows_a_set_up_done_again(tmp_path, records):
+    """With no record yet it is the first set-up, stopped at its last step: the login itself sends him to start over."""
+    d = str(tmp_path / "circles")
+    old = Owner(d, pubs=genesis.published(d, make=True))
+    if not records:
+        assert "--reset-approvers" in again(d, reset=False)
+    with Running(d, tmp_path) as running:
+        for _ in range(records):
+            add_device(old)
+        assert running.read() == [(CH.verify(d).fingerprint, records)] * 2
+        again(d)
+        assert running.read() == [None, None]
+        new = Owner(d, pubs=genesis.published(d, make=True))
+        for n in range(3):                                        # the set-up itself, then his next two changes
+            assert running.read() == [(CH.verify(d).fingerprint, n)] * 2
+            add_device(new)
+
+
+class Stopped(BaseException):
+    """The machine went off: nothing runs after it, no clean-up either."""
+
+
+def stop_at(m, n):
+    """Every change to a folder from the n-th on does not happen."""
+    left = [n]
+
+    def until(real):
+        def call(*a, **kw):
+            left[0] -= 1
+            if left[0] < 0:
+                raise Stopped
+            return real(*a, **kw)
+        return call
+    for f in ("rename", "replace", "unlink", "mkdir"):
+        m.setattr(os, f, until(getattr(os, f)))
+
+
+@pytest.mark.parametrize("flag", [False, True], ids=["plain login", "--reset-approvers"])
+def test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login(tmp_path, flag):
+    """Stopped at each of its steps in turn. Meanwhile nobody reads old and new records together and no genesis is
+    written; afterwards nothing of the old is lost, and the two that kept running follow the new."""
+    halfway = 0
+    for n in range(200):
+        top = tmp_path / str(n)
+        d = str(top / "circles")
+        old = Owner(d, pubs=genesis.published(d, make=True))
+        for name in ("anchor/recovery-blob.cbor", "log/content/aa.json", "log/names/one/names.json", "log/changes/x"):
+            CH.write_atomic(os.path.join(d, name), name.encode())
+        with Running(d, top) as running:
+            for _ in range(2):
+                add_device(old)
+            whole = running.read()
+            was = {sub: files(os.path.join(d, sub)) for sub in ("anchor", "log")}
+            with pytest.MonkeyPatch.context() as m:
+                stop_at(m, n)
+                try:
+                    again(d)
+                    break                                         # nothing was left to stop
+                except Stopped:
+                    pass
+            mark = genesis.unfinished_reset(d)
+            if genesis.anchored(d):                               # not one record has moved yet
+                assert running.read() == whole and all(files(os.path.join(d, "log"))[k] == x for k, x in was["log"].items())
+            else:
+                assert running.read() == [None, None]
+            if mark is None:
+                continue
+            halfway += 1
+            with pytest.raises(genesis.GenesisError) as e:
+                genesis.write_anchor(d, b"a new genesis", b"its blob", [])
+            assert e.value.code == "not_ready"
+            assert genesis.app_get(d, "cloud")["state"] == "none"
+            with pytest.raises(genesis.GenesisError):
+                genesis.app_post(d, "cloud", {"bundle": {}, "blob": ""})
+            moved = not os.path.exists(os.path.join(d, "log", "content", "aa.json"))
+            if moved:                                             # a service still had it to write: both are kept
+                CH.write_atomic(os.path.join(d, "log", "content", "aa.json"), b"written again")
+            assert "goes on from there" in again(d, reset=flag, ask=lambda q: pytest.fail("he said RESET already"))
+            assert genesis.unfinished_reset(d) is None
+            assert not any(files(os.path.join(d, "log")).values()) and not files(os.path.join(d, "anchor"))
+            (logs,) = [x for x in os.listdir(d) if x.startswith("log-before-")]
+            kept = {"anchor": files(os.path.join(d, f"anchor-before-{mark}")), "log": files(os.path.join(d, logs))}
+            if moved:
+                assert kept["log"].pop("content/aa.json.again") == b"written again"
+            assert kept == was
+            new = Owner(d, pubs=genesis.published(d, make=True))
+            add_device(new)
+            assert running.read() == [(CH.verify(d).fingerprint, 1)] * 2
+    assert halfway > 10

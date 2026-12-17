@@ -307,6 +307,7 @@ MUTANT_TARGETS = {
         "tests/test_circles_jobs.py", "tests/test_desk_inputs.py", "tests/test_frontdesk_daysign.py",
         "tests/test_frontdesk_genesis.py", "tests/frontdesk_kit.py"),
     "tests/test_circles_first_start_mutants.py": (
+        "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
         "frontdesk/", "stack/public/asker/", "tests/frontdesk_mutants.py", "tests/frontdesk_core_kit.py",
         "tests/frontdesk_kit.py", "tests/gate_kit.py", "tests/test_circles_e2e.py", "tests/test_circles_undo.py",
         "tests/test_circles_every_question.py", "tests/test_circles_late_flag.py", "tests/test_circles_open_list.py",

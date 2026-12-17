@@ -10,7 +10,8 @@ import pytest
 
 import frontdesk_mutants as FM
 
-COPIED = ("frontdesk/", "stack/public/asker/")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
+COPIED = ("frontdesk/", "stack/public/asker/", "stack/compose.yml",
+          "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
 EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late_flag.py", "test_circles_open_list.py",
                             "test_circles_standing.py")
 READ, KEYS = "test_circles_reading.py", "test_circles_own_keys.py"
@@ -29,6 +30,8 @@ AGAIN = "test_the_same_words_asked_again_are_read_again_and_an_older_reading_is_
 ONE = "test_questions_are_read_one_at_a_time_and_waiting_holds_up_nothing"
 TRIES = "test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothing"
 PINS = "test_the_set_up_pins_the_key_the_part_signs_with"
+STAYS = "test_a_set_up_done_again_leaves_every_mounted_folder_where_it_is"
+HALF = "test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login"
 DOCTOR = "test_the_doctor_names_a_part_that_signs_with_another_key"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
 
@@ -47,6 +50,29 @@ MUTANTS = [
      ' and (mark is None or compkey.verify_obj(mark, c, "mark", pub))', "", KEYS, DOCTOR),
     ("the doctor looks only at the mark", "core_readers.py", "CH.published_pub(circles_dir, c) == pub and ", "", KEYS, DOCTOR),
     ("another key is no fault for the doctor", "core_readers.py", " and not strange else 1", " else 1", KEYS, DOCTOR),
+    # the set-up done again: the folders stay, and one that was stopped is finished first
+    # (the walk is named in two pieces: scripts/ci-changes.py takes a test that names one for a reader of every doc)
+    ("a reset moves the folders", "genesis.py", "        for folder, _, names in os.walk" "(top):\n",
+     '        os.makedirs(os.path.join(d, f"{sub}-before-{stamp}"), exist_ok=True)\n'
+     "        for n in [x for x in os.listdir(top) if os.path.isdir(os.path.join(top, x))]:\n"
+     '            os.rename(os.path.join(top, n), os.path.join(d, f"{sub}-before-{stamp}", n))\n'
+     "        for folder, _, names in os.walk" "(top):\n", KEYS, STAYS),
+    ("a reset makes the folders anew", "genesis.py", "                    _move(os.path.join(folder, n), os.path.join(kept, n))\n",
+     "                    _move(os.path.join(folder, n), os.path.join(kept, n))\n"
+     "            if folder != top:\n                os.rename(folder, folder + '.old')\n"
+     "                os.mkdir(folder)\n                os.rmdir(folder + '.old')\n", KEYS, STAYS),
+    ("a reset moves the logs before the genesis", "genesis.py",
+     '    if anchored(d):\n        _move(os.path.join(anchor, "genesis.cbor"), os.path.join(d, f"anchor-before-{stamp}", '
+     '"genesis.cbor"))\n    for sub in ("anchor", "log"):', '    for sub in ("log", "anchor"):', KEYS, f"{HALF}[plain login]"),
+    ("a genesis is written beside half-moved logs", "genesis.py",
+     '    if unfinished_reset(d) is not None:\n        raise', "    if False:\n        raise", KEYS, f"{HALF}[plain login]"),
+    ("the app is offered a set-up beside half-moved logs", "genesis.py",
+     "    if unfinished_reset(d) is not None:\n        return base", "    if False:\n        return base", KEYS,
+     f"{HALF}[plain login]"),
+    ("a plain login forgets a reset that was stopped", "genesis.py", "    stopped = unfinished_reset(d) is not None\n",
+     "    stopped = reset and unfinished_reset(d) is not None\n", KEYS, f"{HALF}[plain login]"),
+    ("a file that is kept already is written over", "genesis.py", "    while os.path.lexists(kept):", "    while False:", KEYS,
+     f"{HALF}[--reset-approvers]"),
     # a set-up from a device with a fast clock
     ("desk-gate keeps a view from before the set-up's time", "gate.py",
      " and (self._view.again_at is None or now_ms < self._view.again_at):", ":", STAND, FAST),
@@ -237,6 +263,9 @@ CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
 def copy_tree(dest: Path) -> None:
     FM.copy_tree(dest)
     shutil.copytree(FM.ROOT / "stack" / "public" / "asker", dest / "stack" / "public" / "asker")
+    for c in COPIED[2:]:
+        (dest / c).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(FM.ROOT / c, dest / c)
     for k in KITS:
         shutil.copy(FM.ROOT / "tests" / k, dest / "tests" / k)
 

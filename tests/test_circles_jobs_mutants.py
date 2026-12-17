@@ -174,9 +174,9 @@ MUTANTS = [
     ("a reset leaves no log folders", "frontdesk/genesis.py", 'for c in (*P.CHAINS, "content", "names"):', "for c in ():",
      [G + "test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running"]),
     ("a reset takes the folders from under who has them open", "frontdesk/genesis.py",
-     "                os.mkdir(kept, 0o755)\n                for n in os.listdir(p):\n"
-     "                    os.rename(os.path.join(p, n), os.path.join(kept, n))\n",
-     "                os.rename(p, kept)\n", [G + "test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running"]),
+     "    os.unlink(os.path.join(anchor, RESETTING))\n",
+     "    os.unlink(os.path.join(anchor, RESETTING))\n    os.rename(anchor, anchor + '.old')\n    os.mkdir(anchor)\n",
+     [G + "test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_running"]),
 ]
 TREES = ("config", "scripts", "frontdesk")
 COPIED = ("scripts/circles-jobs.sh", "scripts/experimental.py", "scripts/desk-inputs.py", "frontdesk/job_status.py",
