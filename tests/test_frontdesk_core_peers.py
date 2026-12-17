@@ -536,8 +536,15 @@ def test_an_answer_to_a_peer_is_never_listed_as_one_he_can_still_take_back(kit):
     """It goes to federation at once: one that federation could not take yet waits there, and not in the open list."""
     from fdhttp import HttpError
     peer, ask, card, sha = _group_card(kit)
-    mount_peers(__import__("fdhttp").Router(), kit.desk, RefusingPeers([HttpError(503, "unreachable", "OSError")] * 9))
+    listed = []
+
+    class Looking(RefusingPeers):
+        def send_answer(self, ctx, item):
+            listed.append(kit.call("GET", "/v1/asks", query={"state": "open"})[1]["cards"])
+            return super().send_answer(ctx, item)
+    mount_peers(__import__("fdhttp").Router(), kit.desk, Looking([HttpError(503, "unreachable", "OSError")] * 9))
     (s, out), _ = kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    assert listed == [[]], "while it is handed over"
     assert s == 200 and kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "queued", out
     assert kit.call("GET", "/v1/asks", query={"state": "open"})[1]["cards"] == []
     assert len(kit.call("GET", "/v1/asks", query={"state": "closed"})[1]["cards"]) == 1

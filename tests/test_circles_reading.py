@@ -100,7 +100,7 @@ def test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothi
         before = kit.provider.calls
         while kit.desk.read_again():
             at.append(minute)
-        assert kit.provider.calls - before <= 1
+            assert kit.provider.calls - before <= 1                           # (in the loop: else it may never end)
     assert at == TRIES
     S.tick(kit.desk)
     assert reason(kit, a) == "unread"
