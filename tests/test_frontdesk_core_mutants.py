@@ -279,7 +279,7 @@ MUTANTS = [
      PEERS, "owners_words"),
     ("a link recipient passes on a group ask", "core_decide.py", '{"channel": "group" if group else "link",',
      '{"channel": sl["to"].get("channel"),', PEERS, "owners_words"),
-    # automatic answers (phase 3): the item sender.check_auto reads
+    # automatic answers (phase 3): the item sender._check_auto reads
     ("an automatic answer names no switch", "core_sched.py", '"switches": switches,', '"switches": [],', CORE,
      "automatic"),
     ("an automatic answer carries no rows", "core_sched.py", '"rows": list(mat["rows"].values()),', '"rows": [],',

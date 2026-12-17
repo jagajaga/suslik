@@ -323,20 +323,16 @@ def _fold_asker(askers: dict, named: dict, rec) -> None:
 @dataclass
 class Ledger:
     """The sender's own ledger: released days per person, nonces, counters, decided asks, envelopes that carried a
-    change leaf, receipts. Plain data, saved by the sender as JSON."""
+    change leaf, automatic answers. Plain data, saved by the sender as JSON."""
     released: list = field(default_factory=list)        # [{person, days, at}]
     nonces: dict = field(default_factory=dict)          # nonce -> {c: hex C, at}: one nonce, one envelope
     ctrs: dict = field(default_factory=dict)            # "key:ctr" -> {c: hex C, at}: one counter, one envelope
     asks: dict = field(default_factory=dict)            # ask -> at
     envs: dict = field(default_factory=dict)            # hex C -> ask: an asks.decide1 envelope sends one ask only
-    receipts: dict = field(default_factory=dict)        # person -> count
     auto: list = field(default_factory=list)            # [{ask, person, intents, days, at}]: the daily summary
 
     def days_since(self, person: str, since: int) -> int:
         return sum(r["days"] for r in self.released if r["person"] == person and r["at"] >= since)
-
-    def first_answer(self, person: str) -> bool:
-        return not self.receipts.get(person)
 
     def record(self, out: "Outcome", now: int) -> None:
         if not out.ok:
@@ -351,7 +347,6 @@ class Ledger:
             self.auto.append({"ask": out.ask, "person": out.person, "intents": out.intents, "days": out.released_days,
                               "at": now})
             self.auto = [a for a in self.auto if a["at"] >= now - 2 * DAY_MS]
-        self.receipts[out.person] = self.receipts.get(out.person, 0) + 1
         cut = now - max(NONCE_TTL_MS, MONTH_MS)
         self.released = [r for r in self.released if r["at"] >= now - MONTH_MS]
         self.nonces = {k: v for k, v in self.nonces.items() if v["at"] >= now - NONCE_TTL_MS}
@@ -404,6 +399,7 @@ class Outcome:
     c_hex: str = ""
     auto: bool = False
     intents: list = field(default_factory=list)
+    bind: dict | None = None
 
 
 def _need(cond, code: str) -> None:
@@ -619,7 +615,17 @@ def _check(item: dict, state: SenderState, ledger: Ledger, now: int) -> Outcome:
     _need(asked is not None, "unknown_ask")
     ask_hash = P.ask_sha256(asked["ask"])
     if item["type"] == "auto":
-        return check_auto(item, state, ledger, now, ask_hash)
+        out = _check_auto(item, state, ledger, now, ask_hash)
+    else:
+        out = _check_answer(item, state, ledger, now, asked, ask_hash)
+    # last, after every check that voids: a suspension holds the decision until the lift (PROTOCOL.md §10)
+    _need(not rel.askers[asked["asker"]]["suspended"], "asker_suspended")
+    return out
+
+
+def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, asked: dict, ask_hash: str) -> Outcome:
+    """An owner-signed answer (`type: "answer"`): every check but the stop and the suspension, which _check makes."""
+    rel, ask_id = state.rel, item.get("ask")
     dec = item.get("decision")
     env, page, snd = check_decision(dec, rel, now, chains=state.chains)
     c_hex = P.commitment(env).hex()
@@ -709,7 +715,7 @@ def _recipient(to, asked: dict, state: SenderState) -> tuple[str, str]:
     _need(isinstance(to, dict) and to.get("channel") == state.channel, "wrong_channel")
     _need(to.get("asker") == asked["asker"], "wrong_recipient")
     a = state.rel.askers.get(asked["asker"])
-    _need(a is not None and not a["revoked"] and not a["suspended"], "asker_revoked")
+    _need(a is not None and not a["revoked"], "asker_revoked")
     _need(a["creds"].get(asked.get("cred")) != "revoked", "device_revoked")    # the device that sent this ask
     _need(a["person"] == to.get("person") and a["channel"] == state.channel, "wrong_recipient")
     return a["person"], asked["asker"]
@@ -839,35 +845,57 @@ def _day_manifest(item: dict, rel: ReleaseState, person: str, head_days, now: in
 
 
 AUTO_INTENTS = ("availability", "whereabouts", "plans", "meeting_request")
+AUTO_SKEW_MS = 5 * 60 * 1000              # the day signer takes a bind signed at most this far past its own clock
 
 
-def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_hash: str) -> Outcome:
+def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_hash: str) -> Outcome:
     """Phase 3 (§19, §7.2): an answer no one signed per ask, released only where every one of these holds:
 
     - every part's intent is a template intent (never a quote) with a verified `auto_switch.set` on for the person's
       circle, named by the item (`switches`: the switch records' hashes, which the asker page also verifies);
     - each part at the circle's own precision (no widening, no Adjust), from the proxy-signed parse (never a
-      substitute) of a question about the owner;
-    - to a confirmed device of the asker who sent the ask, and not the person's first answered ask (own ledger);
-    - no part about today, a verified "no flag" over every day, fresh slices, and the budgets.
+      substitute) of a question about the owner, the parse naming this ask's asker, credential, language and zone;
+    - to a confirmed device of the asker who sent the ask, and the owner has approved an answer to this person
+      (`approved`, check_approved);
+    - no part about today, a verified "no flag" over every day, fresh slices, and the budgets;
+    - desk-core's bind and the day signer's co-signature over this ask, recipient and body (check_bind).
 
-    The item: {type: "auto", ask, switches: [record hash], rows, manifest, flag, parse, slot_at}."""
+    The item: {type: "auto", ask, switches: [record hash], rows, manifest, flag, parse, slot_at, approved, bind,
+    cosig}. The Outcome carries the verified bind obj (`bind`).
+
+    Only through _check: Stop all (first) and the suspension (last) are checked there, not here."""
     rel = state.rel
     asked = state.asks[item["ask"]]
     a = rel.askers.get(asked["asker"])
-    _need(a is not None and not a["revoked"] and not a["suspended"] and a["channel"] == state.channel,
-          "asker_revoked")
+    _need(a is not None and not a["revoked"] and a["channel"] == state.channel, "asker_revoked")
     person = a["person"]
     _need(a["creds"].get(asked.get("cred")) == "confirmed", "unconfirmed")
-    _need(not ledger.first_answer(person), "first_ask")
     _need(item["ask"] not in ledger.asks and item["ask"] not in rel.undone, "replay")
+    parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
+    _need(parse.get("k") == "parse" and parse.get("ask_sha256") == ask_hash, "wrong_parse")
+    _need(parse.get("asker") == asked["asker"] and parse.get("cred_sha256") == asked.get("cred")
+          and parse.get("ask_lang") == asked["ask"]["lang"] and parse.get("ask_tz") == asked["ask"]["tz"], "auto_bind")
+    check_approved(item.get("approved"), rel, person)
+    body, days, parts = auto_body(item, rel, person, parse, asked["ask"]["lang"], asked["ask"]["tz"],
+                                  _head(state, "day-signer"), _head(state, "desk-export"), ledger, now, state.chains)
+    to = {"channel": state.channel, "asker": asked["asker"], "person": person}
+    obj = check_bind(item, rel, ask_hash, to, body, asked["received_at"])
+    out = _ok({"ask": item["ask"], "person": person, "asker": asked["asker"], "nonce": "", "ctr_key": "",
+               "c_hex": ""}, body, days, now, auto=True)
+    out.intents = sorted({part["intent"] for part in parts})
+    out.bind = obj
+    return out
+
+
+def auto_body(item: dict, rel: ReleaseState, person: str, parse: dict, ask_lang: str, ask_tz: str, head_days,
+              head_rel, ledger: Ledger, now: int, chains=P.CHAINS) -> tuple[str, int, list]:
+    """The automatic answer's body as every checker renders it for itself, with its released days and parts: the
+    senders from what the gate received, the day signer from the parse alone (it never holds the ask)."""
     circle = rel.circle_of(person)
     _need(circle is not None and circle in rel.policies, "policy_intent")
     own = rel.policies[circle]
     owner = rel.owner
     _need(owner.get("name") and owner.get("lang"), "no_owner_name")
-    parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
-    _need(parse.get("k") == "parse" and parse.get("ask_sha256") == ask_hash, "wrong_parse")
     p = check_parse(parse.get("parse"))
     switches = set(item.get("switches") or [])
     for part in p["asks"]:
@@ -877,10 +905,8 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
     pol = {"intents": {i: x for i, x in own["intents"].items()}, "contours": {c for c in own["contours"]
                                                                             if rel.contour_ok(c)},
            "where": own["intents"].get("whereabouts", "none"), "trip_lead_days": own.get("trip_lead_days")}
-    head_days = _head(state, "day-signer")
-    manifest = _day_manifest(item, rel, person, head_days, now, state.chains)
-    rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, _head(state, "desk-export"), now,
-                 state.chains)
+    manifest = _day_manifest(item, rel, person, head_days, now, chains)
+    rows = _rows(item.get("rows"), person, pol, manifest, rel, head_days, head_rel, now, chains)
     parts = resolve_parts(p, None, pol, {}, manifest["from"])
     for part in parts:
         _need(part["range"] is not None, "no_range")
@@ -889,17 +915,105 @@ def check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_has
     flag = item.get("flag")
     _need(flag is not None, "flagged")
     fobj = _check_flag(flag, parts, {}, False, person, rel, head_days,
-                       now, state.chains)
+                       now, chains)
     _need(fobj is not None and fobj.get("auto") is True, "auto_blocked")     # unsorted or model-labelled patterns
     lang = R.body_lang(p["lang"], owner["lang"])
-    body, _preview = R.render(parts, rows, lang, rel.wording, owner["name"], asked["ask"]["tz"], owner["lang"],
-                              person)
-    _canonical(body, lang, owner, asked)
+    body, _preview = R.render(parts, rows, lang, rel.wording, owner["name"], ask_tz, owner["lang"], person)
+    _canonical(body, lang, owner, {"ask": {"lang": ask_lang}})
     days = _within_budget(released_days(parts, rows, person), person, rel, ledger, now)
-    out = _ok({"ask": item["ask"], "person": person, "asker": asked["asker"], "nonce": "", "ctr_key": "",
-               "c_hex": ""}, body, days, now, auto=True)
-    out.intents = sorted({part["intent"] for part in parts})
-    return out
+    return body, days, parts
+
+
+def check_approved(ap, rel: ReleaseState, person: str) -> str:
+    """The owner has approved an answer to this person (CIRCLES.md §8.4): one sender leaf of a decision he signed,
+    `{C, env, sender: {leaf, index, path}, sig}`, under asks.decide or asks.decide1, whose `do` is `send`, whose kind
+    is not a refusal and whose `to.person` is this person. Its key is checked at the envelope's approvers head and at
+    the checker's current approvers head, so a key revoked since cannot mint one. No age limit. Returns C (hex)."""
+    _need(isinstance(ap, dict) and len(ap) == 4, "first_ask")
+    try:
+        env, it, sig, c = ap["env"], ap["sender"], ap["sig"], ap["C"]     # these four and no other
+        c_hex = P.commitment(env).hex()
+    except (KeyError, P.ProtoError) as e:
+        raise Refusal("first_ask") from e
+    _need(c == c_hex and env["op"] in P.DECIDE_OPS, "first_ask")
+    st = rel.chains
+    at = st.positions["approvers"].get(env["heads"]["approvers"])
+    _need(at is not None and st.key_valid(env["key"], at) and st.key_valid(env["key"]), "first_ask")
+    _need(isinstance(it, dict) and set(it) == {"leaf", "index", "path"}, "first_ask")
+    _need(P.verify_leaf(env, it["leaf"], it["index"], it["path"], sig, st.approvers[env["key"]].pub),
+          "first_ask")
+    leaf = it["leaf"]
+    _need(isinstance(leaf, dict) and leaf.get("t") == "decision.sender" and leaf.get("do") == "send"
+          and leaf.get("kind") in ("template", "owner") and isinstance(leaf.get("to"), dict)
+          and leaf["to"].get("person") == person, "first_ask")
+    return c_hex
+
+
+def bind_obj(o) -> dict:
+    """The bound obj of PROTOCOL.md §10, exactly: every field of P.BIND_FIELDS and no other, v 1, k "auto"."""
+    _need(isinstance(o, dict) and set(o) == P.BIND_FIELDS and o["v"] == P.VERSION and o["k"] == "auto"
+          and isinstance(o["at"], int) and not isinstance(o["at"], bool) and isinstance(o["to"], dict), "auto_bind")
+    return o
+
+
+def check_bind(item: dict, rel: ReleaseState, ask_hash: str, to: dict, body: str, received_at: int) -> dict:
+    """desk-core's `bind` and the day signer's `cosig`, both kind `bind`, over one obj naming this ask, its hash, this
+    recipient and this body, signed between the ask's arrival and its release moment. Returns the obj."""
+    b, c = item.get("bind"), item.get("cosig")
+    _need(isinstance(b, dict) and set(b) == {"obj", "sig", "by"} and b["by"] == "desk-core", "auto_bind")
+    _need(isinstance(c, dict) and set(c) == {"sig", "by"} and c["by"] == "day-signer", "auto_bind")
+    obj = bind_obj(b["obj"])
+    for name, sig in (("desk-core", b["sig"]), ("day-signer", c["sig"])):
+        pub = rel.chains.components.get(name)
+        _need(pub is not None and isinstance(sig, str) and P.component_verify(pub, name, "bind", obj, sig),
+              "auto_bind")
+    _need(obj["ask"] == item["ask"] and obj["ask_sha256"] == ask_hash and obj["to"] == to, "auto_bind")
+    _need(obj["body_sha256"] == CN.body_sha256(body), "auto_bind")
+    slot_at = item.get("slot_at")
+    _need(isinstance(slot_at, int) and received_at <= obj["at"] <= slot_at, "auto_bind")
+    return obj
+
+
+def cosign_check(entry, rel: ReleaseState, head_days: dict, ledger: Ledger, name: str,
+                 now: int, resign: bool = False) -> tuple[dict, Outcome]:
+    """What the day signer checks before it co-signs `check-in/auto/<name>.json` = {item, bind} (PROTOCOL.md §10):
+    desk-core's bind; the proxy-signed parse naming the bind's ask and asker, that asker live, on the bind's channel,
+    the bind's person and with a confirmed credential; `approved`; every rule of an automatic answer, from its own
+    fresh rows; its own rendering's hash; the times; its own ledger. It never sees the ask or the asker's text.
+    Returns the obj to sign with kind `bind` and the Outcome its ledger records; the caller signs and records.
+    `resign`: the same bind again, already in the ledger; every check holds as before but the replay of its own ask
+    (the caller passes a ledger without that ask's days)."""
+    _need(not rel.stopped(), "stopped")                  # Stop all is the owner's brake, also on the last signer
+    _need(isinstance(entry, dict) and set(entry) == {"item", "bind"}, "auto_bind")
+    item, b = entry["item"], entry["bind"]
+    _need(isinstance(item, dict) and item.get("type") == "auto" and item.get("ask") == name, "auto_bind")
+    obj = bind_obj(_signed(b, "bind", rel, "desk-core"))
+    _need(obj["ask"] == name, "auto_bind")
+    parse = _signed(item.get("parse"), "parse", rel, "desk-llm-proxy")
+    _need(parse.get("k") == "parse" and parse.get("ask_sha256") == obj["ask_sha256"]
+          and parse.get("asker") == obj["to"].get("asker"), "auto_bind")
+    a = rel.askers.get(parse["asker"])
+    _need(a is not None and not a["revoked"], "asker_revoked")
+    _need(isinstance(obj["to"], dict) and obj["to"] == {"channel": a["channel"], "asker": parse["asker"],
+                                                       "person": a["person"]}, "auto_bind")
+    _need(a["creds"].get(parse.get("cred_sha256")) == "confirmed", "unconfirmed")
+    _need(isinstance(parse.get("ask_lang"), str) and isinstance(parse.get("ask_tz"), str), "auto_bind")
+    person = a["person"]
+    check_approved(item.get("approved"), rel, person)
+    _need((resign or name not in ledger.asks) and name not in rel.undone, "replay")
+    _need(isinstance(item.get("rows"), list) and all(isinstance(r, dict) and r.get("by") == "day-signer"
+                                                    for r in item["rows"]), "wrong_signer")     # its own rows only
+    body, days, parts = auto_body(item, rel, person, parse, parse["ask_lang"], parse["ask_tz"], head_days, None,
+                                  ledger, now)
+    _need(obj["body_sha256"] == CN.body_sha256(body), "auto_bind")
+    slot_at = item.get("slot_at")
+    _need(isinstance(slot_at, int) and obj["at"] <= slot_at and obj["at"] <= now + AUTO_SKEW_MS
+          and abs(slot_at - now) <= DAY_MS, "auto_bind")
+    _need(not a["suspended"], "asker_suspended")         # last, after every check that voids
+    out = _ok({"ask": name, "person": person, "asker": parse["asker"], "nonce": "", "ctr_key": "", "c_hex": ""},
+              body, days, now, auto=True)
+    out.intents, out.bind = sorted({part["intent"] for part in parts}), obj
+    return obj, out
 
 
 def auto_summary(ledger: Ledger, day_start_ms: int) -> dict:
