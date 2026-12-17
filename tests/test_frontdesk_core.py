@@ -632,8 +632,9 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
             "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
             "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey",
-            "reinvited", "budget.asks_day", "budget.days", "budget.scope.person", "homeTimeZone", "segment.morning",
-            "weekday.1", "wording.edited", "date.month.1", "date.day", "date.range"} <= keys
+            "reinvited", "budget.asks_day", "budget.days", "budget.scope.person", "homeTimeZone", "homeTimeZone.unset",
+            "segment.morning", "segment.everyDay", "weekday.1", "wording.edited", "wording.placeholders",
+            "wording.noPlaceholders", "date.month.1", "date.day", "date.range"} <= keys
 
     def base(w):                                                   # a counted word is listed by its bare key
         return {k.split("#")[0] for k in w}

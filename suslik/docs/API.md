@@ -1005,10 +1005,13 @@ reads come from the cache).
   (asks_*, first_week_*), `budget.days` (days_*, repeat_days, global_days_month), `budget.quotes` (quotes_week) or
   `budget.percent` (gate_share), and `budget.noLimit` for a null; `budget.scope.default`, `budget.scope.circle` and
   `budget.scope.person` ("{person}'s own limits") name the scope, `budget.useDefault` drops a scope's own limits.
-  Home and parts of the day (home.set): `homeTimeZone`, `segment.morning`, `segment.afternoon`, `segment.evening`,
-  `segment.span` ("{from}–{to}"), `segment.fallback` (a day with no entry), and `weekday.1` … `weekday.7` (Monday
-  first, the full names). Wording (wording.set): each template is labelled by its pack text (its defaults entry),
-  `wording.edited` marks one the owner changed, `wording.useDefault` drops his change.
+  Home and parts of the day (home.set): `homeTimeZone`, `homeTimeZone.unset` (the line under it before he picks one:
+  without a zone the day signer writes no days), `segment.morning`, `segment.afternoon`, `segment.evening`,
+  `segment.span` ("{from}–{to}"), `segment.fallback` (a day with no entry), `segment.everyDay` (one set of hours for
+  all seven days), and `weekday.1` … `weekday.7` (Monday first, the full names). Wording (wording.set): each template is labelled by its pack text (its defaults entry),
+  `wording.edited` marks one the owner changed, `wording.useDefault` drops his change. A template may use
+  only the placeholders of its pack text (the cards ignore any other change): an app refuses one that names another
+  with `wording.placeholders` ({list} being those it may use), or `wording.noPlaceholders` when its pack text has none.
   Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
   `date.weekday_day` (the cards' form) and `date.range` (with its own dash and spacing), the same names and forms
