@@ -379,6 +379,63 @@ def _auto_waiting(kit):
         return a, json.load(f)
 
 
+@pytest.mark.parametrize("lang, says", [("en", "aren't available yet"), ("ru", "пока недоступны")])
+def test_while_unavailable_automatic_answers_cannot_be_switched_on(kit, lang, says):
+    """Without AUTO_ANSWERS: no row may be switched on or is recommended, `on: true` is refused with its own code and
+    the owner's line, `on: false` is still taken, and both screens say why in place of the explainer."""
+    ready_ask(kit)
+    kit.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": lang})
+    path = f"/v1/trust-circles/{kit.circle}/auto"
+
+    def put(on, intent="availability"):
+        return kit.call("PUT", path, kit.signed([("release", "auto_switch.set", f"auto:{kit.circle}:{intent}",
+                                                  {"circle": kit.circle, "intent": intent, "on": on})]))
+    auto_on(kit)                                              # signed while it was available
+    for n in range(S.RECOMMENDED_UNEDITED):
+        kit.desk.db.x("INSERT INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, unedited) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?)", f"ak_{n}", "e", "{}", "sent", NOW, NOW + n, "send", kit.person,
+                      '["availability"]', 1)
+    _s, before = kit.call("GET", path)
+    row = {x["intent"]: x for x in before["rows"]}["availability"]
+    assert row["allowed"] is row["recommended"] is True and says not in before["explainer"]
+    kit.desk.auto_answers = False
+    s, got = kit.call("GET", path)
+    assert s == 200 and got["rows"] and not any(x["allowed"] or x["recommended"] for x in got["rows"]), got["rows"]
+    _s, st = kit.call("GET", "/v1/circles-settings")
+    assert says in got["explainer"] and st["auto_explainer"]["text"] == got["explainer"]
+    seq = len(kit.owner.state().records["release"])
+    s, out = put(True, "plans")
+    assert (s, out["code"], out["error"]) == (409, "auto_unavailable", got["explainer"]), out
+    assert len(kit.owner.state().records["release"]) == seq
+    s, out = put(False)
+    assert s == 200, out
+    assert not kit.desk.view().auto.get((kit.circle, "availability"))
+
+
+def test_while_unavailable_a_signed_switch_releases_nothing(kit):
+    """A switch signed while it was available: the ask stays an ordinary card, the owner's own answer takes its usual
+    slot, not the automatic answers' release moment, and one already with the day signer comes back as a card."""
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    kit.desk.auto_answers = False
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and answers(kit, a) == []
+    assert not kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a)
+    moment = D.digest_moments(kit.desk, kit.desk.today(kit.desk.home_tz()), kit.desk.view())[0]
+    kit.clock.t = moment + 60_000
+    assert D.release_moment(kit.desk, kit.desk.view()) is None
+    kit.desk.auto_answers = True
+    assert D.release_moment(kit.desk, kit.desk.view()) == moment + D.RELEASE_DELAY_MS
+
+
+def test_an_answer_waiting_for_its_cosignature_is_a_card_again_once_unavailable(kit):
+    a, _got = _auto_waiting(kit)
+    kit.desk.auto_answers = False
+    kit.cosign()
+    assert answers(kit, a) == []
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and kit.card(a)[0] is not None
+
+
 def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
     """desk-core's bind names this ask, its hash, the link asker and person, the body the senders render, and when it
     signed; it is signed under kind "bind", which a card signature can never pass for, nor it for a card."""

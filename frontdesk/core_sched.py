@@ -85,7 +85,8 @@ def _prune(desk: Desk, now: int) -> None:
 # ------------------------------------------------------------------------------------------------ phase 3
 
 def auto_rows(desk: Desk, circle: str) -> list:
-    """The switch screen's rows: per template intent, on or off, and how many unedited sends in a row there were."""
+    """The switch screen's rows: per template intent, on or off, and how many unedited sends in a row there were. While
+    automatic answers are unavailable (desk.auto_answers), no row may be switched on."""
     v = desk.view()
     members = set((v.circles.get(circle) or {}).get("members") or [])
     out = []
@@ -101,14 +102,17 @@ def auto_rows(desk: Desk, circle: str) -> list:
                 break
             n += 1
         out.append({"intent": intent, "on": bool(v.auto.get((circle, intent))),
-                    "allowed": intent in F.TEMPLATE_INTENTS, "unedited_in_row": n,
-                    "recommended": n >= RECOMMENDED_UNEDITED})
+                    "allowed": desk.auto_answers and intent in F.TEMPLATE_INTENTS, "unedited_in_row": n,
+                    "recommended": desk.auto_answers and n >= RECOMMENDED_UNEDITED})
     return out
 
 
 def auto_release(desk: Desk, release_at: int) -> list:
     """At a digest's release moment, hand desk-gate the open asks the owner's signed switch covers (§19 phase 3).
-    Anything short of every condition falls back to an ordinary card, whose ready reason says so."""
+    Anything short of every condition falls back to an ordinary card, whose ready reason says so. While automatic
+    answers are unavailable, a signed switch covers nothing."""
+    if not desk.auto_answers:
+        return []
     v = desk.view()
     st = desk.state()
     sent, fell = [], []
@@ -217,6 +221,8 @@ def collect_cosigns(desk: Desk, now: int) -> None:
                 cosig = {"sig": got["sig"], "by": "day-signer"}
         except (OSError, ValueError):
             pass
+        if not desk.auto_answers:
+            mine = cosig = None                     # unavailable by now: it goes to nobody, and is a card again
         if cosig is not None:
             item = {**mine["item"], "bind": mine["bind"], "cosig": cosig}
             with desk.db.tx() as db:

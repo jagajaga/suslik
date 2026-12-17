@@ -1565,7 +1565,12 @@ Auto = {"intent": "availability", "on": false, "allowed": true,
 PUT /api/v1/trust-circles/:id/auto   signed: auto_switch.set (release), one leaf per changed intent
 ```
 
-Only template intents (`availability`, `whereabouts`, `plans`, `meeting_request`) can be switched on; quote intents
+**Not available yet.** Until the sender signs the daily summary and the apps check it, desk-core runs without its
+`AUTO_ANSWERS` setting, and then every row has `allowed: false` and `recommended: false`, a leaf with `on: true` is
+409 `auto_unavailable` (its `error` is the line for the owner; `on: false` is still taken), no switch that was signed
+releases anything, and `explainer` here and `auto_explainer.text` in the settings answer say so in one line.
+
+Once available, only template intents (`availability`, `whereabouts`, `plans`, `meeting_request`) can be switched on; quote intents
 never (`allowed: false`). "≥ 20 unedited sends in a row" is a recommendation shown beside the switch, never a lock.
 Switching off also goes on the direct path. Automatic answers are composed only at digest release moments, go out
 only at the circle's own precision, to a confirmed device, never to a first ask, never about today, and fall back to an

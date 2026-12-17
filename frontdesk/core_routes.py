@@ -341,7 +341,7 @@ def owner_router(desk: Desk) -> Router:
         rows = S.auto_rows(desk, req["params"]["id"])
         for x in rows:
             x["line"] = PL.counted(w, "auto.line", x["unedited_in_row"], total=S.RECOMMENDED_UNEDITED)
-        return 200, page(desk, "auto", {"explainer": w["auto.explainer"], "rows": rows})
+        return 200, page(desk, "auto", {"explainer": _auto_explainer(desk, w), "rows": rows})
     add("GET", "/v1/trust-circles/:id/auto", auto_get)
 
     def auto_put(req):
@@ -351,6 +351,8 @@ def owner_router(desk: Desk) -> Router:
             body = i["leaf"]["body"]
             if body.get("circle") != req["params"]["id"]:
                 raise HttpError(400, "bad_leaf", "a leaf names another circle")
+            if body.get("on") and not desk.auto_answers:
+                raise HttpError(409, "auto_unavailable", words(_lang(desk))["auto.unavailable"])
             if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:
                 raise HttpError(422, "not_template", "only template intents answer automatically")
         out = desk.apply(b, checked)
@@ -496,7 +498,7 @@ def owner_router(desk: Desk) -> Router:
             "budgets": v.budgets_for(""), "asker_host": {
                 "name": desk.host or None, "can_set": False,
                 "line": w["line.askerHost"].replace("{host}", desk.host) if desk.host else w["invite.refused.no_host"]},
-            "auto_explainer": {"title": w["title.auto"], "text": w["auto.explainer"]}})
+            "auto_explainer": {"title": w["title.auto"], "text": _auto_explainer(desk, w)}})
     add("GET", "/v1/circles-settings", settings)
 
     def changes(req):
@@ -674,6 +676,11 @@ class PeerCtx:
         d = os.path.join(self._desk.open_dir, "peers")
         os.makedirs(d, mode=0o700, exist_ok=True)
         return d
+
+
+def _auto_explainer(desk: Desk, w: dict) -> str:
+    """What the automatic answers' screen says above its rows: how they work, or why there are none yet."""
+    return w["auto.explainer" if desk.auto_answers else "auto.unavailable"]
 
 
 def _decided(w: dict, d) -> dict | None:

@@ -23,7 +23,7 @@ KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS)
 COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
 # and those that read the docs or the backup descriptions beside frontdesk/
-SELECT = {GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",
+SELECT = {ENTRY: "not no_deployment_sets", GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",
           PEERS: "not backup_plan"}
 
 # (what breaks, file, text, replacement, the test file that must fail, -k filter or None)
@@ -468,6 +468,30 @@ MUTANTS = [
     ("the scheduler never hands a left peer answer over", "core_sched.py",
      '    D.send_peer_answers(desk)                         # a peer answer', '    (desk)                         # a peer answer',
      PEERS, "sends_the_answer_once"),
+    # automatic answers are unavailable until the sender signs the daily summary (core.py AUTO_ANSWERS)
+    ("automatic answers are available by default", "core.py",
+     'auto_answers=s("AUTO_ANSWERS") == "on")', 'auto_answers=s("AUTO_ANSWERS") != "off")', ENTRY, "only_with_the_setting"),
+    ("an unavailable switch may be turned on in the apps", "core_sched.py",
+     '"allowed": desk.auto_answers and intent', '"allowed": intent', REVIEW, "cannot_be_switched_on"),
+    ("an unavailable switch is recommended", "core_sched.py",
+     '"recommended": desk.auto_answers and n', '"recommended": n', REVIEW, "cannot_be_switched_on"),
+    ("an unavailable switch is signed on", "core_routes.py",
+     '            if body.get("on") and not desk.auto_answers:\n', "            if False:\n", REVIEW,
+     "cannot_be_switched_on"),
+    ("turning a switch off is refused while unavailable", "core_routes.py",
+     '            if body.get("on") and not desk.auto_answers:\n', "            if not desk.auto_answers:\n", REVIEW,
+     "cannot_be_switched_on"),
+    ("a switch signed before releases answers while unavailable", "core_sched.py",
+     "    if not desk.auto_answers:\n        return []\n", "", REVIEW, "releases_nothing"),
+    ("decisions wait for a release moment that never comes", "core_decide.py",
+     "    if not desk.auto_answers or not any(v.auto.values()):", "    if not any(v.auto.values()):", REVIEW,
+     "releases_nothing"),
+    ("a co-signed answer goes while unavailable", "core_sched.py",
+     "        if not desk.auto_answers:\n            mine = cosig = None ", "        if False:\n            mine = cosig = None ", REVIEW,
+     "card_again_once_unavailable"),
+    ("nothing says why automatic answers are unavailable", "core_routes.py",
+     'w["auto.explainer" if desk.auto_answers else "auto.unavailable"]', 'w["auto.explainer"]', REVIEW,
+     "cannot_be_switched_on"),
     ("a hold is lifted without its person's lock", "core_decide.py",
      '    with desk.person_lock(r["person"]):              # never between a decision\'s checks and its writes\n'
      '        desk.db.x("DELETE FROM holds',

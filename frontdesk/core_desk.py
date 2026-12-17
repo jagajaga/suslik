@@ -67,9 +67,10 @@ def channel_of(r) -> str:
 
 class Desk:
     def __init__(self, circles_dir: str, host: str = "", llm=None, clock=now_ms, ttl_ms: int = DEFAULT_TTL_MS,
-                 audit_days: int = 365, rng=None):
+                 audit_days: int = 365, rng=None, auto_answers: bool = False):
         self.dir, self.host, self.llm, self.clock = circles_dir, host, llm, clock
         self.ttl_ms, self.audit_days = ttl_ms, audit_days
+        self.auto_answers = auto_answers                    # phase 3 can be switched on at all (core.py's SETTINGS)
         self.rng = rng or random.SystemRandom()
         self.db = DB(os.path.join(circles_dir, "desk", "circles.db"))
         self.open_dir = os.path.join(circles_dir, P.OPEN_DIR)

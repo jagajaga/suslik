@@ -67,7 +67,7 @@ class Kit:
                                          "slot": None, "topic": None}], "about": "owner", "lang": "en"}
         self.llm_calls = []
         self.cred_id = "Y3JlZA"                    # the WebAuthn credential id the asker's assertions name
-        self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock)
+        self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock, auto_answers=True)     # as no deployment
         self.router = R.owner_router(self.desk)
         self.gate = R.gate_router(self.desk)
         self.state = str(tmp / "state")

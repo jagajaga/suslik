@@ -49,7 +49,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "d
 
 def release_moment(desk: Desk, v: F.View) -> int | None:
     """With phase 3 on (any automatic switch), the release moment of the digest now open, else None."""
-    if not any(v.auto.values()):
+    if not desk.auto_answers or not any(v.auto.values()):
         return None
     now = desk.clock()
     today = desk.today(desk.home_tz())
