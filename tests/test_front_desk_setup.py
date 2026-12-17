@@ -226,8 +226,11 @@ def _folders(desk) -> dict[str, tuple]:
 @pytest.fixture
 def clean(desk):
     """Before and after each set-up: nothing anchored, and both containers gone."""
-    shutil.rmtree(desk.circles / "anchor", ignore_errors=True)
-    (desk.circles / "anchor").mkdir(0o755)
+    anchor = desk.circles / "anchor"
+    was = anchor.stat()
+    shutil.rmtree(anchor)
+    anchor.mkdir(0o755)
+    os.chown(anchor, was.st_uid, was.st_gid)                     # run as root, the installer gave it to the desk's user
     made = _folders(desk)
     yield
     for t in desk.terminals:
