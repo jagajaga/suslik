@@ -109,4 +109,4 @@ def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
     assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
     path.write_text(src.replace(text, repl), encoding="utf-8")
     r = run_copy(tmp_path, tests)
-    assert r.returncode != 0, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"
+    assert r.returncode == 1 and " failed" in r.stdout, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"

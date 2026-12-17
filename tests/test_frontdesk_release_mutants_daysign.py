@@ -297,7 +297,7 @@ MUTANTS = [
      ')',
      ['test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take']),
     ('a co-signature spends no budget', 'daysign.py',
-     '        led.ledger.record(outcome, now)\n',
+     '            led.ledger.record(outcome, now)\n',
      '',
      ['test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take']),
     ('the auto ledger is readable by others', 'daysign.py',

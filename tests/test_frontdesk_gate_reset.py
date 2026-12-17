@@ -268,6 +268,23 @@ def test_a_stop_that_comes_before_the_gate_has_read_the_new_set_up_is_kept_for_i
     assert _why(w, w.answer(ask_id, ask, to=TO)) == "stop.all"
 
 
+def test_a_stop_checked_while_the_start_over_happens_is_the_set_up_s_that_signed_it(tmp_path, monkeypatch):
+    """Another request reads the new chains between this one's check and its keeping: it is kept under the genesis it
+    was checked against, so the old set-up's stop holds nothing of the new one's."""
+    w = World(tmp_path)
+    was, real, tok = w.gate.view().state.fingerprint, w.gate._verify_owner, []
+
+    def checked(*args):
+        out = real(*args)
+        tok.append(_start_over(w, monkeypatch, tmp_path))
+        return out
+    with monkeypatch.context() as m:
+        m.setattr(w.gate, "_verify_owner", checked)
+        w.gate.narrow(w.narrow("stop.all", {"on": True}))
+    assert w.gate.store.q("SELECT genesis FROM narrow") == [(was,)] and w.gate.narrowings("stop.all") == []
+    _answer_goes(w, tok[0])
+
+
 # ------------------------------------------------------------------------------------------------ a store from before
 
 def _before(w, *, known: bool) -> None:

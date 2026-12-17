@@ -66,7 +66,8 @@ def _workers() -> int:
 
 
 def _mutate_and_run(dest: Path, tests: str, mutant) -> tuple[str, int, str]:
-    """('count', n, '') when the text is not in the file exactly once; else ('ran', returncode, output tail)."""
+    """('count', n, '') when the text is not in the file exactly once; else ('ran', caught, output tail). Caught is a
+    failed test: a copy that does not compile fails its collection instead, and proves nothing."""
     what, file, text, repl, nodes = mutant
     copy_tree(dest)
     path = dest / "frontdesk" / file
@@ -76,7 +77,7 @@ def _mutate_and_run(dest: Path, tests: str, mutant) -> tuple[str, int, str]:
     path.write_text(src.replace(text, repl), encoding="utf-8")
     r = run_copy(dest, tests, nodes)
     shutil.rmtree(dest, ignore_errors=True)
-    return "ran", r.returncode, r.stdout[-2000:]
+    return "ran", int(r.returncode == 1 and " failed" in r.stdout), r.stdout[-2000:]
 
 
 CHUNK = 8      # mutants per test: on a busy box, capped at 2 CPUs, a chunk stays near half the per-test watchdog

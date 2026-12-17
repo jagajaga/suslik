@@ -72,4 +72,5 @@ def test_mutant_is_caught(tmp_path, what, text, repl):
     src = path.read_text(encoding="utf-8")
     assert src.count(text) == 1, f"the mutant's text is in proxy.py once: {text!r}"
     path.write_text(src.replace(text, repl), encoding="utf-8")
-    assert run(tmp_path).returncode != 0, f"no test caught the mutant: {what}"
+    r = run(tmp_path)
+    assert r.returncode == 1 and " failed" in r.stdout, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"

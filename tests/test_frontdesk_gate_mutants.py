@@ -122,8 +122,8 @@ MUTANTS = [
     ("an answer to another ask", "gate.py",
      '        if pl.get("ask_sha256") != ask_h or sl.get("ask_sha256") != ask_h:', "        if False:"),
     ("another recipient", "gate.py",
-     '        if to.get("channel") != "link" or to.get("asker") != asker or to.get("person") != v.persons.get(asker) \\',
-     "        if False and \\"),
+     '        if to.get("channel") != "link" or to.get("asker") != asker or to.get("person") != v.persons.get(asker) \\\n'
+     '                or sl.get("to") != pl.get("to"):', "        if False:"),
     ("a body the owner did not sign", "gate.py",
      '        if not isinstance(text, str) or body_sha256(text) != page["leaf"].get("body_sha256"):', "        if False:"),
     ("sender and page leaves binding other bodies", "gate.py",
@@ -464,7 +464,8 @@ MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
 ]]
 MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
     ("a record signed in a batch of decisions folded", "gate.py",
-     "        if rec.in_batch:\n            continue                                    # signed in a batch", "        if False:"),
+     "        if rec.in_batch:\n            continue                                    # signed in a batch",
+     "        if False:\n            continue                                    # signed in a batch"),
     ("a key named for two askers kept", "gate.py", "            if len(named[cred]) > 1:", "            if False:"),
     ("a decision op taken on the direct path", "gate.py", '        if env["op"] in P.DECIDE_OPS:', "        if False:"),
 ]]
@@ -670,7 +671,8 @@ def _workers(n: int) -> int:
 
 
 def _mutate_and_run(dest: Path, mutant) -> tuple[str, int, str]:
-    """('count', n, '') when the text is not in its file exactly once; else ('ran', returncode, output tail)."""
+    """('count', n, '') when the text is not in its file exactly once; else ('ran', caught, output tail). Caught is a
+    failed test: a copy that does not compile fails its collection instead, and proves nothing."""
     what, file, text, repl, tests = mutant
     dest.mkdir()
     copy_tree(dest)
@@ -681,11 +683,17 @@ def _mutate_and_run(dest: Path, mutant) -> tuple[str, int, str]:
     path.write_text(src.replace(text, repl), encoding="utf-8")
     r = run_copy(dest, tests)
     shutil.rmtree(dest, ignore_errors=True)
-    return "ran", r.returncode, r.stdout[-2000:]
+    return "ran", int(r.returncode == 1 and " failed" in r.stdout), r.stdout[-2000:]
 
 
 def test_mutant_names_are_unique():
     assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
+
+
+def test_a_mutant_that_does_not_compile_is_not_caught(tmp_path):
+    broken = ("no python", "gate.py", "def notice_code(", "def notice_code((", FOLD)
+    kind, caught, out = _mutate_and_run(tmp_path / "m", broken)
+    assert (kind, caught) == ("ran", 0) and "SyntaxError" in out
 
 
 def test_every_unbroken_copy_passes(tmp_path):
