@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -20,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOW = 1_800_000_000.0
 
 
-def bundle_for(comps, secret, ts=1_800_000_000_000, extra_approver=False):
+def bundle_for(comps, secret, ts=None, extra_approver=False):
     """What the app posts: its approver key, the recovery approver, both X-Wing keys, the components it pinned, the
     blob and its hash, the hmac under the enrolment secret."""
     phone, rec = P.new_key(), P.new_key()
@@ -32,7 +33,7 @@ def bundle_for(comps, secret, ts=1_800_000_000_000, extra_approver=False):
         apps.append({"key": P.key_id(P.pub_of(r2)), "pub": P.pub_of(r2), "kind": "recovery"})
     g = {"v": 1, "approvers": apps, "audit_pub": P.xwing_pub(os.urandom(32)),
          "recovery_pub": P.xwing_pub(os.urandom(32)), "components": dict(comps), "blob_sha256": P.hx(blob),
-         "ts": ts, "salt": P.salt(), "hmac": ""}
+         "ts": int(time.time() * 1000) if ts is None else ts, "salt": P.salt(), "hmac": ""}
     g["hmac"] = P.genesis_mac(secret, g)
     return g, P.b64u(blob)
 
@@ -181,7 +182,7 @@ def test_the_app_path_hands_out_a_secret_and_writes_the_anchor_once(tmp_path):
     with pytest.raises(G.GenesisError) as e:
         G.app_post(d, "cloud", {"bundle": g, "blob": blob}, now=NOW + G.SESSION_TTL_S + 3)
     assert e.value.code == "bad_bundle" and not G.anchored(d)
-    g, blob = bundle_for(st["components"], P.unb64u(st["tofu_secret"]))
+    g, blob = bundle_for(st["components"], P.unb64u(st["tofu_secret"]), ts=int((NOW + G.SESSION_TTL_S) * 1000))
     done = G.app_post(d, "cloud", {"bundle": g, "blob": blob}, now=NOW + G.SESSION_TTL_S + 3)
     assert done["state"] == "done" and done["tofu_secret"] is None
     assert done["fingerprint"] == P.fingerprint(P.dcbor(g))

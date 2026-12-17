@@ -84,11 +84,11 @@ def unfilled(x, where=None) -> list:
 
 
 class Kit:
-    def __init__(self, tmp, parse=None):
+    def __init__(self, tmp, parse=None, genesis_ms=NOW - 86400_000):
         self.dir = str(tmp / "circles")
         self.clock = Clock()
-        self.owner = Owner(self.dir, components=COMPONENTS, now_ms=NOW - 86400_000)
-        self.owner.clock = self.clock     # the genesis a day back; every envelope signed at the test's own time
+        self.owner = Owner(self.dir, components=COMPONENTS, now_ms=genesis_ms)
+        self.owner.clock = self.clock     # the genesis a day back unless told; every envelope signed at the test's own time
         _write_key(self.dir, "desk-core", self.owner.comp_keys["desk-core"])
         self.parse = parse or {"asks": [{"intent": "availability", "range": {"from": "2027-01-20", "to": "2027-01-22"},
                                          "slot": None, "topic": None}], "about": "owner", "lang": "en"}

@@ -90,11 +90,12 @@ def owner_router(desk: Desk) -> Router:
         out = {"genesis": "done" if g else "none", "host_path": os.environ.get("SETUP_HOST_PATH", "terminal"),
                "fingerprint": None, "short_fingerprint": None, "asker_host": desk.host or None,
                "can_invite": bool(desk.host), "invite_refused": None if desk.host else
-               words(_lang(desk))["invite.refused.no_host"], "approver": None, "readers": []}
+               words(_lang(desk))["invite.refused.no_host"], "approver": None, "readers": [], "unset": []}
         if g:
             st = desk.state()
             out["fingerprint"], out["short_fingerprint"] = st.fingerprint, P.short_fingerprint(st.fingerprint)
             out["readers"] = RDS.readers(desk.dir, st, words(_lang(desk)), desk.peers)
+            out["unset"] = RDS.unset(desk, words(_lang(desk)))
             k = req["headers"].get("x-approver-key")
             if k:
                 # the same states as GET /v1/approvers: a suspended device is not yet revoked
@@ -233,6 +234,7 @@ def owner_router(desk: Desk) -> Router:
         items, collapsed = [], {}
         w = words(_lang(desk))
         held_by = RDS.holding(desk, [r for r, _, _ in RDS.READERS]) if rows else []
+        unset = RDS.unset(desk, w) if rows else []
         for x in rows:
             lc = desk.load_card(x["id"])
             if lc is None:                     # decided or closed: its question and card are gone (§7.6)
@@ -257,7 +259,7 @@ def owner_router(desk: Desk) -> Router:
                           "check": None if chk["state"] == "none" else {"state": chk["state"],
                                                                          "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
-                          "learned": S.learned(desk, card), **_waits(w, card, chk, held_by),
+                          "learned": S.learned(desk, card), **_waits(w, card, chk, held_by, unset),
                           "decided": _decided(w, d, held_by)})
         for c in collapsed.values():
             c["line"] = PL.counted(w, "collapsed.line", c["count"] - 1)
@@ -693,17 +695,21 @@ def _auto_explainer(desk: Desk, w: dict) -> str:
     return w["auto.explainer" if desk.auto_answers else "auto.unavailable"]
 
 
-def _waits(w: dict, card: dict, chk: dict, held_by: list) -> dict:
-    """`waits_for` and its line beside a card: the readers it needs that hold it back now (core_readers)."""
+def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list) -> dict:
+    """What a card waits for, and the line that says so: `unset`, what the owner has not set and its draft needs;
+    `waits_for`, the readers it needs that hold it back now (core_readers)."""
+    days = card["ready_reason"] in ("stale", "checking", "no_draft")
+    lacks = [x for x in unset if x["id"] == "owner_name" or days] if card["body"] is None else []
     needs = {"desk-gate"} if card["channel"] == "link" else set()
-    if card["ready_reason"] in ("stale", "checking", "no_draft"):
+    if days:
         needs.add("day-signer")
     if any(p["intent"] in F.QUOTE_INTENTS for p in card["parts"]):
         needs.add("desk-export")
     if chk["state"] == "checking":
         needs.add("draft-check")
     waits = [r for r in held_by if r in needs]
-    return {"waits_for": waits, "waits_line": _waits_line(w, waits)}
+    return {"unset": [x["id"] for x in lacks], "waits_for": waits,
+            "waits_line": lacks[0]["line"] if lacks else _waits_line(w, waits)}
 
 
 def _waits_line(w: dict, waits: list) -> str | None:

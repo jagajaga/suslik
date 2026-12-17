@@ -85,6 +85,16 @@ def holding(desk, names) -> list:
     return [n for n in names if standing(desk.dir, n, chains[n], desk.state())[0] != OK]
 
 
+def unset(desk, w: dict) -> list:
+    """What the owner has not signed yet and no answer can do without: [{id, line}], the words of its settings row."""
+    out = []
+    if not desk.view().owner_name:
+        out.append({"id": "owner_name", "line": w["displayName.unset"]})
+    if desk.home_tz() is None:
+        out.append({"id": "home_zone", "line": w["homeTimeZone.unset"]})
+    return out
+
+
 def main() -> int:
     d = os.environ.get("CIRCLES_DIR", "/circles")
     from core_routes import words
