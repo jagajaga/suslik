@@ -331,7 +331,8 @@ def owner_router(desk: Desk) -> Router:
                     raise HttpError(400, "bad_leaf", "a leaf names another circle")
             return 200, {"applied": desk.apply(b, checked)}
         return h
-    add("PATCH", "/v1/trust-circles/:id", _for_circle({"circle.name", "policy.set", "budgets.set"}))
+    add("PATCH", "/v1/trust-circles/:id", _for_circle(
+        {"circle.name", "policy.set", "circle.members", "budgets.set"}))
     add("DELETE", "/v1/trust-circles/:id", _for_circle({"circle.delete"}))
     add("PUT", "/v1/trust-circles/:id/members", _for_circle({"circle.members"}))
     add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set"}))

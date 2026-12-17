@@ -2433,3 +2433,111 @@ def test_a_decisions_envelope_takes_one_change_of_an_object(kit):
     with pytest.raises(HttpError) as e:
         verify(sub, again)
     assert (e.value.status, e.value.code) == (409, "stale")
+
+
+# -- a circle's save and a person's move, each one signature
+
+WIDE = "tc_BBBBBBBB"
+
+
+def _two_circles(kit) -> None:
+    """The kit's circle, its person in it with a remembered widening, and an empty one that tells more."""
+    import chains as CH
+    import proto as P
+    kit.setup_person(intents={"availability": "free_busy_day"})
+    h, row = CH.content_row("Wide circle")
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([
+        ("changes", "circle.name", f"circle:{WIDE}", {"circle": WIDE, "name_sha": h, "urgent": False}),
+        ("release", "policy.set", f"policy:{WIDE}", {"circle": WIDE, "contours": [], "trip_lead_days": 3,
+                                                     "intents": {"availability": "segments"}, "quotes_auto": False}),
+    ], content={h: P.dcbor_decode(row)}))
+    assert s == 200, out
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "policy.widen", f"widen:{kit.person}:whereabouts",
+         {"person": kit.person, "intent": "whereabouts", "contour": None, "precision": "country", "from_ask": None,
+          "once": False, "void": False})]))
+    assert s == 200 and _gets(kit)["remembered"] == 1, out
+    assert _gets(kit)["desk"]["whereabouts"] == _gets(kit)["sender"]["whereabouts"] == "country"
+
+
+def _gets(kit) -> dict:
+    """What the person may be told, as desk-core and as the senders read the chains."""
+    import sender as SND
+    v, rel = kit.desk.view(), SND.release_state(kit.desk.state())
+    intents = rel.policy_for(kit.person)["intents"]
+    return {"circle": (v.circle_of(kit.person), rel.circle_of(kit.person)),
+            "remembered": len(v.widenings.get(kit.person, [])),
+            "desk": {i: v.allowed(kit.person, i) for i in ("availability", "whereabouts")},
+            "sender": {i: intents.get(i, "none") for i in ("availability", "whereabouts")}}
+
+
+def _members(circle, *people):
+    return ("release", "circle.members", f"members:{circle}", {"circle": circle, "people": list(people)})
+
+
+@pytest.mark.parametrize("how", ["one_envelope", "joined_first", "two_routes"])
+def test_a_move_to_a_circle_that_tells_more_voids_what_was_remembered(kit, how):
+    """Both lists in one envelope to the changes route do what the two members routes do one after the other: the
+    person has the new circle's policy and nothing remembered, and their open question is drafted again."""
+    _two_circles(kit)
+    ask, s, out = kit.ask()
+    assert s == 200, out
+    kit.desk.process_pending()
+    before = kit.card(ask)[1]
+    move = [_members(kit.circle), _members(WIDE, kit.person)]
+    if how == "two_routes":
+        for leaf in move:
+            s, out = kit.call("PUT", f"/v1/trust-circles/{leaf[3]['circle']}/members", kit.signed([leaf]))
+            assert s == 200, out
+    else:
+        s, out = kit.call("POST", "/v1/circles/changes", kit.signed(move[::-1] if how == "joined_first" else move))
+        assert s == 200 and len(out["applied"]["records"]) == 2, out
+    assert _gets(kit) == {"circle": (WIDE, WIDE), "remembered": 0,
+                          "desk": {"availability": "segments", "whereabouts": "none"},
+                          "sender": {"availability": "segments", "whereabouts": "none"}}
+    assert kit.card(ask)[1] != before
+
+
+def test_a_move_is_taken_whole_or_not_at_all(kit):
+    _two_circles(kit)
+    was, files = _gets(kit), _files(kit)
+    for stale in (0, 1):
+        leaves = [kit.owner.change(*x) for x in (_members(kit.circle), _members(WIDE, kit.person))]
+        leaves[stale]["base_version"] += 1
+        s, out = kit.call("POST", "/v1/circles/changes", kit.owner.sign("circle.members", leaves, ts=kit.clock()))
+        assert (s, out["code"]) == (409, "stale") and _files(kit) == files and _gets(kit) == was, out
+
+
+@pytest.mark.parametrize("half", ["left", "joined"])
+def test_half_a_move_does_what_a_plain_members_change_does(kit, half, tmp_path):
+    got = []
+    for n, route in enumerate(("changes", "members")):
+        (tmp_path / str(n)).mkdir()
+        k = Kit(tmp_path / str(n))
+        _two_circles(k)
+        leaf = _members(k.circle) if half == "left" else _members(WIDE, k.person)
+        s, out = k.call(*(("POST", "/v1/circles/changes") if route == "changes" else
+                          ("PUT", f"/v1/trust-circles/{leaf[3]['circle']}/members")), k.signed([leaf]))
+        assert s == 200, out
+        got.append(_gets(k))
+    assert got[0] == got[1] and got[0]["remembered"] == 0, got
+
+
+def test_a_circles_save_takes_its_name_policy_and_members_and_no_other_circles(kit):
+    import chains as CH
+    import proto as P
+    _two_circles(kit)
+    h, row = CH.content_row("Renamed")
+    save = [("changes", "circle.name", f"circle:{WIDE}", {"circle": WIDE, "name_sha": h, "urgent": True}),
+            ("release", "policy.set", f"policy:{WIDE}", {"circle": WIDE, "contours": [], "trip_lead_days": 5,
+                                                         "intents": {"availability": "free_busy_day"},
+                                                         "quotes_auto": False}),
+            _members(WIDE, "pe_CCCCCCCC")]
+    files = _files(kit)
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{WIDE}", kit.signed([*save, _members(kit.circle)],
+                                                                      content={h: P.dcbor_decode(row)}))
+    assert (s, out["code"]) == (400, "bad_leaf") and _files(kit) == files, out
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{WIDE}", kit.signed(save, content={h: P.dcbor_decode(row)}))
+    assert s == 200 and len(out["applied"]["records"]) == 3, out
+    c = kit.desk.view().circles[WIDE]
+    assert (c["members"], c["urgent"], c["policy"]["trip_lead_days"]) == (["pe_CCCCCCCC"], True, 5)
