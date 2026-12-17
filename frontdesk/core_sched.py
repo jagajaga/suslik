@@ -131,7 +131,7 @@ def auto_release(desk: Desk, release_at: int) -> list:
         if mat is None or len(switches) != len(set(intents)) or D.flag_content(mat["flag"]) != D.flag_content(card["flag"]):
             fell.append({"ask": r["id"], "person": r["person"], "reason": "changed"})
             continue
-        # sender.check_auto's item: the switches it relies on, the rows the body renders from, the manifest, the
+        # sender._check_auto's item: the switches it relies on, the rows the body renders from, the manifest, the
         # "no flag" row and the proxy's parse; the sender renders the body itself, so no card goes with it
         item = {"type": "auto", "ask": r["id"], "switches": switches, "rows": list(mat["rows"].values()),
                 "manifest": mat["manifest"], "flag": mat["flag"], "parse": card["parse"], "slot_at": release_at}

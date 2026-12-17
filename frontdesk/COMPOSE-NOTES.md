@@ -52,13 +52,13 @@ compose file, overlay or image carries it (`tests/test_circles_e2e_egress.py`).
 ## day-signer (`python daysign.py --serve --heartbeat /tmp/heartbeat`)
 
 A long-running service of the `circles` profile (`experimental-circles` on an experimental instance), not a job: the
-circles design §7.5 "Two signers". Nothing starts it through `docker-proxy`.
+circles design §7.4 "Two signers". Nothing starts it through `docker-proxy`.
 
 | | |
 |---|---|
 | networks | **none** (`network_mode: none`) |
 | env | `CIRCLES_DIR=/circles` |
-| read-only | `C/anchor`, `C/log`, `C/labels`, `C/calendar`, `C/check-in/flags` (desk-core's flag requests) and `C/check-in/auto` (`<ask>.json`: the automatic answers it co-signs), never the rest of `C/check-in`; `C/pub` |
+| read-only | `C/anchor`, `C/log`, `C/labels`, `C/calendar`, `C/check-in/flags` (desk-core's flag requests) and `C/check-in/auto` (`<ask>.json`: the automatic answers it co-signs; of `check-in/` it mounts only these two), `C/pub` |
 | read-write | `C/days` (with `days/auto/<ask>.json`), `C/days-head`, `C/digest/horizon`, `C/keys/day-signer`, `C/pub/day-signer`, `C/marks/day-signer`, `C/day-signer` (its private state: the auto ledger, the event versions it showed, its export sequence; backed up) |
 | health | the loop touches `/tmp/heartbeat` (tmpfs, noexec); `daysign.py --check /tmp/heartbeat` passes while it is under 120 s old |
 | limits | 512 MB, 1 CPU, 64 processes |

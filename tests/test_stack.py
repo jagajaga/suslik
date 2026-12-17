@@ -2205,7 +2205,7 @@ DAY_SIGNER_MOUNTS = {
 
 
 def test_the_day_signer_is_a_long_running_service_with_no_network():
-    """The circles design §7.5 "Two signers" (the §12 decision): the day signer runs as a service of the circles
+    """The circles design §7.4 "Two signers" (the §12 decision): the day signer runs as a service of the circles
     profiles, not a job. No network, noexec /tmp, a process cap, a heartbeat healthcheck. It reads check-in/ (its
     automatic answers to co-sign, check-in/auto/) and writes days/ (days/auto/) and its own state, day-signer/."""
     sig = SERVICES["day-signer"]

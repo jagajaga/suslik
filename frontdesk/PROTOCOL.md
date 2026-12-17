@@ -221,6 +221,11 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     bare asker id, the body's `asker` (core_ops.OPS derives it; never `revoke:<id>` or the like). Every reader refuses
     an `asker.invite` whose `obj` is not its body's `asker`, with no change to any asker; it would name one asker to
     the readers that key by `obj` and another to those that key by the body.
+  - Every reader folds it the same way, checked by `vectors/askers-fold.json`. A device goes `pending`,
+    `nonce_sent`, `confirmed`, one record each and in that order; a record out of order changes nothing. A
+    whole-asker `asker.revoke` (no `cred_sha256`) revokes every device the asker has, and a device registered while
+    the asker is revoked is revoked.
+  - `asker.suspend`: body `{asker, on}`, `on` a boolean and required; a record without one changes nothing.
   - `asker.peer`: `obj` = the asker id, body `{person, root}`, where `root` is the peer's root fingerprint.
   - An `asker.invite` or `asker.peer` for an asker already known brings it back (`revoked` cleared) with its devices
     as they were (revoked ones stay revoked) and its suspension, if any (`vectors/askers-fold.json`).
@@ -363,6 +368,8 @@ release objects:
 | parse | `parse` | `desk-llm-proxy` | (returned to desk-core) |
 | verdict | `verdict` | `draft-check` | `check-out/` |
 | card, audit head | `card`, `audit` | `desk-core` | `core/` |
+| bind (phase 3) | `bind` | `desk-core` | `check-in/auto/<ask>.json` |
+| bind co-signature (phase 3) | `bind` | `day-signer` | `days/auto/<ask>.json` |
 | delivery receipt | `receipt` | `desk-gate` (later `fed-signer`) | `queue/` |
 | reader mark | `mark` | every reader | `marks/<reader>/mark.cbor` |
 | digest question | `digest` | `day-signer`, `desk-export` | `digest/horizon/`, `digest/export/` |
@@ -417,8 +424,8 @@ release objects:
   - `detail` is sealed (§6, purpose `verdict`) to the approver devices' audit key.
   - Without the data it compares against, the class is `failed` with `detail.reason` `no_graph` (no driver, or the
     graph refused) or `no_vault`: nothing is called clean unchecked.
-- **Receipt**: `{v, k: "receipt", ask, person, asker, released_days, at}`. This is the sender's own ledger entry. The
-  app uses "a receipt exists for this person" as "not the first answered ask" (§15.2).
+- **Receipt**: `{v, k: "receipt", ask, person, asker, released_days, at}`. This is the sender's own ledger entry.
+  "Not the person's first answer" is never read from receipts: it is the owner's own approval, `approved` (§10).
 - **Reader mark**: `{v, k: "mark", reader, seqs: {chain: n}, heads, at}`.
 - **Digest question** (kind `digest`, by `day-signer` in `digest/horizon/`, by `desk-export` in `digest/export/`):
   `{v, k: "digest", id, kind, seq, sealed_sha256}`, where `kind` is `calendar | trip | event | seen | lapsed`, `seq`
@@ -566,10 +573,16 @@ leaves:
   `flagged`, `rerender_mismatch`, `preview_mismatch`, `not_canonical`, `canonical_<code>`, `no_body`,
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
-  `wrong_widen`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`, `auto_blocked`.
+  `wrong_widen`, `asker_suspended`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
+  `auto_blocked`, `auto_bind`.
+- `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
+  which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
+  lifted. `asker_revoked` voids it, as every code does but the freshness ones (`older_than_head`, `stale`,
+  `below_heads_min`, `no_head`, `unknown_head`), on which desk-core fetches the rows again. The sender checks the
+  suspension last, for owner-signed and automatic answers alike, so a decision it holds fails no other check.
 - On success the sender records the receipt (§9) in its ledger, and only then delivers.
 
-**Automatic answers (phase 3)** are items no one signed per ask, checked by `sender.check_auto` with the same
+**Automatic answers (phase 3)** are items no one signed per ask, checked by the sender (`sender._check`, its `_check_auto` part) with the same
 vectors (`type: "auto"` cases):
 
 ```
@@ -594,10 +607,64 @@ The sender sends one only when all of these hold:
 - each part is at the circle's own precision: no `policy.widen`, no Adjust, and the proxy-signed parse, never a
   substitute;
 - the ask came from a confirmed device credential of that asker (`asks[ask].cred` in the gate's record, confirmed by
-  `asker.confirm` on the askers chain), and it is not the person's first answered ask (a receipt exists);
+  `asker.confirm` on the askers chain), and the owner has approved an answer to this person (`approved`, below);
 - no part tells today (every day is after the day manifest's `from`, which is today in the home zone), a verified
   flag statement with `flag: false` and `auto: true` covers every day it tells, the slices are fresh, and the budgets
-  hold.
+  hold;
+- the parse names the ask as the gate received it: its `asker`, `cred_sha256`, `ask_lang` and `ask_tz` equal the
+  gate's record's asker, cred, `ask.lang` and `ask.tz`;
+- `bind` and `cosig` hold: `bind` = `{obj, sig, by: "desk-core"}` and `cosig` = `{sig, by: "day-signer"}`, both
+  verifying with kind `bind` under the two components' keys from the approver chain, over one `obj` of exactly
+  `v, k, ask, ask_sha256, to, body_sha256, at` with `v: 1` and `k: "auto"`; `obj.ask` is the item's ask,
+  `obj.ask_sha256` its hash, `obj.to` = `{channel, asker, person}` of the gate's record, `obj.body_sha256` =
+  dhash(`{text}`) of the sender's own rendering, and `received_at ≤ obj.at ≤ slot_at`.
+
+A parse field or a bind that fails is `auto_bind`; a missing or failing `approved` is `first_ask`, never `auto_bind`.
+
+**`approved`, the first-answer proof** (the circles design §8.4). An automatic answer goes only to a person the owner
+has already answered himself. The proof is one sender leaf of a decision he signed, `approved` = `{C, env, sender:
+{leaf, index, path}, sig}`: `item.decision` without its page leaf. desk-core attaches the newest one it holds for the
+person, the same object in the item it writes to `check-in/auto/` and the one it hands desk-gate; it is not part of the
+bind `obj`. Every checker (the senders and the day signer) requires, refusing with `first_ask`:
+
+- `env` well formed, `C` = `commitment(env)` and `env.op` `asks.decide` or `asks.decide1` (one card or a batch);
+- `env.key` valid at `env.heads.approvers` and still valid at the checker's own current approvers head: a key revoked
+  at any time since, also after it signed, mints no proof;
+- the leaf in the envelope's Merkle root at `index` with `path`, under `sig` by `env.key`;
+- the leaf a `decision.sender` with `do: "send"`, `kind` `template` or `owner` (never `refusal`), and `to.person` the
+  answer's person.
+
+It has no age limit: an answer the owner approved once counts for good.
+
+**The day signer's co-signature.** The day signer reads `check-in/auto/<ask>.json` = `{item, bind}`, written by
+desk-core, and signs `days/auto/<ask>.json` = `{obj, sig, by: "day-signer"}`, kind `bind`, only when every one of
+these holds (`sender.cosign_check`); on any refusal it writes nothing. Of `check-in/` it mounts only `check-in/auto/`
+and `check-in/flags/`, both read-only:
+
+- no Stop all holds (`stopped`): the owner's brake holds on the last signer too, whatever desk-core and the gate do;
+- `bind` verifies under desk-core's key with kind `bind`, its `obj` has exactly the fields above with `v: 1` and
+  `k: "auto"`, and `obj.ask` is the file's name and `item.ask`;
+- the parse verifies under desk-llm-proxy's key, for `obj.ask_sha256`, naming `obj.to.asker`; on the day signer's own
+  fold of the askers chain that asker is not revoked, `obj.to` is `{channel, asker, person}` of it, and
+  the parse's `cred_sha256` is one of its confirmed devices. It never holds the ask or the asker's text: it renders
+  with the parse's `ask_lang` and `ask_tz`;
+- `approved`, as above, for that person;
+- every rule of an automatic answer above (switches, precision, today, the flag, freshness, the budgets), from rows,
+  manifest and flag signed by itself and fresh against its own current head, never desk-core's copies trusted;
+- dhash(`{text}`) of its own rendering is `obj.body_sha256`;
+- `obj.at ≤ slot_at`, `obj.at` no later than its own clock plus 5 minutes, and `slot_at` within a day of its own
+  clock. It cannot check `received_at`, which only the gate holds;
+- last, the asker is not suspended (`asker_suspended`), so every code that voids comes first.
+
+Its ledger, `DATA_DIR/circles/day-signer/auto-ledger.json` (with `versions.json`, backed up with the rest of
+`day-signer/`), keeps what it co-signed: per ask the bind's hash, and per person the released days, so the budgets
+hold for automatic answers even against a gate that lies about its own ledger. A second read of the same ask with the
+same `obj` writes the same co-signature again and counts nothing twice; another `obj` for an ask already co-signed is
+`replay`. Written again (its file gone, within a day of `slot_at`), the co-signature passes every check above again,
+against the ledger without that ask's own days: only the replay of its own ask is relaxed. It removes
+`days/auto/<ask>.json` a day after `slot_at`, and forgets the bind's hash 31 days after it (the ask stays in the
+replay set). Only the service (`daysign.py --serve`) co-signs, and every pass that reads or writes the ledger or
+`days/` holds `day-signer/.lock`.
 
 **The bind and its co-signature.** desk-core queues an automatic answer only once the day signer has co-signed what
 it is about to send:
