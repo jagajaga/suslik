@@ -48,8 +48,6 @@ def pid(name):
         n = int((box / name).read_text()); os.kill(n, 0); return n
     except (OSError, ValueError):
         return 0
-if argv[0] == "inspect":
-    print("true" if pid(argv[-1]) else ""); sys.exit(0 if pid(argv[-1]) else 1)
 if argv[0] == "rm":
     for name in argv[2:]:
         if pid(name): os.kill(pid(name), signal.SIGKILL)
@@ -74,6 +72,7 @@ env = {"PATH": os.environ["PATH"], "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTE
        **{k: filled(v, os.environ).replace("/circles", f"{view}/circles") for k, v in s["environment"].items()}}
 os.chdir(os.path.join(%(at)r, "frontdesk"))
 if name == "circles-setup":
+    if pid(%(setup)r): sys.exit()                               # as compose: what runs unchanged is left running
     with open(box / "setup.log", "ab") as log:
         p = subprocess.Popen([sys.executable, *s["command"]], env=env, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
     (box / %(setup)r).write_text(str(p.pid))
@@ -82,6 +81,8 @@ if name == "circles-setup":
         time.sleep(0.1)
     sys.exit("unhealthy")
 cmd = argv[argv.index(name) + 1:]
+if (box / "slow-login").exists():
+    time.sleep(3)
 wait = box / "code-lives-s"
 if wait.exists():                                               # 15 minutes, shortened
     cmd = ["-c", f"import genesis, os, sys; sys.exit(genesis.login(os.environ['CIRCLES_DIR'], wait_s={wait.read_text()}))"]
@@ -137,6 +138,7 @@ class Terminal:
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
+        desk.terminals.append(self)
 
     def _read(self) -> None:
         while c := self.p.stdout.read(1):
@@ -166,7 +168,7 @@ class Instance:
     """An experimental instance in its own checkout, its gateway and desk-core running, circles not set up."""
 
     def __init__(self, tmp, gateway: str, **settings):
-        self.tmp, self.at, self.box = tmp, tmp / "checkout", tmp / "box"
+        self.tmp, self.at, self.box, self.terminals = tmp, tmp / "checkout", tmp / "box", []
         for d in (self.box, tmp / "bin"):
             d.mkdir(parents=True)
         for d in ("config", "scripts", "stack", "frontdesk", "connectors", "media-proxy"):
@@ -228,11 +230,16 @@ def clean(desk):
     (desk.circles / "anchor").mkdir(0o755)
     made = _folders(desk)
     yield
+    for t in desk.terminals:
+        if t.p.poll() is None:                                  # only after a failed test
+            os.killpg(t.p.pid, signal.SIGINT)
+            t.ended()
+    desk.terminals.clear()
     assert _folders(desk) == made                                # the owner and the mode of each folder
     assert desk.running() == []
     assert list((desk.circles / "enrol-in").iterdir()) == []
-    (desk.box / "code-lives-s").unlink(missing_ok=True)
-    (desk.box / "no-image").unlink(missing_ok=True)
+    for flag in ("code-lives-s", "no-image", "slow-login"):
+        (desk.box / flag).unlink(missing_ok=True)
 
 
 def _nobody_there(phone: App) -> None:
@@ -334,6 +341,42 @@ def test_a_second_terminal_is_refused_and_stopping_the_first_leaves_nothing_open
     assert phone.post(session, code)[1]["code"] == "no_session"
 
 
+def test_two_terminals_at_the_same_moment_open_one_set_up(desk, phone, clean):
+    both = [Terminal(desk), Terminal(desk)]
+    end = time.monotonic() + 60
+    while not any(t.p.poll() is not None for t in both) and time.monotonic() < end:
+        time.sleep(0.05)
+    refused, first = sorted(both, key=lambda t: t.p.poll() is None)
+    assert refused.ended() == 2 and "already open in another terminal" in refused.said
+    phone.enrol(first.code())                                   # the refused one took nothing of it down
+    first.until("Type yes")
+    first.type("no")
+    assert first.ended() == 1
+
+
+def test_what_a_killed_command_left_running_is_replaced(desk, phone, clean):
+    t = Terminal(desk)
+    old = t.code()
+    os.kill(t.p.pid, signal.SIGKILL)
+    t.p.wait()
+    assert desk.running() == [SETUP, LOGIN]
+    assert phone.get()["state"] == "waiting"
+    (desk.box / "slow-login").write_text("")
+    again = Terminal(desk)
+    again.until("Its data:")
+    seen = set()
+    while "Code:" not in again.said and again.p.poll() is None:      # the killed one's session is not shown again
+        if desk.running() == [SETUP]:
+            seen.add(phone.get()["state"])
+    (desk.box / "slow-login").unlink()
+    code = again.code()
+    assert code != old and seen == {"none"}
+    phone.enrol(code)
+    again.until("Type yes")
+    again.type("no")
+    assert again.ended() == 1
+
+
 def test_without_the_release_s_image_it_says_so_and_asks_for_no_code(desk, clean):
     (desk.box / "no-image").write_text("")
     t = Terminal(desk)
@@ -404,6 +447,27 @@ def test_where_circles_is_off_it_refuses_and_leaves_nothing_behind(tmp_path, set
     assert "Code:" not in t.said and d.asked() == [] and _tree(tmp_path) == before
 
 
+@pytest.mark.parametrize("theirs", ["the same", "slash", "link", "inside", "around", "dots"])
+def test_settings_that_point_at_the_main_instance_s_data_touch_nothing(tmp_path, theirs):
+    """A settings file copied from the main instance: not one file, folder, mode or time there changes."""
+    (tmp_path / "inst").mkdir()
+    main = tmp_path / "srv" / "main-data"
+    for sub in ("suslik/keys", "circles/keys/desk-core", "circles/enrol"):
+        (main / sub).mkdir(parents=True)
+    (main / "circles" / "enrol" / "session.json").write_text("{}")
+    (tmp_path / "srv" / "link").symlink_to(main)
+    data = {"the same": main, "slash": f"{main}/", "link": tmp_path / "srv" / "link", "inside": main / "exp",
+            "around": tmp_path / "srv", "dots": f"{main}/../main-data"}[theirs]
+    d = Instance(tmp_path, "", EXPERIMENTAL_OF_DATA_DIR=str(main))
+    d.inst.settings["DATA_DIR"] = str(data)
+    env_file(d.at / "config" / "instance.env", d.inst.settings)
+    before = _tree(tmp_path)
+    t = Terminal(d)
+    assert t.ended() == 2
+    assert "overlaps the main instance's" in t.said and "nothing was started and nothing written" in t.said
+    assert "Code:" not in t.said and d.asked() == [] and _tree(tmp_path) == before
+
+
 def test_a_normal_installation_keeps_suslik_connect_s_login(tmp_path):
     (tmp_path / "inst").mkdir()
     d = Instance(tmp_path, "", MODULES="suslik,circles", EXPERIMENTAL_OF_DATA_DIR="", COMPOSE_PROFILES="", COMPOSE_PROJECT_NAME="main")
@@ -448,6 +512,15 @@ def test_the_service_sees_the_session_and_the_place_for_the_bundle_and_no_more(s
     gw = services["suslik-gateway"]
     assert "desk" in gw["networks"] and gw["environment"]["SUSLIK_CIRCLES_SETUP_URL"] == "http://" + s["environment"]["SETUP_LISTEN"]
     assert services["circles-login"]["network_mode"] == "none" and "networks" not in services["circles-login"]
+
+
+def test_a_set_up_stopped_before_its_recovery_blob_is_not_called_finished(tmp_path):
+    (tmp_path / "anchor").mkdir()
+    (tmp_path / "anchor" / "genesis.cbor").write_bytes(b"x")
+    said = []
+    assert G.login(str(tmp_path), say=said.append) == 1 and "--reset-approvers" in said[0] and "last step" in said[0]
+    (tmp_path / "anchor" / "recovery-blob.cbor").write_bytes(b"x")
+    assert G.login(str(tmp_path), say=said.append) == 1 and "already set up" in said[1]
 
 
 def test_the_open_session_holds_nothing_secret(tmp_path):

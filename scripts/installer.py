@@ -1809,6 +1809,12 @@ def circles_login(settings: dict[str, str], flags: list[str]) -> int:
             (f" (the experimental instance beside {main or 'the main one'})" if settings.get("EXPERIMENTAL_OF_DATA_DIR") else "")
     if not stack_init().circles_on(lambda k, d="": settings.get(k) or d, set(csv(settings.get("MODULES", "")))):
         raise Stop(f"circles is not switched on in {which}: nothing was started and nothing written")
+    if settings.get("EXPERIMENTAL_OF_DATA_DIR"):     # before any write: its folders must not be the main instance's
+        version = out_of(["docker", "compose", "version", "--short"])
+        if run([sys.executable, os.path.join(ROOT, "scripts", "experimental.py"), "check-settings", version],
+               check=False).returncode:
+            raise Stop(f"the settings of {which} could touch the main instance (the reason is above): nothing was "
+                       "started and nothing written")
     say(f"Setting up circles for {which}.\nIts data: {os.path.join(data, 'circles')}")
     if settings.get("EXPERIMENTAL_OF_DATA_DIR"):
         return circles_login_experimental(settings, flags)
@@ -1837,8 +1843,13 @@ def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> in
     directories are made or handed over (never take_ownership: the notes may be the main instance's)."""
     project = settings.get("COMPOSE_PROJECT_NAME", "")
     login, setup = f"{project}-{LOGIN_SERVICE}", f"{project}-{SETUP_SERVICE}-1"
-    if out_of(["docker", "inspect", "-f", "{{.State.Running}}", login]) == "true":
-        raise Stop("a set-up of circles is already open in another terminal: finish it there, or stop it with Ctrl-C")
+    one = os.open(os.path.join(ROOT, "scripts"), os.O_RDONLY)    # held until this ends, however it does; nothing is written
+    try:
+        fcntl.flock(one, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(one)
+        raise Stop("a set-up of circles is already open in another terminal: finish it there, or stop it with "
+                   "Ctrl-C") from None
     if run([sys.executable, os.path.join(ROOT, "scripts", "stack-init.py"), "--front-desk"], check=False).returncode:
         raise Stop("circles may not run here (the reason is above)")
 
@@ -1846,7 +1857,12 @@ def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> in
         raise KeyboardInterrupt
     before = {s: signal.signal(s, interrupted) for s in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        quiet_remove(login)                                    # one a killed login left behind
+        # what a killed command left behind: its session, which the app would see until the new one opens, and its login
+        try:
+            os.unlink(os.path.join(settings["DATA_DIR"], "circles", "enrol", "session.json"))
+        except FileNotFoundError:
+            pass
+        quiet_remove(login)
         if stack("up", "-d", "--pull", "never", "--no-build", "--no-deps", "--wait", "--wait-timeout", "60", SETUP_SERVICE,
                  check=False).returncode:
             raise Stop(f"{SETUP_SERVICE} did not start, so the app could not reach this login. Its image is the front "
@@ -1861,6 +1877,7 @@ def circles_login_experimental(settings: dict[str, str], flags: list[str]) -> in
         quiet_remove(login, setup)
         for s, h in {**before, signal.SIGINT: signal.default_int_handler}.items():
             signal.signal(s, h)
+        os.close(one)
 
 
 def quiet_remove(*containers: str) -> None:
