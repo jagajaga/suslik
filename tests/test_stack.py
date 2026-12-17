@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The installable stack: template rendering, secret scoping, the gateway-config renderer, and
 the hardening rules stack/compose.yml must keep (docs/PACKAGING.md §7)."""
+import ast
 import copy
+import functools
 import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 
 import pytest
 
@@ -356,8 +360,21 @@ def test_only_the_two_proxies_publish_ports():
         assert port.startswith("${EDGE_BIND:-127.0.0.1}:"), port
     pub = SERVICES["public-edge"]
     assert pub["ports"] == ["${PUBLIC_HTTP_BIND:-80}:80", "${PUBLIC_HTTPS_BIND:-443}:443"]
-    assert pub["profiles"] == ["public"] and pub["networks"] == ["public", "desk-public"]
-    assert pub["image"] == SERVICES["edge"]["image"] and pub["cap_drop"] == ["ALL"] and pub["cap_add"] == ["NET_BIND_SERVICE"]
+    assert pub["profiles"] == ["public"] and set(pub["networks"]) == {"public", "desk-public"}
+    assert pub["cap_drop"] == ["ALL"] and pub["cap_add"] == ["NET_BIND_SERVICE"]
+    # the same Caddy as the other proxy, built with the rate limiter: its runtime is that proxy's image, by digest
+    assert pub["image"] == "${IMAGE_PREFIX:-mybot}/public-edge:${IMAGE_TAG:-latest}"
+    assert pub["build"] == {"context": "./stack/public-edge", "labels": {KEEP_LABEL: "true"}}
+    df = open(os.path.join(ROOT, "stack", "public-edge", "Dockerfile"), encoding="utf-8").read()
+    assert f"\nFROM {SERVICES['edge']['image']}\n" in df
+    # and the builder is that Caddy's own release: a Caddy bump touches stack/public-edge/, which builds and tests the
+    # edge image (tests/test_public_edge_live.py, `caddy validate` on the asker host's block included)
+    runtime = re.fullmatch(r"caddy:([0-9.]+)@sha256:[0-9a-f]{64}", SERVICES["edge"]["image"])
+    builder = rf"^FROM caddy:{re.escape(runtime[1]) if runtime else '-'}-builder@sha256:[0-9a-f]{{64}} AS build$"
+    assert runtime and re.search(builder, df, re.M)
+    # and the Caddy it compiles is that release too (go.mod's require, which main.go is built against)
+    gomod = open(os.path.join(ROOT, "stack", "public-edge", "go.mod"), encoding="utf-8").read()
+    assert re.findall(r"^\s*github\.com/caddyserver/caddy/v2 (v\S+)$", gomod, re.M) == [f"v{runtime[1]}"]
     assert pub["restart"] == "unless-stopped"
     assert STACK["networks"]["public"].get("internal") is not True
 
@@ -689,7 +706,8 @@ def test_networks_are_split():
     nets = STACK["networks"]
     assert {n for n, v in nets.items() if (v or {}).get("internal")} == {"mcp", "graph", "edge", "sync", "control", "suslik",
                                                                               "connect", "cx-sandbox", "modules", "contacts",
-                                                                              "addonmail", "desk", "desk-public"}
+                                                                              "addonmail", "desk", "desk-public",
+                                                                              "desk-core", "desk-llm"}
     assert nets["egress"]["driver_opts"]["com.docker.network.bridge.enable_icc"] == "false"
     members = lambda net: {n for n, s in SERVICES.items() if net in s.get("networks", [])}  # noqa: E731
     assert members("gateway") == {"openclaw-gateway", "edge"}             # the proxy and nothing else
@@ -1050,7 +1068,7 @@ def test_the_embedder_starts_unless_the_machine_is_too_small(tmp_path):
 def test_the_suslik_gateway_sits_on_its_own_networks_and_publishes_nothing():
     svc = SERVICES["suslik-gateway"]
     assert svc["profiles"] == ["suslik"] and "ports" not in svc
-    assert set(svc["networks"]) == {"suslik", "public", "connect"}
+    assert set(svc["networks"]) == {"suslik", "public", "connect", "desk"}
     assert svc["networks"]["suslik"]["ipv4_address"] == "${STACK_NET:-10.213.7}.162"
     assert STACK["networks"]["suslik"]["internal"] is True
     assert not STACK["networks"]["public"].get("internal")
@@ -1240,8 +1258,56 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     # the copy's gate (graph-tools/sealed_copy.py) and its pass: nothing is served until the sealed items are gone
     assert svcs["graph-tools"]["environment"]["GRAPH_READ_ONLY_COPY"] == "1"
     assert svcs["contour-seal"]["environment"]["GRAPH_READ_ONLY_COPY"] == "1"
-    assert set(piece) == {"services", "x-off"} and f"`{EXPERIMENTAL}`" in SUSLIK_DOC and _example_value(EXPERIMENTAL) == ""
+    assert set(piece) == {"services", "x-off", "x-circles"} and f"`{EXPERIMENTAL}`" in SUSLIK_DOC and _example_value(EXPERIMENTAL) == ""
 
+
+
+def _copy_start(tmp_path, entry):
+    """The experimental Memgraph's entrypoint, run by sh with its paths under tmp_path and memgraph a stand-in."""
+    script = entry[2].replace("$$", "$").replace("/var/lib/memgraph", str(tmp_path / "data"))
+    script = script.replace("exec /usr/lib/memgraph/memgraph", "exec echo started")
+    return subprocess.run([entry[0], entry[1], script, *entry[3:], "--a", "--b"], capture_output=True, text=True)
+
+
+def _copy_start_problem(tmp_path, entry) -> str | None:
+    """What is wrong with how this entrypoint starts the copy's Memgraph, or None."""
+    data = tmp_path / "data"
+    shutil.rmtree(data, ignore_errors=True)
+    (data / "text_indices" / "episode_content").mkdir(parents=True)
+    (data / "text_indices" / "episode_content" / "segment").write_text("a sealed text")
+    (data / "snapshots").mkdir()
+    out = _copy_start(tmp_path, entry)
+    if out.returncode != 0 or out.stdout != "started --a --b\n":
+        return f"it does not start Memgraph with its flags: {out}"
+    if (data / "text_indices").exists() or not (data / "snapshots").is_dir():
+        return "it starts without deleting the text indexes, or deletes more"
+    if _copy_start(tmp_path, entry).returncode != 0:
+        return "with nothing to delete it does not start"
+    if os.geteuid() != 0:                       # root deletes what a read-only directory holds
+        kept = data / "text_indices" / "episode_content"
+        kept.mkdir(parents=True)
+        (kept / "segment").write_text("a sealed text")
+        kept.chmod(0o555)
+        try:
+            out = _copy_start(tmp_path, entry)
+        finally:
+            kept.chmod(0o755)
+        if out.returncode == 0 or "started" in out.stdout:
+            return "it starts over text indexes it could not delete"
+    return None
+
+
+def test_every_start_of_the_copy_s_memgraph_deletes_its_text_indexes_first(tmp_path):
+    """A restart after a crash or a reboot (restart: unless-stopped) loads again without refresh-graph: its old
+    text indexes may still hold the sealed texts, and those of the indexes the pass dropped are rebuilt. One it
+    cannot delete starts no Memgraph."""
+    entry = OPTIONAL["suslik"][EXPERIMENTAL]["services"]["memgraph"]["entrypoint"]
+    assert entry[:2] == ["/bin/sh", "-c"] and entry[3:] == ["memgraph"]
+    assert _copy_start_problem(tmp_path, entry) is None
+    # mutants: no delete; a delete that may fail and starts anyway; the image's own entrypoint
+    assert _copy_start_problem(tmp_path, [*entry[:2], entry[2].replace('rm -rf "$$d" && ', ""), *entry[3:]])
+    assert _copy_start_problem(tmp_path, [*entry[:2], entry[2].replace(" && ", "; "), *entry[3:]]) or os.geteuid() == 0
+    assert _copy_start_problem(tmp_path, ["/bin/sh", "-c", 'exec /usr/lib/memgraph/memgraph "$$@"', "memgraph"])
 
 def test_the_front_door_reaches_its_upstreams_on_its_own_network_under_the_names_it_proxies_to():
     pieces = {p: OPTIONAL[p]["SUSLIK_AUTH_NETWORK"] for p in FRONT_DOOR}
@@ -1734,15 +1800,1190 @@ def test_circles_one_writer_per_directory_and_the_assistant_sees_none_of_it():
         for m in _mounts(name):
             if "/circles/" in m.split(":")[0] and not m.endswith(":ro"):
                 writes.setdefault(m.split(":")[0].split("/circles/")[1], set()).add(name)
-    assert writes == {"core": {"suslik-gateway"}, "defs": {"suslik-gateway"}, "labels": {"contour-label"},
-                      "sealed": {"contour-seal"}, "pub/keyring": {"keyring"}, "keys/keyring": {"keyring"},
-                      "keyring": {"keyring"}, "keyring-sock": {"keyring"},
-                      "marks/keyring": {"keyring"}}
+    phase1 = {"core": {"suslik-gateway"}, "defs": {"suslik-gateway"}, "labels": {"contour-label"},
+              "sealed": {"contour-seal"}, "pub/keyring": {"keyring"}, "keys/keyring": {"keyring"},
+              "keyring": {"keyring"}, "keyring-sock": {"keyring"}, "marks/keyring": {"keyring"}}
+    assert {k: v for k, v in writes.items() if k in phase1} == phase1
+    # the front desk's: one writer each (test_the_front_desk_has_one_writer_per_directory)
+    assert all(len(v) == 1 for v in writes.values()), writes
     assert not [m for m in _mounts("openclaw-gateway") if "circles" in m]
     assert all(m.endswith(":ro") for m in _mounts("graph-tools") if "circles" in m)
     lab = SERVICES["contour-label"]
     assert set(lab["networks"]) == {"graph", "egress"} and lab["profiles"] == ["feeder"]
     assert lab["read_only"] is True and lab["cap_drop"] == ["ALL"] and "ports" not in lab
+
+
+# -- circles: the front desk (the circles design, jagajaga/suslik#94, §4, §13, §16.2) -----------------------------------
+
+DESK_SERVICES = ("desk-gate", "desk-core", "desk-llm", "desk-llm-proxy", "desk-egress", "day-signer")
+DESK_JOBS = ("desk-export", "draft-check")
+
+
+def _desk_nets(name):
+    nets = SERVICES[name].get("networks") or {}
+    return set(nets) if isinstance(nets, (dict, list)) else set()
+
+
+def test_desk_llm_mounts_only_its_two_bearers_has_one_network_and_writes_nothing():
+    llm = SERVICES["desk-llm"]
+    # the files llm.py's SETTINGS reads under DESK_LLM_KEYS: core.bearer (desk-core's) and proxy.bearer (its own)
+    assert llm["volumes"] == ["${DATA_DIR}/circles/keys/desk-core-desk-llm/bearer:/keys/core.bearer:ro",
+                              "${DATA_DIR}/circles/keys/desk-llm-desk-llm-proxy/bearer:/keys/proxy.bearer:ro"]
+    assert llm["environment"]["DESK_LLM_KEYS"] == "/keys"
+    assert _desk_nets("desk-llm") == {"desk-llm"} and llm["user"] == "65534:65534"
+    assert "env_file" not in llm and not any(k in llm["environment"] for k in ("NEO4J_PASSWORD", "DESK_LLM_API_KEY"))
+    # nobody, with the installation's group, which is what reads its bearers (0640 in a 0750 directory)
+    assert llm["group_add"] == ["${PGID:-1000}"]
+    assert init.GROUP_READABLE_BEARERS == ("desk-core-desk-llm", "desk-llm-desk-llm-proxy")
+    # each reaches desk-llm and the one service on its other end, and no other service, read-only
+    for bearer, other in (("desk-core-desk-llm", "desk-core"), ("desk-llm-desk-llm-proxy", "desk-llm-proxy")):
+        holders = sorted(n for n in SERVICES if any(f"/keys/{bearer}" in m for m in _mounts(n)))
+        assert holders == sorted(["desk-llm", other]), bearer
+        assert all(m.endswith(":ro") for n in holders for m in _mounts(n) if f"/keys/{bearer}" in m), bearer
+
+
+# Each front-desk entry point's SETTINGS table (frontdesk/core.py, llm.py, llmproxy.py; #140) is everything it reads:
+# the environment and the files under it. Its compose service gives exactly those settings, and mounts every file the
+# table reads at the path the table names, from the bearer the other end of that link reads.
+DESK_ENTRY_POINTS = {"desk-core": "core", "desk-llm": "llm", "desk-llm-proxy": "llmproxy"}
+# what the system reads, not the entry point: the owner's zone for desk-core's day boundaries
+DESK_SYSTEM_ENV = {"desk-core": {"TZ"}}
+NET_VALUES = {"STACK_NET": "10.213.7"}
+
+
+def _entry_settings(module: str) -> dict:
+    """An entry point's SETTINGS, read from its source (its imports need the image's packages)."""
+    path = os.path.join(ROOT, "frontdesk", f"{module}.py")
+    assert os.path.exists(path), f"frontdesk/{module}.py is missing: it comes with #140 (feat/circles-core)"
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    found = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+             and [getattr(t, "id", "") for t in n.targets] == ["SETTINGS"]]
+    assert len(found) == 1, module
+    return found[0]
+
+
+def _container_file(svc: str, path: str) -> str | None:
+    """The host source (C/ for ${DATA_DIR}/circles/) of the file a container of `svc` reads at `path`, or None."""
+    best = None
+    for v in SERVICES[svc].get("volumes") or []:
+        src, target = v.split(":")[:2]
+        if (path == target or path.startswith(target.rstrip("/") + "/")) and (best is None or len(target) > len(best[1])):
+            best = (src, target, v.endswith(":ro"))
+    if best is None:
+        return None
+    src, target, ro = best
+    assert ro, f"{svc} mounts {target} writable, and reads a bearer under it"
+    return (src + path[len(target):]).replace("${DATA_DIR}/circles/", "C/")
+
+
+def _listen(value: str) -> tuple[str, str]:
+    host, _, port = _interpolate(value, NET_VALUES).rpartition(":")
+    return host, port
+
+
+def test_the_front_desk_services_give_their_entry_points_exactly_their_settings():
+    files = {}
+    for svc, module in DESK_ENTRY_POINTS.items():
+        table, s = _entry_settings(module), SERVICES[svc]
+        env = dict(s.get("environment") or {})
+        assert s["command"] == [f"/app/{module}.py"], svc
+        assert s["healthcheck"]["test"] == ["CMD", "python3", f"/app/{module}.py", "--check"], svc
+        # nothing the table does not list, and every setting it requires (the model key comes from its scope file)
+        assert set(env) - DESK_SYSTEM_ENV.get(svc, set()) <= set(table["env"]), (svc, set(env) - set(table["env"]))
+        given = set(env) | ({k for k in init.SCOPES["desk-llm"]} if s.get("env_file") else set())
+        missing = {k for k, e in table["env"].items() if e["required"] and k not in given}
+        assert not missing, (svc, missing)
+        # each listener on one of the service's own addresses, never a wildcard
+        own = {_interpolate(n["ipv4_address"], NET_VALUES) for n in s["networks"].values()}
+        for k in (k for k in env if k.endswith("_LISTEN")):
+            host, port = _listen(env[k])
+            assert host in own and port.isdigit(), (svc, k, env[k])
+        # every file the table reads when its setting is given: mounted read-only, from a bearer stack-init makes
+        for key, f in table["files"].items():
+            if f["when"] not in env:
+                continue
+            under = env.get(f["under"]) or table["env"][f["under"]]["default"]
+            src = _container_file(svc, f"{under.rstrip('/')}/{f['path']}")
+            assert src is not None, (svc, key, f"{under}/{f['path']}")
+            assert re.fullmatch(r"C/keys/[a-z-]+(/bearer)?", src) and src.split("/")[2] in init.CIRCLES_BEARERS, (svc, src)
+            files[(svc, key)] = src.removesuffix("/bearer")
+    # the two ends of each link read one bearer, and each address a client is given is its server's listener
+    core, llm, proxy = (SERVICES[n]["environment"] for n in ("desk-core", "desk-llm", "desk-llm-proxy"))
+    assert files[("desk-core", "llm_bearer")] == files[("desk-llm", "core_bearer")] == "C/keys/desk-core-desk-llm"
+    assert files[("desk-llm", "proxy_bearer")] == files[("desk-llm-proxy", "llm_bearer")] \
+        == "C/keys/desk-llm-desk-llm-proxy"
+    assert files[("desk-core", "gateway_bearer")] == "C/keys/suslik-gateway-desk-core"   # stack-init's desk-core.token
+    gate = SERVICES["desk-gate"]["environment"]
+    assert files[("desk-core", "gate_bearer")] == "C/keys/desk-gate-desk-core"
+    assert _container_file("desk-gate", gate["DESK_CORE_BEARER_FILE"]) == "C/keys/desk-gate-desk-core/bearer"
+    assert _interpolate(gate["DESK_CORE_URL"], NET_VALUES) == "http://" + _interpolate(core["DESK_GATE_LISTEN"], NET_VALUES)
+    assert _interpolate(core["DESK_LLM_URL"], NET_VALUES) == "http://" + _interpolate(llm["LLM_LISTEN"], NET_VALUES)
+    assert _interpolate(llm["PROXY_URL"], NET_VALUES) == "http://" + _interpolate(proxy["PROXY_LISTEN"], NET_VALUES)
+    egress = SERVICES["desk-egress"]
+    assert files[("desk-llm-proxy", "egress_bearer")] == "C/keys/desk-llm-proxy-desk-egress"
+    assert "${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro" in egress["volumes"]
+    host, port = _listen(proxy["DESK_EGRESS"])
+    listen = re.search(r"--listen (\S+)", egress["command"][-1]).group(1)
+    addrs, _, eport = _interpolate(listen, NET_VALUES).rpartition(":")
+    assert host in addrs.split(",") and port == eport
+    assert host == _interpolate(egress["networks"]["desk-llm"]["ipv4_address"], NET_VALUES)
+    # the gateway's bearer is the one stack-init copies to the gateway's desk-core.token
+    assert 'if b == "suslik-gateway-desk-core":' in open(os.path.join(ROOT, "scripts", "stack-init.py"),
+                                                          encoding="utf-8").read()
+
+
+def test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk():
+    readers = [n for n, s in SERVICES.items()
+               if any("desk-llm.env" in (e["path"] if isinstance(e, dict) else e) for e in s.get("env_file", []))]
+    assert readers == ["desk-llm-proxy"]
+    assert init.SCOPES["desk-llm"] == ["DESK_LLM_API_KEY"] and init.SCOPE_SERVICES["desk-llm"] == ["desk-llm-proxy"]
+    for name in DESK_SERVICES + DESK_JOBS:
+        if name != "desk-llm-proxy":
+            assert "env_file" not in SERVICES[name], name
+    assert "DESK_LLM_API_KEY" not in open(os.path.join(ROOT, "secrets.template.env"), encoding="utf-8").read()
+    assert not any("DESK_LLM_API_KEY" in keys for scope, keys in init.SCOPES.items() if scope != "desk-llm")
+
+
+
+def test_no_service_but_desk_llm_proxy_names_the_model_key_anywhere():
+    """The model key reaches desk-llm-proxy alone, through its own env file: no other service, in compose or any
+    optional overlay, may name DESK_LLM_API_KEY or that file anywhere (environment, env_file, command, labels,
+    healthcheck), nor may a top-level extension that services merge in."""
+    def named(obj) -> bool:
+        text = json.dumps(obj)
+        return "DESK_LLM_API_KEY" in text or "desk-llm.env" in text
+    places = [("stack/compose.yml", STACK)]
+    places += [(f"{m}/{n}", o) for m, files in OPTIONAL.items() for n, o in files.items()]
+    for where, doc in places:
+        for name, svc in (doc.get("services") or {}).items():
+            assert name == "desk-llm-proxy" or not named(svc), (where, name)
+        assert not named({k: v for k, v in doc.items() if k.startswith("x-")}), where
+
+def test_the_model_key_is_written_only_to_desk_llm_proxys_own_file(tmp_path):
+    """DESK_LLM_API_KEY, set in the host's secrets.env (`./install secret`), lands in secrets/desk-llm.env alone, mode
+    600 as every scope file, and in no other scope's file (docs/CIRCLES.md §13: read only by desk-llm-proxy)."""
+    (tmp_path / "secrets.env").write_text("ANTHROPIC_API_KEY=a\nDESK_LLM_API_KEY=sk-invented-0000\n")
+    state = str(tmp_path / "state")
+    init.write_secret_scopes(state, False, root=str(tmp_path), modules=frozenset({"suslik", "circles"}))
+    d = os.path.join(state, "secrets")
+    with open(os.path.join(d, "desk-llm.env"), encoding="utf-8") as f:
+        assert f.read() == "DESK_LLM_API_KEY=sk-invented-0000\n"
+    modes = {n: os.stat(os.path.join(d, n)).st_mode & 0o777 for n in os.listdir(d) if n.endswith(".env")}
+    assert modes["desk-llm.env"] == 0o600 and set(modes.values()) == {0o600}
+    for n in modes:
+        if n != "desk-llm.env":
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                assert "sk-invented-0000" not in f.read(), n
+
+
+def _plant_env_file(svc):
+    return lambda mp: mp.setitem(SERVICES[svc], "env_file", [{"path": "${STATE_DIR:-./state}/secrets/desk-llm.env"}])
+
+
+@pytest.mark.parametrize("what, plant, guard", [
+    ("desk-core reads the key's file", _plant_env_file("desk-core"), "proxy"),
+    ("the gateway reads the key's file", _plant_env_file("suslik-gateway"), "proxy"),
+    ("desk-llm is given the key", lambda mp: mp.setitem(SERVICES["desk-llm"], "environment",
+                                                        {**SERVICES["desk-llm"]["environment"],
+                                                         "DESK_LLM_API_KEY": "${DESK_LLM_API_KEY}"}), "llm"),
+    ("the gateway's scope takes the key", lambda mp: mp.setitem(init.SCOPES, "gateway",
+                                                                [*init.SCOPES["gateway"], "DESK_LLM_API_KEY"]), "proxy"),
+    ("another service reads the scope", lambda mp: mp.setitem(init.SCOPE_SERVICES, "desk-llm",
+                                                              ["desk-llm-proxy", "desk-core"]), "proxy"),
+    ("the scope file readable by others", lambda mp: mp.setattr(
+        init, "write_private", functools.partial(init.write_private, mode=0o644)), "file"),
+])
+def test_the_model_key_guards_can_fail(monkeypatch, tmp_path, what, plant, guard):
+    """Each guard of the model key's scope, broken in turn in memory, must then fail."""
+    plant(monkeypatch)
+    run = {"proxy": test_desk_llm_proxy_holds_the_only_model_key_of_the_front_desk,
+           "llm": test_desk_llm_mounts_only_its_two_bearers_has_one_network_and_writes_nothing,
+           "file": lambda: test_the_model_key_is_written_only_to_desk_llm_proxys_own_file(tmp_path)}[guard]
+    with pytest.raises(AssertionError):
+        run()
+
+
+
+# Every host-side source each front-desk service mounts, and whether read-only: C/ is ${DATA_DIR}/circles/. A mount
+# that is not here fails, whatever its target (the review's mutant mounted the whole circles root at /data).
+RO, RW = True, False
+VAULT = "${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}"
+DESK_MOUNT_SOURCES = {
+    "desk-gate": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO,
+                  "C/release-head": RO, "C/days-head": RO, "C/pub": RO, "C/pub/desk-gate": RW, "C/keys/desk-gate": RW,
+                  "C/keys/desk-gate-desk-core": RO, "C/keys/desk-gate-desk-egress": RO, "C/marks/desk-gate": RW,
+                  "C/queue": RW},
+    "desk-core": {"C/anchor": RO, "C/log": RW, "C/desk": RW, "C/desk-open": RW, "C/check-in": RW, "C/check-out": RO,
+                  "C/release": RO, "C/release-head": RO, "C/days": RO, "C/days-head": RO, "C/digest": RO,
+                  "C/marks": RO, "C/pub": RO, "C/pub/desk-core": RW, "C/keys/desk-core": RW,
+                  "C/keys/suslik-gateway-desk-core": RO, "C/keys/desk-gate-desk-core": RO,
+                  "C/keys/desk-core-desk-llm": RO},
+    "desk-llm": {"C/keys/desk-core-desk-llm/bearer": RO, "C/keys/desk-llm-desk-llm-proxy/bearer": RO},
+    "desk-llm-proxy": {"C/anchor": RO, "C/log/approvers": RO, "C/log/askers": RO, "C/log/release": RO, "C/pub": RO,
+                       "C/pub/desk-llm-proxy": RW, "C/keys/desk-llm-proxy": RW, "C/keys/desk-llm-desk-llm-proxy": RO,
+                       "C/keys/desk-llm-proxy-desk-egress": RO, "C/marks/desk-llm-proxy": RW, "C/llm-proxy": RW},
+    "desk-egress": {"./stack/cxegress/proxy.py": RO, "./selfadmin/domains.py": RO, "./connectors/engine": RO,
+                    "./connectors/schema.json": RO, "C/keys/desk-gate-desk-egress": RO,
+                    "C/keys/desk-llm-proxy-desk-egress": RO},
+    "day-signer": {"C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO, "C/check-in/auto": RO,
+                   "C/check-in/flags": RO, "C/pub": RO, "C/pub/day-signer": RW, "C/keys/day-signer": RW,
+                   "C/marks/day-signer": RW, "C/days": RW, "C/days-head": RW, "C/digest/horizon": RW,
+                   "C/day-signer": RW},
+    "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
+                    "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
+                    "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW,
+                    "./openclaw/skills/people-registry/people_names.py": RO},
+    "draft-check": {VAULT: RO, "C/anchor": RO, "C/log/approvers": RO, "C/labels": RO, "C/calendar": RO,
+                    "C/registry": RO, "C/check-in": RO, "C/pub": RO, "C/pub/draft-check": RW,
+                    "C/keys/draft-check": RW, "C/check-out": RW,
+                    "./openclaw/skills/people-registry/people_names.py": RO, "./graph-tools/lexicon.py": RO},
+    "desk-edge": {"./stack/public/asker-edge.Caddyfile": RO, "./stack/public/asker": RO},
+}
+
+
+def _desk_sources(volumes) -> dict:
+    """{host source (C/ for ${DATA_DIR}/circles/): read-only} of short-syntax volumes; long syntax is refused."""
+    out = {}
+    for v in volumes or []:
+        assert isinstance(v, str), f"long-syntax volume: {v}"
+        m = re.fullmatch(r"(\$\{[^}]*\}[^:]*|[^:$]+):(/[^:]+)(?::(ro|rw))?", v)
+        assert m, v
+        src = m[1].replace("${DATA_DIR}/circles/", "C/")
+        assert src not in out, f"mounted twice: {v}"
+        out[src] = m[3] == "ro"
+    return out
+
+
+def test_every_front_desk_service_mounts_exactly_its_allowed_host_sources():
+    """M2 of the review: each front-desk service and job, and the experimental instance's desk-edge, mounts exactly
+    the host directories listed above, read-only where marked; the overlay adds none to them."""
+    overlay = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
+    for name, want in DESK_MOUNT_SOURCES.items():
+        svc = SERVICES.get(name) or overlay[name]
+        assert _desk_sources(svc.get("volumes")) == want, name
+        assert not {"volumes_from", "devices"} & set(svc), name
+        if name in SERVICES:
+            assert "volumes" not in (overlay.get(name) or {}), name
+
+
+# What the frontdesk image must carry beside its modules (frontdesk/Dockerfile: COPY . /app, less .dockerignore):
+# every file a module opens under its own directory, by the patterns the modules build.
+FRONTDESK_SHIPS = ("vectors/digest_groups.json",     # core_decide, at import
+                   "core_words.json",                # core_routes, genesis
+                   "prompts/*.txt",                  # llmproxy refuses to start without them
+                   "lang/*.json",                    # render, canonical
+                   "unicode/ucd-*.json", "unicode/uri-schemes.json")    # canonical
+# Code a module reaches outside frontdesk/ (two directories up from itself): how each service that runs it gets it.
+# None: no service of the image runs that module (genesis runs on the host, in suslik-connect's image).
+FRONTDESK_OUTSIDE = {"graph-tools": ("graph-tools/lexicon.py", "/graph-tools/lexicon.py"),
+                     "openclaw/skills/people-registry": ("openclaw/skills/people-registry/people_names.py",
+                                                         "/people-registry/people_names.py"),
+                     "scripts/qr_text.py": None}
+
+
+def _frontdesk_paths() -> dict:
+    """{(module, depth, pattern)}: each os.path.join over the module's own directory (depth 1) or its parent (depth
+    2), read from the AST; a part that is not a constant is `*`, an f-string keeps its constant text."""
+    import ast
+
+    def from_file(node, depth):
+        for _ in range(depth):
+            if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "os.path.dirname" and len(node.args) == 1):
+                return False
+            node = node.args[0]
+        return any(isinstance(n, ast.Name) and n.id == "__file__" for n in ast.walk(node))
+
+    def part(a):
+        if isinstance(a, ast.Constant) and isinstance(a.value, str):
+            return a.value
+        if isinstance(a, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) else "*" for v in a.values)
+        return "*"
+
+    found = set()
+    fd = os.path.join(ROOT, "frontdesk")
+    for f in sorted(os.listdir(fd)):
+        if not f.endswith(".py"):
+            continue
+        tree = ast.parse(open(os.path.join(fd, f), encoding="utf-8").read())
+        alias = {n.targets[0].id: d for n in ast.walk(tree) for d in (1, 2) if isinstance(n, ast.Assign)
+                 and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and from_file(n.value, d)}
+        for n in ast.walk(tree):
+            if not (isinstance(n, ast.Call) and ast.unparse(n.func) == "os.path.join" and n.args):
+                continue
+            base, depth = n.args[0], None
+            for d in (1, 2):
+                if from_file(base, d):
+                    depth = d
+            if isinstance(base, ast.Name) and base.id in alias:
+                depth = alias[base.id]
+            if isinstance(base, ast.Call) and ast.unparse(base.func) == "os.path.dirname" and base.args \
+                    and isinstance(base.args[0], ast.Name) and base.args[0].id in alias:
+                depth = alias[base.args[0].id] + 1
+            if depth:
+                found.add((f[:-3], depth, "/".join(part(a) for a in n.args[1:])))
+    return found
+
+
+def _dockerignored(rel: str, patterns: list[str]) -> bool:
+    """Docker's .dockerignore over a path of the context: the last matching pattern wins, `!` re-includes, a pattern
+    that matches a directory takes what is under it, `*` stays within one part and `**` crosses parts."""
+    def rx(p):
+        out, i = "", 0
+        while i < len(p):
+            if p.startswith("**", i):
+                out, i = out + ".*", i + 2
+            elif p[i] == "*":
+                out, i = out + "[^/]*", i + 1
+            elif p[i] == "?":
+                out, i = out + "[^/]", i + 1
+            else:
+                out, i = out + re.escape(p[i]), i + 1
+        return re.compile(out + "(/.*)?")
+    ignored = False
+    for p in patterns:
+        neg = p.startswith("!")
+        p = os.path.normpath(p[1:] if neg else p).lstrip("/")
+        if rx(p).fullmatch(rel):
+            ignored = not neg
+    return ignored
+
+
+def _frontdesk_closure(entry: str) -> set:
+    """The frontdesk modules an entry point imports, transitively (from the AST)."""
+    import ast
+    fd = os.path.join(ROOT, "frontdesk")
+    mods = {f[:-3] for f in os.listdir(fd) if f.endswith(".py")}
+    seen, todo = set(), [entry]
+    while todo:
+        m = todo.pop()
+        if m in seen or m not in mods:
+            continue
+        seen.add(m)
+        for n in ast.walk(ast.parse(open(os.path.join(fd, m + ".py"), encoding="utf-8").read())):
+            if isinstance(n, ast.Import):
+                todo += [a.name.split(".")[0] for a in n.names]
+            elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+                todo.append(n.module.split(".")[0])
+    return seen
+
+
+def test_the_frontdesk_image_ships_every_file_its_modules_read():
+    """1. .dockerignore leaves in every file FRONTDESK_SHIPS names. 2. Every path a module opens under its own
+    directory is named there (found by AST; make_*.py are the generators that write them, in the checkout)."""
+    ignore = [l.strip() for l in open(os.path.join(ROOT, "frontdesk", ".dockerignore"), encoding="utf-8")
+              if l.strip() and not l.lstrip().startswith("#")]
+    import glob
+    for pattern in FRONTDESK_SHIPS:
+        files = [os.path.relpath(f, os.path.join(ROOT, "frontdesk"))
+                 for f in glob.glob(os.path.join(ROOT, "frontdesk", pattern))] or [pattern.replace("*", "x")]
+        for rel in files:
+            assert not _dockerignored(rel, ignore), rel
+    opened = {(m, p) for m, d, p in _frontdesk_paths() if d == 1 and not m.startswith("make_")}
+    assert opened and {p for _, p in opened} <= set(FRONTDESK_SHIPS), opened
+
+
+def test_the_frontdesk_services_get_the_code_their_modules_reach_outside_frontdesk():
+    """3. A module that reaches two directories up (outside the image's /app) needs that code from the checkout: each
+    service whose entry point imports it mounts exactly that file, read-only, where the module looks; its third-party
+    imports are in the image's requirements. And no service of the image runs a module marked host-only."""
+    import ast
+    import sys
+    reach = {}
+    for m, d, p in _frontdesk_paths():
+        if d == 2:
+            assert p in FRONTDESK_OUTSIDE, (m, p)
+            reach.setdefault(m, set()).add(p)
+    assert reach
+    reqs = open(os.path.join(ROOT, "frontdesk", "requirements.in"), encoding="utf-8").read()
+    image = "${IMAGE_PREFIX:-mybot}/frontdesk:${IMAGE_TAG:-latest}"
+    users = {n: s for n, s in SERVICES.items() if s.get("image") == image}
+    assert users
+    for name, svc in users.items():
+        entry = os.path.basename(svc["command"][0])[:-3]
+        for m in _frontdesk_closure(entry) & set(reach):
+            for p in reach[m]:
+                assert FRONTDESK_OUTSIDE[p] is not None, (name, m, p)
+                src, target = FRONTDESK_OUTSIDE[p]
+                assert f"./{src}:{target}:ro" in svc.get("volumes", []), (name, m, src)
+    for src, _ in filter(None, FRONTDESK_OUTSIDE.values()):
+        for n in ast.walk(ast.parse(open(os.path.join(ROOT, src), encoding="utf-8").read())):
+            names = [a.name for a in n.names] if isinstance(n, ast.Import) else \
+                [n.module] if isinstance(n, ast.ImportFrom) and n.module and not n.level else []
+            for top in {x.split(".")[0] for x in names} - set(sys.stdlib_module_names):
+                if top not in ("babel",):                # lexicon's month names: optional, it degrades without
+                    assert re.search(rf"^{re.escape(top)}==", reqs, re.M), (src, top)
+
+def test_desk_gate_mounts_no_store_of_owner_data():
+    targets = [m.split(":")[1] for m in _mounts("desk-gate")]
+    for never in ("/circles/core", "/circles/desk", "/circles/desk-open", "/circles/release", "/circles/days",
+                  "/circles/log/changes", "/circles/log/content", "/circles/log", "/circles/check-in",
+                  "/circles/check-out", "/circles/calendar", "/circles/labels"):
+        assert never not in targets, never
+    assert all(m.endswith(":ro") for m in _mounts("desk-gate") if "/log/" in m or "/anchor" in m)
+    assert _desk_nets("desk-gate") == {"desk-public", "desk-core"}
+
+
+def test_desk_gate_reads_its_core_bearer_and_nothing_of_core_s_read_write():
+    """Review low on #131: desk-gate's bearer for desk-core, and every key directory but its own, read-only."""
+    for m in _mounts("desk-gate"):
+        if "/keys/" in m and "/keys/desk-gate:" not in m:
+            assert m.endswith(":ro"), m
+    assert "${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro" in _mounts("desk-gate")
+
+
+def test_desk_egress_listens_on_its_two_stack_addresses_only():
+    """Review low on #131: never 0.0.0.0 (that is the egress network too). Exactly its desk-public address, which
+    desk-gate dials, and its desk-llm address, which desk-llm-proxy dials, on one port."""
+    eg = SERVICES["desk-egress"]
+    listen = re.search(r"--listen (\S+)", eg["command"][2]).group(1)
+    hosts, port = listen.rsplit(":", 1)
+    hosts = hosts.split(",")
+    assert "0.0.0.0" not in listen and len(hosts) == 2
+    nets = eg["networks"]
+    assert hosts == [nets["desk-public"]["ipv4_address"], nets["desk-llm"]["ipv4_address"]]
+    assert SERVICES["desk-gate"]["environment"]["DESK_EGRESS"] == f"{hosts[0]}:{port}"
+    assert SERVICES["desk-llm-proxy"]["environment"]["DESK_EGRESS"] == f"{hosts[1]}:{port}"
+    assert "ipv4_address" not in (nets.get("egress") or {})
+
+
+DAY_SIGNER_MOUNTS = {
+    "anchor": True, "log": True, "labels": True, "calendar": True, "check-in/auto": True, "check-in/flags": True,
+    "pub": True,
+    "pub/day-signer": False, "keys/day-signer": False, "marks/day-signer": False, "days": False, "days-head": False,
+    "digest/horizon": False, "day-signer": False}
+
+
+def test_the_day_signer_is_a_long_running_service_with_no_network():
+    """The circles design §7.4 "Two signers" (the §12 decision): the day signer runs as a service of the circles
+    profiles, not a job. No network, noexec /tmp, a process cap, a heartbeat healthcheck. It reads check-in/ (its
+    automatic answers to co-sign, check-in/auto/) and writes days/ (days/auto/) and its own state, day-signer/."""
+    sig = SERVICES["day-signer"]
+    assert sig["profiles"] == ["circles"] and sig["restart"] == "unless-stopped"
+    assert sig["network_mode"] == "none" and "networks" not in sig and "ports" not in sig
+    assert sig["tmpfs"] == ["/tmp:size=64m,mode=1777,noexec"] and 0 < sig["pids_limit"] <= 64
+    assert sig["command"] == ["/app/daysign.py", "--serve", "--heartbeat", "/tmp/heartbeat"]
+    hc = sig["healthcheck"]
+    assert hc["test"] == ["CMD", "python3", "/app/daysign.py", "--check", "/tmp/heartbeat"] and "disable" not in hc
+    got = {}
+    for m in _mounts("day-signer"):
+        src, dst, *mode = m.split(":")
+        rel = src.split("${DATA_DIR}/circles/", 1)[1]
+        assert dst == f"/circles/{rel}", m
+        got[rel] = mode == ["ro"]
+    assert got == DAY_SIGNER_MOUNTS
+    # on the experimental instance it comes with the profile, like the other services
+    assert OPTIONAL["suslik"][EXPERIMENTAL]["services"]["day-signer"]["profiles"] == ["experimental-circles"]
+    # nothing starts it through the docker proxy any more: no job runs it
+    jobs = open(os.path.join(ROOT, "scripts", "circles-jobs.sh"), encoding="utf-8").read()
+    assert "day-signer" not in jobs.replace("# ", "#").split("\nset -u", 1)[1]
+    # its state survives a restore (the automatic answers' ledger); stack-init makes it, 700
+    assert ("day-signer", 0o700, True) in init.CIRCLES_DIRS
+
+
+
+def test_the_day_signer_s_command_and_healthcheck_parse_with_daysign_s_own_arguments(monkeypatch):
+    """compose.yml's argv for the day signer, read with frontdesk/daysign.py's own argument parser: an unknown or
+    renamed flag fails here, not as a container that restarts for ever. Red until the branch carries daysign.py's
+    --serve, --heartbeat and --check (#147): #131 merges after it."""
+    import argparse
+
+    import daysign
+
+    class Parsed(Exception):
+        pass
+
+    real = argparse.ArgumentParser.parse_args
+
+    def parse_only(self, args=None, namespace=None):
+        raise Parsed(real(self, args, namespace))          # an unknown flag exits 2 here, as in the container
+
+    monkeypatch.setattr(argparse.ArgumentParser, "parse_args", parse_only)
+
+    def parsed(argv):
+        assert argv[0] == "/app/daysign.py", argv
+        with pytest.raises(Parsed) as e:
+            daysign.main(argv[1:])
+        return vars(e.value.args[0])
+
+    sig = SERVICES["day-signer"]
+    run = parsed(sig["command"])
+    assert run["serve"] is True and run["heartbeat"] and not run["check"], run
+    test = sig["healthcheck"]["test"]
+    assert test[:2] == ["CMD", "python3"], test
+    check = parsed(test[2:])
+    assert check["check"] == run["heartbeat"] and not check["serve"], check      # it checks the file the loop beats
+
+
+def test_the_day_signer_mounts_exactly_its_list_and_of_check_in_only_auto_and_flags_read_only():
+    """The day signer's volumes, exactly: of desk-core's check-in/ (the drafts draft-check reads) only check-in/flags/
+    and check-in/auto/, read-only; stack-init makes both (700) so Docker never makes a bind source as root. The
+    experimental overlay leaves its volumes alone."""
+    D = "${DATA_DIR}/circles"
+    assert SERVICES["day-signer"]["volumes"] == [
+        f"{D}/anchor:/circles/anchor:ro", f"{D}/log:/circles/log:ro", f"{D}/labels:/circles/labels:ro",
+        f"{D}/calendar:/circles/calendar:ro", f"{D}/check-in/auto:/circles/check-in/auto:ro",
+        f"{D}/check-in/flags:/circles/check-in/flags:ro", f"{D}/pub:/circles/pub:ro",
+        f"{D}/pub/day-signer:/circles/pub/day-signer", f"{D}/keys/day-signer:/circles/keys/day-signer",
+        f"{D}/marks/day-signer:/circles/marks/day-signer", f"{D}/days:/circles/days",
+        f"{D}/days-head:/circles/days-head", f"{D}/digest/horizon:/circles/digest/horizon",
+        f"{D}/day-signer:/circles/day-signer"]
+    assert "volumes" not in OPTIONAL["suslik"][EXPERIMENTAL]["services"]["day-signer"]
+    made = {d: m for d, m, _ in init.CIRCLES_DIRS}
+    assert made["check-in/auto"] == made["check-in/flags"] == made["check-in"] == 0o700
+
+def test_desk_gate_sees_the_day_signer_s_head_only_and_desk_core_its_days_read_only():
+    assert [m for m in _mounts("desk-gate") if "/circles/days" in m] == [
+        "${DATA_DIR}/circles/days-head:/circles/days-head:ro"]
+    assert [m for m in _mounts("desk-core") if "/circles/days" in m] == [
+        "${DATA_DIR}/circles/days:/circles/days:ro", "${DATA_DIR}/circles/days-head:/circles/days-head:ro"]
+
+
+def test_desk_core_is_on_no_graph_egress_suslik_or_public_network_and_reads_the_release_store_read_only():
+    assert _desk_nets("desk-core") == {"desk", "desk-core", "desk-llm"}
+    assert "${DATA_DIR}/circles/release:/circles/release:ro" in _mounts("desk-core")
+    assert "${DATA_DIR}/circles/days:/circles/days:ro" in _mounts("desk-core")
+
+
+def test_of_the_new_services_only_the_jobs_hold_the_graph_and_only_desk_egress_reaches_out():
+    for name in DESK_SERVICES:
+        env = SERVICES[name].get("environment") or {}
+        assert "NEO4J_PASSWORD" not in env and "graph" not in _desk_nets(name), name
+        assert ("egress" in _desk_nets(name)) == (name == "desk-egress"), name
+    for name in ("desk-export", "draft-check"):
+        assert SERVICES[name]["environment"]["NEO4J_PASSWORD"].startswith("${NEO4J_PASSWORD")
+        assert _desk_nets(name) == {"graph"}
+    signer = SERVICES["day-signer"]
+    assert signer["network_mode"] == "none" and "networks" not in signer and "NEO4J_PASSWORD" not in signer["environment"]
+
+
+def test_no_new_service_writes_the_anchor_and_every_front_desk_directory_has_one_writer():
+    writers = {}
+    for name in SERVICES:
+        for m in _mounts(name):
+            src = m.split(":")[0]
+            if "/circles/" in src and not m.endswith(":ro"):
+                writers.setdefault(src.split("/circles/", 1)[1], set()).add(name)
+    assert not any(k == "anchor" or k.startswith("anchor/") for k in writers)
+    assert all(len(w) == 1 for w in writers.values()), writers
+    assert writers["log"] == {"desk-core"} and writers["queue"] == {"desk-gate"}
+    assert writers["release"] == {"desk-export"} and writers["days"] == {"day-signer"}
+    assert writers["check-out"] == {"draft-check"} and writers["check-in"] == {"desk-core"}
+
+
+
+def test_desk_export_s_own_state_is_kept_and_only_desk_export_mounts_it():
+    """desk-export's state directory (frontdesk/export.py's default state_dir, CIRCLES.md §4 "desk-export/"): its
+    export and digest sequence counters, which must never go back. A reset export_seq after a restore would have the
+    senders refuse every new row as older_than_head, so it is backed up (no exclude names it or a parent), 700, and
+    desk-export alone mounts it, read-write, where export.py looks."""
+    assert ("desk-export", 0o700, True) in init.CIRCLES_DIRS
+    assert not any("desk-export" == e or "desk-export".startswith(e + "/") for e in _circles_excludes())
+    mounts = {n: [m for m in _mounts(n) if m.split(":")[0] == "${DATA_DIR}/circles/desk-export"] for n in SERVICES}
+    assert {n: m for n, m in mounts.items() if m} == {
+        "desk-export": ["${DATA_DIR}/circles/desk-export:/circles/desk-export"]}
+    assert SERVICES["desk-export"]["environment"]["CIRCLES_DIR"] == "/circles"
+    export = open(os.path.join(ROOT, "frontdesk", "export.py"), encoding="utf-8").read()
+    assert 'state_dir = state_dir or os.path.join(circles_dir, "desk-export")' in export
+
+def test_every_new_service_is_hardened():
+    for name in DESK_SERVICES + DESK_JOBS:
+        svc = SERVICES[name]
+        assert svc["read_only"] is True and svc["cap_drop"] == ["ALL"] and "cap_add" not in svc, name
+        assert "ports" not in svc and svc["security_opt"] == ["no-new-privileges:true"], name
+        assert svc["mem_limit"] == svc["memswap_limit"] and "cpus" in svc and svc["pids_limit"] <= 256, name
+        tmp = [t for t in svc.get("tmpfs", []) if t.startswith("/tmp")]
+        assert (tmp and all("noexec" in t for t in tmp)) or "tmpfs" not in svc, name
+        if name in DESK_SERVICES:
+            assert svc["profiles"] == ["circles"] and svc["restart"] == "unless-stopped" and svc["healthcheck"]["test"]
+        else:
+            assert svc["profiles"] == ["jobs"] and svc["healthcheck"] == {"disable": True} and "restart" not in svc
+        if name != "desk-llm":
+            assert svc["user"] == "${PUID:-1000}:${PGID:-1000}", name
+
+
+def test_the_four_desk_networks_sit_in_the_free_224_27_with_their_members():
+    nets = STACK["networks"]
+    for name, sub in (("desk", ".224/29"), ("desk-public", ".232/29"), ("desk-core", ".240/29"), ("desk-llm", ".248/29")):
+        assert nets[name]["internal"] is True and nets[name]["ipam"]["config"][0]["subnet"] == "${STACK_NET:-10.213.7}" + sub
+        # no address of the host on them: a host service on every address would answer the front desk there
+        assert nets[name]["driver_opts"] == {"com.docker.network.bridge.inhibit_ipv4": "true"}, name
+        assert "gateway" not in nets[name]["ipam"]["config"][0], name
+    members = lambda net: {n for n, s in SERVICES.items() if net in (s.get("networks") or [])}  # noqa: E731
+    assert members("desk") == {"suslik-gateway", "desk-core"}
+    assert members("desk-public") == {"public-edge", "desk-gate", "desk-egress"}
+    assert members("desk-core") == {"desk-gate", "desk-core"}
+    assert members("desk-llm") == {"desk-core", "desk-llm", "desk-llm-proxy", "desk-egress"}
+
+
+def test_desk_egress_gives_each_client_its_own_bearer_and_hosts():
+    eg = SERVICES["desk-egress"]
+    cmd = eg["command"][2]
+    assert "--static" in cmd and "--control" not in cmd
+    assert cmd.startswith("set -f; ")                                  # a `*.` host is never a shell glob
+    assert f"--bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy {_egress_provider()};" in cmd
+    assert "--bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS" in cmd
+    assert eg["environment"]["DESK_PUSH_HOSTS"] == "${DESK_PUSH_HOSTS:-}"            # a setting, empty by default
+    assert sorted(_mounts("desk-egress"))[:2] == ["${DATA_DIR}/circles/keys/desk-gate-desk-egress:/bearers/desk-gate:ro",
+                                                  "${DATA_DIR}/circles/keys/desk-llm-proxy-desk-egress:/bearers/desk-llm-proxy:ro"]
+
+
+def _desk_egress_argv(env):
+    """desk-egress's compose command, run by a real sh with the proxy swapped for printf: the argv it would get."""
+    import subprocess
+    script = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", SERVICES["desk-egress"]["command"][2]).replace("$$", "$")
+    script = script.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
+    r = subprocess.run(["sh", "-c", script], env={"PATH": os.environ["PATH"], **env}, capture_output=True, text=True,
+                       check=True)
+    return r.stdout.splitlines()
+
+
+def test_desk_egress_is_given_each_of_this_server_s_public_names_to_refuse():
+    """The circles spec: desk-egress refuses the server's public IP. Each public name set becomes a --refuse-name (the
+    proxy looks it up itself, tests/test_desk_egress.py); an explicit CX_EGRESS_REFUSE still becomes --refuse."""
+    names = ("SUSLIK_PUBLIC_NAME", "SUSLIK_FALLBACK_NAME", "FEDERATION_PUBLIC_NAME")
+    argv = _desk_egress_argv({"SUSLIK_PUBLIC_NAME": "suslik.example.org", "SUSLIK_FALLBACK_NAME": "fallback.example.net",
+                              "FEDERATION_PUBLIC_NAME": "fed.example.org", "CX_EGRESS_REFUSE": "198.51.100.7/32"})
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--refuse-name"] == [
+        "suslik.example.org", "fallback.example.net", "fed.example.org"]
+    assert argv[argv.index("--refuse") + 1] == "198.51.100.7/32"
+    assert "--refuse-name" not in _desk_egress_argv({"SUSLIK_PUBLIC_NAME": "", "SUSLIK_FALLBACK_NAME": ""})
+    env = SERVICES["desk-egress"]["environment"]
+    assert {k: env[k] for k in names} == {k: f"${{{k}:-}}" for k in names}
+
+
+def _egress_provider() -> str:
+    """The one host desk-egress lets desk-llm-proxy reach, as compose's command names it."""
+    found = re.findall(r"--allow desk-llm-proxy ([^\s;]+);", SERVICES["desk-egress"]["command"][2])
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_desk_egress_lets_the_proxy_reach_only_the_host_llmproxy_calls():
+    """One source for the provider's host: llmproxy.py's PROVIDER_HOST (#140), fixed in code. desk-egress allows the
+    proxy exactly that host, written out in compose, and no setting can move either one."""
+    path = os.path.join(ROOT, "frontdesk", "llmproxy.py")
+    assert os.path.exists(path), "frontdesk/llmproxy.py is missing: it comes with #140 (feat/circles-core)"
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    host = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+            and [getattr(t, "id", "") for t in n.targets] == ["PROVIDER_HOST"]]
+    assert host and _egress_provider() == host[0], (_egress_provider(), host)
+    assert "PROVIDER_HOST" not in json.dumps(_entry_settings("llmproxy")["env"])
+    for where, services in (("compose", SERVICES), ("overlay", OPTIONAL["suslik"][EXPERIMENTAL]["services"])):
+        for name, svc in services.items():
+            assert "DESK_LLM_HOST" not in json.dumps(svc), (where, name)
+
+
+def _egress_argv(tmp_path, env):
+    """desk-egress's own command line, run by sh as compose runs it, with python3 a stub that prints its arguments; the
+    bearer paths point at invented bearers under tmp_path. Its working directory holds a file a shell glob would take."""
+    stub = tmp_path / "bin"
+    stub.mkdir(exist_ok=True)
+    (stub / "python3").write_text("#!/bin/sh\nprintf '%s\\0' \"$@\"\n")
+    (stub / "python3").chmod(0o755)
+    for client in ("desk-gate", "desk-llm-proxy"):
+        (tmp_path / "bearers" / client).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "bearers" / client / "bearer").write_text(client[-1] * 43)
+    cwd = tmp_path / "app"
+    cwd.mkdir(exist_ok=True)
+    (cwd / "fcm.push.example.org").write_text("")             # what `*.push.example.org`, unquoted, would become
+    eg = SERVICES["desk-egress"]
+    assert eg["command"][:2] == ["sh", "-c"]
+    import subprocess
+    r = subprocess.run(["sh", "-c", eg["command"][2].replace("$$", "$")], cwd=cwd, capture_output=True, check=True,
+                       env={"PATH": f"{stub}:/usr/bin:/bin", "CX_EGRESS_REFUSE": "", **env})
+    argv = r.stdout.decode().split("\0")[:-1]
+    return [a.replace("/bearers/", f"{tmp_path}/bearers/") for a in argv]
+
+
+def test_desk_egress_reads_the_push_hosts_exactly_as_desk_gate_does(tmp_path):
+    """Review High 3 on #131: one DESK_PUSH_HOSTS means the same host list to desk-gate (frontdesk/gate.py
+    push_hosts_of) and to desk-egress (compose's command line run by sh, then the proxy's own parsing): host names or
+    `*.` over one, separated by spaces. A `*.` entry stays itself even where a file name matches it, and a comma stops
+    both rather than letting them read the setting apart."""
+    import gate
+    cx = _load("cxegress_for_stack", "stack/cxegress/proxy.py")
+    llm = {"DESK_LLM_HOST": "api.model.example.com"}        # no longer read: the host is written out in compose
+    for sample in ("fcm.push.example.net *.push.example.org web.push.example.com  updates.push.example.net",
+                   "fcm.push.example.net", " *.push.example.org  ", "a.push.example.net\tb.push.example.net"):
+        want = gate.push_hosts_of(sample)
+        argv = _egress_argv(tmp_path, {"DESK_PUSH_HOSTS": sample, **llm})
+        assert argv[0] == "stack/cxegress/proxy.py", argv
+        args = cx.parse_args(argv[1:])
+        clients = cx.static_clients(args.bearer, args.allow)
+        assert want and clients["desk-gate"][1] == want, sample
+        assert clients["desk-llm-proxy"][1] == [_egress_provider()]
+        cx.StaticProxy(clients, "10.213.7", psl=cx.psl_list.Suffixes("// test list\ncom\nnet\norg\n"))
+    # a comma: desk-gate does not start, and desk-egress refuses the same setting
+    for bad in ("fcm.push.example.net,web.push.example.com", "fcm.push.example.net, web.push.example.com"):
+        with pytest.raises(ValueError):
+            gate.push_hosts_of(bad)
+        assert gate.push_hosts_problem({"DESK_PUSH_HOSTS": bad})
+        args = cx.parse_args(_egress_argv(tmp_path, {"DESK_PUSH_HOSTS": bad, **llm})[1:])
+        with pytest.raises(ValueError):
+            cx.StaticProxy(cx.static_clients(args.bearer, args.allow), "10.213.7",
+                           psl=cx.psl_list.Suffixes("// test list\ncom\nnet\norg\n"))
+    # no push hosts: desk-gate is no client of desk-egress at all, and the gate sends no notice
+    assert gate.push_hosts_of("") == [] and re.search(r"^DESK_PUSH_HOSTS=$", EXAMPLE_TEXT, re.M)
+    args = cx.parse_args(_egress_argv(tmp_path, {"DESK_PUSH_HOSTS": "", **llm})[1:])
+    assert set(cx.static_clients(args.bearer, args.allow)) == {"desk-llm-proxy"}
+
+
+def _asker(**kw):
+    return init.public_caddyfile({"SUSLIK_PUBLIC_NAME": "203-0-113-7.sslip.io", "SUSLIK_FALLBACK_NAME": "203-0-113-7.nip.io",
+                                  "PUBLIC_EDGE_MODE": "full", "SUSLIK_TLS": "acme", "ASKER_PUBLIC_NAME": "ask.example.org",
+                                  **kw.pop("values", {})}, **kw)
+
+
+def _snippet(text):
+    start = text.index("(asker_page) {")
+    lines = []
+    for line in text[start:].splitlines():
+        lines.append(line)
+        if line == "}":
+            return "\n".join(lines)
+
+
+def test_the_asker_site_comes_with_circles_and_a_name_and_forces_its_headers():
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    assert "ask.example.org {" in on.splitlines() and "{{" not in on
+    snip = _snippet(on)
+    for want in ("header_down Content-Type application/json", "header_down X-Content-Type-Options nosniff",
+                 "header_down Content-Security-Policy \"sandbox; default-src 'none'\"",
+                 "header_down -Service-Worker-Allowed", "reverse_proxy desk-gate:8790", "root * /srv/asker"):
+        assert want in snip, want
+    assert "script-src 'self'" in snip and "unsafe" not in snip
+    # the access log: 7 days on the tmpfs, no query string, no cookie
+    assert "/var/log/asker/access.log" in on and "request>uri regexp [?#].*$ \"\"" in on
+    assert "request>headers>Cookie delete" in on
+    assert "tmpfs" in SERVICES["public-edge"] and SERVICES["public-edge"]["tmpfs"][0].startswith("/var/log/asker:")
+    assert "./stack/public/asker:/srv/asker:ro" in SERVICES["public-edge"]["volumes"]
+    # off: no module, no name, the setup mode (scripts/setup_boot.py passes no modules), and no fallback name for it
+    for off in (_asker(), _asker(modules=frozenset({"suslik"})), _asker(modules=frozenset({"suslik", "circles"}),
+                                                                         values={"ASKER_PUBLIC_NAME": ""}),
+                _asker(modules=frozenset({"suslik", "circles"}), values={"PUBLIC_EDGE_MODE": "setup"})):
+        assert "asker" not in off and "desk-gate" not in off
+    assert "ask.example.org, " not in on and "nip.io {" not in on.replace("203-0-113-7.nip.io {", "")
+    ext = _asker(modules=frozenset({"suslik", "circles"}), values={"SUSLIK_TLS": "external",
+                                                                    "SUSLIK_PUBLIC_NAME": "suslik.tail1.ts.net",
+                                                                    "SUSLIK_FALLBACK_NAME": ""})
+    assert "http://ask.example.org {" in ext.splitlines()
+    with pytest.raises(ValueError):
+        _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": "203-0-113-7.sslip.io"})
+    # what desk-gate refuses to start with, the edge refuses to serve (frontdesk/gate.py HOST_RE): nothing normalised
+    for bad in ("a b", "https://ask.example.org", "ask.example.org:443", "ask.example.org/v1", "Ask.Example.Org",
+                "ask.example.org."):
+        with pytest.raises(ValueError):
+            _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": bad})
+
+
+ASKER_HOSTS = ("ask.example.org", "a-1.b2.example.org", "x.y", "ask.example.org.", "Ask.Example.Org", "192.0.2.7",
+               "ask.example.123", "10.0.0.1", "2130706433", "0x7f.1", "ask..example.org", "-ask.example.org",
+               "ask-.example.org", "a" * 64 + ".example.org", ".".join(["a" * 63] * 4), "ask.example.org:443",
+               "ask.example.org/v1", "https://ask.example.org", "ask.example.o-g", "ask.example.org-", "asker", "")
+
+
+@pytest.mark.parametrize("host", ASKER_HOSTS)
+def test_the_edge_takes_exactly_the_asker_hosts_desk_gate_serves(host):
+    """fd-gate's rule (frontdesk/gate.py asker_host_problem): an IP literal or anything else desk-gate will not serve
+    gets no asker site either, so the edge is never built for a host whose passkeys cannot work."""
+    import gate
+    serves = host != "" and not gate.asker_host_problem({"DESK_ASKER_HOST": host})
+    try:
+        on = _asker(modules=frozenset({"suslik", "circles"}), values={"ASKER_PUBLIC_NAME": host})
+        built = f"{host} {{" in on.splitlines()
+    except ValueError:
+        built = False
+    assert built is serves, host
+    assert serves is (host in ("ask.example.org", "a-1.b2.example.org", "x.y", "ask.example.o-g")), host
+
+
+def _block(text, opener):
+    """The lines of the Caddyfile block that `opener` (a line's stripped text) opens, its own braces balanced."""
+    lines = text.splitlines()
+    start = [i for i, l in enumerate(lines) if l.strip() == opener]
+    assert len(start) == 1, opener
+    depth, out = 0, []
+    for line in lines[start[0]:]:
+        depth += line.count("{") - line.count("}")
+        out.append(line.strip())
+        if depth == 0:
+            return out[1:-1]
+
+
+ACCESS_LOG_DAYS = 7          # docs/CIRCLES.md §13 and §14.2: the asker site's access log, at most 7 days
+
+
+def _hours(v):
+    assert re.fullmatch(r"\d+h", v), v
+    return int(v[:-1])
+
+
+def test_the_asker_access_log_is_kept_by_time_and_fits_its_tmpfs():
+    """Review low on #131: kept by time, never past the design's days, and never larger than its tmpfs. The writer
+    rolls at midnight (roll_at, roll_interval: a fixed hour, with no write needed) and deletes rolled files older than
+    roll_keep_for when it rolls and when it starts. A rolled file holds up to one interval of entries and waits up to
+    one more for the next roll, so the oldest entry it can keep is roll_keep_for + 2 intervals old."""
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    opts = dict(l.split(None, 1) for l in _block(on, "output file /var/log/asker/access.log {"))
+    assert opts["roll_at"] == "00:00" and _hours(opts["roll_interval"]) == 24
+    assert _hours(opts["roll_keep_for"]) + 2 * _hours(opts["roll_interval"]) <= ACCESS_LOG_DAYS * 24
+    assert "roll_disabled" not in opts and "roll_uncompressed" not in opts
+    # every file it may keep at once: the rolled ones, the live one and one being compressed, at their largest
+    size_mib = int(re.fullmatch(r"(\d+)MiB", opts["roll_size"]).group(1))
+    tmpfs = [t for t in SERVICES["public-edge"]["tmpfs"] if t.startswith("/var/log/asker:")]
+    assert len(tmpfs) == 1
+    tmpfs_mb = int(re.search(r"size=(\d+)m\b", tmpfs[0]).group(1))
+    assert (int(opts["roll_keep"]) + 2) * size_mib * 2 ** 20 <= tmpfs_mb * 10 ** 6
+
+
+def _limit(text):
+    """The asker site's one rate limit: (key, events, window in seconds)."""
+    zones = [i for i, l in enumerate(text.splitlines()) if l.strip().startswith("zone ")]
+    assert len(zones) == 1 and text.count("rate_limit {") == 1
+    opts = dict(l.split(None, 1) for l in _block(text, text.splitlines()[zones[0]].strip()))
+    window = re.fullmatch(r"(\d+)([smh])", opts["window"])
+    return opts["key"], int(opts["events"]), int(window.group(1)) * {"s": 1, "m": 60, "h": 3600}[window.group(2)]
+
+
+def test_the_asker_api_has_one_fixed_limit_at_the_edge_above_every_budget():
+    """The circles design §9.1: one fixed limit at the edge, the same for every asker, set above every budget so it
+    reveals no policy. Per client address (never the hop in front), on the API, answered with the gate's own `rate`
+    error, which the page words from the shared words (asker.rate)."""
+    import gate
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    snip = _snippet(on)
+    key, events, window_s = _limit(snip)
+    assert key == "{client_ip}"
+    # above desk-gate's own per-session limit, rate and count, with room for a household behind one address
+    assert events >= 5 * gate.RATE_MAX and events / window_s >= 5 * gate.RATE_MAX / gate.RATE_WINDOW_S
+    # inside the API's route, before desk-gate is reached; never on the page's static files
+    api = _block(snip, "handle /v1/* {")
+    assert api[0] == "route {" and api[1] == "rate_limit {" and any(l.startswith("reverse_proxy ") for l in api)
+    assert "rate_limit {" not in "\n".join(_block(snip, "handle @page {"))
+    limited = _block(snip, "handle_errors 429 {")
+    assert "respond `{\"error\":\"rate\"}` 429" in limited and gate.ERRORS["rate"] == 429
+    assert "header Content-Security-Policy \"sandbox; default-src 'none'\"" in limited
+    words = json.load(open(os.path.join(ROOT, "frontdesk", "core_words.json"), encoding="utf-8"))
+    assert "asker.rate" in json.dumps(words)
+    # the other errors still read as the front desk being down
+    assert "respond `{\"error\":\"down\"}` 503" in _block(snip, "handle_errors {")
+
+
+def test_the_asker_api_sends_only_the_edge_s_headers_and_answers_an_oversized_body_413():
+    """What desk-gate's answers may carry past the edge: the forced headers, none that acts on the page's origin
+    (clears it, links or preloads, refreshes away, downloads, opens the API to other origins), and no cookie but the
+    session's in the shape desk-gate sends it; anything else becomes an empty session cookie. A body over the size
+    limit gets the gate's own `too_long` with the API's headers, not the "down" of every other error.
+    tests/test_public_edge_live.py checks both on the built image against a hostile desk-gate."""
+    import gate
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    snip = _snippet(on)
+    proxy = _block(snip, "reverse_proxy desk-gate:8790 {")
+    drops = sorted(l.split()[1] for l in proxy if l.startswith("header_down -"))
+    assert drops == sorted(["-Service-Worker-Allowed", "-Server", "-Clear-Site-Data", "-Link", "-Refresh",
+                            "-Content-Disposition", "-Access-Control-*"]), drops
+    rewrite = [l for l in proxy if l.startswith("header_down Set-Cookie ")]
+    assert len(rewrite) == 1 and len([l for l in proxy if "Set-Cookie" in l and not l.startswith("#")]) == 1
+    find, repl = re.fullmatch(r'header_down Set-Cookie "([^"]+)" "([^"]+)"', rewrite[0]).groups()
+    # as Go reads it: `$` is the end of the text (Python's \Z), and `.` takes a line break too ((?s), asked for)
+    assert find.startswith("(?s)^")
+    find_re, repl_py = re.compile(find.replace("$|", r"\Z|").removesuffix("$") + r"\Z"), re.sub(r"\$(\d)", r"\\\1", repl)
+
+    def out(cookie):        # Go's ReplaceAllString; this pattern matches once, from the start
+        return find_re.sub(repl_py, cookie, count=1)
+    session = f"{gate.COOKIE}={'A' * 43}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={gate.SESSION_S}"
+    assert out(session) == session
+    empty = f"{gate.COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="
+    for bad in ("tracker=1; Domain=example.org; Path=/", session + "; Domain=example.org",
+                session.replace("SameSite=Strict", "SameSite=None"), "__Host-desk=a b; Path=/", "",
+                f"{gate.COOKIE}=x; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=1\nSet-Cookie: a=b"):
+        assert out(bad) == empty, bad
+    # the shape is desk-gate's own: what _send writes for a session
+    src = open(os.path.join(ROOT, "frontdesk", "gate.py"), encoding="utf-8").read()
+    assert '"Set-Cookie", f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; "' in src
+    assert 'f"Max-Age={max_age}"' in src and "max_age: int = SESSION_S" in src and "secrets.token_urlsafe(32)" in src
+    # and what it writes to sign out (DELETE /v1/session): the cookie emptied and expired, passed as it is
+    signout = f"{gate.COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
+    assert out(signout) == signout and 'cookie="", max_age=0' in src
+    big = _block(snip, "handle_errors 413 {")
+    assert "respond `{\"error\":\"too_long\"}` 413" in big and gate.ERRORS["too_long"] == 413
+    assert big[:4] == _block(snip, "handle_errors 429 {")[:4]       # the API's own headers, no-store included
+    # the limit that 413 answers, on both edges' asker sites
+    with open(os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile"), encoding="utf-8") as f:
+        edge = f.read()
+    for text, site in ((on, "ask.example.org {"), (edge, ":8080 {")):
+        assert _block(text, site)[:3] == ["request_body {", "max_size 64KB", "}"], site
+
+
+def test_the_experimental_edge_believes_the_forwarded_address_from_the_one_measured_hop_only():
+    """desk-edge sits behind the machine's own Caddy, reached through Docker's port forward on the loopback, which
+    arrives from the `public` network's gateway (measured on Docker 29 with the userland proxy). It trusts that one
+    address, the one public-edge trusts behind a terminator (edge_upstream), and reads X-Forwarded-For right to left."""
+    edge = open(os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile"), encoding="utf-8").read()
+    servers = _block(edge, "servers {")
+    assert servers == ["trusted_proxies static {$EDGE_UPSTREAM}", "trusted_proxies_strict",
+                       "client_ip_headers X-Forwarded-For"]
+    piece = OPTIONAL["suslik"][EXPERIMENTAL]["services"]["desk-edge"]
+    for net in ("10.213.7", "10.77.3", "172.31.250"):
+        assert _interpolate(piece["environment"]["EDGE_UPSTREAM"], {"STACK_NET": net}) == init.edge_upstream(net)
+    assert _interpolate(piece["environment"]["EDGE_UPSTREAM"], {}) == init.edge_upstream("")
+    # that address is the gateway Docker gives `public`: its subnet's first host, so the subnet stays pinned
+    import ipaddress
+    sub = ipaddress.ip_network(_interpolate(STACK["networks"]["public"]["ipam"]["config"][0]["subnet"], {}))
+    assert sub.prefixlen == 29 and "gateway" not in STACK["networks"]["public"]["ipam"]["config"][0]
+    assert ipaddress.ip_network(init.edge_upstream("")) == ipaddress.ip_network(f"{next(sub.hosts())}/32")
+    assert set(piece["networks"]) == {"desk-public", "public"} and STACK["networks"]["desk-public"]["internal"]
+    # public-edge straight from the internet believes no forwarded header (its own test covers the terminator mode)
+    assert "trusted_proxies" not in _asker(modules=frozenset({"suslik", "circles"}))
+
+
+def test_an_experimental_edge_serves_the_same_asker_routes():
+    on = _asker(modules=frozenset({"suslik", "circles"}))
+    edge = open(os.path.join(ROOT, "stack", "public", "asker-edge.Caddyfile"), encoding="utf-8").read()
+    assert _snippet(edge) == _snippet(on)
+    assert "auto_https off" in edge and ":8080 {" in edge and "import asker_page" in edge
+
+
+def test_keys_is_the_installation_user_s_alone_with_circles_on_or_off(tmp_path, monkeypatch):
+    """keys/ is 0700 whether the front desk is on (make_desk_dirs after make_circles_dirs) or off (phase 1's and 5's
+    alone): the two never disagree. That locks no service out: every one that mounts a directory under it runs as the
+    installation's user, its owner, and desk-llm (nobody) mounts only its two bearer files, which the runtime binds
+    as root, so it never walks keys/."""
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: None)
+    mode = lambda p: oct(os.stat(p).st_mode & 0o777)  # noqa: E731
+    init.make_circles_dirs(str(tmp_path / "off"), 1000, 1001)
+    assert mode(tmp_path / "off" / "circles" / "keys") == "0o700"
+    init.make_circles_dirs(str(tmp_path / "on"), 1000, 1001)
+    init.make_desk_dirs(str(tmp_path / "on"), 1000, 1001)
+    assert mode(tmp_path / "on" / "circles" / "keys") == "0o700"
+    dirs = {n: [m.split(":")[0] for m in _mounts(n) if "/circles/keys/" in m.split(":")[0]] for n in SERVICES}
+    owner = "${PUID:-1000}:${PGID:-1000}"
+    assert {n for n, ms in dirs.items() if ms and SERVICES[n].get("user") != owner} == {"desk-llm"}
+    assert all(m.endswith("/bearer") for m in dirs["desk-llm"]), dirs["desk-llm"]
+
+
+def test_the_front_desk_directories_keys_and_bearers(tmp_path, monkeypatch):
+    owners = {}
+    monkeypatch.setattr(init.os, "getuid", lambda: 0)
+    monkeypatch.setattr(init.os, "chown", lambda p, u, g: owners.__setitem__(os.path.normpath(p), (u, g)))
+    init.make_circles_dirs(str(tmp_path), 1000, 1001)                    # phase 1's (labels/), made on every run
+    owners.clear()
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    c = tmp_path / "circles"
+    mode = lambda p: oct(os.stat(p).st_mode & 0o777)  # noqa: E731
+    assert mode(c / "desk") == mode(c / "desk-open") == mode(c / "queue") == mode(c / "keys" / "desk-gate") == "0o700"
+    bearers = {b: (c / "keys" / b / "bearer").read_text() for b in init.CIRCLES_BEARERS}
+    assert all(len(t) >= 43 for t in bearers.values()) and len(set(bearers.values())) == len(bearers)
+    # desk-llm's two bearers: the user and its group (desk-llm's group_add), never others; every other one the user's
+    for b in ("desk-core-desk-llm", "desk-llm-desk-llm-proxy"):
+        assert mode(c / "keys" / b / "bearer") == "0o640" and mode(c / "keys" / b) == "0o750", b
+        assert owners[os.path.normpath(c / "keys" / b / "bearer")] == (1000, 1001)
+    for b in init.CIRCLES_BEARERS:
+        if b not in ("desk-core-desk-llm", "desk-llm-desk-llm-proxy"):
+            assert mode(c / "keys" / b / "bearer") == "0o600" and mode(c / "keys" / b) == "0o700", b
+    # a bearer an earlier version left world-readable is narrowed on the next run
+    os.chmod(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer", 0o644)
+    os.chmod(c / "keys" / "desk-llm-desk-llm-proxy", 0o755)
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    assert mode(c / "keys" / "desk-llm-desk-llm-proxy" / "bearer") == "0o640"
+    assert mode(c / "keys" / "desk-llm-desk-llm-proxy") == "0o750"
+    assert (tmp_path / "suslik" / "keys" / "desk-core.token").read_text() == bearers["suslik-gateway-desk-core"]
+    assert all(v == (1000, 1001) for v in owners.values())
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    assert {b: (c / "keys" / b / "bearer").read_text() for b in init.CIRCLES_BEARERS} == bearers
+    # every bind source a front-desk service mounts exists after it, so Docker never makes one as root
+    for name in DESK_SERVICES + DESK_JOBS:
+        for m in _mounts(name):
+            src = m.split(":")[0]
+            if src.startswith("${DATA_DIR}/circles/"):
+                made = c / src[len("${DATA_DIR}/circles/"):]
+                # a directory, or a bearer file desk-llm mounts on its own
+                assert made.is_dir() or (made.name == "bearer" and made.is_file()), (name, src)
+
+
+def test_the_gateway_s_bearer_under_its_old_name_is_removed_once_renamed(tmp_path, monkeypatch):
+    """keys/gateway-desk-core, the gateway's bearer before #140's names: once keys/suslik-gateway-desk-core exists
+    (and the gateway's desk-core.token follows it), stack-init removes the old one; a link there goes as a link."""
+    monkeypatch.setattr(init.os, "getuid", lambda: 1000)
+    keys = tmp_path / "circles" / "keys"
+    old = keys / init.RENAMED_BEARER
+    old.mkdir(parents=True)
+    (old / "bearer").write_text("o" * 43)
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    assert not os.path.lexists(old) and (keys / "suslik-gateway-desk-core" / "bearer").is_file()
+    assert init.RENAMED_BEARER not in init.CIRCLES_BEARERS
+    token = (tmp_path / "suslik" / "keys" / "desk-core.token").read_text()
+    assert token == (keys / "suslik-gateway-desk-core" / "bearer").read_text() != "o" * 43
+    # a link in its place: removed, and what it points to left alone
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "keep").write_text("x")
+    old.symlink_to(outside, target_is_directory=True)
+    init.make_desk_dirs(str(tmp_path), 1000, 1001)
+    assert not os.path.lexists(old) and (outside / "keep").read_text() == "x"
+    # and nothing else under keys/ goes
+    assert sorted(p.name for p in keys.iterdir()) == sorted(
+        {*init.CIRCLES_BEARERS, *(c for c in init.CIRCLES_COMPONENTS)})
+
+
+def _circles_excludes():
+    desc = json.load(open(os.path.join(ROOT, "connectors", "platform", "circles", "connector.json"), encoding="utf-8"))
+    assert {e["store"] for e in desc["backup"]["exclude"]} == {"circles"} and desc["stores"][0]["at"] == "data:circles"
+    return [e["glob"] for e in desc["backup"]["exclude"]]
+
+
+def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
+    """frontdesk/genesis.py's every path under the circles directory (os.path.join(d, "<dir>", ...)) is one stack-init
+    makes, so the backup's excludes, which are stack-init's, cover what it writes: its enrolment directories are not
+    backed up (an enrolment's session and bundle), and anchor/, which it writes once, is."""
+    tree = ast.parse(open(os.path.join(ROOT, "frontdesk", "genesis.py"), encoding="utf-8").read())
+    written = {n.args[1].value for n in ast.walk(tree)
+               if isinstance(n, ast.Call) and ast.unparse(n.func) == "os.path.join" and len(n.args) >= 2
+               and isinstance(n.args[0], ast.Name) and n.args[0].id == "d" and isinstance(n.args[1], ast.Constant)}
+    made = {d: b for d, _, b in init.CIRCLES_BASE_DIRS + init.CIRCLES_DIRS if d}
+    assert {"anchor", "enrol", "enrol-in", "enrol-app"} <= written       # the reading above still finds them
+    assert written <= made.keys(), written - made.keys()
+    assert {d: made[d] for d in written} == {"anchor": True, "enrol": False, "enrol-in": False, "enrol-app": False}
+
+
+def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_keeps_out():
+    """docs/CIRCLES.md §4 (the "Backed up" column) and §7.6 "Clear text": the circles description's excludes are the
+    directories stack-init makes and marks not backed up, topmost only, by their real names. desk-core's open asks
+    (proto.OPEN_DIR, written once) are among them; the day signer's own state (its auto ledger) is not."""
+    import proto as P
+    dirs = [(d, b) for d, _, b in init.CIRCLES_BASE_DIRS + init.CIRCLES_DIRS if d]
+    out = {d for d, b in dirs if not b}
+    topmost = sorted(d for d in out if not any(d.startswith(o + "/") for o in out))
+    excludes = _circles_excludes()
+    assert sorted(excludes) == topmost and len(excludes) == len(set(excludes))
+    assert P.OPEN_DIR == init.OPEN_DIR == "desk-open" and P.OPEN_DIR in excludes
+    # and that list is §4's "no" column, written out here rather than read back from the code it checks (plus phase 1's
+    # bearer/, a token the gateway makes again): digest/ covers digest/export/ and digest/horizon/
+    assert set(excludes) == {"desk-open", "check-in", "check-out", "release", "release-head", "days", "days-head",
+                             "llm-proxy", "calendar", "registry", "queue", "digest", "log/names", "keys", "marks",
+                             "bearer", "enrol", "enrol-in", "enrol-app"}
+    # what the design keeps: the logs, the policy store, the anchor, the published keys, the two signers' own state
+    kept = {d for d, b in dirs if b}
+    assert {"anchor", "log", "log/content", "core", "desk", "pub", "labels", "day-signer", "desk-export"} <= kept \
+        and not kept & set(excludes)
+    # desk-core writes its open asks under that very name, and no other service mounts it
+    assert f"${{DATA_DIR}}/circles/{P.OPEN_DIR}:/circles/{P.OPEN_DIR}" in _mounts("desk-core")
+    assert [n for n in SERVICES if any(f"/circles/{P.OPEN_DIR}" in m for m in _mounts(n))] == ["desk-core"]
+
+
+def test_circles_refuses_where_it_may_not_run():
+    good = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "off"}
+    get = lambda d: lambda k, default="": d.get(k, default)  # noqa: E731
+    assert init.circles_refusals(get(good), {"suslik", "circles"}, "27.3.1") == []
+    assert init.circles_refusals(get({}), {"suslik"}, "") == []                       # off: nothing to refuse
+    assert init.circles_refusals(get(good), {"circles"}, "27.3.1") == ["circles needs module suslik"]
+    assert init.circles_refusals(get({**good, "STACK_LAYOUT": "legacy"}), {"suslik", "circles"}, "27.3.1")
+    assert init.circles_refusals(get({**good, "GATEWAY_GOOGLE_ACTIONS": "on"}), {"suslik", "circles"}, "27.3.1")
+    for v, ok in (("26.0.0", True), ("25.0.5", True), ("25.0.4", False), ("23.0.11", True), ("24.0.9", False),
+                  ("23.0.10", False), ("29.1.3", True), ("", False), ("garbage", False)):
+        assert init.docker_dns_safe(v) is ok, v
+        assert bool(init.circles_refusals(get(good), {"suslik", "circles"}, v)) is not ok, v
+
+
+@pytest.mark.parametrize("way", ["module", "experimental profile"])
+def test_the_circles_refusals_and_the_bearers_come_whichever_way_the_front_desk_comes_on(tmp_path, monkeypatch, way):
+    """Review 8 on #131: an experimental instance switches the front desk on with COMPOSE_PROFILES=experimental-circles,
+    not MODULES. It gets the same refusals (the Docker DNS floor, Google actions) and the same bearers."""
+    me = os.getuid() or 1000
+    monkeypatch.setattr(init.os, "getuid", lambda: me)                       # not root: never chown in a test
+    good = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "off", "DATA_DIR": str(tmp_path)}
+    on = ({"MODULES": "suslik,circles"} if way == "module" else
+          {"MODULES": "suslik", "EXPERIMENTAL_OF_DATA_DIR": str(tmp_path / "main"),
+           "COMPOSE_PROFILES": "experimental-gamma, experimental-circles"})
+    modules = lambda d: {m for m in d.get("MODULES", "").split(",") if m}  # noqa: E731
+    get = lambda d: lambda k, default="": d.get(k, default)                  # noqa: E731
+    asked = []
+    docker = lambda v: lambda: asked.append(v) or v                         # noqa: E731
+    s = {**good, **on}
+    refused, made = init.front_desk(get(s), modules(s), docker("23.0.10"))
+    assert refused and "CVE-2024-29018" in refused[0] and made == [] and asked == ["23.0.10"]
+    refused, _ = init.front_desk(get({**s, "GATEWAY_GOOGLE_ACTIONS": "on"}), modules(s), docker("27.3.1"))
+    assert any("GATEWAY_GOOGLE_ACTIONS" in r for r in refused)
+    refused, made = init.front_desk(get(s), modules(s), docker("27.3.1"))
+    assert refused == [] and made
+    assert all((tmp_path / "circles" / "keys" / b / "bearer").is_file() for b in init.CIRCLES_BEARERS)
+    # off, either way: nothing refused, nothing made, Docker not asked
+    asked.clear()
+    for off in ({"MODULES": "suslik"}, {"MODULES": "suslik", "COMPOSE_PROFILES": "experimental-circles"},
+                {"MODULES": "suslik", "EXPERIMENTAL_OF_DATA_DIR": "/srv/main", "COMPOSE_PROFILES": "circles,jobs"}):
+        assert init.front_desk(get({**good, **off}), modules(off), docker("23.0.10")) == ([], []), off
+    assert asked == []
+    src = open(os.path.join(ROOT, "scripts", "stack-init.py"), encoding="utf-8").read()
+    assert "\n    refused, made = front_desk(get, modules)\n    if refused:\n" in src[src.index("def main("):]
+
+
+def test_the_installers_circles_line_says_what_stack_init_refuses():
+    """Review low on #131: the module table said circles "refuses the hardened layout"; it needs that layout and
+    refuses the legacy one. Each refusal the line names is one circles_refusals makes, and the layout it says it
+    refuses is the one refused."""
+    ins = _load("installer_for_circles_line", "scripts/installer.py")
+    line = ins.STATES["circles"][1]
+    get = lambda d: lambda k, default="": d.get(k, default)  # noqa: E731
+    good = {"STACK_LAYOUT": "hardened", "GATEWAY_GOOGLE_ACTIONS": "off"}
+    on = {"suslik", "circles"}
+    assert init.circles_refusals(get(good), on, "27.3.1") == []
+    for layout in ("legacy", "hardened"):
+        refused = bool(init.circles_refusals(get({**good, "STACK_LAYOUT": layout}), on, "27.3.1"))
+        assert (f"refuses the {layout} layout" in line) is refused, layout
+    assert "Google actions" in line and init.circles_refusals(get({**good, "GATEWAY_GOOGLE_ACTIONS": "on"}), on, "27.3.1")
+    assert "Docker older than the DNS fix" in line and init.circles_refusals(get(good), on, "25.0.4")
+
+
+def test_an_experimental_instance_switches_the_front_desk_on_only_deliberately(tmp_path):
+    piece = OPTIONAL["suslik"][EXPERIMENTAL]["services"]
+    for name in DESK_SERVICES:
+        assert piece[name]["profiles"] == ["experimental-circles"] and piece[name]["oom_score_adj"] == 1000, name
+    for name in DESK_JOBS:
+        assert name not in piece                                         # `jobs`: never started by up
+    edge = piece["desk-edge"]
+    assert edge["profiles"] == ["experimental-circles"] and edge["ports"] == ["127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"]
+    assert edge["read_only"] is True and edge["cap_drop"] == ["ALL"] and edge["mem_limit"] == edge["memswap_limit"]
+    # review lows on #131: no program runs from its /tmp, a process cap, and a healthcheck of the page it serves
+    assert edge["tmpfs"] == ["/tmp:size=4m,mode=1777,noexec"] and 0 < edge["pids_limit"] <= 64
+    assert edge["healthcheck"]["test"] == ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/index.html"]
+    assert edge["image"] == SERVICES["public-edge"]["image"] and set(edge["networks"]) == {"desk-public", "public"}
+    # a fixed address in the full /29: public-edge's own, which the overlay switches off
+    edge_ip = edge["networks"]["desk-public"]["ipv4_address"]
+    assert edge_ip == SERVICES["public-edge"]["networks"]["desk-public"]["ipv4_address"] == "${STACK_NET:-10.213.7}.234"
+    assert piece["public-edge"]["profiles"] == ["experimental-off"]
+    text = open(os.path.join(ROOT, "stack", "optional", "suslik", f"{EXPERIMENTAL}.yml"), encoding="utf-8").read()
+    # the cost the overlay and docs/CHANNELS.md state is the sum of the caps of what the profile starts
+    on = [n for n in (*DESK_SERVICES, "desk-edge")]
+    mem = sum(int((piece.get(n) or {}).get("mem_limit", SERVICES.get(n, {}).get("mem_limit", "0m"))[:-1]) for n in on)
+    cpus = sum(float((piece.get(n) or {}).get("cpus", SERVICES.get(n, {}).get("cpus", 0))) for n in on)
+    gb = f"about {round(mem / 1024 * 2) / 2:g} GB"
+    channels = open(os.path.join(ROOT, "docs", "CHANNELS.md"), encoding="utf-8").read()
+    for where in (text, channels):
+        assert gb in " ".join(where.split()) and f"{cpus:g} cores" in " ".join(where.split()), (gb, cpus)
+    # scripts/stack: the experimental-* profiles of COMPOSE_PROFILES, only on an experimental instance
+    own = {k: str(tmp_path / k.lower()) for k in ("DATA_DIR", "STATE_DIR", "OPENCLAW_CONFIG_DIR", "SETUP_STATE_DIR")}
+    exp = {"MODULES": "suslik", "EXPERIMENTAL_OF_DATA_DIR": str(tmp_path / "main"), "EXPERIMENTAL_OF_ASSISTANT_DIR":
+           str(tmp_path / "main-home"), "COMPOSE_PROJECT_NAME": "suslik-exp", "STACK_NET": "10.214.9",
+           "EXPERIMENTAL_GATEWAY_PORT": "18793", **own}
+    rc, out = _stack(tmp_path, exp, "profiles")
+    assert rc == 0 and "experimental-circles" not in out.split()
+    rc, out = _stack(tmp_path, {**exp, "COMPOSE_PROFILES": "experimental-circles,jobs,circles"}, "profiles")
+    assert rc == 0 and "experimental-circles" in out.split() and "jobs" not in out.split()
+    rc, out = _stack(tmp_path, {"MODULES": "suslik", "COMPOSE_PROFILES": "experimental-circles"}, "profiles")
+    assert rc == 0 and "experimental-circles" not in out.split()
+
+
+def test_the_asker_page_is_hash_pinned():
+    import subprocess
+    import sys
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "asker_page.py"), "--check"], capture_output=True,
+                       text=True)
+    assert r.returncode == 0, r.stderr
+    html = open(os.path.join(ROOT, "stack", "public", "asker", "index.html"), encoding="utf-8").read()
+    assert html.count('integrity="sha256-') == 4 and "<script>" not in html and "style=" not in html
+    assert "http" not in html.replace("http-equiv", "")                          # no third-party anything
 
 
 # ── federation (docs/CIRCLES.md §10, §13; module federation) ──────────────────────────────────────────────────────

@@ -29,6 +29,7 @@ What goes where (STATE_DIR defaults to <checkout>/state):
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import os
 import re
@@ -69,11 +70,14 @@ SCOPES: dict[str, list[str]] = {
     "selfadmin": ["TELEGRAM_BOT_TOKEN"],     # to send the owner approval requests itself
     "whatsapp": [],             # every key matching WHATSAPP_KEYS: the run-on-demand importer
     "telegram": ["TG_API_ID", "TG_API_HASH"],   # the backup's own Telegram application
+    # circles: the front desk's own model key, read by desk-llm-proxy alone (the circles design, §13 "Secrets")
+    "desk-llm": ["DESK_LLM_API_KEY"],
 }
 # The services that read each file; `stack-init.py --secrets` names the ones to recreate.
 SCOPE_SERVICES = {"gateway": ["openclaw-gateway"], "graph": ["graphiti-mcp"], "graph-ui": ["graph-ui"],
                   "meetings": ["meeting-sync"], "google": ["google-actions"], "selfadmin": ["selfadmin"],
-                  "whatsapp": [], "telegram": []}          # started per run; nothing to recreate
+                  "whatsapp": [], "telegram": [],          # started per run; nothing to recreate
+                  "desk-llm": ["desk-llm-proxy"]}
 # The Google credentials go to the google-actions sidecar. GATEWAY_GOOGLE_ACTIONS=on (the
 # first host) also hands them to the gateway, where a prompt-injected assistant with shell
 # access could read them; off by default.
@@ -131,12 +135,22 @@ def render_template(text: str, values: dict[str, str], modules: set[str]) -> str
     return re.sub(r"\{\{([A-Z][A-Z0-9_]*)\}\}", sub, text)
 
 
-def public_caddyfile(values: dict[str, str], modules: set[str] = frozenset()) -> str:
+# The asker host as desk-gate takes it (frontdesk/gate.py asker_host_problem): a bare lowercase DNS name of two labels or
+# more, at most 253 characters, its last label starting with a letter, so never an IP literal in any spelling (a
+# passkey's RP ID cannot be one). The edge is built only for a host the gate will serve.
+ASKER_HOST_RE = re.compile(r"(?=.{1,253}\Z)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*"
+                           r"\.[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def public_caddyfile(values: dict[str, str], modules: frozenset = frozenset()) -> str:
     """The public name's proxy config. PUBLIC_EDGE_MODE: full (the Suslik server and /setup/*) or
     setup (only /setup/*; the rest answers 503). SUSLIK_TLS=external: plain HTTP behind a TLS
-    terminator, no certificate requests, and no second name. `modules` (passed by main() only, never by the setup
-    mode): with federation on, /federation/v1/* goes to federation, under FEDERATION_PUBLIC_NAME when the instance
-    has one (a site of its own), else on the main name before the catch-all (docs/CIRCLES.md §13)."""
+    terminator, no certificate requests, and no second name.
+
+    `modules` (passed by this script only; scripts/setup_boot.py's setup-mode proxy passes none): with `circles` on and
+    ASKER_PUBLIC_NAME set, a second site, the asker host (the circles design, §13), with no fallback name. With
+    `federation` on, /federation/v1/* goes to federation, under FEDERATION_PUBLIC_NAME when the instance has one (a
+    site of its own), else on the main name before the catch-all (docs/CIRCLES.md §13)."""
     name, fallback = values["SUSLIK_PUBLIC_NAME"], values.get("SUSLIK_FALLBACK_NAME", "")
     mode = values.get("PUBLIC_EDGE_MODE") or "full"
     if mode not in ("full", "setup"):
@@ -145,6 +159,12 @@ def public_caddyfile(values: dict[str, str], modules: set[str] = frozenset()) ->
         sites = f"http://{name}"
     else:
         sites = f"{name}, {fallback}" if fallback else name
+    asker = (values.get("ASKER_PUBLIC_NAME") or "").strip()      # as desk-gate reads it: nothing normalised
+    on = set()
+    if "circles" in modules and asker and mode == "full":
+        if not ASKER_HOST_RE.fullmatch(asker) or asker == name.lower():
+            raise ValueError(f"ASKER_PUBLIC_NAME must be a bare lowercase host name of its own (got {asker!r})")
+        on.add("circles")
     fed, fed_name = "", values.get("FEDERATION_PUBLIC_NAME", "")
     if "federation" in modules and mode == "full":
         if fed_name and not re.fullmatch(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", fed_name):
@@ -158,9 +178,11 @@ def public_caddyfile(values: dict[str, str], modules: set[str] = frozenset()) ->
         return render_template(f.read(), {"SITE_ADDRESSES": sites, "PUBLIC_EDGE_MODE": mode,
                                           "SUSLIK_TLS": values.get("SUSLIK_TLS", ""),
                                           "EDGE_UPSTREAM": edge_upstream(values.get("STACK_NET", "")),
+                                          "ASKER_SITE": f"http://{asker}" if values.get("SUSLIK_TLS") == "external"
+                                          else asker, "DESK_GATE": "desk-gate:8790",
                                           "FEDERATION": fed, "FEDERATION_SITE": fed_site,
                                           # federation's public listener: its pinned address on desk-public
-                                          "FED_UPSTREAM": f"{net}.237:8460"}, set())
+                                          "FED_UPSTREAM": f"{net}.237:8460"}, on)
 
 
 def edge_upstream(stack_net: str) -> str:
@@ -683,6 +705,179 @@ def make_connector_dirs(state: str, uid: int, gid: int, home: str | None = None)
     return out
 
 
+def proto_constant(name: str) -> str:
+    """A text constant of frontdesk/proto.py, read without importing it: the host has no `cryptography`, and the name is
+    written there once (OPEN_DIR: desk-core's open asks, which the backup leaves out)."""
+    with open(os.path.join(ROOT, "frontdesk", "proto.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == [name] \
+                and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            return node.value.value
+    raise LookupError(f"frontdesk/proto.py has no text constant {name}")
+
+
+OPEN_DIR = proto_constant("OPEN_DIR")
+# the directories on every installation (make_circles_dirs): (path, mode, backed up). Phase 1's: bearer/ is a token
+# the gateway makes again; the rest is the owner's. Phase 5 (§11): keyring/ (the keyring's master key and sealed keys,
+# 700, only it mounts), keyring-sock/<caller>/ (a Unix socket and its token per caller; each caller mounts only its
+# own), sealed/ (contour-seal's store), and the keyring's own key, published key and marks as a reader of the owner's
+# chains. keys/ and marks/ are not backed up, as for the front desk's (CIRCLES_DIRS).
+CIRCLES_BASE_DIRS = (("", 0o755, True), ("core", 0o700, True), ("defs", 0o755, True), ("labels", 0o755, True),
+                     ("bearer", 0o750, False),
+                     ("keyring", 0o700, True), ("keyring-sock", 0o750, True), ("keyring-sock/graph-tools", 0o750, True),
+                     ("keyring-sock/contour-seal", 0o750, True), ("sealed", 0o750, True), ("anchor", 0o755, True),
+                     ("log", 0o755, True), ("pub", 0o755, True), ("pub/keyring", 0o755, True), ("keys", 0o700, False),
+                     ("keys/keyring", 0o700, False), ("marks", 0o755, False), ("marks/keyring", 0o700, False))
+# circles' directories beyond phase 1's, and who writes each (the circles design, §4): (path, mode, backed up). Every
+# one belongs to the installation's user, as the services that write them run as PUID (desk-llm, which writes nothing,
+# runs as nobody with the installation's group and reads only its bearer's directory). Reader-only directories are
+# written by one service each; the rest of the stack mounts them read-only. "Backed up" is §4's column:
+# connectors/platform/circles/connector.json leaves out exactly the ones marked False (tests/test_stack.py pins it).
+CIRCLES_DIRS = (
+    ("anchor", 0o755, True),                             # ./install module login circles
+    ("log", 0o755, True), ("log/approvers", 0o755, True), ("log/askers", 0o755, True), ("log/release", 0o755, True),
+    ("log/changes", 0o755, True), ("log/content", 0o755, True),          # desk-core
+    ("log/names", 0o755, False),                         # desk-core: the names-only snapshot for graph-tools
+    ("desk", 0o700, True),                               # desk-core: circles.db
+    (OPEN_DIR, 0o700, False),                            # desk-core: open asks' clear text (§7.6)
+    ("check-in", 0o700, False), ("check-out", 0o755, False),             # desk-core -> draft-check -> desk-core
+    ("check-in/auto", 0o700, False), ("check-in/flags", 0o700, False),   # desk-core -> the day signer (its binds)
+    ("release", 0o755, False), ("release-head", 0o755, False),           # desk-export (rebuilt)
+    ("desk-export", 0o700, True),                        # desk-export's own state: its sequence counters, kept
+    ("days", 0o755, False), ("days-head", 0o755, False),                 # the day signer (rebuilt)
+    ("day-signer", 0o700, True),                         # the day signer's own state: its auto ledger, kept
+    ("digest", 0o755, False), ("digest/export", 0o755, False), ("digest/horizon", 0o755, False),
+    ("calendar", 0o700, False), ("registry", 0o755, False),              # calendar-horizon; the registry snapshot
+    ("queue", 0o700, False),                             # desk-gate
+    ("llm-proxy", 0o700, False),                         # desk-llm-proxy: hashes of the texts it served, not kept
+    # the genesis (frontdesk/genesis.py, run by suslik-connect as the user): an enrolment's session, the app's bundle
+    # and the app path's first-use pin, all of one enrolment only
+    ("enrol", 0o700, False), ("enrol-in", 0o700, False), ("enrol-app", 0o700, False),
+    ("keys", 0o700, False), ("pub", 0o755, True), ("marks", 0o755, False),
+)
+# One key directory (700) and one public-key directory per component that signs; one mark directory per reader.
+CIRCLES_COMPONENTS = ("desk-core", "desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
+CIRCLES_READERS = ("desk-gate", "desk-export", "day-signer", "desk-llm-proxy", "draft-check")
+# The bearers, keys/<client>-<server>/bearer; the gateway's copy of its own also goes to DATA_DIR/suslik/keys.
+CIRCLES_BEARERS = ("suslik-gateway-desk-core", "desk-gate-desk-core", "desk-core-desk-llm", "desk-llm-desk-llm-proxy",
+                   "desk-gate-desk-egress", "desk-llm-proxy-desk-egress")
+# desk-llm runs as nobody with the installation's group added (stack/compose.yml group_add): its two bearers are 0640
+# in a 0750 directory, readable by the user and that group, never by others. Every other bearer is 0600 in a 0700 one.
+GROUP_READABLE_BEARERS = ("desk-core-desk-llm", "desk-llm-desk-llm-proxy")
+# the gateway's bearer's name before it was suslik-gateway-desk-core (make_desk_dirs removes it)
+RENAMED_BEARER = "gateway-desk-core"
+
+
+def make_desk_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
+    """The front desk's directories, keys and bearers (module circles): made here, for the installation's user, before
+    Docker would make a missing bind source as root; their modes re-applied on every run (the ownership map). A bearer
+    is made once and kept; the gateway's copy follows it."""
+    root = os.path.join(data_dir, "circles")
+    subs = [(d, m) for d, m, _ in CIRCLES_DIRS] + [(f"keys/{c}", 0o700) for c in CIRCLES_COMPONENTS] \
+        + [(f"pub/{c}", 0o755) for c in CIRCLES_COMPONENTS] + [(f"marks/{r}", 0o755) for r in CIRCLES_READERS] \
+        + [(f"keys/{b}", 0o750 if b in GROUP_READABLE_BEARERS else 0o700) for b in CIRCLES_BEARERS]
+    out = []
+    for sub, mode in subs:
+        path = os.path.join(root, sub)
+        os.makedirs(path, mode=mode, exist_ok=True)
+        os.chmod(path, mode)
+        if os.getuid() == 0:
+            os.chown(path, uid, gid)
+        out.append(path)
+    for b in CIRCLES_BEARERS:
+        path = os.path.join(root, "keys", b, "bearer")
+        try:
+            with open(path, encoding="ascii") as f:
+                token = f.read().strip()
+        except (FileNotFoundError, UnicodeDecodeError):
+            token = ""
+        if len(token) < 43:
+            token = pysecrets.token_urlsafe(32)
+            write_private(path, token, mode=0o640 if b in GROUP_READABLE_BEARERS else 0o600)
+        os.chmod(path, 0o640 if b in GROUP_READABLE_BEARERS else 0o600)
+        if os.getuid() == 0:
+            os.chown(path, uid, gid)
+        if b == "suslik-gateway-desk-core":
+            keys = os.path.join(data_dir, "suslik", "keys")
+            os.makedirs(keys, exist_ok=True)
+            write_private(os.path.join(keys, "desk-core.token"), token)
+            if os.getuid() == 0:
+                os.chown(os.path.join(keys, "desk-core.token"), uid, gid)
+    # The gateway's bearer under its name before #140 (keys/gateway-desk-core): the renamed one exists by now and the
+    # gateway's copy follows it, so the old one is a secret nothing reads and nothing rotates, and it goes. A link is
+    # removed as a link, never followed.
+    old = os.path.join(root, "keys", RENAMED_BEARER)
+    if os.path.lexists(old):
+        if os.path.islink(old) or not os.path.isdir(old):
+            os.unlink(old)
+        else:
+            shutil.rmtree(old)
+    return out
+
+
+# The Docker releases whose embedded DNS no longer forwards lookups from `internal: true` networks to the host's
+# resolver (CVE-2024-29018, GHSA-mq39-4gv4-mvpx: fixed in 26.0.0, backported to 25.0.5 and 23.0.11). Below them a
+# compromised front-desk container could send data out in DNS names, so circles refuses to start.
+DOCKER_DNS_FIXED = ((26, 0, 0), (25, 0, 5), (23, 0, 11))
+
+
+def docker_dns_safe(version: str) -> bool:
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    if not m:
+        return False
+    v = tuple(int(x) for x in m.groups())
+    if v >= DOCKER_DNS_FIXED[0]:
+        return True
+    return any(v[:2] == fixed[:2] and v >= fixed for fixed in DOCKER_DNS_FIXED[1:])
+
+
+def circles_refusals(get, modules: set, docker_version: str) -> list[str]:
+    """Why module circles may not run here (the circles design, §13), or []."""
+    if "circles" not in modules:
+        return []
+    out = []
+    if "suslik" not in modules:
+        out.append("circles needs module suslik")
+    if get("STACK_LAYOUT", "legacy") != "hardened":
+        out.append("circles needs the hardened layout (STACK_LAYOUT=hardened)")
+    if get("GATEWAY_GOOGLE_ACTIONS", "off").lower() in ("on", "1", "true", "yes"):
+        out.append("circles refuses GATEWAY_GOOGLE_ACTIONS=on: the assistant would hold the calendar's tokens")
+    if not docker_dns_safe(docker_version):
+        out.append(f"circles needs Docker 26, 25.0.5 or 23.0.11 or newer (CVE-2024-29018); this daemon is "
+                   f"{docker_version or 'unknown'}")
+    return out
+
+
+def docker_server_version(run=subprocess.run) -> str:
+    try:
+        r = run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def circles_on(get, modules) -> bool:
+    """The front desk runs here: module circles, or an experimental instance's deliberate
+    COMPOSE_PROFILES=experimental-circles, which scripts/stack honours only where EXPERIMENTAL_OF_DATA_DIR is set and
+    reads as it does (commas, spaces or both)."""
+    if "circles" in modules:
+        return True
+    profiles = (get("COMPOSE_PROFILES", "") or "").replace(",", " ").split()
+    return bool(get("EXPERIMENTAL_OF_DATA_DIR", "")) and "experimental-circles" in profiles
+
+
+def front_desk(get, modules, docker_version=docker_server_version) -> tuple[list[str], list[str]]:
+    """(why it may not run, the directories made): the circles refusals, then make_desk_dirs, whichever way the front
+    desk came on (circles_on). Off: ([], []), and Docker is not asked."""
+    if not circles_on(get, modules):
+        return [], []
+    refused = circles_refusals(get, set(modules) | {"circles"}, docker_version())
+    if refused:
+        return refused, []
+    return [], make_desk_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
+
+
 def make_circles_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     """`<DATA_DIR>/circles` (docs/CIRCLES.md §4): one writer per directory, made here before Docker makes them as root.
     core/ (700) and defs/ are the gateway's, labels/ the labelling job's, bearer/ holds the token graph-tools's
@@ -690,14 +885,7 @@ def make_circles_dirs(data_dir: str, uid: int, gid: int) -> list[str]:
     them: the gateway and graph-tools mount them whether circles is on or not. As root they are handed to uid:gid."""
     out = []
     root = os.path.join(data_dir, "circles")
-    # phase 5 (§11): keyring/ (the keyring's master key and sealed keys, 700, only it mounts), keyring-sock/<caller>/
-    # (a Unix socket and its token per caller; each caller mounts only its own), sealed/ (contour-seal's store), and the
-    # keyring's own key, published key and marks as a reader of the owner's chains
-    for sub, mode in (("", 0o755), ("core", 0o700), ("defs", 0o755), ("labels", 0o755), ("bearer", 0o750),
-                      ("keyring", 0o700), ("keyring-sock", 0o750), ("keyring-sock/graph-tools", 0o750),
-                      ("keyring-sock/contour-seal", 0o750), ("sealed", 0o750), ("anchor", 0o755), ("log", 0o755),
-                      ("pub", 0o755), ("pub/keyring", 0o755), ("keys", 0o700), ("keys/keyring", 0o700), ("marks", 0o755),
-                      ("marks/keyring", 0o700)):
+    for sub, mode, _ in CIRCLES_BASE_DIRS:
         path = os.path.join(root, sub) if sub else root
         os.makedirs(path, mode=mode, exist_ok=True)
         os.chmod(path, mode)
@@ -988,6 +1176,15 @@ def main(argv: list[str]) -> int:
                         int(get("PUID") or 1000), int(get("PGID") or 1000), home=os.path.join(get("DATA_DIR"), "home"))
     # circles: the gateway's store and definitions, the labelling job's labels, graph-tools's bearer (make_circles_dirs)
     make_circles_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
+    # the front desk (module circles, or an experimental instance's experimental-circles profile): refused where it may
+    # not run, else its directories, keys and bearers
+    refused, made = front_desk(get, modules)
+    if refused:
+        for why in refused:
+            print(f"stack-init: {why}", file=sys.stderr)
+        return 1
+    if made:
+        print(f"circles: {len(made)} front-desk directories and their bearers in place")
     # federation: its MLS directories and its bearers, only with the module on (make_federation_dirs)
     if "federation" in modules:
         make_federation_dirs(get("DATA_DIR"), int(get("PUID") or 1000), int(get("PGID") or 1000))
@@ -1059,7 +1256,9 @@ def main(argv: list[str]) -> int:
         write_private(os.path.join(state, "public", "Caddyfile"), public_caddyfile({
             "SUSLIK_PUBLIC_NAME": get("SUSLIK_PUBLIC_NAME"), "SUSLIK_FALLBACK_NAME": get("SUSLIK_FALLBACK_NAME"),
             "SUSLIK_TLS": get("SUSLIK_TLS", "acme"), "PUBLIC_EDGE_MODE": get("PUBLIC_EDGE_MODE", "full"),
-            "STACK_NET": get("STACK_NET", ""), "FEDERATION_PUBLIC_NAME": get("FEDERATION_PUBLIC_NAME", "")}, modules), 0o644)
+            "STACK_NET": get("STACK_NET", ""), "ASKER_PUBLIC_NAME": get("ASKER_PUBLIC_NAME"),
+            "FEDERATION_PUBLIC_NAME": get("FEDERATION_PUBLIC_NAME", "")},
+            frozenset(modules)), 0o644)
         print("suslik: rendered the public name's proxy config")
 
     if "sync" in modules:

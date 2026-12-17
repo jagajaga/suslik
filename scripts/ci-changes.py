@@ -21,6 +21,7 @@ Prints `key=value` lines for $GITHUB_OUTPUT:
     visual     the setup page's screens the browsers job pictures (setup.yml): "all", or the screens a
                pull request's changes can move, plus the smoke screens (VISUAL_SMOKE); see VISUAL_SCREENS
     install    true/false   the from-scratch install test, quick profile (install.yml)
+    isolation  true/false   the front desk's isolation, live (tests/test_circles_isolation_live.py, test.yml's isolation job)
     federation true/false   the federation/ workspace: clippy and tests, RFC 9420 vectors, two Susliks end to end (federation.yml)
     images     JSON list of build-matrix entries (scripts/pins.py images) to build and scan
 
@@ -68,7 +69,8 @@ under tests/setup-e2e/ (its page job drives
 the page with that harness), and for the server's files the page
 is built with or held to (suslik/assets/look.css and mascot.webp, suslik/src/pair-page.js).
 The harness job runs for tests/setup-e2e/ and what the harness reads: the page's sources (setup/), the release
-assets script and the server's package.json.
+assets script and the server's package.json; and for the asker page's tests (tests/asker-page/), which use its
+Playwright: the page (stack/public/asker/) and the front desk (frontdesk/).
 A pull request's unit tests run on the newest Python only, unless it changes the locked requirements
 (PYTHON_FILES: what resolves differently per interpreter); every push to main runs both. (Both ran on
 every pull request that changed code: twice the unit jobs, for a difference main still catches.) Stdlib only.
@@ -118,7 +120,10 @@ FEDERATION_PREFIXES = ("federation/", "frontdesk/vectors/", ".github/workflows/f
                        "tests/federation-e2e/", "frontdesk/proto.py", "frontdesk/chains.py", "tests/frontdesk_kit.py",
                        "stack/cxegress/proxy.py")
 # What tests/setup-e2e reads besides itself (its unit tests run in test.yml's harness job).
-HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json")
+# The asker page's tests (tests/asker-page) use the harness's Playwright and run in the same job: the page, the gate
+# it talks to (frontdesk/) and the tests themselves.
+HARNESS_PREFIXES = ("tests/setup-e2e/", "setup/", "scripts/release-assets.sh", "suslik/package.json",
+                    "tests/asker-page/", "stack/public/asker/", "frontdesk/")
 # The setup page's screens (setup/e2e/visual.spec.mjs STATES) a pull request pictures, by the file that changed:
 # a page module pictures the screens it draws, a file with no pixels of its own pictures only the smoke screens, and
 # anything else (the look, the layout, the shared UI, the build, the suite itself, a file not listed) every screen.
@@ -207,6 +212,21 @@ def docs_tests(changed: list[str], root: str = None) -> list[str]:
 # A change to any of these rebuilds and rescans every image.
 IMAGE_FILES = {".github/workflows/images.yml", "scripts/ci-scan-gate.py", "scripts/ci-image-scan.sh",
                "scripts/pins.py"}
+# Files outside an image's context that its image job also tests (test.yml, job image, tests/test_public_edge_live.py):
+# the edge's configurations and the live rate-limit test, on the image it has just built; and the asker host's block
+# for an experimental machine's own Caddy, which that job runs `caddy validate` on: scripts/experimental.py renders it
+# and docs/modules/circles.md shows it. The test also renders the edge's Caddyfile with scripts/stack-init.py and takes
+# the stock Caddy from stack/compose.yml; the experimental overlay is what runs the edge as desk-edge.
+IMAGE_ALSO = {"public-edge": ("stack/public/Caddyfile.tmpl", "stack/public/asker-edge.Caddyfile",
+                              "tests/test_public_edge_live.py", "scripts/experimental.py", "docs/modules/circles.md",
+                              "scripts/stack-init.py", "stack/compose.yml",
+                              "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")}
+# What the front desk's live isolation test (test.yml's isolation job) builds its project from: compose's networks and
+# the front desk's services, the overlay's desk-edge, the edge's image and configuration, the front desk's base image
+# and code, the directories stack-init makes for them, and the test itself.
+ISOLATION_PREFIXES = ("frontdesk/", "stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml",
+                      "scripts/stack-init.py", "stack/public-edge/", "stack/public/asker-edge.Caddyfile",
+                      "tests/test_circles_isolation_live.py", "scripts/ci-slot.sh")
 
 
 def area(path: str) -> str:
@@ -271,10 +291,17 @@ MUTANT_TARGETS = {
     "tests/test_extension_mutants.py": ("scripts/", "connectors/", "config/", "suslik/src/", "suslik/connectors/",
                                         "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
                                         "tests/fixtures/instance.env", "tests/extension_guards.py"),
+    # the owner's exception to the shrink-only tables: what test_extension_mutants.py reads, and that file itself
+    "tests/test_extension_shrink_mutants.py": ("scripts/", "connectors/", "config/", "suslik/src/", "suslik/connectors/",
+                                               "graph-tools/graphs_api.py", "stack/", "tests/fixtures/extensions/golden",
+                                               "tests/fixtures/instance.env", "tests/extension_guards.py",
+                                               "tests/test_extension_mutants.py"),
     "tests/test_frontdesk_mutants.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
     "tests/test_frontdesk_release_mutants_*.py": ("frontdesk/", "tests/frontdesk_mutants.py"),
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
+    "tests/test_frontdesk_gate_mutants*.py": ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py",
+                                              "stack/public/asker-edge.Caddyfile", "connectors/"),
     "tests/test_keyring_mutants.py": ("keyring/", "graph-tools/contour_seal.py", "graph-tools/profiles.py"),
     # desk-core's mutants and their parts: the copy of frontdesk/ and what copy_tree puts beside it, and the tests
     # each mutant runs there, taken from tests/
@@ -292,7 +319,7 @@ MUTANT_TARGETS = {
         "tests/test_experimental.py", "tests/test_graphtools_graphs_api.py", "tests/test_graphtools_network.py"),
     # not a harness: every mutant's text, read in place where each harness copies it from
     "tests/test_mutant_anchors.py": ("frontdesk/", "graph-tools/", "keyring/", "stack/cxegress/",
-                                     "scripts/experimental.py"),
+                                     "scripts/experimental.py", "tests/extension_guards.py"),
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier
@@ -378,14 +405,15 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
     if changed is None:
         return {"pythons": PYTHONS, "shards": SHARD_SPECS, "pytests": "", "gateway": True, "meetings": True,
                 "compose": True, "go": True, "setup": True, "harness": True, "site": True, "install": True,
-                "federation": True, "images": [], "visual": "all"}
+                "isolation": True, "federation": True, "images": [], "visual": "all"}
     areas = {area(p) for p in changed}
     ci = any(p in CI_FILES for p in changed)
     built = [p for p in changed if area(p) != "docs"]       # a README in a build context changes no image
     prior = {i["name"]: i for i in (base_images or [])}
     every_image = any(p in IMAGE_FILES for p in changed)
     images = [i for i in head_images
-              if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)]
+              if every_image or prior.get(i["name"]) != i or any(_under(p, i["context"]) for p in built)
+              or any(p in IMAGE_ALSO.get(i["name"], ()) for p in changed)]
     light = bool(areas) and areas <= LIGHT_AREAS and not ci
     pytests = docs_tests([p for p in changed if area(p) == "docs"]) if light and "docs" in areas else []
     if light:      # a fixture of a mutant file can be a doc
@@ -405,6 +433,7 @@ def plan(changed: list[str] | None, head_images: list[dict], base_images: list[d
         "harness": ci or any(p.startswith(HARNESS_PREFIXES) for p in changed),
         "site": ci or "site" in areas,
         "install": bool(images) or any(p.startswith(INSTALL_PREFIXES) for p in built),
+        "isolation": ci or any(p.startswith(ISOLATION_PREFIXES) for p in built),
         "federation": any(p.startswith(FEDERATION_PREFIXES) for p in changed),
         "images": images,
         "visual": visual(changed),
@@ -515,7 +544,8 @@ def main(argv: list[str]) -> int:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, the {len(p['pytests'].split())} test files that read the changed docs |\n")
             else:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, {len(p['shards'])} shards each |\n")
-            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install", "federation"):
+            for key in ("gateway", "meetings", "compose", "go", "setup", "harness", "site", "install", "isolation",
+                        "federation"):
                 f.write(f"| {key} | {'yes' if p[key] else 'no'} |\n")
             f.write(f"| images | {', '.join(i['name'] for i in p['images']) or 'none'} |\n")
             if p["setup"]:

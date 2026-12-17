@@ -12,6 +12,17 @@
 x-off: &off
   profiles: !override ["experimental-off"]
 
+# Circles (phases 2 and 3: the front desk), off unless the instance's own settings switch it on deliberately with
+# COMPOSE_PROFILES=experimental-circles (scripts/stack takes only `experimental-*` profiles from it, and only here).
+# What it costs when on (docs/CHANNELS.md "Circles"): memory caps of about 2 GB in all with no swap (desk-gate 256m,
+# desk-core 512m, desk-llm 192m, desk-llm-proxy 256m, desk-egress 128m, the day signer 512m, desk-edge 64m), CPU caps
+# of 3.75 cores, a few MB of disk in this instance's own DATA_DIR/circles, and model calls on DESK_LLM_API_KEY (one
+# parse per question that allows it; none without the key). Nothing lives in this instance's Memgraph. The
+# run-on-demand jobs (desk-export, draft-check) keep their `jobs` profile: no `up` starts them here either.
+x-circles: &circles
+  profiles: !override ["experimental-circles"]
+  oom_score_adj: 1000
+
 services:
   # The main instance's graph, loaded from its newest snapshot: the snapshot directory is mounted read-only, and
   # this Memgraph writes no durability file at all (no write-ahead log, no periodic snapshot, none on exit), so its
@@ -20,6 +31,13 @@ services:
   # and after a failed one, and nothing backs this instance up. An index keeps a deleted text in its files until it
   # merges them, so they may hold what the pass deleted: never more than the main snapshot beside them holds.
   memgraph:
+    # Every start deletes them first, a restart after a crash or a reboot too (restart: unless-stopped), which
+    # refresh-graph never sees; one it cannot delete starts no Memgraph.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - d=/var/lib/memgraph/text_indices; rm -rf "$$d" && test ! -e "$$d" && exec /usr/lib/memgraph/memgraph "$$@"
+      - memgraph
     command:
       - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-4608}
       - --telemetry-enabled=false
@@ -97,3 +115,61 @@ services:
   connectors-proxy: *off
   public-edge: *off
   setup-status: *off
+
+  desk-gate: *circles
+  desk-core: *circles
+  desk-llm: *circles
+  desk-llm-proxy: *circles
+  desk-egress: *circles
+  day-signer: *circles
+
+  # The asker host's edge, here only: public-edge is off, so the machine's own Caddy terminates TLS for the asker name
+  # and proxies it to this port on the loopback; this serves the static page and forces the headers on /v1/*
+  # (stack/public/asker-edge.Caddyfile). EXPERIMENTAL_ASKER_PORT: the loopback port, set on the machine.
+  desk-edge:
+    build:
+      context: ./stack/public-edge
+      labels:
+        me.jagajaga.suslik.keep: "true"            # stack/compose.yml's x-image-labels: an image prune keeps it
+    image: ${IMAGE_PREFIX:-mybot}/public-edge:${IMAGE_TAG:-latest}
+    profiles: ["experimental-circles"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    user: "${PUID:-1000}:${PGID:-1000}"
+    read_only: true
+    environment:
+      XDG_CONFIG_HOME: /tmp/config
+      XDG_DATA_HOME: /tmp/data
+      # the one hop it believes X-Forwarded-For from: the `public` network's gateway, where Docker's port forward from
+      # the machine's own Caddy arrives (measured; scripts/stack-init.py edge_upstream() is the same address)
+      EDGE_UPSTREAM: ${STACK_NET:-10.213.7}.113/32
+    volumes:
+      - ./stack/public/asker-edge.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./stack/public/asker:/srv/asker:ro
+    tmpfs:
+      - /tmp:size=4m,mode=1777,noexec
+    ports:
+      - "127.0.0.1:${EXPERIMENTAL_ASKER_PORT:-18794}:8080"
+    cap_drop:
+      - ALL
+    mem_limit: 64m
+    memswap_limit: 64m
+    oom_score_adj: 1000
+    cpus: 0.25
+    pids_limit: 64
+    # the static page from its own listener: healthy while desk-gate is down too (the page then says so)
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/index.html"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # desk-public to reach desk-gate; `public` because Docker publishes no port from an internal network alone.
+    # desk-public is a /29: .233 its gateway, .234 public-edge, .235 desk-gate, .236 desk-egress; .237 and .238 are
+    # free. This edge takes public-edge's .234, which is off here, so the two can never both hold it, and a fixed
+    # address never lands on another service's the way Docker's pick of a free one could.
+    networks:
+      desk-public:
+        ipv4_address: ${STACK_NET:-10.213.7}.234
+      public:

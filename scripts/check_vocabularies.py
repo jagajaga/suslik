@@ -58,7 +58,7 @@ MIN_TABLE_LETTERS = 16
 # Allowed by exact (file, symbol): what a reader must know to see it is not a vocabulary.
 ALLOWED: dict[tuple[str, str], str] = {
     ("scripts/check_vocabularies.py", "ALLOWED"): "this allowlist: files, symbols and their reasons",
-    ("scripts/stack-init.py", "make_circles_dirs"): "file-system names: the circles directories and their modes",
+    ("scripts/stack-init.py", "CIRCLES_BASE_DIRS"): "file-system names: the circles directories of every installation (phases 1 and 5), their modes and whether they are backed up",
     ("suslik/src/circles-proxy.js", "EVENT_TITLES"): "interface text: the Inbox title of each desk-core event kind",
     ("suslik/scripts/features.py", "DIRECT_RE"): "the HTTP methods and the two direct origins a feature's direct call may name",
     ("suslik/src/contours.js", "WORDS"): "interface text: the words of the Contours screens, by key",
@@ -533,6 +533,25 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("whatsapp-importer/wa_increments.py", "Merger.__init__.stats"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("whatsapp-importer/wa_increments.py", "Merger._chat"): "field, kind or command ids of this code's own data (not natural-language matching)",
     ("whatsapp-importer/wa_increments.py", "_MEDIA_KINDS"): "field, kind or command ids of this code's own data (not natural-language matching)",
+    ("scripts/stack-init.py", "CIRCLES_COMPONENTS"): "the front desk's component names, each its own key directory (compose service names)",
+    ("scripts/stack-init.py", "CIRCLES_READERS"): "the front desk's component names that keep a mark (compose service names)",
+    ("scripts/stack-init.py", "CIRCLES_BEARERS"): "file-system names: one bearer file per client and server pair (compose service names)",
+    ("frontdesk/gate.py", "Gate.signed_heads"): "the signers' component names and the head directories they write (circles design §4)",
+    ("frontdesk/gate.py", "ERRORS"): "the gate API's error codes and their HTTP statuses (frontdesk/PROTOCOL.md)",
+    ("frontdesk/gate.py", "ROUTES"): "the gate API's routes, their access and handlers: the router (frontdesk/PROTOCOL.md §12)",
+    ("frontdesk/proto.py", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §12)",
+    ("frontdesk/proto.py", "PAGE_KEYS"): "a wire format's field names: the decision page leaf (PROTOCOL.md §3)",
+    ("frontdesk/release_world.py", "World.commit_in_batch.to"): "a wire format's field names: an invented decision's recipient",
+    ("frontdesk/core_fold.py", "_release.w"): "a wire format's field names: the policy.widen body",
+    ("frontdesk/core_ops.py", "CONTENT_FIELDS"): "a wire format's field names: the body fields that name a content row",
+    ("stack/public/asker/lib.js", "BIND_FIELDS"): "field names of the bound answer object (frontdesk/PROTOCOL.md §12)",
+    ("stack/public/asker/lib.js", "GENESIS_COMMITTED"): "field names of the committed genesis (frontdesk/PROTOCOL.md §4), checked against proto.genesis_committed",
+    ("stack/public/asker/lib.js", "RECORD_COMMITTED"): "field names of a committed chain record (frontdesk/PROTOCOL.md §4), checked against chains.committed",
+    ("stack/public/asker/lib.js", "PAGE_KEYS"): "field names of a decision.page leaf (frontdesk/PROTOCOL.md §3, proto.PAGE_KEYS)",
+    ("stack/public/asker/app.js", "fmtDate"): "Intl.DateTimeFormat's own option names and values",
+    ("stack/public/asker/app.js", "PANELS"): "the page's own element ids",
+    ("stack/public/asker/sw.js", "TEXT"): "interface text shown to the user (i18n output): the notice's title and text, generated from frontdesk/core_words.json",
+    ("stack/public/asker/words.js", "WORDS"): "interface text shown to the user (i18n output): the asker page's words",
 }
 
 # Fixtures and expected values of the test suites are inputs, not matchers.

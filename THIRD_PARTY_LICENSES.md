@@ -44,7 +44,7 @@ copyright notices are part of each component (the package's metadata, the module
 |---|---|---|---|---|
 | `authelia/authelia` | 4.39.28 | Apache-2.0 | sign-in service | https://github.com/authelia/authelia |
 | `bridge` | 95e8ce6d567e | none declared | cloned and patched when the sync module's image is built; see docs/modules/sync.md | https://github.com/vrtmrz/livesync-bridge |
-| `caddy` | 2.11.9 | Apache-2.0 | web front and internal proxies | https://github.com/caddyserver/caddy |
+| `caddy` | 2.11.9, 2.11.9-builder | Apache-2.0 | web front and internal proxies | https://github.com/caddyserver/caddy |
 | `coaurora` | 0.2.0 (00ef89a76960) | MIT | the setup page's aurora background, vendored unmodified in `setup/vendor/coaurora/` and inlined into the page | https://github.com/jagajaga/coaurora |
 | `couchdb` | 3.5.3 | Apache-2.0 | database of the sync module | https://github.com/apache/couchdb |
 | `debian` | 12.15-slim | Apache-2.0 | base of the federation image (Debian 12's packages underneath, each under its own licence: /usr/share/doc/*/copyright in the image) | https://github.com/debuerreotype/docker-debian-artifacts |
@@ -115,7 +115,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `annotated-doc` | 0.0.4, 0.0.7 | MIT | embedder, telegram-backup |
 | `annotated-types` | 0.7.0, 0.8.0 | MIT | development, embedder, graph-tools, telegram-backup |
 | `anthropic` | 1.12.1, <1, ==0.84.0 | MIT | graphiti-feeder, graphiti/memgraph, suslik/meetings/server |
-| `anyascii` | 0.3.3, ==0.3.3 | ISC | development, graph-tools, graph-ui, graphiti/memgraph, stack/gateway, stack/scheduler, suslik/meetings/server |
+| `anyascii` | 0.3.3, ==0.3.3 | ISC | development, frontdesk, graph-tools, graph-ui, graphiti/memgraph, stack/gateway, stack/scheduler, suslik/meetings/server |
 | `anyio` | 4.16.0 | MIT | development, embedder, graph-tools, telegram-backup |
 | `attrs` | 26.1.0 | MIT | development, graph-tools |
 | `babel` | 2.19.0, ==2.19.0 | BSD-3-Clause | development, graph-tools, graphiti/memgraph, stack/scheduler |
@@ -123,11 +123,11 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `blessed` | 1.50.0 | MIT | whatsapp-importer |
 | `boolean-py` | 5.0 | BSD-2-Clause | development |
 | `certifi` | 2026.10.18, 2026.11.20 | MPL-2.0 | development, graph-tools, stack/scheduler, whatsapp-importer |
-| `cffi` | 2.1.1 | MIT-0 | development, graph-tools, keyring, stack/scheduler |
+| `cffi` | 2.1.1 | MIT-0 | development, frontdesk, graph-tools, keyring, stack/scheduler |
 | `charset-normalizer` | 3.5.2, 3.5.3 | MIT | stack/scheduler, whatsapp-importer |
 | `click` | 8.4.1, 8.5.0, 8.5.1 | BSD-3-Clause | development, embedder, graph-tools, telegram-backup, whatsapp-importer |
 | `cloudpickle` | 3.1.3 | BSD-3-Clause | embedder |
-| `cryptography` | 51.0.1 | Apache-2.0 OR BSD-3-Clause | development, graph-tools, keyring, stack/scheduler |
+| `cryptography` | 51.0.1 | Apache-2.0 OR BSD-3-Clause | development, frontdesk, graph-tools, keyring, stack/scheduler |
 | `curl-cffi` | 0.17.0 | MIT | stack/scheduler |
 | `editor` | 2.0.1 | MIT | whatsapp-importer |
 | `fastapi` | 0.143.0, 0.165.1 | MIT | suslik/meetings/server, telegram-backup |
@@ -171,7 +171,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `pluggy` | 1.6.0 | MIT | development |
 | `protobuf` | 5.29.6 | BSD-3-Clause | whatsapp-importer |
 | `ptyprocess` | 0.7.0 | ISC | telegram-backup |
-| `pycparser` | 3.11, 3.12 | BSD-3-Clause | development, graph-tools, keyring, stack/scheduler |
+| `pycparser` | 3.11, 3.12 | BSD-3-Clause | development, frontdesk, graph-tools, keyring, stack/scheduler |
 | `pycryptodome` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
 | `pycryptodomex` | 3.24.0 | BSD-2-Clause AND Unlicense | whatsapp-importer |
 | `pydantic` | 2.13.4, 2.14.0, 2.14.4 | MIT | development, embedder, graph-tools, telegram-backup |

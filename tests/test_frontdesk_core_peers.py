@@ -4,6 +4,7 @@ on channel "group", desk-llm-proxy checks the co-signature against the root pinn
 no draft, a decision goes to the peers module and never to desk-gate, and the peer ops' objs. Invented keys only."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 
@@ -283,7 +284,9 @@ def test_the_peers_paths_and_the_backup_plan(kit, tmp_path):
     part = json.load(open(os.path.join(root, "connectors", "platform", "circles", "connector.json")))
     assert part["stores"][0]["at"] == "data:circles" and part["backup"]["stores"] == ["circles"]
     excluded = {e["glob"] for e in part["backup"]["exclude"]}
-    assert {"desk-open", "enrol", "enrol-in", "enrol-app"} == excluded       # peers.db (under desk/) is kept
+    # the whole list: tests/test_backup_plan.py, by the directory table; here, peers.db (under desk/) is kept
+    assert {"desk-open", "enrol", "enrol-in", "enrol-app"} <= excluded
+    assert not any(fnmatch.fnmatch(p, g) for p in ("desk", "desk/peers.db") for g in excluded)
 
 
 def test_peer_revocation_names_the_devices_agreement_key_and_is_never_appended(kit):
