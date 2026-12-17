@@ -1,0 +1,32 @@
+# The merge queue (Mergify; docs/DEVELOPMENT.md, "Merging"). A pull request to main or experimental joins it when it
+# has the label `queue`, is not a draft, and its push passed the fast tier ("fast verdict"). Up to 8 queued pull
+# requests are merged together into a batch branch under mergify/merge-queue/ with a draft pull request, where
+# test.yml always runs the full tier; when the batch's "CI verdict" passes, the batch lands as one merge commit of
+# that very branch (merge-batch: the tree that lands is the tree that was tested, and each pull request shows as
+# merged). A failed batch is split and its halves tested again, so one bad pull request leaves the queue alone.
+# The landing push to main or experimental checks nothing again (scripts/ci-push-base.sh): one full tier per batch.
+# Taking the label off, or pushing to a queued pull request, takes it out of the queue.
+queue_rules:
+  - name: default
+    merge_method: merge-batch
+    queue_branch_prefix: mergify/merge-queue/   # test.yml and scripts/ci-push-base.sh know batches by this prefix
+    batch_size: 8
+    batch_max_wait_time: 3 min          # a lone pull request waits at most this long for others to batch with
+    batch_max_failure_resolution_attempts: 3    # split a failed batch, then its halves, before taking one out
+    # The branches' required check, "CI verdict", is asked of the batch only: a queued pull request has passed the
+    # fast tier, never the full one, on its own head.
+    branch_protection_injection_mode: merge
+    queue_conditions:
+      - base ~= ^(main|experimental)$
+      - label = queue
+      - -draft
+      - check-success = fast verdict
+    merge_conditions:
+      - check-success = CI verdict
+
+merge_queue:
+  max_parallel_checks: 1                # one batch under test at a time: the box runs one full tier per batch
+
+merge_protections_settings:
+  auto_merge_conditions:                # the label is how a pull request joins; no one merges by hand
+    - label = queue

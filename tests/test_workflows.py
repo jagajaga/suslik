@@ -1397,13 +1397,13 @@ def test_a_push_to_a_pull_request_runs_the_fast_tier_and_a_merge_waits_for_the_f
 
     # labels: the event's; now: the pull request's when the step asks (None: the API fails); added: when full-ci was
     # last put on; the push at 12:00:00
-    def tier_of(event, action="", labels=(), now=(), added=""):
+    def tier_of(event, action="", labels=(), now=(), added="", head="topic"):
         if (STUB / "calls").exists():
             (STUB / "calls").unlink()
         env = {**os.environ, "GITHUB_EVENT_NAME": event, "ACTION": action, "PR": "1",
                "HAS_FULL": "true" if "full-ci" in labels else "false", "PUSHED_AT": "2026-12-14T12:00:00Z",
                "STUB_LABELS": " ".join(now or ()), "STUB_FAIL": "1" if now is None else "", "STUB_ADDED": added,
-               "HEAD_REF": "topic", "HEAD_SHA": "new",
+               "HEAD_REF": head, "HEAD_SHA": "new",
                "GITHUB_OUTPUT": os.devnull, "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_REPOSITORY": "o/r",
                "PATH": f"{STUB}:{os.environ['PATH']}"}
         out = subprocess.run(["bash", "-c", tier["run"]], env=env, capture_output=True, text=True, check=True).stdout
@@ -1429,6 +1429,9 @@ def test_a_push_to_a_pull_request_runs_the_fast_tier_and_a_merge_waits_for_the_f
     assert tier_of("pull_request", "labeled", ["full-ci"]) == full
     for event in ("push", "schedule", "workflow_dispatch"):
         assert tier_of(event) == full, event
+    # a merge queue batch (.mergify.yml): the full tier on every event, its "CI verdict" lands the batch
+    for action in ("opened", "synchronize", "reopened"):
+        assert tier_of("pull_request", action, head="mergify/merge-queue/main/1") == full, action
     # a push cancels the runs of the heads before it, in both tiers' groups, and nothing else
     tier_of("pull_request", "synchronize")
     calls = (STUB / "calls").read_text().splitlines()
@@ -1489,3 +1492,26 @@ def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
     mark = steps[names.index("Remember that it passed")]
     assert mark["if"].startswith("success() && steps.passed.outputs.cache-hit != 'true'") and "== 'push'" in mark["if"]
     assert steps[names.index("Keep the mark")]["with"]["key"] == "${{ steps.passed-key.outputs.key }}"
+
+
+def test_the_merge_queue_lands_a_batch_only_on_its_own_full_verdict():
+    """.mergify.yml: a pull request joins by the label `queue` after its fast tier passed; a batch is tested once, by
+    the full tier, on the very branch that lands (merge-batch); the branches' required "CI verdict" is asked of the
+    batch, not of each pull request's head; and test.yml and scripts/ci-push-base.sh know a batch by the same prefix."""
+    with open(os.path.join(ROOT, ".mergify.yml"), encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+    (rule,) = cfg["queue_rules"]
+    assert rule["merge_method"] == "merge-batch"               # lands the tested branch itself, as one merge commit
+    assert rule["branch_protection_injection_mode"] == "merge"  # else a pull request needs a full verdict to queue
+    assert rule["merge_conditions"] == ["check-success = CI verdict"]
+    assert {"label = queue", "-draft", "check-success = fast verdict"} <= set(rule["queue_conditions"])
+    # one batch under test at a time: batches ready together are pushed by Mergify as merge commits no run tested
+    assert cfg["merge_queue"]["max_parallel_checks"] == 1
+    assert cfg["merge_protections_settings"]["auto_merge_conditions"] == ["label = queue"]
+    prefix = rule["queue_branch_prefix"]
+    (tier,) = [s for j, s in _steps(_load("test.yml")) if j == "changes" and s.get("id") == "tier"]
+    assert f'[[ "$HEAD_REF" != {prefix}* ]]' in tier["run"]
+    with open(os.path.join(ROOT, "scripts", "ci-push-base.sh"), encoding="utf-8") as f:
+        assert f"\nQUEUE_PREFIX={prefix} " in f.read()
+    verdict = _load("test.yml")["jobs"]["verdict"]["name"]
+    assert "'CI verdict'" in verdict and "'fast verdict'" in verdict

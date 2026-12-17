@@ -36,7 +36,9 @@ on:
   # when the pull request is marked ready for review or given the label full-ci, and on every push to main and
   # experimental, the nightly run and a manual run. A push to the pull request takes the label off again, so a
   # "CI verdict" is always the full verdict of the head it ran on; a pull request merges on a green "CI verdict"
-  # of its head (gh pr merge --match-head-commit). Any other label starts no run.
+  # of its head (gh pr merge --match-head-commit), or through the merge queue (.mergify.yml): a batch of pull
+  # requests labelled `queue`, tested by the full tier on its own branch, lands on its own "CI verdict". Any other
+  # label starts no run.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
@@ -131,7 +133,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tier=full
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          # A merge queue batch (.mergify.yml) is a pull request from a branch under its queue_branch_prefix: the
+          # full tier always, on every event, as its "CI verdict" is what lands the batch
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && [[ "$HEAD_REF" != mergify/merge-queue/* ]]; then
             case "$ACTION" in
               ready_for_review|labeled) ;;
               synchronize) tier=fast ;;
