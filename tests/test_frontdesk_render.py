@@ -98,6 +98,8 @@ def test_sender_check_vectors(tmp_path):
     """frontdesk/vectors/sender-checks.json replays from its genesis and gives every case's code."""
     d = str(tmp_path)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(SV["genesis_hex"]))
+    for c in P.CHAINS:                                  # as scripts/stack-init.py makes them
+        os.makedirs(os.path.join(d, "log", c))
     for h in SV["records_hex"]:
         rec = P.dcbor_decode(bytes.fromhex(h))
         CH.write_atomic(CH.record_path(d, rec["chain"], rec["seq"]), bytes.fromhex(h))
