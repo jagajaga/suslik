@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import unquote
@@ -51,13 +52,13 @@ class View:
         self._cuts: dict = {}            # note -> (what is withheld, the note's bytes: hashes; what that gave)
 
     def _rels(self, path) -> set:
+        """The note's names in the vault: as it is given, and where it really is. None for a file that is outside."""
         p = str(path)
-        out = set()
-        for root, q in zip(self.roots, (os.path.abspath(p), os.path.realpath(p))):
-            rel = os.path.relpath(q, root)
-            if not rel.startswith(".."):
-                out.add(rel.replace(os.sep, "/"))
-        return out
+        name, real = (os.path.relpath(q, root).replace(os.sep, "/")
+                      for root, q in zip(self.roots, (os.path.abspath(p), os.path.realpath(p))))
+        if real.startswith(".."):
+            return set()
+        return {real} if name.startswith("..") else {name, real}
 
     def note(self, path):
         """None: nothing of the note may be served; else (its text, the numbers of its blank lines)."""
@@ -99,6 +100,12 @@ class View:
         got = self.note(path)
         return got is not None and not got[1]
 
+    def opens(self, path) -> bool:
+        """Whether what a note begins with (its title, a meeting's summary) may be served."""
+        got = self.note(path)
+        first = got and next((i for i, ln in enumerate(got[0].split("\n"), 1) if ln.strip()), None)
+        return bool(first) and first not in got[1]
+
     def read(self, path) -> str:
         """A note's text, its withheld lines blank ("" when none of it may be served). Raises OSError as reading
         does."""
@@ -112,20 +119,19 @@ class View:
         return "\n".join("" if i in blank else ln for i, ln in enumerate(text.split("\n"), 1))
 
     def served(self, matches):
-        """The grep matches (path, line number, text) that may be served."""
-        notes: dict = {}
-        out = []
+        """Those of the grep matches (path, line number, text) that may be served, one by one. Only the note being
+        matched is held: grep gives a note's matches together."""
+        at, note = None, None
         for path, lineno, text in matches:
-            if path not in notes:
+            if path != at:
                 got = self.note(path)
-                notes[path] = got and (got[0].split("\n") if got[1] else None, got[1])
-            if notes[path] is None:
+                at, note = path, got and (got[0].split("\n") if got[1] else None, got[1])
+            if note is None:
                 continue
-            lines, blank = notes[path]
+            lines, blank = note
             if not blank or (lineno not in blank and 0 < lineno <= len(lines)
                              and lines[lineno - 1] == text.removesuffix("\r")):
-                out.append((path, lineno, text))
-        return out
+                yield path, lineno, text
 
 
 def read(path) -> str:
@@ -133,6 +139,14 @@ def read(path) -> str:
     if VIEW is not None:
         return VIEW.read(path)
     return Path(path).read_text(encoding="utf-8", errors="replace")
+
+
+def head(path, n: int) -> str:
+    """The first `n` characters of `read`."""
+    if VIEW is not None:
+        return VIEW.read(path)[:n]
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read(n)
 
 
 def epoch():
@@ -155,7 +169,7 @@ def per_file() -> list[str]:
 def served(matches):
     """grep's matches (path, line number, text) that may be served here (VIEW), at most _PER_FILE_CAP of a note."""
     if VIEW is None:
-        return matches
+        return list(matches)
     n: dict = {}
     out = []
     for m in VIEW.served(matches):
@@ -163,6 +177,29 @@ def served(matches):
         if n[m[0]] <= _PER_FILE_CAP:
             out.append(m)
     return out
+
+
+def grep_served(cmd: list[str], timeout: float) -> tuple[list[tuple[str, int, str]], int]:
+    """(the matches of a `grep -nZ` that may be served here, its exit status: negative when it ran out of time). Its
+    output is read as it comes: without grep's own limit (`per_file`) a common word matches most of a large vault."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    timer = threading.Timer(timeout, p.kill)
+    timer.start()
+
+    def matches():
+        for raw in p.stdout:                                   # "PATH\0LINENO:TEXT"
+            path, sep, rest = raw.decode("utf-8", errors="replace").removesuffix("\n").partition("\0")
+            lineno, sep2, text = rest.partition(":")
+            if sep and sep2 and lineno.isdigit():
+                yield path, int(lineno), text
+    try:
+        out = served(matches())
+        return out, p.wait()
+    finally:
+        timer.cancel()
+        p.kill()                                               # nothing, unless reading it failed
+        p.stdout.close()
+        p.wait()
 
 
 _ISO_DATE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
@@ -181,17 +218,10 @@ def _grep_matches(base: Path, terms: list[str], timeout: int) -> list[tuple[str,
             cmd += ["-e", t]
         cmd.append(str(base))
         try:
-            proc = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
-            if proc.returncode in (0, 1):  # 0 = matches, 1 = none; >1 = error → fall back
-                out: list[tuple[str, int, str]] = []
-                for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
-                    path, sep, rest = line.partition("\0")  # grep -nZ: "PATH\0LINENO:TEXT"
-                    lineno, sep2, text = rest.partition(":")
-                    if not (sep and sep2 and lineno.isdigit()):
-                        continue
-                    out.append((path, int(lineno), text))
-                return served(out)
-        except (subprocess.TimeoutExpired, OSError):
+            out, rc = grep_served(cmd, timeout)
+            if rc in (0, 1):  # 0 = matches, 1 = none; >1 = error, <0 = out of time → fall back
+                return out
+        except OSError:
             pass
     return _python_matches(base, terms, timeout)
 

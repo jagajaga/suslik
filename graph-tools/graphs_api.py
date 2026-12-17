@@ -38,6 +38,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import evidence as _ev
 import network as _nw
+import vault_search as _vs
 
 MAX_NODES = 80
 DEFAULT_NODES = 60
@@ -348,12 +349,16 @@ class TelegramTitles:
         self.root = os.path.join(vault_dir, "Telegram") if vault_dir else ""
         self.titles: dict[str, str] = {}
         self.at = 0.0
+        self.epoch = ""
         self.lock = threading.Lock()
 
     def get(self, chat_id: str) -> str | None:
         with self.lock:
-            if time.monotonic() - self.at > self.TTL or not self.at:
-                self.titles = self._read()
+            epoch = _vs.epoch()
+            if epoch is None:                   # what a read-only copy withholds cannot be told: no title
+                return None
+            if time.monotonic() - self.at > self.TTL or not self.at or epoch != self.epoch:
+                self.titles, self.epoch = self._read(), epoch
                 self.at = time.monotonic()
             return self.titles.get(str(chat_id))
 
@@ -370,8 +375,7 @@ class TelegramTitles:
             # one note per chat, or one per year ("Name (2019).md"): the first that says which chat it is
             for f in sorted(files, key=lambda f: (f != slug + ".md", f))[:4]:
                 try:
-                    with open(os.path.join(d, f), encoding="utf-8") as fh:
-                        head = fh.read(2000)
+                    head = _vs.head(os.path.join(d, f), 2000)
                 except OSError:
                     continue
                 cid = re.search(r"^chat_id:\s*(-?\d+)\s*$", head, re.M)
@@ -406,6 +410,7 @@ class TelegramSenders:
         self._CHANNEL = re.compile(r"^> " + re.escape(app) + r" · channel\b", re.M)
         self.files: dict[str, tuple[float, str | None, set]] = {}   # path -> (mtime, chat id, senders)
         self.titles: dict[str, str] = {}                              # chat id -> the note's title
+        self.epoch = ""                                               # what the vault withheld when they were read
         self.lock = threading.Lock()
 
     def all(self) -> dict[str, set]:
@@ -420,6 +425,11 @@ class TelegramSenders:
         if not self.root or not os.path.isdir(self.root):
             return out
         with self.lock:
+            epoch = _vs.epoch()
+            if epoch is None or epoch != self.epoch:
+                self.files, self.titles, self.epoch = {}, {}, epoch
+            if epoch is None:                   # what a read-only copy withholds cannot be told: none
+                return out
             seen = set()
             for dirpath, _, files in os.walk(self.root):
                 for f in files:
@@ -452,14 +462,13 @@ class TelegramSenders:
     def _read(self, path: str):
         none = (None, None, set(), set(), {})
         try:
-            with open(path, encoding="utf-8") as fh:
-                head = fh.read(1500)
-                cid = re.search(r"^chat_id:\s*(-?[\w-]+)\s*$", head, re.M)
-                kind = ("group" if self._HEAD.search(head) else "private" if self._PRIVATE.search(head)
-                        else "channel" if self._CHANNEL.search(head) else None)
-                if not cid or not kind:
-                    return none
-                text = head + fh.read()
+            head = _vs.head(path, 1500)
+            cid = re.search(r"^chat_id:\s*(-?[\w-]+)\s*$", head, re.M)
+            kind = ("group" if self._HEAD.search(head) else "private" if self._PRIVATE.search(head)
+                    else "channel" if self._CHANNEL.search(head) else None)
+            if not cid or not kind:
+                return none
+            text = _vs.read(path)
         except OSError:
             return none
         alias = re.search(r'^aliases:\s*\["([^"]+)"', head, re.M)
@@ -499,11 +508,15 @@ class MailThreads:
         self.root = os.path.join(vault_dir, "Gmail")
         self.at = 0.0
         self.share: dict[str, float] = {}
+        self.epoch = ""
         self.lock = threading.Lock()
 
     def pairs(self) -> dict[str, float]:
         with self.lock:
-            if self.at and time.monotonic() - self.at < self.TTL:
+            epoch = _vs.epoch()
+            if epoch is None:                   # what a read-only copy withholds cannot be told: none
+                return {}
+            if self.at and time.monotonic() - self.at < self.TTL and epoch == self.epoch:
                 return self.share
             people: dict[str, set] = defaultdict(set)
             tied: dict[str, set] = defaultdict(set)
@@ -512,8 +525,7 @@ class MailThreads:
                     if not f.endswith(".md"):
                         continue
                     try:
-                        with open(os.path.join(dirpath, f), encoding="utf-8", errors="replace") as fh:
-                            m = self._EMAILS.search(fh.read(3000))
+                        m = self._EMAILS.search(_vs.head(os.path.join(dirpath, f), 3000))
                     except OSError:
                         continue
                     if not m:
@@ -528,7 +540,7 @@ class MailThreads:
                         ordered = sorted(es)
                         tied[d] |= {(a, b) for i, a in enumerate(ordered) for b in ordered[i + 1:]}
             self.share = {d: len(tied[d]) / (len(ps) * (len(ps) - 1) // 2) for d, ps in people.items() if len(ps) >= 2}
-            self.at = time.monotonic()
+            self.at, self.epoch = time.monotonic(), epoch
             return self.share
 
 
@@ -1455,8 +1467,7 @@ class Graphs:
                     if not f.endswith(".md"):
                         continue
                     try:
-                        with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
-                            text = fh.read(6000)
+                        text = _vs.head(os.path.join(dirpath, f), 6000)
                     except OSError:
                         continue
                     fm = re.match(r"\A---\n(.*?)\n---\n", text, re.S)

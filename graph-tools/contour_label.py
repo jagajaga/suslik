@@ -586,7 +586,7 @@ class Job:
         if self.vault is None or not self.vault.is_dir():
             return {"notes": None}
         seen = []
-        for rel in R.vault_files(self.vault):
+        for rel in R.own_files(self.vault):
             try:
                 st = os.stat(self.vault / rel)
             except OSError:
@@ -660,7 +660,7 @@ class Job:
             return
         known = {p: (m, n, u) for p, m, n, u in self.work.db.execute("SELECT path, mtime_ns, size, units FROM note")}
         notes = set()
-        for rel in R.vault_files(self.vault):
+        for rel in R.own_files(self.vault):
             try:
                 st = os.stat(self.vault / rel)
             except OSError:

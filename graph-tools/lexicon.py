@@ -34,6 +34,8 @@ from array import array
 from collections import defaultdict
 from pathlib import Path
 
+import vault_search as _vs
+
 WORD = re.compile(r"[^\W\d_][\w'’\-]*")
 _HEADER = re.compile(r"^\*\*\d{4}-\d\d-\d\d[^*]*\*\*\s*$")      # a vault chat note's message header
 _SENTENCE_END = re.compile(r"[.!?…:;\n]\s*$")
@@ -104,6 +106,7 @@ class CorpusStats:
         self.cap: dict[str, tuple[int, int]] = {}         # word -> (capitalised, lower) mid-sentence
         self.words: list[str] = []                         # sorted vocabulary (stem lookups)
         self.built = 0.0
+        self.epoch = None                                  # what the vault withheld when they were counted
         self._lock = threading.Lock()
         self._building = False
 
@@ -121,13 +124,13 @@ class CorpusStats:
         return out
 
     def build(self) -> None:
+        epoch = _vs.epoch()
         df: dict[str, int] = defaultdict(int)
         cap: dict[str, list[int]] = defaultdict(lambda: [0, 0])
         n = 0
         for f in self._files():
             try:
-                with open(f, encoding="utf-8", errors="replace") as fh:
-                    text = fh.read(self.MAX_CHARS)
+                text = _vs.head(f, self.MAX_CHARS)
             except OSError:
                 continue
             if text.startswith("---"):
@@ -155,11 +158,11 @@ class CorpusStats:
             self.df = dict(df)
             self.cap = {w: (c[0], c[1]) for w, c in cap.items()}
             self.words = sorted(self.df)
-            self.built = time.monotonic()
+            self.built, self.epoch = time.monotonic(), epoch
 
     def ensure(self, wait: float = 0.0) -> bool:
         """Start a (re)build when there is none or it is old; wait up to `wait` seconds for the first."""
-        stale = not self.built or time.monotonic() - self.built > self.REFRESH
+        stale = not self.built or time.monotonic() - self.built > self.REFRESH or self.epoch != _vs.epoch()
         if stale and not self._building:
             self._building = True
 

@@ -156,9 +156,10 @@ def unit_record(path: str, u) -> dict:
 
 
 def find_texts(vault: str, shas: set) -> dict | None:
-    """{hash of a unit's text: its records, one per note} of `shas` in the vault; None when a note cannot be read."""
+    """{hash of a unit's text: its records, one per note} of `shas` in the vault; None when a note cannot be read. A
+    link that leads to no note of the vault is none (nothing serves what it names)."""
     out: dict = {}
-    for path in R.vault_files(vault):
+    for path in R.own_files(vault):
         units = note_units(vault, path)
         if units is None:
             return None
@@ -299,8 +300,9 @@ class Sealer:
         """The sealed units to drop: their text is not in their note any more, and the labeller has labelled every unit
         the note holds now (until then a read-only copy withholds the whole note, rawindex.Withheld). Where the text is
         in another note now, it is sealed there first, under the same contours (added to `texts` and `contours`): a
-        locked text stays locked wherever it goes. Of a note that is gone, only such a moved text is dropped. Nothing
-        is while it cannot be told (no vault, a note that cannot be read)."""
+        locked text stays locked wherever it goes; if those contours are not separate any more, the labeller must have
+        labelled it there. Of a note that is gone or empty (it may be being written), only such a moved text is
+        dropped. Nothing is while it cannot be told (no vault, a note that cannot be read)."""
         if not self.vault or not os.path.isdir(self.vault):
             return []
         away, notes = {}, {}
@@ -309,7 +311,7 @@ class Sealer:
                 continue
             path = key.rpartition("#")[0]
             if path not in notes:
-                notes[path] = note_units(self.vault, path)
+                notes[path] = note_units(self.vault, path) or None
             units = notes[path]
             if units is not None:
                 if any(R.text_sha(u.text) == r["sha256"] for u in units):
@@ -328,9 +330,12 @@ class Sealer:
             cs = frozenset(filter(None, (defs.resolve(c) for c in r["contours"]))) & separate
             if not places and notes[key.rpartition("#")[0]] is None:
                 continue                        # the note is gone, or not readable now: it may come back
-            if places and not cs:
-                continue                        # its contours are not separate any more: left as it is
-            for rec in places:
+            if any(f"{rec['path']}#{rec['text_sha']}" == key for rec in places):
+                continue                        # its note could not be read a moment ago: it is still there
+            if not cs and not all((row := rows.get(("unit", rec["key"]))) is not None
+                                  and row.sha256 == C.sha256(rec["text"]) for rec in places):
+                continue                        # nothing to seal it under, and nobody has judged it where it is now
+            for rec in places if cs else ():
                 to = f"{rec['path']}#{rec['text_sha']}"
                 texts.setdefault(to, rec)
                 contours[to] = contours.get(to, frozenset()) | cs

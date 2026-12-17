@@ -91,8 +91,9 @@ def test_a_unit_knows_its_number_and_every_place_its_text_comes_from():
     assert [(u.n, u.day) for u in us] == [(0, "2026-03-01"), (1, "2026-03-02"), (R.TOP, "")]
     assert R.units(CHAT_PATH, CHAT) == [(u.day, u.body) for u in us[:2]]     # the index leaves out what is before them
     for u in us:                                      # its text, after its header line, is exactly those places
-        assert "".join(CHAT[a:b] for a, b in u.at) == u.text == u.body.partition("\n")[2]
-    assert us[2].text.startswith("---\nchat_id: 7") and us[2].text.endswith("3 messages")
+        here = "".join(CHAT[a:b] for a, b in u.at)
+        assert (here.replace("· 3 messages", "·  messages") if u.n == R.TOP else here) == u.text == u.body.partition("\n")[2]
+    assert us[2].text.startswith("---\nchat_id: 7")
     assert len(us[0].at) == 2                         # one day in two places
     lines = CHAT.split("\n")
     assert {lines[i - 1] for i in R.lines_of(CHAT, us[1].at)} == {
@@ -105,6 +106,17 @@ def test_a_long_day_is_cut_in_pieces_each_with_its_places():
     assert len(us) > 1 and [u.n for u in us] == list(range(len(us)))
     for u in us:
         assert "".join(msgs[a:b] for a, b in u.at) == u.body.partition("\n")[2]
+
+
+def test_a_logs_own_count_of_its_messages_is_no_part_of_its_text():
+    """Every import changes it: what the log says before its first message would be new text each time, and a chat where
+    that is sealed would be withheld whole until it is labelled again."""
+    for line in ("> Telegram · private · {} messages · oldest first", "> Gmail · lumen · {} conversations"):
+        was, now = (R.note_units(CHAT_PATH, CHAT.replace("> Telegram · private · 3 messages", line.format(n)))[-1]
+                    for n in (3, 41))
+        assert was.n == R.TOP and was.text == now.text and was.at != now.at
+    other = R.note_units(CHAT_PATH, CHAT.replace("# Ada Sample", "# Ada Sample · 7 lanes"))[-1]
+    assert "7 lanes" in other.text and "chat_id: 7" in other.text            # nothing else that is a number
 
 
 MAIL_PATH = "Gmail/lumen/Cleo Vance/Cleo Vance (2026).md"
@@ -308,33 +320,151 @@ def test_the_view_serves_a_grep_match_only_on_an_open_line_the_note_still_holds(
     locked = "The vexlorn scan results came back, call me."
     opened = "Shall we take the brindle ferry on Saturday?"
     p = str(notes / CHAT_PATH)
-    assert view.served([(p, at[locked], locked), (p, at[opened], opened)]) == [(p, at[opened], opened)]
-    assert view.served([(p, at[opened], opened + "\r")]) == [(p, at[opened], opened + "\r")]
-    assert view.served([(p, at[opened], "a line the note no longer holds there")]) == []
+    assert list(view.served([(p, at[locked], locked), (p, at[opened], opened)])) == [(p, at[opened], opened)]
+    assert list(view.served([(p, at[opened], opened + "\r")])) == [(p, at[opened], opened + "\r")]
+    assert list(view.served([(p, at[opened], "a line the note no longer holds there")])) == []
     other = write(notes, "Notes/plain.md", "vexlorn is only a word here\n")
-    assert view.served([(str(other), 1, "vexlorn is only a word here")]) == [(str(other), 1, "vexlorn is only a word here")]
+    assert list(view.served([(str(other), 1, "vexlorn is only a word here")])) == [(str(other), 1, "vexlorn is only a word here")]
 
 
 def test_the_view_serves_nothing_of_a_note_when_it_cannot_tell(notes, view):
     p = notes / CHAT_PATH
     opened = "Shall we take the brindle ferry on Saturday?"
     view.store.down = True
-    assert VS.read(p) == "" and view.served([(str(p), 8, opened)]) == []
+    assert VS.read(p) == "" and list(view.served([(str(p), 8, opened)])) == []
     view.store.down = False
     p.write_bytes(CHAT.replace("\n\n", "\r\n\n", 1).encode())         # its units hold the same texts
     assert "brindle" in VS.read(p)
     p.write_bytes(CHAT.replace("> Telegram", "> \rTelegram").encode())   # grep would count its lines otherwise
-    assert VS.read(p) == "" and view.served([(str(p), 8, opened)]) == []
+    assert VS.read(p) == "" and list(view.served([(str(p), 8, opened)])) == []
     p.write_text(CHAT, encoding="utf-8")
     link = notes / "Telegram" / "Ada Sample" / "copy.md"
     link.symlink_to(p)                                            # the same note under a second name
     assert "vexlorn" not in VS.read(link) and "brindle" in VS.read(link)
 
 
+def test_a_broad_search_holds_only_what_it_may_serve(notes, view, monkeypatch):
+    """On a copy grep has no limit of its own on a note's matches: they are read one by one, and a note's kept up to
+    the cap."""
+    write(notes, "Notes/long.md", "The ferry again.\n" * 5000)
+    held = []
+    real = VS.View.served
+
+    def served(self, matches):
+        assert not isinstance(matches, (list, tuple))
+        for m in real(self, matches):
+            held.append(m)
+            yield m
+    monkeypatch.setattr(VS.View, "served", served)
+    for got in (VS._grep_matches(notes, ["ferry"], 20), ask._grep(notes, ["ferry"])):
+        assert sum(p.endswith("long.md") for p, _, _ in got) == VS._PER_FILE_CAP
+    assert len(held) > 10000
+
+
+def test_a_grep_out_of_time_gives_nothing(notes):
+    out, rc = VS.grep_served(["sh", "-c", "printf 'a.md\\0001:x\\n'; exec sleep 30"], 0.3)
+    assert rc < 0 and out == [("a.md", 1, "x")]             # a part of the matches, and that it is a part
+    assert VS.grep_served(["sh", "-c", "exit 2"], 5) == ([], 2)
+
+
+def test_a_link_out_of_the_vault_is_not_labelled_indexed_or_served_on_a_copy(tmp_path, notes, view):
+    """contour-seal reads no such note, so it could never be locked away."""
+    out = tmp_path / "outside.md"
+    out.write_text("The zephyr ledger.\n", encoding="utf-8")
+    links = [notes / "Notes" / n for n in ("out.md", "dangling.md")]
+    links[0].parent.mkdir()
+    links[0].symlink_to(out)
+    links[1].symlink_to(notes / "Notes" / "nowhere.md")
+    inside = notes / "Notes" / "inside.md"
+    inside.symlink_to(notes / DIARY_PATH)
+    assert VS.read(links[0]) == "" and "zephyr" not in VS.search(str(notes), ["zephyr"])
+    assert set(R.own_files(notes)) == {CHAT_PATH, DIARY_PATH, "Notes/inside.md"}
+    ix = index(tmp_path, notes, lambda: R.Withheld({}))
+    assert ix.update()["done"] and not bodies(ix, "zephyr")
+    assert set(contour_seal.find_texts(str(notes), {R.text_sha("x")})) == set()
+
+
+def test_a_file_name_that_is_not_utf8_is_left_out_everywhere(tmp_path, notes, view):
+    name = os.fsencode(notes / "Diary") + b"/caf\xe9.md"
+    with open(name, "wb") as f:
+        f.write(b"The zephyr ledger.\n")
+    assert set(R.vault_files(notes)) == {CHAT_PATH, DIARY_PATH}
+    assert VS.read(os.fsdecode(name)) == ""
+    write_defs(tmp_path, {"telegram": [], "notes": []})
+    label_job(tmp_path, notes).run()
+    assert {k.rpartition("#")[0] for _, k in published(tmp_path)} == {DIARY_PATH}
+
+
+GROUP_PATH = "Telegram/support/support.md"
+GROUP = """---
+tags: [telegram]
+aliases: ["Vexlorn support group"]
+chat_id: -42
+---
+
+# Vexlorn support group
+
+> Telegram · group · 2 messages · oldest first
+
+**2026-03-01 10:00 · Ada Sample**
+Welcome all.
+
+**2026-03-02 09:00 · Cleo Vance**
+Thank you.
+"""
+
+
+def test_the_graphs_readers_of_the_vault_go_through_the_view(notes, view):
+    """/graphs names a group by its note, says who wrote there, how close a mail domain's people are, and which
+    recording a meeting is: none of it from a locked unit, and not from before a seal either."""
+    import graphs_api as G
+    write(notes, GROUP_PATH, GROUP)
+    write(notes, "Gmail/lumen/group/t.md",
+          "---\nparticipant_emails: [ada@vexlorn.example, cleo@vexlorn.example]\n---\n\n# Plans\n\n**2026-03-01 10:00 · Ada**\nHi.\n")
+    meet = "Real Meetings/2026-03-01/10-00 Plans.md"
+    write(notes, meet, "---\nmeeting_id: m1\ndate: 2026-03-01\ntime: 10:00\n---\n# Vexlorn plans\n\nAll of it.\n")
+    titles, senders, mail = G.TelegramTitles(str(notes)), G.TelegramSenders(str(notes)), G.MailThreads(str(notes))
+    graphs = G.Graphs.__new__(G.Graphs)
+    graphs.vault_dir, graphs._meeting_ids = str(notes), None
+    view.store.w = R.Withheld({}, "none")
+    assert titles.get("42") == "Vexlorn support group"
+    assert senders.all() == {"42": {"Ada Sample", "Cleo Vance"}} and senders.titles == {"42": "Vexlorn support group"}
+    assert mail.pairs() == {"vexlorn.example": 1.0}
+    assert graphs.meeting_ids() == {("2026-03-01", "10:00"): [("Vexlorn plans", "m1")]}
+    view.store.w = R.Withheld(withheld_of(notes, f"{GROUP_PATH}#1").notes, "a day of it")
+    assert titles.get("42") == "Vexlorn support group" and senders.all() == {"42": {"Ada Sample"}}
+    view.store.w = R.Withheld(withheld_of(notes, f"{GROUP_PATH}#-1", "Gmail/lumen/group/t.md#-1", f"{meet}#0").notes, "tops")
+    assert titles.get("42") is None
+    assert senders.all() == {} and senders.titles == {}
+    assert mail.pairs() == {}
+    graphs._meeting_ids = None                        # as Graphs._cached drops it at a copy's new pass
+    assert graphs.meeting_ids() == {}
+    view.store.down = True
+    assert titles.get("42") is None and senders.chats() == {} and mail.pairs() == {}
+
+
+def test_the_words_the_notes_use_are_counted_through_the_view(notes, view):
+    import lexicon
+    view.store.w = R.Withheld({}, "none")
+    cs = lexicon.CorpusStats(notes)
+    cs.build()
+    assert "vexlorn" in cs.df and "brindle" in cs.df
+    view.store.w = locked_chat(notes)
+    assert cs.ensure() and _until(lambda: "vexlorn" not in cs.df)        # counted again after a seal
+    assert "brindle" in cs.df
+
+
+def _until(cond, seconds=10):
+    end = time.monotonic() + seconds
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.02)
+    return cond()
+
+
 def test_the_view_serves_nothing_the_labeller_never_reads(notes, view, tmp_path):
     for rel in (".trash/old.md", "_trash/old.md", ".obsidian/x.md", "Gmail/_filtered/ad.md", "Notes/scan.txt"):
         p = write(notes, rel, "A quarry line nobody labelled.\n")
-        assert VS.read(p) == "" and view.served([(str(p), 1, "A quarry line nobody labelled.")]) == [], rel
+        assert VS.read(p) == "" and list(view.served([(str(p), 1, "A quarry line nobody labelled.")])) == [], rel
     assert "nobody labelled" not in VS.search(str(notes), ["quarry"])
     out = tmp_path / "outside.md"
     out.write_text("not in the vault\n")
@@ -440,10 +570,15 @@ def test_the_meetings_read_before_a_seal_are_read_again_after_it(vault, monkeypa
     assert mi.load() == []
 
 
-def test_a_meeting_with_nothing_open_is_not_listed_by_its_files_name(vault, monkeypatch):
+@pytest.mark.parametrize("transcript", [False, True])
+def test_a_meeting_whose_title_is_locked_is_not_listed_by_its_files_name(vault, monkeypatch, transcript):
+    """Nor when the rest of it, a long transcript, is open."""
     rel = "Real Meetings/2026-10-08/13-01 Lantern Foundation plans — Ian.md"
+    if transcript:
+        write(vault, rel, R.read_note(vault / rel) + "\n" + "And so on about the weather.\n\n" * 300)
     us = R.note_units(rel, R.read_note(vault / rel))
-    w = withheld_of(vault, *(f"{rel}#{u.n}" for u in us))
+    assert (len(us) > 1) is transcript
+    w = withheld_of(vault, f"{rel}#0")
     mi = ask.MeetingIndex(vault)
     assert any(m.path == rel for m in mi.load())
     monkeypatch.setattr(VS, "VIEW", VS.View(str(vault), lambda: w))
@@ -723,8 +858,7 @@ def sealer(setup, notes):  # noqa: F811
     s.run()
     s.cdir = cdir
     s.units = lambda: {k[1]: r["contours"] for k, r in S.Reader(os.path.join(cdir, "sealed")).rows().items() if k[0] == "unit"}
-    assert s.units() == {stored_key(CHAT_PATH, 1, CHAT): [H]}
-    return s
+    return s                                          # the chat's second day is sealed (test_contour_seal_seals_…)
 
 
 def test_a_sealed_unit_whose_text_is_gone_is_released_once_its_whole_note_is_labelled(sealer, setup, notes):  # noqa: F811
@@ -749,7 +883,7 @@ def test_sealing_a_new_unit_keeps_the_seal_of_the_one_that_had_its_number(sealer
     assert "vexlorn" in unit(CHAT_PATH, 2, grown).text
     _unit_label(sealer.cdir, f"{CHAT_PATH}#0", unit(CHAT_PATH, 0, grown).body, W)
     _unit_label(sealer.cdir, f"{CHAT_PATH}#1", unit(CHAT_PATH, 1, grown).body, H)
-    assert sealer.run()["sealed"] == 1
+    sealer.run()
     assert set(sealer.units()) == {stored_key(CHAT_PATH, 1, grown), stored_key(CHAT_PATH, 2, grown)}
     w = SC.Gate(os.path.join(sealer.cdir, "sealed"), None).units()
     assert "vexlorn" not in VS.View(str(notes), lambda: w).read(notes / CHAT_PATH)
@@ -782,6 +916,57 @@ def test_a_note_that_is_gone_keeps_its_sealed_units_unless_their_text_is_elsewhe
     to = "Telegram/Ada Renamed/Ada Renamed.md"
     write(notes, to, CHAT)
     assert sealer.run()["released"] == 1 and set(sealer.units()) == {stored_key(to, 1, CHAT)}
+
+
+def test_a_note_that_could_not_be_read_for_a_moment_keeps_its_sealed_units(sealer, notes, monkeypatch):
+    """A sync that deletes a note and makes it again while the pass runs: the text is found where it always was."""
+    real, calls = contour_seal.note_units, []
+
+    def units(v, p):
+        calls.append(p)
+        return None if p == CHAT_PATH and calls.count(p) <= 2 else real(v, p)
+    was = sealer.units()
+    monkeypatch.setattr(contour_seal, "note_units", units)
+    assert sealer.run()["released"] == 0 and calls.count(CHAT_PATH) > 2
+    assert sealer.units() == was == {stored_key(CHAT_PATH, 1, CHAT): was[stored_key(CHAT_PATH, 1, CHAT)]}
+
+
+def test_an_emptied_note_keeps_its_sealed_units(sealer, notes):
+    """It may be being written: the text comes back a moment later."""
+    was = sealer.units()
+    write(notes, CHAT_PATH, "")
+    assert sealer.run()["released"] == 0 and sealer.units() == was != {}
+
+
+def test_a_link_to_nothing_does_not_keep_a_sealed_unit_for_good(sealer, notes):
+    from test_contour_seal import W
+    (notes / "Notes").mkdir()
+    (notes / "Notes" / "dangling.md").symlink_to(notes / "Notes" / "nowhere.md")
+    changed = CHAT.replace("The vexlorn scan results came back, call me.", "Lunch on the pier?")
+    write(notes, CHAT_PATH, changed)
+    _label_note(sealer.cdir, CHAT_PATH, changed, {0: W, 1: W, R.TOP: W})
+    assert sealer.run()["released"] == 1 and sealer.units() == {}
+
+
+def test_a_moved_text_whose_contour_is_not_separate_any_more_is_let_go_once_it_is_labelled_there(sealer, notes):
+    from test_contour_seal import W
+    moved = unit(CHAT_PATH, 1, CHAT).text
+    rest = CHAT.replace(moved, "")
+    to = "Notes/Clip.md"
+    write(notes, CHAT_PATH, rest)
+    write(notes, to, moved + "\n")
+    defs = os.path.join(sealer.cdir, "defs", "defs.json")
+    with open(defs, encoding="utf-8") as f:
+        d = json.load(f)
+    for c in d["contours"]:
+        c["separate_storage"] = False
+    with open(defs, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    _label_note(sealer.cdir, CHAT_PATH, rest, {0: W, R.TOP: W})
+    was = sealer.units()
+    assert sealer.run()["released"] == 0 and sealer.units() == was                # nobody has judged it there yet
+    _label_note(sealer.cdir, to, moved + "\n", {u.n: W for u in R.note_units(to, moved + "\n")})
+    assert sealer.run()["released"] == 1 and sealer.units() == {}                  # else the chat stays blank for good
 
 
 def test_nothing_is_released_while_a_note_cannot_be_read(sealer, notes, monkeypatch):

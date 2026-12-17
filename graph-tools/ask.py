@@ -288,10 +288,9 @@ class MeetingIndex:
             items = []
             for f in files:
                 try:
-                    text = _vs.read(f)
-                    if _vs.VIEW is not None and not text.strip():
-                        continue                # nothing of it may be served: nor its name, which says who and what
-                    items.append(parse_meeting(str(f.relative_to(self.root.parent)), text))
+                    if _vs.VIEW is not None and not _vs.VIEW.opens(f):
+                        continue                # its title may not be served: nor its name, which says who and what
+                    items.append(parse_meeting(str(f.relative_to(self.root.parent)), _vs.read(f)))
                 except OSError:
                     continue
             self.items, self._sig = items, sig
@@ -569,20 +568,13 @@ def _grep(base: Path, terms: list[str], files_with: bool = False) -> list[tuple[
         cmd += ["-e", t]
     cmd.append(str(base))
     try:
+        if not files_with:
+            out, rc = _vs.grep_served(cmd, GREP_TIMEOUT)
+            return out if rc >= 0 else []
         p = subprocess.run(cmd, capture_output=True, timeout=GREP_TIMEOUT, check=False)
     except (subprocess.TimeoutExpired, OSError):
         return []
-    out = []
-    for line in p.stdout.decode("utf-8", errors="replace").splitlines():
-        if files_with:
-            out.append((line, 0, ""))
-            continue
-        path, sep, rest = line.partition("\0")
-        ln, sep2, text = rest.partition(":")
-        if sep and sep2 and ln.isdigit():
-            out.append((path, int(ln), text))
-    if not files_with:
-        return _vs.served(out)
+    out = [(line, 0, "") for line in p.stdout.decode("utf-8", errors="replace").splitlines()]
     if _vs.VIEW is None:
         return out
     # a note the copy serves only in part is named only when a term is in what it serves of it

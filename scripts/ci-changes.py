@@ -321,7 +321,8 @@ MUTANT_TARGETS = {
     "tests/test_sealed_units_mutants.py": (
         "graph-tools/server.py", "graph-tools/contour_label.py", "graph-tools/contour_seal.py",
         "graph-tools/contours.py", "graph-tools/rawindex.py", "graph-tools/vault_search.py", "graph-tools/ask.py",
-        "graph-tools/circles_api.py", "graph-tools/memory_evidence.py",
+        "graph-tools/circles_api.py", "graph-tools/memory_evidence.py", "graph-tools/graphs_api.py",
+        "graph-tools/lexicon.py",
         "tests/conftest.py", "tests/test_sealed_copy_mutants.py", "tests/test_sealed_units.py",
         "tests/test_sealed_units_routes.py", "tests/test_sealed_copy_routes.py", "tests/test_contour_seal.py",
         "tests/test_contour_label.py", "tests/test_graphtools_ask.py"),

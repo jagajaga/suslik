@@ -70,6 +70,7 @@ WORD = re.compile(r"[^\W_]+(?:['’-][^\W_]+)*")
 UNIT_MAX = 3000          # chars: a longer day or note is cut on a message or paragraph boundary
 ALWAYS_SKIP = (".obsidian", ".smart-env", ".trash", "_trash")
 TOP = -1                 # the unit of what a log says before its first message: labelled and sealed, never indexed
+COUNT = re.compile(r"^(>[^\n]* · )\d+(?= [^\W\d_]+(?: ·|$))", re.M)     # "> Telegram · private · 3 messages": the 3
 SCHEMA_VERSION = "3"     # 2: wide letters indexed one by one (`keys`); 3: each unit's number and the hash of its text
 TOKENIZE = "unicode61 remove_diacritics 2"
 FRONTMATTER = re.compile(r"\A---\n.*?\n---\n", re.S)
@@ -282,7 +283,8 @@ def note_units(rel: str, text: str) -> list[Unit]:
                 out.append((len(out), day, joined[ps:pe], piece))
         a, b = _stripped(text, 0, starts[0][0])
         if b > a:
-            out.append((TOP, "", text[a:b], ((a, b),)))
+            # without the log's own count of its messages, which every import changes: it would be new text each time
+            out.append((TOP, "", COUNT.sub(r"\1", text[a:b]), ((a, b),)))
     else:
         m = DATE.search(title) or DATE.search(text[:600])
         day = m.group(0) if m else ""
@@ -325,7 +327,13 @@ def lines_of(text: str, at) -> set[int]:
 
 
 def skipped(rel: str, skip=()) -> bool:
-    """Whether a vault path is left out of the index: the app's own folders, hidden ones, `_filtered`, `skip`."""
+    """Whether a vault path is left out of the index: the app's own folders, hidden ones, `_filtered`, `skip`, and a
+    name that is not UTF-8 (no store can hold it)."""
+    if not rel.isascii():
+        try:
+            rel.encode("utf-8")
+        except UnicodeEncodeError:
+            return True
     top = rel.split("/", 1)[0]
     return top in ALWAYS_SKIP or top.startswith(".") or "/_filtered" in rel or \
         any(rel == d or rel.startswith(d + "/") for d in skip)
@@ -335,6 +343,19 @@ def readable(rel: str) -> bool:
     """Whether the labeller reads a vault path (vault_files with nothing left out), so that its text can be locked
     away: a read-only copy serves no other."""
     return rel.endswith(".md") and not skipped(rel)
+
+
+def leads_out(vault, rel: str) -> bool:
+    """Whether a vault path is a link to nothing, or to a file outside the vault. contour-seal reads no such note, so
+    it is not labelled, and a read-only copy neither indexes nor serves it."""
+    full = os.path.join(vault, rel)
+    return os.path.islink(full) and (not os.path.exists(full) or os.path.relpath(
+        os.path.realpath(full), os.path.realpath(vault)).startswith(".."))
+
+
+def own_files(vault):
+    """The notes contour-label and contour-seal read (relative paths): vault_files, without the links that lead out."""
+    return (rel for rel in vault_files(vault) if not leads_out(vault, rel))
 
 
 def vault_files(vault, skip=()):
@@ -447,7 +468,8 @@ class RawIndex:
         return con
 
     def _walk(self):
-        return vault_files(self.vault, self.skip)
+        files = vault_files(self.vault, self.skip)
+        return files if self.withheld is None else (rel for rel in files if not leads_out(self.vault, rel))
 
     @staticmethod
     def _holding(con: sqlite3.Connection, w: Withheld) -> dict:
@@ -509,7 +531,7 @@ class RawIndex:
                     con.execute("DELETE FROM meta WHERE k IN ('withheld', 'languages_at')")
                     had = {p for (p,) in con.execute("SELECT DISTINCT path FROM held WHERE unit != ?", (TOP,))}
                     for rel in sorted(set(w.notes) | had | set(self._holding(con, w))):
-                        if not skipped(rel, self.skip) and (got := self._cut(con, rel, w)) is not None:
+                        if not skipped(rel, self.skip) and not leads_out(self.vault, rel) and (got := self._cut(con, rel, w)) is not None:
                             done.add(rel)
                             res.changed += rel in known
                             res.added += rel not in known
