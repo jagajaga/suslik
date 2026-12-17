@@ -36,6 +36,10 @@
         lacks read as "not organised by the owner", "made by the assistant" and "shown as busy", so every event
         counts only once the owner has seen it and any overlap is busy; the horizon is that export's 7 days. Exit 0:
         written; 2: skipped; 1: refused.
+    experimental.py asker-block
+        where circles is on: prints the asker host's block for the machine's own Caddy, which terminates TLS for
+        ASKER_PUBLIC_NAME and proxies it to desk-edge on 127.0.0.1:EXPERIMENTAL_ASKER_PORT, and the tmpfiles.d line
+        that keeps its access log's directory on /run, a tmpfs (docs/modules/circles.md). Exit 1 without the name.
     experimental.py ship --target HOST --target-dir DIR [--release exp-N] [--repo OWNER/NAME] [--dry-run]
         from the operator's computer: the release's images.lock (checked against SHA256SUMS), each image the
         instance runs pulled here by digest and streamed to the machine (docker save | ssh docker load), the
@@ -116,6 +120,9 @@ def settings_problems(s: dict[str, str], compose_version: str = "") -> list[str]
         out.append("COMPOSE_PROJECT_NAME is the main instance's")
     if not re.fullmatch(r"\d{2,5}", s.get("EXPERIMENTAL_GATEWAY_PORT", "")):
         out.append("EXPERIMENTAL_GATEWAY_PORT must be a port number")
+    asker = s.get("EXPERIMENTAL_ASKER_PORT", "")
+    if asker and (not re.fullmatch(r"\d{2,5}", asker) or asker == s.get("EXPERIMENTAL_GATEWAY_PORT")):
+        out.append("EXPERIMENTAL_ASKER_PORT must be a port number of its own (circles' asker host)")
     if s.get("STACK_LAYOUT", "legacy") != "hardened":
         out.append("STACK_LAYOUT must be hardened")
     if compose_version:
@@ -127,7 +134,8 @@ def settings_problems(s: dict[str, str], compose_version: str = "") -> list[str]
 
 def current_settings() -> dict[str, str]:
     keys = set(OWN) | {"COMPOSE_PROJECT_NAME", "STACK_NET", "STACK_LAYOUT", "EXPERIMENTAL_OF_DATA_DIR",
-                       "EXPERIMENTAL_OF_ASSISTANT_DIR", "EXPERIMENTAL_OF_PROJECT", "EXPERIMENTAL_GATEWAY_PORT"}
+                       "EXPERIMENTAL_OF_ASSISTANT_DIR", "EXPERIMENTAL_OF_PROJECT", "EXPERIMENTAL_GATEWAY_PORT",
+                       "EXPERIMENTAL_ASKER_PORT"}
     return {k: get(k) for k in keys if get(k)}
 
 
@@ -688,6 +696,60 @@ grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}'
     return 0
 
 
+# ----------------------------------------------------------------------------- asker-block: the machine's own Caddy
+
+# desk-edge's loopback port when EXPERIMENTAL_ASKER_PORT is unset (stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml)
+ASKER_PORT_DEFAULT = "18794"
+# The access log's directory: on /run, a tmpfs, so the log never reaches a disk or a backup (the circles design §13);
+# systemd-tmpfiles makes it again after every boot.
+ASKER_LOG_DIR = "/run/caddy-asker"
+ASKER_TMPFILES = "/etc/tmpfiles.d/caddy-asker.conf"
+
+
+def asker_tmpfiles_line() -> str:
+    return f"d {ASKER_LOG_DIR} 0750 caddy caddy -"
+
+
+def asker_host_block(name: str, port: str) -> str:
+    """The machine's Caddy site for the asker host. It forwards the client's address as Caddy does by default
+    (desk-edge trusts that one hop and counts each asker); it never trusts or rewrites a forwarded header itself. Its
+    access log is kept as public-edge keeps its own: a roll at midnight, rolled files deleted after 120 h, so no entry
+    is older than 7 days; never a query string, a fragment, a cookie, a referrer or a credential."""
+    return f"""{name} {{
+\trequest_body {{
+\t\tmax_size 64KB
+\t}}
+\treverse_proxy 127.0.0.1:{port}
+\tlog {{
+\t\toutput file {ASKER_LOG_DIR}/asker-access.log {{
+\t\t\troll_at 00:00
+\t\t\troll_interval 24h
+\t\t\troll_keep_for 120h
+\t\t\troll_keep 7
+\t\t\troll_size 6MiB
+\t\t}}
+\t\tformat filter {{
+\t\t\trequest>uri regexp [?#].*$ ""
+\t\t\trequest>headers>Cookie delete
+\t\t\trequest>headers>Referer delete
+\t\t\trequest>headers>Authorization delete
+\t\t\tresp_headers>Set-Cookie delete
+\t\t}}
+\t}}
+}}
+"""
+
+
+def asker_block(settings: dict[str, str]) -> tuple[str, str]:
+    """(what to print, why not): the tmpfiles step and the block, from this instance's settings."""
+    name = settings.get("ASKER_PUBLIC_NAME", "")
+    if not name:
+        return "", "ASKER_PUBLIC_NAME is not set: there is no asker host to proxy"
+    port = settings.get("EXPERIMENTAL_ASKER_PORT") or ASKER_PORT_DEFAULT
+    return (f"# {ASKER_TMPFILES}, then: sudo systemd-tmpfiles --create {ASKER_TMPFILES}\n{asker_tmpfiles_line()}\n\n"
+            f"# the machine's Caddyfile\n{asker_host_block(name, port)}"), ""
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="experimental.py", description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -703,6 +765,7 @@ def main(argv: list[str]) -> int:
     se.add_argument("--dry-run", action="store_true")
     hz = sub.add_parser("horizon")
     hz.add_argument("--dry-run", action="store_true")
+    sub.add_parser("asker-block")
     s = sub.add_parser("ship")
     s.add_argument("--target", required=True)
     s.add_argument("--target-dir", required=True)
@@ -723,6 +786,10 @@ def main(argv: list[str]) -> int:
         return seal(a.dry_run)
     if a.cmd == "horizon":
         return horizon(a.dry_run)
+    if a.cmd == "asker-block":
+        text, why = asker_block({**current_settings(), "ASKER_PUBLIC_NAME": get("ASKER_PUBLIC_NAME")})
+        print(text or f"experimental: {why}", end="" if text else "\n", file=sys.stdout if text else sys.stderr)
+        return 0 if text else 1
     return ship(a.target, a.target_dir, a.release, a.repo, a.dry_run)
 
 

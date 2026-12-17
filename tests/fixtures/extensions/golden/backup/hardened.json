@@ -33,10 +33,6 @@
   "/srv/bot/data/circles/keys/keyring",
   "/srv/bot/data/circles/marks/keyring",
   "/srv/bot/data/circles/desk-open",
-  "/srv/bot/data/circles/enrol",
-  "/srv/bot/data/circles/enrol-in",
-  "/srv/bot/data/circles/enrol-app",
-  "/srv/bot/data/circles/bearer",
   "/srv/bot/data/circles/check-in",
   "/srv/bot/data/circles/check-out",
   "/srv/bot/data/circles/release",
@@ -45,10 +41,16 @@
   "/srv/bot/data/circles/days-head",
   "/srv/bot/data/circles/calendar",
   "/srv/bot/data/circles/registry",
-  "/srv/bot/data/circles/digest",
+  "/srv/bot/data/circles/queue",
   "/srv/bot/data/circles/llm-proxy",
+  "/srv/bot/data/circles/digest",
+  "/srv/bot/data/circles/log/names",
   "/srv/bot/data/circles/marks",
-  "/srv/bot/data/circles/keys"
+  "/srv/bot/data/circles/keys",
+  "/srv/bot/data/circles/bearer",
+  "/srv/bot/data/circles/enrol",
+  "/srv/bot/data/circles/enrol-in",
+  "/srv/bot/data/circles/enrol-app"
  ],
  "samples": [
   [

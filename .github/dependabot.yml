@@ -6,7 +6,7 @@
 #   docker           FROM lines (tag and digest) of every Dockerfile
 #   docker-compose   image: lines (tag and digest) of stack/compose.yml
 #   pip              requirements*.in and their hashed lock files
-#   gomod            the two Go tools of the Telegram backup
+#   gomod            the two Go tools of the Telegram backup, and the edge's Caddy (stack/public-edge)
 # By hand: the gateway base (an ARG default, also written in stack/compose.yml), rclone and
 # tdl (version + checksum), the LiveSync bridge commit. `scripts/pins.py check` fails CI when
 # such an edit leaves two places disagreeing.
@@ -43,6 +43,8 @@ updates:
       - /stack/backup
       - /stack/gateway
       - /stack/scheduler
+      - /frontdesk
+      - /stack/public-edge
       - /stack/sync/bridge
       - /suslik
     schedule: { interval: weekly, day: monday }
@@ -79,6 +81,8 @@ updates:
     # One pull request per service image: each of these is an upgrade with its own notes
     # (a database, the login portal, the proxy), not something to merge in a bundle.
     ignore:
+      # caddy is bumped via stack/public-edge; set compose's caddy lines to the same pin in that PR (test_only_the_two_proxies_publish_ports)
+      - dependency-name: caddy
       # Python 3.12 -> 3.15 waits for onnxruntime (the meetings server's speech models): no cp315
       # wheel up to 1.32.0, and the images move to a new interpreter together. Patches still come.
       - dependency-name: python
@@ -95,6 +99,7 @@ updates:
       - /telegram-backup
       - /stack/gateway
       - /stack/scheduler
+      - /frontdesk
     schedule: { interval: weekly, day: monday }
     commit-message: { prefix: "chore(deps)" }
     groups:
@@ -117,8 +122,9 @@ updates:
       - /telegram-backup/tools/getcontacts
       - /telegram-backup/tools/getchatmembers
       - /telegram-backup/tools/tdl
+      - /stack/public-edge          # the edge's Caddy and its rate limiter
     schedule: { interval: weekly, day: monday }
-    commit-message: { prefix: "chore(telegram-backup)" }
+    commit-message: { prefix: "chore(go)" }
     groups:
       go:
         patterns: ["*"]

@@ -4,13 +4,14 @@
   "icon": {"sf": "person.2.circle", "material": "group_work"},
   "stores": [{"name": "circles", "what": "The signed chains, the front desk's database, its peers and its keys", "at": "data:circles"}],
   "backup": {"stores": ["circles"], "consistency": "sqlite", "schedule": "daily",
-             "exclude": [{"store": "circles", "glob": "desk-open"}, {"store": "circles", "glob": "enrol"},
-                         {"store": "circles", "glob": "enrol-in"}, {"store": "circles", "glob": "enrol-app"},
-                         {"store": "circles", "glob": "check-in"}, {"store": "circles", "glob": "check-out"},
-                         {"store": "circles", "glob": "release"}, {"store": "circles", "glob": "release-head"},
-                         {"store": "circles", "glob": "days"}, {"store": "circles", "glob": "days-head"},
-                         {"store": "circles", "glob": "calendar"}, {"store": "circles", "glob": "registry"},
-                         {"store": "circles", "glob": "digest"}, {"store": "circles", "glob": "llm-proxy"},
-                         {"store": "circles", "glob": "marks"}, {"store": "circles", "glob": "keys"},
-                         {"store": "circles", "glob": "bearer"}]}
+             "exclude": [{"store": "circles", "glob": "desk-open"}, {"store": "circles", "glob": "check-in"},
+                         {"store": "circles", "glob": "check-out"}, {"store": "circles", "glob": "release"},
+                         {"store": "circles", "glob": "release-head"}, {"store": "circles", "glob": "days"},
+                         {"store": "circles", "glob": "days-head"}, {"store": "circles", "glob": "calendar"},
+                         {"store": "circles", "glob": "registry"}, {"store": "circles", "glob": "queue"},
+                         {"store": "circles", "glob": "llm-proxy"}, {"store": "circles", "glob": "digest"},
+                         {"store": "circles", "glob": "log/names"}, {"store": "circles", "glob": "marks"},
+                         {"store": "circles", "glob": "keys"}, {"store": "circles", "glob": "bearer"},
+                         {"store": "circles", "glob": "enrol"}, {"store": "circles", "glob": "enrol-in"},
+                         {"store": "circles", "glob": "enrol-app"}]}
 }
