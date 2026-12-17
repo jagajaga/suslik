@@ -12,7 +12,7 @@ import gate as G
 import proto as P
 import pytest
 from frontdesk_kit import Owner
-from gate_kit import AutoYes, World, Yes
+from gate_kit import AutoYes, Server, World, Yes
 
 TO = {"channel": "link", "asker": "as_dana", "person": "pe_dana"}
 PARTS = ("desk-core", "day-signer", "desk-llm-proxy")
@@ -241,8 +241,8 @@ def test_an_old_answer_never_goes_out_after_the_start_over(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("restarted", [False, True])
 def test_a_stop_that_comes_before_the_gate_has_read_the_new_set_up_is_kept_for_it(tmp_path, monkeypatch, restarted):
-    """While no genesis is there, it is refused and not kept (the app has a refusal, no 202, and desk-core's copy comes
-    with the chain). From the moment one is, the stop is verified and kept under it: it reads before it keeps."""
+    """While no genesis is there, nothing can be checked: it is not kept, and "busy" has the app post it again. From the
+    moment one is, the stop is verified and kept under it: the gate reads before it keeps."""
     w = World(tmp_path)
     w.gate.narrow(_narrowing(w, "heads.min"))
     (tmp_path / "before").mkdir()
@@ -255,8 +255,11 @@ def test_a_stop_that_comes_before_the_gate_has_read_the_new_set_up_is_kept_for_i
                                             "heads": {c: CD for c in P.CHAINS}},
                             [{"t": "change", "salt": P.salt(), "chain": "release", "op": "stop.all", "obj": "stop.all",
                               "base_version": 0, "body": {"on": True}}])
-    with pytest.raises(G.Refuse, match="^unsigned$"):
-        w.gate.narrow(early)
+    srv = Server(w.gate)
+    try:
+        assert srv.call("POST", "/v1/narrow", {"signed": early})[::2] == (503, {"error": "busy"})
+    finally:
+        srv.close()
     assert w.gate.store.one("SELECT COUNT(*) FROM narrow")[0] == 1
     w.owner = _set_up(w, monkeypatch)
     w.clock.t += 60
@@ -266,6 +269,31 @@ def test_a_stop_that_comes_before_the_gate_has_read_the_new_set_up_is_kept_for_i
     _restart(w)
     ask_id, ask = _asked(w, w.invite(asker="as_dana", person="pe_dana"))
     assert _why(w, w.answer(ask_id, ask, to=TO)) == "stop.all"
+
+
+def test_what_desk_core_hands_over_while_the_chains_go_is_fetched_again(tmp_path, monkeypatch):
+    """Its answer to the long poll comes up to 25 s later, when the chains may be put aside: a stop in it is neither
+    kept unchecked nor passed over, and a decision is not refused."""
+    w = World(tmp_path)
+    ask_id, ask = _asked(w)
+    undo = w.narrow("asks.undo", {"ask": "ak_" + "A" * 16})
+    w.core.items = [{"type": "narrow", "signed": undo}, w.answer(ask_id, ask)]
+    log, real = os.path.join(w.circles, "log"), w.core.outbound
+
+    def slow(cursor, wait_s):
+        got = real(cursor, wait_s)
+        shutil.move(log, str(tmp_path / "log"))
+        return got
+    with monkeypatch.context() as m:
+        m.setattr(w.core, "outbound", slow)
+        assert w.gate.poll_outbound() == 0
+    shutil.move(str(tmp_path / "log"), log)
+    assert w.gate.store.one("SELECT COUNT(*) FROM narrow")[0] == 0 and not w.gate.store.kv("outbound_cursor")
+    w.gate.push_inbound()
+    assert [i for i in w.core.got if i.get("type") == "refused"] == []
+    assert w.gate.poll_outbound() == 2
+    assert len(w.gate.narrowings("asks.undo")) == 1
+    assert w.gate.store.one("SELECT 1 FROM pending WHERE ask=?", (ask_id,))
 
 
 def test_a_stop_checked_while_the_start_over_happens_is_the_set_up_s_that_signed_it(tmp_path, monkeypatch):

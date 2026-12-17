@@ -919,8 +919,8 @@ class Gate:
             return 0                     # as at a slot: what cannot be checked now is neither sent nor refused
         cursor = self.store.kv("outbound_cursor", "")
         got = self.core.outbound(cursor, wait_s)
-        if got is None:
-            return 0
+        if got is None or self.waits(self.view()):
+            return 0                     # nor what came while they could no longer be read: it is fetched again
         items, new_cursor = got
         for entry in items:
             c = entry.get("cursor") if isinstance(entry, dict) else None
@@ -1007,9 +1007,12 @@ class Gate:
     # ── the direct narrowing path (§8.2) ──
     def _verify_owner(self, signed, ops: frozenset | None = None, v: View | None = None) -> list[tuple[dict, dict]]:
         """An approver-signed envelope {env, leaves, sig}: each leaf checked against a key valid at this reader's
-        current approvers head and not revoked on the narrowing path. Returns [(leaf item, page form)]."""
+        current approvers head and not revoked on the narrowing path. Returns [(leaf item, page form)]. While no
+        set-up can be read (a start-over puts the chains aside) it is "busy", which the app posts again."""
         v = v or self.view()
-        if v.state is None or not isinstance(signed, dict):
+        if v.state is None:
+            raise Refuse("busy")
+        if not isinstance(signed, dict):
             raise Refuse("unsigned")
         env, leaves, sig = signed.get("env"), signed.get("leaves"), signed.get("sig")
         try:

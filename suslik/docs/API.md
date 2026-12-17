@@ -1753,8 +1753,9 @@ these; the apps only see inbox items and pushes.
 The app also posts narrowings straight to desk-gate on the asker host, bypassing the gateway and desk-core:
 `POST https://<asker host>/v1/narrow` with the same signed envelope (`asker.revoke`, `approver.revoke`,
 `auto_switch.set` with `on: false`, `stop.all`, `heads.min`, `asks.undo`). An `approver.revoke` goes there as the signed
-envelope alone, without `wraps`: desk-gate takes no other field. Recorded in `suslik/features.yml` as
-`direct` calls.
+envelope alone, without `wraps`: desk-gate takes no other field. `202 {applied}`: it is kept. `503 {error: "busy"}`:
+desk-gate cannot read the set-up right now (while the owner starts over on the host) and has kept nothing: post it
+again, as after a `429`. Any other 4xx is final. Recorded in `suslik/features.yml` as `direct` calls.
 
 If the server is taken over, the app posts the stored pre-signed revocation, unchanged, straight to each connected
 Suslik: `POST <peer endpoint>/notice` (`direct: "POST federation:/notice"`). Peers answer `202`, or the same `404` for
