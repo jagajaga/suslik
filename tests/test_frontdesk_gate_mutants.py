@@ -633,6 +633,14 @@ MUTANTS += [(what, file, text, repl, BATCH) for what, file, text, repl in [
 MUTANTS.append(("an undo that meets the slot is told beside the answer it missed", "gate.py",
                 "        with self._slot_lock, self.store.tx():\n            new = self._keep(kept)",
                 "        with self.store.tx():\n            new = self._keep(kept)", SLOT))
+MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
+    ("a question with a zone that does not exist taken", "gate.py", '        if P.zone(ask.get("tz")) is None:',
+     '        if not isinstance(ask.get("tz"), str):'),
+    ("a question with no zone named refused as any other", "gate.py", '{*ask, "tz"} != P.ASK_KEYS', "set(ask) != P.ASK_KEYS"),
+    ("a refused zone told as any other fault", "gate.py", '"ask": 400, "tz": 400,', '"ask": 400,'),
+    ("old names of a zone refused", "proto.py", "if isinstance(name, str) and name in _zones() else",
+     'if isinstance(name, str) and name in _zones() - {"Asia/Calcutta"} else'),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS

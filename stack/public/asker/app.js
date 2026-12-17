@@ -10,7 +10,7 @@ const MAX = 1000;
 const KEY = "suslik-asker-v1";
 const lang = pickLang(navigator.languages || [navigator.language]);
 const W = WORDS[lang];
-const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+let tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";            // none: no question can be sent
 const $ = (id) => document.getElementById(id);
 
 // ── what this browser keeps: the pin, the invite, its passkey's public key, its own questions ──
@@ -295,6 +295,7 @@ async function send() {
   const text = $("question").value.normalize("NFC").trim();
   if (!text) return;
   if (text.length > MAX) return fail("too_long");
+  if (!tz) return fail("tz");
   const ask = { text, owner_only: $("no-ai").checked, lang, tz };
   const h = await L.askSha256(ask);
   $("send").disabled = true;
@@ -305,7 +306,11 @@ async function send() {
     const r = await api("POST", "/v1/asks", { ask, assertion: a.assertion });
     if (r.status !== 200) {
       const error = r.doc?.error;
-      return fail(error === "too_long" ? "too_long" : error === "busy" ? "busy" : why(r.status, "error"));
+      if (error === "tz") {                              // a zone that does not exist: the form stops naming it too
+        tz = "";
+        words();
+      }
+      return fail(["too_long", "tz", "busy"].includes(error) ? error : why(r.status, "error"));
     }
     store.history = [...(store.history || []), { id: r.doc.ask, ask, h, at: Date.now() }].slice(-100);
     save(store);
@@ -495,7 +500,9 @@ async function notifyOptIn() {
 function words() {
   document.documentElement.lang = lang;
   document.title = W.title;
-  for (const e of document.querySelectorAll("[data-w]")) e.replaceChildren(...say(e.dataset.w));
+  for (const e of document.querySelectorAll("[data-w]")) {
+    e.replaceChildren(...say(!tz && e.dataset.w === "tz_note" ? "tz" : e.dataset.w));
+  }
   $("question").placeholder = W.placeholder;
   $("question").maxLength = MAX + 200;
 }

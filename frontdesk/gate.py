@@ -86,7 +86,6 @@ RATE_WINDOW_S, RATE_MAX = 600, 120      # one fixed limit per session, above eve
 COOKIE = "__Host-desk"
 NARROW_OPS = frozenset({"asker.revoke", "approver.revoke", "auto_switch.set", "stop.all", "heads.min", "asks.undo"})
 LANG_RE = re.compile(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}")
-TZ_RE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,3}")
 ID_RE = re.compile(r"[A-Za-z0-9_\-:.]{1,80}")
 # PROTOCOL.md §12: the binding of an automatic answer, signed by desk-core and co-signed by the day signer (its
 # fields: P.BIND_FIELDS)
@@ -858,7 +857,7 @@ class Gate:
     # ── asks ──
     def ask(self, sess: dict, body: dict) -> dict:
         ask = body.get("ask")
-        if not isinstance(ask, dict) or set(ask) != P.ASK_KEYS:
+        if not isinstance(ask, dict) or {*ask, "tz"} != P.ASK_KEYS:
             raise Refuse("ask")
         text = ask.get("text")
         if not isinstance(text, str) or not text.strip():
@@ -866,9 +865,10 @@ class Gate:
         if len(text) > MAX_TEXT:
             raise Refuse("too_long")
         if unicodedata.normalize("NFC", text) != text or not isinstance(ask.get("owner_only"), bool) \
-                or not isinstance(ask.get("lang"), str) or not LANG_RE.fullmatch(ask["lang"]) \
-                or not isinstance(ask.get("tz"), str) or len(ask["tz"]) > 64 or not TZ_RE.fullmatch(ask["tz"]):
+                or not isinstance(ask.get("lang"), str) or not LANG_RE.fullmatch(ask["lang"]):
             raise Refuse("ask")
+        if P.zone(ask.get("tz")) is None:                # none, or one that is not there: no day or hour is ever guessed
+            raise Refuse("tz")
         h = P.ask_sha256(ask)
         self.check_assertion(sess, body.get("assertion"), "ask", h)
         with self.store.lock:
@@ -1970,7 +1970,7 @@ class Pusher:
 
 # ---------------------------------------------------------------------------------------------------- HTTP
 
-ERRORS = {"link": 404, "passkey": 400, "assertion": 400, "ask": 400, "too_long": 413, "busy": 503, "rate": 429,
+ERRORS = {"link": 404, "passkey": 400, "assertion": 400, "ask": 400, "tz": 400, "too_long": 413, "busy": 503, "rate": 429,
           "push off": 404, "subscription": 400, "push host": 400}
 
 

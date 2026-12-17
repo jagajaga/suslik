@@ -864,6 +864,8 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   the same 404. The router is one table,
   `ROUTES`; `tests/test_frontdesk_gate_access.py` checks every route in it against every caller state (the circles
   design §14.2, "Who may read what").
+  - `POST /v1/asks` with no time zone, or with one that does not exist, is refused with `400 {"error":"tz"}`, before
+    its assertion is looked at; nothing is stored. Old names that still stand for a zone are taken (`proto.zone`).
   - A device the owner has not confirmed in the current chain sees only the asks it sent itself, on `GET /v1/asks`.
     A reset also voids the nonces relayed under the old genesis. A suspended asker's devices stay confirmed.
   - Both rate limits answer `429 {"error":"rate"}`: the edge's per client address, and desk-gate's per session on
