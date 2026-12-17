@@ -218,6 +218,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `typer` | 0.29.2 | MIT | embedder |
 | `typing-extensions` | 4.16.0 | PSF-2.0 | development, embedder, graph-tools, telegram-backup |
 | `typing-inspection` | 0.4.2, 0.4.4, 0.4.5 | MIT | development, embedder, graph-tools, telegram-backup |
+| `tzdata` | 2026.2 | Apache-2.0 | frontdesk |
 | `ua-generator` | 2.1.9 | Apache-2.0 | stack/scheduler |
 | `urllib3` | 2.8.0 | MIT | stack/scheduler, whatsapp-importer |
 | `uvicorn` | 0.54.0, 0.55.0, 0.57.0 | BSD-3-Clause | development, graph-tools, suslik/meetings/server, telegram-backup |

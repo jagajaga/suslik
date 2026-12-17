@@ -14,6 +14,7 @@ the same thing against frontdesk/vectors/*.json; tests/test_frontdesk_proto.py k
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import hmac
 import os
@@ -538,6 +539,21 @@ def open_sealed(seed: bytes, purpose: str, sealed_b64u: str) -> bytes:
 # ---------------------------------------------------------------------------------------------------- askers
 
 ASK_KEYS = {"text", "owner_only", "lang", "tz"}
+
+
+@functools.cache
+def _zones() -> frozenset:
+    import zoneinfo
+    return frozenset(zoneinfo.available_timezones())
+
+
+def zone(name):
+    """The time zone of this IANA name, old names too (Asia/Calcutta, Etc/GMT+3), or None when there is none. The one
+    reading of an asker's zone: desk-gate refuses a question with none, and whoever works out its days or hours
+    later knows the same names. The names come from the image's `tzdata` (requirements.in): the base image's own
+    list leaves the old ones out."""
+    from zoneinfo import ZoneInfo
+    return ZoneInfo(name) if isinstance(name, str) and name in _zones() else None
 
 
 def ask_sha256(ask: dict) -> str:
