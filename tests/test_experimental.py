@@ -208,3 +208,95 @@ def test_ship_copies_images_only_to_another_docker(monkeypatch):
 def test_docker_id_is_empty_when_docker_does_not_answer(monkeypatch):
     monkeypatch.setattr(exp.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 1, "", "no"))
     assert exp.docker_id(None) == "" and exp.docker_id("host") == ""
+
+
+# ── after each load: the sealed items out of the copy, before graph-tools serves it (graph-tools/sealed_copy.py) ──
+RO = [{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH, "RW": False}, {"Destination": "/var/lib/memgraph", "RW": True}]
+
+
+class _Stack:
+    def __init__(self, prune_rc=0):
+        self.calls, self.prune_rc = [], prune_rc
+
+    def __call__(self, *args, check=True, capture=False):
+        self.calls.append(args)
+        rc = self.prune_rc if "--prune" in args else 0
+        return subprocess.CompletedProcess(list(args), rc, "", "")
+
+
+def test_graph_tools_starts_only_after_the_pass_over_the_sealed_items():
+    st = _Stack()
+    assert exp.serve_after_load(runner=st, mounts=RO) is None
+    assert st.calls == [("run", "--rm", "--no-deps", "contour-seal", "--prune"), ("up", "-d", "--no-deps", "graph-tools")]
+
+
+@pytest.mark.parametrize("mounts", [[{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH, "RW": True}], [],
+                                    [{"Destination": exp.SNAPSHOTS_IN_MEMGRAPH}], RO + RO[:1]])
+def test_a_snapshot_directory_that_is_not_read_only_stops_it_before_anything_runs(mounts):
+    st = _Stack()
+    assert exp.serve_after_load(runner=st, mounts=mounts) is not None
+    assert st.calls == []
+
+
+def test_a_failed_pass_leaves_graph_tools_stopped():
+    st = _Stack(prune_rc=1)
+    assert "failed" in exp.serve_after_load(runner=st, mounts=RO)
+    assert st.calls == [("run", "--rm", "--no-deps", "contour-seal", "--prune")]
+
+
+def test_every_reload_goes_through_the_pass():
+    """refresh-graph starts graph-tools only through serve_after_load, after Memgraph has loaded the snapshot."""
+    import inspect
+    src = inspect.getsource(exp.refresh_graph)
+    assert "serve_after_load()" in src and '"graph-tools"' not in src.split("serve_after_load()")[1]
+    assert src.index('stack("up", "-d", "--no-deps", "memgraph")') < src.index("serve_after_load()")
+    whole = open(os.path.join(ROOT, "scripts", "experimental.py"), encoding="utf-8").read()
+    assert whole.count('"up", "-d", "--no-deps", "graph-tools"') == 1
+
+
+# ── the copy's text indexes: rebuilt from each snapshot alone, deleted before every load and after a failed one ──
+class _Refresh:
+    """refresh_graph with the machine stood in for: `fail` says which step of the load fails, if any."""
+
+    def __init__(self, monkeypatch, tmp_path, fail=None):
+        self.data, self.calls, self.fail = tmp_path / "data", [], fail
+        self.index = self.data / "memgraph" / "data" / "text_indices"
+        self.index.mkdir(parents=True)
+        (self.index / "segment").write_text("every text of the last load")
+        env = {"DATA_DIR": str(self.data), "EXPERIMENTAL_OF_DATA_DIR": str(tmp_path / "main")}
+        snap = [("s1", 0.0, 10)]
+        for name, fn in {"get": lambda k, d="": env.get(k, d), "current_settings": dict,
+                         "settings_problems": lambda s: [], "live_call": lambda p: False,
+                         "snapshot_entries": lambda d: snap, "snapshot_problem": lambda a, b, now: None,
+                         "newest_snapshot": lambda entries: entries[-1],
+                         "dir_size": lambda d: 0, "disk_problem": lambda *a: None, "memory_problem": lambda *a: None,
+                         "stack": self.stack, "wait_healthy": lambda s, t: self.fail != "healthy",
+                         "graph_nodes": lambda: 0 if self.fail == "nodes" else 5, "snapshot_files_open": list,
+                         "serve_after_load": lambda: "the pass failed" if self.fail == "pass" else None,
+                         "container": lambda s: s, "log": lambda m: None}.items():
+            monkeypatch.setattr(exp, name, fn)
+        monkeypatch.setattr(exp.time, "sleep", lambda s: None)
+        monkeypatch.setattr(exp.shutil, "disk_usage", lambda p: type("Usage", (), {"free": 100 * GB})())
+        monkeypatch.setattr(exp.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "/", ""))
+
+    def stack(self, *args, check=True, capture=False):
+        self.calls.append((args, self.index.exists()))
+        if args[:1] == ("up",):                      # the load builds its text indexes again
+            self.index.mkdir(parents=True, exist_ok=True)
+            (self.index / "segment").write_text("every text of this load")
+        return subprocess.CompletedProcess(list(args), 0, "", "")
+
+
+def test_the_refresh_deletes_the_text_indexes_of_the_last_load_before_it_loads(monkeypatch, tmp_path):
+    r = _Refresh(monkeypatch, tmp_path)
+    assert exp.refresh_graph(None, False) == 0
+    assert (("up", "-d", "--no-deps", "memgraph"), False) in r.calls       # none from before when it starts
+    assert (r.index / "segment").read_text() == "every text of this load"
+
+
+@pytest.mark.parametrize("step", ["healthy", "nodes", "pass"])
+def test_a_failed_load_leaves_no_text_index_behind(monkeypatch, tmp_path, step):
+    r = _Refresh(monkeypatch, tmp_path, fail=step)
+    assert exp.refresh_graph(None, False) == 1
+    assert not r.index.exists()
+    assert r.calls[-1][0] == ("stop", "graph-tools", "memgraph")          # stopped first: nothing writes them again
