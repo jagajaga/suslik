@@ -602,6 +602,21 @@ def test_a_meeting_whose_title_is_locked_is_not_listed_by_its_files_name(vault, 
     assert mi.load() and not any("Lantern" in m.title or "Lantern" in m.path for m in mi.load())
 
 
+def test_a_meeting_with_an_open_title_is_listed_without_its_locked_decisions(vault, monkeypatch):
+    rel = "Real Meetings/2026-10-08/13-01 Lantern Foundation plans — Ian.md"
+    head, mark, rest = R.read_note(vault / rel).partition("## Decisions")
+    assert mark
+    write(vault, rel, head + "And so on about the weather.\n\n" * 300 + mark + rest)
+    us = R.note_units(rel, R.read_note(vault / rel))
+    n = next(u.n for u in us if mark in u.text)
+    assert n > 0
+    w = withheld_of(vault, f"{rel}#{n}")
+    mi = ask.MeetingIndex(vault)
+    assert next(m for m in mi.load() if m.path == rel).decisions
+    monkeypatch.setattr(VS, "VIEW", VS.View(str(vault), lambda: w))
+    assert next(m for m in mi.load() if m.path == rel).decisions == []
+
+
 def test_the_memory_evidence_reads_no_withheld_unit_on_a_copy(tmp_path, notes, monkeypatch):
     """Its own reader of the index, beside graph-tools' one (memory-consolidate.sh)."""
     import engine

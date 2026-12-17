@@ -52,12 +52,11 @@ class View:
         self._cuts: dict = {}            # note -> (what is withheld, the note's bytes: hashes; what that gave)
 
     def _rels(self, path) -> set:
-        """The note's names in the vault: as it is given, and where it really is. None for a file that is outside."""
+        """The note's names in the vault: as it is given, and where it really is. A file outside the
+        vault has a name starting with "..", which rawindex.readable refuses: nothing of it is served."""
         p = str(path)
         name, real = (os.path.relpath(q, root).replace(os.sep, "/")
                       for root, q in zip(self.roots, (os.path.abspath(p), os.path.realpath(p))))
-        if real.startswith(".."):
-            return set()
         return {real} if name.startswith("..") else {name, real}
 
     def note(self, path):
