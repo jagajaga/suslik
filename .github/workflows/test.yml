@@ -7,7 +7,7 @@
 # pins, licences), gitleaks on the new commits.
 # The rest only when the pull request touches it (scripts/ci-changes.py decides, and says what
 # and why in the run's summary): the unit tests in shards (a change of docs and site/ alone runs only the tests
-# that read its docs, in one job), the suslik/ suites (suslik.yml), `make compose`, `make go`, the landing page
+# that read its docs, in one job), the suslik/ suites (suslik.yml), federation/ (federation.yml), `make compose`, `make go`, the landing page
 # (site), the setup page and its gate (setup.yml), the from-scratch install (install.yml) and an amd64 build and
 # scan of each changed image.
 # A push to main runs all of it but the images and the setup page, which it runs only when its diff (since the
@@ -95,6 +95,8 @@ jobs:
       setup: ${{ steps.plan.outputs.setup }}
       harness: ${{ steps.plan.outputs.harness }}
       install: ${{ steps.plan.outputs.install }}
+      isolation: ${{ steps.plan.outputs.isolation }}
+      federation: ${{ steps.plan.outputs.federation }}
       images: ${{ steps.plan.outputs.images }}
       visual: ${{ steps.plan.outputs.visual }}
     steps:
@@ -306,6 +308,33 @@ jobs:
           E2E_REQUIRE_BROWSER: "1"
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: scripts/dev setup-e2e unit
+      # The asker page (tests/asker-page): its checks against the protocol's vectors, and the page in Chromium with a
+      # virtual authenticator against a real desk-gate on a stand, which needs the front desk's locked requirements.
+      # pip's cache of this job alone: the CI server's runners share one HOME.
+      - name: A pip cache of this job
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: A virtualenv for the asker page's stand
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q --require-hashes -r frontdesk/requirements.txt
+      - name: node --test tests/asker-page
+        timeout-minutes: 5
+        env:
+          ASKER_SHOTS: ${{ runner.temp }}/asker-shots
+        # In the Playwright image with no network but its own loopback: on the box itself Chromium dropped requests
+        # whenever another job's container came or went, and a page never loaded (scripts/ci-offline-browser.sh). Eight
+        # files at a time: node would take three on the container's 4 cores, and the tests mostly wait.
+        run: |
+          ASKER_PYTHON="$RUNNER_TEMP/venv/bin/python" scripts/ci-offline-browser.sh "asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            node --test --test-concurrency=8 tests/asker-page/*.test.mjs
+      - name: Remove the asker page's container however the job ended
+        if: always()
+        timeout-minutes: 4
+        run: scripts/ci-containers.sh remove-own "asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Save the Playwright browser cache (main only; pull requests read main's)
         if: github.event_name != 'pull_request' && steps.cache-restore-the-playwright-browser.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -518,6 +547,59 @@ jobs:
       - name: make compose
         run: make compose
 
+  # The front desk's isolation against the box's Docker daemon (the circles design §16.2, "Live isolation"):
+  # stack/compose.yml's real networks and addresses, stand-ins inside, the real egress proxy and the edge's image built
+  # from this checkout. One at a time on the box (its networks have fixed addresses); every container capped by the
+  # test itself and put in the runners' capped slice, labelled with the run for the janitor.
+  isolation:
+    name: front desk isolation, live
+    needs: changes
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.isolation == 'true'
+    runs-on: [self-hosted, suslik-linux]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read   # scripts/ci-slot.sh: a merged or closed pull request's run takes no slot
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A pip cache of this job
+        run: echo "PIP_CACHE_DIR=$RUNNER_TEMP/pip-cache" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: A virtualenv of this job (the toolcache's interpreter is shared)
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+      - name: Install the locked test requirements
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: Wait for the box's isolation slot
+        timeout-minutes: 32
+        env:
+          CI_SLOT_PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-slot.sh take circles-isolation 1 1800 1500 >> "$GITHUB_ENV"
+      - name: The front desk's isolation, live
+        timeout-minutes: 20
+        env:
+          CIRCLES_LIVE: "1"
+          CIRCLES_LIVE_PROJECT: circles-iso-${{ github.run_id }}-${{ github.run_attempt }}
+          CIRCLES_LIVE_EDGE_IMAGE: circles-iso/public-edge:ci-${{ github.run_id }}-${{ github.run_attempt }}
+          CIRCLES_LIVE_CGROUP_PARENT: ghr-browsers.slice
+        run: python -m pytest -p no:cacheprovider -m docker tests/test_circles_isolation_live.py
+      - name: Give the isolation slot back
+        if: always()
+        run: scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
+      - name: Remove this run's edge image
+        if: always()
+        timeout-minutes: 2
+        run: scripts/ci-images.sh remove "circles-iso/public-edge:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
   go:
     name: go tools (modules verify, vet, tests, one amd64 build)
     needs: changes
@@ -650,6 +732,15 @@ jobs:
       gateway: ${{ needs.changes.outputs.gateway == 'true' }}
       meetings: ${{ needs.changes.outputs.meetings == 'true' }}
 
+  # federation/ (Suslik-to-Suslik over MLS): its Rust lints and tests, openmls against the RFC 9420 vectors, and two
+  # Susliks end to end, when the pull request touches it (federation.yml). Full tier only: a fast run turns it off
+  # with every other suite (scripts/ci-changes.py for_fast).
+  federation:
+    name: federation
+    needs: changes
+    if: needs.changes.outputs.federation == 'true'
+    uses: ./.github/workflows/federation.yml
+
   # The landing page (site/): its tests and its build, then the built page in Chromium at a phone's, a laptop's and
   # a wide screen's width (site/test/browser.mjs). Light, so it takes no browsers slot: one Chromium on two cores
   # for under a minute, in the runners' own slice.
@@ -769,6 +860,14 @@ jobs:
           BASE: ${{ matrix.image.base }}
           SCAN_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
         run: scripts/ci-image-scan.sh "$NAME" "$BASE" "$GITHUB_STEP_SUMMARY"
+      # The asker site's one rate limit (docs/CIRCLES.md §9.1) on the image just built, with the real configurations:
+      # each asker counted apart behind the trusted hop, a forged X-Forwarded-For ignored (stdlib only, no pytest)
+      - name: The edge's rate limit, live
+        if: matrix.image.name == 'public-edge'
+        timeout-minutes: 10
+        env:
+          EDGE_IMAGE: scan/${{ matrix.image.name }}:ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 tests/test_public_edge_live.py
       - name: Remove this run's scan image
         if: always()
         timeout-minutes: 2
@@ -784,7 +883,7 @@ jobs:
   verdict:
     name: ${{ (github.event.action == 'labeled' && github.event.label.name != 'full-ci' && 'no run (another label)') || (contains(needs.*.result, 'cancelled') && 'no verdict (cancelled)') || (needs.changes.outputs.tier == 'fast' && 'fast verdict') || (needs.changes.outputs.tier == 'full' && 'CI verdict') || 'no verdict (stopped before the plan)' }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') && !contains(needs.*.result, 'cancelled')
-    needs: [changes, lint, guard, harness, history, unit, compose, go, go-proof, site, suslik, setup, install, image]
+    needs: [changes, lint, guard, harness, history, unit, compose, isolation, go, go-proof, site, suslik, federation, setup, install, image]
     runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     timeout-minutes: 5
     steps:

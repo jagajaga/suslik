@@ -25,7 +25,7 @@ PSL = cx.psl_list.Suffixes("// test list\ncom\nnet\norg\ntest\n")
 GATE_B, LLM_B, FED_B = "g" * 43, "l" * 43, "f" * 43
 NAMES = {
     "api.model.example.com": [PUBLIC], "fcm.push.example.net": [PUBLIC], "other.example.org": [PUBLIC],
-    "peer.example.org": [PUBLIC],
+    "peer.example.org": [PUBLIC], "a.fcm.push.example.net": [PUBLIC], "push.example.net": [PUBLIC],
     "rfc1918.example.org": ["10.1.2.3"], "loop.example.org": ["127.0.0.1"], "link.example.org": ["169.254.169.254"],
     "cgnat.example.org": ["100.64.1.1"], "ula.example.org": ["fd00::1"], "mapped.example.org": ["::ffff:10.0.0.1"],
     "stack.example.org": ["10.213.7.162"], "own.example.org": ["198.51.100.7"],
@@ -110,6 +110,18 @@ def test_each_client_reaches_only_its_own_hosts():
     run(go())
 
 
+def test_a_wildcard_push_host_is_exactly_one_label_deep():
+    """`*.push.example.net` reaches fcm.push.example.net only: not the apex, not two labels down (the same rule as
+    desk-gate's, so a notice the gate allows is one desk-egress lets out)."""
+    async def go():
+        async with World() as w:
+            assert await w.via("fcm.push.example.net") == 200
+            assert await w.via("a.fcm.push.example.net") == 403
+            assert await w.via("push.example.net") == 403
+            assert w.connects == [(PUBLIC, 443)]
+    run(go())
+
+
 def test_a_bearer_belongs_to_its_client_only():
     async def go():
         async with World() as w:
@@ -123,9 +135,8 @@ def test_a_bearer_belongs_to_its_client_only():
 
 
 @pytest.mark.parametrize("host", ["rfc1918.example.org", "loop.example.org", "link.example.org", "cgnat.example.org",
-                                  "ula.example.org", "mapped.example.org", "stack.example.org", "own.example.org",
-                                  "split.example.org"])
-def test_no_client_reaches_a_private_stack_or_own_address_even_with_any_host(host):
+                                  "ula.example.org", "mapped.example.org", "stack.example.org", "split.example.org"])
+def test_no_client_reaches_a_private_or_stack_address_even_with_any_host(host):
     async def go():
         async with World() as w:
             assert await w.via(host, "federation", FED_B) == 403
@@ -156,6 +167,35 @@ def test_static_clients_from_the_command_line(tmp_path):
         cx.StaticProxy({"desk-gate": (GATE_B, ["*.net"])}, STACK_NET, psl=PSL)
     with pytest.raises(ValueError):                         # a short bearer
         cx.StaticProxy({"desk-gate": ("short", ["a.example.net"])}, STACK_NET, psl=PSL)
+
+
+def test_it_listens_on_each_named_address_and_nowhere_else():
+    assert cx.listen_address("10.213.7.236,10.213.7.253:3128") == (["10.213.7.236", "10.213.7.253"], 3128)
+    assert cx.listen_address("127.0.0.1:0") == ("127.0.0.1", 0)
+    for bad in ("10.213.7.236,:3128", ":3128", "10.213.7.236:port", "10.213.7.236"):
+        with pytest.raises(ValueError):
+            cx.listen_address(bad)
+
+    async def go():
+        p = cx.StaticProxy(CLIENTS, STACK_NET, psl=PSL)
+        port = free_port()
+        await p.start(["127.0.0.1", "127.0.0.2"], port)
+        try:
+            for host in ("127.0.0.1", "127.0.0.2"):
+                _, w = await asyncio.open_connection(host, port)
+                w.close()
+            with pytest.raises(OSError):
+                await asyncio.open_connection("127.0.0.3", port)
+        finally:
+            await p.close(grace=0.1)
+    run(go())
+
+
+def free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 def test_the_static_mode_has_no_control_socket_and_starts_from_its_flags(tmp_path):
@@ -214,7 +254,142 @@ def test_the_stand_in_resolver_is_reachable_from_tests_only():
     assert r.returncode == 0
     import re
     assert set(re.findall(r"(--[a-z-]+)", r.stdout)) == {
-        "--help", "--listen", "--control", "--stack-net", "--refuse", "--heartbeat", "--check", "--static", "--bearer",
-        "--allow", "--max-tunnels"}
+        "--help", "--listen", "--control", "--stack-net", "--refuse", "--refuse-name", "--heartbeat", "--check",
+        "--static", "--bearer", "--allow", "--max-tunnels"}
     src = open(PROXY_PY, encoding="utf-8").read()
     assert "os.environ" not in src and "getenv" not in src
+
+
+# ── this server's own public names (--refuse-name; the circles spec: desk-egress refuses the server's public IP) ──
+# Documentation addresses only. The proxy already refuses them as reserved, so these tests judge an address by the
+# refused set alone (`own_only`): what is left is exactly the --refuse-name rule.
+OWN_V4, OWN_V4_NEW, OWN_V6 = "203.0.113.9", "203.0.113.10", "2001:db8::9"
+
+
+class Names:
+    """A resolver whose answers a test changes: None is a failed lookup."""
+    def __init__(self, **answers):
+        self.answers = {"own.example.net": [OWN_V4], "peer-a.example.org": [OWN_V4],
+                        "peer-b.example.org": [OWN_V4_NEW], "peer-6.example.org": [OWN_V6], **answers}
+        self.asked = []
+
+    async def __call__(self, host):
+        self.asked.append(host)
+        a = self.answers.get(host)
+        if a is None:
+            raise OSError("no answer")
+        return list(a)
+
+
+@pytest.fixture
+def own_only(monkeypatch):
+    monkeypatch.setattr(cx, "private_address", lambda a, stack, extra=(): any(
+        cx.ipaddress.ip_address(a).version == n.version and cx.ipaddress.ip_address(a) in n for n in extra))
+
+
+def named_world(names, refuse_names=("own.example.net",)):
+    w = World()
+    w.proxy = cx.StaticProxy(CLIENTS, STACK_NET, refuse_names=refuse_names, resolve=names, connect=w.connect, psl=PSL)
+    return w
+
+
+def test_a_host_on_the_server_s_own_address_is_refused_and_follows_the_name(own_only):
+    names = Names()
+
+    async def go():
+        async with named_world(names) as w:
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 403    # the server's own address
+            assert await w.via("peer-b.example.org", "federation", FED_B) == 200
+            names.answers["own.example.net"] = [OWN_V4_NEW]                      # the name moves
+            await w.proxy.refresh_names()
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 200    # the old address goes through
+            assert await w.via("peer-b.example.org", "federation", FED_B) == 403    # the new one is refused
+            names.answers["own.example.net"] = None                              # a failed lookup keeps the set
+            await w.proxy.refresh_names()
+            assert await w.via("peer-b.example.org", "federation", FED_B) == 403
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 200
+            assert w.connects == [(OWN_V4_NEW, 443), (OWN_V4, 443), (OWN_V4, 443)]
+    run(go())
+
+
+def test_until_the_name_first_answers_every_connect_is_refused_undialled(own_only, capsys):
+    names = Names(**{"own.example.net": None})
+
+    async def go():
+        async with named_world(names) as w:
+            assert w.proxy.refusing_all
+            for host, client, bearer in (("peer-b.example.org", "federation", FED_B),
+                                         ("fcm.push.example.net", "desk-gate", GATE_B)):
+                assert await w.via(host, client, bearer) == 503
+            assert w.connects == [] and set(names.asked) == {"own.example.net"}  # nothing else looked up or dialled
+            assert capsys.readouterr().err.count(cx.REFUSING_ALL) == 1
+            names.answers["own.example.net"] = [OWN_V4]
+            await w.proxy.refresh_names()
+            assert not w.proxy.refusing_all and cx.NAMES_RESOLVED in capsys.readouterr().err
+            assert await w.via("peer-b.example.org", "federation", FED_B) == 200
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 403
+    run(go())
+
+
+@pytest.mark.parametrize("answer, refused, through", [
+    ([OWN_V6], ["2001:db8::9/128"], "peer-a.example.org"),                     # AAAA only
+    ([OWN_V4, OWN_V6], ["203.0.113.9/32", "2001:db8::9/128"], None),           # both
+])
+def test_a_names_a_and_aaaa_answers_are_each_refused(own_only, answer, refused, through):
+    names = Names(**{"own.example.net": answer})
+
+    async def go():
+        async with named_world(names) as w:
+            assert [str(n) for n in w.proxy.refused()] == refused
+            assert await w.via("peer-6.example.org", "federation", FED_B) == 403
+            if through:
+                assert await w.via(through, "federation", FED_B) == 200
+            else:
+                assert await w.via("peer-a.example.org", "federation", FED_B) == 403
+    run(go())
+
+
+def test_the_heartbeat_says_refusing_all_and_the_healthcheck_fails_on_it(tmp_path):
+    beat = tmp_path / "heartbeat"
+    p = cx.StaticProxy(CLIENTS, STACK_NET, refuse_names=["own.example.net"], psl=PSL)
+    cx.beat(str(beat), p)
+    assert p.refusing_all and cx.check(str(beat)) == 1
+    p._named["own.example.net"] = [cx.ipaddress.ip_network(OWN_V4)]
+    cx.beat(str(beat), p)
+    assert cx.check(str(beat)) == 0
+    cx.beat(str(beat), cx.StaticProxy(CLIENTS, STACK_NET, psl=PSL))         # no --refuse-name: never refusing all
+    assert cx.check(str(beat)) == 0
+    with pytest.raises(SystemExit):
+        cx.parse_args(["--static", "--stack-net", STACK_NET, "--refuse-name", "203.0.113.9"])
+
+
+@pytest.mark.parametrize("mode", [["--static"], ["--control", "/nonexistent/control.sock"]])
+def test_the_command_line_hands_each_name_to_the_proxy(monkeypatch, mode):
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def made(*a, **kw):
+        seen.update(kw)
+        raise Stop
+    monkeypatch.setattr(cx, "StaticProxy" if mode == ["--static"] else "Proxy", made)
+    args = cx.parse_args([*mode, "--listen", "127.0.0.1:0", "--stack-net", STACK_NET,
+                          "--refuse-name", "own.example.net", "--refuse-name", "fallback.example.net"])
+    with pytest.raises(Stop):
+        asyncio.run(cx.serve(args))
+    assert seen["refuse_names"] == ["own.example.net", "fallback.example.net"]
+
+
+def test_no_client_reaches_an_address_on_the_refuse_list_even_with_any_host(own_only):
+    """--refuse (CX_EGRESS_REFUSE): judged by the refused set alone, as its documentation address is reserved anyway;
+    another documentation address goes through, so the refusal is the list's."""
+    async def go():
+        w = World()
+        w.proxy = cx.StaticProxy(CLIENTS, STACK_NET, refuse=["198.51.100.7/32"], resolve=Names(**NAMES), connect=w.connect,
+                                 psl=PSL)
+        async with w:
+            assert await w.via("own.example.org", "federation", FED_B) == 403
+            assert await w.via("peer-a.example.org", "federation", FED_B) == 200
+            assert w.connects == [(OWN_V4, 443)]
+    run(go())

@@ -5,7 +5,9 @@ The bytes every signer and verifier of circles agree on: the owner's apps (Kotli
 design is the circles design (jagajaga/suslik#94) (§8.2 keys, logs, cards and decisions). The reference code is
 `frontdesk/proto.py` (encodings, signatures, the Merkle tree, sealing) and `frontdesk/chains.py` (the genesis, the
 chains, marks). Each implementation checks itself against `frontdesk/vectors/*.json`, which
-`frontdesk/make_vectors.py` writes; `tests/test_frontdesk_proto.py` keeps the three in step. All values are invented.
+`frontdesk/make_vectors.py` writes; `tests/test_frontdesk_proto.py` keeps the three in step. `vectors/writes.json`
+lists every route that takes the owner's envelope, with its ops, their objects and their order;
+`frontdesk/make_writes.py` generates it from the handlers. All values are invented.
 
 Version 1. Everything signed carries `v: 1` or a `-v1` label; a reader refuses a version it does not know, and an app
 shows "Update the app to decide this card" (§15.2).
@@ -64,7 +66,9 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   `index`; bit *i* of `index` says whether the sibling at level *i* is on the left.
 - **Leaf types** (closed). Every leaf carries `t` and a 128-bit `salt`.
   - `change`: `{t, salt, chain, op, obj, base_version, body}`. It becomes a record of `chain` (§4). `base_version`
-    is the number of earlier records with the same `(chain, obj)`; a stale one is refused.
+    is the number of earlier records with the same `(chain, obj)`, counting those the envelope's own earlier leaves
+    make; a stale one is refused, and with it the envelope. desk-core takes no second change of one object in an
+    envelope of the `approvers` chain, nor beside a decision.
   - `decision.page`: `{t, salt, ask, ask_sha256, body_sha256, to, heads_approvers}`. This is the only leaf the
     asker page receives. `ask` is the ask id, so the signed answer is bound to its ask: the page leaf, the sender
     leaf and the outbound item name the same one, or the answer is refused.
@@ -215,8 +219,8 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
 
 **Ops of the other chains.** These are reserved names; each owner's reader enforces their bodies.
 
-- `askers`: `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`, `asker.peer`,
-  `root.pin` (ids and keys only).
+- `askers`: `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`,
+  `asker.peer`, `root.pin` (ids and keys only).
   - `asker.invite`, `asker.pending`, `asker.nonce`, `asker.confirm`, `asker.revoke`, `asker.suspend`: `obj` = the
     bare asker id, the body's `asker` (core_ops.OPS derives it; never `revoke:<id>` or the like). Every reader refuses
     an `asker.invite` whose `obj` is not its body's `asker`, with no change to any asker; it would name one asker to
@@ -240,6 +244,14 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   - A peer asker has no devices: an `asker.revoke` naming one revokes the whole peer, as federation reads it.
     desk-core's `DELETE /askers/:id?device=` refuses one for a peer asker (`peer_device`).
   - `root.pin`: `obj` = our own root fingerprint, body `{}`.
+  - How desk-gate folds them (`gate.fold`), failing closed: an `asker.revoke` without `cred_sha256` cuts off the
+    whole asker and every device the chain has named for it; a later `asker.invite` of that asker lets her ask again
+    with new devices only. A device named while she is revoked, and one desk-gate registered before the revoke's
+    signed time, stay cut off. `asker.confirm` confirms a device only after an `asker.nonce` for it and that asker.
+    `asker.suspend` holds the asker (§7.2) without revoking her, and an invite does not lift it. Only an asker's
+    newest `asker.invite` token opens anything: a re-invite replaces every earlier link of hers, used or not, and an
+    `asker.peer` leaves her none, as every reader keeps one token per asker (`vectors/askers-fold.json`). A
+    whole-asker revoke keeps her link shut until a re-invite replaces it.
 - `release`:
   - `policy.set`, `policy.widen`, `circle.members` (ids only);
   - `wording.set`, `budgets.set`, `owner.name`;
@@ -301,7 +313,9 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
 - **Purposes:** `audit`, `digest`, `verdict`, `revocation`, `history`, `keyring`, `root`. The keyring escrows its
   32-byte master key as `seal(effective_recovery_pub, "keyring", master)` (§4). fed-signer escrows its root key the
   same way as `seal(effective_recovery_pub, "root", root)`, kept in `DATA_DIR/federation/root-sealed` as
-  `{v, fp, root, recovery_sha256, sealed, at}` and backed up.
+  `{v, fp, root, recovery_sha256, sealed, revocation, at}` and backed up. `revocation` is its pre-signed revocation
+  notice (`{kind: "revoked", signed: {v, kind, root, fp, ts}, sig}`, the circles design, §10) as
+  `seal(effective_recovery_pub, "revocation", notice)`, so the owner can revoke the root with the recovery code alone.
 - **The recovery code and its keys.** The recovery code is 128 random bits, typed as 26 base32 characters (§4). The
   app keeps the recovery blob on the server: `anchor/recovery-blob.cbor`, written with the genesis and replaced by
   each `recovery.rotate`, as `{v, salt, nonce, ct}`.
@@ -320,6 +334,12 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
 - **The canonical ask** is `{text, owner_only, lang, tz}`, with `text` in NFC. `ask_sha256` = hex(H(dCBOR(ask))).
 - **The WebAuthn challenge** is H(gate_nonce (16 bytes) ‖ ts (8 bytes, big-endian ms) ‖ ask_sha256 (32 bytes)).
 - **Passkeys** must be ES256. A credential's key hash is hex(H(SEC1)).
+- **The sign count.** desk-gate keeps, next to each credential's key, the highest sign count it has sent in an
+  assertion that verified (0 until its first). When either that count or the new one is non-zero, the new one must be
+  strictly greater (WebAuthn L3 §6.1.1, §7.2), or the sign-in or the request fails as any other failure does. A passkey
+  that has always sent 0, as synced passkeys do, passes every time. A refused count reaches desk-core as
+  `{type: "cred_count", cred_sha256}` (§12), once per credential a day at most. desk-core keeps no count of its own: it
+  never verifies a sign-in, and every assertion it gets with an ask is one desk-gate has already verified and counted.
 - **The confirmation code** is the first 8 bytes of H(credential SEC1 ‖ asker id (UTF-8) ‖ the owner's 64-bit
   nonce), read big-endian, mod 10^6, as six digits.
 
@@ -423,6 +443,31 @@ release objects:
   over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
   quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
   is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
+  - **What "Seen all" signs is what it shows.** A `seen` question's plaintext also has `entries`, one per signed item,
+    in the same order: `{item, kind, label, date, time, title}`.
+    - `item` is the signed `[event id, updated, event_sha]`, whole.
+    - `kind` is `new` (no version of it seen yet), `changed`, or `removed`, which is exactly an item `[event id, "", ""]`.
+    - `label` is the pack's word for the kind. `date` ("Tue 12 Jan") and `time` ("08:00", or the pack's "all day") are in
+      the owner's home zone; a removed event's are the ones he last saw.
+    - `title` is one line of at most 200 characters, with line breaks, controls, hidden and direction-changing
+      characters removed ("(no title)" if nothing is left), and null exactly for `removed`: the day signer keeps no
+      titles.
+    - All of these come from the pack, never the owner's wording.
+    - `detail` repeats the entries as lines, for an app older than `entries`. No other kind of question has `entries`.
+  - A `calendar` question's plaintext also has `name`, the calendar's name, cleaned as a title is (the pack's "(no
+    title)" if nothing is left; an app refuses an empty one). Only `calendar` has it.
+  - The day signer asks about at most 200 items at a time, by date, and nothing past them is in `items`; the rest is
+    asked once these are signed. `text` (the question's) counts them all. An event with no readable date is neither
+    shown nor signed, and counts on no day.
+  - **The app** draws one row per entry, never `detail`, and signs only when all of this holds, and otherwise refuses (a
+    missing `entries` included):
+    - the change is `calendar.seen`, chain `changes`, obj `seen`, its body exactly `{items}`;
+    - `items` and `entries` have the same length, at most 200, and each `entries[i].item` equals `items[i]`;
+    - each `kind` is one of the three, `removed` exactly where `updated` and `event_sha` are both empty;
+    - `label`, `date` and `time` are non-empty, and so is `title` unless the kind is `removed`, when it is null;
+    - none of them has a line break, a control, or a hidden or direction-changing character.
+
+    Both lists may be empty: the first "Seen all" of an empty calendar.
   `event_sha` = `dhash({start, end, all_day, status, transparency, self_response, organizer_self, event_type,
   calendar_id})` of the horizon record (`frontdesk/daysign.py`).
 - **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least
@@ -730,32 +775,223 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   - `POST /v1/webauthn/register/options`, `POST /v1/webauthn/register`, `POST /v1/webauthn/login/options`,
     `POST /v1/webauthn/login`;
   - `POST /v1/asks/options` returns `{gate_nonce, ts}` for the next ask's challenge;
-  - `POST /v1/asks`, `GET /v1/asks`, `GET /v1/approvers?head=`, `GET /v1/nonce`, `POST /v1/push`, `POST /v1/narrow`.
+  - `POST /v1/asks`, `GET /v1/asks`, `GET /v1/approvers?head=`, `GET /v1/nonce`, `POST /v1/push`, `POST /v1/narrow`;
+  - `GET /v1/session`, and `DELETE /v1/session` to sign out on this device.
+- **desk-gate's details** (`frontdesk/gate.py`). Every route but `/v1/narrow`, `/v1/nonce` (POST) and the WebAuthn
+  routes needs the session cookie `__Host-desk`; without one the answer is a bare 404. That includes
+  `/v1/approvers`: the page loads the chain and the owner's words only once signed in, and shows the fixed fallback
+  ("the owner") before. A cookie that is unknown or expired, or whose device is cut off (revoked on either path,
+  from before a whole-asker revoke and a re-invite, or registered under another genesis), gets the same 404, whatever
+  the body. desk-gate keeps the genesis each passkey registered under: after a reset ("Re-invite everyone", the circles
+  design §8.2) every device from before is cut off on every cookie route and loses its push subscription, and its asker
+  registers a fresh passkey through the new invite (§7.1 step 10). A store from before this rule kept no genesis per
+  passkey, and its passkeys read as from another one. A `POST` or `DELETE` whose `Origin` is not the asker page's gets
+  the same 404. The router is one table,
+  `ROUTES`; `tests/test_frontdesk_gate_access.py` checks every route in it against every caller state (the circles
+  design §14.2, "Who may read what").
+  - A device the owner has not confirmed in the current chain sees only the asks it sent itself, on `GET /v1/asks`.
+    A reset also voids the nonces relayed under the old genesis. A suspended asker's devices stay confirmed.
+  - Both rate limits answer `429 {"error":"rate"}`: the edge's per client address, and desk-gate's per session on
+    `POST /v1/asks/options` and `POST /v1/push/options`. The page shows one line for either.
+  - `GET /v1/session` returns `{asker, cred, device}`, where `cred` is the credential's key hash and `device` is
+    `confirmed` (an `asker.confirm` names it), `pending` (an `asker.pending` does) or `registered`.
+  - `DELETE /v1/session`, with no body (one is a bare 400), ends this session and nothing else: the device stays
+    registered, confirmed and subscribed, and its other sessions stay live. It returns `200 {"ok": true}` with the
+    cookie expired (`Max-Age=0`, the attributes it was set with); the ended cookie then gets the 404 of any other.
+  - `GET /v1/approvers` returns `{genesis, records, words, narrowed, vapid}`: the committed genesis and every
+    `approvers` record's committed form (§4) as base64url dCBOR, never the files, so no owner's time or counter
+    leaves desk-gate on this path; the `wording.set` page forms, the `approver.revoke` page forms received on the
+    narrowing path, and the push key's SEC1 (base64url), or null with push off. It always returns the whole chain.
+  - `POST /v1/push/options` returns `{gate_nonce, ts}`. `POST /v1/push {subscription: {endpoint, p256dh, auth},
+    assertion}` takes a subscription whose endpoint is `https` on a host of `DESK_PUSH_HOSTS`, with an assertion over
+    the §7 challenge in which `dhash(subscription)` takes the place of `ask_sha256`. A device cut off loses its
+    subscription as soon as desk-gate reads the revoke, on either path.
+  - `POST /v1/narrow {signed: {env, leaves: [{leaf, index, path}], sig}}` takes `change` leaves of `asker.revoke`,
+    `approver.revoke`, `auto_switch.set` (only with `on: false`), `stop.all`, `heads.min` and `asks.undo`, signed by
+    a key valid at the gate's current `approvers` head and not revoked on this path. It returns 202 `{applied}`.
+    An `approver.revoke` is held to the approvers chain's own rules (`chains.approver_rule`, §4) on desk-gate's
+    clock: one the chain would refuse is refused, and nothing of it is kept. A recovery-key revocation that waits
+    suspends its target at once: that key signs nothing that leaves, only what `chains.SUSPENDED_MAY` names, and the
+    revocation is not served on `/v1/approvers` (the page would count it for good). A key suspended in the chain is
+    held the same way.
+    An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
+    signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
+    An `asks.undo` of an answer not yet at its slot takes it back as a refusal at the slot does: its stored answer,
+    its ledger row and the senders' record of it, in one transaction. The senders' ledger is read, checked against
+    and written back as one step at a fetch, so a take-back running beside it is never lost; a count one answer
+    started (a person's receipts) keeps what later answers added.
+  - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way, and sends the "code ready" notice to that
+    credential's subscription only; `GET /v1/nonce` returns the page form for the session's credential, or null, and
+    null once the chain confirms it.
+  - `GET /v1/asks` returns `{asks: [{id, ask_sha256, received_at, no_answer_after, state}]}`, `state` being `sent`,
+    `waiting`, `closed` or `answered`; an answered one adds `answer` (the `decision.page` page form and
+    `body: {text}`), `answered_at` and `visible_until`. Times are ms.
+  - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
+    index, path}}, rows, manifest, flag, parse, verdict, quotes, slot_at}`. A template's text is the senders' check's
+    own rendering from the signed rows; desk-core need not send it, and a `body: {text}` it sends must be that same
+    text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
+    `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
+  - Phase 3: an outbound `auto` item is `{type: "auto", ask, switches: [hash of each auto_switch.set record], rows,
+    manifest, flag, parse, bind, cosig, slot_at}`. The gate takes only switches in its own release chain, on, the
+    newest for their circle and intent, all of one circle, and not switched off on the direct path; then the senders'
+    `check_auto`. **The binding.** No one signs an automatic answer per ask, so two components bind it to its ask,
+    its asker and its text:
+    - `bind: {obj, sig, by: "desk-core"}`, where `obj` (dCBOR, every field required, no other) is
+      `{v: 1, k: "auto", ask, ask_sha256, to: {channel: "link", asker, person}, body_sha256, at}`: `ask_sha256` is
+      `ask_sha256(ask)`, `body_sha256` is `dhash({text})` of the rendered body (render.render for the parse, rows,
+      policy, quotes and first day, with no owner sentence), `at` is ms. desk-core signs it with its genesis component
+      key, kind `bind` (message `suslik-desk-core-bind-v1` ‖ H(dCBOR(obj))), only when its rendering equals the
+      card's body and its stored asker and person are those of `to`.
+    - `cosig: {sig, by: "day-signer"}`: the day signer's signature over the same `obj`, kind `bind` (message
+      `suslik-day-signer-bind-v1` ‖ H(dCBOR(obj))), made only when its own rendering from its own rows and the signed
+      parse hashes to `body_sha256` (its rules are in §10). The two messages differ from each other and from every
+      card's (`suslik-desk-core-card-v1`), and every verifier also requires `obj.k == "auto"`, which no card has.
+    - The parse desk-llm-proxy signs for an ask names it: `asker`, `cred_sha256`, `ask_lang` and `ask_tz` (the ask's
+      own `lang` and `tz`; the parse's `lang` stays the model's reading).
+
+    desk-gate refuses (`gate_bind`), at the fetch and again at the slot, an auto item without both, or whose `bind.by`
+    or `cosig.by` is not as above, whose signatures do not verify under the two components' keys in the approver
+    chain, whose `obj` has another shape, `v` or `k`, or whose `obj.ask`, `ask_sha256`, `to.channel` or `to.asker`
+    differ from the item's ask and its stored row. It also requires `received_at ≤ at ≤ slot_at`, `body_sha256` to
+    equal `dhash({text})` of the senders' rendering, and the parse's `asker`, `cred_sha256`, `ask_lang` and `ask_tz`
+    to equal the ask as it received it. The senders' `check_auto` checks the same (§10). desk-gate holds no key the
+    page needs and signs nothing of it: it relays `bind` and `cosig` unchanged.
+    `slot_at` (ms) is the digest's release moment or, desk-core composing just after it, the next whole minute (one
+    for all of that digest's automatic answers; `at` is never after it). The gate cannot read the digest times (they
+    live in `changes`), so it takes a moment only on a whole minute, within 5 minutes of its own clock, 10 minutes or
+    more after the ask, and at most 6 distinct moments in any 24 hours; it delivers at that moment exactly, never at
+    a slot.
+  - An automatic answer in `GET /v1/asks` is `{auto: true, ask_sha256, body: {text}, switches: [page form], parse,
+    flag, rows, bind, cosig}`, `parse`, `flag` and each row `{obj, sig, by}`, `bind` and `cosig` as above.
+  - **The invite link** is `https://<asker host>/#i=<asker>&t=<token>&f=<fingerprint>`, with `&n=<name>` optional.
+    It is all in the fragment, so no server receives it or logs it, and the page takes it out of the address bar.
+    `i` is the asker id (`[A-Za-z0-9_\-:.]{1,80}`), `t` base64url of the 16-byte invite token, `f` the hex
+    fingerprint. `n` is the owner's display name as his app had it, as base64url (no padding) of its UTF-8, cleaned
+    by the writer and again by the reader with one rule (`vectors/invite_name.json`):
+    1. drop every code point of general category Cc, Zl or Zp, and the Bidi_Control set (U+061C, U+200E, U+200F,
+       U+202A to U+202E, U+2066 to U+2069); other format characters (ZWJ among them) stay;
+    2. trim White_Space code points at both ends;
+    3. keep at most the first 64 extended grapheme clusters (UAX #29);
+    4. while its UTF-8 is over 512 bytes, drop the last cluster.
+
+    An empty result leaves `n` out, and a link without it opens as before. The page ignores an `n` over 4096
+    characters, not base64url or not UTF-8. Anyone can forge a link, so the page treats `n` as the link's word
+    only: it shows it as plain text with `asker.name_from_link` until the asker signs in, and from then on only the
+    owner-signed `owner.name`, never both.
+  - **What the page binds to** (the circles design §7.1 step 10). It pins two things from its invite links, and only
+    from there: the genesis `fingerprint` and the `asker` id; a session never changes either.
+    - The first link pins both (so does any link once storage is lost). A link with another fingerprint never
+      replaces the pin silently: the page shows `asker.reset`, and takes the link only once a fresh passkey for it
+      registers. A link with the same fingerprint and another asker re-pins the asker only when its token is fresh
+      (not one this browser has registered with) and its passkey then registers (`POST /v1/webauthn/register` 200); a
+      used token, or one desk-gate refuses, changes nothing.
+    - While a session is live the page takes no link for another asker: it shows only `asker.other_signed_in` and
+      an `asker.sign_out` button, which sends `DELETE /v1/session`, and then the link's own sign-in. Nothing of the
+      session shows beside that line. A load without the link shows the session as before.
+    - It keeps, for each genesis fingerprint, the highest approvers head it has seen, and every chain it fetches must
+      contain that head: a chain without it (revocations cut off, or a fork that leaves them out) verifies nothing,
+      and the page keeps the head it had. A chain that extends it moves the kept head forward.
+
+    At ask time it keeps `{id, ask, h}` with `h = ask_sha256(ask)`. An answer is matched to its ask by `id` alone and
+    checked against that `h` and the pinned asker, never against an `ask_sha256` or asker the gate supplies. Every key
+    comes from the approver chain replayed from the pinned genesis (component keys from the genesis and
+    `component.add`), never from the gate. The page takes exactly the committed forms' fields, re-encodes each to the
+    same bytes, and checks the fingerprint as H of the committed genesis and each head as H of the committed record. It
+    has no `ctr` or time to check and no clock, so it counts a `recovery.rotate` at once, at its `seq`: the old recovery
+    key is revoked there and the new one valid from there; a `recovery.cancel` revokes the new key at its own `seq` and
+    leaves the old one revoked. A record of an `asks.decide` batch moves the head and changes no key. A key revoked
+    anywhere in the chain it fetched verifies nothing; a revocation the gate serves beside the chain counts only when it
+    is signed as its own change, never from inside a batch of decisions.
+    - An owner's answer: the `decision.page` leaf has exactly the fields of `proto.PAGE_KEYS` (`t`, `salt`, `ask`,
+      `ask_sha256`, `body_sha256`, `to`, `heads_approvers`); its `ask` must be the kept `id`, its `ask_sha256` `h`,
+      its `to.asker` the pinned asker, its `heads_approvers` the head the answer names, and its `body_sha256`
+      `dhash({text})` of the text shown.
+    - An automatic answer, failing closed on anything missing or unknown: `bind` verified under desk-core's key and
+      `cosig` under the day signer's (the auto co-signer), both over the same `obj` of exactly the fields `ask`,
+      `ask_sha256`, `at`, `body_sha256`, `k`, `to` and `v`, with `v: 1` and `k: "auto"`; `obj.ask` the kept `id`,
+      `obj.ask_sha256` `h`, `obj.to.channel` `link`, `obj.to.asker` the pinned asker; `dhash({text})` of the text shown
+      equal to `obj.body_sha256`; the flag's and every row's `person` equal to `obj.to.person`; the parse for `h`, with
+      template intents only, whose `asker` is the pinned asker, whose `ask_lang` and `ask_tz` are the kept ask's `lang`
+      and `tz`, and whose `cred_sha256` is this browser's key hash when it holds the key (a synced passkey may not); the
+      day signer's `flag: false` with `auto: true`; and owner-signed switches, on, of one circle, covering every intent.
+      It labels the answer as automatic. The page has no clock it trusts, so it checks nothing about `at`.
+    - An answer that fails, or whose ask this browser never kept, is never shown: the page says it could not check
+      it (`asker.unchecked`), or, with no pin at all, to open the invite link on this device (`asker.new_device`).
 - **desk-core ← desk-gate** on `desk-core`:
-  - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`;
-  - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`;
-  - `POST /v1/inbound {type: "refused", ask, code}` when the senders' check refused a queued item. On a
-    freshness code (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core fetches the
-    rows, manifest and flag again and queues the same owner-signed decision (or automatic answer) at a new cursor,
+  - `POST /v1/inbound {type: "ask", ask_id, asker, ask, assertion, received_at}`; desk-gate mints `ask_id` as `ak_`
+    and 16 characters of upper-case base32 (80 random bits), the only form desk-core takes for a link ask;
+  - `POST /v1/inbound {type: "register", asker, cred, cred_pub}`: `cred` is the credential id (base64url), the one each
+    assertion's `cred` names; `cred_pub` the SEC1 key, whose hash (§7) desk-core computes itself;
+  - `POST /v1/inbound {type: "cred_count", cred_sha256}`, exactly those two fields: a passkey sent a sign count that
+    did not go up (§7), so its key may have been copied. Only the key hash, once per credential a day at most.
+    desk-core flags that device with the time it heard it (`copied_at` on `GET /askers`) until the device is revoked
+    or its asker invited again. It answers `{ok: true}`, also for a hash it does not know, which changes nothing;
+    another field or a malformed hash is `400 bad_cred_count`;
+  - `POST /v1/inbound {type: "sent", ask}`: an answer or automatic answer passed its slot's check and is now the
+    page's to show. desk-gate queues it in the transaction that releases the answer, so it goes once, and never for
+    one taken back. desk-core then drops the ask's question, card and queued copy at once. It answers
+    `{ok, state: "sent" | "unknown"}`;
+  - `POST /v1/inbound {type: "refused", ask, code}`: an `answer` or `auto` item that did not leave. `code` is the
+    senders' own code (such as `older_than_head`; `error` when the check itself failed), or `gate_` and the gate's
+    reason as a slug (such as `gate_auto_off`) when the gate's own checks refused it, always `[a-z][a-z0-9_]{0,39}`.
+    On a freshness code (`older_than_head`, `stale`, `below_heads_min`, `no_head`, `unknown_head`) desk-core fetches
+    the rows, manifest and flag again and queues the same owner-signed decision (or automatic answer) at a new cursor,
     with no new signature, while the body still renders to the signed `body_sha256` and `preview_sha256` (for an
     automatic answer: the same switches and body, `flag.auto: true`), at most three times per ask, each logged. Any
     other code, or a body that would differ, voids the decision: the ask is open again with a fresh card and the
-    owner gets the event `changed`. The code `asker_suspended` is a hold, not a void: desk-core keeps the decision
-    (state `suspended`) and queues the same item again once the owner lifts the suspension, while its copy is kept.
-    It answers `{ok, state: "reissued" | "held" | "changed" | "unknown"}`;
-  - `POST /v1/inbound {type: "sent", ask}` once desk-gate has delivered an answer: desk-core drops its question, card
-    and queued copy at once. It answers `{ok, state: "sent" | "unknown"}`;
-  - `POST /v1/inbound {type: "cred_count", cred_sha256}`, exactly those two fields, once a passkey's sign-in was
-    refused because its signature count did not go up (desk-gate sends at most one per passkey per day): the passkey
-    may have been copied. desk-core flags that device with the time it heard it (`copied_at` on `GET /askers`) until
-    the device is revoked or its asker invited again. It answers `{ok: true}`, also for a hash it does not know, which
-    changes nothing; another field or a malformed hash is `400 bad_cred_count`;
-  - `GET /v1/outbound?after=<cursor>` is a long poll of the items of §10, `close`, `nonce` and `narrow`. desk-gate
-    stores the cursor only once it has handled the items up to it, so `after` acknowledges them: desk-core then
-    deletes their clear text, except an answer that a stale refusal could still re-queue (until its slot has passed
-    by 15 minutes). No item's clear text is kept longer than two days, acknowledged or not.
+    owner gets the event `changed`. The code `asker_suspended` is a hold, not a void: the gate sends it when it holds
+    an item back because its asker is suspended (§7.2), and desk-core keeps the decision (state `suspended`) and
+    queues the same item again once the owner lifts the suspension, while its copy is kept. It answers
+    `{ok, state: "reissued" | "held" | "changed" | "unknown"}`. The asker sees
+    nothing of it: the ask stays as any unanswered ask does on the page, and a later item for it is checked afresh.
+    The gate sends it from two places: when it fetches the item, and at the item's slot (or release moment). An item
+    that passed at the fetch is stored but not shown; when its slot comes, on the gate's own clock, the gate runs its
+    own checks and the senders' check again, against the chains as they are then and the slot's time. The day
+    signer's heads, the ask and the senders' ledger stay as they were at the fetch, and the item's own ledger row
+    is left out. So Stop all, a revoked asker, device or approver key, a narrowed circle, a switch turned off, or
+    rows past their `not_after` (home midnight) all hold it back. So does the ask's close: an ask closes on the
+    gate's clock unless an answer went first, so an item whose slot (or moment) falls at or after `close_at` is
+    refused at the fetch, and one whose slot's check runs only after it is refused there (`gate_closed`). One that fails is taken back in one transaction:
+    its stored answer, its ledger row and the senders' record of it. Then this notice goes. If the chains cannot be
+    read at the slot, it waits for them and nothing is refused;
+  - desk-gate sends these in order and stops at the first failure (desk-core down, 5xx, 408 or 429), and drops an
+    item desk-core answers with any other 4xx, so one it can never take holds up nothing behind it;
+  - `GET /v1/outbound?after=<cursor>&wait=<s>` is a long poll of the items of §10, `close`, `nonce` and `narrow`:
+    `{items: [{cursor, item}], cursor}`, cursors being integers; the gate keeps the last one and asks after it.
+    Asking after `N` acknowledges every item up to `N`, so desk-gate moves its cursor past an item in the same
+    transaction that stores the item for its slot or queues its refusal notice. Any other item is safe to apply
+    twice. A crash before that commit fetches the item again; one after it never does. A failing database stops
+    the round where it is. desk-core then deletes the acknowledged items' clear text, except an answer that a stale
+    refusal could still re-queue (until its slot has passed by 15 minutes). No item's clear text is kept longer than
+    two days, acknowledged or not.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.
+- **desk-core → its federation module** (`frontdesk/peers.py`, mounted by `core_routes.mount_peers`): the module's
+  answer hand-off. `send_answer(ctx, item)` takes a peer's answer item once per `item.decision.C` and answers a repeat
+  as it answered the first: `{id, send_at}`, `send_at` in epoch ms. Sent means exactly that answer, whatever happened to
+  an earlier attempt; the module writes `peer.answer.sent` into the audit once, with it. What it raises, as status and
+  code:
+  - final, recorded at once: `400 bad_item` (not an answer, not a send, no body, no 64-hex `C`), `404 no_peer_ask`,
+    `409 template_to_peer`, `400 bad_request`, `403 refused` (no open ask, answered or closed, the peer not bound or
+    revoked, the decision does not verify), `403 signer_refused` (fed-signer's own checks refused the co-signature);
+  - a hold, kept by its code: `409 asker_suspended`, as above, handed over again once the owner lifts the suspension;
+  - temporary, tried again: `503 signer_unreachable` (fed-signer not reached or its answer not read: it may have
+    co-signed the frame, but nothing was queued), `503 unreachable` (federation not reached or timed out), `502 internal`
+    and `502 unauthorized` (federation's 500 and 401).
+
+  A repeat is the same frame at every step, so an answer goes once or not at all:
+  - the module keeps one frame id per `C`, whatever the attempts before came to;
+  - federation notes the frame (its id, peer, ask, body and minute) before it asks fed-signer. A frame id it has queued
+    gets its first reply again, also after the ask closed, before any other check; the same id for another peer, ask or
+    body is refused. It keeps this for 14 days, beside the MLS secrets and, like them, outside the backup;
+  - fed-signer gives the same decision the same co-signature again for the very same signed bytes, through every check
+    anew (Stop all, the approval's age and keys, the binding, the suspension). Anything else stays
+    "approval already used". A Stop all refuses every answer (`stopped`), first, as the senders do (§10).
+- **federation → desk-core**, the module's receive loop (`GET /v1/receive`, then `POST /v1/ack`): `received_at` is in
+  epoch ms. An item desk-core fails on is set aside in the module's own store, acknowledged, and tried again after 5
+  seconds, doubling to an hour, for 14 days; the items after it are handled meanwhile. federation's other times
+  (`send_at`, `paired_at`, `expires`, a card's `at`) are in epoch seconds: the module gives `send_at` on in ms, and the
+  owner's routes say the unit of each (suslik/docs/API.md, "Connected Susliks").
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
   assertion or the owner's `preview` envelope. It returns `{obj, sig, by}` (the parse).
 - **The keyring → desk-export** (phase 5) runs on a Unix socket, `DATA_DIR/circles/keyring-sock/desk-export/kr.sock`,

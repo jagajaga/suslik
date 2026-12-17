@@ -1,0 +1,89 @@
+# Module `circles`: the front desk
+
+People you invite ask your Suslik through a web page, signed in with a passkey on their own phone or laptop. Your
+Suslik drafts an answer from what you allowed for that person's circle, and an answer leaves only after the rules you
+signed in the app allow it. The wire format, the chains and what each side checks:
+[frontdesk/PROTOCOL.md](../../frontdesk/PROTOCOL.md).
+
+Needs module `suslik`, and refuses to start without these:
+
+- `STACK_LAYOUT=hardened` (the legacy layout is not supported);
+- `GATEWAY_GOOGLE_ACTIONS` not `on`;
+- a Docker daemon that keeps `internal` networks from resolving names through the host (26.0.0, 25.0.5 or 23.0.11
+  and later, CVE-2024-29018). Otherwise a front-desk container could send data out in DNS names.
+
+```bash
+./install module add circles
+./install secret DESK_LLM_API_KEY      # the model key that reads questions; only desk-llm-proxy holds it
+```
+
+Set `ASKER_PUBLIC_NAME` to a host name of its own (not `SUSLIK_PUBLIC_NAME`) and point it at this machine: the
+public edge then serves the asker page there, with its own headers on `/v1/*`. Without the name there is no asker
+site.
+
+What it adds: desk-gate (passkeys, asks, the last check before an answer leaves), desk-core (policy and cards),
+desk-llm (reads a question; no data, no key), desk-llm-proxy (adds the key), desk-egress (the only way out: Web Push
+hosts and the model's API host), on four internal networks of their own, and the day signer. The day signer is a
+long-running service with no network at all: it signs the day table, trips and flags from your calendar into `days/`,
+and co-signs each automatic answer it rendered itself (it reads `check-in/` and writes `days/`, which desk-core reads;
+desk-gate never does). desk-gate reads both signed export heads, `days-head/` and `release-head/`, read-only: sequence
+numbers, log heads and validity times, nothing about people. The run-on-demand jobs desk-export and draft-check run in
+the `jobs` profile. Their directories live under `DATA_DIR/circles/`, one writer each; backups leave out what is rebuilt,
+the open asks' clear text, the marks and the component keys (`connectors/platform/circles`), and keep the day
+signer's own state (`day-signer/`: the automatic answers' ledger) and desk-export's (`desk-export/`: its sequence
+counters, which must never go back).
+
+## Keep the recovery code, and add a second device
+
+The app shows a recovery code once, when you set circles up. It is the way back in when you lose a device.
+
+- **You still have the code:** you can make a new one in the app, Settings ▸ Circles ▸ Recovery code.
+- **You lost the code, but still have an approving device:** that device keeps working. Nothing can replace the code,
+  so add a second device now (Settings ▸ Circles ▸ Approving devices). Then losing one doesn't lock you out.
+- **You lost the code and every approving device:** circles starts from scratch. Run
+  `./install module login circles --reset-approvers` on the server. Approving devices, invite links, your circles and
+  what each may get, the names of circles, contours and people, limits, wording, automatic answers, quote marks, trips,
+  calendar answers and home hours are not carried over: you set them up again. The contours themselves stay in Memory.
+
+## On an experimental instance
+
+There public-edge is off: the machine's own Caddy terminates TLS for the asker name and proxies it to desk-edge on the
+loopback, port `EXPERIMENTAL_ASKER_PORT` (default 18794). `scripts/experimental.py asker-block` prints this
+block with the instance's own name and port; with `ask.example.org` and the default port it is:
+
+```caddyfile
+ask.example.org {
+	request_body {
+		max_size 64KB
+	}
+	reverse_proxy 127.0.0.1:18794
+	log {
+		output file /run/caddy-asker/asker-access.log {
+			roll_at 00:00
+			roll_interval 24h
+			roll_keep_for 120h
+			roll_keep 7
+			roll_size 6MiB
+		}
+		format filter {
+			request>uri regexp [?#].*$ ""
+			request>headers>Cookie delete
+			request>headers>Referer delete
+			request>headers>Authorization delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+}
+```
+
+- It passes the client's address on as Caddy does by default and never sets or trusts X-Forwarded-For itself:
+  desk-edge believes that header from this one hop only, so the edge's rate limit counts each asker.
+- The access log is kept by time, as public-edge keeps its own: a new file every midnight, rolled files deleted after
+  120 hours, so no entry is older than 7 days. Never a query string, a fragment, a cookie, a referrer or a credential.
+- It lives on `/run`, a tmpfs, so it never reaches a disk or a backup. Make its directory exist after every boot:
+  put `d /run/caddy-asker 0750 caddy caddy -` in `/etc/tmpfiles.d/caddy-asker.conf`, then run
+  `sudo systemd-tmpfiles --create /etc/tmpfiles.d/caddy-asker.conf`.
+
+**State: experimental.** Checked by the tests: passkeys and the page in Chromium with a virtual authenticator, the
+gate's checks against stand-ins for desk-core and the senders, the holding reply's timing, and the compose wiring.
+Not checked: a real asker on a real phone, a live model, and Web Push to a real browser.

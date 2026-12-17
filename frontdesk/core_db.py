@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS holds(person TEXT PRIMARY KEY, since INTEGER, reason 
 CREATE TABLE IF NOT EXISTS decisions(ask TEXT PRIMARY KEY, env_id TEXT, payload TEXT, state TEXT, slot_at INTEGER,
   at INTEGER, kind TEXT, person TEXT, intents TEXT, unedited INTEGER);
 CREATE TABLE IF NOT EXISTS outbound(cursor INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS peer_out(id TEXT PRIMARY KEY, ask TEXT, at INTEGER, done INTEGER DEFAULT 0,
+  tries INTEGER DEFAULT 0, next_at INTEGER DEFAULT 0, outcome TEXT, reason TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, dedupe TEXT, at INTEGER,
   deliver_at INTEGER, through_quiet INTEGER);
 CREATE TABLE IF NOT EXISTS seen_env(id TEXT PRIMARY KEY, key TEXT, ctr INTEGER, nonce TEXT, until INTEGER);
@@ -98,7 +100,8 @@ class _Tx:
 
 AUDIT_KINDS = ("ask.received", "ask.parsed", "policy.decided", "release.selected", "draft.made", "card.signed",
                "owner.decided", "message.sent", "change.applied", "binding.changed", "peer.paired", "peer.verified",
-               "peer.removed", "probe.alert", "export.ran")
+               "peer.removed", "peer.invite", "peer.ask.sent", "peer.answer.sent", "peer.answer", "probe.alert",
+               "export.ran")
 
 
 class Audit:

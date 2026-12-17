@@ -76,6 +76,7 @@ works as well.
 | `GET /app/mac/appcast.xml`, `GET /app/mac/<zip>` | the Mac app's Sparkle feed and zips, from its GitHub releases (EdDSA signature checked against the pinned key) |
 | `GET /.well-known/assetlinks.json` | Digital Asset Links: link handling for `me.jagajaga.suslik` with the release certificate (`SUSLIK_ANDROID_CERT_SHA256` overrides it) and passkeys (`SUSLIK_APP_CERT_SHA256`) |
 | `GET /pair?code=` | public landing page for the setup QR code: static HTML, no script, CSP `default-src 'none'` plus one hashed style, `no-referrer`, `no-store`. Never checks or spends the code; its query is never logged. Offers Android's `intent://` link, `suslik://pair` for the iPhone and Mac apps, and each app's download (the iPhone's TestFlight link, or an ask-for-an-invite line while it has no public link) |
+| `GET /peer#<code>` | public landing page for a Suslik-to-Suslik invite (the circles design, §10.4): the same page for every invite, since the code stays in the fragment, which no browser sends. One hashed inline script copies the fragment into the buttons: Android's `intent://peer?c=<code>` and `suslik://peer#<code>` for the iPhone and Mac apps (`suslik-exp` and the `.exp` package on the experimental instance). CSP `default-src 'none'` plus that script and one hashed style, `no-referrer`, `no-store`. A missing or malformed fragment shows "This link is incomplete" |
 | `POST /api/v1/auth/login` | `{ username, password, totp, deviceName }` → `{ token, owner: {name}, bot: {name} }` |
 | `POST /api/v1/pair` | `{ code, device_name, platform: "android"\|"mac"\|"ios", device_id }` → `{ token, server_url, owner: {name}, bot: {name} }`; `401 { code: "pair_invalid" }`, `429 { code: "pair_rate_limited" }` with `Retry-After` (seconds) |
 | `POST /api/v1/auth/passkey/options` | → `{ requestId, options }` (WebAuthn request options) |
@@ -967,8 +968,13 @@ reads come from the cache).
 - **Ids** are made by the app, never derived from a name and never shown: people `pe_`, trust circles `tc_`, askers
   `as_`, trips `tr_`, statements stay `st_` and contours `ct_` (phase 1), each + 8 base32 characters
   (`ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`). Asks are `ak_` + 16 base32 (made by desk-gate), cards `cd_` + 16 (desk-core).
+- **What each route takes** is listed in `frontdesk/vectors/writes.json`, generated from the server's handlers: its ops,
+  each op's object, which may come only once, and which needs another before it.
 - **`obj` and `base_version`.** Each change leaf names the object it changes (`obj`, below per op);
   `base_version` is the number of earlier records with the same `(chain, obj)`, which the app counts from the logs.
+  Leaves are appended in the order of `leaves`: one for an object an earlier leaf of the same envelope changes counts
+  that leaf too (`asker.pending` at n, then `asker.nonce` at n + 1). An `approvers` change and a decision's change
+  leaves have no such second one: it is `stale`.
 - **Counted words.** A word with a count (`{n}`) has no bare key: the words carry `<key>#<form>` for each CLDR
   plural form of their language (en `one`, `other`; ru `one`, `few`, `many`, `other`), and each language's words carry
   `lang`, the language actually served (English when the owner's is not there). The app picks the form for `lang` and
@@ -983,7 +989,8 @@ reads come from the cache).
   `willSendOnline`, `decideAgain`, `askChanged`, `expiresTomorrow`, `answerSeenOn` ("{person} sees 'No answer' on
   {date}"), `askerWillSee`, `sendNow`, `seenAll`, `isThisYourCalendar`, `isThisATrip`, `mine`, `shared`, `notMine`,
   `invite`, `inviteNew`, `inviteLink` ("Invite link: {link}"), `canAsk`, `link`, `qr`, `typeCode`, `confirmDevice`, `cannotConfirm`,
-  `reinviteAll`, `circle`, `noCircle`, `members`, `policy`, `whatTheyCanAsk`, `whereFrom`, `presets`, `urgent`,
+  `reinviteAll`, `reinvited` (the heading over the people a reset re-invited, each with a new link to send),
+  `circle`, `noCircle`, `members`, `policy`, `whatTheyCanAsk`, `whereFrom`, `presets`, `urgent`,
   `budgets`, `widenings`, `preview`, `previewAsk` ("What would {person} get for…?"), `previewNothingSent`,
   `approvers`, `addDevice`, `removeDevice`, `removePerson` (a person and all their devices), `recoveryCode`, `newRecoveryCode`, `cancelRotation`, `displayName`,
   `digestTimes`, `quietHours`, `delivery`, `wording`, `calendars`, `segments`, `trips`, `tripLeadDays`, `askerHost`,
@@ -1001,7 +1008,33 @@ reads come from the cache).
   `line.trip.confirmed`, and `line.askerHost` ("Invite links open on {host}", filled) or `invite.refused.no_host`.
   `device.passkey` ("Passkey · added {date}") titles a device row, {date} being its registration. The asker page's
   own words (every key starting with "asker.", in every language here) are the source of its pinned words.js.
-  `{…}` placeholders are filled by the app from fields beside them. Words are in sentence case; an app that
+  Limits (budgets.set): `budget.asks_day`, `budget.asks_month`, `budget.first_week_day`, `budget.first_week_total`,
+  `budget.days_ask`, `budget.days_month`, `budget.quotes_week`, `budget.repeat_days`, `budget.gate_share`,
+  `budget.global_days_month` label each field of Budgets; its value reads with the counted `budget.questions`
+  (asks_*, first_week_*), `budget.days` (days_*, repeat_days, global_days_month), `budget.quotes` (quotes_week) or
+  `budget.percent` (gate_share), and `budget.noLimit` for a null; `budget.scope.default`, `budget.scope.circle` and
+  `budget.scope.person` ("{person}'s own limits") name the scope, `budget.useDefault` drops a scope's own limits.
+  Home and parts of the day (home.set): `homeTimeZone`, `homeTimeZone.unset` (the line under it before he picks one:
+  without a zone the day signer writes no days), `segment.morning`, `segment.afternoon`, `segment.evening`,
+  `segment.span` ("{from}–{to}"), `segment.fallback` (a day with no entry), `segment.everyDay` (one set of hours for
+  all seven days), and `weekday.1` … `weekday.7` (Monday first, the full names). Wording (wording.set): each template is labelled by its pack text (its defaults entry),
+  `wording.edited` marks one the owner changed, `wording.useDefault` drops his change. A template may use
+  only the placeholders of its pack text (the cards ignore any other change): an app refuses one that names another
+  with `wording.placeholders` ({list} being those it may use), or `wording.noPlaceholders` when its pack text has none.
+  The digest's calendar rows always keep the pack's text: they stand under a signature.
+  Signing: `sign.cancelled` (he cancelled the prompt), `sign.keyGone` (the device's key no longer works),
+  `grant.unshown` (the app can't show an item it would sign, so it refuses), `grant.unnamed` (something in it has no
+  signed name), `name.unsigned` (beside such a name in a list), `leftOut` (over the parts that don't go out),
+  `withdrawQuote` (the button for a lapsed quote), `on` and `off`. A narrowing on its way (Stop all, a revoke, an undo):
+  `narrow.waiting` until a path has confirmed it, `narrow.server` and `narrow.page` once that path has, and
+  `narrow.no_page` with no asker address to send it to. `quotesAuto` is the policy row for its quotes_auto: with it
+  off, a card that quotes is always for review.
+  Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
+  `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
+  `date.weekday_day` (the cards' form) and `date.range` (with its own dash and spacing), the same names and forms
+  as the language pack the cards are rendered with; `frontdesk/vectors/dates.json` pins the output.
+  `digest.unverified` stands in for a digest question that fails its check.
+  `{…}` placeholders in the words are filled by the app from fields beside them. Words are in sentence case; an app that
   title-cases its buttons (macOS) does so itself, for English only.
 - **Offline.** Reads are ordinary cached reads (ETag). Signed writes are signed at once and queued with an
   `Idempotency-Key`, and are refused when stale and shown again (§15.4). Approver changes are the exception: they
@@ -1010,6 +1043,10 @@ reads come from the cache).
   `POST /api/v1/asks/:id/check` (it waits: "checking when online"), and every approvers-chain route:
   `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:key`, `POST /api/v1/approvers/recovery/rotate` and
   `POST /api/v1/approvers/recovery/cancel`.
+- **Lines.** A `line` or `text` the server returns is already filled, except these three, which the app fills from a
+  field beside the line, in its own zone and from its own names: `decided.line` ({time}, from `slot_at`; with `slot_at`
+  null the line has no {time}), an invite's `line` ({date}, from `opened_at`) and a collapsed group's `line`
+  ({person}, from `person`).
 - **Versions.** Cards, records and leaves carry `v: 1`. An app that meets a `v` it does not know shows "Update the
   app to decide this card" (`card.update`, app-local) and offers nothing but Deny.
 
@@ -1196,7 +1233,8 @@ CardItem = {
   "partial": null | {"parts": [{"n": 0}], "text", "preview"},
   "learned": null | Learned,
   "names": {"person": "<hint>", "circle": "<hint>" | null},
-  "decided": null | {"state": "queued" | "sent" | "undone", "slot_at": 1795620000000 | null, "line": "<one sentence>"} }
+  "decided": null | {"state": "queued" | "sent" | "undone" | "refused" | "suspended", "slot_at": 1795620000000 | null,
+             "line": "<one sentence>"} }
 Collapsed = {"person": "pe_…", "count": 14, "asks": ["ak_…"], "line": "<'Dana sent 14 more'>", "held": true}
 ```
 
@@ -1250,7 +1288,8 @@ GET /api/v1/asks/digest → {
   "expiring": ["cd_…"],
   "questions": [{"id", "from": "day-signer" | "desk-export", "item": {"obj", "sig", "by"}, "sealed": "<base64url>"}],
   // digest/<horizon|export>/<id>.cbor = dCBOR({obj, sig, by, sealed}), PROTOCOL.md §9; the app signs the `change`
-  // leaf inside the opened question verbatim (calendar.classify, calendar.seen, trip.confirm)
+  // leaf inside the opened question verbatim (calendar.classify, calendar.seen, trip.confirm), and "Seen all" only
+  // when every item it signs has its own entry in the question's `entries`, each shown (PROTOCOL.md §9)
   "marks": [{"obj", "sig", "by"}],
   "summary": null | AutoSummary }
 ```
@@ -1350,7 +1389,7 @@ Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": fal
 Policy = {"contours": ["ct_…"], "intents": {"availability": "free_busy_day", "whereabouts": "country"},
           "trip_lead_days": 3, "quotes_auto": false}
 POST   /api/v1/trust-circles              signed: circle.name (changes) + policy.set (release) [+ circle.members (release)]
-PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set, budgets.set
+PATCH  /api/v1/trust-circles/:id          signed: any of circle.name, policy.set, circle.members, budgets.set
 DELETE /api/v1/trust-circles/:id          signed: circle.delete (release)
 PUT    /api/v1/trust-circles/:id/members  signed: circle.members (release)
 PUT    /api/v1/trust-circles/:id/policy   signed: policy.set (release)
@@ -1362,8 +1401,9 @@ lists the contours that trips and quotes may come from: a trip or quote is relea
 are allowed, and never from a `never_out` contour, whatever is listed. Presets are generated by code from the owner's
 contours and the intent ids; none ships. **One circle per person:** a person listed in a newer `circle.members` record
 leaves every circle whose list was signed before it. Moving a person to another circle voids their widenings (the app
-lists them first) and redrafts their open asks; deleting a circle moves its members to no circle. A person in no circle
-gets nothing released.
+lists them first) and redrafts their open asks. A move is one signature: the `circle.members` of the circle left and of
+the circle joined in one envelope to `POST /api/v1/circles/changes`, taken together or not at all. Deleting a circle
+moves its members to no circle. A person in no circle gets nothing released.
 
 ### People who can ask (askers)
 
@@ -1421,7 +1461,7 @@ GET   /api/v1/circles-settings → {
   "title", "text", "words": Words,
   "owner_name": {"value": "<as signed>" | null},
   "digest": {"times": ["09:00", "19:00"]}, "quiet": {"from": "22:00", "to": "08:00"} | null,
-  "delivery": "slots" | "digest" , "send_now_line": "<what Send now shows, one sentence>",
+  "delivery": "slots", "send_now_line": "<why answers can't be sent at once yet, one sentence>",
   "urgent": ["tc_…"],
   "wording": [{"lang": "en", "templates": {"<template id>": "<text>"}, "defaults": {"<template id>": "<text>"}}],
   "calendars": [{"id", "class": "mine" | "shared" | "not_mine" | null, "line"}],
@@ -1433,6 +1473,9 @@ POST  /api/v1/circles/changes   signed: any of the ops in the table below marked
 ```
 
 Settings are saved as signed changes through `POST /api/v1/circles/changes`; each Save of a screen is one envelope.
+`delivery` is always `slots` for now: the sender draws when an answer leaves and takes no instruction about it. A
+`settings.set` of `delivery` to anything else is 409 `delivery_unavailable` (its `error` is `send_now_line`), and a
+value stored before is ignored. The apps show `send_now_line` under Delivery and offer no other choice.
 Times are the owner's own home zone (`segments.tz`). `asker_host`: set on the host (the installer asks), or before the
 first invite through suslik-connect's signed `asker_host.set` where the server allows it (`can_set`); on the
 experimental instance it is set on the host only.
@@ -1459,7 +1502,8 @@ with the current ones, to check and sign again. A reader takes only one naming t
 older one never vouches for a rolled-back chain. A change signed before the newest `heads.accept` (queued offline,
 or from a second device) is refused with 409 `heads` rather than taken, so one `heads.accept` after a restore is
 enough: re-signed at the returned heads, the change is taken and every reader resumes. A change dated before it on a
-clock behind gets 422 `clock` with `server_time` instead, and its one retry, signed at that time, is taken.
+clock behind gets 422 `clock` with `server_time` instead (never earlier than the `heads.accept`'s own time, which may
+be up to 2 seconds ahead of desk-core's clock), and its one retry, signed at that time, is taken.
 
 ### Ops: what each signed leaf holds
 
@@ -1485,7 +1529,7 @@ otherwise the route named above.
 | release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted}]}` | C (after every contour change, and at genesis) |
 | release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto}` | trust-circle routes |
 | release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions (Remember), C (remove: `void: true`) |
-| release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | `PUT …/members`, people |
+| release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | trust-circle routes, people, C |
 | release | `circle.delete` | `circle:<circle>` | `{circle}` | `DELETE /trust-circles/:id` |
 | release | `wording.set` | `wording:<lang>` | `{lang, templates: {id: text}}` (empty map: the pack's own) | C |
 | release | `budgets.set` | `budgets:default`, `budgets:<circle>` or `budgets:<person>` | `Budgets` + `{scope}` | C, `PATCH /trust-circles/:id` |
@@ -1539,7 +1583,12 @@ Auto = {"intent": "availability", "on": false, "allowed": true,
 PUT /api/v1/trust-circles/:id/auto   signed: auto_switch.set (release), one leaf per changed intent
 ```
 
-Only template intents (`availability`, `whereabouts`, `plans`, `meeting_request`) can be switched on; quote intents
+**Not available yet.** Until the sender signs the daily summary and the apps check it, desk-core runs without its
+`AUTO_ANSWERS` setting, and then every row has `allowed: false` and `recommended: false`, a leaf with `on: true` is
+409 `auto_unavailable` (its `error` is the line for the owner; `on: false` is still taken), no switch that was signed
+releases anything, and `explainer` here and `auto_explainer.text` in the settings answer say so in one line.
+
+Once available, only template intents (`availability`, `whereabouts`, `plans`, `meeting_request`) can be switched on; quote intents
 never (`allowed: false`). "≥ 20 unedited sends in a row" is a recommendation shown beside the switch, never a lock.
 Switching off also goes on the direct path. Automatic answers are composed only at digest release moments, go out
 only at the circle's own precision, to a confirmed device, never to a first ask, never about today, and fall back to an
@@ -1567,7 +1616,9 @@ they never send: only a signed `auto_switch` lets the senders release without a 
 Settings ▸ Connected Susliks pairs this Suslik with another owner's (the circles design, §10.4, §14.1, §15). The
 gateway passes these routes to desk-core's peers module literally, as above; desk-core talks to federation. A server
 without federation answers **404** on every route here and the apps show no entry; federation down is `502`/`503`.
-Every write carries `signed`, the owner's envelope (`{env, leaves, sig, content?}`) over the ops named.
+Every write carries `signed`, the owner's envelope (`{env, leaves, sig, content?}`) over the ops named. Times of asks and
+answers (`sent_at`, `send_at`, `answered_at`) are epoch **ms**, like every time of the front desk; an invite's `expires`, a
+peer's `paired_at` and a card's `at` are epoch **seconds**, as federation gives them.
 
 ```json
 POST   /api/v1/peers/invites            signed: peer.invite → {"code", "payload": {v, endpoint, group, token, fp, suite},
@@ -1575,17 +1626,17 @@ POST   /api/v1/peers/invites            signed: peer.invite → {"code", "payloa
 POST   /api/v1/peers/accept             signed: peer.accept + asker.peer [+ person.name], "code" → {peer, group,
                                          "verified": false}
 GET    /api/v1/peers                    → {"self": {fp, endpoint}, "peers": [{fp, endpoint, verified, blocked,
-                                         paired_at, group, hub, state, person, asker}]}
+                                         "paired_at": <epoch s>, group, hub, state, person, asker}]}
 GET    /api/v1/peers/:fp/safety         → {"self": {fp, root}, "peer": {fp, root}, "version": 1, verified, groups}
 POST   /api/v1/peers/:fp/verify         signed: peer.verify → {peer, "verified": true}
 POST   /api/v1/peers/:fp/bind           signed: asker.peer [+ person.name] → {peer, person}
 DELETE /api/v1/peers/:fp                signed: peer.remove + asker.revoke → {"removed": true, …} (202: federation was down;
                                          the binding is gone anyway)
 POST   /api/v1/peers/:fp/asks           signed: peer.ask, "text" (≤ 1000 characters), "owner_only", "lang"?, "now"? →
-                                         {id, send_at, "state": "queued"}
-GET    /api/v1/asks/outgoing            → {"asks": [{id, peer, person, sent_at, send_at, state, answered_at, text, lang,
-                                         answer}]}
-GET    /api/v1/peers/cards              → {"cards": [{id, kind, group, peer, at, data}]}
+                                         {id, "send_at": <epoch ms>, "state": "queued"}
+GET    /api/v1/asks/outgoing            → {"asks": [{id, peer, person, "sent_at": <epoch ms>, "send_at": <epoch ms>, state,
+                                         "answered_at": <epoch ms> | null, text, lang, answer}]}
+GET    /api/v1/peers/cards              → {"cards": [{id, kind, group, peer, "at": <epoch s>, data}]}
 POST   /api/v1/peers/cards/:id/dismiss  {} → {}
 POST   /api/v1/peers/rejoin             signed: peer.rejoin: after a restore, rejoin one quarantined group
 POST   /api/v1/peers/rejoin/accept      signed: peer.add: the hub's owner takes a restored Suslik back

@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "federation"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Suslik-to-Suslik over MLS: the hub as Delivery Service, the AS, the local interface for desk-core (docs/CIRCLES.md §10)"
+
+[dependencies]
+suslik-fedproto = { path = "../proto" }
+openmls = { workspace = true }
+openmls_traits = { workspace = true }
+openmls_libcrux_crypto = { workspace = true }
+openmls_sqlite_storage = { workspace = true }
+openmls_basic_credential = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true }
+reqwest = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+suslik-fedproto = { path = "../proto", features = ["testkit"] }
+fed-signer = { path = "../signer" }
+ed25519-dalek = { workspace = true }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

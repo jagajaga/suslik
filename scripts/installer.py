@@ -774,6 +774,21 @@ MODULES: dict[str, dict] = {
                 "(install-cli, ./install module login logins, scripts/logins check); ./install doctor logins checks "
                 "it. Read docs/modules/logins.md before scripts/logins enable",
     },
+    "circles": {
+        "what": "the front desk: people you invite ask through a page with a passkey; answers leave only after "
+                "the rules you signed",
+        "secrets": [], "requires": ["suslik"],
+        "next": "Set ASKER_PUBLIC_NAME to the asker page's own host name and point it at this machine; the model key "
+                "is ./install secret DESK_LLM_API_KEY. Read docs/modules/circles.md before inviting anyone",
+    },
+    "federation": {
+        "what": "Suslik to Suslik: connected Susliks ask yours and get the answers you approve, end to end "
+                "encrypted (MLS); your root key stays in fed-signer, which has no network",
+        "secrets": [], "requires": ["circles"],
+        "next": "Pair from the app: Connected Susliks, then the other owner scans your code or you both compare the "
+                "safety number. FEDERATION_PUBLIC_NAME gives it a host name of its own; empty, peers reach "
+                "/federation/v1/ on SUSLIK_PUBLIC_NAME. Read docs/modules/federation.md first",
+    },
 }
 
 
@@ -829,6 +844,12 @@ STATES: dict[str, tuple[str, str]] = {
     "logins": ("experimental", "never run by the test: proven on the first host only, with fake password managers "
                                "and a test site. Filling logins needs the older layout for now: here the module "
                                "sets the password manager up and checks it, and scripts/logins enable refuses"),
+    "circles": ("experimental", "never run by the test with a real asker: passkeys, the gate and the release are "
+                                "tested with a virtual authenticator and stand-ins; it refuses the legacy layout, "
+                                "Google actions and a Docker older than the DNS fix"),
+    "federation": ("experimental", "never run by the test between two real hosts: two Susliks end to end, MLS's "
+                                   "RFC 9420 vectors and the adversarial cases run in CI (the federation workflow); "
+                                   "pair one test Suslik before anyone real"),
 }
 
 
@@ -1230,6 +1251,23 @@ def changed_only(settings: dict[str, str], current: dict[str, str], given: dict[
 # Data directories of root containers with every capability dropped (public-edge's certificate
 # store): without CAP_DAC_OVERRIDE such a root cannot read a uid-1000 0700 tree, so they stay root's.
 ROOT_OWNED_DATA = ("public-edge",)
+# Data directories with an ownership map of their own (the circles design §13): stack-init gives each directory its
+# owner, group and mode (desk-llm's bearer is group PGID, fed-signer's key has a UID of its own), so the ownership
+# pass leaves them out and puts back what it found there when it has to sweep them (DATA_DIR inside the checkout).
+OWN_MAP_DATA = ("circles", "federation")
+
+
+def _owners_under(paths) -> dict[str, tuple[int, int]]:
+    """{path: (uid, gid)} of every entry under each existing directory in `paths`, symlinks not followed."""
+    out = {}
+    for top in paths:
+        if not os.path.isdir(top) or os.path.islink(top):
+            continue
+        for d, dirs, files in os.walk(top):
+            for p in [d, *(os.path.join(d, n) for n in dirs + files)]:
+                st = os.lstat(p)
+                out[p] = (st.st_uid, st.st_gid)
+    return out
 
 
 def openclaw_home(settings: dict[str, str]) -> str:
@@ -1245,18 +1283,21 @@ def take_ownership(settings: dict[str, str]) -> None:
         os.makedirs(path, exist_ok=True)
     owner = f"{CONTAINER_UID}:{CONTAINER_UID}"
     data = settings["DATA_DIR"]
+    mapped = _owners_under(os.path.join(data, entry) for entry in OWN_MAP_DATA)
     home = openclaw_home(settings)          # the assistant's home, when it is kept outside the checkout
     for path in (ROOT, settings["VAULT_HOST_DIR"], *([home] if os.path.isdir(home) and not (home + os.sep).startswith(ROOT + os.sep) else [])):
         subprocess.run(["chown", "-R", owner, path], check=True)
     subprocess.run(["chown", owner, data], check=True)
     for entry in sorted(os.listdir(data)):
-        if entry not in ROOT_OWNED_DATA:
+        if entry not in ROOT_OWNED_DATA and entry not in OWN_MAP_DATA:
             subprocess.run(["chown", "-R", owner, os.path.join(data, entry)], check=True)
     for entry in ROOT_OWNED_DATA:
         # Also when DATA_DIR sits inside the checkout, or an older installer handed it over.
         path = os.path.join(data, entry)
         if os.path.isdir(path) and not os.path.islink(path):
             subprocess.run(["chown", "-R", "0:0", path], check=True)
+    for path, (uid, gid) in mapped.items():   # swept with the checkout when DATA_DIR is inside it: put them back
+        os.chown(path, uid, gid, follow_symlinks=False)
     subprocess.run(["git", "config", "--global", "--add", "safe.directory", ROOT], check=False)
     say(f"  running as root: the checkout and the data directories now belong to user {CONTAINER_UID}")
 
@@ -1599,6 +1640,9 @@ def cmd_module(args: list[str]) -> int:
             stack("--profile", name, "--profile", "google", "--profile", "authelia", "rm", "-sf", *gone,
                   check=False, quiet=True, timeout=300)
             say(f"stopped and removed: {', '.join(gone)}")
+        if name == "federation" and "--no-start" not in args:
+            # desk-core's peers routes and desk-egress's federation client go with it: their settings changed
+            stack("up", "-d", "--no-build", "--no-deps", "desk-core", "desk-egress", quiet=True, timeout=300)
         say(f"MODULES is now: {', '.join(new) or '(core only)'}. The module's data was not touched.")
         return 0
     if action == "login":

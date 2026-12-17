@@ -7,6 +7,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import sqlite3
 
 import assertion as AS
@@ -56,6 +57,32 @@ class _NoGraph:
         return []
 
 
+# the lines the app itself fills, each from the field beside it (suslik/docs/API.md, "A `line` or `text` the server
+# returns is already filled, except these three"): (the object it is in, the placeholder, the field)
+APP_FILLS = {("decided", "{time}", "slot_at"), ("invites", "{date}", "opened_at"), ("collapsed", "{person}", "person")}
+_FILLS = {"{time}": "slot_at", "{date}": "opened_at", "{person}": "person"}
+
+
+def unfilled(x, where=None) -> list:
+    """Every placeholder left in a worded field of an answer: (the object it is in, the placeholder, the field beside
+    it that fills it, None when that field is missing or null). The words map, wording templates and what people wrote
+    (cards, bodies) are not lines of the server's."""
+    if isinstance(x, list):
+        return [y for v in x for y in unfilled(v, where)]
+    if not isinstance(x, dict):
+        return []
+    out = []
+    for k, v in x.items():
+        if k in ("line", "text", "title", "empty", "explainer", "send_now_line", "invite_refused", "error") \
+                and isinstance(v, str):
+            for ph in re.findall(r"{\w+}", v):
+                f = _FILLS.get(ph)
+                out.append((where, ph, f if f and x.get(f) is not None else None))
+        elif k not in ("words", "wording", "card", "refusal", "partial", "body", "preview", "item"):
+            out += unfilled(v, k)
+    return out
+
+
 class Kit:
     def __init__(self, tmp, parse=None):
         self.dir = str(tmp / "circles")
@@ -67,7 +94,7 @@ class Kit:
                                          "slot": None, "topic": None}], "about": "owner", "lang": "en"}
         self.llm_calls = []
         self.cred_id = "Y3JlZA"                    # the WebAuthn credential id the asker's assertions name
-        self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock)
+        self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock, auto_answers=True)     # as no deployment
         self.router = R.owner_router(self.desk)
         self.gate = R.gate_router(self.desk)
         self.state = str(tmp / "state")
@@ -92,10 +119,13 @@ class Kit:
     def call(self, method, path, body=None, query=None, router=None, headers=None):
         h, params, _ = (router or self.router).match(method, path)
         try:
-            return h({"method": method, "path": path, "params": params, "query": query or {}, "body": body,
-                      "headers": headers or {}})
+            out = h({"method": method, "path": path, "params": params, "query": query or {}, "body": body,
+                     "headers": headers or {}})
         except HttpError as e:
-            return e.status, e.body()
+            out = e.status, e.body()
+        left = [x for x in unfilled(out[1]) if x not in APP_FILLS]
+        assert not left, f"{method} {path} answers a line with a placeholder nobody fills: {left}"
+        return out
 
     def signed(self, op_leaves, content=None, key=None, **kw):
         st = self.owner.state()
@@ -289,7 +319,9 @@ class Kit:
         d = os.path.join(self.dir, "check-in", "auto")
         for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
             with open(os.path.join(d, n), encoding="utf-8") as f:
-                obj = json.load(f)["bind"]["obj"]
+                entry = json.load(f)
+            assert set(entry) == {"item", "bind"}, sorted(entry)     # the day signer refuses any other key (§10)
+            obj = entry["bind"]["obj"]
             obj = mutate(obj) if mutate else obj
             CH.write_atomic(os.path.join(self.dir, "days", "auto", n), json.dumps(
                 compkey.sign_obj(self.owner.comp_keys["day-signer"], "day-signer", "bind", obj)).encode())

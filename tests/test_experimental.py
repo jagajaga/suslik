@@ -190,6 +190,68 @@ def test_horizon_writes_only_this_instances_circles_calendar(labelling, tmp_path
     assert exp.horizon(False) == 2
 
 
+# -- asker-block: the machine's own Caddy in front of desk-edge (docs/modules/circles.md) ---------------------------
+
+def _docs_block():
+    import re
+    doc = open(os.path.join(ROOT, "docs", "modules", "circles.md"), encoding="utf-8").read()
+    blocks = re.findall(r"```caddyfile\n(.*?)```", doc, re.S)
+    assert len(blocks) == 1
+    return doc, blocks[0]
+
+
+def _asker_blocks(monkeypatch, capsys):
+    """(where, block text, port) for the docs and for `experimental.py asker-block` on invented settings."""
+    doc, block = _docs_block()
+    out = [("docs", block, exp.ASKER_PORT_DEFAULT)]
+    for port in ("18999", ""):
+        monkeypatch.setenv("ASKER_PUBLIC_NAME", "ask.example.net")
+        monkeypatch.setenv("EXPERIMENTAL_ASKER_PORT", port)
+        assert exp.main(["asker-block"]) == 0
+        printed = capsys.readouterr().out
+        assert printed.startswith(f"# {exp.ASKER_TMPFILES}, then: sudo systemd-tmpfiles --create {exp.ASKER_TMPFILES}\n"
+                                  f"{exp.asker_tmpfiles_line()}\n")
+        out.append((f"printed, port {port or 'default'}", printed.split("# the machine's Caddyfile\n", 1)[1],
+                    port or exp.ASKER_PORT_DEFAULT))
+    return doc, out
+
+
+def test_the_host_block_for_the_asker_trusts_no_header_proxies_to_the_setting_and_keeps_the_log_by_time(
+        monkeypatch, capsys):
+    """The machine's Caddy block, as the docs show it and as `experimental.py asker-block` prints it: it sets and
+    trusts no forwarded header (desk-edge trusts this hop, so the edge's rate limit counts each asker), proxies to
+    EXPERIMENTAL_ASKER_PORT on the loopback, filters the log as public-edge does and keeps it by time, at most 7 days,
+    on /run (a tmpfs) whose directory systemd-tmpfiles makes after each boot."""
+    import re
+    doc, blocks = _asker_blocks(monkeypatch, capsys)
+    assert blocks[0][1] == exp.asker_host_block("ask.example.org", exp.ASKER_PORT_DEFAULT)
+    overlay = open(os.path.join(ROOT, "stack", "optional", "suslik", "EXPERIMENTAL_OF_DATA_DIR.yml"),
+                   encoding="utf-8").read()
+    assert f'"127.0.0.1:${{EXPERIMENTAL_ASKER_PORT:-{exp.ASKER_PORT_DEFAULT}}}:8080"' in overlay
+    public = open(os.path.join(ROOT, "stack", "public", "Caddyfile.tmpl"), encoding="utf-8").read()
+    for where, block, port in blocks:
+        lines = [l.strip() for l in block.splitlines()]
+        assert not any("trusted_proxies" in l or l.startswith("header_up") or "X-Forwarded" in l for l in lines), where
+        assert [l for l in lines if l.startswith("reverse_proxy")] == [f"reverse_proxy 127.0.0.1:{port}"], where
+        for keep in ('request>uri regexp [?#].*$ ""', "request>headers>Cookie delete",
+                     "request>headers>Referer delete", "request>headers>Authorization delete",
+                     "resp_headers>Set-Cookie delete"):
+            assert keep in lines, (where, keep)
+        # kept by time, exactly as public-edge keeps its own (tests/test_stack.py proves those lines keep <= 7 days)
+        roll = [l for l in lines if l.startswith("roll_")]
+        assert roll and all(f"\t\t\t{l}\n" in public for l in roll), (where, roll)
+        assert {l.split()[0] for l in roll} >= {"roll_at", "roll_interval", "roll_keep_for", "roll_keep", "roll_size"}
+        path = re.findall(r"^output file (\S+) \{$", "\n".join(lines), re.M)
+        assert len(path) == 1 and path[0].startswith("/run/") and "/var/log" not in block, where
+        assert os.path.dirname(path[0]) == exp.ASKER_LOG_DIR, where
+    assert exp.asker_tmpfiles_line() == f"d {exp.ASKER_LOG_DIR} 0750 caddy caddy -"
+    assert f"`{exp.asker_tmpfiles_line()}` in `{exp.ASKER_TMPFILES}`" in doc
+    assert f"`sudo systemd-tmpfiles --create {exp.ASKER_TMPFILES}`" in doc
+    # no name, no block
+    monkeypatch.setenv("ASKER_PUBLIC_NAME", "")
+    assert exp.main(["asker-block"]) == 1 and "ASKER_PUBLIC_NAME" in capsys.readouterr().err
+
+
 def test_ship_copies_images_only_to_another_docker(monkeypatch):
     calls = []
     monkeypatch.setattr(exp, "run", lambda cmd, dry_run, **kw: calls.append((cmd if isinstance(cmd, str) else " ".join(cmd), kw.get("check", True))))
@@ -258,8 +320,8 @@ def test_every_reload_goes_through_the_pass():
 class _Refresh:
     """refresh_graph with the machine stood in for: `fail` says which step of the load fails, if any."""
 
-    def __init__(self, monkeypatch, tmp_path, fail=None):
-        self.data, self.calls, self.fail = tmp_path / "data", [], fail
+    def __init__(self, monkeypatch, tmp_path, fail=None, stuck=False):
+        self.data, self.calls, self.fail, self.logs = tmp_path / "data", [], fail, []
         self.index = self.data / "memgraph" / "data" / "text_indices"
         self.index.mkdir(parents=True)
         (self.index / "segment").write_text("every text of the last load")
@@ -269,15 +331,21 @@ class _Refresh:
                          "settings_problems": lambda s: [], "live_call": lambda p: False,
                          "snapshot_entries": lambda d: snap, "snapshot_problem": lambda a, b, now: None,
                          "newest_snapshot": lambda entries: entries[-1],
-                         "dir_size": lambda d: 0, "disk_problem": lambda *a: None, "memory_problem": lambda *a: None,
+                         "dir_size": lambda d: 0, "disk_problem": lambda *a: None,
+                         "memory_problem": lambda *a: "too little memory" if self.fail == "memory" else None,
                          "stack": self.stack, "wait_healthy": lambda s, t: self.fail != "healthy",
                          "graph_nodes": lambda: 0 if self.fail == "nodes" else 5, "snapshot_files_open": list,
                          "serve_after_load": lambda: "the pass failed" if self.fail == "pass" else None,
-                         "container": lambda s: s, "log": lambda m: None}.items():
+                         "container": lambda s: s, "log": self.logs.append}.items():
             monkeypatch.setattr(exp, name, fn)
         monkeypatch.setattr(exp.time, "sleep", lambda s: None)
         monkeypatch.setattr(exp.shutil, "disk_usage", lambda p: type("Usage", (), {"free": 100 * GB})())
         monkeypatch.setattr(exp.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "/", ""))
+        if stuck:                                    # a file it may not delete (another owner, a read-only mount)
+            def rmtree(path, ignore_errors=False):
+                if not ignore_errors:
+                    raise PermissionError(13, "Permission denied", os.path.join(path, "segment"))
+            monkeypatch.setattr(exp.shutil, "rmtree", rmtree)
 
     def stack(self, *args, check=True, capture=False):
         self.calls.append((args, self.index.exists()))
@@ -300,3 +368,53 @@ def test_a_failed_load_leaves_no_text_index_behind(monkeypatch, tmp_path, step):
     assert exp.refresh_graph(None, False) == 1
     assert not r.index.exists()
     assert r.calls[-1][0] == ("stop", "graph-tools", "memgraph")          # stopped first: nothing writes them again
+
+
+def test_a_refresh_skipped_for_memory_leaves_no_text_index_behind(monkeypatch, tmp_path):
+    """Its Memgraph stays stopped until the next refresh, maybe a day: so do the last load's texts not stay."""
+    r = _Refresh(monkeypatch, tmp_path, fail="memory")
+    assert exp.refresh_graph(None, False) == 2
+    assert not r.index.exists() and not any(args[:1] == ("up",) for args, _ in r.calls)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes what a read-only directory holds")
+def test_what_can_be_deleted_is_deleted_past_what_cannot(tmp_path):
+    for locked in "abcde":            # each in turn: the order a delete takes them in depends on the Python version
+        data = tmp_path / locked
+        where = data / "memgraph" / "data" / "text_indices"
+        for name in "abcde":
+            (where / name).mkdir(parents=True)
+            (where / name / "segment").write_text("texts")
+        (where / locked).chmod(0o555)
+        try:
+            why = exp.discard_text_indexes(str(data))
+            assert "could not be deleted" in (why or "") and os.listdir(where) == [locked], (locked, why)
+        finally:
+            (where / locked).chmod(0o755)
+
+
+def test_a_refresh_that_cannot_delete_the_text_indexes_does_not_load(monkeypatch, tmp_path):
+    r = _Refresh(monkeypatch, tmp_path, stuck=True)
+    assert exp.refresh_graph(None, False) == 1
+    assert not any(args[:1] == ("up",) for args, _ in r.calls) and (r.index / "segment").exists()
+    assert any(m.startswith("failed, and this graph stays stopped: the text indexes in ") and "could not be deleted"
+               in m for m in r.logs), r.logs
+
+
+def test_a_failed_load_says_when_its_text_indexes_could_not_be_deleted(monkeypatch, tmp_path):
+    r = _Refresh(monkeypatch, tmp_path, fail="pass")
+    # the delete before the load works; the one after the failed load does not
+    said = iter([None, "the text indexes in x could not be deleted: no"])
+    monkeypatch.setattr(exp, "discard_text_indexes", lambda data: next(said))
+    assert exp.refresh_graph(None, False) == 1
+    assert r.logs[-1] == "failed, and this graph stays stopped: the text indexes in x could not be deleted: no"
+
+
+def test_text_indexes_still_there_after_the_delete_are_reported(monkeypatch, tmp_path):
+    where = tmp_path / "memgraph" / "data" / "text_indices"
+    where.mkdir(parents=True)
+    with monkeypatch.context() as m:
+        m.setattr(exp.shutil, "rmtree", lambda path, **kw: None)           # a delete that says it worked
+        assert exp.discard_text_indexes(str(tmp_path)) == f"the text indexes in {where} are still there"
+    assert exp.discard_text_indexes(str(tmp_path)) is None and not where.exists()
+    assert exp.discard_text_indexes(str(tmp_path)) is None                             # nothing to delete

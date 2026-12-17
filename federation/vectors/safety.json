@@ -1,0 +1,85 @@
+{
+ "about": "Safety numbers (docs/CIRCLES.md \u00a710.4). SHA-512 iterated 5,200 times over 'suslik-safety-v1' || rootA || rootB, roots (Ed25519 public keys, 32 bytes) sorted bytewise; the first 30 bytes as six 5-byte big-endian integers mod 10^10, each printed as two 5-digit groups. fp = lowercase hex of SHA-256(root), 64 chars (as root.pin's obj, frontdesk/PROTOCOL.md). Rust (federation/proto), Kotlin and Swift test against these.",
+ "cases": [
+  {
+   "root_a": "0101010101010101010101010101010101010101010101010101010101010101",
+   "root_b": "0202020202020202020202020202020202020202020202020202020202020202",
+   "fp_a": "72cd6e8422c407fb6d098690f1130b7ded7ec2f7f5e1d30bd9d521f015363793",
+   "fp_b": "75877bb41d393b5fb8455ce60ecd8dda001d06316496b14dfa7f895656eeca4a",
+   "groups": [
+    "49298",
+    "61330",
+    "98137",
+    "76752",
+    "54259",
+    "96394",
+    "77683",
+    "06428",
+    "30136",
+    "82503",
+    "87328",
+    "89872"
+   ]
+  },
+  {
+   "root_a": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+   "root_b": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+   "fp_a": "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd",
+   "fp_b": "72dbb7336c76780023f83da4c355f2eeea85733b13d3477697917790c1229084",
+   "groups": [
+    "25037",
+    "69748",
+    "63294",
+    "93565",
+    "83218",
+    "10031",
+    "43994",
+    "63901",
+    "89113",
+    "38139",
+    "77636",
+    "26575"
+   ]
+  },
+  {
+   "root_a": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+   "root_b": "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+   "fp_a": "21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+   "fp_b": "39f713d0a644253f04529421b9f51b9b08979d08295959c4f3990ee617f5139f",
+   "groups": [
+    "43972",
+    "01161",
+    "70799",
+    "58288",
+    "54267",
+    "94191",
+    "51601",
+    "94128",
+    "31435",
+    "22432",
+    "50044",
+    "81638"
+   ]
+  },
+  {
+   "root_a": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+   "root_b": "0000000000000000000000000000000000000000000000000000000000000000",
+   "fp_a": "af9613760f72635fbdb44a5a0a63c39f12af30f950a6ee5c971be188e89c4051",
+   "fp_b": "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925",
+   "groups": [
+    "77872",
+    "29583",
+    "97338",
+    "95408",
+    "80245",
+    "15868",
+    "96923",
+    "45296",
+    "80037",
+    "72352",
+    "28127",
+    "33798"
+   ]
+  }
+ ]
+}
