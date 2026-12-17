@@ -1217,8 +1217,8 @@ envelope, in the same JSON object; the record names them by hash.
   have. It does this whenever the approvers chain has grown, before it opens anything sealed.
 - 422 `bad_wraps`: what came beside the record does not match it, or is not for exactly the right devices (another
   device was added or revoked meanwhile). Read the chain and the keys again, then sign again.
-- 409 `heads`: a revocation (`approver.revoke`) not signed at the newest approvers record. Read the chain and the keys
-  again, then sign again.
+- 409 `heads`, with the current `heads` and `seqs`: a revocation (`approver.revoke`) not signed at the newest approvers
+  record. Read the chain and the keys again, then sign again.
 - One approvers change at a time (400 `bad_leaf`).
 
 **Adding a device by typed code** (PROTOCOL.md §14; the gateway and desk-core only relay, each entry expires after 15

@@ -342,7 +342,7 @@ MUTANTS = [
      '            elif rec.op == "asker.revoke" and bound and rec.leaf.get("obj") == bound[0]:',
      "            elif False:", PEERS, "unknown_or_revoked"),
     ("the co-signature is not verified", "llmproxy.py",
-     'Ed25519PublicKey.from_public_bytes(raw).verify(cosig, cosig_input(f, sig["group"], [ours]))',
+     "Ed25519PublicKey.from_public_bytes(raw).verify(cosig, signed)",
      "Ed25519PublicKey.from_public_bytes(raw)", PEERS, "proxy"),
     ("any root key passes for the pinned root", "llmproxy.py", "P.hx(raw) != root or ", "", PEERS, "proxy"),
     ("a peer's answer goes to desk-gate", "core_decide.py", "cur = None if group else put_outbound(",

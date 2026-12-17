@@ -173,6 +173,8 @@ def test_a_revocation_signed_before_another_device_was_added_is_signed_again(kit
     heads, kept = kit.owner.state().heads["approvers"], sorted(os.listdir(os.path.join(kit.desk.dir, "devices")))
     s, out = kit.call("DELETE", f"/v1/approvers/{kid(tablet)}", early)
     assert (s, out["code"]) == (409, "heads"), out
+    st = kit.owner.state()                                           # the apps sign again only at heads they verified
+    assert out["heads"] == st.heads and out["seqs"] == {c: st.seq(c) for c in P.CHAINS}
     assert kit.owner.state().heads["approvers"] == heads
     assert sorted(os.listdir(os.path.join(kit.desk.dir, "devices"))) == kept
     revoke(kit, tablet)
@@ -185,6 +187,8 @@ def test_a_revocation_signed_at_an_older_head_is_signed_again_though_its_wraps_s
     revoke(kit, add(kit))
     s, out = kit.call("DELETE", f"/v1/approvers/{kid(tablet)}", early)
     assert (s, out["code"]) == (409, "heads"), out
+    st = kit.owner.state()                                           # the apps sign again only at heads they verified
+    assert out["heads"] == st.heads and out["seqs"] == {c: st.seq(c) for c in P.CHAINS}
     revoke(kit, tablet)
 
 

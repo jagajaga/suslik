@@ -1013,10 +1013,11 @@ def test_the_decision_envelope_and_its_two_leaves_are_checked(scene):
     spec = [("ak_1", scene.ask_sha, "template", body, preview, {})]
     _, decs = batch(scene, spec, env=scene.w.envelope("asks.decided"))
     assert check(scene, {**item, "decision": decs[0]}).code == "wrong_op"
-    env = scene.w.envelope("asks.decide")
-    env["heads"] = {**env["heads"], "release": "ab" * 32}
-    _, decs = batch(scene, spec, env=env)
-    assert check(scene, {**item, "decision": decs[0]}).code == "unknown_head"
+    for chain in P.CHAINS:
+        env = scene.w.envelope("asks.decide")
+        env["heads"] = {**env["heads"], chain: "ab" * 32}
+        _, decs = batch(scene, spec, env=env)
+        assert check(scene, {**item, "decision": decs[0]}).code == "unknown_head", chain
     _, decs = batch(scene, [spec[0][:5] + ({"page_leaf": "ab" * 32},)])
     assert check(scene, {**item, "decision": decs[0]}).code == "page_leaf_mismatch"
     _, decs = batch(scene, [spec[0][:5] + ({"body_sha256": CN.body_sha256("Something else.")},)])

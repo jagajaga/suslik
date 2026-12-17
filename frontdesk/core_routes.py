@@ -109,7 +109,7 @@ def _apply_approver(desk: Desk, b: dict, checked: dict, files: dict) -> dict:
         # before it: a later chain rule may ask for it, and a chain holding one that does not would replay no more
         if op == "approver.revoke" and b["env"]["heads"]["approvers"] != st.heads["approvers"]:
             raise HttpError(409, "heads", "a revocation is signed at the newest approvers record: replay the logs and "
-                                          "sign again")
+                            "sign again", heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})
         try:
             if set(files) != want:
                 raise DV.BadWraps(f"this change comes with {', '.join(sorted(want)) or 'nothing'} beside it")
