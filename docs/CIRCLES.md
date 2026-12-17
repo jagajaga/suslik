@@ -1228,8 +1228,18 @@ calendar-horizon) have network access, so a parser bug there would matter more.
     chain stays valid there. A taken-over desk-core could withhold the removal, append a device that the removed one
     adds, and then append the removal. The chains must refuse an `approver.revoke` that was not signed at the newest
     `approvers` head.
-  - **Also before the main channel:** desk-gate passes a removal it received directly on to desk-core. Until then it
+  - **Also before the main channel: a removal reaches the chain from the direct path too.** Until this is built, it
     reaches the chain only when the app also posts it there; the page refuses the removed device either way.
+    - **A removal carries its new keys.** Removing a device needs a new audit key, wrapped for every device that
+      stays. The app posts these wraps beside the signed removal on the direct path as well. desk-gate stops the
+      device at once, whatever the wraps are. It only limits their number and size, leaves out what does not fit, and
+      passes the rest on unread. desk-core checks them as if the app had posted them there.
+    - **A removal is finished only when the `approvers` chain has it.** desk-core does not take a removal if the chain
+      has moved on since it was signed, or if the wraps are missing or wrong. The removed device stays stopped.
+    - **What the app says.** Until the chain has the removal, every circles page says that it must be signed again, and
+      the app asks the owner for that signature at its next contact with desk-core. It never shows such a removal as
+      done.
+    - **An older app,** which sends no wraps, still stops the device at desk-gate at once.
 
 **Cards are signed by desk-core**, and the app verifies each card, refusing one that fails. The app renders the meaning
 of a choice itself, from structured fields:
