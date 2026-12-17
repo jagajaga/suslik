@@ -3,6 +3,7 @@
 (and, in tests/test_frontdesk_core_mutants.py, a mutant that breaks the rule). Invented names and data only."""
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -269,11 +270,10 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     S.tick(kit.desk)
     secrets = [q1, q2, canon, "Jordan Placeholder", "Quillfeather", "Brindlemoor", sent["body"]]
     found = []
-    for root, _dirs, files in os.walk(kit.dir):
-        for n in files:
-            with open(os.path.join(root, n), "rb") as f:
-                raw = f.read()
-            found += [(os.path.relpath(os.path.join(root, n), kit.dir), x) for x in secrets if x.encode() in raw]
+    for p in Path(kit.dir).rglob("*"):
+        if p.is_file():
+            raw = p.read_bytes()
+            found += [(str(p.relative_to(kit.dir)), x) for x in secrets if x.encode() in raw]
     assert found == []
 
 

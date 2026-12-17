@@ -7,6 +7,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -510,8 +511,8 @@ def test_a_peer_answer_whose_file_is_gone_is_refused_as_lost(kit, monkeypatch):
     monkeypatch.setattr(D, "send_peer_answers", lambda desk: 0)
     kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
     monkeypatch.undo()
-    (path,) = [os.path.join(dp, f) for dp, _, fs in os.walk(os.path.join(kit.desk.open_dir, "peer-out")) for f in fs]
-    os.unlink(path)
+    (path,) = [p for p in Path(kit.desk.open_dir, "peer-out").rglob("*") if p.is_file()]
+    path.unlink()
     core_sched.tick(kit.desk)
     assert mod.calls == []
     row = kit.desk.db.one("SELECT done, outcome, reason FROM peer_out")

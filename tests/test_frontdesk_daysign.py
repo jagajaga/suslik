@@ -5,6 +5,7 @@ calendars and places only."""
 import datetime as dt
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -715,11 +716,11 @@ def test_no_row_manifest_flag_or_head_names_the_home_zone(cal):
 
     seen = 0
     for sub in ("days", "days-head"):
-        for root, _dirs, files in os.walk(os.path.join(cal.dir, sub)):
-            for f in files:
-                raw = open(os.path.join(root, f), "rb").read()
-                assert b"Reykjavik" not in raw and b"Atlantic" not in raw, f
-                assert "tz" not in keys(json.loads(raw)), f
+        for p in Path(cal.dir, sub).rglob("*"):
+            if p.is_file():
+                raw = p.read_bytes()
+                assert b"Reykjavik" not in raw and b"Atlantic" not in raw, p.name
+                assert "tz" not in keys(json.loads(raw)), p.name
                 seen += 1
     assert seen >= 5                                      # rows, manifests, a flag statement and both heads
 
