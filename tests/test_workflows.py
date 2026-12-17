@@ -683,7 +683,7 @@ def test_no_job_runs_a_browser_on_the_box_itself():
         text = _text(name)
         assert "playwright install" not in text and "PLAYWRIGHT_BROWSERS_PATH" not in text, name
         for job, step in _steps(_load(name)):
-            run = step.get("run", "")
+            run = step.get("run", "").replace("\\\n", " ")   # a command over two lines is one
             # what drives a browser: node --test of the pages' browser tests, the harness's tests and dry run
             for line in re.findall(r".*(?:setup-e2e unit|tests/asker-page/|site/test/browser\.mjs|run\.mjs --dry|playwright test).*", run):
                 assert "ci-offline-browser.sh" in line or re.search(r'docker run [\s\S]*"\$PLAYWRIGHT_IMAGE"', run), (name, job, line)
