@@ -39,10 +39,11 @@ GROUP = ("test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly
 # test.yml's short jobs, a minute or two each, on runners of their own (a plan or a verdict never waits behind the
 # pool's long jobs); nothing else runs there
 QUICK = ["self-hosted", "suslik-quick"]
-QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict")}
+QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict", "shards-once")}
 # the unit tests: the fast tier's chosen files (pytests set, at most four shards) on the quick runners, all eight
-# shards on the pool (tests/test_ci_changes.py pins that a fast plan without pytests is the whole suite)
-TIERED = "${{ needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+# shards on the pool (tests/test_ci_changes.py pins that a fast plan without pytests is the whole suite), but a shard
+# that passed already for this tree, which only says so (the job shards-once)
+TIERED = "${{ (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 # a job the fast tier keeps (scripts/ci-changes.py FAST_KEEP): on the quick runners in the fast tier, the pool's in the full
 KEPT = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
@@ -534,8 +535,9 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     verdict = jobs["verdict"]
     assert verdict["name"] == VERDICT_NAME
     assert verdict["if"] == GUARD + " && always() && " + FULL_CI + " && !contains(needs.*.result, 'cancelled')"
-    # (file-times: the nightly run's unit test times, kept for the shard weights; it judges nothing)
-    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream", "file-times"}
+    # (file-times: the nightly run's unit test times, kept for the shard weights; shards-once: where a shard runs, and
+    # the unit job, which the verdict waits for, runs whatever becomes of it. They judge nothing)
+    assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream", "file-times", "shards-once"}
     # the upstream build: only after a green verdict of a push to main, one at a time, never for a pull request
     up = jobs["upstream"]
     assert up["needs"] == "verdict" and "needs.verdict.result == 'success'" in up["if"]
@@ -1131,12 +1133,15 @@ def test_every_step_that_removes_its_containers_outlasts_the_helper_s_deadline()
 # The repository's Actions cache holds 10 GB. A pull request that saves its own copy of a cache main has lost (an
 # 800 MB Lean toolchain, a 370 MB wasi-sdk, a 300 MB Chromium) pushed it to 12 GB on 7 Dec: GitHub then evicted
 # caches and every run saved them again, minutes per job. In what pull requests run, a cache is restored
-# everywhere and saved by main only (actions/cache/restore, then actions/cache/save off pull requests).
+# everywhere and saved by main only (actions/cache/restore, then actions/cache/save off pull requests). The one
+# exception: the mark that a unit shard passed, a commit's name (300 bytes), which only the same pull request reads.
 def test_pull_requests_restore_caches_and_only_main_saves_them():
     for wf in ("test.yml", "setup.yml", "install.yml", "suslik.yml"):
         assert "uses: actions/cache@" not in _text(wf), wf
         for _job, step in _steps(_load(wf)):
             if str(step.get("uses", "")).startswith("actions/cache/save@"):
+                if (wf, step["with"]["path"]) == ("test.yml", ".ci-marks/unit-passed"):
+                    continue
                 assert "github.event_name != 'pull_request'" in step.get("if", ""), (wf, step.get("name"))
 
 # A merged or closed pull request's CI stops at once: cancel-closed.yml joins test.yml's group for that pull request
@@ -1483,12 +1488,22 @@ def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
         cond = str(step.get("if", ""))
         if step.get("name") in ("Say that it passed before",):
             assert cond == "steps.passed.outputs.cache-hit == 'true'"
-        elif step.get("name") in ("Remember that it passed", "Keep the mark"):
-            assert "github.event_name != 'pull_request'" in cond
+        elif step.get("name") == "Keep the mark":
+            assert cond == "steps.mark.outcome == 'success'"
+        elif step.get("name") == "Remember that it passed":
+            assert cond.startswith("success() && steps.passed.outputs.cache-hit != 'true' && ")
         elif cond != "always()":                                     # the cleanups: no-ops when nothing started
             assert cond.startswith("steps.passed.outputs.cache-hit != 'true'"), step.get("name")
     mark = steps[names.index("Remember that it passed")]
-    assert mark["if"].startswith("success() && steps.passed.outputs.cache-hit != 'true'") and "== 'push'" in mark["if"]
+    # only a shard whose tests just passed leaves a mark: no always(), no tests whose failure the job outlives
+    # (a shard that passed on a retry leaves none either: the fast tier, which has no retry, would pass on it)
+    assert mark["if"] == ("success() && steps.passed.outputs.cache-hit != 'true' && "
+                          "steps.tests.outputs.flaky != 'true' && (github.event_name == 'push' || "
+                          "github.event_name == 'pull_request' && needs.changes.outputs.pytests == '')")
+    tests = steps[names.index("make test")]
+    assert tests["id"] == "tests"                                    # the mark's condition reads its output
+    assert "continue-on-error" not in tests and "continue-on-error" not in unit and tests["run"] == "make test"
+    assert names.index("make test") < names.index("Remember that it passed")
     assert steps[names.index("Keep the mark")]["with"]["key"] == "${{ steps.passed-key.outputs.key }}"
 
 
@@ -1520,3 +1535,31 @@ def test_a_failed_test_runs_again_in_the_full_tier_only():
     page = next(s for job in _load("setup.yml")["jobs"].values() for s in job.get("steps", [])
                 if s.get("name") == "node --test setup/test/*.test.mjs")["run"]
     assert page.startswith("python3 scripts/ci-quarantine.py node ") and "node --test" not in page.split('"')[2]
+
+
+# A push that needs the whole suite runs it in the fast tier, and full-ci on the same head in the full tier: from 14 to
+# 17 Dec 11 of 31 such heads ran their eight shards twice (332 of 1222 runner-minutes), two at the same time. The full
+# tier waits for the fast run's on a quick runner (scripts/ci-shards-once.py, tests/test_ci_shards_once.py), holding none
+# of the pool's, and whatever that says, each shard is judged by its own job.
+def test_a_full_tier_waits_for_the_same_heads_shards_and_then_judges_each_itself():
+    jobs = _load("test.yml")["jobs"]
+    once, unit = jobs["shards-once"], jobs["unit"]
+    assert once["needs"] == "changes" and once["if"] == (
+        GUARD + " && github.event_name == 'pull_request' && needs.changes.outputs.tier == 'full'"
+        " && needs.changes.outputs.shards != '[]' && needs.changes.outputs.pytests == ''")
+    assert once["permissions"] == {"contents": "read", "actions": "read"}
+    assert once["steps"][0]["with"]["fetch-depth"] == 2              # HEAD^1: the base this merge was made on
+    spec = importlib.util.spec_from_file_location("ci_shards_once", os.path.join(ROOT, "scripts", "ci-shards-once.py"))
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    assert script.LIMIT + 300 <= once["timeout-minutes"] * 60        # it stops waiting itself
+    # its names for shards are the unit job's, and its test list and weights are the ones the shards' marks are named by
+    name = unit["name"].replace("${{ matrix.python }}", "3.12").replace("${{ matrix.shard }}", "1/8")
+    assert script.SHARD_JOB.match(name).groups() == ("3.12", "1/8")
+    key = _step(_load("test.yml"), "What this shard checks")["env"]
+    assert {k: once["steps"][1]["env"][k] for k in ("PYTESTS", "WEIGHTS")} == {k: key[k] for k in ("PYTESTS", "WEIGHTS")}
+    # every shard of the plan keeps its job: the list only chooses the runner, and a skipped or failed shards-once skips none
+    assert unit["needs"] == ["changes", "shards-once"]
+    assert unit["if"] == GUARD + " && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.shards != '[]'"
+    assert unit["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.changes.outputs.shards) }}"
+    assert not any("shards-once" in str(s) for s in unit["steps"])

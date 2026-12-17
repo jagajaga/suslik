@@ -141,6 +141,13 @@ a file has no measured time (a new file, a fork, a laptop), `tests/shard-weights
 gives it. The nightly run's summary lists the files that are more than 30% off that json:
 refresh the json from it now and then.
 
+A shard runs once for the same code. When it passes, it leaves a mark in the cache named by the
+tree, Python, shard, test list and weights, and a later run with the same five skips it. When the
+label `full-ci` comes while the push's fast run is still at all eight shards, the full tier waits
+for them on a quick runner (`scripts/ci-shards-once.py`) and then runs only those without a mark:
+a shard that failed, was cancelled or ran for another merge of the pull request runs again. A
+shard in which a test passed only on its retry leaves no mark.
+
 Write paths relative to the checkout and container names through `COMPOSE_PROJECT_NAME`; an
 installation's own values belong in `config/instance.env`, not in tracked code.
 
