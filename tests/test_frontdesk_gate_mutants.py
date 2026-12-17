@@ -530,7 +530,6 @@ MUTANTS += [(what, "gate.py", text, repl, RESET) for what, text, repl in [
      "        if v.state is None:\n            raise Refuse(\"unsigned\")"),
     ("an item refused because the chains went is passed over", "                    if self.waits(self.view()):      # the",
      "                    if False:                        # the"),
-    ("what came while the chains went is refused", "if got is None or self.waits(self.view()):", "if got is None:"),
     ("a store from before: its narrowings never placed", "        self._place_narrowings(v)\n", ""),
     ("a store from before: an earlier set-up's stay in force", "else BEFORE if signed_at and at < made else was", "else was"),
     ("a store from before: one that came after the set-up put aside", "BEFORE if signed_at and at < made else",

@@ -114,7 +114,7 @@ def _lifts_the_removal(w):
 
 @pytest.mark.parametrize("signs", [_adds, lambda w: w.invite(), _switches, _names, _stops, _lifts_the_removal],
                          ids=["a device", "an invite", "a switch", "a name", "a stop", "a lift"])
-def test_whatever_a_removed_device_signs_holds_everything_until_the_chain_has_its_removal(w, signs):
+def test_whatever_a_removed_device_signs_holds_everything_until_the_chain_has_its_removal(w, signs, monkeypatch):
     stored = w.answer(w.ask_id, w.asked, key=w.tablet)
     w.gate.accept_answer(stored)
     removal = w.removal()
@@ -125,7 +125,9 @@ def test_whatever_a_removed_device_signs_holds_everything_until_the_chain_has_it
     assert len(w.gate.approvers_doc()["narrowed"]) == 1
     item = w.answer(*w.another(), key=w.tablet)
     w.core.items = [item]
-    assert w.gate.poll_outbound(0) == 0                                            # not even fetched
+    with monkeypatch.context() as m:
+        m.setattr(w.core, "outbound", lambda *_: pytest.fail("fetched"))
+        assert w.gate.poll_outbound(0) == 0
     assert w.refused(item) == "chains"
     w.to_slot()
     assert w.gate.release_due() == 0

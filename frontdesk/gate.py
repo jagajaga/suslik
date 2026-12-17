@@ -941,8 +941,8 @@ class Gate:
             return 0                     # as at a slot: what cannot be checked now is neither sent nor refused
         cursor = self.store.kv("outbound_cursor", "")
         got = self.core.outbound(cursor, wait_s)
-        if got is None or self.waits(self.view()):
-            return 0                     # nor what came while they could no longer be read: it is fetched again
+        if got is None:
+            return 0
         items, new_cursor = got
         for entry in items:
             c = entry.get("cursor") if isinstance(entry, dict) else None
