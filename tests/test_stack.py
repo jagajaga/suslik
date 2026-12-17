@@ -2453,6 +2453,49 @@ def test_desk_egress_is_given_each_of_this_server_s_public_names_to_refuse():
     assert {k: env[k] for k in names} == {k: f"${{{k}:-}}" for k in names}
 
 
+def _asker_refusals(command, tmp_path, asker):
+    """The --refuse-name list the command gives for this asker name, (without, with) federation's bearer."""
+    import subprocess
+    bearer = tmp_path / "bearer"
+    script = command.replace("$$", "$").replace("/bearers/federation/bearer", str(bearer))
+    script = script.replace("exec python3 stack/cxegress/proxy.py", "printf '%s\\n'")
+    script = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", script)
+    out = []
+    for held in (False, True):
+        bearer.write_text("b" * 48 if held else "")
+        argv = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True,
+                              env={"PATH": os.environ["PATH"], "ASKER_PUBLIC_NAME": asker,
+                                   "SUSLIK_PUBLIC_NAME": "suslik.example.org"}).stdout.splitlines()
+        assert ("federation" in argv) is held
+        out.append([argv[i + 1] for i, a in enumerate(argv) if a == "--refuse-name"])
+    return tuple(out)
+
+
+def _asker_is_refused_to_federation(command, tmp_path):
+    assert _asker_refusals(command, tmp_path, "ask.example.org") == (
+        ["suslik.example.org"], ["ask.example.org", "suslik.example.org"])
+    assert _asker_refusals(command, tmp_path, "") == (["suslik.example.org"], ["suslik.example.org"])
+
+
+def test_the_asker_s_own_name_is_refused_once_federation_may_reach_any_public_host(tmp_path):
+    """Federation's client alone may reach any public host, so this server's asker page is refused too. Without that
+    client the name is not given: one that does not resolve yet would refuse desk-llm-proxy everything."""
+    _asker_is_refused_to_federation(SERVICES["desk-egress"]["command"][2], tmp_path)
+    assert SERVICES["desk-egress"]["environment"]["ASKER_PUBLIC_NAME"] == "${ASKER_PUBLIC_NAME:-}"
+
+
+@pytest.mark.parametrize("what, text, repl", [
+    ("the asker's name left out", ' --refuse-name "$$ASKER_PUBLIC_NAME"', ""),
+    ("the asker's name refused without federation", "in $$SUSLIK_PUBLIC_NAME ", "in $$ASKER_PUBLIC_NAME $$SUSLIK_PUBLIC_NAME "),
+    ("an empty asker name passed on", 'if [ -n "$$ASKER_PUBLIC_NAME" ]', "if true"),
+])
+def test_a_desk_egress_command_that_gets_the_asker_s_name_wrong_is_caught(tmp_path, what, text, repl):
+    command = SERVICES["desk-egress"]["command"][2]
+    assert command.count(text) == 1, text
+    with pytest.raises(AssertionError):
+        _asker_is_refused_to_federation(command.replace(text, repl), tmp_path)
+
+
 def _egress_provider() -> str:
     """The one host desk-egress lets desk-llm-proxy reach, as compose's command names it."""
     found = re.findall(r"--allow desk-llm-proxy ([^\s;]+);", SERVICES["desk-egress"]["command"][2])
