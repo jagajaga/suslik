@@ -1281,11 +1281,15 @@ features:
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: circles.edit
     title: "Settings ▸ Circles: circles, their members and policy (what they can ask, where trips and quotes may come from), presets, limits, and the automatic-answer switch per circle and kind of question"
-    android: done
-    mac: done
+    android: partial
+    mac: partial
     ios: partial
     gateway: "GET /api/v1/trust-circles, POST /api/v1/trust-circles, PATCH /api/v1/trust-circles/:id, DELETE /api/v1/trust-circles/:id, PUT /api/v1/trust-circles/:id/members, PUT /api/v1/trust-circles/:id/policy, GET /api/v1/trust-circles/:id/auto, PUT /api/v1/trust-circles/:id/auto"
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    android_notes: "budgets (limits) can't be read or set; members, policy, presets and the automatic-answer switch are built"
+    android_deferred: "jagajaga/suslik-android#51 Android: the rest of Settings ▸ Circles"
+    mac_notes: "budgets (limits) aren't read or set; members, policy, presets and the automatic-answer switch are built"
+    mac_deferred: "jagajaga/suslik-mac#69 Mac and iPhone: the rest of Settings ▸ Circles"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: circles.preview
@@ -1299,29 +1303,39 @@ features:
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: circles.calendars
     title: "Settings ▸ Circles: calendars (mine, shared, not mine), the home time zone and parts of the day, and Seen all"
-    android: done
-    mac: done
+    android: partial
+    mac: partial
     ios: partial
     gateway: "GET /api/v1/circles-settings, POST /api/v1/circles/changes"
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    android_notes: "classifying calendars is built; the home time zone, the parts of the day and Seen all are not"
+    android_deferred: "jagajaga/suslik-android#51 Android: the rest of Settings ▸ Circles"
+    mac_notes: "classifying calendars is built; the home time zone, the parts of the day and Seen all are not"
+    mac_deferred: "jagajaga/suslik-mac#69 Mac and iPhone: the rest of Settings ▸ Circles"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: circles.trips
     title: "Settings ▸ Circles: trips (confirm, edit, add) and trip lead days"
     android: done
-    mac: done
+    mac: partial
     ios: partial
     gateway: "GET /api/v1/circles-settings, POST /api/v1/circles/changes"
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    mac_notes: "adding a trip is built; editing a trip, confirming an unconfirmed trip from its row and changing the lead days are not"
+    mac_deferred: "jagajaga/suslik-mac#69 Mac and iPhone: the rest of Settings ▸ Circles"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: circles.settings
     title: "Settings ▸ Circles: the name askers see, digest times, quiet hours, delivery, the urgent circle, wording, the asker address"
-    android: done
-    mac: done
+    android: partial
+    mac: partial
     ios: partial
     gateway: "GET /api/v1/circles-settings, POST /api/v1/circles/changes"
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    android_notes: "wording can't be edited; the name askers see, digest times, quiet hours, delivery and the urgent circle are built, and the asker address is shown"
+    android_deferred: "jagajaga/suslik-android#51 Android: the rest of Settings ▸ Circles"
+    mac_notes: "the owner name, digest times, quiet hours, delivery and the asker address are shown but not editable"
+    mac_deferred: "jagajaga/suslik-mac#69 Mac and iPhone: the rest of Settings ▸ Circles"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: askers.invite
@@ -1401,11 +1415,13 @@ features:
   - id: circles.stop_all
     title: "Settings ▸ Circles and the probe alert: Stop all release (and lift it), also posted straight to the asker page"
     android: done
-    mac: done
+    mac: partial
     ios: partial
     gateway: "POST /api/v1/circles/changes"
     direct: "POST asker:/v1/narrow"
     notes: "circles phases 2 and 3 (docs/API.md \"Circles: asks, approval, circles, askers\"); without circles every route answers 404 and the apps show nothing"
+    mac_notes: "lifting stop-all is not built"
+    mac_deferred: "jagajaga/suslik-mac#69 Mac and iPhone: the rest of Settings ▸ Circles"
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: logs.verify

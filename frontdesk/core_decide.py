@@ -4,10 +4,12 @@
 again and trusts none of it."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
 import re
+import threading
 import unicodedata
 
 import chains as CH
@@ -48,7 +50,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors", "d
 
 def release_moment(desk: Desk, v: F.View) -> int | None:
     """With phase 3 on (any automatic switch), the release moment of the digest now open, else None."""
-    if not any(v.auto.values()):
+    if not desk.auto_answers or not any(v.auto.values()):
         return None
     now = desk.clock()
     today = desk.today(desk.home_tz())
@@ -90,27 +92,56 @@ def decide(desk: Desk, signed: dict) -> dict:
     desk._replay_check(env, now + NONCE_KEEP_MS)
     results, items = [], []
     batch = not one
-    for s in senders:
-        res = _one(desk, env, s, pages, checked, batch, signed)
-        results.append(res)
+    applied = None
+    if checked["changes"]:
+        # one card's decision with its change leaves (a Remember, a substitute, a slot): one write. A refused or failed
+        # append undoes all of it. The chain is not in the database: should the commit itself fail right after the
+        # append, the change stays without its answer, and signing again appends it a second time, which changes nothing.
+        # Under its person's lock and then the write lock (the allowed order) the envelope is verified again before
+        # anything is written, and the changes are appended as the last step of the decision's own transaction: a
+        # refused or failed append leaves the card open with nothing queued
+        recs = []
+        with desk.person_lock(_person_of(desk, senders[0])), desk._lock:
+            desk.verify_envelope(signed, *checked["verified_as"])
+            results.append(_decide_one(desk, env, senders[0], pages, checked, batch, signed,
+                                       append=lambda: recs.extend(desk.append(signed, checked))))
+            if results[0]["state"] == "queued":
+                applied = desk.applied(recs)
+    else:
+        for s in senders:
+            results.append(_one(desk, env, s, pages, checked, batch, signed))
+    # a peer's answer is handed to the peers module only now, with every lock let go: a slow peer never holds up
+    # the desk, and the module may call back into desk-core
+    send_peer_answers(desk)
+    for x in results:
+        if x["state"] == "queued":
+            d = desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", x["ask"])
+            x["slot_at"] = d["slot_at"] if d else x["slot_at"]
     for person in sorted({r["person"] for r in (desk.db.one("SELECT person FROM asks WHERE id=?", x["ask"])
                                                  for x in results if x["state"] == "queued") if r}):
         redraft_unproved(desk, person)
-    applied = desk.apply(signed, checked) if checked["changes"] and results[0]["state"] == "queued" else \
-        {"records": [], "heads": dict(desk.state().heads), "marks": desk.marks()}
+    if applied is None:
+        applied = {"records": [], "heads": dict(desk.state().heads), "marks": desk.marks()}
     return {"results": results, "applied": applied}
+
+
+def _person_of(desk: Desk, s: dict):
+    ask_id = s["leaf"].get("ask")
+    r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id) if isinstance(ask_id, str) else None
+    return r["person"] if r else None
 
 
 def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict) -> dict:
     """One card's decision, under its person's lock (Desk.person_lock): another decision for the same person (the
     same ask included), or a hold raised or lifted, waits until this one's checks and writes are done."""
-    ask_id = s["leaf"].get("ask")
-    r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id) if isinstance(ask_id, str) else None
-    with desk.person_lock(r["person"] if r else None):
+    with desk.person_lock(_person_of(desk, s)):
         return _decide_one(desk, env, s, pages, checked, batch, signed)
 
 
-def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict) -> dict:
+def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict,
+                append=None) -> dict:
+    """`append` writes the decision's change leaves to the chains: the last step of the write, which it undoes when it
+    raises."""
     sl = s["leaf"]
     ask_id = sl.get("ask")
 
@@ -231,8 +262,6 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     if v.askers.get(r["asker"]) is None or v.askers[r["asker"]].revoked:
         return res("refused", "recipient")
     slot = next_slot(desk, r["received_at"])
-    send_now = bool(desk.view().settings.get("delivery") == "now")
-    slot = slot if not send_now else desk.clock()
     held_to = release_moment(desk, desk.view())
     if held_to is not None and not group:
         # §7.2: decisions in a digest go with its automatic answers, at its release moment (never under 10 minutes
@@ -243,12 +272,17 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
     item = _answer_item(desk, env, s, page, signed, eff, o, slot, checked, pending)
     rows_obj = item.pop("_rows_obj")                     # desk-core's own, for the released log; never on the wire
     if group:
-        # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py)
-        from core_routes import PeerCtx
-        out = desk.peers.send_answer(PeerCtx(desk), dict(item))
-        item["slot_at"] = (out or {}).get("send_at") or item["slot_at"]
-    with desk.db.tx() as db:
+        # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py).
+        # Never from here, under the person's lock: queued in peer_out with the decision, handed over after
+        put_peer_out(desk, item)
+    with _clear_files() as files, desk.db.tx() as db:
+        if group:
+            files.append(_peer_out_path(desk, item["decision"]["C"]))
+            db.x("INSERT OR IGNORE INTO peer_out(id, ask, at) VALUES(?,?,?)", item["decision"]["C"], ask_id,
+                 desk.clock())
         cur = None if group else put_outbound(desk, db, item)
+        if cur is not None:
+            files.append(_out_path(desk, cur))
         unedited = int(kind == "template" and sl.get("parts") is None)
         db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
              "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", ask_id, env["id"], json.dumps({"cursor": cur}), "queued",
@@ -259,6 +293,8 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                  "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], intent, "[]", json.dumps(ids), json.dumps(values),
                  item["slot_at"])
+        if append is not None:
+            append()                     # last: it refuses or fails, and everything above is undone with it
     if not group and kind != "refusal":
         keep_approval(desk, r["person"], item["decision"])
     texts = {"do": kind, "body": sent_text}
@@ -320,8 +356,8 @@ def resume_suspended(desk: Desk, asker: str) -> None:
     owner signed no longer comes out, put back in front of him."""
     for d in desk.db.q("SELECT * FROM decisions WHERE state='suspended'"):
         r = desk.db.one("SELECT * FROM asks WHERE id=? AND state='decided'", d["ask"])
-        if r is None or r["asker"] != asker:
-            continue
+        if r is None or r["asker"] != asker or channel_of(r) != "link":
+            continue                                  # a peer's answer held by fed-signer: send_peer_answers
         payload = json.loads(d["payload"] or "{}")
         prev = outbound_item(desk, payload.get("cursor")) if isinstance(payload.get("cursor"), int) else None
         lc = desk.load_card(d["ask"])
@@ -723,6 +759,205 @@ def put_outbound(desk: Desk, db, item: dict) -> int:
     return cur
 
 
+def _peer_out_path(desk: Desk, key: str) -> str:
+    return os.path.join(desk.open_dir, "peer-out", f"{bytes.fromhex(key).hex()}.json")
+
+
+def put_peer_out(desk: Desk, item: dict) -> None:
+    """A peer's answer item, in clear like desk-gate's (desk-open/peer-out/, never backed up): written before its
+    peer_out row, keyed by the decision's commitment C."""
+    CH.write_atomic(_peer_out_path(desk, item["decision"]["C"]), json.dumps(item).encode(), mode=0o600)
+
+
+PEER_RETRY_MS = 30_000             # a hand-off that failed for now (unreachable, 5xx, a timeout): again after this,
+PEER_RETRY_MAX_MS = 60 * 60_000    # doubling up to an hour, until the answer's 24 hours are over (DECISION_VALID_MS)
+PEER_HANDOFF_S = 30.0              # a module that has not answered by then is left running; the tick goes on
+PEER_HANDOFF_LIVE = 4              # at most this many hand-offs running at once; none is started past it
+PEER_HELD = "asker_suspended"      # fed-signer holds the co-signature while the asker is suspended: a hold, not a void
+
+
+def peer_refusal_is_final(e: Exception) -> bool:
+    """The peers module's or federation's 4xx (400 bad_item, 403, 404, 409 template_to_peer: the ask was answered or
+    closed, the peer is gone, the item is wrong) is final: retrying gives the same answer. A hold (409
+    asker_suspended, told by its code) is not; nor is anything else (unreachable, 5xx, a timeout, 408, 429)."""
+    if getattr(e, "code", None) == PEER_HELD:
+        return False
+    status = getattr(e, "status", None)
+    return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)
+
+
+def send_peer_answers(desk: Desk) -> int:
+    """Hand each queued peer answer to the peers module, outside every desk lock (the decision's, the person's and
+    the write lock): from decide once its writes are done, and from the scheduler's tick for one a crash or a failed
+    hand-off left. A row is done only once the module has taken it, so one taken just before a crash is handed over
+    again with the same decision commitment (item.decision.C): the module takes an answer once per C, and answers a
+    repeat as it answered the first. Its send_at becomes the decision's slot. A final refusal is recorded at once
+    (the decision `refused`, with its reason); a hold (`asker_suspended`) waits, with the decision `suspended`, for as
+    long as the askers chain has the asker suspended, read on every pass, so no lift is ever missed; anything else is
+    tried again with a doubling wait. Either way only until the answer's 24 hours are over. One hand-off per row is ever running: one past PEER_HANDOFF_S is left to finish, and its outcome is
+    taken on a later pass. With no module (federation switched off) nothing is handed over, and the rest still runs: a row
+    whose time is over ends, and its clear text with it."""
+    from core_routes import PeerCtx
+    n = 0
+    # one pass at a time; never waited on: a caller finding one under way (the module calling back into desk-core
+    # included) leaves its rows to it or to the next tick
+    if not desk._peer_out_lock.acquire(blocking=False):
+        return 0
+    try:
+        live = desk._peer_live                     # row id -> (thread, its outcome box), for hand-offs still running
+        for rid in [k for k, (t, _) in live.items() if not t.is_alive()]:
+            row = desk.db.one("SELECT id, ask, at, tries FROM peer_out WHERE id=? AND done=0", rid)
+            _t, box = live.pop(rid)
+            if row is not None:
+                n += _peer_outcome(desk, row, box, desk.clock())
+        now = desk.clock()
+        for row in desk.db.q("SELECT id, ask, at, tries, outcome FROM peer_out WHERE done=0 AND "
+                             "next_at <= ? ORDER BY at", now):
+            if row["id"] in live:
+                continue                           # its hand-off is still running: never a second one beside it
+            if sum(1 for t, _ in live.values() if t.is_alive()) >= PEER_HANDOFF_LIVE:
+                break
+            path = _peer_out_path(desk, row["id"])
+            try:
+                with open(path, encoding="utf-8") as f:
+                    item = json.load(f)
+            except FileNotFoundError:
+                _peer_refused(desk, row, "lost")
+                n += 1
+                continue
+            gone = _peer_answer_gone(desk, row, item, now)
+            if gone is not None:
+                _peer_refused(desk, row, gone)
+                n += 1
+                continue
+            if getattr(desk, "peers", None) is None:
+                continue
+            if row["outcome"] == "held":
+                if _peer_suspended(desk, row):
+                    continue                       # still held: not tried again until the owner lifts it
+                _peer_unhold(desk, row)
+            t, box = _hand_off(desk, PeerCtx(desk), item)
+            if t.is_alive():                       # past its time: left running, its outcome taken later
+                live[row["id"]] = (t, box)
+                continue
+            n += _peer_outcome(desk, row, box, now)
+    finally:
+        desk._peer_out_lock.release()
+    return n
+
+
+def _peer_outcome(desk: Desk, row, box: dict, now: int) -> int:
+    """What a finished hand-off came to: taken (done, its send_at the decision's slot), held, failed for now (a
+    doubling wait), or refused for good. A repeat of one that had gone,
+    its reply lost, is answered by the module as the first was, so a refusal always means nothing was sent."""
+    e = box.get("err")
+    if e is None:
+        send_at = (box.get("out") or {}).get("send_at")
+        _peer_sent(desk, row, send_at if isinstance(send_at, int) else None)
+        return 1
+    if getattr(e, "code", None) == PEER_HELD and _peer_suspended(desk, row):     # (lifted since: tried again below)
+        with desk.db.tx() as db:
+            db.x("UPDATE peer_out SET outcome='held' WHERE id=?", row["id"])
+            db.x("UPDATE decisions SET state='suspended' WHERE ask=? AND state='queued'", row["ask"])
+        return 0
+    if peer_refusal_is_final(e):
+        _peer_refused(desk, row, str(getattr(e, "code", "") or "refused"))
+        return 1
+    wait = min(PEER_RETRY_MS << min(row["tries"], 20), PEER_RETRY_MAX_MS)
+    desk.db.x("UPDATE peer_out SET tries=tries+1, next_at=? WHERE id=?", now + wait, row["id"])
+    return 0
+
+
+def _peer_sent(desk: Desk, row, send_at: int | None) -> None:
+    with desk.db.tx() as db:
+        if send_at is not None:
+            db.x("UPDATE decisions SET slot_at=? WHERE ask=? AND state='queued'", send_at, row["ask"])
+            db.x("UPDATE released SET sent_at=? WHERE ask_id=?", send_at, row["ask"])
+        db.x("UPDATE peer_out SET done=1, outcome='sent' WHERE id=?", row["id"])
+    _unlink(_peer_out_path(desk, row["id"]))
+
+
+def _peer_suspended(desk: Desk, row) -> bool:
+    r = desk.db.one("SELECT * FROM asks WHERE id=?", row["ask"])
+    return r is not None and desk.suspended(r)
+
+
+def _peer_unhold(desk: Desk, row) -> None:
+    """The suspension is lifted: the held decision is queued again, and its answer handed over on this pass."""
+    with desk.db.tx() as db:
+        db.x("UPDATE peer_out SET outcome=NULL WHERE id=?", row["id"])
+        db.x("UPDATE decisions SET state='queued' WHERE ask=? AND state='suspended'", row["ask"])
+
+
+def _peer_answer_gone(desk: Desk, row, item: dict, now: int) -> str | None:
+    """What a later hand-off checks again first, each a final refusal as the senders give it for a queued link answer:
+    the answer's 24 hours over (`expired`, or `unreachable` after failed tries), Stop all release on (`stopped`), the
+    peer asker revoked (`recipient`)."""
+    ts = ((item.get("decision") or {}).get("env") or {}).get("ts")
+    if not isinstance(ts, int) or now > ts + DECISION_VALID_MS:
+        return "unreachable" if row["tries"] else "expired"
+    v = desk.view()
+    if v.stopped:
+        return "stopped"
+    r = desk.db.one("SELECT asker FROM asks WHERE id=?", row["ask"])
+    a = v.askers.get(r["asker"]) if r else None
+    if a is None or a.revoked:
+        return "recipient"
+    return None
+
+
+def _hand_off(desk: Desk, ctx, item: dict) -> tuple:
+    """The module's send_answer on its own thread, waited on for PEER_HANDOFF_S: one that hangs (federation slow or
+    down) is left running, and the tick, which shares desk-core's worker with new asks, goes on."""
+    box: dict = {}
+
+    def run():
+        try:
+            box["out"] = desk.peers.send_answer(ctx, item)
+        except BaseException as e:             # noqa: BLE001 - handed back to the caller
+            box["err"] = e
+    t = threading.Thread(target=run, name="peer-hand-off", daemon=True)
+    t.start()
+    t.join(PEER_HANDOFF_S)
+    return t, box
+
+
+def _peer_refused(desk: Desk, row, code: str) -> None:
+    """A peer answer that will not go: the decision is `refused` with the reason's code, worded where the closed ask
+    shows its decision (decided.line, peer.refused.<code>), and nothing counts as released. The owner is told, as
+    for any changed decision."""
+    code = code if _CODE.match(code or "") else "refused"
+    with desk.db.tx() as db:
+        db.x("UPDATE peer_out SET done=1, outcome='refused', reason=? WHERE id=?", code, row["id"])
+        d = db.one("SELECT payload FROM decisions WHERE ask=? AND state IN ('queued', 'suspended')", row["ask"])
+        if d is not None:
+            db.x("UPDATE decisions SET state='refused', payload=? WHERE ask=?",
+                 json.dumps({**json.loads(d["payload"] or "{}"), "refused": code}), row["ask"])
+            db.x("DELETE FROM released WHERE ask_id=?", row["ask"])
+    _unlink(_peer_out_path(desk, row["id"]))
+    desk.audit.append("message.sent", None, row["ask"], {"refused": code}, now_ms=desk.clock())
+    desk.event("changed", f"changed:{row['ask']}:{desk.clock()}", through_quiet=False)
+
+
+@contextlib.contextmanager
+def _clear_files():
+    """The clear-text files a transaction writes beside its rows: gone again when the transaction is undone."""
+    made = []
+    try:
+        yield made
+    except BaseException:
+        for path in made:
+            _unlink(path)
+        raise
+
+
+def _unlink(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
 def _out_path(desk: Desk, cur: int) -> str:
     return os.path.join(desk.open_dir, "out", f"{int(cur)}.json")
 
@@ -783,10 +1018,13 @@ def outbound_after(desk: Desk, cursor: int, limit: int = 100) -> dict:
     return {"items": items, "cursor": last}
 
 
-def queue_signed_for_gate(desk: Desk, signed: dict, kind: str = "narrow") -> None:
-    """Narrowings and the confirmation nonce go to desk-gate too (it relays the nonce to the page, §9.1)."""
-    desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": kind, "signed": _strip(signed)}),
-              desk.clock())
+def queue_signed_for_gate(desk: Desk, signed: dict, kind: str = "narrow", leaves: list | None = None) -> None:
+    """Narrowings and the confirmation nonce go to desk-gate too (it relays the nonce to the page, §9.1). `leaves`:
+    those it takes, each with its own path; it refuses an envelope that shows it any other."""
+    sent = {**_strip(signed), **({"leaves": leaves} if leaves is not None else {})}
+    if sent["leaves"]:
+        desk.db.x("INSERT INTO outbound(item, at) VALUES(?, ?)", json.dumps({"type": kind, "signed": sent}),
+                  desk.clock())
 
 
 # ------------------------------------------------------------------------------------------------ the digest
