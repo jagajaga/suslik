@@ -545,7 +545,7 @@ release objects:
   - `owner_only`: the asker chose that no AI reads it (`risk` has `no_ai`).
   - `unread`: the model was out of reach, too slow or busy. desk-core asks again after 1, 5, 15 and 60 minutes, then
     every hour until the ask ends, and then signs a new card. `unreadable`: it asks no more, since the parser refused
-    this very text or two answers failed the check. An app shows the words of `ready.<ready_reason>`; it must not say
+    this very text or two answers failed the check; also a preview that was not read. An app shows the words of `ready.<ready_reason>`; it must not say
     that the asker asked for no AI. The owner can always answer in his own words.
 - **A suspended asker** (`asker.suspend` with `on: true`; one without a boolean `on` changes nothing, and a re-invite
   keeps a suspension) still asks: the ask is parsed and drafted, its devices stay confirmed. Only its answers wait: the

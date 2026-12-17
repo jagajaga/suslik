@@ -332,11 +332,11 @@ class Proxy:
             out = json.loads(_text(self.provider(request_body(system, ask["text"], PS.json_schema(LANGS),
                                                               PARSE_MAX_TOKENS))))
             p = PS.check(out, len(ask["text"]), LANGS)
+        except (Refused, *NO_ANSWER) as e:      # unreachable, too slow or busy: nothing was served. First, since a
+            self.unclaim(h)                     # certificate that does not verify is an OSError and a ValueError
+            raise Refused("provider") from e
         except (ValueError, PS.SchemaError, TypeError, AttributeError):
             pass                                # it answered, and not with a parse: that is this text's one answer
-        except (Refused, *NO_ANSWER) as e:      # unreachable, too slow or busy: nothing was served
-            self.unclaim(h)
-            raise Refused("provider") from e
         translations = []
         if ask["lang"] != owner_lang:
             for name in ("translate_a", "translate_b"):

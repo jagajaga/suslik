@@ -134,8 +134,10 @@ case "$mode" in
       [ -n "$why" ] || desk_runs || why="$DOWN"
       if [ -n "$why" ]; then skip "$name" "$why"; exit 0; fi
       what=calendar; [ "$mode" = horizon ] || what=names
-      [ -z "${EXPERIMENTAL_OF_CALENDAR:-}" ] \
-        || export EXPERIMENTAL_OF_CALENDAR_SETTINGS="$(dirname "$EXPERIMENTAL_OF_CALENDAR")/calendar-settings.json"
+      if [ -n "${EXPERIMENTAL_OF_CALENDAR:-}" ]; then
+        EXPERIMENTAL_OF_CALENDAR_SETTINGS="$(dirname "$EXPERIMENTAL_OF_CALENDAR")/calendar-settings.json"
+        export EXPERIMENTAL_OF_CALENDAR_SETTINGS
+      fi
       job "$name" desk-inputs "$what" ${CIRCLES_ACCEPT_CALENDARS:+--accept}
     else
       # a failed fetch leaves the last one, which the day signer uses until it is 3 h old
