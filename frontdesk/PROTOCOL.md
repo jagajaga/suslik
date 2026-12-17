@@ -288,8 +288,13 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   it. One signed in an `asks.decide1` envelope counts like any change record.
 - `budgets.set`'s scope is its `obj`: `budgets:default`, then `budgets:<circle>`, then `budgets:<person>`, over the
   defaults. Senders use `days_ask`, `days_month` and `gate_share`.
-- A `stop.all` holds until a `lift.stop` names its hash; `asks.undo` takes an ask back for good; `heads.min` raises
-  the oldest heads a sender accepts, per chain, and never lowers them.
+- A `stop.all` holds until a `lift.stop` names its hash; `heads.min` raises the oldest heads a sender accepts, per
+  chain, and never lowers them.
+- An `asks.undo` takes back every decision for its ask that did not see it. A decision may leave only if its signed
+  `env.heads.release` is at or after the ask's newest `asks.undo` in `release` (`chains.decided_after_undo`): the order
+  is the chain's, never the clocks'. So the decision taken back stays taken back, and the owner can decide the ask
+  again. An automatic answer, which no one signs per ask, never leaves after an undo. Senders refuse with `undone`;
+  desk-core refuses such a decision when it is posted, with 409 `heads`.
 
 ## 5. Component signatures
 
@@ -558,8 +563,10 @@ leaves:
 { type: "answer", ask, decision: {C, env, page: {leaf, index, path}, sender: {leaf, index, path}, sig,
                                   substitute?: {leaf, index, path}},
   rows: [{obj, sig, by}], manifest: {obj, sig, by}, flag: {obj, sig, by} | null, parse: {obj, sig, by} | null,
-  verdict: {obj, sig, by} | null, quotes: {"<n>": [quote row ids]}, slot_at }
+  verdict: {obj, sig, by} | null, quotes: {"<n>": [quote row ids]} }
 ```
+
+It names no time: the sender draws it (§12, `slot`).
 
 - **The chains a sender compares.** `SenderState.chains` names the chains the sender verified itself, and desk-gate
   passes `GATE_CHAINS` = approvers, askers, release (it never mounts `changes`). Envelope heads and slice heads still
@@ -810,8 +817,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     held the same way.
     An `asker.revoke` of a whole asker taken here holds until the `askers` chain has an `asker.invite` of that asker
     signed later (`env.ts`), and then only for devices registered after the revoke arrived; one of a device holds.
-    An `asks.undo` of an answer not yet at its slot takes it back as a refusal at the slot does: its stored answer,
-    its ledger row and the senders' record of it, in one transaction. The senders' ledger is read, checked against
+    An `asks.undo` of an answer that has not left yet takes it back as a refusal at the slot does: its stored answer,
+    its ledger row, the senders' record of it and the `undone` notice to desk-core (below), in one transaction. An
+    undo that came only on this path has no place in the chain yet: it stops every decision for its ask until the same
+    signed record is in `release`, and then §4's order applies. The senders' ledger is read, checked against
     and written back as one step at a fetch, so a take-back running beside it is never lost; a count one answer
     started (a person's receipts) keeps what later answers added.
   - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way, and sends the "code ready" notice to that
@@ -821,7 +830,7 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     `waiting`, `closed` or `answered`; an answered one adds `answer` (the `decision.page` page form and
     `body: {text}`), `answered_at` and `visible_until`. Times are ms.
   - An outbound `answer` item is `{type: "answer", ask, decision: {env, sig, page: {leaf, index, path}, sender: {leaf,
-    index, path}}, rows, manifest, flag, parse, verdict, quotes, slot_at}`. A template's text is the senders' check's
+    index, path}}, rows, manifest, flag, parse, verdict, quotes}`. A template's text is the senders' check's
     own rendering from the signed rows; desk-core need not send it, and a `body: {text}` it sends must be that same
     text. An owner's own text travels in the `decision.sender` leaf. Either way, what leaves hashes to the
     `body_sha256` the owner signed. Release heads are read from `release-head/` (desk-export) and `days-head/` (the day signer).
@@ -921,6 +930,18 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     desk-core flags that device with the time it heard it (`copied_at` on `GET /askers`) until the device is revoked
     or its asker invited again. It answers `{ok: true}`, also for a hash it does not know, which changes nothing;
     another field or a malformed hash is `400 bad_cred_count`;
+  - `POST /v1/inbound {type: "slot", ask, slot_at}`: desk-gate has stored an answer and will send it at `slot_at`
+    (ms). desk-gate alone draws that time (at random, 10 minutes after the ask at the earliest, and at most an hour
+    after that or after it stored the answer). It queues this in the transaction that stores the answer. desk-core
+    shows the owner no other time; until this arrives the decision has none. It answers
+    `{ok, state: "queued" | "unknown"}`. *Not built yet, and required before automatic answers can be switched on*: the
+    answers the owner signs in a digest leave at the same moment as that digest's automatic ones (§7.2 of the circles
+    design), so that the time does not show which were automatic;
+  - `POST /v1/inbound {type: "undone", ask}`: an `asks.undo` took back an answer desk-gate had stored, and it will not
+    leave. For each answer it fetched desk-gate says exactly one of `sent`, `refused` and `undone`. After an undo
+    desk-core holds the decision as `undoing` until it hears one of them, so the owner never reads "taken back" of an
+    answer that went: `undone` or `refused` opens the ask again, and `sent` means the undo came too late. It answers
+    `{ok, state: "undone" | "unknown"}`;
   - `POST /v1/inbound {type: "sent", ask}`: an answer or automatic answer passed its slot's check and is now the
     page's to show. desk-gate queues it in the transaction that releases the answer, so it goes once, and never for
     one taken back. desk-core then drops the ask's question, card and queued copy at once. It answers
@@ -956,7 +977,7 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     transaction that stores the item for its slot or queues its refusal notice. Any other item is safe to apply
     twice. A crash before that commit fetches the item again; one after it never does. A failing database stops
     the round where it is. desk-core then deletes the acknowledged items' clear text, except an answer that a stale
-    refusal could still re-queue (until its slot has passed by 15 minutes). No item's clear text is kept longer than
+    refusal could still re-queue (until desk-gate has told its slot and that has passed by 15 minutes). No item's clear text is kept longer than
     two days, acknowledged or not.
 - **desk-core ← gateway** on `desk`: `/v1/<route>` for each owner route of the circles design §14.1, behind the
   gateway's bearer. Request and response bodies pass through unchanged.

@@ -532,6 +532,20 @@ def test_an_undone_ask_is_never_sent(scene):
     assert check(scene, item, state=scene.state(heads)).code == "undone"
 
 
+def test_a_decision_signed_with_the_undo_in_sight_is_sent_and_a_later_undo_stops_it_too(scene):
+    """By the chain's order, never the clock's: the one taken back stays taken back however it is dated."""
+    def now(item):
+        return scene.state({s: scene.w.head(s, heads=item["rows"][0]["obj"]["heads"]) for s in ("day-signer",
+                                                                                               "desk-export")})
+    scene.w.commit("release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
+    item = scene.item()
+    assert check(scene, item, state=now(item)).ok
+    scene.w.commit("release", "asks.undo", "undo:ak_2", {"ask": "ak_2"})
+    assert check(scene, item, state=now(item)).ok                                  # another ask's
+    scene.w.commit("release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
+    assert check(scene, item, state=now(item)).code == "undone"
+
+
 def test_widenings_count_for_their_person_and_their_ask_only(scene):
     """Remember widens one intent for one person; "once" only for its ask; a move to another circle voids it."""
     scene.w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": {

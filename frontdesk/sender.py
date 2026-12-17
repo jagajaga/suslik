@@ -59,7 +59,7 @@ class ReleaseState:
     person_circle: dict = field(default_factory=dict)   # person -> (circle, seq of the record that put them there)
     widenings: dict = field(default_factory=dict)       # person -> {obj: {intents, contours, seq}}
     once: dict = field(default_factory=dict)            # ask -> {obj: {person, intents, contours, seq}}
-    undone: set = field(default_factory=set)            # asks the owner took back (asks.undo)
+    undone: dict = field(default_factory=dict)          # ask the owner took back -> its newest asks.undo's seq
     wording: dict = field(default_factory=dict)         # lang -> {key: text}
     budgets: dict = field(default_factory=dict)         # scope -> body
     owner: dict = field(default_factory=dict)           # {name, lang}
@@ -252,7 +252,7 @@ def release_state(st: CH.State) -> ReleaseState:
                     if c in P.CHAINS:
                         rs.heads_min[c] = max(int(n), rs.heads_min.get(c, 0))     # never goes down
             elif op == "asks.undo":
-                rs.undone.add(b["ask"])
+                rs.undone[b["ask"]] = seq
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
     for p, (circle, seq) in member_since.items():
@@ -630,7 +630,9 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
     env, page, snd = check_decision(dec, rel, now, chains=state.chains)
     c_hex = P.commitment(env).hex()
     _need(snd.get("ask") == ask_id and snd["ask_sha256"] == ask_hash, "wrong_ask")
-    _need(ask_id not in rel.undone, "undone")
+    # taken back (asks.undo): only a decision the owner signed with that undo in sight may leave. By position in the
+    # chain, not by clock: the decision that was taken back never saw its own undo
+    _need(_pos(rel, "release", env["heads"]["release"]) >= rel.undone.get(ask_id, 0), "undone")
     nonce, ctr_key = env["nonce"], f"{env['key']}:{env['ctr']}"
     _need(not ledger.replayed(c_hex, nonce, ctr_key, ask_id), "replay")
     _check_change_leaf(dec, env, rel, c_hex)

@@ -149,7 +149,7 @@ def test_a_decision_queues_an_answer_and_forgets_the_question(kit):
     (s, out), signed = kit.decide(kit.decision_leaves(ask_id))
     assert s == 200, out
     (res,) = out["results"]
-    assert res["state"] == "queued" and res["slot_at"] >= NOW + 10 * 60_000
+    assert res["state"] == "queued" and res["slot_at"] is None             # desk-gate draws the time (test_circles_undo)
     # the question stays in desk-open/ until the answer is delivered, the ask closes, or ask_ttl passes (§7.6)
     expires = kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", ask_id)["expires_at"]
     S.drop_sent(kit.desk, expires - 1)
@@ -396,11 +396,14 @@ def test_undo_until_the_slot(kit):
     kit.decide(kit.decision_leaves(ask_id))
     s, out = kit.call("POST", f"/v1/asks/{ask_id}/undo", kit.signed([("release", "asks.undo", f"undo:{ask_id}",
                                                                       {"ask": ask_id})]))
-    assert s == 200, out
-    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
-    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released")["n"] == 0
+    assert s == 200 and out["decided"]["state"] == "undoing", out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "decided"
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     assert ob["items"][-1]["item"]["type"] == "narrow"
+    s, out = kit.call("POST", "/v1/inbound", {"type": "undone", "ask": ask_id}, router=kit.gate)     # desk-gate's word
+    assert s == 200 and out["state"] == "undone", out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
+    assert kit.desk.db.one("SELECT COUNT(*) AS n FROM released")["n"] == 0
 
 
 # ------------------------------------------------------------------------------------------------ signed changes
@@ -551,13 +554,13 @@ def test_a_preview_drafts_and_counts_nothing(kit):
 
 # ------------------------------------------------------------------------------------------------ bits out
 
-ANSWER_UNSIGNED = {"type", "ask", "slot_at"}
+ANSWER_UNSIGNED = {"type", "ask"}
 ANSWER_BOUND = {"quotes"}              # desk-core's ranked choice of quotes: bound by the body hash the owner signed
 
 
 def test_bits_out_of_desk_core(kit):
     """Every byte desk-core can influence that leaves without an owner signature or a sender's re-render: the item
-    type, the ask id the gate assigned, and the slot time (plus the timing of each). Everything else in an outbound
+    type and the ask id the gate assigned (plus the timing of each). Everything else in an outbound
     item is an object signed by someone else, or the owner's own envelope. A new field fails this test."""
     ask_id = ready_ask(kit)
     kit.decide(kit.decision_leaves(ask_id))

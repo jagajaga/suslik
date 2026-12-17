@@ -137,6 +137,14 @@ class Kit:
             s["content"] = content
         return s
 
+    # -- what desk-gate tells desk-core of an answer it stored
+    def slot_drawn(self, ask, after_ms=20 * 60_000):
+        """desk-gate drew a time for the answer: its notice, and that time."""
+        at = self.clock() + after_ms
+        s, out = self.call("POST", "/v1/inbound", {"type": "slot", "ask": ask, "slot_at": at}, router=self.gate)
+        assert s == 200 and out["state"] == "queued", out
+        return at
+
     # -- an owner-written body, through the real draft-check
     def draft_check_ready(self):
         """draft-check's first start (its marks are missing, so it refuses), then the owner's heads.accept after it."""

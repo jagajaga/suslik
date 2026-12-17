@@ -1270,7 +1270,7 @@ features:
     ios_notes: "partial until the iPhone has the offline cache (the circles design, §15.3)"
     ios_deferred: "jagajaga/suslik-mac#36 iPhone: the offline cache for Asks, Circles and Contours"
   - id: asks.undo
-    title: "Asks: Undo a sent answer until its delivery slot, also posted straight to the asker page"
+    title: "Asks: Undo an answer until it has left, also posted straight to the asker page"
     android: done
     mac: done
     ios: partial

@@ -420,6 +420,12 @@ class Desk:
         if body.get("type") == "sent":
             import core_decide as D
             return D.delivered(self, body)
+        if body.get("type") == "slot":
+            import core_decide as D
+            return D.slot_set(self, body)
+        if body.get("type") == "undone":
+            import core_decide as D
+            return D.taken_back(self, body)
         if body.get("type") == "cred_count":
             return self._cred_count(body)
         raise HttpError(400, "bad_type")

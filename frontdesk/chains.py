@@ -193,6 +193,20 @@ def write_atomic(path: str, data: bytes, mode: int = 0o644) -> None:
         raise
 
 
+def undo_seq(st: "State", ask: str) -> int:
+    """The position in `release` of the newest `asks.undo` of this ask, or 0 without one."""
+    return max((r.seq for r in st.records["release"] if r.op == "asks.undo" and not r.in_batch
+                and r.body.get("ask") == ask), default=0)
+
+
+def decided_after_undo(st: "State", env: dict, ask: str) -> bool:
+    """Whether this envelope was signed with every undo of `ask` in the chain already in sight: its release head is at
+    or after the newest one. By position, not by `ts`: a decision that was taken back never saw its own undo, whatever
+    the clocks of the owner's devices say."""
+    at = st.positions["release"].get((env.get("heads") or {}).get("release"))
+    return at is not None and at >= undo_seq(st, ask)
+
+
 def record_path(circles_dir: str, chain: str, seq: int) -> str:
     return os.path.join(circles_dir, "log", chain, f"{seq:010d}.cbor")
 

@@ -114,17 +114,6 @@ def test_an_automatic_answer_is_written_to_the_released_ledger(kit):
     assert json.loads(rows[0]["values_json"])["days"] == {"2027-01-22": "busy"}
 
 
-def test_with_phase_3_on_an_owner_decision_waits_for_the_release_moment(kit):
-    """§7.2: every decision the owner makes in a digest goes with its automatic answers, not at its own slot."""
-    first, a = first_then_another(kit)
-    auto_on(kit)
-    m = D.digest_moments(kit.desk, kit.desk.today(kit.desk.home_tz()), kit.desk.view())[0]
-    kit.clock.t = m + 60_000
-    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=kit.clock())
-    assert out["results"][0]["state"] == "queued", out
-    assert out["results"][0]["slot_at"] == m + D.RELEASE_DELAY_MS
-
-
 # ------------------------------------------------------------------------------------------------ the peer hooks
 
 def test_an_approval_only_peer_op_is_recent_and_spent_once(kit):
@@ -265,7 +254,7 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     for x in (proof, a, second):                              # and sent them
         s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": x}, router=kit.gate)
         assert r["state"] == "sent", r
-    kit.clock.t = max(out["results"][0]["slot_at"], release_at) + D.REISSUE_WINDOW_MS
+    kit.clock.t = release_at + D.REISSUE_WINDOW_MS
     S.tick(kit.desk)
     secrets = [q1, q2, canon, "Jordan Placeholder", "Quillfeather", "Brindlemoor", sent["body"]]
     found = []
@@ -277,22 +266,33 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     assert found == []
 
 
-def test_a_decision_is_good_for_24_hours_up_to_its_slot(kit):
-    """The senders refuse a decision older than 24 hours at its slot (decision_expired), so desk-core never queues one
-    that would be: a second either side of the edge, and the same edge at the time it is posted."""
+def test_a_decision_is_good_for_24_hours_up_to_its_latest_slot(kit):
+    """The senders refuse a decision older than 24 hours at its slot (decision_expired), and desk-gate draws the slot,
+    so desk-core queues none whose latest slot is past them: a second either side of the edge, and the same edge at
+    the time it is posted. desk-gate never draws a later one, wherever in a slot the approval falls."""
+    import random
+
+    import gate as G
     import sender as SND
     from core_desk import DAY_MS
     from test_frontdesk_core import sender_state
     a = ready_ask(kit)
-    kit.desk.rng = type("Mid", (), {"randrange": staticmethod(lambda n: n // 2)})()      # a known slot
-    slot = D.next_slot(kit.desk, kit.desk.db.one("SELECT received_at FROM asks WHERE id=?", a)["received_at"])
+    received = kit.desk.db.one("SELECT received_at FROM asks WHERE id=?", a)["received_at"]
+    for at in range(NOW, NOW + 40 * 60_000, 61_000):
+        kit.clock.t = at
+        latest = D.latest_slot(kit.desk, received)
+        gate = type("Gate", (), {"rand": random.Random(at), "slot_after": G.Gate.slot_after})()
+        drawn = [gate.slot_after(max(at, received + D.MIN_SLOT_DELAY_MS) / 1000) * 1000 for _ in range(50)]
+        assert max(drawn) <= latest <= max(at, received + D.MIN_SLOT_DELAY_MS) + 2 * D.SLOT_MS
+    kit.clock.t = NOW
+    slot = D.latest_slot(kit.desk, received)
     (s, out), _ = kit.decide(kit.decision_leaves(a), ts=slot - DAY_MS - 1000)
     assert out["results"][0]["state"] == "refused" and out["results"][0]["code"] == "expired", out
     assert answers(kit, a) == []
     (s, out), _ = kit.decide(kit.decision_leaves(a), ts=NOW - DAY_MS - 1000)
     assert s == 422 and out["code"] == "expired", out
     (s, out), _ = kit.decide(kit.decision_leaves(a), ts=slot - DAY_MS + 1000)
-    assert out["results"][0]["state"] == "queued" and out["results"][0]["slot_at"] == slot, out
+    assert out["results"][0]["state"] == "queued", out
     (it,) = answers(kit, a)
     kit.clock.t = slot
     res = SND.check_outbound(it, sender_state(kit, a), SND.Ledger(), slot)
@@ -305,8 +305,8 @@ def test_a_refusal_after_the_copy_has_gone_puts_the_card_back(kit):
     import os
     a = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a))
-    slot = out["results"][0]["slot_at"]
     _poll(kit, _poll(kit, 0)["cursor"])
+    slot = kit.slot_drawn(a)
     kit.clock.t = slot + D.REISSUE_WINDOW_MS + 1
     S.tick(kit.desk)
     assert not os.listdir(os.path.join(kit.desk.open_dir, "out"))           # the copy has gone
@@ -394,10 +394,13 @@ def test_a_line_the_server_returns_is_filled_except_the_three_the_app_fills(kit,
         _s, page = kit.call("GET", "/v1/asks", query={"state": "closed"})
         return page, next(c["decided"] for c in page["cards"] if a in (c.get("ask"), c["card"] and c["card"]["obj"]["ask"]))
     page, d = decided()
-    assert "{time}" in d["line"] and d["slot_at"] and unfilled(page) == [("decided", "{time}", "slot_at")]
-    kit.desk.db.x("UPDATE decisions SET slot_at=NULL WHERE ask=?", a)
-    page, d = decided()
     assert d["slot_at"] is None and d["line"] == page["words"]["decided.queued.untimed"] and unfilled(page) == []
+    at = kit.slot_drawn(a)
+    page, d = decided()
+    assert "{time}" in d["line"] and d["slot_at"] == at and unfilled(page) == [("decided", "{time}", "slot_at")]
+    kit.desk.db.x("UPDATE decisions SET state='undoing' WHERE ask=?", a)
+    page, d = decided()
+    assert d["line"] == page["words"]["decided.undoing"] and unfilled(page) == []
     kit.desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", a)
     assert decided()[1]["line"] == page["words"]["decided.suspended"]
     _s, people = kit.call("GET", "/v1/askers")
@@ -410,7 +413,7 @@ def test_a_line_the_server_returns_is_filled_except_the_three_the_app_fills(kit,
 
 def test_sending_at_once_is_refused_and_said_to_be_unavailable(kit):
     """desk-gate draws when an answer leaves and never sees the setting, so "now" is not offered: refused with the
-    owner's line, a value stored before ignored by the settings answer and by the slot."""
+    owner's line, a value stored before ignored by the settings answer and by the decision."""
     a = ready_ask(kit)
 
     def put(v):
@@ -425,7 +428,8 @@ def test_sending_at_once_is_refused_and_said_to_be_unavailable(kit):
     assert st["delivery"] == "slots" and st["send_now_line"] == out["error"]
     (s, out), _ = kit.decide(kit.decision_leaves(a))
     assert out["results"][0]["state"] == "queued", out
-    assert kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", a)["slot_at"] > kit.clock()
+    assert kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", a)["slot_at"] is None
+    assert set(answers(kit, a)[0]) & {"slot_at", "delivery"} == set()
 
 
 @pytest.mark.parametrize("lang, says", [("en", "aren't available yet"), ("ru", "пока недоступны")])
@@ -462,19 +466,13 @@ def test_while_unavailable_automatic_answers_cannot_be_switched_on(kit, lang, sa
 
 
 def test_while_unavailable_a_signed_switch_releases_nothing(kit):
-    """A switch signed while it was available: the ask stays an ordinary card, the owner's own answer takes its usual
-    slot, not the automatic answers' release moment, and one already with the day signer comes back as a card."""
+    """A switch signed while it was available: the ask stays an ordinary card."""
     first, a = first_then_another(kit)
     auto_on(kit)
     kit.desk.auto_answers = False
     assert S.auto_release(kit.desk, NOW + 3600_000) == []
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and answers(kit, a) == []
     assert not kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a)
-    moment = D.digest_moments(kit.desk, kit.desk.today(kit.desk.home_tz()), kit.desk.view())[0]
-    kit.clock.t = moment + 60_000
-    assert D.release_moment(kit.desk, kit.desk.view()) is None
-    kit.desk.auto_answers = True
-    assert D.release_moment(kit.desk, kit.desk.view()) == moment + D.RELEASE_DELAY_MS
 
 
 def test_an_answer_waiting_for_its_cosignature_is_a_card_again_once_unavailable(kit):
@@ -602,8 +600,8 @@ def _poll(kit, after):
 
 def test_an_item_desk_gate_has_acknowledged_loses_its_clear_text(kit):
     """desk-gate asks for what follows a cursor only once it has handled the items up to it. An acknowledged answer
-    stays only while a stale refusal could still re-queue it (its decision queued, its slot not past the re-issue
-    window); any other acknowledged item, a superseded answer included, goes at once. OUTBOUND_KEEP_MS (above) is the
+    stays only while a stale refusal could still re-queue it (its decision queued, its slot not told yet or
+    not past the re-issue window); any other acknowledged item, a superseded answer included, goes at once. OUTBOUND_KEEP_MS (above) is the
     most any item waits."""
     import os
     import sender as SND
@@ -611,7 +609,6 @@ def test_an_item_desk_gate_has_acknowledged_loses_its_clear_text(kit):
     out_dir = os.path.join(kit.desk.open_dir, "out")
     a = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a))
-    slot = out["results"][0]["slot_at"]
     first = _poll(kit, 0)["cursor"]
     _poll(kit, first)
     assert os.listdir(out_dir) == [f"{first}.json"]            # held: desk-gate may still refuse it as stale
@@ -624,6 +621,10 @@ def test_an_item_desk_gate_has_acknowledged_loses_its_clear_text(kit):
     _poll(kit, second)
     assert os.listdir(out_dir) == [f"{second}.json"]          # the superseded one went at the acknowledgement
     assert kit.desk.db.one("SELECT count(*) n FROM outbound WHERE cursor=?", first)["n"] == 0
+    kit.clock.t += D.OUTBOUND_KEEP_MS // 2                    # no slot told yet: kept, until OUTBOUND_KEEP_MS
+    S.tick(kit.desk)
+    assert os.listdir(out_dir) == [f"{second}.json"]
+    slot = kit.slot_drawn(a)
     kit.clock.t = slot + D.REISSUE_WINDOW_MS - 1
     S.tick(kit.desk)
     assert os.listdir(out_dir) == [f"{second}.json"]
@@ -807,15 +808,98 @@ def test_a_remember_is_the_widen_its_card_names_for_its_person_and_ask(kit, wron
     assert answers(kit, a) == []
 
 
+def _undo(kit, a, **kw):
+    return kit.call("POST", f"/v1/asks/{a}/undo", kit.signed([("release", "asks.undo", f"undo:{a}", {"ask": a})], **kw))
+
+
+def _gate_says(kit, a, **b):
+    s, out = kit.call("POST", "/v1/inbound", {"ask": a, **b}, router=kit.gate)
+    assert s == 200, out
+    return out["state"]
+
+
 def test_after_undo_the_ask_can_be_decided_again(kit):
     a = ready_ask(kit)
     kit.decide(kit.decision_leaves(a))
-    s, out = kit.call("POST", f"/v1/asks/{a}/undo", kit.signed([("release", "asks.undo", f"undo:{a}", {"ask": a})]))
+    s, out = _undo(kit, a)
     assert s == 200, out
+    assert _gate_says(kit, a, type="undone") == "undone"
     assert kit.desk.read_open(a) is not None and kit.desk.load_card(a) is not None
-    kit.desk.redraft()
     (s, out), _ = kit.decide(kit.decision_leaves(a))
     assert out["results"][0]["state"] == "queued", out
+
+
+@pytest.mark.parametrize("says, state, ask", [
+    ({"type": "undone"}, "undone", "open"), ({"type": "refused", "code": "gate_undone"}, "undone", "open"),
+    ({"type": "refused", "code": "undone"}, "undone", "open"), ({"type": "refused", "code": "stale"}, "undone", "open"),
+    ({"type": "sent"}, "sent", "decided")], ids=["undone", "gate_undone", "senders_undone", "stale", "sent"])
+def test_an_undo_is_done_only_when_desk_gate_says_so(kit, says, state, ask):
+    """desk-core holds it as `undoing` (nothing taken out of the released ledger yet) until desk-gate's one notice:
+    taken back or refused for any reason (never sent again: that is what he asked for), or gone."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    s, out = _undo(kit, a)
+    assert (s, out["decided"]["state"]) == (200, "undoing"), out
+    assert kit.desk.db.one("SELECT COUNT(*) n FROM released")["n"] == 1 and len(answers(kit, a)) == 1
+    assert _gate_says(kit, a, **says) == state
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == state
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == ask
+    assert kit.desk.db.one("SELECT COUNT(*) n FROM released")["n"] == (1 if state == "sent" else 0)
+    assert len(answers(kit, a)) <= 1                                               # nothing queued again
+    assert not kit.desk.db.q("SELECT 1 FROM events WHERE kind='changed'")
+    s, out = _undo(kit, a)                                   # once more: taken for one that came back, not one that went
+    assert s == (422 if state == "sent" else 200), out
+
+
+def test_an_undo_of_an_answer_held_for_a_suspended_asker_is_done_at_once(kit):
+    """The senders refused and desk-core holds it: desk-gate has nothing to take back, so nothing to say."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    kit.desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", a)
+    s, out = _undo(kit, a)
+    assert (s, out["decided"]["state"]) == (200, "undone"), out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+
+
+def test_an_undo_of_an_answer_desk_gate_has_called_sent_is_too_late(kit):
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    assert _gate_says(kit, a, type="sent") == "sent"
+    s, out = _undo(kit, a)
+    assert (s, out["code"]) == (422, "too_late")
+    assert _gate_says(kit, a, type="undone") == "unknown"
+
+
+@pytest.mark.parametrize("b", [{"type": "slot"}, {"type": "slot", "slot_at": "soon"}, {"type": "slot", "slot_at": True},
+                               {"type": "slot", "slot_at": 0}, {"type": "slot", "slot_at": NOW, "x": 1},
+                               {"type": "undone", "x": 1}])
+def test_desk_gate_s_notices_have_one_shape(kit, b):
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    s, out = kit.call("POST", "/v1/inbound", {"ask": a, **b}, router=kit.gate)
+    assert s == 400, out
+    d = kit.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", a)
+    assert (d["state"], d["slot_at"]) == ("queued", None)
+    for bad in ({"type": "slot", "ask": "ak_x", "slot_at": NOW}, {"type": "undone", "ask": None}):
+        assert kit.call("POST", "/v1/inbound", bad, router=kit.gate)[0] == 400
+
+
+def test_a_decision_must_have_seen_every_undo_of_its_ask(kit):
+    """409 `heads`, as for a heads.accept, with the heads to sign at; nothing is spent, and another ask's undo asks
+    for nothing. By the chain's order: a later clock does not help."""
+    a = ready_ask(kit)
+    old = dict(kit.owner.state().heads)
+    kit.decide(kit.decision_leaves(a))
+    s, out = _undo(kit, a)
+    assert _gate_says(kit, a, type="undone") == "undone"
+    (s, r), _ = kit.decide(kit.decision_leaves(a), heads=old, ts=NOW + 4 * 60_000)
+    assert (s, r["code"]) == (409, "heads") and r["heads"] == out["applied"]["heads"], r
+    assert r["seqs"]["release"] == kit.owner.state().seq("release")
+    b = another_day(kit)
+    (s, r), _ = kit.decide(kit.decision_leaves(b), heads=old)
+    assert s == 200 and r["results"][0]["state"] == "queued", r
+    (s, r), _ = kit.decide(kit.decision_leaves(a), heads=out["applied"]["heads"])
+    assert r["results"][0]["state"] == "queued", r
 
 
 def test_the_ledger_records_what_the_body_tells(kit):

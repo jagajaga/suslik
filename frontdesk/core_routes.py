@@ -282,7 +282,13 @@ def owner_router(desk: Desk) -> Router:
     add("POST", "/v1/asks/decisions", decisions)
     add("POST", "/v1/asks/dismiss", lambda q: (200, {"dismissed": D.dismiss(desk, _body(q).get("asks")),
                                                      "words": words(_lang(desk))}))
-    add("POST", "/v1/asks/:id/undo", lambda q: (200, {"applied": D.undo(desk, q["params"]["id"], _body(q))}))
+
+    def undo(req):
+        a = req["params"]["id"]
+        applied = D.undo(desk, a, _body(req))
+        d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", a)
+        return 200, {"applied": applied, "ask": a, "decided": _decided(words(_lang(desk)), d)}
+    add("POST", "/v1/asks/:id/undo", undo)
     add("POST", "/v1/asks/:id/release-hold",
         lambda q: (200, {**D.release_hold(desk, q["params"]["id"], _body(q)), "words": words(_lang(desk))}))
 
@@ -469,7 +475,7 @@ def owner_router(desk: Desk) -> Router:
         for x in desk.db.q("SELECT id FROM asks WHERE asker=? AND state IN ('open', 'new', 'decided')",
                            req["params"]["id"]):
             desk.db.x("UPDATE asks SET state='closed' WHERE id=?", x["id"])
-            desk.db.x("UPDATE decisions SET state='closed' WHERE ask=? AND state='queued'", x["id"])
+            desk.db.x("UPDATE decisions SET state='closed' WHERE ask=? AND state IN ('queued', 'undoing')", x["id"])
             desk.drop_open(x["id"])
         return 200, {"applied": out}
     add("DELETE", "/v1/askers/:id", revoke)

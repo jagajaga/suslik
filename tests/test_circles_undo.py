@@ -1,0 +1,354 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""When an approved answer leaves, and an undo of it (docs/CIRCLES.md §7.3, §8.3; frontdesk/PROTOCOL.md §4, §12), with
+desk-core, desk-gate, the day signer and desk-export all real, as in test_circles_e2e.py. What the owner reads must be
+what happened: the one time is desk-gate's own, and "taken back" is never said of an answer that went out. Invented
+names and data only."""
+import json
+
+import pytest
+
+from test_circles_e2e import Front, _registered
+
+QUESTION = "Is Alex free on the 21st?"
+
+
+@pytest.fixture
+def front(tmp_path):
+    f = Front(tmp_path)
+    _registered(f)
+    yield f
+    f.close()
+
+
+def decide(front, ask_id, **kw):
+    """The owner's approval of the ask's card; its signed envelope."""
+    (s, out), signed = front.kit.decide(front.kit.decision_leaves(ask_id), ts=kw.pop("ts", front.now_ms), **kw)
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    return signed
+
+
+def asked(front):
+    ask_id, _ = front.ask(QUESTION)
+    front.gate_round()
+    return ask_id
+
+
+def fetched(front, ask_id) -> int:
+    """desk-gate stores the answer: the ms it will leave at."""
+    front.gate.push_inbound()
+    front.gate.poll_outbound(wait_s=0)
+    row = front.gate.store.one("SELECT delivered, deliver_at FROM asks WHERE id=?", (ask_id,))
+    assert row[0] == 1, "desk-gate refused the approved answer"
+    return int(row[1] * 1000)
+
+
+def sign_undo(front, ask_id) -> dict:
+    s = front.kit.signed([("release", "asks.undo", f"undo:{ask_id}", {"ask": ask_id})], ts=front.now_ms)
+    return {k: s[k] for k in ("env", "leaves", "sig")}
+
+
+def to_core(front, ask_id, signed) -> tuple:
+    return front.kit.call("POST", f"/v1/asks/{ask_id}/undo", json.loads(json.dumps(signed)))
+
+
+def to_gate(front, signed) -> None:
+    status, doc, _ = front.http("POST", "/v1/narrow", {"signed": signed})
+    assert status == 202, doc
+
+
+def shown(front, ask_id) -> dict:
+    """What the owner's app reads of the decision."""
+    for state in ("open", "closed"):
+        s, page = front.kit.call("GET", "/v1/asks", query={"state": state})
+        assert s == 200
+        for c in page["cards"]:
+            if (c.get("ask") or c["card"]["obj"]["ask"]) == ask_id and c["decided"]:
+                return c["decided"]
+    raise AssertionError("no decision to read")
+
+
+def answered(front, ask_id) -> bool:
+    return front.page_asks()[ask_id]["state"] == "answered"
+
+
+def pass_the_slot(front, at_ms: int) -> None:
+    front.at(at_ms + 1000)
+    front.gate.tick()
+
+
+def far_past_any_slot(front) -> None:
+    for _ in range(6):
+        front.at(front.now_ms + 30 * 60_000)
+        front.gate_round()
+
+
+# ----------------------------------------------------------------------------------------------- one delivery time
+
+def test_the_owner_reads_the_time_desk_gate_drew_and_the_answer_leaves_then(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    d = shown(front, ask_id)
+    assert d["state"] == "queued" and d["slot_at"] is None and "{time}" not in d["line"]     # nobody knows it yet
+    at = fetched(front, ask_id)
+    assert shown(front, ask_id)["slot_at"] is None
+    front.gate.push_inbound()
+    d = shown(front, ask_id)
+    assert d["slot_at"] == at and "{time}" in d["line"]
+    assert front.desk.db.one("SELECT sent_at FROM released WHERE ask_id=?", ask_id)["sent_at"] == at
+    front.at(at - 1)
+    front.gate.tick()
+    assert not answered(front, ask_id)
+    front.at(at + 1)
+    front.gate.tick()
+    assert answered(front, ask_id) and front.page_asks()[ask_id]["answered_at"] == at
+    front.gate.push_inbound()
+    assert shown(front, ask_id)["state"] == "sent"
+
+
+def test_an_answer_sent_again_shows_its_new_time_only(front):
+    """The day signer ran between the approval and the fetch: desk-gate refuses the older rows, desk-core sends the
+    same decision with fresh ones, and the time shown is the one drawn for that."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    first = fetched(front, ask_id)
+    front.gate.push_inbound()
+    front.gate.notify_refused({"type": "answer", "ask": ask_id}, _stale())
+    with front.gate.store.tx():
+        ctx = front.gate.store.one("SELECT ctx FROM pending WHERE ask=?", (ask_id,))[0]
+        front.gate._take_back(ask_id, json.loads(ctx))
+    assert shown(front, ask_id)["slot_at"] == first
+    front.gate.push_inbound()
+    assert shown(front, ask_id) == {"state": "queued", "slot_at": None, "line": shown(front, ask_id)["line"]}
+    again = fetched(front, ask_id)
+    front.gate.push_inbound()
+    assert shown(front, ask_id)["slot_at"] == again
+
+
+def _stale():
+    import gate as G
+    return G.Refuse("sender refused", by="sender", code="stale")
+
+
+# ------------------------------------------------------------------------------------------- an undo, and the truth
+
+def test_an_undo_just_before_the_time_takes_the_answer_back(front):
+    """The direct path is down: the undo goes through desk-core alone, a second before the time. Until desk-gate has
+    said so, the owner reads that it is being taken back, not that it was."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    at = fetched(front, ask_id)
+    front.gate.push_inbound()
+    front.at(at - 1000)
+    s, out = to_core(front, ask_id, sign_undo(front, ask_id))
+    assert s == 200 and out["decided"]["state"] == "undoing" and out["decided"]["line"], out
+    assert front.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "decided"
+    front.gate.poll_outbound(wait_s=0)
+    assert shown(front, ask_id)["state"] == "undoing"
+    front.gate.push_inbound()
+    assert shown(front, ask_id)["state"] == "undone"
+    assert front.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
+    assert front.desk.db.one("SELECT COUNT(*) n FROM released")["n"] == 0
+    far_past_any_slot(front)
+    assert not answered(front, ask_id) and not front.gate.store.q("SELECT 1 FROM ledger")
+
+
+def test_an_undo_after_the_answer_left_but_before_desk_core_heard_never_reads_taken_back(front):
+    """The answer left a moment ago, and desk-gate's notice has not reached desk-core. The undo is taken, since
+    desk-core cannot know; every reading until the end says "taking back" or "sent", never "taken back"."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    at = fetched(front, ask_id)
+    front.gate.push_inbound()
+    pass_the_slot(front, at)
+    assert answered(front, ask_id) and shown(front, ask_id)["state"] == "queued"
+    signed = sign_undo(front, ask_id)
+    to_gate(front, signed)                                                   # on both paths, as the app does
+    s, out = to_core(front, ask_id, signed)
+    read = [out["decided"]["state"], shown(front, ask_id)["state"]]
+    for step in (lambda: front.gate.poll_outbound(wait_s=0), front.gate.push_inbound, front.gate.tick,
+                 front.gate_round):
+        step()
+        read.append(shown(front, ask_id)["state"])
+    assert read[0] == "undoing" and read[-1] == "sent" and set(read) == {"undoing", "sent"}, read
+    assert answered(front, ask_id)
+    s, out = to_core(front, ask_id, sign_undo(front, ask_id))
+    assert (s, out["code"]) == (422, "too_late")
+
+
+def test_an_undo_at_the_time_itself_before_desk_gate_let_the_answer_go_takes_it_back(front):
+    """The slot has come but its check has not run (a busy minute): no page shows the answer, so it can be taken
+    back, and desk-core hears of that once and of nothing else."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    at = fetched(front, ask_id)
+    front.at(at + 1000)
+    to_gate(front, sign_undo(front, ask_id))
+    front.gate.tick()
+    assert not answered(front, ask_id)
+    told = [json.loads(i)["type"] for (i,) in front.gate.store.q("SELECT item FROM inbound ORDER BY seq")]
+    assert [t for t in told if t in ("sent", "refused", "undone")] == ["undone"], told
+
+
+def test_an_undo_before_desk_gate_fetched_the_answer(front):
+    """The direct path is faster than the answer itself: desk-gate refuses the answer when it comes, and desk-core
+    reads that as the undo it is, not as an answer that needs another look."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    signed = sign_undo(front, ask_id)
+    to_gate(front, signed)
+    front.gate.push_inbound()
+    front.gate.poll_outbound(wait_s=0)
+    front.gate.push_inbound()
+    assert shown(front, ask_id)["state"] == "undone"
+    assert not front.desk.db.q("SELECT 1 FROM events WHERE kind='changed'")
+    s, out = to_core(front, ask_id, signed)                                  # desk-core's own copy comes last
+    assert s == 200 and out["decided"]["state"] == "undone", out
+    far_past_any_slot(front)
+    assert not answered(front, ask_id)
+
+
+# --------------------------------------------------------------------------------------- deciding again after an undo
+
+def taken_back(front, ask_id) -> None:
+    signed = sign_undo(front, ask_id)
+    to_gate(front, signed)
+    s, out = to_core(front, ask_id, signed)
+    assert s == 200, out
+    front.gate_round()
+    front.gate_round()
+    assert shown(front, ask_id)["state"] == "undone"
+
+
+def leaves_once(front, ask_id) -> None:
+    pass_the_slot(front, fetched(front, ask_id))
+    assert answered(front, ask_id)
+    front.gate_round()
+    assert shown(front, ask_id)["state"] == "sent"
+    assert front.gate.store.one("SELECT COUNT(*) FROM ledger WHERE ask=?", (ask_id,))[0] == 1
+
+
+def queued_item(front, ask_id) -> dict:
+    import core_decide as D
+    (cur,) = [r["cursor"] for r in front.desk.db.q("SELECT cursor, item FROM outbound")
+              if json.loads(r["item"]).get("ask") == ask_id and json.loads(r["item"])["type"] == "answer"]
+    return D.outbound_item(front.desk, cur)
+
+
+def test_after_an_undo_the_owner_answers_again_and_it_leaves_once(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    taken_back(front, ask_id)
+    decide(front, ask_id)
+    leaves_once(front, ask_id)
+
+
+@pytest.mark.parametrize("ahead_ms", [0, 5 * 60_000], ids=["same clock", "a phone 5 minutes ahead"])
+def test_the_decision_taken_back_never_leaves_when_desk_core_sends_it_again(front, ahead_ms):
+    """A desk-core that replays the taken-back decision, also one a phone with a fast clock dated after the undo: the
+    order is the chain's, so desk-gate's own check and the senders' check each refuse it."""
+    import gate as G
+    ask_id = asked(front)
+    decide(front, ask_id, ts=front.now_ms + ahead_ms)
+    item = queued_item(front, ask_id)
+    fetched(front, ask_id)
+    taken_back(front, ask_id)
+    with pytest.raises(G.Refuse) as e:
+        front.gate.accept_answer(json.loads(json.dumps(item)))
+    assert e.value.why == "undone"
+    v = front.gate.view()
+    front.gate.undone = lambda *a: False                                      # the senders' check alone
+    with pytest.raises(G.Refuse) as e:
+        front.gate._senders_check(json.loads(json.dumps(item)), v, front.gate.clock())
+    assert e.value.code == "undone"
+
+
+def test_an_undo_on_the_direct_path_alone_stops_every_decision_until_the_chain_has_it(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    signed = sign_undo(front, ask_id)
+    to_gate(front, signed)                                                   # desk-core never got it
+    front.gate_round()
+    front.gate_round()
+    assert shown(front, ask_id)["state"] == "undone"
+    decide(front, ask_id)
+    front.gate_round()
+    front.gate_round()
+    assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
+    assert shown(front, ask_id)["state"] == "undone"
+    s, out = to_core(front, ask_id, signed)                                  # the app's retry: the same signed record
+    assert s == 200, out
+    front.gate_round()
+    decide(front, ask_id)
+    leaves_once(front, ask_id)
+
+
+def test_a_decision_signed_before_the_undo_was_seen_is_signed_again_and_taken_once(front):
+    """409 `heads` names the heads to sign at: no card bounces back from desk-gate."""
+    ask_id = asked(front)
+    old = dict(front.kit.owner.state().heads)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    taken_back(front, ask_id)
+    (s, out), _ = front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms, heads=old)
+    assert (s, out["code"]) == (409, "heads"), out
+    assert out["heads"] == front.kit.owner.state().heads and out["seqs"]["release"] > 0
+    assert shown(front, ask_id)["state"] == "undone"
+    decide(front, ask_id, heads=out["heads"])
+    leaves_once(front, ask_id)
+
+
+def test_the_undo_s_own_response_names_the_heads_to_decide_at(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    s, out = to_core(front, ask_id, sign_undo(front, ask_id))
+    heads = out["applied"]["heads"]
+    front.gate_round()
+    front.gate_round()
+    decide(front, ask_id, heads=heads)
+    leaves_once(front, ask_id)
+
+
+def test_two_undos_and_the_newest_counts(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    taken_back(front, ask_id)
+    between = dict(front.kit.owner.state().heads)
+    decide(front, ask_id)
+    item = queued_item(front, ask_id)
+    fetched(front, ask_id)
+    taken_back(front, ask_id)
+    (s, out), _ = front.kit.decide(front.kit.decision_leaves(ask_id), ts=front.now_ms, heads=between)
+    assert (s, out["code"]) == (409, "heads"), out
+    assert front.gate.undone(item, front.gate.view())
+    decide(front, ask_id)
+    leaves_once(front, ask_id)
+
+
+def test_a_late_copy_of_an_earlier_undo_does_not_take_back_the_new_answer(front):
+    """The app retries the direct path on its own: the first undo comes once more after the second answer is stored."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    signed = sign_undo(front, ask_id)
+    to_gate(front, signed)
+    to_core(front, ask_id, signed)
+    front.gate_round()
+    front.gate_round()
+    decide(front, ask_id)
+    at = fetched(front, ask_id)
+    to_gate(front, signed)
+    pass_the_slot(front, at)
+    assert answered(front, ask_id)
+
+
+def test_an_undone_ask_gets_no_automatic_answer(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    taken_back(front, ask_id)
+    assert front.gate.undone({"type": "auto", "ask": ask_id}, front.gate.view())
+    assert not front.gate.undone({"type": "auto", "ask": "ak_" + "A" * 16}, front.gate.view())

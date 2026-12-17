@@ -994,14 +994,7 @@ class Gate:
                          (h, leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
                           signed["env"]["ts"], effective))
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
-                # not yet at its slot: it never leaves, and is taken back as a refusal at the slot would be (its
-                # answer, its ledger row and the senders' record of it)
-                with self.store.tx():
-                    undone = self.store.q(
-                        "SELECT a.id, p.ctx FROM asks a LEFT JOIN pending p ON p.ask = a.id "
-                        "WHERE a.id=? AND a.delivered=1 AND a.deliver_at > ?", (leaf["body"]["ask"], self.clock()))
-                    for ask_id, ctx in undone:
-                        self._take_back(ask_id, json.loads(ctx) if ctx else {})
+                self._undo(leaf["body"]["ask"])
             n += 1
         if n:
             v = self.view()
@@ -1010,6 +1003,36 @@ class Gate:
         if forward and n:
             self.enqueue("narrow", {"type": "narrow", "signed": signed})
         return n
+
+    def _undo(self, ask_id: str) -> None:
+        """An answer that has not left (`pending`: no page shows it, also when its slot has come and its check has
+        not) never does: it is taken back as a refusal at the slot would be (its answer, its ledger row and the
+        senders' record of it), and desk-core is told, or neither. Under the slot's lock, so an answer is either
+        released or taken back, and desk-core hears exactly one of the two. One the owner signed after this undo, which
+        came again or late, stays. Nothing pending: the answer has gone (`sent` says so), or is still to be fetched
+        and refused."""
+        v = self.view()
+        with self._slot_lock, self.store.tx():
+            row = self.store.one("SELECT item, ctx FROM pending WHERE ask=?", (ask_id,))
+            if row is None or not self.undone(json.loads(row[0]), v):
+                return
+            self._take_back(ask_id, json.loads(row[1]))
+            self.enqueue("undone", {"type": "undone", "ask": ask_id})
+
+    def undone(self, item: dict, v: View) -> bool:
+        """Whether the owner took this item's ask back (PROTOCOL.md §4). An automatic answer, which no one signs per
+        ask: for good. A decision: unless he signed it with the newest undo in sight, by its release head's place in
+        the chain. An undo so far only on the direct path has no place yet, and stops every decision until the chain
+        has it."""
+        ask_id = item.get("ask")
+        direct = {n["hash"] for n in self.narrowings("asks.undo") if n["body"].get("ask") == ask_id}
+        in_chain = {P.leaf_hash(r.leaf).hex() for r in v.state.records["release"]
+                    if r.op == "asks.undo" and not r.in_batch and r.body.get("ask") == ask_id}
+        if not direct | in_chain:
+            return False
+        env = (item.get("decision") or {}).get("env") if item.get("type") == "answer" else None
+        return bool(direct - in_chain) or not isinstance(env, dict) or \
+            not CH.decided_after_undo(v.state, env, ask_id)
 
     def narrowings(self, op: str | None = None) -> list[dict]:
         lifted = self.view().lifted
@@ -1220,6 +1243,8 @@ class Gate:
                                                     now, json.dumps(signed_receipt)))
             self.store.q("INSERT OR REPLACE INTO pending(ask, kind, item, ctx) VALUES(?,?,?,?)",
                          (ask_id, kind, json.dumps(item), json.dumps(ctx)))
+            # the one time the owner is shown: this gate drew it, desk-core only repeats it
+            self.enqueue("slot", {"type": "slot", "ask": ask_id, "slot_at": int(deliver_at * 1000)})
 
     # ── the slot: everything checked again, on the chains as they are then ──
     def release_due(self) -> int:
@@ -1343,7 +1368,7 @@ class Gate:
             raise Refuse("revoked")
         if asker in v.suspended_askers:
             raise Refuse("suspended")
-        if any(n["body"].get("ask") == item.get("ask") for n in self.narrowings("asks.undo")):
+        if self.undone(item, v):
             raise Refuse("undone")
 
     def auto_switches(self, item: dict, v: View) -> list[dict]:
