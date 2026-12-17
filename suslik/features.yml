@@ -1677,6 +1677,7 @@ gateway_internal:
   - "GET /healthz"  # health check for deploys and monitors
   - "GET /.well-known/assetlinks.json"  # Android's app links verification, read by the system
   - "GET /pair"  # the setup link opened in a browser (pair-page.js), not by the apps
+  - "GET /peer"  # a Suslik-to-Suslik invite link opened in a browser (pair-page.js peerPage), not by the apps
   - "* /internal/*"  # loopback admin API and the bot listener: never reachable from the apps
   - "GET /api/v1/task-profiles"  # circles phase 5, no app screen yet (suslik-android#39, suslik-mac#68): the defaults hold (a task reading outside content gets every contour not Locked away)
   - "PUT /api/v1/task-profiles/:id"  # the same screen, not built yet (suslik-android#39, suslik-mac#68)

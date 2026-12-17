@@ -276,6 +276,43 @@ def test_the_keyring_is_backed_up_without_its_master_key_sockets_signing_key_or_
     assert left_out == ["circles/keys/keyring/key.pem", "circles/marks/keyring/release.json"]
 
 
+# ── connected Susliks (docs/CIRCLES.md §10.10, §4; connectors/platform/federation and circles) ────────────────────
+FEDERATION_KEPT = ("federation/mls-durable/state.db", "federation/root-sealed/root.sealed", "circles/desk/peers.db",
+                   "circles/log/askers/0000000001.cbor")
+FEDERATION_LEFT_OUT = ("federation/mls-secrets/state.db", "federation/mls-secrets/state.db-wal", "federation/tip/tip.json",
+                       "federation/marks/restored.json", "circles/marks/federation/restored.json",
+                       "circles/desk-open/peers/open.db", "circles/keys/federation-local/bearer",
+                       "circles/keys/desk-egress-federation/bearer")
+
+
+def test_connected_susliks_are_backed_up_without_the_mls_secrets_the_tip_the_marks_or_the_bearers(real_catalogue,
+                                                                                                  fixture_settings):
+    """A restore brings back who is paired, the sealed root key and desk-core's peers.db. It never brings back MLS
+    secrets, nor the tip and marks that tell federation it was restored; the open words of asks and the bearers
+    (stack-init makes them again) are left out too. Databases that are kept are copied with SQLite's own backup."""
+    settings = fixture_settings("hardened")
+    data = settings["DATA_DIR"]
+
+    def decided(cat):
+        plan = g.backup_plan(cat, layout="hardened", settings=settings, extra=None).merged_with_legacy(
+            "hardened", b.LEGACY_PARTS)
+        kept = [r for r in FEDERATION_KEPT + FEDERATION_LEFT_OUT
+                if any(f"{data}/{r}".startswith(s + "/") for s in plan.sources)
+                and not b.is_excluded_dir(f"{data}/{r}", plan.excludes)]
+        return kept, plan
+    kept, plan = decided(real_catalogue)
+    assert kept == list(FEDERATION_KEPT)
+    for db in (r for r in FEDERATION_KEPT if r.endswith(".db")):
+        assert any(f"{data}/{db}".startswith(root.rstrip("/") + "/") for root in plan.sqlite_roots), db
+
+    # mutants: each of federation's own excludes dropped, and what it guards would be backed up
+    for glob in ("mls-secrets", "tip", "marks"):
+        ext = [json.loads(json.dumps(d)) for d in real_catalogue.extensions]
+        rule = next(d for d in ext if d["id"] == "federation")["backup"]
+        rule["exclude"] = [x for x in rule["exclude"] if x["glob"] != glob]
+        more = decided(cr.Catalogue(extensions=ext, destinations=list(real_catalogue.destinations)))[0]
+        assert [r for r in more if r not in kept] == [r for r in FEDERATION_LEFT_OUT if r.startswith(f"federation/{glob}/")]
+
 
 # ── the front desk's directories (docs/CIRCLES.md §4's directory table; connectors/platform/circles) ──────────────
 # The code's paths: the spec's core/ is desk-core's desk/ (frontdesk/core_desk.py), and core/ and defs/ are the
@@ -348,6 +385,7 @@ def test_the_front_desk_is_backed_up_as_its_directory_table_says(real_catalogue,
                        ("defs", "circles/defs/defs.json"), ("log/release", "circles/log/release/0000000001.cbor")):
         cat = mutated(lambda d, glob=glob: d["backup"]["exclude"].append({"store": "circles", "glob": glob}))
         assert lost in _circles_backup(cat, settings)[1], glob
+
 
 def test_a_store_the_backup_does_not_name_is_left_out():
     d = {"id": "notes", "stores": [{"name": "kept", "what": "x", "at": "data:notes/kept"},
