@@ -177,15 +177,12 @@ export class NewThread {
     };
   }
 
-  /** The new chat joins every folder the source chat is in. */
+  /** The new chat joins every folder the source chat is in, filed there by the same hand (his, or Suslik's). */
   copyFolders (userId, sourceId, chatId) {
     if (!this.folders) return;
-    const ids = this.db.prepare(`SELECT cf.folder_id AS id FROM chat_folders cf JOIN folders f ON f.id = cf.folder_id
-      WHERE cf.chat_id = ? AND cf.removed = 0 AND f.deleted = 0 AND f.user_id = ?`).all(sourceId, userId).map((r) => r.id);
-    for (const id of ids) {
-      try { this.folders.addChat(userId, id, chatId, { emit: false }); } catch (e) { this.log(`new-thread: folder ${id}: ${e.message}`); }
-    }
-    if (ids.length) this.folders.emit(userId);
+    const links = this.folders.linksOf(sourceId);
+    for (const l of links) this.folders.link(chatId, l.folder_id, l.score, l.source);
+    if (links.length) this.folders.emit(userId);
   }
 
   /** The digest by the cheap model, or null (then the owner's own first and last questions stand in). */

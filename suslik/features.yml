@@ -118,7 +118,7 @@ features:
     mac: done
     ios: done
     gateway: "GET /api/v1/organiser, POST /api/v1/organiser/approve, POST /api/v1/organiser/undo, PUT /api/v1/organiser/keep/:chatId, DELETE /api/v1/organiser/keep/:chatId"
-    notes: "gateway GET /api/v1/organiser, POST approve {exclude} / undo {run|chatId|filed}, PUT/DELETE keep/:chatId, live event organiser; folder suggestions carry wouldFile"
+    notes: "gateway GET /api/v1/organiser, POST approve {exclude, folders} / undo {run|chatId|filed}, PUT/DELETE keep/:chatId, live event organiser; preview.folders is the folder part of the preview (which folders merge), approved with the chats by folders: true, one Undo for both"
     mac_notes: "the sidebar's organiser card (SidebarView)"
     ios_notes: "the chat list's organiser rows (ChatsScreen)"
   - id: chats.actions

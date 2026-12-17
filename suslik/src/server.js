@@ -887,7 +887,7 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     api.get('/api/v1/organiser', async (req) => needOrganiser().view(req.device.user_id));
     // Answers at once (202 while the chats are archived in the background; the "organiser" event follows the job).
     api.post('/api/v1/organiser/approve', async (req, reply) => {
-      const v = await needOrganiser().approve(req.device.user_id, { exclude: (req.body || {}).exclude || [] });
+      const v = await needOrganiser().approve(req.device.user_id, { exclude: (req.body || {}).exclude || [], ...(typeof req.body?.folders === 'boolean' ? { folders: req.body.folders } : {}) });
       if (v.archiving && !v.archiving.failed) reply.code(202);
       return v;
     });

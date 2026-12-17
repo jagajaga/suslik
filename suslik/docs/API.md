@@ -182,8 +182,8 @@ checked; `ask` chats (a pinned chat, an automation that will move to the new cha
 confirms: send their `confirm` tokens. A group with fewer than two usable chats is left out until they are free.
 
 Combine makes one new chat named `title`, whose first message is a compact digest per source chat (summary, decided,
-open, files, a `suslik://chat/<id>` link to the original; not the transcripts), in `folderId` and every folder holding
-all its sources. The digests also go to the bot ahead of his first message there. The originals are archived (never
+open, files, a `suslik://chat/<id>` link to the original; not the transcripts), in `folderId`, else in the first
+folder holding all its sources. The digests also go to the bot ahead of his first message there. The originals are archived (never
 deleted; pinned ones unpinned); automations bound to them by `session:<key>` move to the new chat first (OpenClaw
 disables jobs bound to an archived session). `TidyCombine`: `{ id, chatId, title, sourceIds, text, undo: { question,
 text, removeLabel, keepLabel }, createdAt }`, listed in `recent` for 14 days until undone.
@@ -358,16 +358,34 @@ arrives in it.
 
 `GET /api/v1/organiser` → `{ enabled, approved, level, levels: [{ id, title, detail }], archiving, preview, note, today,
 reasons: { chatId: reason }, keepVisible: [chatId], undoRun }`.
-- `level`: `gentle` (only what is clearly done; the model judges the rest), `normal` or `aggressive` (rules from his
-  own engagement, the chat's rhythm and its kind). Settings ▸ Chats ▸ Auto-archive shows `levels` as they come.
+- `level`: `gentle` (only what is clearly done; the model judges the rest), `normal` (rules from his own engagement, the
+  chat's rhythm and its kind) or `aggressive` (the list keeps only what he used in the last 7 days, what he marked, and
+  what waits for him). Settings ▸ Chats ▸ Auto-archive shows `levels` as they come.
 - `preview`: `{ count, manual, title ("Archive N chats?"), text, items: [{ chatId, title, reason, kind, code,
-  reference, lastOpened }] }` or null. `manual` is a "Tidy chats now" preview. `code` is the reason's kind
-  (`feed`, `muted`, `oneOff`, `faded`, `quiet`, `series`, `model`); `reference` marks a chat he keeps to look things up
-  (offered only in a manual Tidy).
+  reference, lastOpened }], folders }` or null. `manual` is a "Tidy chats now" preview. `code` is the reason's kind
+  (`feed`, `muted`, `oneOff`, `faded`, `quiet`, `unused`, `series`, `model`); `reference` marks a chat he keeps to look
+  things up (offered only in a manual Tidy, at Normal).
+- `preview.folders`: what approving would do to his folders, or null: `{ before, after, moved, closed, text ("19 folders
+  become 8"), detail, rows: [{ id, title, emoji, chats, yours, was, from: [{ title, emoji }] }] }`. `rows` are the
+  folders as they would be, in their order: `chats` the number in it, `yours` one he made or named (never merged, renamed
+  or deleted), `was` its title now when that changes ("" when not), `from` the folders merged into it. `moved` chats get
+  another set of folders, `closed` open folder questions are closed. With no chats to archive `items` is empty, `count`
+  0 and `title` "Tidy your folders?".
+- `note`: `{ run, at, count, kind, text, detail }`, what Suslik did in the last day, with Undo for the whole run. `kind`:
+  `archived` (and the folders tidied with it, when `text` says so), `folders` or `filed` (chats it filed by itself).
 - `archiving`: `{ count, done, archived, failed, reason, text }` while an approval is being carried out.
 - `undoRun`: the run of his last approval (what Undo after a Tidy puts back).
 
-Never archived, at any level: pinned, the main chat, a favourite message, an unsent draft, running work, younger than
+When the rules change what an existing user's list or folders would look like, that is one preview (chats and folders):
+nothing is done, and at Aggressive no daily run archives, before he approves it.
+
+At Aggressive a chat stays when: he opened it or wrote in it in the last 7 days he used Suslik, it was made or (not in a
+feed) got a message in them; it is pinned, the main chat, kept, marked unread, has a draft or running work; or something
+waits for him there, for at most 14 days: an open Inbox item, an open card he has not answered, a question of the bot's.
+Being in a folder, naming a person or being long does not keep it. It comes back on a new message (a feed or a muted
+chat only on a question, a card or his own message).
+
+Never archived at Gentle and Normal: pinned, the main chat, a favourite message, an unsent draft, running work, younger than
 3 days, Keep visible, marked unread, in a folder he made himself, the newest of a dated series, and every open loop
 (the bot's last message waits for his answer, his own promise or last word, an open card or send card, an open Inbox
 item, an unread reply to him).
@@ -375,9 +393,11 @@ item, an unread reply to him).
 `POST /api/v1/organiser/tidy` → the view with a fresh preview at his level (`preview: null`: nothing to tidy).
 Nothing is archived before approve.
 
-`POST /api/v1/organiser/approve { exclude: [chatId] }` → 202 and the view; the chats are archived in the background
-(`organiser` events follow). An excluded chat is kept: its reason is never used for it again, and no unattended run
-archives it any more.
+`POST /api/v1/organiser/approve { exclude: [chatId], folders?: bool }` → 202 and the view; the chats are archived in the
+background (`organiser` events follow). `folders`: send it only when the preview's `folders` was shown: `true` does it
+(at once, in the same run as the archiving, so one Undo takes both back), `false` drops it for good. Without it the
+folders stay as they are and stay offered. An excluded chat is kept: its reason is never used for it again, and no
+unattended run archives it any more.
 
 `POST /api/v1/organiser/undo { run } | { chatId } | { job: true } | { filed }` → the view. `job: true` puts back the
 run of his last approval, stopping it if it is still archiving; it never touches another run.
