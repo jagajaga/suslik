@@ -12,7 +12,7 @@ Two paths write anchor/, and nothing else ever does:
   `circles` login (`app_get`, `app_post` below) hands out a fresh secret, checks the bundle, and writes anchor/ once:
   it refuses when anchor/ exists, and has no reset and no delete.
 
-`--reset-approvers` (host only) moves the old anchor and logs aside and runs the terminal path again.
+`--reset-approvers` (host only) moves the old anchor and logs aside and runs the terminal path again (`start_over`).
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ SESSION_TTL_S = 15 * 60
 # whose clock is a little fast is taken: the readers look once their clock has reached the genesis' time.
 POST_AGE_MS, WRITE_AGE_MS, POST_AHEAD_MS = 10 * 60_000, 30 * 60_000, 2 * 60_000
 APP_ORIGINS = ("cloud", "mac")
+RESETTING = "reset-started"                    # anchor/: the stamp of a start-over that is not finished
 MARK_FILES = (*(f"{c}.json" for c in P.CHAINS), "mark.cbor", "restored.json")      # marks/<reader>/ (chains.check_marks)
 
 
@@ -76,6 +77,59 @@ def qr_symbol(text: str) -> str:
 
 def anchored(d: str) -> bool:
     return os.path.exists(os.path.join(d, "anchor", "genesis.cbor"))
+
+
+def unfinished_reset(d: str) -> str | None:
+    try:
+        with open(os.path.join(d, "anchor", RESETTING), encoding="ascii") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def _move(p: str, kept: str) -> None:
+    """One file, never over another one that is already kept."""
+    while os.path.lexists(kept):
+        kept += ".again"
+    try:
+        os.rename(p, kept)
+    except FileNotFoundError:                  # a running service's own temporary file, gone since it was listed
+        if os.path.lexists(p):
+            raise
+
+
+def start_over(d: str) -> str:
+    """Moves the old anchor and logs to anchor-before-<stamp> and log-before-<stamp>, file by file, and returns the
+    stamp. The folders stay: a running container holds each one it has mounted, under whatever name it gets, and would
+    read the old records for good if a folder were moved or replaced.
+
+    Stopped at any point, the next login goes on from there (RESETTING, written first and removed last). Until then no
+    genesis is written, and the old one goes first: without one every reader refuses, so nobody reads old and new
+    records together."""
+    anchor = os.path.join(d, "anchor")
+    stamp = unfinished_reset(d)
+    if stamp is None:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        CH.write_atomic(os.path.join(anchor, RESETTING), stamp.encode())
+    os.makedirs(os.path.join(d, f"anchor-before-{stamp}"), mode=0o755, exist_ok=True)
+    if anchored(d):
+        _move(os.path.join(anchor, "genesis.cbor"), os.path.join(d, f"anchor-before-{stamp}", "genesis.cbor"))
+    for sub in ("anchor", "log"):
+        top = os.path.join(d, sub)
+        for folder, _, names in os.walk(top):
+            kept = os.path.normpath(os.path.join(d, f"{sub}-before-{stamp}", os.path.relpath(folder, top)))
+            os.makedirs(kept, mode=0o755, exist_ok=True)
+            for n in names:
+                if (folder, n) != (anchor, RESETTING):
+                    _move(os.path.join(folder, n), os.path.join(kept, n))
+    for c in (*P.CHAINS, "content", "names"):           # as scripts/stack-init.py made them: a missing one is refused
+        os.makedirs(os.path.join(d, "log", c), mode=0o755, exist_ok=True)
+    # the readers' marks are about the old logs: with them every reader would refuse the new ones for good
+    for p in glob.glob(os.path.join(d, "marks", "*", "*")):
+        if os.path.basename(p) in MARK_FILES:
+            os.unlink(p)
+    os.unlink(os.path.join(anchor, RESETTING))
+    return stamp
 
 
 def published(d: str, make: bool) -> dict:
@@ -135,6 +189,8 @@ def write_anchor(d: str, genesis: bytes, blob: bytes, agree: list) -> str:
     place, which fails if one is there) before the recovery blob is written, so a second writer touches nothing in
     anchor/. The device keys go first, under their own hashes: a genesis never names one that is missing."""
     a = os.path.join(d, "anchor")
+    if unfinished_reset(d) is not None:
+        raise GenesisError(409, "not_ready", "starting again is not finished: run ./install module login circles")
     os.makedirs(a, exist_ok=True)
     for path, raw in agree:
         CH.write_atomic(path, raw, mode=0o600)
@@ -187,6 +243,8 @@ def _state(d: str, origin: str, now: float | None = None) -> dict:
     base = {"state": "none", "path": "app" if origin in APP_ORIGINS else "terminal", "session": None,
             "components": None, "components_mac": None, "tofu_secret": None, "fingerprint": None,
             "short_fingerprint": None, "expires_at": None}
+    if unfinished_reset(d) is not None:
+        return base                                        # the next login on the host finishes it
     if anchored(d):
         return {**base, **_done(d)}
     if origin in APP_ORIGINS:
@@ -260,7 +318,8 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
 
 def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: float = 2.0, reset: bool = False,
           secret: bytes | None = None, now=time.time) -> int:
-    if anchored(d) and not reset:
+    stopped = unfinished_reset(d) is not None
+    if anchored(d) and not reset and not stopped:
         if not os.path.exists(os.path.join(d, "anchor", "recovery-blob.cbor")):
             say("The set-up was stopped at its very last step, so the recovery code would not work. Start again: "
                 "./install module login circles --reset-approvers")
@@ -268,26 +327,15 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
         say("Circles is already set up here. To start again with new approvers: "
             "./install module login circles --reset-approvers")
         return 1
-    if reset:
+    if stopped:
+        say("Starting again was stopped before it was finished. It goes on from there.")
+    elif reset:
         if ask("This makes a new genesis: every approving device, the recovery code and every invite link stop "
                "working, and everyone must be re-invited. Type RESET to go on: ").strip() != "RESET":
             say("Nothing changed.")
             return 1
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        # what is in them, not the folders themselves: a container that runs has those mounted, and would go on with
-        # the old ones under their new name
-        for sub in ("anchor", "log"):
-            p, kept = os.path.join(d, sub), os.path.join(d, f"{sub}-before-{stamp}")
-            if os.path.isdir(p):
-                os.mkdir(kept, 0o755)
-                for n in os.listdir(p):
-                    os.rename(os.path.join(p, n), os.path.join(kept, n))
-        for c in (*P.CHAINS, "content", "names"):       # as scripts/stack-init.py made them: a missing one is refused
-            os.makedirs(os.path.join(d, "log", c), mode=0o755, exist_ok=True)
-        # the readers' marks are about the old logs: with them every reader would refuse the new ones for good
-        for p in glob.glob(os.path.join(d, "marks", "*", "*")):
-            if os.path.basename(p) in MARK_FILES:
-                os.unlink(p)
+    if reset or stopped:
+        stamp = start_over(d)
         say(f"The old anchor and logs are kept beside, as anchor-before-{stamp} and log-before-{stamp}.")
     comps = published(d, make=True)
     secret = secret or os.urandom(16)
