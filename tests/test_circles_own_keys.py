@@ -266,6 +266,23 @@ def test_a_running_part_follows_a_set_up_done_again(tmp_path, records):
             add_device(new)
 
 
+def calendar(d):
+    RD.write_json(os.path.join(d, "calendar", "calendars.json"), {"fetched_at": RD.now_ms(), "calendars": [
+        {"account": "personal", "id": "one@example.test", "name": "Invented", "access_role": "owner"}]})
+    CH.write_atomic(os.path.join(d, "calendar", "events.jsonl"), b"")
+
+
+def home(o):
+    """His home zone, which the day signer asks for before anything else."""
+    sha, row = CH.content_row(json.dumps({"tz": "UTC", "days": {}}))
+    CH.write_atomic(os.path.join(o.dir, "log", "content", f"{sha}.cbor"), row)
+    o.commit("changes", "home.set", "home", {"sha": sha})
+
+
+def questions(top):
+    return {p.name: P.dcbor_decode(p.read_bytes()) for p in top.iterdir() if p.name != "head.cbor"}
+
+
 def ask_day_signer(d, _priv):
     """Its real run, before he has answered anything: it leaves him its first two questions."""
     with pytest.raises(RD.NotReady, match="questions waiting"):
@@ -278,23 +295,23 @@ def ask_desk_export(d, priv):
     DG.lapsed_questions(CH.verify(d), d, [mark], priv, os.path.join(d, "desk-export"), RD.now_ms())
 
 
-@pytest.mark.parametrize("part,ask,sub,count", [("day-signer", ask_day_signer, "horizon", 2),
-                                                ("desk-export", ask_desk_export, "export", 1)], ids=["day-signer", "desk-export"])
+ASKS = pytest.mark.parametrize("part,ask,sub,count", [("day-signer", ask_day_signer, "horizon", 2),
+                                                      ("desk-export", ask_desk_export, "export", 1)],
+                               ids=["day-signer", "desk-export"])
+
+
+@ASKS
 def test_a_question_still_open_is_asked_again_under_the_new_set_up(tmp_path, part, ask, sub, count):
     """The very same question: sealed to the new audit key, for the new app holds no other."""
     d = str(tmp_path / "circles")
-    top, now = Path(d, "digest", sub), RD.now_ms()
-    RD.write_json(os.path.join(d, "calendar", "calendars.json"), {"fetched_at": now, "calendars": [
-        {"account": "personal", "id": "one@example.test", "name": "Invented", "access_role": "owner"}]})
-    CH.write_atomic(os.path.join(d, "calendar", "events.jsonl"), b"")
+    top = Path(d, "digest", sub)
+    calendar(d)
 
     def asked():
         o = Owner(d, pubs=genesis.published(d, make=True))
-        sha, row = CH.content_row(json.dumps({"tz": "UTC", "days": {}}))
-        CH.write_atomic(os.path.join(d, "log", "content", f"{sha}.cbor"), row)
-        o.commit("changes", "home.set", "home", {"sha": sha})
+        home(o)
         ask(d, compkey.load_or_make(d, part))
-        return o, {p.name: P.dcbor_decode(p.read_bytes()) for p in top.iterdir() if p.name != "head.cbor"}
+        return o, questions(top)
 
     def opened(o, found):
         return {n: P.dcbor_decode(P.open_sealed(o.audit_seed, "digest", q["sealed"])) for n, q in found.items()}
@@ -304,6 +321,33 @@ def test_a_question_still_open_is_asked_again_under_the_new_set_up(tmp_path, par
     new, second = asked()
     assert len(first) == count and opened(new, second) == opened(old, first)
     assert min(q["obj"]["seq"] for q in second.values()) > max(q["obj"]["seq"] for q in first.values())
+
+
+@ASKS
+def test_a_run_that_outlives_the_old_set_up_leaves_nothing_for_the_new(tmp_path, monkeypatch, part, ask, sub, count):
+    """It has read the old set-up, then he starts over, then it writes its questions and its mark."""
+    d = str(tmp_path / "circles")
+    top, real = Path(d, "digest", sub), DG.publish
+    calendar(d)
+    home(Owner(d, pubs=genesis.published(d, make=True)))
+    priv = compkey.load_or_make(d, part)
+    with monkeypatch.context() as m:
+        m.setattr(DG, "publish", lambda *a: (again(d), real(*a))[1])
+        ask(d, priv)
+    late = questions(top)
+    assert len(late) == count and (part == "desk-export" or os.listdir(os.path.join(d, "marks", part)))
+    new = Owner(str(tmp_path / "his app"), pubs=genesis.published(d, make=True))
+    new.dir = d
+    genesis.write_anchor(d, P.dcbor(new.genesis), b"its blob", [])
+    home(new)
+    ask(d, priv)
+    now = questions(top)
+    assert set(now) == set(late)
+    for q in now.values():
+        assert P.open_sealed(new.audit_seed, "digest", q["sealed"])
+    with pytest.raises(genesis.GenesisError):                     # a second one clears nothing of the first's
+        genesis.write_anchor(d, P.dcbor(new.genesis), b"its blob", [])
+    assert questions(top) == now and (part == "desk-export" or os.listdir(os.path.join(d, "marks", part)))
 
 
 class Stopped(BaseException):

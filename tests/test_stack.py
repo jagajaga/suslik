@@ -2927,7 +2927,7 @@ def _circles_excludes():
 def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
     """frontdesk/genesis.py's every path under the circles directory (os.path.join(d, "<dir>", ...)) is one stack-init
     makes, so the backup's excludes, which are stack-init's, cover what it writes: its enrolment directories are not
-    backed up (an enrolment's session and bundle), nor marks/, which a reset clears, and anchor/, which it writes
+    backed up (an enrolment's session and bundle), nor marks/ and digest/, which a reset clears, and anchor/, which it writes
     once, is."""
     tree = ast.parse(open(os.path.join(ROOT, "frontdesk", "genesis.py"), encoding="utf-8").read())
     written = {n.args[1].value for n in ast.walk(tree)
@@ -2937,7 +2937,7 @@ def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
     assert {"anchor", "enrol", "enrol-in", "enrol-app"} <= written       # the reading above still finds them
     assert written <= made.keys(), written - made.keys()
     assert {d: made[d] for d in written} == {"anchor": True, "log": True, "enrol": False, "enrol-in": False,
-                                             "enrol-app": False, "marks": False}
+                                             "enrol-app": False, "marks": False, "digest": False}
 
 
 def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_keeps_out():
