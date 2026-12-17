@@ -94,7 +94,9 @@ def decide(desk: Desk, signed: dict) -> dict:
     batch = not one
     applied = None
     if checked["changes"]:
-        # one card's decision with its change leaves (a Remember, a substitute, a slot): one write, all or nothing.
+        # one card's decision with its change leaves (a Remember, a substitute, a slot): one write. A refused or failed
+        # append undoes all of it. The chain is not in the database: should the commit itself fail right after the
+        # append, the change stays without its answer, and signing again appends it a second time, which changes nothing.
         # Under its person's lock and then the write lock (the allowed order) the envelope is verified again before
         # anything is written, and the changes are appended as the last step of the decision's own transaction: a
         # refused or failed append leaves the card open with nothing queued
