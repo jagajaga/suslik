@@ -318,7 +318,9 @@ jobs:
       # shared: the container is named by run and attempt, removed on exit, nothing is pruned.
       - run: npm ci
       # Held until the end of the job (the last step gives it back; a cancelled job's leftover processes are
-      # ended by the runner, and with them the hold); at most 70 min, past which the suite has timed out.
+      # ended by the runner, and with them the hold); at most 150 min (9000 s), the suite step's own time limit, so a
+      # slow suite never runs on without its slot (the hold once ended at 70 min while the step ran on: on 14 Dec,
+      # suites slowed past 70 minutes went on without a slot, four at once, two of them for over two hours).
       - name: Wait for one of the box's browsers slots (two suites at a time)
         working-directory: .
         timeout-minutes: 92
@@ -328,7 +330,7 @@ jobs:
           RANK: ${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}
           CI_SLOT_PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-slot.sh take setup-browsers 2 5400 4200 "$RANK" >> "$GITHUB_ENV"
+        run: scripts/ci-slot.sh take setup-browsers 2 5400 9000 "$RANK" >> "$GITHUB_ENV"
       # The nightly full run (every screen, rank 6) never keeps a pull request waiting: while it holds a slot it looks every
       # 10 s for a waiter of a lower rank (scripts/ci-slot.sh outranked), and when one waits it stops its suite, gives
       # the slot back, waits its turn again and starts over. Six times at most, then it finishes regardless.
@@ -368,7 +370,7 @@ jobs:
                 wait "$suite" || true
                 scripts/ci-slot.sh give "${CI_SLOT_PID:-}"
                 CI_SLOT_PID=
-                slot="$(scripts/ci-slot.sh take setup-browsers 2 5400 4200 "$RANK")"
+                slot="$(scripts/ci-slot.sh take setup-browsers 2 5400 9000 "$RANK")"
                 export "${slot?}"
                 echo "$slot" >> "$GITHUB_ENV"     # for the step that gives it back
                 break

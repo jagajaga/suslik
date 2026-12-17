@@ -168,11 +168,11 @@ def affected_problems(mod, tmp):
         problems.append(f"changed {sorted(changed)} != {sorted(want)}")
     if mb != w("merge-base", "origin/main", "HEAD").stdout.strip():
         problems.append("not the merge base")
-    # the base: --base, then CI_LOCAL_BASE, GITHUB_BASE_REF, the pull request's, main; origin/<name> when it exists
+    # the base: --base, then CI_LOCAL_BASE, GITHUB_BASE_REF, the pull request's, the branch's origin; origin/<name> when it exists
     env = {k: os.environ.pop(k) for k in ("CI_LOCAL_BASE", "GITHUB_BASE_REF") if k in os.environ}
     try:
-        if mod.resolve_base("", wt, ask_github=lambda: "") != ("origin/main", "default"):
-            problems.append("default base")
+        if mod.resolve_base("", wt, ask_github=lambda: "")[0] != "origin/main":
+            problems.append("no pull request, made from main: main")
         if mod.resolve_base("", wt, ask_github=lambda: "feature")[0] != "feature":
             problems.append("a pull request base the remote lacks stays as named")
         if mod.resolve_base("", wt, ask_github=lambda: "main") != ("origin/main", "the pull request's base"):
@@ -190,6 +190,63 @@ def affected_problems(mod, tmp):
         os.environ.pop("GITHUB_BASE_REF", None)
         os.environ.update(env)
     return problems
+
+
+def branch_base_problems(mod, tmp):
+    """What is wrong with the base found for a branch with no pull request yet, in a clone with main and an
+    experimental branch 30 files ahead of it: [] when right. A branch made from experimental is checked against
+    experimental (by the branch it tracks, and by being nearer when it tracks none), one made from main against main."""
+    up, wt = os.path.join(str(tmp), "up"), os.path.join(str(tmp), "wt")
+    os.makedirs(up)
+    g = git_in(up)
+    g("init", "-q")
+    write(up, "base.txt", "base\n")
+    g("add", ".")
+    g("commit", "-q", "-m", "base")
+    g("checkout", "-q", "-b", "experimental")
+    for i in range(30):
+        write(up, f"exp/{i}.txt", f"{i}\n")
+        g("add", ".")
+        g("commit", "-q", "-m", f"exp {i}")
+    g("checkout", "-q", "main")
+    write(up, "main-later.txt", "later\n")
+    g("add", ".")
+    g("commit", "-q", "-m", "main later")
+    g("checkout", "-q", "experimental")
+    g("merge", "-q", "--no-edit", "main")      # experimental takes main in, as it does here
+    g("checkout", "-q", "main")
+    subprocess.run(["git", "clone", "-q", up, wt], check=True, capture_output=True)
+    w = git_in(wt)
+    env = {k: os.environ.pop(k) for k in ("CI_LOCAL_BASE", "GITHUB_BASE_REF") if k in os.environ}
+    problems = []
+    try:
+        for name, start, track, want in (("from-exp", "origin/experimental", "--track", "origin/experimental"),
+                                         ("from-exp-untracked", "origin/experimental", "--no-track", "origin/experimental"),
+                                         ("from-main", "origin/main", "--no-track", "origin/main"),
+                                         ("from-main-tracked", "origin/main", "--track", "origin/main")):
+            w("checkout", "-q", track, "-b", name, start)
+            write(wt, f"{name}.txt", "mine\n")
+            w("add", ".")
+            w("commit", "-q", "-m", name)
+            base, source = mod.resolve_base("", wt, ask_github=lambda: "")
+            if base != want:
+                problems.append(f"{name}: compared with {base} ({source}), not {want}")
+            elif mod.affected(base, wt)[1] != [f"{name}.txt"]:
+                problems.append(f"{name}: changed {mod.affected(base, wt)[1]}")
+        # pushed with -u, the branch tracks itself, which is no base: experimental by being nearer
+        w("checkout", "-q", "from-exp")
+        w("push", "-q", "-u", "origin", "from-exp")
+        if mod.resolve_base("", wt, ask_github=lambda: "")[0] != "origin/experimental":
+            problems.append("a branch that tracks its own pushed copy")
+        if mod.resolve_base("", wt, ask_github=lambda: "main") != ("origin/main", "the pull request's base"):
+            problems.append("the pull request's base comes before the branch's origin")
+    finally:
+        os.environ.update(env)
+    return problems
+
+
+def test_a_branch_with_no_pull_request_is_checked_against_the_branch_it_was_made_from(tmp_path):
+    assert branch_base_problems(cl, tmp_path) == []
 
 
 def test_the_affected_set_is_the_branch_since_its_merge_base_with_its_edits(tmp_path):

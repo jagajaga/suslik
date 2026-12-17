@@ -9,7 +9,8 @@ A change is checked three times, each tier slower and wider than the one before:
 
 1. **Before every push, on your machine: `scripts/ci-local`** (seconds to about two minutes).
    It takes the files changed since the merge base with the pull request's base branch
-   (`origin/main` when there is none), uncommitted edits included, asks CI's planner
+   (before there is one, the branch it was made from: the branch it tracks, else the nearer of
+   `origin/main` and `origin/experimental`), uncommitted edits included, asks CI's planner
    (`scripts/ci-changes.py`) what they touch, and runs only what can see them: ruff, the
    vocabulary, pins, docs and workflows checks, gitleaks on the branch's commits, the pytest
    files and node tests that name or import a changed file, and the tests that walk the whole
@@ -142,6 +143,27 @@ refresh the json from it now and then.
 
 Write paths relative to the checkout and container names through `COMPOSE_PROJECT_NAME`; an
 installation's own values belong in `config/instance.env`, not in tracked code.
+
+### Flaky tests
+
+One flaky test must not fail a whole run, and a real failure must still fail it
+(`scripts/ci-quarantine.py`, which pytest, `node --test` and the setup page's Playwright suite all
+go through):
+
+- **Quarantine.** A test listed in `tests/quarantine.yml` still runs in CI, but its failure is
+  reported (the log, the job's summary, a warning on the run) instead of failing the job. Every
+  entry has a reason, a date and a link to an issue or the failing job, and
+  `tests/test_ci_quarantine.py` fails once an entry is more than 14 days old: fix the test and
+  remove the entry, or renew it with a new date and what was learned.
+- **One retry, in the full tier only.** With `SUSLIK_TEST_RETRIES=1` a failed test runs once more;
+  one that passes then is reported as flaky in the job's summary, never passed silently. Without
+  it (a laptop, the fast tier) nothing runs twice.
+- **Finding them.** `scripts/ci-flakes.py --days 3` reads CI's recent runs through `gh api` and
+  lists the tests that failed and then passed on the same commit, or failed on some runs only,
+  with proposed entries for the list. It never edits the list: a person reads the evidence and
+  adds what holds.
+
+On a laptop quarantine is off (`SUSLIK_QUARANTINE=1` turns it on), so a failure is a failure.
 
 ### Lint
 

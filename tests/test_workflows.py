@@ -590,7 +590,13 @@ def test_every_screen_is_pictured_nightly_and_a_full_run_stands_aside_for_shorte
     assert run["env"]["RANK"] == "${{ (inputs.visual || 'all') == 'all' && '6' || '2' }}"
     assert 'scripts/ci-slot.sh outranked setup-browsers "$RANK"' in run["run"] and '[ "$RANK" -ge 6 ]' in run["run"]
     # two suites at a time (three, with the emulators, ran the box at a load of 87); each one's CPUs: below
-    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 2 5400 4200 "$RANK"' in run["run"]
+    assert 'remove-own "$name"' in run["run"] and 'ci-slot.sh take setup-browsers 2 5400 9000 "$RANK"' in run["run"]
+    # a suite's slot is held as long as its step may run, or a slow suite runs on without one (14 Dec: four at once);
+    # the first take and the take again after standing aside alike
+    takes = [s for _j, s in _steps(_load("setup.yml")) if "ci-slot.sh take setup-browsers" in s.get("run", "")
+             and '"$RANK"' in s["run"]]
+    holds = [int(h) for s in takes for h in re.findall(r"take setup-browsers \d+ \d+ (\d+) ", s["run"])]
+    assert len(holds) == 2 and all(h >= run["timeout-minutes"] * 60 for h in holds), (holds, run["timeout-minutes"])
     assert all("take setup-browsers 2 " in s["run"] for _j, s in _steps(_load("setup.yml"))
                if "ci-slot.sh take setup-browsers" in s.get("run", ""))
 
@@ -1096,8 +1102,9 @@ def test_the_setup_browsers_leave_no_root_owned_file_in_the_workspace():
     # root installs packages into the container only, then hands over to the runner's uid
     assert 'setpriv --reuid="$HOST_UID" --regid="$HOST_GID"' in script and "chown" not in script
     # the motion screenshots run alone, before the other browsers, whose results land apart
-    visual = script.index("npx playwright test --project=chromium-visual ")
-    rest = script.index("npx playwright test --project=chromium --project=firefox --project=webkit --output test-results/browsers")
+    # (each through run(), which judges it: tests/test_ci_quarantine.py)
+    visual = script.index("\nrun visual --project=chromium-visual ")
+    rest = script.index("\nrun browsers --project=chromium --project=firefox --project=webkit --output test-results/browsers")
     assert visual < rest
 
 
