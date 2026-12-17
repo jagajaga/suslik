@@ -84,7 +84,7 @@ const FLAG_HELP = {
 
 const NO_KEYRING = 'Nothing can be locked away here: this server does not run the keyring, which keeps the keys.';
 // the help of a contour that has the flag all the same (from a version that offered it, or a merge with such a one)
-const NOT_LOCKED = 'This server does not run the keyring, so nothing new with this contour is encrypted. Tasks that read outside content still may not read it, unless you allow it.';
+const NOT_LOCKED = 'This server does not run the keyring, so nothing new with this contour is encrypted.';
 
 /** The owner's flags on a contour, in the order the apps show them. separate_storage is phase 5 (docs/CIRCLES.md §11) and
  *  offered only where the keyring is on (SUSLIK_KEYRING=on): without it nothing is locked away. */
@@ -545,7 +545,7 @@ export class Contours {
       if (a.never_out !== b.never_out) narrows.push(`${b.name} becomes a contour that never leaves.`);
       if (a.separate_storage !== b.separate_storage) {
         narrows.push(this.keyring ? `${b.name} is locked away under a key of its own.`
-          : `Tasks that read outside content may not read ${b.name}, unless you allow it.`);
+          : `${b.name} gets the setting too, but nothing new is encrypted: this server does not run the keyring.`);
       }
       if (b.quotable_ok && !a.quotable_ok) narrows.push(`Facts of ${b.name} may no longer be quoted.`);
       if (a.quotable_ok || b.quotable_ok) narrows.push('Facts marked to be quoted from either are unmarked.');

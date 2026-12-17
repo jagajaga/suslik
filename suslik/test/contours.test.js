@@ -201,7 +201,8 @@ test('a contour locked away before the keyring was off shows its switch, and can
   assert.ok(!t.c.contourView(t.c.contour(on.k.id)).badges.includes(WORDS.separate_storage), 'no badge says it is locked away');
   const said = async (c) => (await c.preview({ op: 'merge', id: on.k.id, into: on.e.id })).narrows.join(' ');
   assert.match(await said(on.c), /locked away under a key/);
-  assert.doesNotMatch(await said(t.c), /locked away/);
+  assert.match(await said(t.c), /nothing new is encrypted/);
+  assert.doesNotMatch(await said(t.c), /locked away|may not read/);
   assert.equal(flag(on.e.id), undefined);
   await t.c.patch(on.k.id, { version: 1, separate_storage: true, rank: 5 }, 'x');            // as it is: not a new promise
   await t.c.patch(on.k.id, { version: 1, separate_storage: false }, 'x');
