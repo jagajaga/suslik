@@ -278,6 +278,8 @@ async fn a_restored_backup_is_quarantined_and_rejoins_with_both_owners() {
     copy_dir(&b.side.dir.join("mls-durable"), &backup);
     // life goes on: an ask, an answer, and an Update by the hub
     ask(&mut b, &a, "Lunch on Tuesday?").await;
+    ask(&mut a, &b, "Or Wednesday?").await;
+    let seen = inbox(&b).last().unwrap()["seq"].as_i64().unwrap(); // desk-core's cursor, kept in its own backup
     force_update(&a).await;
     // the disk dies; the backup comes back on a fresh one
     copy_dir(&backup, &b.side.dir.join("mls-durable"));
@@ -310,6 +312,9 @@ async fn a_restored_backup_is_quarantined_and_rejoins_with_both_owners() {
     let eb = { let db = b.fed.db.lock().unwrap(); mls::epoch_auth(&db, &gid).unwrap() };
     assert_eq!(ea, eb);
     a.fed.ack(i64::MAX).unwrap();
+    ask(&mut a, &b, "Thursday, then?").await;
+    let later = b.fed.receive(seen).unwrap()["items"].as_array().unwrap().clone();
+    assert_eq!(later.len(), 1, "what arrives after the restore is above the cursor from before it");
     ask(&mut b, &a, "Still on?").await;
     assert_eq!(kinds(&a), ["ask"]);
 }

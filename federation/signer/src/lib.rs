@@ -55,6 +55,10 @@ struct Ledger {
     groups: BTreeMap<String, GroupEntry>,
     /// approval nonces already used (key id + nonce) → env ts (ms); kept 48 h
     used: BTreeMap<String, i64>,
+    /// a co-signed answer's nonce → the hash of exactly what was signed, and the env ts (ms); kept 48 h. The same
+    /// decision for the very same frame gets the same co-signature again (its first reply may have been lost)
+    #[serde(default)]
+    cosigned: BTreeMap<String, (String, i64)>,
     /// approval id → the one group it created
     bound: BTreeMap<String, String>,
 }
@@ -186,8 +190,26 @@ impl Signer {
     }
 
 
-    /// Verify an approval for `op`, fresh and unused; returns it with the chains it was checked against.
+    /// Verify an approval for `op`, fresh and unused, and use it up; returns it with the chains it was checked against.
     fn approved(&mut self, wire: &Value, ops: &[&str]) -> Result<(Approval, chains::State), Refusal> {
+        let (a, st) = self.verified(wire, ops)?;
+        self.use_up(&a)?;
+        Ok((a, st))
+    }
+
+    fn nonce_key(a: &Approval) -> String {
+        format!("{}:{}", a.key(), a.nonce())
+    }
+
+    fn use_up(&mut self, a: &Approval) -> Result<(), Refusal> {
+        if self.ledger.used.insert(Self::nonce_key(a), a.ts_ms()).is_some() {
+            return no("approval already used");
+        }
+        Ok(())
+    }
+
+    /// Every check on an approval but whether it was used before.
+    fn verified(&mut self, wire: &Value, ops: &[&str]) -> Result<(Approval, chains::State), Refusal> {
         let a = if wire.get("page").is_some() { Approval::parse_decision(wire) } else { Approval::parse(wire) }
             .map_err(|e| Refusal(e.to_string()))?;
         if !ops.contains(&a.op()) {
@@ -206,13 +228,9 @@ impl Signer {
         if st.root_pin.as_deref() != Some(self.fp().as_str()) && a.op() != "root.pin" {
             return no("this root is not pinned by the owner (root.pin)");
         }
-        let n = format!("{}:{}", a.key(), a.nonce());
         let cutoff = self.now_ms() - NONCE_KEEP_MS;
         self.ledger.used.retain(|_, ts| *ts > cutoff);
-        if self.ledger.used.contains_key(&n) {
-            return no("approval already used");
-        }
-        self.ledger.used.insert(n, a.ts_ms());
+        self.ledger.cosigned.retain(|_, (_, ts)| *ts > cutoff);
         Ok((a, st))
     }
 
@@ -323,7 +341,22 @@ impl Signer {
                 }
             }
             Kind::Answer => {
-                let (a, st) = self.approved(approval, &DECIDE_OPS)?;
+                let (a, st) = self.verified(approval, &DECIDE_OPS)?;
+                // first, as the senders (sender.py _check): the owner's brake holds on the last signer too
+                if st.stopped() {
+                    return no("stopped: Stop all release is on");
+                }
+                // A repeat of a co-signed answer goes through every check below again. Only "already used" is lifted,
+                // and only for exactly what was signed: Ed25519 then gives the very same co-signature.
+                let signed = hex::encode(h(&[&frame.cosig_input(&group, &recipients)]));
+                let again = match self.ledger.cosigned.get(&Self::nonce_key(&a)) {
+                    Some((first, _)) if *first == signed => true,
+                    Some(_) => return no("approval already used"),
+                    None => false,
+                };
+                if !again {
+                    self.use_up(&a)?;
+                }
                 if a.leaves.len() != 2 || a.leaf_of_type("decision.page").is_none() {
                     return no("an answer comes with exactly its decision's two leaves");
                 }
@@ -397,11 +430,15 @@ impl Signer {
                     return no("recipient is not the asker of that ask");
                 }
                 // last, after every other reason (desk-core's order): a suspended asker holds new answers. A hold, not a
-                // refusal of the decision: its nonce is given back, so the same signed decision goes once he lifts it
+                // refusal of the decision: its nonce is given back, so the same signed decision goes once he lifts it (a
+                // repeat's stays used: its frame was co-signed)
                 if bound.suspended {
-                    self.ledger.used.remove(&format!("{}:{}", a.key(), a.nonce()));
+                    if !again {
+                        self.ledger.used.remove(&Self::nonce_key(&a));
+                    }
                     return no(format!("{HELD_SUSPENDED}: the asker's Suslik is suspended; the answer waits until the owner lifts it"));
                 }
+                self.ledger.cosigned.insert(Self::nonce_key(&a), (signed, a.ts_ms()));
             }
             _ => return no("this type is not co-signed"),
         }

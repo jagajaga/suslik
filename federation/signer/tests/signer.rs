@@ -937,3 +937,68 @@ fn a_suspended_askers_answer_is_held_last_and_goes_once_lifted() {
     let r5 = refused(k.s.handle(&answer_req(&k, &group, &answer, d5, &ask)));
     assert!(r5.contains("revoked") && !r5.contains("asker_suspended"), "{r5}");
 }
+
+/// A repeat of a co-signed answer (its reply was lost, or federation died before queueing it): the same decision for the
+/// very same frame gets the same co-signature, through every check again; anything else stays used up.
+#[test]
+fn the_same_decision_for_the_very_same_frame_gets_the_same_co_signature_again() {
+    let (mut k, clock) = clocked_kit();
+    let group = [8u8; 32];
+    let (ask, answer) = ask_and_answer(&k, &group);
+    let to = members(&k);
+    let d = answer_decision_to(&mut k, &ask, &answer, "proceed", to);
+    let req = answer_req(&k, &group, &answer, d.clone(), &ask);
+    let first = k.s.handle(&req).unwrap();
+    assert_eq!(k.s.handle(&req).unwrap(), first);
+    restart(&mut k);
+    assert_eq!(k.s.handle(&req).unwrap(), first, "across a restart");
+    // anything different in what would be signed: another id, another minute, another group
+    let other_id = Frame { id: new_id(), ..answer.clone() };
+    let other_at = Frame { at: answer.at + 1, ..answer.clone() };
+    for (why, r) in [("id", answer_req(&k, &group, &other_id, d.clone(), &ask)), ("at", answer_req(&k, &group, &other_at, d.clone(), &ask)),
+                     ("group", answer_req(&k, &[9; 32], &answer, d.clone(), &ask))] {
+        assert!(refused(k.s.handle(&r)).contains("already used"), "{why}");
+    }
+    // a suspension in between holds the repeat, and gives nothing else out meanwhile or after
+    k.w.append("askers", "asker.suspend", "as_dana", json!({"on": true}));
+    assert!(refused(k.s.handle(&req)).starts_with("asker_suspended:"));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &other_id, d.clone(), &ask))).contains("already used"));
+    k.w.append("askers", "asker.suspend", "as_dana", json!({"on": false}));
+    assert!(refused(k.s.handle(&answer_req(&k, &group, &other_id, d.clone(), &ask))).contains("already used"));
+    assert_eq!(k.s.handle(&req).unwrap(), first);
+    // a Stop all in between
+    let stop = stop_all(&mut k);
+    assert!(refused(k.s.handle(&req)).starts_with("stopped:"));
+    k.w.append("release", "lift.stop", "stop", json!({"stop": stop}));
+    assert_eq!(k.s.handle(&req).unwrap(), first);
+    // its age
+    let t = clock.load(Ordering::SeqCst);
+    clock.store(t + 25 * HOUR_MS, Ordering::SeqCst);
+    assert!(refused(k.s.handle(&req)).contains("expired"));
+    clock.store(t, Ordering::SeqCst);
+    // a revoke
+    k.w.append("askers", "asker.revoke", "as_dana", json!({}));
+    assert!(refused(k.s.handle(&req)).contains("revoked"));
+}
+
+/// Append a `stop.all`; returns the record's hash, which a `lift.stop` names.
+fn stop_all(k: &mut Kit) -> String {
+    k.w.append("release", "stop.all", "stop", json!({}));
+    k.w.heads["release"].clone()
+}
+
+#[test]
+fn stop_all_holds_every_new_answer_until_each_stop_is_lifted() {
+    let mut k = kit();
+    let group = [8u8; 32];
+    let (ask, answer) = ask_and_answer(&k, &group);
+    let to = members(&k);
+    let (one, two) = (stop_all(&mut k), stop_all(&mut k));
+    let d = answer_decision_to(&mut k, &ask, &answer, "proceed", to);
+    let req = answer_req(&k, &group, &answer, d, &ask);
+    assert!(refused(k.s.handle(&req)).starts_with("stopped:"));
+    k.w.append("release", "lift.stop", "stop", json!({"stop": one}));
+    assert!(refused(k.s.handle(&req)).starts_with("stopped:"), "one of two stops is lifted");
+    k.w.append("release", "lift.stop", "stop", json!({"stop": two}));
+    k.s.handle(&req).unwrap();
+}

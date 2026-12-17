@@ -119,6 +119,11 @@ CREATE TABLE IF NOT EXISTS secrets.pending_frames (
 CREATE TABLE IF NOT EXISTS secrets.outgoing_asks (
   gid BLOB NOT NULL, id TEXT NOT NULL, peer_fp TEXT NOT NULL, sent_at INTEGER NOT NULL, state TEXT NOT NULL,
   PRIMARY KEY (gid, id));
+-- every answer handed over, by its frame id: the frame's own minute (written before fed-signer is asked, so a repeat is
+-- the very same frame), and once queued (gid, send_at) the reply desk-core got, which a repeat gets again
+CREATE TABLE IF NOT EXISTS secrets.handed_answers (
+  id TEXT PRIMARY KEY, peer_fp TEXT NOT NULL, re TEXT NOT NULL, body_h TEXT NOT NULL, frame_at INTEGER NOT NULL,
+  gid BLOB, send_at INTEGER, at INTEGER NOT NULL);
 "#;
 
 pub struct Db {
@@ -156,6 +161,13 @@ impl Db {
         }
         Self::split(&conn)?;
         conn.execute_batch(OUR_SCHEMA)?;
+        // The secrets file is not backed up, desk-core's receive cursor is: a fresh inbox numbers on from the clock, so
+        // what arrives after a restore is above any cursor kept from before it.
+        conn.execute(
+            "INSERT INTO secrets.sqlite_sequence (name, seq) SELECT 'inbox', ?1
+             WHERE NOT EXISTS (SELECT 1 FROM secrets.sqlite_sequence WHERE name = 'inbox')",
+            params![crate::now_ms()],
+        )?;
         let crypto = CryptoProvider::new().map_err(StoreError::Crypto)?;
         Ok(Self { conn, crypto, durable, secrets })
     }
