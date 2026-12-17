@@ -715,6 +715,20 @@ def test_an_undo_at_the_slot_before_the_answer_was_let_go_takes_it_back_and_says
     assert len(_queued(w, "undone")) == 1 and _delivered(w, sess, ask_id)["state"] == "answered"
 
 
+def test_an_undo_first_seen_here_after_the_chain_had_it_leaves_the_answer_signed_after_it(w):
+    """desk-core had the undo while the direct post could not get through; he decided again, and only then does the
+    direct copy arrive, new to desk-gate: it is about the earlier answer, so the new one stays and leaves."""
+    auth, sess, ask_id, ask = _asked(w)
+    signed = _undo(w, ask_id)
+    CH.append(w.circles, signed)
+    w.gate.accept_answer(w.answer(ask_id, ask))
+    w.gate.narrow(signed)
+    assert _queued(w, "undone") == []
+    w.clock.t = w.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))[0]
+    w.gate.tick()
+    assert _delivered(w, sess, ask_id)["state"] == "answered" and len(_queued(w, "sent")) == 1
+
+
 def test_a_device_suspended_in_the_chain_signs_no_decision_through_the_gate(w):
     """The same suspension as the chain holds it (a pending recovery-key revocation, State.key_valid): its decisions
     are refused at the gate; a device's own at-once revocation is not needed for that."""
