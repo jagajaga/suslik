@@ -14,8 +14,9 @@ COPIED = ("frontdesk/", "stack/public/asker/")       # what it breaks or reads, 
 EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late_flag.py", "test_circles_open_list.py",
                             "test_circles_standing.py")
 READ = "test_circles_reading.py"
+ASKS, PEERS = "test_frontdesk_llm.py", "test_frontdesk_core_peers.py"
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY,
-        LIST, "test_frontdesk_llm.py")
+        LIST, ASKS, PEERS)
 FAST = "test_a_set_up_from_a_device_with_a_fast_clock_is_taken_once_its_time_has_come[90000]"
 GONE = "test_a_reader_whose_marks_are_gone_waits_for_his_signature_however_its_clock_goes"
 POLLS = "test_the_day_signer_computes_no_more_often_once_it_has_looked"
@@ -24,6 +25,7 @@ OWN = "test_his_own_words_and_the_polite_no_never_wait_for_a_flag"
 SENT = "test_a_sent_answer_stays_in_the_open_list_until_it_has_gone"
 LATER = "test_a_question_the_model_missed_is_read_later_and_its_card_renewed[busy]"
 NEVER = "test_a_question_that_will_not_be_read_says_so_and_is_asked_no_more"
+AGAIN = "test_the_same_words_asked_again_are_read_again_and_an_older_reading_is_refused"
 ONE = "test_questions_are_read_one_at_a_time_and_waiting_holds_up_nothing"
 TRIES = "test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothing"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
@@ -131,10 +133,10 @@ MUTANTS = [
      "test_after_an_undo_the_ask_is_open_again_and_can_be_answered"),
     # a question the model could not read when it came
     ("a text the provider never answered counts as served", "llmproxy.py",
-     "            self.unclaim(h)     ", "            pass     ", READ, LATER),
+     "            self.unclaim(name)  ", "            pass  ", READ, LATER),
     ("a parse is given back and the text may be parsed again", "llmproxy.py",
-     "            pass                                # it answered", "            self.unclaim(h)     # it answered",
-     "test_frontdesk_llm.py", "test_output_that_fails_the_schema_is_this_texts_one_answer"),
+     "            pass                                # it answered", "            self.unclaim(name)  # it answered",
+     "test_frontdesk_llm.py", "test_output_that_fails_the_schema_is_this_asks_one_answer"),
     ("a fault of the provider counts as its answer", "llmproxy.py",
      "        except (Refused, *NO_ANSWER) as e:", "        except NO_ANSWER as e:", READ, LATER),
     ("a certificate that does not verify uses up the text", "llmproxy.py",
@@ -182,6 +184,33 @@ MUTANTS = [
     ("the day signer's own flags wake it", "daysign.py", 'os.path.join(circles_dir, "check-in", "flags")):',
      'os.path.join(circles_dir, "check-in", "flags"), os.path.join(circles_dir, "days")):', READ,
      "test_the_day_signer_answers_a_new_question_at_its_next_look_and_then_rests"),
+    ("an ask is forgotten before its signature is too old", "llmproxy.py", " - AS.MAX_SKEW_MS          # a signature", "  # a signature",
+     ASKS, "test_an_ask_is_remembered_for_as_long_as_its_signature_is_taken"),
+    # one parse per signed ask: never per text, and never per signature
+    ("the same question is read once, whoever asks it", "llmproxy.py", "        self.claim(name)\n", "        name = h\n        self.claim(name)\n",
+     ASKS, "test_the_same_question_is_read_for_everyone_who_asks_it"),
+    ("one credential's two asks are one", "llmproxy.py", 'sig["assertion"]["gate_nonce"], signed_at, h)', "h)", ASKS,
+     "test_the_same_question_is_read_for_everyone_who_asks_it"),
+    ("a preview is read once, however often it is signed", "llmproxy.py", 'served_name("preview", env["key"], env["id"], h)',
+     'served_name("preview", env["key"], h)', ASKS, "test_the_same_question_is_read_for_everyone_who_asks_it"),
+    ("the twin of a signature buys another parse", "llmproxy.py", 'served_name("assertion", who["cred_sha256"],',
+     'served_name("assertion", sig["assertion"]["signature"], who["cred_sha256"],', ASKS, "test_one_signed_ask_gets_one_parse_however_it_is_spelled"),
+    ("the twin of a preview's signature buys another parse", "llmproxy.py", 'served_name("preview", env["key"],',
+     'served_name("preview", s["sig"], env["key"],', ASKS, "test_one_signed_ask_gets_one_parse_however_it_is_spelled"),
+    ("an ask is claimed only when the model has answered", "llmproxy.py", "        self.claim(name)\n", "", ASKS,
+     "test_a_stop_in_the_middle_of_a_parse_never_buys_a_second_one"),
+    ("a peer's unsigned field makes another ask", "llmproxy.py", 'served_name("peer", P.hx(signed))',
+     'served_name("peer", P.dhash(f))', PEERS, "test_the_proxy_checks_the_cosignature_against_the_pinned_root"),
+    ("an older reading of the same words is taken", "core_desk.py",
+     'obj["at"] < asked_at - AS.MAX_SKEW_MS:', "False:", READ, AGAIN),
+    ("a reading made before the ask is taken for a peer", "core_desk.py",
+     'o["frame"]["at"] * 60_000 if r["channel"]', 'o["frame"]["at"] if r["channel"]', READ, AGAIN),
+    ("a preview takes an older reading", "core_decide.py", 'signed["env"]["ts"]):', "0):", READ,
+     "test_a_preview_takes_no_reading_from_before_it"),
+    ("a reading is refused when the gate's clock is ahead", "core_desk.py", "asked_at - AS.MAX_SKEW_MS", "asked_at", READ,
+     "test_a_phone_whose_clock_runs_ahead_is_still_read"),
+    ("a peer's question counts as signed before the start", "llmproxy.py", 'sig["frame"]["at"] * 60_000', 'sig["frame"]["at"]',
+     READ, AGAIN),
 ]
 CHUNK = 6
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]

@@ -72,7 +72,7 @@ def channel_of(r) -> str:
 
 
 class NoReading(Exception):
-    """desk-llm gave no parse. `final`: it refused this very text, so asking again changes nothing."""
+    """desk-llm gave no parse. `final`: it refused this very ask, so asking again changes nothing."""
 
     def __init__(self, what: str, final: bool = False):
         super().__init__(what)
@@ -727,7 +727,7 @@ class Desk:
 
     def _parse(self, o: dict, r) -> tuple[dict | None, str | None]:
         """desk-llm, then desk-llm-proxy, which checks the assertion again and signs: (the signed parse, None), or (None,
-        "later" | "bad" | "final"): no answer this time, one that fails the check, or a refusal of this very text."""
+        "later" | "bad" | "final"): no answer this time, one that fails the check, or a refusal of this very ask."""
         if r["channel"] == "group":
             sig = {"kind": "peer", "asker": r["asker"], "frame": o["frame"], "group": o["group"],
                    "root_pub": o.get("root_pub")}
@@ -740,11 +740,14 @@ class Desk:
         except Exception:                                          # unreachable, or too slow
             return None, "later"
         who = {"asker": r["asker"], "cred_sha256": AS.cred_sha256(o["cred_pub"]) if r["channel"] != "group" else None}
-        return (signed, None) if self._parse_ok(signed, r["ask_sha256"], o["ask"], who) else (None, "bad")
+        asked_at = o["frame"]["at"] * 60_000 if r["channel"] == "group" else o["assertion"]["ts"]
+        return (signed, None) if self._parse_ok(signed, r["ask_sha256"], o["ask"], who, asked_at) else (None, "bad")
 
-    def _parse_ok(self, signed, ask_hex: str, ask: dict, who: dict) -> bool:
+    def _parse_ok(self, signed, ask_hex: str, ask: dict, who: dict, asked_at: int) -> bool:
         """The proxy's signed parse of this very ask: its hash, who asked (asker and credential, as the proxy read them
-        from the proof it verified) and the ask's own language and zone (§12, option B)."""
+        from the proof it verified), the ask's own language and zone (§12, option B), and made after it was asked: the
+        same person may ask the same words again, and Monday's "tomorrow" is not Thursday's. `asked_at`: the time that
+        was signed with the ask, by a clock up to 5 minutes ahead."""
         pub = self.state().components.get("desk-llm-proxy")
         if not pub or not compkey.verify_obj(signed, "desk-llm-proxy", "parse", pub):
             return False
@@ -754,6 +757,8 @@ class Desk:
         if obj.get("asker") != who["asker"] or obj.get("cred_sha256") != who["cred_sha256"]:
             return False
         if obj.get("ask_lang") != ask["lang"] or obj.get("ask_tz") != ask["tz"]:
+            return False
+        if not CH.is_int(obj.get("at")) or obj["at"] < asked_at - AS.MAX_SKEW_MS:
             return False
         text_len = len(ask["text"])
         try:

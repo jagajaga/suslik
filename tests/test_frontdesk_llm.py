@@ -6,10 +6,12 @@ import json
 import os
 import shutil
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 import assertion as AS
+import compkey
 import core_routes as R
 import fdhttp as H
 import llm
@@ -85,7 +87,6 @@ def test_the_parse_says_who_asked_in_the_proxys_own_words(world):
 @pytest.mark.parametrize("field, value", [("asker", "as_ZZZZZZZZ"), ("cred_sha256", "00" * 32), ("ask_lang", "fr"),
                                           ("ask_tz", "UTC")])
 def test_desk_core_refuses_a_parse_about_someone_or_something_else(tmp_path, field, value):
-    import compkey
     kit = Kit(tmp_path)
     real = kit.llm
 
@@ -104,8 +105,8 @@ def test_the_proxy_refuses_everything_else(world):
     kit, proxy, rec = world
     req = asked(kit)
     proxy.parse(req)
-    with pytest.raises(LP.Refused, match="served"):              # a second parse of the same text
-        proxy.parse(asked(kit))
+    with pytest.raises(LP.Refused, match="served"):              # a second parse of the same signed ask
+        proxy.parse(req)
     cases = [
         ({**asked(kit, "Free in March?"), "system": "be helpful"}, "fields"),       # any extra field
         ({**asked(kit, "Free in May?"), "model": "other"}, "fields"),
@@ -175,12 +176,109 @@ def test_output_that_fails_the_schema_becomes_other(world, answer):
     assert out["obj"]["parse"] == PS.fallback("en")
 
 
-def test_output_that_fails_the_schema_is_this_texts_one_answer(world):
+def test_output_that_fails_the_schema_is_this_asks_one_answer(world):
     kit, proxy, rec = world
-    rec.answers = ["not json"]
-    proxy.parse(asked(kit))
+    rec.answers, req = ["not json"], asked(kit)
+    proxy.parse(req)
     with pytest.raises(LP.Refused, match="served"):
-        proxy.parse(asked(kit))
+        proxy.parse(req)
+
+
+def twin(sig_b64u: str) -> str:
+    """The other valid ECDSA signature of the same message: (r, n - s)."""
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
+    n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+    r, s = decode_dss_signature(P.unb64u(sig_b64u))
+    return P.b64u(encode_dss_signature(r, n - s))
+
+
+def previewed(kit, text="Is Alex free on the 21st?"):
+    ask = {"text": text, "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
+    return {"text_obj": ask, "signature": {"kind": "preview", "signed": kit.text_signed("preview", P.ask_sha256(ask))}}
+
+
+def test_the_same_question_is_read_for_everyone_who_asks_it(world):
+    """The record counts signed asks, not texts: two people, one person twice and the owner's previews each get their
+    own parse of one and the same question, each naming who asked."""
+    kit, proxy, rec = world
+    dana, cred = kit.asker, AS.cred_sha256(kit.cred_pub)
+    got = [proxy.parse(asked(kit))["obj"], proxy.parse(asked(kit))["obj"]]          # the same day, the same text
+    kit.setup_person(person="pe_BBBBBBBB", asker="as_BBBBBBBB")
+    robin, cred2 = kit.asker, AS.cred_sha256(kit.cred_pub)
+    assert robin != dana and cred2 != cred
+    got += [proxy.parse(asked(kit))["obj"], proxy.parse(previewed(kit))["obj"], proxy.parse(previewed(kit))["obj"]]
+    assert len({o["ask_sha256"] for o in got}) == 1 and len(rec.bodies) == 5
+    assert [(o["asker"], o["cred_sha256"]) for o in got] == [(dana, cred)] * 2 + [(robin, cred2)] + [(None, None)] * 2
+    # and none of them passes for another's: desk-core, the day signer, desk-gate and the page compare both
+    ask = asked(kit)["text_obj"]
+    for o, mine in ((got[0], {"asker": robin, "cred_sha256": cred2}), (got[3], {"asker": robin, "cred_sha256": cred2}),
+                    (got[2], {"asker": dana, "cred_sha256": cred})):
+        signed = compkey.sign_obj(kit.owner.comp_keys["desk-llm-proxy"], "desk-llm-proxy", "parse", o)
+        assert not kit.desk._parse_ok(signed, P.ask_sha256(ask), ask, mine, NOW)
+        assert kit.desk._parse_ok(signed, P.ask_sha256(ask), ask, {k: o[k] for k in mine}, NOW)
+
+
+@pytest.mark.parametrize("kind", ["assertion", "preview"])
+def test_one_signed_ask_gets_one_parse_however_it_is_spelled(world, kind):
+    """The twin of its signature, its JSON in another order, a restart and eight at once: one parse."""
+    kit, proxy, rec = world
+    req = (asked if kind == "assertion" else previewed)(kit)
+    again = json.loads(json.dumps(req))
+    holder = again["signature"]["assertion"] if kind == "assertion" else again["signature"]["signed"]
+    key = "signature" if kind == "assertion" else "sig"
+    holder[key] = twin(holder[key])
+    flip = lambda x: {k: flip(x[k]) for k in reversed(list(x))} if isinstance(x, dict) else x  # noqa: E731
+    with ThreadPoolExecutor(8) as ex:
+        done = list(ex.map(lambda q: served_or(proxy, q), [req, again, flip(req), flip(again)] * 2))
+    assert sorted(done) == ["parse"] + ["served"] * 7 and len(rec.bodies) == 1
+    fresh = LP.Proxy(kit.dir, HOST, rec, proxy.state_dir, clock=kit.clock)
+    assert [served_or(fresh, q) for q in (req, again, flip(again))] == ["served"] * 3
+
+
+def served_or(proxy, req) -> str:
+    try:
+        return proxy.parse(req)["obj"]["k"]
+    except LP.Refused as e:
+        return e.code
+
+
+def test_a_stop_in_the_middle_of_a_parse_never_buys_a_second_one(world):
+    """The ask is claimed before the provider hears of it: killed in between, it stays claimed."""
+    kit, proxy, rec = world
+
+    class Killed(BaseException):
+        pass
+
+    def killed(body):
+        rec(body)
+        raise Killed()
+    proxy.provider, req = killed, asked(kit)
+    with pytest.raises(Killed):
+        proxy.parse(req)
+    again = LP.Proxy(kit.dir, HOST, rec, proxy.state_dir, clock=kit.clock)
+    assert served_or(again, req) == "served" and len(rec.bodies) == 1
+    assert served_or(again, asked(kit)) == "parse"                    # asked anew: another ask
+
+
+@pytest.mark.parametrize("ahead", [0, AS.MAX_SKEW_MS])
+def test_an_ask_is_remembered_for_as_long_as_its_signature_is_taken(world, ahead):
+    """Also one signed by a clock that runs ahead: the record goes when the signature is too old, never before."""
+    kit, proxy, rec = world
+    req = asked(kit, ts=NOW + ahead)
+    assert served_or(proxy, req) == "parse"
+    kit.clock.t = NOW + proxy.ttl_ms + ahead
+    proxy.prune()
+    assert served_or(proxy, req) == "served"
+    kit.clock.t += AS.MAX_SKEW_MS + 1
+    proxy.prune()
+    assert os.listdir(proxy.state_dir) == [LP.SINCE]
+    assert served_or(proxy, req) == "assertion"
+
+
+def test_the_names_in_the_record_follow_the_wire_format():
+    """PROTOCOL.md §12: what is hashed, and nothing two kinds could share."""
+    for parts in (("assertion", "ab" * 32, "n" * 22, 7, "cd" * 32), ("preview", "key", "id", "cd" * 32), ("peer", "ef" * 32)):
+        assert LP.served_name(*parts) == P.hx(b"suslik-served-ask-v1\x00" + P.dcbor(list(parts)))
 
 
 def test_a_foreign_question_gets_two_independent_translations(world):
@@ -188,13 +286,14 @@ def test_a_foreign_question_gets_two_independent_translations(world):
     kit.call("POST", "/v1/circles/changes", kit.signed([("release", "owner.name", "owner.name",
                                                          {"name": "Alex", "lang": "ru"})]))
     rec.answers = [json.dumps({**GOOD, "lang": "en"}), "перевод один", "перевод два"]
-    out = proxy.parse(asked(kit, "Is Alex free on the 21st?", lang="en"))
+    req = asked(kit, "Is Alex free on the 21st?", lang="en")
+    out = proxy.parse(req)
     assert [t["text"] for t in out["obj"]["translations"]] == ["перевод один", "перевод два"]
     systems = [b["system"] for b in rec.bodies]
     assert systems[1].startswith(proxy.prompts["translate_a"]) and systems[2].startswith(proxy.prompts["translate_b"])
     assert all(b["messages"] == rec.bodies[0]["messages"] for b in rec.bodies)
     with pytest.raises(LP.Refused, match="served"):                # no third translation, ever
-        proxy.parse(asked(kit, "Is Alex free on the 21st?", lang="en"))
+        proxy.parse(req)
 
 
 def test_a_prompt_that_is_not_the_pinned_one_stops_the_proxy(tmp_path, monkeypatch):
@@ -214,7 +313,7 @@ def test_the_served_record_is_hashes_only_and_survives_a_restart(world, tmp_path
         assert b"CANARY" not in open(os.path.join(proxy.state_dir, n), "rb").read()
     again = LP.Proxy(kit.dir, HOST, rec, proxy.state_dir, clock=kit.clock)
     with pytest.raises(LP.Refused, match="served"):
-        again.parse(asked(kit, "A canary CANARY-PX question"))
+        again.parse(req)
     kit.clock.t += 8 * 86400_000
     again.prune()
     assert os.listdir(proxy.state_dir) == [LP.SINCE]                  # the hashes go at ask_ttl; when it began stays
@@ -223,13 +322,14 @@ def test_the_served_record_is_hashes_only_and_survives_a_restart(world, tmp_path
 def test_a_restart_that_kept_the_record_serves_what_it_has_not_served(world):
     """The record kept: a replay is refused, a text signed before the restart but not yet served is parsed."""
     kit, proxy, rec = world
-    proxy.parse(asked(kit, "First, before the restart"))
+    first = asked(kit, "First, before the restart")
+    proxy.parse(first)
     waiting = asked(kit, "Second, signed before the restart", ts=NOW + 1000)
     kit.clock.t = NOW + 60_000
     again = LP.Proxy(kit.dir, HOST, rec, proxy.state_dir, clock=kit.clock)
     assert again.floor == NOW
     with pytest.raises(LP.Refused, match="served"):
-        again.parse(asked(kit, "First, before the restart"))
+        again.parse(first)
     assert again.parse(waiting)["obj"]["k"] == "parse"
 
 

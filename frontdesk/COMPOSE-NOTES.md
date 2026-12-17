@@ -190,7 +190,7 @@ empty), `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.token`, the gateway on `desk` t
 | secrets | `DESK_LLM_API_KEY`, its own scope, to add with the stack: `stack-init.py` `SCOPES["desk-llm"] = ["DESK_LLM_API_KEY"]`, `SCOPE_SERVICES["desk-llm"] = ["desk-llm-proxy"]` (tests/test_extension_scopes.py's goldens move with it). Set on the server only; refused on every staged path already (selfadmin/secret_formats.py `HOST_ONLY`) |
 | env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8794` (unset or a wildcard address stops it), `PROXY_STATE=/circles/llm-proxy`, `DESK_EGRESS=desk-egress:<port>` |
 | read-only | `C/anchor`, `C/log` (it verifies the askers chain and the owner's `preview` envelopes itself), `C/keys/desk-llm-desk-llm-proxy`, `C/keys/desk-llm-proxy-desk-egress` |
-| read-write | `C/keys/desk-llm-proxy`, `C/pub/desk-llm-proxy`, and its served-texts record at `PROXY_STATE` (`C/llm-proxy`, the stack mounts it at `/circles/llm-proxy`: hashes only, pruned after the ask TTL) |
+| read-write | `C/keys/desk-llm-proxy`, `C/pub/desk-llm-proxy`, and its record of the asks it served at `PROXY_STATE` (`C/llm-proxy`, the stack mounts it at `/circles/llm-proxy`: hashes only, pruned once an ask's signature is past the ask TTL) |
 | healthcheck | `python llmproxy.py --check` |
 | desk-egress | client `desk-llm-proxy`, bearer file `C/keys/desk-llm-proxy-desk-egress/bearer`, `--allow desk-llm-proxy api.anthropic.com`; it sends `Proxy-Authorization: Basic base64("desk-llm-proxy:" + bearer)` |
 | limits | 128 MB, 0.5 CPU |

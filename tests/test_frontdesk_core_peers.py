@@ -780,7 +780,13 @@ def test_the_proxy_checks_the_cosignature_against_the_pinned_root(kit):
     st = kit.owner.state()
     f = peer.frame(ours)
     ask = {"text": f["body"]["text"], "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"}
-    assert LP.check_peer_proof(st, _proof(peer, f), ask) == P.dhash(f)
+    h, name = LP.check_peer_proof(st, _proof(peer, f), ask)
+    assert h == P.dhash(f)
+    # the served record names what the peer signed: the same message with an unsigned field changed is the same ask,
+    # and the same question in another message is another one
+    same = json.loads(json.dumps({**f, "v": 2}))
+    assert LP.check_peer_proof(st, _proof(peer, same), ask)[1] == name
+    assert LP.check_peer_proof(st, _proof(peer, peer.frame(ours)), ask)[1] != name
     bad = [
         ("another text", lambda pr, a: a.update(text="Is Alex free on the 22nd?")),
         ("another frame text", lambda pr, a: pr["frame"]["body"].update(text="x")),
