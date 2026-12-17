@@ -461,7 +461,8 @@ def test_a_release_run_late_still_signs_at_or_before_the_slot(kit):
     assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [a]
     with open(f"{kit.dir}/check-in/auto/{a}.json", encoding="utf-8") as f:
         got = json.load(f)
-    assert got["bind"]["obj"]["at"] == got["item"]["slot_at"] == kit.clock()
+    # the next whole minute: desk-gate takes a release moment on a whole minute only (§12), and a tick is never on one
+    assert got["bind"]["obj"]["at"] == kit.clock() and got["item"]["slot_at"] == NOW + 3600_000 + 60_000
 
 
 @pytest.mark.parametrize("what", ["asker", "ask_sha256", "body", "late", "early"])

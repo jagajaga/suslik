@@ -825,9 +825,11 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     equal `dhash({text})` of the senders' rendering, and the parse's `asker`, `cred_sha256`, `ask_lang` and `ask_tz`
     to equal the ask as it received it. The senders' `check_auto` checks the same (§10). desk-gate holds no key the
     page needs and signs nothing of it: it relays `bind` and `cosig` unchanged.
-    `slot_at` (ms) is the digest's release moment. The gate cannot read the digest times (they live in `changes`), so it
-    takes a moment only on a whole minute, within 5 minutes of its own clock, 10 minutes or more after the ask, and
-    at most 6 distinct moments in any 24 hours; it delivers at that moment exactly, never at a slot.
+    `slot_at` (ms) is the digest's release moment or, desk-core composing just after it, the next whole minute (one
+    for all of that digest's automatic answers; `at` is never after it). The gate cannot read the digest times (they
+    live in `changes`), so it takes a moment only on a whole minute, within 5 minutes of its own clock, 10 minutes or
+    more after the ask, and at most 6 distinct moments in any 24 hours; it delivers at that moment exactly, never at
+    a slot.
   - An automatic answer in `GET /v1/asks` is `{auto: true, ask_sha256, body: {text}, switches: [page form], parse,
     flag, rows, bind, cosig}`, `parse`, `flag` and each row `{obj, sig, by}`, `bind` and `cosig` as above.
   - **The invite link** is `https://<asker host>/#i=<asker>&t=<token>&f=<fingerprint>`, with `&n=<name>` optional.
