@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 import core_decide as D
+import core_desk
 import core_sched as S
 import proto as P
 from frontdesk_core_kit import NOW, Kit
@@ -1302,28 +1303,48 @@ def _later(kit, minutes: int, signer=True) -> None:
 
 def test_a_card_is_drafted_again_before_its_flag_statement_ends(kit):
     """Statements hold two hours, and a new one comes every 15 minutes: the card takes a new one near its end, once,
-    and only then. The one he is writing on stays."""
+    and only then. The one he is writing on stays while he is: a text at the draft check half an hour ago, checked or
+    not, is no reason any more."""
     kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
     ask_id, writes = _ready(kit), kit.ask()[0]
     kit.desk.process_pending()
     S.tick(kit.desk)
-    text = "I will tell you on Monday."
-    s, out = kit.call("POST", f"/v1/asks/{writes}/check", {**kit.text_signed("draft.check", D.body_sha256(text)),
-                                                           "text": text, "lang": "en"})
-    assert s == 200, out
     (card, was), other, old = kit.card(ask_id), kit.card(writes)[1], kit.decision_leaves(ask_id)
     assert kit.card(writes)[0]["flag"]
     _later(kit, 80)
     assert kit.card(ask_id)[1] == was
+    text = "I will tell you on Monday."
+    s, out = kit.call("POST", f"/v1/asks/{writes}/check", {**kit.text_signed("draft.check", D.body_sha256(text)),
+                                                           "text": text, "lang": "en"})
+    assert s == 200, out
     _later(kit, 15)
     new, sha = kit.card(ask_id)
     assert sha != was and new["flag"]["obj"]["not_after"] == card["flag"]["obj"]["not_after"] + 95 * 60_000
     S.tick(kit.desk)
     assert kit.card(ask_id)[1] == sha and kit.card(writes)[1] == other
+    _later(kit, 16)
+    again = kit.card(writes)
+    assert again[1] != other and again[0]["flag"]["obj"]["not_after"] > kit.clock.t + core_desk.RENEW_MS
+    assert kit.card(ask_id)[1] == sha
     (s, out), _ = kit.decide(old)                             # signed over the card he had open
     assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card"), out
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
     assert out["results"][0]["state"] == "queued", out
+
+
+def test_a_text_that_comes_while_the_cards_are_drafted_again_keeps_its_card(kit, monkeypatch):
+    """He sends his own words just as the pass reaches his card: the card he wrote them over stays."""
+    kit.setup_person()
+    (ask_id,) = _waiting(kit, 1)
+    was, there = kit.card(ask_id)[1], kit.desk._there
+
+    def he_writes(*a):
+        kit.desk.db.x("INSERT INTO checks(ask, state, at) VALUES(?,'checking',?)", ask_id, kit.clock.t)
+        return there(*a)
+    monkeypatch.setattr(kit.desk, "_there", he_writes)
+    kit.days(kit.person, "2027-01-20", 3)
+    S.tick(kit.desk)
+    assert kit.desk.db.one("SELECT 1 FROM checks WHERE ask=?", ask_id) and kit.card(ask_id)[1] == was
 
 
 def test_a_card_whose_rows_ended_says_that_it_waits_for_the_day_signer(kit):
@@ -1337,8 +1358,14 @@ def test_a_card_whose_rows_ended_says_that_it_waits_for_the_day_signer(kit):
         return x["card_sha256"], "day-signer" in x["waits_for"], x["waits_line"] == "Waiting for the calendar check"
     was = kit.card(ask_id)[1]
     assert listed() == (was, False, False)
-    _later(kit, 180, signer=False)
+    _later(kit, 95, signer=False)
+    assert listed() == (was, False, False), "drafted again with no later statement"
+    _later(kit, 85, signer=False)
     assert listed() == (was, True, True)
+    marks = os.path.join(kit.dir, "marks", "day-signer")
+    os.rename(marks, marks + ".away")
+    assert listed() == (was, True, True), "its marks are gone too, and the line names another"
+    os.rename(marks + ".away", marks)
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
     assert out["results"][0]["state"] == "changed", out
     assert (kit.card(ask_id)[0]["body"], kit.card(ask_id)[0]["ready_reason"]) == (None, "stale")

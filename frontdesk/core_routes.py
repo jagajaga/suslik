@@ -716,7 +716,8 @@ def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list, now: int)
         needs.add("draft-check")
     old = card["ready_reason"] == "stale" or any(p["reason"] == "stale" for p in card["parts"]) or \
         (card["flag"] is not None and card["flag"]["obj"]["not_after"] <= now)
-    waits = (["day-signer"] if old and "day-signer" not in held_by else []) + [r for r in held_by if r in needs]
+    first = ["day-signer"] if old else []
+    waits = first + [r for r in held_by if r in needs and r not in first]
     return {"unset": [x["id"] for x in lacks], "waits_for": waits,
             "waits_line": lacks[0]["line"] if lacks else _waits_line(w, waits)}
 

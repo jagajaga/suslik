@@ -1136,8 +1136,12 @@ MUTANTS = [
     # cards that wait for his rows or his name, or whose flag statement ends (Desk.redraft_waiting)
     ("a waiting card is never drafted again", "core_sched.py", "    desk.redraft_waiting()\n", "", REVIEW,
      "waited_for or whose_days_have_no_row"),
-    ("a card he has begun to answer is drafted again", "core_desk.py",
-     " AND id NOT IN (SELECT ask FROM checks) \"", " \"", REVIEW, "waited_for_rows or statement_ends"),
+    ("a card he is writing on is drafted again", "core_desk.py", "if o is None or self._writing(r[\"id\"]) or",
+     "if o is None or", REVIEW, "text_that_comes"),
+    ("a card he once wrote on is never renewed", "core_desk.py", "ask=? AND at>?\", ask_id, self.clock() - WRITING_MS)",
+     "ask=? AND at>?\", ask_id, 0)", REVIEW, "statement_ends"),
+    ("a lost mark hides the day signer", "core_routes.py", "    first = [\"day-signer\"] if old else []\n",
+     "    first = [\"day-signer\"] if old and \"day-signer\" not in held_by else []\n", REVIEW, "rows_ended"),
     ("his name is no news to a waiting card", "core_desk.py", "            had = (named, *", "            had = (None, *",
      REVIEW, "waited_for_his_name"),
     ("a waiting card is tried on every tick", "core_desk.py", "self._waiting_tried.get(r[\"id\"]) == had or ", "", REVIEW,
@@ -1158,11 +1162,11 @@ MUTANTS = [
      'card["flag"]["obj"]["not_after"] <= self.clock() + RENEW_MS', "True", REVIEW, "statement_ends"),
     ("a card is renewed with nothing fresh to renew it from", "core_desk.py",
      '        return f is not None and f["obj"]["not_after"] > card["flag"]["obj"]["not_after"] and', "        return",
-     REVIEW, "statement_ends"),
+     REVIEW, "rows_ended"),
     ("a card keeps the draft of rows that ended", "core_decide.py",
      "            desk.draft_and_sign(ask_id)\n            return res(\"changed\", \"changed\")\n        b = desk.render_body(",
      "            return res(\"changed\", \"changed\")\n        b = desk.render_body(", REVIEW, "rows_ended"),
-    ("a card without fresh rows names no reader", "core_routes.py", '(["day-signer"] if old and', '(["day-signer"] if False and',
+    ("a card without fresh rows names no reader", "core_routes.py", '["day-signer"] if old else', '["day-signer"] if False else',
      REVIEW, "rows_ended"),
 ]
 

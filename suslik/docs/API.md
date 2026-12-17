@@ -1301,8 +1301,9 @@ them and sealed to the approver devices (purpose `digest`): desk-core relays the
 verifies the signature, opens the seal, and shows the words inside it. Their answers are signed changes
 (`calendar.seen`, `calendar.classify`, `trip.confirm`) posted to `POST /api/v1/circles/changes`; answering triggers a
 re-export, and affected cards are redrafted in place. An open card with no draft because his rows or his name were
-missing is redrafted within seconds of their coming, and one whose flag statement is about to end is redrafted over the
-newest rows; neither is pushed again. A decision signed over the card before answers `changed`, and the ask stays open.
+missing is redrafted within half a minute of their coming, and one whose flag statement is about to end is redrafted over
+the newest rows; neither is pushed again, and a card whose text went to the draft check in the last 30 minutes stays.
+A decision signed over the card before answers `changed`, and the ask stays open.
 `marks`: every reader's signed mark, for the head-behind alarm.
 `release_at` (phase 3): the digest's release moment (its time plus a fixed delay), when automatic answers
 go out. An answer he signs goes out at the sender's own time (`decided.slot_at`).
