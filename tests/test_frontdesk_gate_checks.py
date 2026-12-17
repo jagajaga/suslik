@@ -627,6 +627,60 @@ def test_an_undo_on_the_direct_path_alone_stops_every_decision_until_the_chain_h
     w.gate.accept_answer(w.answer(ask_id, ask))
 
 
+def _undo_at(w, ask_id, heads):
+    """An undo signed by a device that last saw the chains at `heads`."""
+    leaf = w.owner.change("release", "asks.undo", f"undo:{ask_id}", {"ask": ask_id})
+    return P.sign_envelope(w.owner.phone, w.owner.envelope("asks.undo", heads=heads), [leaf])
+
+
+def test_a_second_copy_of_an_undo_counts_only_until_the_chain_has_one_newer_than_the_head_it_was_signed_at(w):
+    auth, sess, ask_id, ask = _asked(w)
+    heads = dict(w.owner.state().heads)
+    first, second = _undo_at(w, ask_id, heads), _undo_at(w, ask_id, heads)
+    w.gate.narrow(first)
+    w.gate.narrow(second)                                          # desk-core takes the first and refuses this one
+    with pytest.raises(G.Refuse, match="undone"):
+        w.gate.accept_answer(w.answer(ask_id, ask))
+    CH.append(w.circles, first)
+    later = _undo_at(w, ask_id, dict(w.owner.state().heads))       # signed with the first in sight, and not in the chain
+    item = w.answer(ask_id, ask)
+    assert not w.gate.undone(item, w.gate.view())
+    w.gate.narrow(later)
+    assert w.gate.undone(item, w.gate.view())
+
+
+@pytest.mark.parametrize("head", ["ab" * 32, None], ids=["unknown", "not_kept"])
+def test_a_second_copy_signed_at_a_head_the_chain_does_not_have_counts_on(w, head):
+    auth, sess, ask_id, ask = _asked(w)
+    signed = _undo_at(w, ask_id, {**w.owner.state().heads, "release": "ab" * 32})
+    w.gate.narrow(signed)
+    w.gate.store.q("UPDATE narrow SET release=?", (head,))
+    CH.append(w.circles, _undo(w, ask_id))
+    with pytest.raises(G.Refuse, match="undone"):
+        w.gate.accept_answer(w.answer(ask_id, ask))
+
+
+def test_an_undo_takes_back_the_answer_held_here_for_good_whatever_head_it_was_signed_at(w):
+    """A device whose logs are behind: its undo names no answer, and its head is from before the first undo."""
+    auth, sess, ask_id, ask = _asked(w)
+    old = dict(w.owner.state().heads)
+    CH.append(w.circles, _undo(w, ask_id))
+    item = w.answer(ask_id, ask)
+    w.gate.accept_answer(item)
+    stale = _undo_at(w, ask_id, old)
+    w.gate.narrow(stale)
+    assert _queued(w, "undone") == [{"type": "undone", "ask": ask_id}]
+    with pytest.raises(G.Refuse, match="undone"):
+        w.gate.accept_answer(json.loads(json.dumps(item)))        # the same signed decision, sent again
+    again = G.Gate(w.gate.cfg, clock=w.clock, sender=w.gate.sender)
+    assert again.undone(item, again.view())
+    w.gate.accept_answer(w.answer(ask_id, ask))                    # another decision has another commitment
+    w.gate.narrow(stale)                                           # and only an undo's first arrival takes one back
+    again.narrow(stale)
+    assert len(_queued(w, "undone")) == 1
+    assert w.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 1
+
+
 def test_an_undone_ask_gets_no_automatic_answer_ever(w):
     """No one signs an automatic answer for its ask, so none can have the undo in sight."""
     item = {"type": "auto", "ask": "ak_1", "decision": w.answer("ak_1", ASK)["decision"]}

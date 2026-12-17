@@ -52,6 +52,7 @@ def test_an_undo_signed_in_a_batch_takes_nothing_back(w):
     item = w.answer("ak_1", {"text": "Are you free?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"})
     _batch(w, "release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
     assert not w.gate.undone(item, w.gate.view())
+    assert not w.gate.undone({"type": "auto", "ask": "ak_1"}, w.gate.view())        # which any undo of its ask stops
     assert CH.undo_seq(w.gate.view().state, "ak_1") == 0
 
 

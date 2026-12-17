@@ -398,7 +398,8 @@ CREATE TABLE IF NOT EXISTS ledger (ask TEXT PRIMARY KEY, person TEXT NOT NULL, a
   dates TEXT NOT NULL, released_days INTEGER NOT NULL, at REAL NOT NULL, receipt TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, sub TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS narrow (hash TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, page TEXT NOT NULL,
-  at REAL NOT NULL, ts INTEGER, effective INTEGER);
+  at REAL NOT NULL, ts INTEGER, effective INTEGER, release TEXT);
+CREATE TABLE IF NOT EXISTS taken (ask TEXT NOT NULL, c TEXT NOT NULL, PRIMARY KEY (ask, c));
 CREATE TABLE IF NOT EXISTS nonces (cred TEXT PRIMARY KEY, asker TEXT NOT NULL, page TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (k TEXT PRIMARY KEY, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS moments (at INTEGER PRIMARY KEY);
@@ -419,6 +420,9 @@ class Store:
         # a store from before the approver rules: every approver revoke it kept took effect at once, as then
         if "effective" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
             self.db.execute("ALTER TABLE narrow ADD COLUMN effective INTEGER")
+        # a store from before the undos kept the release head they were signed at: theirs is unknown, so they count on
+        if "release" not in {r[1] for r in self.db.execute("PRAGMA table_info(narrow)")}:
+            self.db.execute("ALTER TABLE narrow ADD COLUMN release TEXT")
         # a store from before the sign count: each credential's starts at 0, as a new one's does
         if "sign_count" not in {r[1] for r in self.db.execute("PRAGMA table_info(creds)")}:
             self.db.execute("ALTER TABLE creds ADD COLUMN sign_count INTEGER NOT NULL DEFAULT 0")
@@ -1006,12 +1010,12 @@ class Gate:
                     raise Refuse(e.code) from e
                 if not rule["at_once"]:
                     effective = rule["effective_ms"]
-            h = P.leaf_hash(leaf).hex()
-            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective) VALUES(?,?,?,?,?,?,?)",
-                         (h, leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
-                          signed["env"]["ts"], effective))
+            row = (P.leaf_hash(leaf).hex(), leaf["op"], json.dumps(leaf["body"]), json.dumps(page), self.clock(),
+                   signed["env"]["ts"], effective, signed["env"]["heads"]["release"])
             if leaf["op"] == "asks.undo" and isinstance(leaf["body"].get("ask"), str):
-                self._undo(leaf["body"]["ask"])
+                self._undo(leaf["body"]["ask"], row)
+            else:
+                self._keep(row)
             n += 1
         if n:
             v = self.view()
@@ -1021,42 +1025,70 @@ class Gate:
             self.enqueue("narrow", {"type": "narrow", "signed": signed})
         return n
 
-    def _undo(self, ask_id: str) -> None:
-        """An answer that has not left (`pending`: no page shows it, also when its slot has come and its check has
+    def _keep(self, row: tuple) -> bool:
+        """Keep a narrowing, once however often it is posted; whether it is new here."""
+        with self.store.tx():
+            new = self.store.one("SELECT 1 FROM narrow WHERE hash=?", row[:1]) is None
+            self.store.q("INSERT OR IGNORE INTO narrow(hash, op, body, page, at, ts, effective, release) "
+                         "VALUES(?,?,?,?,?,?,?,?)", row)
+        return new
+
+    def _undo(self, ask_id: str, kept: tuple) -> None:
+        """Keep an undo, and take back what it stops. An answer that has not left (`pending`: no page shows it, also when its slot has come and its check has
         not) never does: it is taken back as a refusal at the slot would be (its answer, its ledger row and the
         senders' record of it), and desk-core is told, or neither. Under the slot's lock, so an answer is either
-        released or taken back, and desk-core hears exactly one of the two. One the owner signed after this undo, which
-        came again or late, stays. Nothing pending: the answer has gone (`sent` says so), or is still to be fetched
-        and refused."""
+        released or taken back, and desk-core hears exactly one of the two. Nothing pending: the answer has gone (`sent`
+        says so), or is still to be fetched and refused.
+
+        An undo names the ask, not the answer, and a device whose logs are behind signs it at an old head. So when it
+        first arrives it takes back the answer held here whatever that head says, unless the chain has this very undo
+        and the answer was signed with it in sight (a late copy). What was taken back never leaves again: it is kept
+        by its commitment, in the same transaction, so a crash in between leaves the undo to come again as new."""
         v = self.view()
         with self._slot_lock, self.store.tx():
+            new = self._keep(kept)
             row = self.store.one("SELECT item, ctx FROM pending WHERE ask=?", (ask_id,))
-            if row is None or not self.undone(json.loads(row[0]), v):
+            if row is None:
                 return
+            item = json.loads(row[0])
+            if not self.undone(item, v) and not (new and kept[0] not in self._undos_in_chain(ask_id, v)):
+                return
+            c = P.item_commitment(item)
             self._take_back(ask_id, json.loads(row[1]))
-            self.enqueue("undone", {"type": "undone", "ask": ask_id, "C": P.item_commitment(json.loads(row[0]))})
+            self.store.q("INSERT OR IGNORE INTO taken(ask, c) VALUES(?,?)", (ask_id, c))
+            self.enqueue("undone", {"type": "undone", "ask": ask_id, "C": c})
+
+    @staticmethod
+    def _undos_in_chain(ask_id: str, v: View) -> set:
+        return {P.leaf_hash(r.leaf).hex() for r in v.state.records["release"]
+                if r.op == "asks.undo" and not r.in_batch and r.body.get("ask") == ask_id}
 
     def undone(self, item: dict, v: View) -> bool:
         """Whether the owner took this item's ask back (PROTOCOL.md §4). An automatic answer, which no one signs per
-        ask: for good. A decision: unless he signed it with the newest undo in sight, by its release head's place in
-        the chain. An undo so far only on the direct path has no place yet, and stops every decision until the chain
-        has it."""
+        ask: for good. A decision: if it was taken back here once, or unless he signed it with the newest undo in
+        sight, by its release head's place in the chain. An undo so far only on the direct path has no place yet, and
+        stops every decision until the chain has it, or a newer undo of the ask than the release head it was signed
+        at: then it is a second copy desk-core refused (two taps, two devices), and that newer one counts. A head the
+        chain does not have tells nothing, and the copy counts on."""
         ask_id = item.get("ask")
-        direct = {n["hash"] for n in self.narrowings("asks.undo") if n["body"].get("ask") == ask_id}
-        in_chain = {P.leaf_hash(r.leaf).hex() for r in v.state.records["release"]
-                    if r.op == "asks.undo" and not r.in_batch and r.body.get("ask") == ask_id}
-        if not direct | in_chain:
+        if self.store.one("SELECT 1 FROM taken WHERE ask=? AND c=?", (ask_id, P.item_commitment(item))) is not None:
+            return True
+        direct = [n for n in self.narrowings("asks.undo") if n["body"].get("ask") == ask_id]
+        in_chain = self._undos_in_chain(ask_id, v)
+        if not direct and not in_chain:
             return False
+        newest, at = CH.undo_seq(v.state, ask_id), v.state.positions["release"]
+        waiting = any(n["hash"] not in in_chain and at.get(n["release"], newest) >= newest for n in direct)
         env = (item.get("decision") or {}).get("env") if item.get("type") == "answer" else None
-        return bool(direct - in_chain) or not isinstance(env, dict) or \
-            not CH.decided_after_undo(v.state, env, ask_id)
+        return waiting or not isinstance(env, dict) or not CH.decided_after_undo(v.state, env, ask_id)
 
     def narrowings(self, op: str | None = None) -> list[dict]:
         lifted = self.view().lifted
-        rows = self.store.q("SELECT hash, op, body, page, ts, at, effective FROM narrow"
+        rows = self.store.q("SELECT hash, op, body, page, ts, at, effective, release FROM narrow"
                             + (" WHERE op=?" if op else ""), (op,) if op else ())
         return [{"hash": h, "op": o, "body": json.loads(b), "heads_approvers": json.loads(p).get("heads_approvers"),
-                 "ts": ts, "at": at, "effective": e} for h, o, b, p, ts, at, e in rows if h not in lifted]
+                 "ts": ts, "at": at, "effective": e, "release": r}
+                for h, o, b, p, ts, at, e, r in rows if h not in lifted]
 
     def narrow_revoked_keys(self) -> set:
         """Approver keys revoked at once on the narrowing path."""

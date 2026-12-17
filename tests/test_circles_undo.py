@@ -311,6 +311,131 @@ def test_the_undo_s_own_response_names_the_heads_to_decide_at(front):
     leaves_once(front, ask_id)
 
 
+def refused_by_core(front, ask_id, signed) -> None:
+    s, out = to_core(front, ask_id, signed)
+    assert (s, out["code"]) == (409, "stale"), out
+
+
+def test_an_undo_tapped_on_two_devices_lets_his_next_answer_leave(front):
+    """Both signed at one version and both posted on the direct path; desk-core can take only one."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    first, second = sign_undo(front, ask_id), sign_undo(front, ask_id)
+    to_gate(front, first)
+    to_gate(front, second)
+    s, out = to_core(front, ask_id, first)
+    assert s == 200, out
+    refused_by_core(front, ask_id, second)
+    front.gate_round()
+    front.gate_round()
+    assert shown(front, ask_id)["state"] == "undone"
+    decide(front, ask_id)
+    leaves_once(front, ask_id)
+
+
+def test_an_undo_refused_as_stale_and_signed_again_lets_his_next_answer_leave(front):
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    stale = sign_undo(front, ask_id)
+    taken_back(front, ask_id)                                                # the other device was faster
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    refused_by_core(front, ask_id, stale)
+    again = sign_undo(front, ask_id)                                         # his app replayed the logs
+    for signed in (stale, again):
+        to_gate(front, signed)
+    s, out = to_core(front, ask_id, again)
+    assert s == 200, out
+    front.gate_round()
+    front.gate_round()
+    assert shown(front, ask_id)["state"] == "undone"
+    decide(front, ask_id)
+    leaves_once(front, ask_id)
+
+
+def restarted(front) -> None:
+    """desk-gate's process ends and starts again on the same queue."""
+    import random
+
+    import gate as G
+    old = front.gate
+    front.gate = G.Gate(old.cfg, clock=old.clock, core=old.core, rand=random.Random(8))
+
+
+def test_an_undo_from_a_device_with_old_logs_takes_back_the_newer_answer_desk_gate_holds(front):
+    """D1, an undo, D2, and an undo whose signature still names a head from before the first. It is in no chain and
+    older than the undo there, yet D2 is what the owner wants back: it never leaves, also when desk-core sends the same
+    signed decision again and after a restart. His next decision does."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    behind = sign_undo(front, ask_id)
+    taken_back(front, ask_id)
+    decide(front, ask_id)
+    item = queued_item(front, ask_id)
+    fetched(front, ask_id)
+    front.gate.push_inbound()
+    to_gate(front, behind)
+    refused_by_core(front, ask_id, behind)
+    front.gate.push_inbound()
+    assert shown(front, ask_id)["state"] == "undone"                         # what he reads, on every device
+    import gate as G
+    for gate in ("running", "restarted"):
+        if gate == "restarted":
+            restarted(front)
+        with pytest.raises(G.Refuse, match="undone"):
+            front.gate.accept_answer(json.loads(json.dumps(item)))
+    far_past_any_slot(front)
+    assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    front.gate.narrow(behind)                                                # the app's retry of what was taken: no news
+    row = front.gate.store.one("SELECT deliver_at FROM asks WHERE id=?", (ask_id,))
+    front.at(int(row[0] * 1000) + 1000)
+    front.gate.tick()
+    assert front.gate.store.one("SELECT COUNT(*) FROM ledger WHERE ask=?", (ask_id,))[0] == 1
+    front.gate.push_inbound()
+    assert shown(front, ask_id)["state"] == "sent"
+
+
+def test_a_late_copy_of_the_undo_the_chain_has_leaves_the_next_answer_alone(front):
+    """The asker host could not be reached when he tapped: the direct post comes once he has decided again."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    signed = sign_undo(front, ask_id)
+    s, out = to_core(front, ask_id, signed)
+    assert s == 200, out
+    front.gate_round()
+    front.gate_round()
+    assert shown(front, ask_id)["state"] == "undone"
+    front.gate.store.q("DELETE FROM narrow")                                 # as if desk-core's copy had not come either
+    decide(front, ask_id)
+    at = fetched(front, ask_id)
+    to_gate(front, signed)
+    pass_the_slot(front, at)
+    assert answered(front, ask_id)
+
+
+def test_a_late_second_copy_takes_the_next_answer_back_and_he_can_decide_again(front):
+    """desk-gate cannot tell it from an undo of the newer answer, so it holds that one back and says so."""
+    ask_id = asked(front)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    second = sign_undo(front, ask_id)
+    taken_back(front, ask_id)
+    refused_by_core(front, ask_id, second)
+    decide(front, ask_id)
+    fetched(front, ask_id)
+    to_gate(front, second)
+    front.gate.push_inbound()
+    assert shown(front, ask_id)["state"] == "undone"
+    decide(front, ask_id)
+    leaves_once(front, ask_id)
+
+
 def test_two_undos_and_the_newest_counts(front):
     ask_id = asked(front)
     decide(front, ask_id)

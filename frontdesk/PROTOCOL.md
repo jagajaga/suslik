@@ -834,7 +834,16 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     An `asks.undo` of an answer that has not left yet takes it back as a refusal at the slot does: its stored answer,
     its ledger row, the senders' record of it and the `undone` notice to desk-core (below), in one transaction. An
     undo that came only on this path has no place in the chain yet: it stops every decision for its ask until the same
-    signed record is in `release`, and then §4's order applies. The senders' ledger is read, checked against
+    signed record is in `release`, and then §4's order applies. One desk-core refused never gets there (a second tap,
+    a second device, an undo signed again after 409 `stale`). It stops counting once `release` has an undo of the same
+    ask at a later position than the `env.heads.release` it was signed at, and that newer one counts; while the chain
+    does not have that head, it counts on.
+    An undo names the ask, not the answer. So the first time desk-gate gets one, it takes back the answer it holds
+    for that ask, whatever head the undo was signed at (a device whose logs are behind undoes the newest answer all
+    the same), except when `release` has this very undo and the decision was signed at or after its position: that is
+    a late copy of one the owner had in sight. What an undo took back is kept by its commitment `C` and refused as
+    `undone` for good, also when desk-core sends the same signed decision again; a new decision has another `C`. An
+    undo posted again takes nothing back. The senders' ledger is read, checked against
     and written back as one step at a fetch, so a take-back running beside it is never lost; a count one answer
     started (a person's receipts) keeps what later answers added.
   - `POST /v1/nonce {signed}` takes `asker.nonce` leaves the same way, and sends the "code ready" notice to that
