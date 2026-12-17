@@ -1258,8 +1258,9 @@ CardItem = {
   "refusal": null | {"text", "preview"},
   "partial": null | {"parts": [{"n": 0}], "text", "preview"},
   "learned": null | Learned,
+  "unset": ["owner_name"], "waits_for": ["day-signer"], "waits_line": null | "<one sentence>",   // what holds its draft up
   "names": {"person": "<hint>", "circle": "<hint>" | null},
-  "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",
+  "decided": null | {"state": "queued" | "undoing" | "sent" | "undone" | "refused" | "suspended",    // null: it is open
              "slot_at": 1795620000000 | null,         // the sender's own time; null until it has told it
              "line": "<one sentence>",
              "waits_for"?: ["day-signer"]} }          // only while a queued answer waits for these components to take
@@ -1301,6 +1302,12 @@ and answers `409 {code: "no_peers"}` when that module is not running. Undo is re
   drafted parts alone; the app signs it as a template decision with the sender leaf's `parts` = `partial.parts`.
 - **Part numbers.** `parts[].n` is the part's index in the parse's `asks` (from 0), as Adjust names them.
 - **`receipt`**: desk-gate's signed receipt for this person, if any: the app's "not the first answered ask" (§15.2).
+- **The open list** (`state=open`) holds the open asks, and the answers the owner has sent that have not gone yet, with
+  their card and `decided` (`queued`, `undoing`, `suspended`): that is where "Will send at" and Undo belong. One leaves
+  it when desk-gate says that it has gone. Such an entry never counts as a waiting ask: not in the digest's counts, not
+  in `collapsed`, and an app's own count takes only entries with `decided: null`. An ask that came back (an undo, a
+  refusal) is open like any other: `decided` is null. Automatic answers on their way are in the digest's `summary`
+  instead. `updated` is the server's time of this answer in whole seconds, not of the last change.
 - **`state`**: `open`, `sent`, `closed`, `changed` ("This ask changed": the rows, recipients or the person's state
   changed between signing and sending; decide again).
 - **`learned`** (phase 3, "Rules learned from approvals"): see below.
