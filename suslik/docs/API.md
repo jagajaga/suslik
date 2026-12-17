@@ -487,6 +487,11 @@ start, then while the apps ask for them) and answers at once with its last build
 its `builtAt` is the answer's age. Every answer carries `cachedAt` (ISO: when it was built, never later than now) and
 `stale` (older than the view's life above: an app shows it and says it is updating). Errors are `{ error, … }`: 400 bad parameter, 404 unknown person, 409 ambiguous
 name (`candidates: [{id, name, hint}]`), 502 graph query failed, 503 graph unreachable.
+On a read-only copy of the graph (the experimental instance: a pass deletes his sealed items from it) graph-tools
+refuses until that pass has run: `503 { error, not_ready: "copy" }`, passed on as it is, and every cached view is
+dropped (memory and file). Each of the copy's answers names the pass it was built after (`copyPass`); an answer from a
+new pass drops those of the others. With `GRAPH_READ_ONLY_COPY=1` the gateway caches nothing at all (no file, no
+`stale` answer, every request asks graph-tools) and refuses an answer without `copyPass` the same way.
 
 | Endpoint | Parameters | Answer |
 |---|---|---|
@@ -1556,6 +1561,41 @@ suggested widenings (`learned` on a card). They may pre-fill and pre-tick a draf
 they never send: only a signed `auto_switch` lets the senders release without a decision. The digest carries the daily
 `summary` of what went automatically.
 
+### Connected Susliks (phase 4)
+
+Settings ▸ Connected Susliks pairs this Suslik with another owner's (the circles design, §10.4, §14.1, §15). The
+gateway passes these routes to desk-core's peers module literally, as above; desk-core talks to federation. A server
+without federation answers **404** on every route here and the apps show no entry; federation down is `502`/`503`.
+Every write carries `signed`, the owner's envelope (`{env, leaves, sig, content?}`) over the ops named.
+
+```json
+POST   /api/v1/peers/invites            signed: peer.invite → {"code", "payload": {v, endpoint, group, token, fp, suite},
+                                         "expires": <epoch s>}
+POST   /api/v1/peers/accept             signed: peer.accept + asker.peer [+ person.name], "code" → {peer, group,
+                                         "verified": false}
+GET    /api/v1/peers                    → {"self": {fp, endpoint}, "peers": [{fp, endpoint, verified, blocked,
+                                         paired_at, group, hub, state, person, asker}]}
+GET    /api/v1/peers/:fp/safety         → {"self": {fp, root}, "peer": {fp, root}, "version": 1, verified, groups}
+POST   /api/v1/peers/:fp/verify         signed: peer.verify → {peer, "verified": true}
+POST   /api/v1/peers/:fp/bind           signed: asker.peer [+ person.name] → {peer, person}
+DELETE /api/v1/peers/:fp                signed: peer.remove + asker.revoke → {"removed": true, …} (202: federation was down;
+                                         the binding is gone anyway)
+POST   /api/v1/peers/:fp/asks           signed: peer.ask, "text" (≤ 1000 characters), "owner_only", "lang"?, "now"? →
+                                         {id, send_at, "state": "queued"}
+GET    /api/v1/asks/outgoing            → {"asks": [{id, peer, person, sent_at, send_at, state, answered_at, text, lang,
+                                         answer}]}
+GET    /api/v1/peers/cards              → {"cards": [{id, kind, group, peer, at, data}]}
+POST   /api/v1/peers/cards/:id/dismiss  {} → {}
+POST   /api/v1/peers/rejoin             signed: peer.rejoin: after a restore, rejoin one quarantined group
+POST   /api/v1/peers/rejoin/accept      signed: peer.add: the hub's owner takes a restored Suslik back
+POST   /api/v1/peers/revocation         signed: peer.revocation {agree_pub} → {wrapped, fp}: the pre-signed
+                                         revocation (§10.7), wrapped to the device's key-agreement key
+```
+
+`groups` in the safety answer is for tests: the app works the safety number out itself. A card's `kind` is `paired`,
+`rejoin`, `restored`, `quarantined`, `removed`, `epoch_mismatch`, `endpoint.moved` or `keypackage.request`; show an
+unknown kind generically.
+
 ### Push and the inbox
 
 New digests and urgent asks reach the owner as inbox items of kind `asks` (no question text; their own limit, outside
@@ -1570,6 +1610,10 @@ The app also posts narrowings straight to desk-gate on the asker host, bypassing
 `POST https://<asker host>/v1/narrow` with the same signed envelope (`asker.revoke`, `approver.revoke`,
 `auto_switch.set` with `on: false`, `stop.all`, `heads.min`, `asks.undo`). Recorded in `suslik/features.yml` as
 `direct` calls.
+
+If the server is taken over, the app posts the stored pre-signed revocation, unchanged, straight to each connected
+Suslik: `POST <peer endpoint>/notice` (`direct: "POST federation:/notice"`). Peers answer `202`, or the same `404` for
+anything they refuse.
 
 ## Secrets (Settings → Secrets)
 
