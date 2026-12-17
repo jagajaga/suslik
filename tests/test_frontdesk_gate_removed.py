@@ -251,6 +251,15 @@ def test_a_removal_at_a_head_this_chain_does_not_have_holds(w):
     assert w.waits()
 
 
+def test_such_a_removal_holds_also_when_its_device_signed_nothing_here(w):
+    """What this chain lacks may be the very record by which the removed device let another one in."""
+    quiet = w.device()
+    leaf = w.owner.change("approvers", "approver.revoke", "approver:quiet", {"key": _kid(quiet)})
+    heads = {**w.owner.state().heads, "askers": "0" * 64}
+    w.gate.narrow(P.sign_envelope(w.tablet, w.owner.envelope("approver.revoke", key=w.tablet, heads=heads), [leaf]))
+    assert w.waits()
+
+
 def test_an_invite_of_the_removed_device_opens_nothing_while_it_holds(w):
     """Nor does a device that came in by it before the removal reached desk-gate. Nothing of it is voided."""
     removal = w.removal()

@@ -90,7 +90,8 @@ def test_a_crash_after_the_store_never_fetches_the_answer_again(tmp_path, monkey
         w.gate.poll_outbound(wait_s=0)
     except Crash:
         pass
-    _restart(w).poll_outbound(wait_s=0)                    # a second fetch would be refused as "answered"
+    assert w.gate.store.kv("outbound_cursor") == "1", "acknowledged with the answer, in one transaction"
+    _restart(w).poll_outbound(wait_s=0)
     _stored_once(w, ask_id)
 
 
