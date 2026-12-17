@@ -1215,6 +1215,23 @@ def test_federation_runs_its_three_parts_through_scripts_dev_capped_and_cleans_u
     assert '--name "$name"' in kat and 'name="federation-kat-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}"' in kat
 
 
+def test_the_two_susliks_run_on_images_a_registry_has(monkeypatch):
+    """The e2e pulls Caddy and Python. A service the stack builds itself has a name only that machine knows
+    (public-edge, since it carries the rate limiter): the test starts from the same stock Caddy, by digest."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    path = os.path.join(ROOT, "tests", "federation-e2e", "run.py")
+    spec = importlib.util.spec_from_file_location("federation_e2e_run", path)
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    caddy, py = run.pinned_images()
+    assert re.fullmatch(r"caddy:[0-9.]+@sha256:[0-9a-f]{64}", caddy) and re.fullmatch(r"python:3\.12[^@]*@sha256:[0-9a-f]{64}", py)
+    with open(os.path.join(ROOT, "stack", "public-edge", "Dockerfile"), encoding="utf-8") as f:
+        assert [line.split()[1] for line in f if line.startswith("FROM ")][-1] == caddy
+    for ref in ("mybot/public-edge:latest", "caddy:2", "", None, caddy[:-1]):
+        with pytest.raises(SystemExit, match="not an image pinned by digest"):
+            run.pinned(ref, "a test")
+
+
 # Artifact names are one namespace per run, and a run of test.yml holds every workflow it calls (setup.yml uploads its
 # own `gate`; release-draft.yml, called by the upstream job, once uploaded one of the same name and would have failed).
 def test_no_two_jobs_of_one_run_upload_an_artifact_of_the_same_name():
