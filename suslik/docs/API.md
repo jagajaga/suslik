@@ -1565,7 +1565,9 @@ they never send: only a signed `auto_switch` lets the senders release without a 
 Settings ▸ Connected Susliks pairs this Suslik with another owner's (the circles design, §10.4, §14.1, §15). The
 gateway passes these routes to desk-core's peers module literally, as above; desk-core talks to federation. A server
 without federation answers **404** on every route here and the apps show no entry; federation down is `502`/`503`.
-Every write carries `signed`, the owner's envelope (`{env, leaves, sig, content?}`) over the ops named.
+Every write carries `signed`, the owner's envelope (`{env, leaves, sig, content?}`) over the ops named. Times of asks and
+answers (`sent_at`, `send_at`, `answered_at`) are epoch **ms**, like every time of the front desk; an invite's `expires`, a
+peer's `paired_at` and a card's `at` are epoch **seconds**, as federation gives them.
 
 ```json
 POST   /api/v1/peers/invites            signed: peer.invite → {"code", "payload": {v, endpoint, group, token, fp, suite},
@@ -1573,17 +1575,17 @@ POST   /api/v1/peers/invites            signed: peer.invite → {"code", "payloa
 POST   /api/v1/peers/accept             signed: peer.accept + asker.peer [+ person.name], "code" → {peer, group,
                                          "verified": false}
 GET    /api/v1/peers                    → {"self": {fp, endpoint}, "peers": [{fp, endpoint, verified, blocked,
-                                         paired_at, group, hub, state, person, asker}]}
+                                         "paired_at": <epoch s>, group, hub, state, person, asker}]}
 GET    /api/v1/peers/:fp/safety         → {"self": {fp, root}, "peer": {fp, root}, "version": 1, verified, groups}
 POST   /api/v1/peers/:fp/verify         signed: peer.verify → {peer, "verified": true}
 POST   /api/v1/peers/:fp/bind           signed: asker.peer [+ person.name] → {peer, person}
 DELETE /api/v1/peers/:fp                signed: peer.remove + asker.revoke → {"removed": true, …} (202: federation was down;
                                          the binding is gone anyway)
 POST   /api/v1/peers/:fp/asks           signed: peer.ask, "text" (≤ 1000 characters), "owner_only", "lang"?, "now"? →
-                                         {id, send_at, "state": "queued"}
-GET    /api/v1/asks/outgoing            → {"asks": [{id, peer, person, sent_at, send_at, state, answered_at, text, lang,
-                                         answer}]}
-GET    /api/v1/peers/cards              → {"cards": [{id, kind, group, peer, at, data}]}
+                                         {id, "send_at": <epoch ms>, "state": "queued"}
+GET    /api/v1/asks/outgoing            → {"asks": [{id, peer, person, "sent_at": <epoch ms>, "send_at": <epoch ms>, state,
+                                         "answered_at": <epoch ms> | null, text, lang, answer}]}
+GET    /api/v1/peers/cards              → {"cards": [{id, kind, group, peer, "at": <epoch s>, data}]}
 POST   /api/v1/peers/cards/:id/dismiss  {} → {}
 POST   /api/v1/peers/rejoin             signed: peer.rejoin: after a restore, rejoin one quarantined group
 POST   /api/v1/peers/rejoin/accept      signed: peer.add: the hub's owner takes a restored Suslik back
