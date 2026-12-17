@@ -370,7 +370,7 @@ def test_an_owner_body_needs_a_signed_check_and_its_verdict(kit):
     # without a verdict the owner body is refused
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id, kind="owner", body_text=canon, extra={"body": {"text": canon}}))
     assert out["results"][0]["code"] == "no_check"
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "held", "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "held", "detail": "", "at": kit.clock()}
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{ask_id}.json"), json.dumps(
         compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     s, out = kit.call("GET", f"/v1/asks/{ask_id}/check")

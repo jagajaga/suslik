@@ -3,7 +3,8 @@
 # The release path's scheduled jobs (docs/CIRCLES.md §7.4, §13 "Jobs"). Only where circles is on (SUSLIK_CIRCLES_DIR).
 #   scripts/circles-jobs.sh dirty     every minute (`desk-dirty`): desk-export when desk-core's published heads moved
 #                                     past its mark or its last run is 15 minutes old, and draft-check when a signed
-#                                     text waits in check-in/. Reads no log itself.
+#                                     text waits in check-in/ with no verdict, or an earlier request's. Reads no log
+#                                     itself.
 #   scripts/circles-jobs.sh horizon   hourly (`calendar-horizon`): the raw calendar fetch into calendar/ (it only
 #                                     fetches, never parses the logs).
 # The jobs run as one-off containers (profile jobs; frontdesk/COMPOSE-NOTES.md). One at a time. Log:
@@ -26,7 +27,8 @@ case "${1:-}" in
     python3 frontdesk/dirty.py "$C" desk-export "$heads" 900 && job desk-export
     for f in "$C"/check-in/*.json; do
       [ -e "$f" ] || break
-      [ -e "$C/check-out/$(basename "$f")" ] || { job draft-check; break; }
+      out="$C/check-out/$(basename "$f")"          # draft-check gives a verdict its request's mtime
+      if [ "$f" -nt "$out" ] || [ "$f" -ot "$out" ]; then job draft-check; break; fi
     done ;;
   horizon)
     timeout 900 python3 scripts/calendar-export.py --horizon 366 --out "$C/calendar" >>"$LOG" 2>&1 </dev/null \

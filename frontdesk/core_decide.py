@@ -647,12 +647,13 @@ def check_post(desk: Desk, ask_id: str, signed: dict, text, lang) -> dict:
                         body=body, body_sha256=sha)
     desk._replay_check(signed["env"], desk.clock() + NONCE_KEEP_MS)
     was = desk.db.one("SELECT verdict FROM checks WHERE ask=?", ask_id)
+    now = desk.clock()
     rec = {"signed": _strip(signed), "text": body, "lang": lang if isinstance(lang, str) else r["lang"],
-           "owner_lang": v.owner_lang, "asker_lang": r["lang"], "ask": ask_id}
+           "owner_lang": v.owner_lang, "asker_lang": r["lang"], "ask": ask_id, "at": now}
     CH.write_atomic(os.path.join(desk.dir, "check-in", f"{ask_id}.json"), json.dumps(rec, ensure_ascii=False).encode(),
                     mode=0o600)
     desk.db.x("INSERT OR REPLACE INTO checks(ask, body_sha256, signed, verdict, state, at) VALUES(?,?,?,?,?,?)",
-              ask_id, sha, json.dumps(_strip(signed)), None, "checking", desk.clock())
+              ask_id, sha, json.dumps(_strip(signed)), None, "checking", now)
     if was and was["verdict"] and json.loads(was["verdict"])["obj"].get("class") == "held":
         desk.redraft(person=r["person"])                  # a new text replaces the held one: no longer check_held
     return {"state": "checking", "body": body, "body_sha256": sha}
@@ -670,16 +671,21 @@ def check_get(desk: Desk, ask_id: str) -> dict:
 
 
 def _collect_verdict(desk: Desk, ask_id: str, c) -> None:
+    """draft-check's verdict on this request, once it is there. An ask has one verdict file, so one that answers an
+    earlier request (another text, or a time before this one) is not this one's: the check goes on waiting."""
     p = os.path.join(desk.dir, "check-out", f"{ask_id}.json")
     try:
         with open(p, encoding="utf-8") as f:
             v = json.load(f)
     except (OSError, ValueError):
         return
+    obj = v.get("obj") if isinstance(v, dict) else None
+    if not isinstance(obj, dict) or obj.get("body_sha256") != c["body_sha256"] \
+            or not isinstance(obj.get("at"), int) or obj["at"] < c["at"]:
+        return
     pub = desk.state().components.get("draft-check")
-    ok = isinstance(v, dict) and pub and v.get("by") == "draft-check" and \
-        P.component_verify(pub, "draft-check", "verdict", v.get("obj"), v.get("sig", "")) and \
-        v["obj"].get("body_sha256") == c["body_sha256"]
+    ok = pub and v.get("by") == "draft-check" and \
+        P.component_verify(pub, "draft-check", "verdict", obj, v.get("sig", ""))
     state = ("done" if v["obj"].get("class") in ("proceed", "held") else "failed") if ok else "failed"
     desk.db.x("UPDATE checks SET verdict=?, state=? WHERE ask=?", json.dumps(v) if ok else None, state, ask_id)
     if ok and v["obj"].get("class") == "held":            # the card reads check_held until he confirms it again
@@ -690,7 +696,7 @@ def _collect_verdict(desk: Desk, ask_id: str, c) -> None:
         pass
     r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)
     # every finished check is pushed, held or not, so the push itself says nothing (§8.1)
-    desk.event("check", f"check:{ask_id}:{c['body_sha256'][:16]}", through_quiet=False)
+    desk.event("check", f"check:{ask_id}:{c['body_sha256'][:16]}:{c['at']}", through_quiet=False)
     if r:
         desk.audit.append("draft.made", r["person"], ask_id, None, now_ms=desk.clock())
 

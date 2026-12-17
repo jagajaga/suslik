@@ -977,7 +977,10 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
     owner typed for "What would Dana get for…?". desk-llm-proxy accepts it in place of an asker assertion; nothing
     else accepts op `preview`.
   - op `draft.check`: `sha256` is the `body_sha256` (§10) of an owner-written body in canonical form. draft-check accepts only texts signed
-    this way (`check-in/<ask>.json`: `{signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang}`).
+    this way (`check-in/<ask>.json`: `{signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang, ask, at}`, `at` being the ms
+    desk-core wrote it). `check-out/<ask>.json` is the ask's one verdict file. It answers a request only when its
+    `body_sha256` is the request's and its `at` is not before the request's: draft-check checks anything else afresh
+    (an edited text, or the same one asked for again after `failed`), and desk-core waits for that verdict.
 - **The invite link** is `https://<asker host>/#i=<asker id>&t=<token>&f=<fingerprint>`: the 128-bit invite token
   (base64url), and the genesis fingerprint (hex). `asker.invite` binds only `token_sha256` = hex(H(token bytes)), so
   no server ever holds the token.

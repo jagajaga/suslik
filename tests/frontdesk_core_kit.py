@@ -4,6 +4,7 @@ a stand-in parser signed with desk-llm-proxy's key, a stand-in template renderer
 release store written as the day signer would. Invented names, ids and keys only."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -15,6 +16,7 @@ import chains as CH
 import compkey
 import core_routes as R
 import daysign as DS
+import draftcheck as DC
 import export as EX
 import proto as P
 import reader as RD
@@ -134,6 +136,35 @@ class Kit:
         if content:
             s["content"] = content
         return s
+
+    # -- an owner-written body, through the real draft-check
+    def draft_check_ready(self):
+        """draft-check's first start (its marks are missing, so it refuses), then the owner's heads.accept after it."""
+        _write_key(self.dir, "draft-check", self.owner.comp_keys["draft-check"])
+        with contextlib.suppress(RD.NotReady):
+            self.draft_check()
+        self.clock.t += 1
+        st = self.owner.state()
+        s, out = self.call("POST", "/v1/circles/changes", self.signed([
+            ("release", "heads.accept", "heads.accept",
+             {"heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}})], ts=self.clock()))
+        assert s == 200, out
+
+    def draft_check(self, driver=_NoGraph):
+        """One run of the real draft-check job over an empty graph and vault; `driver=None`: the graph is down."""
+        vault = os.path.join(os.path.dirname(self.dir), "vault")
+        os.makedirs(vault, exist_ok=True)
+        return DC.run(self.dir, driver() if driver else None, vault, self.clock())
+
+    def ask_check(self, ask, text):
+        s, out = self.call("POST", f"/v1/asks/{ask}/check",
+                           {**self.text_signed("draft.check", P.dhash({"text": text})), "text": text})
+        assert s == 200 and out["state"] == "checking", out
+
+    def check_state(self, ask):
+        s, out = self.call("GET", f"/v1/asks/{ask}/check")
+        assert s == 200, out
+        return out["state"], ((out["verdict"] or {}).get("obj") or {}).get("class")
 
     def text_signed(self, op, sha, key=None):
         leaf = {"t": "text", "salt": P.salt(), "sha256": sha}

@@ -130,7 +130,7 @@ def test_a_peer_ask_becomes_a_group_card_with_no_draft_until_verified(kit):
 
 def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then.", members=None):
     bsha = P.dhash({"text": text})
-    verdict = {"v": 1, "k": "verdict", "body_sha256": bsha, "class": "proceed", "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": bsha, "class": "proceed", "detail": "", "at": kit.clock()}
     s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", bsha), "text": text})
     assert s == 200, out
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{ask_id}.json"), json.dumps(
