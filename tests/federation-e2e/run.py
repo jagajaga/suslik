@@ -16,7 +16,9 @@ interfaces only:
   5. alex's owner answers (an owner decision plus draft-check's verdict) and dana receives the answer;
   6. dana's federation restarts: it commits an Update before it sends again, and a second ask still arrives;
   7. every answer Caddy gave on the public side is a multiple of 8192 bytes, and each federation's way out
-     went through the proxy.
+     went through the proxy;
+  8. alex's real desk-core (frontdesk/Dockerfile's image), with module federation on, answers GET /v1/peers from his
+     real federation; with it off, and the bearer still there, 404, while the front desk itself answers.
 
 Container logs are printed when it fails; everything it made is removed at the end (E2E_KEEP=1 keeps it).
 
@@ -49,7 +51,7 @@ from frontdesk_kit import Owner  # noqa: E402
 
 PAD = 8192            # federation/server/src/api.rs PAD
 SIDES = ("alex", "dana")
-SERVICES = ("alex-signer", "dana-signer", "alex-fed", "dana-fed", "caddy", "alex-egress", "dana-egress", "desk")
+SERVICES = ("alex-signer", "dana-signer", "alex-fed", "dana-fed", "caddy", "alex-egress", "dana-egress", "desk", "alex-core")
 NETWORKS = ("alex-desk", "dana-desk", "alex-public", "dana-public", "edge", "host")
 UPDATE_TICK_S = 60    # federation/server/src/main.rs: groups due an Update are committed every 60th tick
 # A tick is a 1 s sleep plus that tick's work, so on a busy box the 60th comes late (86 s seen on the shared CI box)
@@ -104,8 +106,10 @@ class Stack:
         self.dir = tempfile.mkdtemp(prefix="fede2e-", dir=os.environ.get("RUNNER_TEMP") or None)
         self.own_image = not os.environ.get("E2E_IMAGE")
         self.image = os.environ.get("E2E_IMAGE") or f"suslik-federation:{'ci' if self.ci else 'e2e'}-{self.run}"
+        self.core_image = f"suslik-frontdesk:{'ci' if self.ci else 'e2e'}-{self.run}"
         caddy, py = pinned_images()
         self.env = {**os.environ, "E2E_RUN": self.run, "E2E_LABEL": self.label, "E2E_IMAGE": self.image,
+                    "E2E_CORE_IMAGE": self.core_image,
                     "E2E_DIR": self.dir, "E2E_UID": str(os.getuid()), "E2E_GID": str(os.getgid()),
                     "CADDY_IMAGE": caddy, "PYTHON_IMAGE": py}
         self.ports: dict[int, int] = {}
@@ -118,6 +122,8 @@ class Stack:
                   "--project-directory", HERE, *args, env=self.env, **kw)
 
     def build(self) -> None:
+        say(f"build {self.core_image} (frontdesk/Dockerfile)")
+        sh("docker", "build", "--label", f"suslik.ci={self.label}", "-t", self.core_image, os.path.join(ROOT, "frontdesk"))
         if not self.own_image:
             print(f"using {self.image}")
             return
@@ -135,16 +141,41 @@ class Stack:
                 path = os.path.join(self.dir, side, "keys", key)
                 with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
                     f.write(secrets.token_urlsafe(32))
+        # desk-core's own view of its bearers: what the gateway presents, and federation's local one. Its mount point is
+        # made here, or Docker would make it as root.
+        os.makedirs(os.path.join(self.dir, "alex", "circles", "keys"))
+        for name in ("suslik-gateway-desk-core", "federation-local"):
+            os.makedirs(os.path.join(self.dir, "alex", "keys", "core", name))
+        with open(os.path.join(self.dir, "alex", "keys", "core", "suslik-gateway-desk-core", "bearer"), "w") as f:
+            f.write(secrets.token_urlsafe(32))
+        shutil.copy(os.path.join(self.dir, "alex", "keys", "local"),
+                    os.path.join(self.dir, "alex", "keys", "core", "federation-local", "bearer"))
         os.makedirs(os.path.join(self.dir, "caddy"), exist_ok=True)
         os.makedirs(os.path.join(self.dir, "caddy-config"), exist_ok=True)
 
     def up(self) -> None:
         say("start both Susliks, Caddy, the proxy")
         self.compose("up", "-d", "--wait", "--wait-timeout", "240")
-        for port in (18461, 28461, 10443):
+        for port in (18461, 28461, 10443, 18791):
             out = sh("docker", "port", self.name("desk"), f"{port}/tcp", capture=True).stdout.split()[0]
             self.ports[port] = int(out.rsplit(":", 1)[1])
         print(f"  desk forwards on 127.0.0.1: {self.ports}")
+
+    def desk_core(self, peers: str) -> None:
+        """alex's desk-core, (re)created with module federation on (`peers`) or off (empty)."""
+        self.env["E2E_PEERS"] = peers
+        self.compose("up", "-d", "--no-deps", "--wait", "--wait-timeout", "120", "alex-core")
+
+    def owner_route(self, path: str) -> tuple[int, dict]:
+        """(status, JSON) of one of alex's owner routes, asked as his gateway asks desk-core."""
+        with open(os.path.join(self.dir, "alex", "keys", "core", "suslik-gateway-desk-core", "bearer"), encoding="ascii") as f:
+            bearer = f.read()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.ports[18791]}{path}", headers={"authorization": f"Bearer {bearer}"})
+        try:
+            with urllib.request.urlopen(req, timeout=40) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
 
     def health(self, service: str) -> str:
         r = sh("docker", "inspect", "--format", "{{.State.Health.Status}}", self.name(service), capture=True, check_rc=False)
@@ -173,14 +204,16 @@ class Stack:
         best("docker", "rm", "-f", "-v", *[self.name(s) for s in SERVICES], timeout=300)
         for n in NETWORKS:
             best("docker", "network", "rm", self.name(n), timeout=120)
+        best("docker", "image", "rm", self.core_image, timeout=300)
         if self.own_image:
             best("docker", "image", "rm", self.image, timeout=300)
         shutil.rmtree(self.dir, ignore_errors=True)
         left = best("docker", "ps", "-a", "--format", "{{.Names}}", "--filter", f"name=-{self.run}$", timeout=120).split()
         left += best("docker", "network", "ls", "--format", "{{.Name}}", "--filter", f"name=-{self.run}$", timeout=120).split()
         left = [x for x in left if x.startswith("fede2e-")]
-        if self.own_image and best("docker", "image", "ls", "-q", self.image, timeout=120).strip():
-            left.append(self.image)
+        for image in (self.core_image, *([self.image] if self.own_image else [])):
+            if best("docker", "image", "ls", "-q", image, timeout=120).strip():
+                left.append(image)
         if left:
             raise Failed(f"left behind: {left}")
         print(f"  nothing of {self.project} is left")
@@ -410,6 +443,18 @@ def scenario(stack: Stack) -> None:
               f"{s.name}: reached {other.name}, and only {other.name}, through its own desk-egress ({len(tunnels)} tunnels)")
         refused = re.findall(r"^cx-egress: (?:\d{3} .*|closed .*)$", egress, re.M)
         check(not refused, f"{s.name}'s desk-egress refused nothing" + (f": {refused[:3]}" if refused else ""))
+
+    say("alex's real desk-core beside his real federation: the module on, then off")
+    stack.desk_core("peers")
+    status, body = stack.owner_route("/v1/peers")
+    got = [(p.get("fp"), p.get("asker"), p.get("person")) for p in body.get("peers", [])]
+    check(status == 200 and got == [(dana.fp, "as_dana", "pr_dana")], f"on: GET /v1/peers is {status}, dana alone, as bound")
+    stack.desk_core("")
+    status, body = stack.owner_route("/v1/peers")
+    check(status == 404, f"off, its bearer still there: GET /v1/peers is {status}")
+    status, _ = stack.owner_route("/v1/asks")
+    check(status == 200, f"off: the front desk itself answers ({status})")
+
 
 def main() -> int:
     stack = Stack()

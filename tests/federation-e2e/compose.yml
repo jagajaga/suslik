@@ -8,6 +8,7 @@
 #   E2E_LABEL    the suslik.ci label (CI: the run id), so the box's janitor knows whose they are
 #   E2E_IMAGE    the federation image (federation/Dockerfile), E2E_UID / E2E_GID who runs it
 #   E2E_DIR      the scratch directory: each side's circles, signer, state and keys; Caddy's data
+#   E2E_CORE_IMAGE               the front desk's image (frontdesk/Dockerfile); E2E_PEERS what FRONTDESK_PEERS is
 #   CADDY_IMAGE, PYTHON_IMAGE   pinned like the stack's
 #
 # Networks: federation is on internal networks only, as in the stack. It reaches the other Suslik only through its
@@ -206,19 +207,47 @@ services:
       dana-public: { aliases: [desk-egress] }
       edge: {}
 
+  # alex's real desk-core, as stack/compose.yml runs it: the front desk's own image, its environment for the peers
+  # module and the bearer where it reads it. In a profile: the driver starts it last, with the module on (E2E_PEERS
+  # `peers`) and then off (empty), since its receive loop takes what the driver reads before.
+  alex-core:
+    <<: *common
+    image: "${E2E_CORE_IMAGE:?}"
+    container_name: "fede2e-alex-core-${E2E_RUN:?}"
+    hostname: alex-core
+    profiles: [desk-core]
+    read_only: true
+    command: ["/app/core.py"]
+    environment:
+      CIRCLES_DIR: /circles
+      DESK_LISTEN: alex-core:8791
+      FRONTDESK_PEERS: "${E2E_PEERS-}"
+      FEDERATION_URL: http://alex-fed:8461
+    volumes:
+      - "${E2E_DIR:?}/alex/circles:/circles"
+      - "${E2E_DIR:?}/alex/keys/core:/circles/keys:ro"
+    tmpfs: ["/tmp:size=32m,mode=1777,noexec"]
+    healthcheck:
+      test: ["CMD", "python3", "/app/core.py", "--check"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [alex-desk]
+
   desk:
     <<: *common
     image: "${PYTHON_IMAGE:?}"
     container_name: "fede2e-desk-${E2E_RUN:?}"
     read_only: true
     command: ["python3", "-I", "-u", "/relay/relay.py", "forward",
-              "18461=alex-fed:8461", "28461=dana-fed:8461", "10443=caddy:443"]
+              "18461=alex-fed:8461", "28461=dana-fed:8461", "10443=caddy:443", "18791=alex-core:8791"]
     volumes:
       - "./relay.py:/relay/relay.py:ro"
     ports:
       - "127.0.0.1::18461"
       - "127.0.0.1::28461"
       - "127.0.0.1::10443"
+      - "127.0.0.1::18791"
     networks: [host, alex-desk, dana-desk, edge]
 
 networks:

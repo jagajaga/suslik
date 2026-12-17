@@ -106,8 +106,9 @@ def fed() -> Federation:
         except (OSError, ValueError):                     # not there yet, or not a bearer
             bearer = ""
         if not bearer:
-            raise FedError(503, {"error": "unreachable", "detail": "federation's address or bearer is missing: "
-                                                                   "./install module add federation"})
+            raise FedError(503, {"error": "unreachable", "detail": "federation's address or bearer is missing: run "
+                                                                   "./install module add federation, then "
+                                                                   "scripts/stack restart desk-egress"})
         FED = Federation(url, bearer)
     return FED
 
