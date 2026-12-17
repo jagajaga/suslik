@@ -1023,7 +1023,8 @@ reads come from the cache).
   `narrow.no_page` with no asker address to send it to. When the page took it and desk-core refused it (a 4xx), the app
   shows `narrow.server_refused` in place of `narrow.page`, without its tick. A signed write the server keeps refusing or failing on stays in
   sight with `queue.discard`, the button that drops it; `queue.expired` is the line for a decision not sent within its
-  24 hours. `quotesAuto` is the policy row for its quotes_auto: with it
+  24 hours, and `queue.taken_back` the one for a decision he took back while it was still in the app's queue, whose
+  sending may have got through all the same. `quotesAuto` is the policy row for its quotes_auto: with it
   off, a card that quotes is always for review.
   Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
