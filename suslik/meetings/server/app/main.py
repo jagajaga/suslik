@@ -2,7 +2,8 @@
 """HTTP API for the Android uploader.
 
 POST /v1/uploads               resumable upload (tus 1.0.0: creation, expiration, termination), see resumable.py:
-                               Upload-Length + Upload-Metadata (sha256, filename, recorded_at; base64) -> 201,
+                               Upload-Length + Upload-Metadata (sha256, filename, recorded_at, source_sha256?, title?,
+                               channels? "me,them" for a call recording; base64; see docs/API.md) -> 201,
                                Location /v1/uploads/<sha256>, Upload-Offset (= Upload-Length when the server
                                already has the file: X-Recording-Id, X-Duplicate)
 HEAD /v1/uploads/{sha}         Upload-Offset to continue from (X-Recording-Id once complete)
@@ -132,7 +133,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import ValidationError
 from starlette.requests import ClientDisconnect
 
-from . import (asking, attribution, discuss, fireflies, groups, live, match, merge, resumable, speakers, speedtest, suggest, vault,
+from . import (asking, attribution, channels, discuss, fireflies, groups, live, match, merge, resumable, speakers, speedtest, suggest, vault,
                voice_tasks, voices)
 from .people import KINDS, NOT_PERSON_KINDS, VERDICTS, Unavailable
 
@@ -146,8 +147,18 @@ log = logging.getLogger("suslik.meetings")
 MAX_UPLOAD_BYTES = 4 * 1024**3
 # A voice sample's formats: OGG/Opus (Telegram's voice notes, Android) and AAC in MP4 (AVPlayer has no OGG).
 SAMPLE_TYPES = {"ogg": "audio/ogg", "m4a": "audio/mp4"}
-AUDIO_EXT = {".m4a", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".aac", ".amr", ".3gp", ".flac", ".webm", ".mp4", ".wma"}
+AUDIO_EXT = {".m4a", ".mp3", ".wav", ".ogg", ".oga", ".opus", ".aac", ".amr", ".3gp", ".flac", ".webm", ".mp4", ".wma",
+             ".caf"}  # CAF becomes .m4a before anything reads it (pipeline.as_m4a)
+MAX_TITLE = 120
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def clean_title(value: str | None) -> str | None:
+    """The title an upload names its recording by: one line of at most MAX_TITLE characters, without control or
+    invisible formatting characters. None when nothing readable is left. Never an error: a recording is not refused
+    over its title."""
+    kept = "".join(" " if c.isspace() else c for c in value or "" if c.isspace() or c.isprintable())
+    return " ".join(kept.split())[:MAX_TITLE].strip() or None
 
 
 def public_job(meta: dict) -> dict:
@@ -158,6 +169,8 @@ def public_job(meta: dict) -> dict:
     out["reason"] = failure_reason(meta)
     if meta.get("result"):
         out["title"] = meta["result"].get("title")
+    elif meta.get("given_title"):  # until the summary names the meeting
+        out["title"] = meta["given_title"]
     place = meta.get("place") or {}
     out["place"] = ({"label": place.get("label"), "lat": place.get("lat"), "lng": place.get("lng")}
                     if place.get("label") else None)
@@ -436,6 +449,9 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
         source = (md.get("source_sha256") or "").lower() or None
         if source is not None and not _SHA.match(source):
             raise HTTPException(400, "source_sha256 must be 64 hex chars", headers=tus_headers())
+        layout = channels.valid(md.get("channels"))
+        if md.get("channels") and layout is None:
+            log.warning("unknown channels layout in Upload-Metadata; taken as an ordinary recording")
         location = f"/v1/uploads/{sha}"
         if (meta := completed(sha) or (completed(source) if source else None)) is not None:  # nothing to send
             return JSONResponse({"duplicate": True, **public_job(meta)}, status_code=201, headers=tus_headers(
@@ -444,7 +460,7 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
             raise HTTPException(400, "upload is empty or too small to be a recording", headers=tus_headers())
         try:
             info = await run_in_threadpool(partials.create, sha, upload_length, filename, md.get("recorded_at") or None,
-                                           source_sha256=source)
+                                           source_sha256=source, title=clean_title(md.get("title")), channels=layout)
         except resumable.TooBig as exc:
             raise HTTPException(413, str(exc), headers=tus_headers()) from exc
         except resumable.Full as exc:
@@ -468,9 +484,10 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None, *, st
 
     def register(sha: str):
         def move(path: Path, info: dict):
-            src = info.get("source_sha256")
+            extra = {key: info[k] for k, key in (("source_sha256", "source_sha256"), ("title", "given_title"),
+                                                 ("channels", "channels")) if info.get(k)}
             return store.create(sha256=sha, staged_audio=path, filename=info["filename"], size=int(info["length"]),
-                                recorded_at=info.get("recorded_at"), extra={"source_sha256": src} if src else None)
+                                recorded_at=info.get("recorded_at"), extra=extra)
         return move
 
     @app.patch("/v1/uploads/{sha}", dependencies=[Depends(auth)])

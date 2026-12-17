@@ -1464,6 +1464,26 @@ GoogleSetup = {
   added with the Google Drive row's Allow with Google and removed with its account's Remove
   (`DELETE /api/v1/connect/ext/google-drive/accounts/:label`).
 
+## Uploading a recording
+
+`POST /api/v1/meetings/v1/uploads` (owner only) starts a resumable upload, tus 1.0.0; the chunks go with `PATCH` to the
+`Location` it answers (`meetings/server/app/resumable.py`). `Upload-Metadata` holds `key base64(value)` pairs:
+
+| Key | |
+|---|---|
+| `sha256` | required: the file's SHA-256, 64 hex characters. It is the upload's id, so sending a file again never makes a second meeting |
+| `filename` | required, with the file's extension: m4a, mp3, wav, ogg, oga, opus, aac, amr, 3gp, flac, webm, mp4, wma or caf; anything else is `415`. A CAF is kept as .m4a |
+| `recorded_at` | ISO-8601 with the device's UTC offset (`2026-12-17T14:30:20+01:00`): when the recording ended, or when it **started** if `channels` is sent. A date in the file name is its local start. With a time in UTC (`…Z`) the zone is worked out from the name's local time |
+| `source_sha256` | the original's SHA-256 when the app shrank the file before sending it |
+| `title` | optional: what to call the meeting until its summary gives it a title, and if the summary fails ("Zoom call"). One line of text: white space is collapsed, control and invisible characters are dropped, and it is cut to 120 characters. Recording objects carry it as `title` |
+| `channels` | optional: `me,them` says that this is a call recording with the owner's microphone on the left channel and the call's sound on the right. The left is then the owner, and only the voices on the right are told apart. The other side's echo in the microphone (a call on speakers) is not taken for the owner. If one channel is silent or the file is not stereo, the speakers are told apart by voice, as in any recording. Without the key nothing is concluded from a file being stereo; any other value is ignored |
+
+An app that sends neither `title` nor `channels` gets what it always got, and an older server ignores both.
+
+A call recorded while Live listened makes one meeting, whichever arrives first: the recording is listed, with
+`merged_live` and the Live notes in its detail. They are the same call when the recording covers at least half of what
+Live heard, from its first word to its last (`meetings/server/app/merge.py`).
+
 ## Naming a voice (progress)
 
 The meetings service is reached at `/api/v1/meetings/<its path>` (owner only). Its recording objects (`GET /api/v1/meetings/v1/recordings`, `…/recordings/<id>`, `…/<id>/detail`) carry an
