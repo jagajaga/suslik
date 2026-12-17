@@ -51,6 +51,8 @@ The app shows a recovery code once, when you set circles up. It is the way back 
 
 - **A part waits for your signature, or refuses the signed changes:** every part that checks your signatures has a line.
   One that waits after a restore goes on once you have signed the current state in the app.
+- **A part looks again by itself:** the device you set circles up on has a clock slightly ahead of the server's. Nothing to
+  do: it goes on within two minutes.
 - **A scheduled job failed, is late or has never run:** each job has a line with its last success. A job that cannot start
   at all shows only by its age. Look at the scheduler (on an experimental instance: at cron's lines) and at the log,
   `data/circles-jobs.log` (there: `DATA_DIR/experimental/circles-jobs.log` and `circles-cron.log`).

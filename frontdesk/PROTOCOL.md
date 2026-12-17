@@ -274,6 +274,16 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
     `release` head at or after the `heads.accept`, with `seqs` their positions. An older or rolled-back head needs a
     fresh one. The reader then writes its mark. So that one `heads.accept` is enough, desk-core refuses any change
     signed before the newest one: against an older `release` head 409 `heads`, dated before it 422 `clock`.
+  - **A fresh set-up needs no `heads.accept`** (`chains.check_marks`). A reader that finds its marks missing notes it in
+    `marks/<reader>/restored.json`: `{at, genesis, first}`, with the ms of that look, the genesis fingerprint, and
+    whether it had never written any mark. It removes the file once every mark is written; one about another genesis
+    counts as none. With `first` true and `0 <= at - ts <= 3,600,000`, `ts` being the genesis' own, it takes the chains
+    and writes its marks. Otherwise it waits for a `heads.accept` signed after `at`.
+    - A look before `ts` (the device that signed is a little fast) is no look yet: nothing is written, and the reader
+      looks again by itself when its clock reaches `ts`. desk-core and the host's login take a genesis dated at most 2
+      minutes ahead of their clock.
+    - **Its limit:** within that hour a reader cannot tell a fresh set-up from a folder whose marks were all deleted. Who
+      can delete them in the first hour can also show it shortened logs.
 - `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 

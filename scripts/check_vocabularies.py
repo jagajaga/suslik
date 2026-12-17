@@ -115,6 +115,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/core_desk.py", "Desk.verify_envelope"): "a wire format's field names: the signed envelope and a change leaf",
     ("frontdesk/core_fold.py", "_release.w"): "a wire format's field names: the policy.widen body",
     ("frontdesk/core_ops.py", "CONTENT_FIELDS"): "a wire format's field names: the body fields that name a content row",
+    ("frontdesk/job_status.py", "<module>"): "protocol ids: how a scheduled job stands in GET /v1/circles/state (API.md)",
+    ("scripts/desk-inputs.py", "main.job"): "argv: the script's two modes, and the job each one is",
     ("frontdesk/core_readers.py", "READERS"): "protocol ids: the components that keep marks, and the chains each reads",
     ("frontdesk/core_readers.py", "<module>"): "protocol ids: where a reader can stand in GET /v1/circles/state (API.md)",
     ("frontdesk/dirty.py", "CHAINS"): "protocol ids: the four chains, in a file that imports nothing of the desk",

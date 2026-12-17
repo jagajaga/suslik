@@ -90,11 +90,13 @@ def owner_router(desk: Desk) -> Router:
         out = {"genesis": "done" if g else "none", "host_path": os.environ.get("SETUP_HOST_PATH", "terminal"),
                "fingerprint": None, "short_fingerprint": None, "asker_host": desk.host or None,
                "can_invite": bool(desk.host), "invite_refused": None if desk.host else
-               words(_lang(desk))["invite.refused.no_host"], "approver": None, "readers": [], "unset": []}
+               words(_lang(desk))["invite.refused.no_host"], "approver": None, "readers": [], "jobs": [],
+               "unset": []}
         if g:
             st = desk.state()
             out["fingerprint"], out["short_fingerprint"] = st.fingerprint, P.short_fingerprint(st.fingerprint)
-            out["readers"] = RDS.readers(desk.dir, st, words(_lang(desk)), desk.peers)
+            out["readers"] = RDS.readers(desk.dir, st, words(_lang(desk)), desk.clock(), desk.peers)
+            out["jobs"] = RDS.jobs(desk.dir, words(_lang(desk)), desk.clock())
             out["unset"] = RDS.unset(desk, words(_lang(desk)))
             k = req["headers"].get("x-approver-key")
             if k:

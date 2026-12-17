@@ -255,6 +255,7 @@ class View:
     nonces: dict = field(default_factory=dict)         # cred key hash -> (asker, page form of asker.nonce)
     shared: dict = field(default_factory=dict)         # cred key hash -> the askers that named it, when two or more
     sig: tuple = ()
+    again_at: int | None = None                        # ms: look again then, though nothing signed has changed
 
 
 def _drop_invites(v: View, asker: str) -> None:
@@ -553,16 +554,18 @@ class Gate:
     def view(self) -> View:
         sig = _dir_sig(self.cfg.circles_dir)
         with self._view_lock:
-            if self._view.sig == sig and sig:
+            now_ms = int(self.clock() * 1000)
+            if self._view.sig == sig and sig and (self._view.again_at is None or now_ms < self._view.again_at):
                 return self._view
             try:
                 st = CH.verify(self.cfg.circles_dir, chains=GATE_CHAINS)
-                marks = CH.check_marks(self.cfg.circles_dir, READER, st, now_ms=int(self.clock() * 1000),
-                                       chains=GATE_CHAINS)
+                marks = CH.check_marks(self.cfg.circles_dir, READER, st, now_ms=now_ms, chains=GATE_CHAINS)
                 v = fold(st)
                 v.marks_ok = all(x == "ok" for x in marks.values())
                 if v.marks_ok:
                     self._sign_mark(st)
+                else:
+                    v.again_at = CH.looks_again_at(self.cfg.circles_dir, READER, st, now_ms)
             except (CH.ChainError, P.ProtoError, OSError) as e:
                 v = View(error=type(e).__name__)
                 log(f"chains refused: {type(e).__name__}")

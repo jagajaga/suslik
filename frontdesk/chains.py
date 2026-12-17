@@ -643,11 +643,30 @@ def settle_rotations(st: State, now_ms: int) -> None:
 FIRST_MARKS_MS = 60 * 60 * 1000                 # a genesis this fresh at a reader's first look needs no heads.accept
 
 
+def _never_marked(circles_dir: str, reader: str) -> bool:
+    d = os.path.join(circles_dir, "marks", reader)
+    return not any(os.path.exists(os.path.join(d, n)) for n in (*(f"{c}.json" for c in P.CHAINS), "mark.cbor"))
+
+
+def looks_again_at(circles_dir: str, reader: str, st: State, now_ms: int) -> int | None:
+    """The genesis' own time, while a reader that has written no mark yet is still before it by its own clock (the
+    owner's device is a little fast): its first look comes then, and a reader must look at that time by itself, for
+    nothing else will change. None: it needs no such look."""
+    at = st.genesis["ts"]
+    if now_ms >= at or not _never_marked(circles_dir, reader):
+        return None
+    try:
+        with open(os.path.join(circles_dir, "marks", reader, "restored.json"), encoding="utf-8") as f:
+            return None if json.load(f).get("genesis") == st.fingerprint else at
+    except (OSError, ValueError, AttributeError):
+        return at
+
+
 def _look(circles_dir: str, reader: str, st: State, now_ms: int, write: bool) -> dict | None:
     """When this reader found its marks missing under this genesis, and whether it had never written any:
     marks/<reader>/restored.json {at, genesis, first}, kept until every mark is there. One about another genesis
     (a reset) counts as none. None: a first look before the genesis' own time (a phone's clock a little fast) is no
-    look yet, so nothing is noted."""
+    look yet, so nothing is noted; looks_again_at says when it is one."""
     d = os.path.join(circles_dir, "marks", reader)
     path = os.path.join(d, "restored.json")
     try:
@@ -661,7 +680,7 @@ def _look(circles_dir: str, reader: str, st: State, now_ms: int, write: bool) ->
         pass
     except ValueError as e:
         raise ChainError(f"{reader}'s restored.json is unreadable") from e
-    first = not any(os.path.exists(os.path.join(d, n)) for n in (*(f"{c}.json" for c in P.CHAINS), "mark.cbor"))
+    first = _never_marked(circles_dir, reader)
     if first and now_ms < st.genesis["ts"]:
         return None
     look = {"at": now_ms, "genesis": st.fingerprint, "first": first}
