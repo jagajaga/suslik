@@ -336,8 +336,8 @@ def test_every_refusal_reason_has_a_word_in_the_owners_language(lang):
         w = json.load(f)[lang]
 
     def line(code):
-        return core_routes._decided(w, {"state": "refused", "slot_at": None, "payload": json.dumps({"refused": code})}
-                                    )["line"]
+        return core_routes._decided(w, {"state": "refused", "slot_at": None, "payload": json.dumps({"refused": code})},
+                                    [])["line"]
     prefix = w["decided.refused"].replace("{reason}", "")
     ours = ["lost", "expired", "unreachable", "stopped", "recipient", "refused", "template_to_peer", "no_peer_ask",
             "signer_refused", "bad_item", "bad_request"]

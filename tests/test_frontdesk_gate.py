@@ -349,6 +349,7 @@ def test_nothing_is_released_while_the_marks_are_missing(tmp_path):
     auth, sess, ask_id, ask = _asked(w)
     import shutil
     shutil.rmtree(os.path.join(w.circles, "marks", "desk-gate"))
+    w.clock.t += 60                                        # found missing after the heads.accept of the start
     w.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})    # any change re-reads the chains
     with pytest.raises(G.Refuse) as e:
         w.gate.accept_answer(w.answer(ask_id, ask))

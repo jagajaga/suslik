@@ -380,15 +380,17 @@ def _auto_waiting(kit):
 
 
 @pytest.mark.parametrize("lang", ["en", "ru"])
-def test_a_line_the_server_returns_is_filled_except_the_three_the_app_fills(kit, lang):
+def test_a_line_the_server_returns_is_filled_except_the_three_the_app_fills(tmp_path, lang):
     """suslik/docs/API.md: only decided.line ({time} from slot_at), an invite's line ({date} from opened_at) and a
     collapsed group's ({person}) are the app's to fill, each with its field beside it; a queued answer with no slot_at
     has a line without {time}. The kit checks every answer of every test for any other (frontdesk_core_kit.unfilled)."""
     from frontdesk_core_kit import APP_FILLS, unfilled
+    kit = Kit(tmp_path, genesis_ms=NOW)
     a = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a))
     assert out["results"][0]["state"] == "queued", out
     kit.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": lang})
+    kit.gate_looks()                                     # else the line says that the answer waits for desk-gate
 
     def decided():
         _s, page = kit.call("GET", "/v1/asks", query={"state": "closed"})

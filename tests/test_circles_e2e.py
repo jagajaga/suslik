@@ -95,6 +95,7 @@ class Front:
         threading.Thread(target=self.gate_srv.serve_forever, daemon=True).start()
         self.port = self.gate_srv.server_address[1]
         self.state = os.path.join(str(tmp), "state")
+        self.events = []                                                  # his calendar, as the horizon fetch finds it
         for c in ("day-signer", "desk-export"):                          # their keys, as the genesis enrolled them
             _write_key(self.kit.dir, c, self.kit.owner.comp_keys[c])
 
@@ -185,7 +186,8 @@ class Front:
         RD.write_json(os.path.join(self.kit.dir, "calendar", "calendars.json"),     # the scheduler's horizon fetch
                       {"calendars": [{"account": "personal", "id": CALENDAR, "name": "Mine", "access_role": "owner"}],
                        "fetched_at": now, "until": until})
-        CH.write_atomic(os.path.join(self.kit.dir, "calendar", "events.jsonl"), b"")
+        CH.write_atomic(os.path.join(self.kit.dir, "calendar", "events.jsonl"),
+                        "".join(json.dumps(e) + "\n" for e in self.events).encode())
         RD.write_json(os.path.join(self.kit.dir, "registry", "names.json"),         # the registry snapshot
                       {"v": 1, "at": now, "owner": ["alex"], "others": [], "merged": {}})
         DS.run(self.kit.dir, now, state_dir=os.path.join(self.state, "day-signer"))

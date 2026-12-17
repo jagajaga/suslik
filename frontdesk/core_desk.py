@@ -967,10 +967,9 @@ class Desk:
 
     @staticmethod
     def told_range(parts: list) -> dict | None:
-        """The days a card's drafted parts tell (not whereabouts, not quotes): the range its flag must cover."""
-        told = sorted({d for p in parts if p["status"] == "draft" and p.get("range") and p["intent"] != "whereabouts"
-                       and p["intent"] not in F.QUOTE_INTENTS for d in R.dates_of(p["range"])})
-        return {"from": told[0].isoformat(), "to": told[-1].isoformat()} if told else None
+        """The range a card's flag must cover: the days its drafted parts tell, as the senders count them."""
+        told = R.told_days([p for p in parts if p["status"] == "draft"])
+        return {"from": told[0], "to": told[-1]} if told else None
 
     def fresh_flag(self, card: dict, store=None):
         """The day signer's flag statement for the card's told days as the store holds it now, or None."""
@@ -1068,7 +1067,8 @@ class Desk:
             return no("stale")
         days = store.days(person, res["range"])
         if days is None:
-            return no("no_calendar" if not any(v.calendars.values()) else "stale")
+            return no("no_calendar" if not any(v.calendars.values()) else
+                      "beyond_calendar" if res["range"]["to"] > manifest["obj"]["to"] else "stale")
         if any(R.rank("availability", d["obj"].get("precision", "segments")) >
                R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
                                           key=lambda p: R.rank("availability", p))) for d in days):

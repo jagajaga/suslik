@@ -104,6 +104,11 @@ class Kit:
         RD.write_json(os.path.join(self.dir, "registry", "names.json"),
                       {"v": 1, "at": NOW, "owner": ["alex"], "others": [], "merged": {}})
 
+    def gate_looks(self):
+        """desk-gate's look at the chains it keeps marks for (gate.Gate.view), with its own marks."""
+        assert set(CH.check_marks(self.dir, "desk-gate", self.owner.state(), now_ms=self.clock(),
+                                  chains=("approvers", "askers", "release")).values()) == {"ok"}
+
     # -- the parser stand-in: what desk-llm-proxy returns
     def llm(self, ask, signature):
         self.llm_calls.append((ask, signature))

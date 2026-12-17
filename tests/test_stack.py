@@ -2033,9 +2033,9 @@ DESK_MOUNT_SOURCES = {
                     "C/pub/desk-export": RW, "C/keys/desk-export": RW, "C/marks/desk-export": RW, "C/release": RW,
                     "C/release-head": RW, "C/digest/export": RW, "C/desk-export": RW,
                     "./openclaw/skills/people-registry/people_names.py": RO},
-    "draft-check": {VAULT: RO, "C/anchor": RO, "C/log/approvers": RO, "C/labels": RO, "C/calendar": RO,
+    "draft-check": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO,
                     "C/registry": RO, "C/check-in": RO, "C/pub": RO, "C/pub/draft-check": RW,
-                    "C/keys/draft-check": RW, "C/check-out": RW,
+                    "C/keys/draft-check": RW, "C/marks/draft-check": RW, "C/check-out": RW,
                     "./openclaw/skills/people-registry/people_names.py": RO, "./graph-tools/lexicon.py": RO},
     "desk-edge": {"./stack/public/asker-edge.Caddyfile": RO, "./stack/public/asker": RO},
 }
@@ -2882,7 +2882,8 @@ def _circles_excludes():
 def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
     """frontdesk/genesis.py's every path under the circles directory (os.path.join(d, "<dir>", ...)) is one stack-init
     makes, so the backup's excludes, which are stack-init's, cover what it writes: its enrolment directories are not
-    backed up (an enrolment's session and bundle), and anchor/, which it writes once, is."""
+    backed up (an enrolment's session and bundle), nor marks/, which a reset clears, and anchor/, which it writes
+    once, is."""
     tree = ast.parse(open(os.path.join(ROOT, "frontdesk", "genesis.py"), encoding="utf-8").read())
     written = {n.args[1].value for n in ast.walk(tree)
                if isinstance(n, ast.Call) and ast.unparse(n.func) == "os.path.join" and len(n.args) >= 2
@@ -2890,7 +2891,8 @@ def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
     made = {d: b for d, _, b in init.CIRCLES_BASE_DIRS + init.CIRCLES_DIRS if d}
     assert {"anchor", "enrol", "enrol-in", "enrol-app"} <= written       # the reading above still finds them
     assert written <= made.keys(), written - made.keys()
-    assert {d: made[d] for d in written} == {"anchor": True, "enrol": False, "enrol-in": False, "enrol-app": False}
+    assert {d: made[d] for d in written} == {"anchor": True, "enrol": False, "enrol-in": False, "enrol-app": False,
+                                             "marks": False}
 
 
 def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_keeps_out():

@@ -265,10 +265,10 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
     return {"checked": len(todo), "skipped": len(names) - len(todo)}
 
 
-def look(circles_dir: str) -> None:
+def look(circles_dir: str, now: int | None = None) -> None:
     """Read the logs once and keep the marks, with no text to check: a reader's first look after the set-up must not
     wait for the owner's first text (chains.check_marks)."""
-    RD.open_logs(circles_dir, NAME, RD.now_ms())
+    RD.open_logs(circles_dir, NAME, now or RD.now_ms())
 
 
 def _stats(vault: str | None):

@@ -89,10 +89,12 @@ class World:
     """An owner with one invited asker ("Dana", as_dana / pe_dana), and a gate reading his circles directory."""
 
     def __init__(self, tmp, sender=None, push_hosts=("*.push.example.test",), clock=None,
-                 components=("desk-core", "day-signer", "desk-llm-proxy")):
+                 components=("desk-core", "day-signer", "desk-llm-proxy"), set_up_ago_s=2 * 3600):
         self.tmp = str(tmp)
         self.circles = os.path.join(self.tmp, "circles")
-        self.owner = Owner(self.circles, components=components)
+        # set up two hours ago unless told: marks lost now are not a first start's (chains.FIRST_MARKS_MS)
+        self.owner = Owner(self.circles, components=components, now_ms=int((time.time() - set_up_ago_s) * 1000))
+        self.owner.now_ms = int(time.time() * 1000)       # what it signs from now on
         self.token = os.urandom(16)
         self.owner.commit("askers", "asker.invite", "as_dana",
                           {"asker": "as_dana", "person": "pe_dana", "token_sha256": hashlib.sha256(self.token).hexdigest(),
