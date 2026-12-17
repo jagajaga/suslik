@@ -176,7 +176,9 @@ async function setupGenesis (desk, method, req, reply) {
   let open = null;
   let refused = null;
   try {
-    open = await desk.setup.call(method, '/v1/logins/circles', method === 'POST' ? (req.body || {}) : undefined);
+    // not running, its address answers nothing at all: the app asks every 2 s and hears soon how it stands
+    open = await desk.setup.call(method, '/v1/logins/circles', method === 'POST' ? (req.body || {}) : undefined,
+      { timeoutMs: method === 'POST' ? 10_000 : 1500 });
   } catch (e) {
     if (e.code !== 'connector_unreachable') refused = e;
   }

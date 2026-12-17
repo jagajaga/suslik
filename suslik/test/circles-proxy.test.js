@@ -195,7 +195,8 @@ test('the genesis goes to suslik-connect\'s circles login, never to desk-core', 
 test('without suslik-connect the genesis goes to circles-setup while a set-up is open, and else desk-core says how it stands', async () => {
   let open = { state: 'waiting', path: 'terminal' };
   const seen = [];
-  const setupService = { call: async (m, p, b) => { seen.push([m, p, b]); if (open instanceof Error) throw open; return open; } };
+  const limits = {};
+  const setupService = { call: async (m, p, b, o) => { seen.push([m, p, b]); limits[m] = o.timeoutMs; if (open instanceof Error) throw open; return open; } };
   const refusal = (code, status, extra = {}) => Object.assign(new Error('words'), { code, status, extra });
   const never = { client: { call: async () => assert.fail('suslik-connect was asked') } };
   const { app, fake, h } = await setup({ setup: setupService, connect: never });
@@ -217,6 +218,7 @@ test('without suslik-connect the genesis goes to circles-setup while a set-up is
   open = { state: 'done', path: 'terminal', fingerprint: 'ab' };
   assert.deepEqual(await ask('GET'), [200, { ...open, state: 'confirmed' }]);
   assert.deepEqual([...new Set(fake.calls.map((c) => c.method + c.path))], ['GET/v1/circles/state']);
+  assert.ok(limits.GET <= 2000 && limits.POST <= 10_000, 'an address that answers nothing never holds the app up');
 });
 
 test('a genesis refused for its clock keeps the server\'s time, which the app makes the bundle again at', async () => {

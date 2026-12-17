@@ -244,6 +244,10 @@ def app_post(d: str, origin: str, body: dict, now: float | None = None) -> dict:
 def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: float = 2.0, reset: bool = False,
           secret: bytes | None = None, now=time.time) -> int:
     if anchored(d) and not reset:
+        if not os.path.exists(os.path.join(d, "anchor", "recovery-blob.cbor")):
+            say("The set-up was stopped at its very last step, so the recovery code would not work. Start again: "
+                "./install module login circles --reset-approvers")
+            return 1
         say("Circles is already set up here. To start again with new approvers: "
             "./install module login circles --reset-approvers")
         return 1
