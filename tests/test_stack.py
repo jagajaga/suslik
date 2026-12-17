@@ -1243,6 +1243,13 @@ def test_an_experimental_instance_runs_three_services_and_reads_the_main_one_s_d
     assert set(piece) == {"services", "x-off"} and f"`{EXPERIMENTAL}`" in SUSLIK_DOC and _example_value(EXPERIMENTAL) == ""
 
 
+def test_the_labeller_and_the_sealer_read_the_vault_and_cannot_write_it():
+    """Their raw-text units come from the owner's notes (docs/CIRCLES.md §5.3): mounted read-only, once, in both."""
+    for name in ("contour-label", "contour-seal"):
+        mounts = [v for v in SERVICES[name]["volumes"] if "VAULT_HOST_DIR" in v]
+        assert len(mounts) == 1 and mounts[0].endswith(":/vault:ro"), (name, mounts)
+        assert SERVICES[name]["environment"]["VAULT_DIR"] == "/vault", name
+
 def test_the_front_door_reaches_its_upstreams_on_its_own_network_under_the_names_it_proxies_to():
     pieces = {p: OPTIONAL[p]["SUSLIK_AUTH_NETWORK"] for p in FRONT_DOOR}
     for profile, piece in pieces.items():

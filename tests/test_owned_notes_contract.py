@@ -305,6 +305,8 @@ NOT_NOTES = {
     "telegram-backup/bin/build-all.sh": "renders the Telegram staging folder only",
     "telegram-backup/bin/import-p1.sh": "renders the Telegram staging folder only",
     "telegram-backup/bin/vault-dirs.py": "names staging folders",
+    "graph-tools/contour_label.py": "reads the vault, mounted read-only; writes only its labels and its own state",
+    "graph-tools/contour_seal.py": "reads the vault, mounted read-only; writes only the sealed store and its state",
 }
 VAULT = re.compile(r"OBSIDIAN_DIR|VAULT_DIR|VAULT_HOST_DIR|BRIDGE_VAULT|vault/Telegram")
 WRITES = re.compile(r"""open\([^)]*['"][wax]b?['"]|\.write_(?:text|bytes)\(|os\.(?:replace|rename|remove|unlink)\("""
