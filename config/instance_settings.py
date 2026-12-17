@@ -167,3 +167,17 @@ def _main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(_main(sys.argv[1:]))
+
+
+PUSH_HOST_RE = re.compile(r"(?=.{1,255}\Z)(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?", re.I)
+
+
+def push_hosts_problem(raw: str) -> str:
+    """Why DESK_PUSH_HOSTS may not be used, or "". A wrong entry stops desk-egress, and the assistant's path to its
+    model with it, so it is refused before anything is started (stack-init.py, experimental.py front-desk). The
+    entries desk-gate takes (frontdesk/gate.py push_hosts_of), and never a wildcard over less than two names. Whether
+    two names are a public suffix only desk-egress knows."""
+    if "," in raw:
+        return "DESK_PUSH_HOSTS separates its hosts with spaces, not commas"
+    bad = [h for h in raw.split() if not PUSH_HOST_RE.fullmatch(h)]
+    return f"DESK_PUSH_HOSTS: {bad[0]!r} is not a host name, or *. over one of two names or more" if bad else ""

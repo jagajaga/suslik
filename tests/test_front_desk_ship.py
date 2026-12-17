@@ -210,6 +210,17 @@ def test_below_a_floor_ship_stops_before_it_changes_anything(machine, floor, why
     assert m.head() == m.commits["exp-1"] and (m.at / "config" / "instance.env").read_text() == before and m.files() == {}
 
 
+def test_a_wrong_push_host_stops_ship_before_it_changes_anything(machine):
+    """desk-egress would not start on it, and the model is reached through desk-egress."""
+    m = machine(COMPOSE_PROFILES=PROFILE)
+    m.set_up(DESK_PUSH_HOSTS="push.example.test *.test")
+    before = (m.at / "config" / "instance.env").read_text()
+    assert m.ship() != 0
+    assert "DESK_PUSH_HOSTS: '*.test'" in m.said and "exp-2 was not shipped" in m.said
+    assert m.asked() == "" and m.started() == [] and m.head() == m.commits["exp-1"]
+    assert (m.at / "config" / "instance.env").read_text() == before and m.files() == {}
+
+
 def test_a_live_call_stops_it_first(machine):
     m = machine(COMPOSE_PROFILES=PROFILE)
     (m.fake / "live").write_text("3\n")

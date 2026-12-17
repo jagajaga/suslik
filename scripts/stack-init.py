@@ -893,6 +893,8 @@ def circles_refusals(get, modules: set, docker_version: str) -> list[str]:
     if not docker_dns_safe(docker_version):
         out.append(f"circles needs Docker 26, 25.0.5 or 23.0.11 or newer (CVE-2024-29018); this daemon is "
                    f"{docker_version or 'unknown'}")
+    if why := settings.push_hosts_problem(get("DESK_PUSH_HOSTS", "") or ""):
+        out.append(why)
     return out
 
 

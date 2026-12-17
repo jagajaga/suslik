@@ -2973,6 +2973,9 @@ def test_circles_refuses_where_it_may_not_run():
     assert init.circles_refusals(get(good), {"circles"}, "27.3.1") == ["circles needs module suslik"]
     assert init.circles_refusals(get({**good, "STACK_LAYOUT": "legacy"}), {"suslik", "circles"}, "27.3.1")
     assert init.circles_refusals(get({**good, "GATEWAY_GOOGLE_ACTIONS": "on"}), {"suslik", "circles"}, "27.3.1")
+    assert init.circles_refusals(get({**good, "DESK_PUSH_HOSTS": "a.example.test *.example.test"}), {"suslik", "circles"}, "27.3.1") == []
+    (why,) = init.circles_refusals(get({**good, "DESK_PUSH_HOSTS": "a.example.test,b"}), {"suslik", "circles"}, "27.3.1")
+    assert "spaces, not commas" in why
     for v, ok in (("26.0.0", True), ("25.0.5", True), ("25.0.4", False), ("23.0.11", True), ("24.0.9", False),
                   ("23.0.10", False), ("29.1.3", True), ("", False), ("garbage", False)):
         assert init.docker_dns_safe(v) is ok, v
