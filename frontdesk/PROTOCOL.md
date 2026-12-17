@@ -625,6 +625,8 @@ It names no time: the sender draws it (§12, `slot`).
     line, sends the card only alone, and signs `flagged: true`. `flag: false`: it leaves `flagged` out. No statement
     that verifies, covers the days and has not expired (`not_after`): no Send for the draft, the card is still being
     checked. The owner's own words and the polite no tell no days of the calendar and need no statement.
+  - `flagged: true` covers the days, not a reason: a second change on a day he was already warned about takes nothing
+    back.
   - The statement says yes or no for the days asked about. It names neither the days that cause a flag nor the reason,
     so the line the owner sees says no more than that.
 - **The released-days budget** counts every distinct day a part tells and every day of each trip the body names (the

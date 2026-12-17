@@ -107,6 +107,15 @@ class Kit:
                       {"v": 1, "at": NOW, "owner": ["alex"], "others": [], "merged": {}})
         RD.write_json(os.path.join(self.dir, "defs", "defs.json"), {"v": 1, "contours": []})    # the gateway's, at its start
         os.makedirs(os.path.join(self.dir, "calendar"), exist_ok=True)                          # stack-init's
+        if genesis_ms < NOW:
+            self.gate_has_run()
+
+    def gate_has_run(self):
+        """desk-gate's marks, as one that has run since a set-up days ago keeps them."""
+        st = self.owner.state()
+        for c in ("approvers", "askers", "release"):
+            RD.write_json(os.path.join(self.dir, "marks", "desk-gate", f"{c}.json"),
+                          {"seq": st.seq(c), "head": st.heads[c]})
 
     def gate_looks(self):
         """desk-gate's look at the chains it keeps marks for (gate.Gate.view), with its own marks."""

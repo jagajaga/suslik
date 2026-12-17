@@ -13,8 +13,9 @@ import pytest
 import core_decide as D
 import core_sched as S
 import gate as G
+import proto as P
 from test_circles_every_question import NEW
-from test_circles_e2e import CALENDAR, Front, _registered
+from test_circles_e2e import CALENDAR, CIRCLE, PERSON, Front, _registered
 from test_circles_undo import answered, fetched, pass_the_slot, sign_undo, to_core, to_gate
 
 
@@ -195,6 +196,43 @@ def test_a_restart_in_between_loses_no_request(front):
     assert g.store.q("SELECT COUNT(*) FROM pending") == [(0,)]
     g.push_inbound()
     assert again.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "changed"
+
+
+def test_a_remember_that_brings_in_a_flagged_day_is_refused_before_anything_is_written(front):
+    """The card had no draft, so no flag line either. He widens what she may get: the days that come in with it are
+    flagged, and the senders would refuse the answer. He is told so, the widening is not signed into the chain, and with
+    the line signed it goes."""
+    a, _ = front.ask("Is Alex free on the 21st?")
+    k = front.kit
+    k.owner.commit("release", "policy.set", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, "contours": [], "intents": {"whereabouts": "country"}, "trip_lead_days": 3,
+        "quotes_auto": False})
+    flag(front)
+    front.gate_round()
+    card, _ = k.card(a)
+    assert card["body"] is None and card["parts"][0]["reason"] == "policy_intent"
+    assert not [x for x in card["risk"] if x["blocking"]]
+    w = k.owner.change("release", "policy.widen", f"widen:{PERSON}:availability", {
+        "person": PERSON, "intent": "availability", "contour": None, "precision": "free_busy_day", "from_ask": a,
+        "once": False, "void": False})
+
+    def with_it():
+        return front.desk.draft(front.desk.db.one("SELECT * FROM asks WHERE id=?", a), front.desk.read_open(a), pending=[w])
+    assert with_it()["flag"] is None                       # asked for now, and answered by the day signer's next run
+    front.release_store()
+    eff = with_it()
+    assert eff["flag"]["obj"]["flag"] is True and eff["body"]
+
+    def sign(**more):
+        (s, out), _ = k.decide(k.decision_leaves(a, body_text=eff["body"]["text"], preview_text=eff["body"]["preview"],
+                                                 extra={"widen": P.leaf_hash(w).hex(), **more}) + [w], ts=front.now_ms)
+        return out["results"][0]
+    n = len(k.owner.state().records["release"])
+    r = sign()
+    assert (r["state"], r["code"]) == ("refused", "flagged")
+    assert len(k.owner.state().records["release"]) == n, "the widening was written"
+    assert front.desk.db.one("SELECT 1 FROM decisions WHERE ask=?", a) is None
+    assert sign(flagged=True)["state"] == "queued" and len(k.owner.state().records["release"]) > n
 
 
 def test_a_flag_elsewhere_in_the_calendar_takes_nothing_back(front):
