@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Flaky tests in quarantine (scripts/ci-quarantine.py). A quarantined test still runs in CI; when it fails, its
+# failure is reported in the log, the job's summary and a warning on the run, and does not fail the job. When it
+# passes, the summary says so. Off on a laptop: there a failure is a failure (SUSLIK_QUARANTINE=1 turns it on).
+#
+# An entry is a promise to fix the test, not a place to keep it: tests/test_ci_quarantine.py fails when an entry
+# has no reason, date or link, or is more than 14 days old. Fix the test and remove the entry, or renew it with
+# a new date and what was learned. scripts/ci-flakes.py proposes entries from CI's recent runs; a person adds them.
+#
+#   id       <file from the repository's root>::<test>
+#              pytest      tests/test_x.py::test_name[param]        (pytest's node id)
+#              node        setup/test/x.test.mjs::the test's own name (as node's "failing tests" list prints it)
+#              Playwright  setup/e2e/flow.spec.mjs::describe > title (no describe: the title alone)
+#   project  Playwright only, optional: the one browser it flakes in (chromium, firefox, webkit); none: every one
+#   reason   what fails and why it is believed to be flaky, not broken
+#   since    the day it was quarantined or last renewed (YYYY-MM-DD)
+#   link     https:// address of the issue, or of the failing run's job as evidence
+#
+# Every value but a date and an https:// address is written in double quotes (one JSON string): this file is read
+# without PyYAML, and an unquoted yes, no or "a: b" would not mean what it says.
+quarantine:

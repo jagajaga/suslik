@@ -63,6 +63,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("suslik/src/connector-def.js", "ADDON_NOT_WITH"): "schema field names an add-on may not have beside its addon block",
     ("scripts/connectors_registry.py", "Registry.prove.got"): "the add-on proof report's JSON field names",
     ("scripts/connectors_run.py", "proof.result"): "the add-on proof report's JSON field names",
+    ("scripts/ci-quarantine.py", "REQUIRED"): "the fields every entry of tests/quarantine.yml has (the list's schema)",
+    ("scripts/ci-flakes.py", "EVIDENCE"): "the kinds of evidence a flaky-test candidate is ranked by, printed as its label (interface text)",
     ("site/arch.mjs", "BOXES"): "the landing page's architecture drawing: box ids and the labels it shows (interface text)",
     ("site/arch.mjs", "EDGES"): "the landing page's architecture drawing: box ids, line kinds and the labels it shows (interface text)",
     ("site/arch.mjs", "ZONES"): "the landing page's architecture drawing: zone ids and titles it shows (interface text)",

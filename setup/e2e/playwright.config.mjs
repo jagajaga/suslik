@@ -18,6 +18,12 @@ const build = [
   // a test release built in a working tree says +dirty (build.mjs refuses that for a release)
   ...(COMMIT ? [`--commit ${COMMIT}`] : ['--allow-dirty']),
 ].join(' ');
+// CI's full tier runs a failed test once more (SUSLIK_TEST_RETRIES=1): one that passes on its retry is flaky, and
+// scripts/ci-quarantine.py names it in the job's summary. Unset (a laptop, the fast tier): no retry.
+const RETRIES = Number(process.env.SUSLIK_TEST_RETRIES || 0);
+if (!Number.isInteger(RETRIES) || RETRIES < 0 || RETRIES > 3) {
+  throw new Error(`SUSLIK_TEST_RETRIES is 0 to 3, not ${process.env.SUSLIK_TEST_RETRIES}`);
+}
 
 export default defineConfig({
   testDir: '.',
@@ -26,7 +32,7 @@ export default defineConfig({
   expect: { timeout: 20_000 },
   fullyParallel: true,
   forbidOnly: Boolean(process.env.CI),
-  retries: 0,
+  retries: RETRIES,
   reporter: [['list']],
   use: {
     baseURL: `http://127.0.0.1:${PORT}/`,
