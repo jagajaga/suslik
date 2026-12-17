@@ -448,8 +448,8 @@ release objects:
       titles.
     - All of these come from the pack, never the owner's wording.
     - `detail` repeats the entries as lines, for an app older than `entries`. No other kind of question has `entries`.
-  - A `calendar` question's plaintext also has `name`, the calendar's name, cleaned as a title is (empty if nothing is
-    left, and then the app says so and does not sign). Only `calendar` has it.
+  - A `calendar` question's plaintext also has `name`, the calendar's name, cleaned as a title is (the pack's "(no
+    title)" if nothing is left; an app refuses an empty one). Only `calendar` has it.
   - The day signer asks about at most 200 items at a time, by date, and nothing past them is in `items`; the rest is
     asked once these are signed. `text` (the question's) counts them all. An event with no readable date is neither
     shown nor signed, and counts on no day.

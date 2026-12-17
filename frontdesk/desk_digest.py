@@ -104,6 +104,7 @@ def horizon_questions(st: CH.State, circles_dir: str, cals: list, events: list, 
     changes since you last looked" with "Seen all"."""
     import daysign as DS
     t = _t(st)
+    pack = R._T(t.lang, None)                   # never the owner's wording: an edit could blank or split a signed row
     qs = []
     ahead = {}
     for e in events:
@@ -114,7 +115,7 @@ def horizon_questions(st: CH.State, circles_dir: str, cals: list, events: list, 
             continue
         answers = [answer(cls, t(f"digest.{cls}"), "changes", "calendar.classify", f"calendar:{h}",
                           {"calendar": h, "class": cls}) for cls in ("mine", "shared", "not_mine")]
-        name = plain(c.get("name"))
+        name = plain(c.get("name")) or pack("digest.untitled")
         qs.append(question("calendar", t("digest.calendar", name=name),
                            t("digest.calendar_detail", account=plain(c.get("account")),
                              events=ahead.get(c["id"], 0)), answers, name=name))
@@ -129,7 +130,6 @@ def horizon_questions(st: CH.State, circles_dir: str, cals: list, events: list, 
             continue
         unseen.append(e)
 
-    pack = R._T(t.lang, None)                   # never the owner's wording: an edit could blank or split a signed row
     # "Seen all" signs exactly the rows shown (§7.4, §8.2): each signed item is made with its own entry, never apart
     shown = []                                  # (start, event id, entry)
 
