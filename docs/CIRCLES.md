@@ -1943,9 +1943,13 @@ disk. Separating contours at rest needs keys of its own.
 - **The guarantee the friend asked for.** A service with no grant for a contour cannot read it, whatever a model inside
   it is told. The front desk holds no grant: desk-gate holds no store, and desk-core reads only the release store. From
   phase 5, desk-export cannot read the graph and raw-index items of a separate contour that no one may receive. It
-  still mounts the vault, so vault notes are outside this until D14 is decided.
-- **What stays outside.** The vault is plain Markdown that many services and the owner's sync read. Phase 5 covers the
-  graph and the raw-text index; vault notes are D14. Root, and the holders of `docker-proxy`, still read everything.
+  still mounts the vault, so vault notes are outside this guarantee.
+- **What stays outside.** The vault is plain Markdown that many services and the owner's sync read. Phase 5 encrypts
+  the graph and the raw-text index; the note files stay in clear (D14). Suslik's own readers leave the notes and parts
+  of a locked contour out instead: first the gateway, then the assistant. The files stay readable in Obsidian, in sync
+  and in backups.
+- **Not a stolen disk.** The master key lies on the same host, so root, the holders of `docker-proxy` and whoever has
+  the whole disk still read everything. Backups leave the master key out.
 
 ## 12. Compromised containers, and least privilege
 
@@ -2634,7 +2638,7 @@ Feature tags, as `suslik/features.yml` asks. End-to-end tests:
 | D11 | A "self group" for your own devices | not in v1 | not before phase 4 has run for a while |
 | D12 | MLS secrets in the backup | **out** (the durable file only), which narrows your "backups include it" | out: with them in, forward secrecy does not hold over the backup's retention, and a restore rejoins anyway |
 | D13 | Cover traffic between Susliks | off | off until there are enough peers for timing to matter |
-| D14 | Encrypt vault notes of separate contours in phase 5 | graph and raw index only | decide with a list of what breaks (sync, importers) |
+| D14 | Encrypt vault notes of separate contours in phase 5? **Decided (owner, 2026-12-17): no; Suslik's own readers hide them.** | graph and raw index only | encrypting breaks sync, Obsidian, the importers and the assistant; old copies would stay in clear |
 | D15 | Is "suslik-std" the hardened layout (`STACK_LAYOUT=hardened`, the "standard layout")? | yes | confirm |
 | D16 | Every counted event is "busy", whatever its contour | yes | yes: busy carries no content, and a hole would point at what is hidden; long busy runs are W2's residual |
 | D17 | The holding reply's words and the name askers see | "I'll check with <your display name>" | your words, per language |
