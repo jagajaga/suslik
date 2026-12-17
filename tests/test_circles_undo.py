@@ -57,13 +57,14 @@ def to_gate(front, signed) -> None:
 
 
 def shown(front, ask_id) -> dict:
-    """What the owner's app reads of the decision."""
+    """What became of the decision: as the owner's app reads it, and for an ask that is open again, where the app reads
+    none (`decided` null), as desk-core wrote it down."""
     for state in ("open", "closed"):
         s, page = front.kit.call("GET", "/v1/asks", query={"state": state})
         assert s == 200
         for c in page["cards"]:
-            if (c.get("ask") or c["card"]["obj"]["ask"]) == ask_id and c["decided"]:
-                return c["decided"]
+            if (c.get("ask") or c["card"]["obj"]["ask"]) == ask_id:
+                return c["decided"] or dict(front.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", ask_id))
     raise AssertionError("no decision to read")
 
 
