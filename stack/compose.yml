@@ -1229,6 +1229,8 @@ services:
       - ${DATA_DIR}/circles/days:/circles/days:ro
       - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
       - ${DATA_DIR}/circles/digest:/circles/digest:ro
+      # when each scheduled job last succeeded (frontdesk/job_status.py), for the owner's apps and the doctor
+      - ${DATA_DIR}/circles/jobs:/circles/jobs:ro
       - ${DATA_DIR}/circles/marks:/circles/marks:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/desk-core:/circles/pub/desk-core

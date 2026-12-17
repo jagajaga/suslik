@@ -751,6 +751,7 @@ CIRCLES_DIRS = (
     ("day-signer", 0o700, True),                         # the day signer's own state: its auto ledger, kept
     ("digest", 0o755, False), ("digest/export", 0o755, False), ("digest/horizon", 0o755, False),
     ("calendar", 0o700, False), ("registry", 0o755, False),              # calendar-horizon; the registry snapshot
+    ("jobs", 0o755, False),                              # scripts/circles-jobs.sh: when each job last succeeded
     ("queue", 0o700, False),                             # desk-gate
     ("llm-proxy", 0o700, False),                         # desk-llm-proxy: hashes of the texts it served, not kept
     # the genesis (frontdesk/genesis.py, run by suslik-connect as the user): an enrolment's session, the app's bundle

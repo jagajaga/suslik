@@ -33,6 +33,7 @@ import chains as CH
 import compkey
 import desk_digest as DG
 import desk_people as PE
+import job_status as JS
 import proto as P
 import reader as RD
 
@@ -303,6 +304,7 @@ def main(argv=None) -> int:
             look(a.circles)
         except RD.NotReady as e:
             print(f"draft-check: {e}")
+            return JS.WAITING
         return 0
     import export as EX
     driver = EX._driver()
@@ -310,7 +312,7 @@ def main(argv=None) -> int:
         r = run(a.circles, driver, a.vault, stats=_stats(a.vault))
     except RD.NotReady as e:
         print(f"draft-check: nothing signed: {e}")
-        return 0
+        return JS.WAITING
     finally:
         if driver is not None:
             driver.close()

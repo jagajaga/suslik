@@ -280,7 +280,10 @@ def test_every_way_the_jobs_script_starts_a_job_is_run():
 
 def test_every_job_ends_well_at_every_stage(started):
     for stage, name, r in started.jobs:
-        assert r.returncode == 0 and "Traceback" not in r.stderr, f"{name}, {stage}: {r.returncode}\n{r.stdout}{r.stderr}"
+        # 4: it signed nothing and said what it waits for (frontdesk/job_status.py), as it should before the set-up
+        waits = r.returncode == 4 and stage != "set up" and r.stdout.startswith(f"{name.split()[0]}: ")
+        assert (r.returncode == 0 or waits) and "Traceback" not in r.stderr, \
+            f"{name}, {stage}: {r.returncode}\n{r.stdout}{r.stderr}"
         if stage == "set up":
             assert "nothing signed" not in r.stdout, f"{name}, {stage}: {r.stdout}{r.stderr}"
 

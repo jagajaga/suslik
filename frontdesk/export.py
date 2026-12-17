@@ -37,6 +37,7 @@ import chains as CH
 import compkey
 import desk_digest as DG
 import desk_people as PE
+import job_status as JS
 import proto as P
 import reader as RD
 import render as R
@@ -274,7 +275,7 @@ def main(argv=None) -> int:
         r = run(a.circles, driver)
     except RD.NotReady as e:
         print(f"desk-export: nothing signed: {e}")
-        return 0
+        return JS.WAITING
     finally:
         if driver is not None:
             driver.close()

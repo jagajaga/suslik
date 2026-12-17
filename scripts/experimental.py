@@ -28,14 +28,18 @@
         deleting every sealed item from this Memgraph's copy, in memory only (contour-seal --prune,
         graph-tools/sealed_copy.py), and graph-tools serves nothing until that copy is clean. Resumable, and quiet
         when nothing changed. The same guards as label. Exit 0: ran; 2: skipped; 1: failed.
-    experimental.py horizon [--dry-run]
-        on the machine (cron, hourly, after the main instance's calendar export), where circles is on: this instance
-        has no scheduler and no Google token, so it turns what the main instance already exports
-        (EXPERIMENTAL_OF_CALENDAR, its data/calendar-upcoming.jsonl, read-only) into this instance's own
-        DATA_DIR/circles/calendar/ for the day signer (frontdesk/daysign.py). Conservatively: fields the main export
-        lacks read as "not organised by the owner", "made by the assistant" and "shown as busy", so every event
-        counts only once the owner has seen it and any overlap is busy; the horizon is that export's 7 days. Exit 0:
-        written; 2: skipped; 1: refused.
+    experimental.py desk-dirty | names | horizon [--dry-run]
+        on the machine (cron: the lines `cron-block` prints), where the front desk is on
+        (COMPOSE_PROFILES=experimental-circles): one scheduled job of circles, through scripts/circles-jobs.sh. There is
+        no scheduler and no Google token here. desk-dirty, every minute: desk-export and draft-check when they are due.
+        names and horizon, twice an hour: the front desk's copy of the main instance's people registry (the folded names)
+        and calendar export, made by the container desk-inputs from read-only mounts (scripts/desk-inputs.py).
+        Conservatively: fields that calendar export lacks read as "not organised by the owner", "made by the assistant"
+        and "shown as busy", so every event counts only once the owner has seen it and any overlap is busy; it reaches 7
+        days. Nothing is pulled, built or started while desk-core is not running, and nothing here costs money. Exit 0:
+        ran; 2: skipped; 1: failed. When each last succeeded: DATA_DIR/circles/jobs/ (./install doctor circles).
+    experimental.py cron-block
+        prints those three crontab lines for this checkout, between two marker lines. It writes no crontab.
     experimental.py asker-block
         where circles is on: prints the asker host's block for the machine's own Caddy, which terminates TLS for
         ASKER_PUBLIC_NAME and proxies it to desk-edge on 127.0.0.1:EXPERIMENTAL_ASKER_PORT, and the tmpfiles.d line
@@ -56,10 +60,12 @@ SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
     EXPERIMENTAL_MIN_DOCKER_FREE_GB free disk kept where Docker keeps its data (5)
     EXPERIMENTAL_MIN_MEMORY_LEFT_GB memory left to the machine once this Memgraph is at its cap (4)
     EXPERIMENTAL_OF_CALENDAR        the main instance's data/calendar-upcoming.jsonl (read-only; horizon)
+    EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL  on: desk-dirty, names and horizon wait during a live call (default: they run)
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -495,76 +501,75 @@ def seal(dry_run: bool, runner=None) -> int:
     return 0
 
 
-# ----------------------------------------------------------------------------- horizon
+# ----------------------------------------------------------------------------- circles' scheduled jobs
 
-def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[dict]]:
-    """calendars.json and events.jsonl (scripts/calendar-export.py --horizon's shape) from the main instance's
-    calendar-upcoming.jsonl records. What that export lacks is filled in the strict direction."""
-    cals: dict = {}
-    events = []
-    for line in lines:
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(r, dict) or not r.get("id") or not r.get("start") or not r.get("end"):
-            continue
-        cal_id = f"{r.get('account', '')}/{r.get('calendar', '')}"
-        cals.setdefault(cal_id, {"account": r.get("account", ""), "id": cal_id, "name": r.get("calendar", ""),
-                                 "access_role": "", "primary": False, "generated": False})
-        me = r.get("self_email") or ""
-        attendees = [a for a in r.get("attendees") or [] if isinstance(a, str)]
-        events.append({
-            "account": r.get("account", ""), "calendar_id": cal_id, "id": str(r["id"]), "uid": r.get("uid", ""),
-            "recurring_id": "", "start": r["start"], "end": r["end"], "all_day": bool(r.get("all_day")),
-            "status": "confirmed", "organizer_self": bool(me) and r.get("organizer") == me,
-            "organizer": r.get("organizer", ""), "event_type": "", "transparency": "opaque",
-            "self_response": r.get("self_response", ""),
-            # no `updated` in that export: any change to the record is a new version, unseen until the owner looks
-            "updated": hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest()[:16],
-            "assistant": True, "others": len([a for a in attendees if a != me]),
-            "summary": r.get("summary", ""), "location": r.get("location", ""), "time_zone": r.get("time_zone", "")})
-    # that export ends 7 days after its start, in the middle of a day, and its file is written some minutes later: an
-    # hour less, and the day signer stops at the last day that is whole in the owner's home zone
-    covers_to = mtime_ms + (7 * 86400 - 3600) * 1000
-    return {"calendars": sorted(cals.values(), key=lambda c: c["id"]), "fetched_at": mtime_ms, "covers_to": covers_to,
-            "until": time.strftime("%Y-%m-%d", time.gmtime(covers_to / 1000))}, events
-
-
-def horizon(dry_run: bool) -> int:
+def circles_job(mode: str, dry_run: bool, runner=subprocess.run) -> int:
+    """One of circles' scheduled jobs (cron_block) through scripts/circles-jobs.sh, which has each job's lock, time
+    limit, log and status file. Quiet where the front desk is off; a run kept back for want of memory or disk is written
+    down as skipped, so it shows with its reason and, after a while, as late."""
     problems = settings_problems(current_settings())
+    data = _real(get("DATA_DIR"))
+    circles = os.path.realpath(os.path.join(data, "circles"))
+    if not problems and (not _inside(circles, data) or _inside(circles, _real(get("EXPERIMENTAL_OF_DATA_DIR")))):
+        problems = ["DATA_DIR/circles is not under this instance's own DATA_DIR"]
     if problems:
         for p in problems:
-            log(f"horizon refused: {p}")
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {mode} refused: {p}", file=sys.stderr)
         return 1
-    circles = get("SUSLIK_CIRCLES_DIR")
-    src = _real(get("EXPERIMENTAL_OF_CALENDAR"))
-    if not circles:
-        log("horizon skipped: circles is off on this instance")
+    if not get("SUSLIK_CIRCLES_DIR") or "experimental-circles" not in get("COMPOSE_PROFILES").replace(",", " ").split():
         return 2
-    out = os.path.join(_real(get("DATA_DIR")), "circles", "calendar")
-    main_data = _real(get("EXPERIMENTAL_OF_DATA_DIR"))
-    if not _inside(out, _real(get("DATA_DIR"))) or _inside(out, main_data):
-        log("horizon refused: the output is not under this instance's own DATA_DIR")
-        return 1
-    if not src or not os.path.isfile(src):
-        log("horizon skipped: EXPERIMENTAL_OF_CALENDAR names no file")
-        return 2
-    with open(src, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    meta, events = horizon_from_upcoming(lines, int(os.stat(src).st_mtime * 1000))
+    why = None
+    if get("EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL") == "on" and live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        why = "a live call is on in the main instance"
+    why = why or disk_problem(shutil.disk_usage(data).free, CIRCLES_JOB_DISK, 1 << 62,
+                              int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB), 0)
+    if not why:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            why = memory_problem(mem_available(f.read()), mem_bytes(CIRCLES_JOB_MEMORY),
+                                 int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
     if dry_run:
-        log(f"dry run: would write {len(meta['calendars'])} calendars and {len(events)} events")
-        return 0
-    os.makedirs(out, exist_ok=True)
-    for name, text in (("events.jsonl", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events)),
-                       ("calendars.json", json.dumps(meta, ensure_ascii=False, indent=1) + "\n")):
-        fd, tmp = tempfile.mkstemp(dir=out, prefix=".tmp-")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, os.path.join(out, name))
-    log(f"horizon: {len(meta['calendars'])} calendars, {len(events)} events")
-    return 0
+        print(f"dry run: {mode} would {'be skipped: ' + why if why else 'run; guards fine'}")
+        return 2 if why else 0
+    logs = os.path.join(data, "experimental")
+    with contextlib.suppress(OSError):              # what cron's own lines caught (a start that failed): kept short too
+        if os.path.getsize(os.path.join(logs, "circles-cron.log")) > 1_000_000:
+            os.truncate(os.path.join(logs, "circles-cron.log"), 0)
+    env = {**os.environ, "CIRCLES_JOBS_LOG": os.path.join(logs, "circles-jobs.log")}
+    if why:
+        env["CIRCLES_JOBS_SKIP"] = why
+    return runner([os.path.join(ROOT, "scripts", "circles-jobs.sh"), mode], cwd=ROOT, env=env).returncode
+
+
+CIRCLES_JOB_DISK = 64 * 1024 ** 2
+CIRCLES_JOB_MEMORY = "512m"        # each job's own mem_limit (stack/compose.yml)
+# this instance's circles jobs: subcommand -> when, and its mode in circles-jobs.sh. names and horizon twice an hour, so
+# that one that fails is made good long before the day signer calls the calendar old (3 h)
+CRON_BEGIN, CRON_END = "# BEGIN suslik experimental circles jobs", "# END suslik experimental circles jobs"
+CRON = {"desk-dirty": "* * * * *", "names": "7,37 * * * *", "horizon": "12,42 * * * *"}
+
+
+def cron_mode(cmd: str) -> str:
+    return cmd.removeprefix("desk-")
+
+
+def cron_block(root: str, data: str) -> str:
+    """The crontab lines of this instance's circles jobs, to append by hand: nothing here writes a crontab. Each line
+    stands alone: its own PATH, no PATH= line that other jobs of that crontab would see, and the folder of its log made
+    each time, since the shell starts nothing whose log has no folder."""
+    logs = os.path.join(data, "experimental")
+    for p in (root, logs):
+        if not re.fullmatch(r"/[A-Za-z0-9._/-]+", p):          # cron reads % as a newline, the shell the rest
+            raise ValueError(f"a path no crontab line can hold as it is: {p}")
+    lines = [f"{when} mkdir -p {logs} && (cd {root} && PATH=/usr/local/bin:/usr/bin:/bin python3 "
+             f"scripts/experimental.py {cmd}) >>{logs}/circles-cron.log 2>&1"
+             for cmd, when in CRON.items()]
+    return "\n".join([CRON_BEGIN, *lines, CRON_END]) + "\n"
+
+
+CRON_HOW = """# Before: save a copy (crontab -l > crontab.before-circles) and look whether a line of these jobs is there already;
+# if one is, stop and say so: this block replaces nothing. Then append the block below; no other line changes.
+# To remove it, delete from its BEGIN line to its END line. No job here costs money or starts contour-label.
+"""
 
 
 # ----------------------------------------------------------------------------- ship
@@ -766,8 +771,9 @@ def main(argv: list[str]) -> int:
     lb.add_argument("--dry-run", action="store_true")
     se = sub.add_parser("seal")
     se.add_argument("--dry-run", action="store_true")
-    hz = sub.add_parser("horizon")
-    hz.add_argument("--dry-run", action="store_true")
+    for cmd in CRON:
+        sub.add_parser(cmd).add_argument("--dry-run", action="store_true")
+    sub.add_parser("cron-block")
     sub.add_parser("asker-block")
     s = sub.add_parser("ship")
     s.add_argument("--target", required=True)
@@ -787,8 +793,15 @@ def main(argv: list[str]) -> int:
         return label(a.max_usd, a.dry_run)
     if a.cmd == "seal":
         return seal(a.dry_run)
-    if a.cmd == "horizon":
-        return horizon(a.dry_run)
+    if a.cmd in CRON:
+        return circles_job(cron_mode(a.cmd), a.dry_run)
+    if a.cmd == "cron-block":
+        problems = settings_problems(current_settings())
+        if problems:
+            print("\n".join(f"experimental: {p}" for p in problems), file=sys.stderr)
+            return 1
+        print(CRON_HOW + cron_block(ROOT, _real(get("DATA_DIR"))), end="")
+        return 0
     if a.cmd == "asker-block":
         text, why = asker_block({**current_settings(), "ASKER_PUBLIC_NAME": get("ASKER_PUBLIC_NAME")})
         print(text or f"experimental: {why}", end="" if text else "\n", file=sys.stdout if text else sys.stderr)

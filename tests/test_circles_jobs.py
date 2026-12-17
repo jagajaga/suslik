@@ -1,0 +1,558 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Circles' scheduled jobs (scripts/circles-jobs.sh, frontdesk/job_status.py, scripts/desk-inputs.py): what starts
+them on a main and on an experimental instance, what they start, and what shows when they stop. The crontab lines are
+run as cron runs them: /bin/sh, a short PATH, none of our settings in the environment. scripts/stack is a stand-in that
+writes down how it was called. Invented names and events only."""
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "frontdesk"))
+import job_status as JS  # noqa: E402
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+exp = load("experimental_jobs", "scripts/experimental.py")
+DI = load("desk_inputs", "scripts/desk-inputs.py")
+
+STACK = r"""#!/bin/sh
+here="$(cd "$(dirname "$0")/.." && pwd)"
+echo "$*" >> "$here/calls"
+case "$1" in
+  ps) [ -e "$here/down" ] || echo 0123abcd ;;
+  run) for a in "$@"; do
+         [ -x "$here/act/$a" ] && exec "$here/act/$a"
+       done ;;
+esac
+exit 0
+"""
+EXPERIMENTAL = {"COMPOSE_PROFILES": "experimental-circles", "MODULES": "suslik", "SUSLIK_CIRCLES_DIR": "/circles",
+                "STACK_LAYOUT": "hardened", "COMPOSE_PROJECT_NAME": "exp", "STACK_NET": "10.213.9",
+                "EXPERIMENTAL_OF_PROJECT": "main", "EXPERIMENTAL_GATEWAY_PORT": "18793",
+                "EXPERIMENTAL_MIN_FREE_GB": "0", "EXPERIMENTAL_MIN_MEMORY_LEFT_GB": "0"}
+
+
+class Box:
+    """A checkout with only what the jobs use, and a stand-in for scripts/stack."""
+
+    def __init__(self, tmp: Path, **change):
+        self.installed = None                         # the crontab: printed once, then it stays as it is
+        self.root, self.data = tmp / "checkout", tmp / "exp" / "data"
+        self.main = tmp / "main"                      # named in the settings, never made: no script may need it
+        for f in ("config/instance_settings.sh", "config/instance_settings.py", "scripts/circles-jobs.sh",
+                  "scripts/experimental.py", "frontdesk/dirty.py", "frontdesk/job_status.py"):
+            (self.root / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / f, self.root / f)
+        (self.root / "scripts" / "stack").write_text(STACK)
+        (self.root / "scripts" / "stack").chmod(0o755)
+        (self.root / "act").mkdir()
+        self.circles = self.data / "circles"
+        (self.circles / "check-in").mkdir(parents=True)
+        self.set({**EXPERIMENTAL, "DATA_DIR": str(self.data), "STATE_DIR": str(tmp / "exp" / "state"),
+                  "OPENCLAW_CONFIG_DIR": str(tmp / "exp" / "home"), "SETUP_STATE_DIR": str(tmp / "exp" / "setup"),
+                  "EXPERIMENTAL_OF_DATA_DIR": str(self.main / "data"),
+                  "EXPERIMENTAL_OF_ASSISTANT_DIR": str(self.main / "home"),
+                  "EXPERIMENTAL_OF_CALENDAR": str(self.main / "calendar-upcoming.jsonl"), **change})
+
+    def set(self, values: dict) -> None:
+        self.values = values
+        (self.root / "config" / "instance.env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+
+    def set_up(self) -> None:
+        (self.circles / "anchor").mkdir(exist_ok=True)
+        (self.circles / "anchor" / "genesis.cbor").write_bytes(b"x")
+
+    def marks(self) -> None:
+        import dirty
+        for reader in ("desk-export", "draft-check"):
+            for c in dirty.CHAINS:
+                p = self.circles / "marks" / reader / f"{c}.json"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('{"head": "h"}')
+        for p, obj in (("release-head/head.json", {"obj": {"at": int(time.time() * 1000)}}),
+                       ("desk/heads.json", {"heads": {c: "h" for c in dirty.CHAINS}})):
+            (self.circles / p).parent.mkdir(exist_ok=True)
+            (self.circles / p).write_text(json.dumps(obj))
+
+    def act(self, service: str, sh: str) -> None:
+        p = self.root / "act" / service
+        p.write_text("#!/bin/sh\n" + sh)
+        p.chmod(0o755)
+
+    def lines(self) -> dict:
+        """{subcommand: its crontab command}, from what cron-block prints in this checkout."""
+        out = subprocess.run([sys.executable, "scripts/experimental.py", "cron-block"], cwd=self.root, text=True,
+                             capture_output=True, check=True, env={"PATH": "/usr/bin:/bin"}).stdout
+        block = out.split(exp.CRON_BEGIN + "\n", 1)[1].split(exp.CRON_END, 1)[0]
+        return {re.search(r"experimental\.py (\S+)\)", x).group(1): x.split(None, 5)[5] for x in block.splitlines()}
+
+    def cron(self, cmd: str) -> int:
+        """One crontab line as cron runs it; 2 is a skip."""
+        (self.root / "calls").unlink(missing_ok=True)
+        self.installed = self.installed or self.lines()
+        return subprocess.run(["/bin/sh", "-c", self.installed[cmd]], cwd="/", timeout=60, env={
+            "HOME": "/nonexistent", "LOGNAME": "nobody", "SHELL": "/bin/sh", "PATH": "/usr/bin:/bin"}).returncode
+
+    @property
+    def calls(self) -> list:
+        p = self.root / "calls"
+        return p.read_text().splitlines() if p.exists() else []
+
+    @property
+    def runs(self) -> list:
+        return [c for c in self.calls if not c.startswith("ps ")]
+
+    def status(self, job: str) -> dict | None:
+        p = self.circles / "jobs" / f"{job}.json"
+        return json.loads(p.read_text()) if p.exists() else None
+
+    def state(self, job: str, later_s: int = 0) -> str:
+        return {r["job"]: r["state"] for r in JS.rows(str(self.circles), int(time.time() * 1000) + later_s * 1000)}[job]
+
+    def log(self) -> str:
+        p = self.data / "experimental" / "circles-jobs.log"
+        return p.read_text() if p.exists() else ""
+
+
+@pytest.fixture
+def box(tmp_path):
+    return Box(tmp_path)
+
+
+RUN = "run --rm --no-deps --pull never "
+
+
+# ── who starts what ────────────────────────────────────────────────────────────────────────────────────────────────
+def test_every_mode_has_a_timer_on_both_kinds_of_instance():
+    """The modes are read from the script's own usage check, so a mode added without a timer fails here."""
+    sh = (ROOT / "scripts" / "circles-jobs.sh").read_text()
+    modes = {m.strip().split(":") [0]: m.strip().split(":")[1]
+             for m in re.search(r'^  (\S+)\) ;;$', sh, re.M).group(1).split("|")}
+    assert set(modes) == {"dirty", "horizon", "names"}
+    import tomllib
+    jobs = tomllib.loads((ROOT / "config" / "jobs.toml").read_text())["jobs"]
+    timed = {j["run"][0].split()[1]: j["every"] for j in jobs.values() if j["run"][0].startswith("scripts/circles-jobs.sh")}
+    assert timed == {"dirty": "1m", "horizon": "1h"} == {**timed} and {m for m, e in modes.items() if e == "*"} == set(timed)
+    assert all(j["module"] == "circles" for j in jobs.values() if j["run"][0].startswith("scripts/circles-jobs.sh"))
+    assert {exp.cron_mode(c) for c in exp.CRON} == set(modes)
+    # every minute, and the calendar often enough that one failed copy never makes it older than the day signer takes
+    assert exp.CRON == {"desk-dirty": "* * * * *", "names": "7,37 * * * *", "horizon": "12,42 * * * *"}
+
+
+def test_the_crontab_lines_start_only_circles_own_three_jobs(box):
+    """Never contour-label (it costs money and the owner has not approved its schedule) nor anything that runs it."""
+    box.set_up()
+    (box.circles / "check-in" / "a.json").write_text("{}")
+    seen = set()
+    for cmd in box.lines():
+        assert box.cron(cmd) == 0
+        seen |= set(box.runs)
+    assert seen == {RUN + "desk-export", RUN + "draft-check /app/draftcheck.py --look", RUN + "desk-inputs names",
+                    RUN + "desk-inputs calendar"}
+    box.marks()
+    assert box.cron("desk-dirty") == 0 and box.runs == [RUN + "draft-check"]
+    for f in ("scripts/circles-jobs.sh",):
+        code = "\n".join(line for line in (ROOT / f).read_text().splitlines() if not line.lstrip().startswith("#"))
+        assert "contour" not in code and " label" not in code and "seal" not in code
+
+
+def test_the_block_is_marked_and_each_line_stands_alone(box):
+    out = subprocess.run([sys.executable, "scripts/experimental.py", "cron-block"], cwd=box.root, text=True,
+                         capture_output=True, check=True, env={"PATH": "/usr/bin:/bin"}).stdout
+    how, block = out.split(exp.CRON_BEGIN)
+    assert all(line.startswith("#") for line in how.splitlines()) and "crontab -l >" in how and "stop and say so" in how
+    lines = block.split(exp.CRON_END)[0].strip().splitlines()
+    assert len(lines) == 3 and block.rstrip().endswith(exp.CRON_END)
+    for line in lines:
+        assert "%" not in line and "/dev/null" not in line and f" mkdir -p {box.data}/experimental && (" in line
+        assert "PATH=/usr/local/bin:/usr/bin:/bin python3" in line
+        assert f"(cd {box.root} && " in line and line.endswith(f">>{box.data}/experimental/circles-cron.log 2>&1")
+    with pytest.raises(ValueError):
+        exp.cron_block("/srv/a b", "/srv/data")
+    with pytest.raises(ValueError):
+        exp.cron_block("/srv/a%b", "/srv/data")
+
+
+# ── the minute job ─────────────────────────────────────────────────────────────────────────────────────────────────
+def test_before_the_set_up_and_with_nothing_due_the_minute_job_looks_and_starts_nothing(box):
+    assert box.cron("desk-dirty") == 0
+    assert box.calls == [] and box.state("desk-dirty") == "ok" and box.state("draft-check") == "idle"
+    box.set_up()
+    box.marks()
+    logged = box.log()
+    assert box.cron("desk-dirty") == 0 and box.calls == [] and box.log() == logged      # an idle minute writes no line
+    assert box.state("desk-dirty") == "ok"
+
+
+def test_a_run_that_fails_or_only_waits_is_no_success(box):
+    box.set_up()
+    box.act("desk-export", 'echo "desk-export: 2 people"\n')
+    assert box.cron("desk-dirty") == 0
+    good = box.status("desk-export")
+    assert good["rc"] == 0 and good["ok_at"] == good["at"] and box.state("desk-export") == "ok"
+    box.act("desk-export", 'echo "desk-export: nothing signed: the graph cannot be read"; exit 4\n')
+    assert box.cron("desk-dirty") == 0
+    got = box.status("desk-export")
+    assert got["ok_at"] == good["ok_at"] and got["at"] > good["at"] and got["failed_at"] is None
+    assert box.state("desk-export") == "waiting" and got["why"] == "nothing signed: the graph cannot be read"
+    assert box.state("desk-export", 3600) == "late"
+    box.act("desk-export", "echo 'Traceback: a private text' >&2; exit 1\n")
+    assert box.cron("desk-dirty") != 0
+    got = box.status("desk-export")
+    assert got["ok_at"] == good["ok_at"] and got["failed_at"] == got["at"] and box.state("desk-export") == "failed"
+    assert got["failure"] == "exit 1"                                      # never a traceback's words
+    assert box.status("desk-dirty")["rc"] == 0                             # the tick itself worked
+    box.act("desk-export", "exit 0\n")
+    box.cron("desk-dirty")
+    got = box.status("desk-export")
+    assert box.state("desk-export") == "ok" and got["failure"] == "exit 1" and got["failed_at"] < got["ok_at"]
+
+
+def test_after_a_restore_the_readers_look_every_ten_minutes_or_when_something_was_signed(box):
+    """They wait for the owner's signature, maybe for days: no container every minute, and none of it delays him."""
+    import dirty
+    box.set_up()
+    box.marks()
+    heads = box.circles / "desk" / "heads.json"
+    for reader in ("desk-export", "draft-check"):
+        (box.circles / "marks" / reader / "askers.json").unlink()
+        (box.circles / "marks" / reader / "restored.json").write_text("{}")
+    box.cron("desk-dirty")
+    both = {RUN + "desk-export", RUN + "draft-check /app/draftcheck.py --look"}
+    assert set(box.runs) == both
+    box.cron("desk-dirty")
+    assert box.runs == [] and box.state("desk-dirty") == "ok"
+    heads.write_text(json.dumps({"heads": {**json.loads(heads.read_text())["heads"], "release": "h2"}}))   # he signed
+    box.cron("desk-dirty")
+    assert set(box.runs) == both
+    now = int(time.time() * 1000)
+    ask = lambda t: dirty.held_after_restore(str(box.circles), "desk-export", str(heads), t)  # noqa: E731
+    assert ask(now + 500_000) is True and ask(now + 700_000) is False and ask(now + 800_000) is True
+    for c in dirty.CHAINS:                                                  # the marks are whole again: no pause
+        (box.circles / "marks" / "desk-export" / f"{c}.json").write_text('{"head": "h"}')
+    assert ask(now + 800_001) is False
+
+
+def test_the_same_trouble_is_logged_once(box):
+    box.set_up()
+    box.act("desk-export", 'echo "desk-export: nothing signed: the graph cannot be read"; exit 4\n')
+    for _ in range(3):
+        box.cron("desk-dirty")
+    assert box.log().count("the graph cannot be read") == 1
+    (box.root / "down").touch()
+    for _ in range(3):
+        box.cron("desk-dirty")
+    assert box.log().count("desk-core is not running") == 1
+
+
+def test_a_log_that_is_too_long_is_put_aside_once(box):
+    log = box.data / "experimental" / "circles-jobs.log"
+    log.parent.mkdir(parents=True)
+    log.write_text("x" * 1_000_001)
+    (box.data / "experimental" / "circles-cron.log").write_text("y" * 1_000_001)
+    box.set_up()
+    box.cron("desk-dirty")
+    assert log.stat().st_size < 10_000 and (log.parent / "circles-jobs.log.1").stat().st_size == 1_000_001
+    assert (log.parent / "circles-cron.log").stat().st_size < 10_000
+
+
+@pytest.mark.parametrize("why", ["stopped", "profile off", "circles off", "too little memory", "a call, if it waits"])
+def test_a_minute_job_that_may_not_start_anything_starts_nothing(tmp_path, why):
+    change = {"profile off": {"COMPOSE_PROFILES": ""}, "circles off": {"SUSLIK_CIRCLES_DIR": ""},
+              "too little memory": {"EXPERIMENTAL_MIN_MEMORY_LEFT_GB": "100000"},
+              "a call, if it waits": {"EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL": "on"}}.get(why, {})
+    box = Box(tmp_path, **change)
+    box.set_up()
+    if why == "stopped":
+        (box.root / "down").touch()
+    if why == "a call, if it waits":                      # `docker` says a call is on: PATH is the line's own, so
+        p = box.root / "scripts" / "experimental.py"      # the stand-in goes into the script
+        p.write_text(p.read_text().replace("\n    r = runner([\"docker\", \"exec\", f\"{project}",
+                                           "\n    return project == 'main'\n    r = runner([\"docker\", \"exec\", f\"{project}", 1))
+    for cmd in ("desk-dirty", "names", "horizon"):
+        box.cron(cmd)
+        assert box.runs == [], (why, cmd)
+        job = {"desk-dirty": "desk-dirty", "names": "registry-names", "horizon": "calendar-horizon"}[cmd]
+        if why in ("profile off", "circles off"):
+            assert box.status(job) is None
+        else:                                             # it shows with its reason, and after a while as late
+            got = box.status(job)
+            assert got["rc"] == 2 and got["why"] and got["ok_at"] is None and got["failed_at"] is None
+            assert box.state(job) == "late"
+
+
+def test_by_default_a_live_call_stops_nothing(box):
+    """The owner's answer would wait for the whole call; each job is one capped container that calls no model."""
+    p = box.root / "scripts" / "experimental.py"
+    p.write_text(p.read_text().replace("def live_call(", "def live_call(*a, **k):\n    raise SystemExit(9)\n\n\ndef _x(", 1))
+    box.set_up()
+    assert box.cron("desk-dirty") == 0 and RUN + "desk-export" in box.runs
+
+
+def test_a_run_during_a_deploy_fails_alone_and_the_next_one_works(box):
+    """The new version's image is not here yet: `--pull never` fails at once, nothing is fetched or built."""
+    box.set_up()
+    box.act("desk-export", "echo 'Error response from daemon: No such image' >&2; exit 125\n")
+    box.cron("desk-dirty")
+    assert box.state("desk-export") == "failed" and all("--pull never" in r for r in box.runs)
+    assert not any(r.split()[0] in ("up", "pull", "build", "create") for r in box.runs)
+    box.act("desk-export", "exit 0\n")
+    box.cron("desk-dirty")
+    assert box.state("desk-export") == "ok"
+
+
+def test_a_job_that_runs_is_not_started_twice_and_holds_up_no_other(box):
+    box.set_up()
+    (box.circles / "check-in" / "a.json").write_text("{}")
+    box.act("desk-export", f"touch {box.root}/started; while [ ! -e {box.root}/go ]; do sleep 0.05; done\n")
+    first = subprocess.Popen(["/bin/sh", "-c", box.lines()["desk-dirty"]], cwd="/", env={"PATH": "/usr/bin:/bin"})
+    try:
+        end = time.time() + 30
+        while not ((box.root / "started").exists() and box.status("draft-check")):      # beside the long export
+            assert time.time() < end and first.poll() is None
+            time.sleep(0.05)
+        for cmd in ("desk-dirty", "horizon", "names"):
+            assert box.cron(cmd) == 0
+            if cmd == "desk-dirty":
+                assert RUN + "desk-export" not in box.runs and any("draft-check" in r for r in box.runs)
+        assert box.status("calendar-horizon")["rc"] == 0 and box.status("registry-names")["rc"] == 0
+        assert box.status("desk-dirty")["rc"] == 0 and box.status("desk-export") is None
+    finally:
+        (box.root / "go").touch()
+        assert first.wait(30) == 0
+    assert box.status("desk-export")["rc"] == 0
+
+
+def test_a_job_past_its_time_limit_is_ended_and_counts_as_failed(box):
+    p = box.root / "scripts" / "circles-jobs.sh"
+    text = p.read_text()
+    assert text.count("RUN_S=900\n") == 1
+    p.write_text(text.replace("RUN_S=900\n", "RUN_S=0.3\n"))
+    box.set_up()
+    box.act("desk-export", "exec sleep 30\n")
+    t0 = time.time()
+    box.cron("desk-dirty")
+    assert time.time() - t0 < 20
+    got = box.status("desk-export")
+    assert got["rc"] == 124 and got["failure"] == "timed out" and box.state("desk-export") == "failed"
+
+
+def test_a_start_that_fails_shows_through_the_age_alone(box):
+    """Cron stopped, or python is gone: nothing writes a file, so its age, or that there is none, is the alarm."""
+    assert box.state("desk-dirty") == "never" and box.state("calendar-horizon") == "never"
+    assert box.state("registry-names") == "never"
+    box.set_up()
+    box.marks()
+    box.cron("desk-dirty")
+    assert box.state("desk-dirty", 200) == "ok" and box.state("desk-dirty", 400) == "late"
+    (box.root / "frontdesk" / "job_status.py").write_text("raise SystemExit(1)\n")
+    was = box.status("desk-dirty")
+    assert box.cron("desk-dirty") != 0 and box.status("desk-dirty") == was
+
+
+def test_a_deleted_folder_stops_no_later_run(box):
+    """A new set-up or a clean-up may remove the logs' folder or circles/jobs: the next turn runs and writes again, and
+    until then the missing file is the alarm."""
+    box.set_up()
+    for gone in (box.data / "experimental", box.circles / "jobs"):
+        assert box.cron("desk-dirty") == 0 and gone.exists()
+        shutil.rmtree(gone)
+        if gone.name == "jobs":
+            assert box.state("desk-dirty") == box.state("desk-export") == "never"
+            assert JS.main(["show", str(box.circles)]) == 1
+        assert box.cron("desk-dirty") == 0 and RUN + "desk-export" in box.runs
+        assert box.state("desk-dirty") == box.state("desk-export") == "ok"
+        assert (box.data / "experimental" / "circles-cron.log").exists()
+
+
+def test_settings_that_point_at_the_main_instance_are_refused(tmp_path):
+    box = Box(tmp_path)
+    box.set_up()
+    box.installed = box.lines()
+    box.set({**box.values, "EXPERIMENTAL_OF_DATA_DIR": str(box.data)})
+    assert box.cron("desk-dirty") == 1 and box.calls == []
+    box.set({**box.values, "EXPERIMENTAL_OF_DATA_DIR": str(tmp_path / "main" / "data")})
+    theirs = tmp_path / "main" / "data" / "circles"
+    theirs.mkdir(parents=True)
+    shutil.rmtree(box.circles)
+    box.circles.symlink_to(theirs)                        # DATA_DIR is its own, circles in it is not
+    assert box.cron("names") == 1 and box.calls == [] and list(theirs.iterdir()) == []
+
+
+# ── a main instance: the scheduler, its own settings ───────────────────────────────────────────────────────────────
+def test_on_a_main_instance_the_jobs_use_the_host_s_folder_and_fetch_the_calendar_themselves(tmp_path):
+    """SUSLIK_CIRCLES_DIR is the folder inside the gateway's container (/circles): here it only says circles is on."""
+    box = Box(tmp_path)
+    keep = {k: v for k, v in box.values.items() if not k.startswith("EXPERIMENTAL") and k != "COMPOSE_PROFILES"}
+    for on in ({"MODULES": "suslik,circles", "SUSLIK_CIRCLES_DIR": ""}, {"MODULES": "suslik", "SUSLIK_CIRCLES_DIR": "/circles"}):
+        box.set({**keep, **on})
+        box.set_up()
+        shutil.rmtree(box.circles / "jobs", ignore_errors=True)
+        (box.root / "calls").unlink(missing_ok=True)
+        (box.root / "scripts" / "calendar-export.py").write_text(
+            "import sys\nprint('calendar-horizon:', *sys.argv[1:])\nopen(%r, 'w').write(' '.join(sys.argv[1:]))\n" % str(box.root / "fetched"))
+        go = lambda m: subprocess.run(["scripts/circles-jobs.sh", m], cwd=box.root, env={"PATH": "/usr/bin:/bin"}, timeout=60).returncode  # noqa: E731
+        assert go("dirty") == 0 and RUN + "desk-export" in box.runs
+        assert box.status("desk-export")["rc"] == 0
+        assert go("horizon") == 0 and (box.root / "fetched").read_text() == f"--horizon 366 --out {box.circles}/calendar"
+        assert box.status("calendar-horizon")["rc"] == 0
+        assert go("names") == 2 and go("label") == 2
+    box.set({**keep, "MODULES": "suslik", "SUSLIK_CIRCLES_DIR": ""})
+    (box.root / "calls").unlink()
+    assert go("dirty") == 0 and box.calls == []
+
+
+def test_the_names_row_is_left_out_only_where_the_snapshot_comes_another_way(box):
+    (box.circles / "registry").mkdir()
+    (box.circles / "registry" / "names.json").write_text("{}")
+    assert "registry-names" not in {r["job"] for r in JS.rows(str(box.circles), 1)}
+    JS.write(str(box.circles), "registry-names", 0)
+    assert "registry-names" in {r["job"] for r in JS.rows(str(box.circles), int(time.time() * 1000))}
+
+
+def test_the_status_lines_name_every_trouble(tmp_path, capsys):
+    c = str(tmp_path)
+    assert JS.main(["show", c]) == 1
+    assert "desk-dirty: has never run" in capsys.readouterr().out
+    for job in JS.JOBS:
+        assert JS.main(["write", c, job, "0"]) == 0
+    assert JS.main(["show", c]) == 0
+    JS.write(c, "desk-export", 1, "x\ndesk-export: broken\n")
+    capsys.readouterr()
+    assert JS.main(["show", c]) == 1 and "desk-export: failed, broken; last succeeded 0 min ago" in capsys.readouterr().out
+    with pytest.raises(ValueError):
+        JS.write(c, "../x", 0)
+    with open(tmp_path / "jobs" / "desk-dirty.json", "w") as f:
+        f.write("{")
+    assert JS.rows(c, 1)[0]["state"] == "never"                          # an unreadable file is no success
+    JS.write(c, "desk-dirty", 0, now_ms=10 ** 13)
+    assert JS.rows(c, 10 ** 12)[0]["state"] == "late"                    # nor is a time still to come
+
+
+# ── the main instance's files, read-only ───────────────────────────────────────────────────────────────────────────
+def test_only_the_container_reads_the_main_instance_and_only_through_read_only_mounts(box):
+    svc = yaml.load((ROOT / "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml").read_text(),
+                    type("L", (yaml.SafeLoader,), {"yaml_constructors": {**yaml.SafeLoader.yaml_constructors,
+                         "!override": lambda ld, n: ld.construct_sequence(n)}}))["services"]["desk-inputs"]
+    main = [v for v in svc["volumes"] if isinstance(v, dict)]
+    assert {v["source"] for v in main} == {"${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry", "${EXPERIMENTAL_OF_CALENDAR:-/dev/null}"}
+    assert {v["target"] for v in main} == {f"{DI.MAIN}/people-registry", f"{DI.MAIN}/calendar-upcoming.jsonl"}
+    assert all(v["type"] == "bind" and v["read_only"] is True and v["bind"] == {"create_host_path": False} for v in main)
+    rest = [v for v in svc["volumes"] if isinstance(v, str)]
+    assert not any("EXPERIMENTAL_OF" in v for v in rest)
+    assert {v.split(":")[-1] for v in rest if not v.endswith(":ro")} == {"/circles/registry", "/circles/calendar"}
+    assert svc["network_mode"] == "none" and svc["read_only"] is True and "build" not in svc and svc["profiles"] == ["jobs"]
+    assert svc["cap_drop"] == ["ALL"] and svc["mem_limit"] == svc["memswap_limit"] == "512m" and svc["cpus"] == 1
+    # the host's scripts work where those files do not even exist: they never open them
+    assert not box.main.exists()
+    assert box.cron("names") == 0 and box.cron("horizon") == 0 and not box.main.exists()
+
+
+def registry(path: Path, names) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA wal_autocheckpoint=0")
+    db.execute("CREATE TABLE person (id TEXT, status TEXT, merged_into TEXT, is_owner INTEGER)")
+    db.execute("CREATE TABLE alias (person_id TEXT, norm TEXT)")
+    db.commit()
+    db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for i, (name, own) in enumerate(names):
+        db.execute("INSERT INTO person VALUES (?, 'active', NULL, ?)", (f"p_{i}", own))
+        db.execute("INSERT INTO alias VALUES (?, ?)", (f"p_{i}", name))
+    db.commit()
+    return db
+
+
+def shape(d: Path) -> dict:
+    return {str(p.relative_to(d)): (p.stat().st_mtime_ns, p.read_bytes()) for p in sorted(d.rglob("*")) if p.is_file()}
+
+
+def test_reading_the_registry_leaves_nothing_beside_it_and_misses_no_new_name(tmp_path):
+    """The newest names are still in the write-ahead log; the main instance has the database open. Nothing in its folder
+    is made, changed or removed, also when nobody has it open and there is no -shm."""
+    main, circles = tmp_path / "main", tmp_path / "circles"
+    db = registry(main / "people-registry" / "people.db", [("alex invented", 1), ("dana invented", 0)])
+    before = shape(main)
+    assert "people-registry/people.db-wal" in before
+    assert DI.names(str(main), str(circles)) == "1 names"
+    got = json.loads((circles / "registry" / "names.json").read_text())
+    assert got["others"] == ["dana invented"] and got["owner"] == ["alex invented"]
+    assert shape(main) == before
+    db.close()
+    for f in ("people.db-wal", "people.db-shm"):
+        (main / "people-registry" / f).unlink(missing_ok=True)
+    before = shape(main)
+    assert DI.names(str(main), str(circles)) == "1 names" and shape(main) == before and len(before) == 1
+
+
+def test_a_registry_that_is_gone_empty_or_moving_is_no_snapshot(tmp_path, monkeypatch):
+    main, circles = tmp_path / "main", tmp_path / "circles"
+    with pytest.raises(DI.Refused):
+        DI.names(str(main), str(circles))
+    db = registry(main / "people-registry" / "people.db", [("alex invented", 1)])
+    with pytest.raises(DI.Refused):                                      # it would let every name pass
+        DI.names(str(main), str(circles))
+    monkeypatch.setattr(DI.time, "sleep", lambda s: None)
+    real = shutil.copyfile
+
+    def moving(a, b):
+        real(a, b)
+        db.execute("INSERT INTO alias VALUES ('p_0', ?)", (str(time.time_ns()),))
+        db.commit()
+    monkeypatch.setattr(DI.shutil, "copyfile", moving)
+    with pytest.raises(DI.Refused, match="kept changing"):
+        DI.names(str(main), str(circles))
+    assert not (circles / "registry").exists()
+
+
+def test_the_calendar_copy_is_refused_when_the_main_export_stopped(tmp_path):
+    main, circles = tmp_path / "main", tmp_path / "circles"
+    main.mkdir()
+    with pytest.raises(DI.Refused, match="cannot be read"):
+        DI.calendar(str(main), str(circles), time.time())
+    (main / "calendar-upcoming.jsonl").write_text("")
+    with pytest.raises(DI.Refused, match="4 h old"):
+        DI.calendar(str(main), str(circles), time.time() + 4 * 3600 + 5)
+    assert not circles.exists()
+    DI.calendar(str(main), str(circles), time.time())
+    assert json.loads((circles / "calendar" / "calendars.json").read_text())["calendars"] == []
+
+
+def test_the_doctor_shows_the_jobs_where_the_front_desk_is_a_profile(box, monkeypatch, capsys):
+    """An experimental instance has circles in no module list and no scheduler: the doctor still checks it there, and
+    fails while a job it needs never succeeded."""
+    ins = load("installer_jobs", "scripts/installer.py")
+    settings = dict(box.values)
+    monkeypatch.setattr(ins, "refuse_legacy", lambda: None)
+    monkeypatch.setattr(ins, "settings_now", lambda: settings)
+    monkeypatch.setattr(ins, "service_states", dict)
+    monkeypatch.setattr(ins, "stack", lambda *a, **k: subprocess.CompletedProcess(a, 0, "desk-gate: follows\n", ""))
+    monkeypatch.setattr(ins, "doctor_jobs", lambda *a: pytest.fail("no scheduler here"))
+    assert ins.cmd_doctor(["circles"]) == 1
+    out = capsys.readouterr().out
+    assert "not switched on" not in out and "desk-dirty: has never run" in out and "calendar-horizon: has never run" in out
+    box.set_up()
+    for cmd in ("desk-dirty", "names", "horizon"):
+        assert box.cron(cmd) == 0
+    assert ins.cmd_doctor(["circles"]) == 0 and "desk-export: ok" in capsys.readouterr().out
+    settings["COMPOSE_PROFILES"] = ""
+    ins.cmd_doctor(["circles"])
+    assert "not switched on" in capsys.readouterr().out
