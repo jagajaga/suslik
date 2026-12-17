@@ -4,6 +4,7 @@
 again and trusts none of it."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -95,13 +96,15 @@ def decide(desk: Desk, signed: dict) -> dict:
     if checked["changes"]:
         # one card's decision with its change leaves (a Remember, a substitute, a slot): one write, all or nothing.
         # Under its person's lock and then the write lock (the allowed order) the envelope is verified again before
-        # anything is written, so nothing appended in between can make apply refuse the changes after the answer is
-        # queued: never an answer queued without its change, nor a change appended without its answer
+        # anything is written, and the changes are appended as the last step of the decision's own transaction: a
+        # refused or failed append leaves the card open with nothing queued
+        recs = []
         with desk.person_lock(_person_of(desk, senders[0])), desk._lock:
             desk.verify_envelope(signed, *checked["verified_as"])
-            results.append(_decide_one(desk, env, senders[0], pages, checked, batch, signed))
+            results.append(_decide_one(desk, env, senders[0], pages, checked, batch, signed,
+                                       append=lambda: recs.extend(desk.append(signed, checked))))
             if results[0]["state"] == "queued":
-                applied = desk.apply(signed, checked)
+                applied = desk.applied(recs)
     else:
         for s in senders:
             results.append(_one(desk, env, s, pages, checked, batch, signed))
@@ -133,7 +136,10 @@ def _one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool
         return _decide_one(desk, env, s, pages, checked, batch, signed)
 
 
-def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict) -> dict:
+def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batch: bool, signed: dict,
+                append=None) -> dict:
+    """`append` writes the decision's change leaves to the chains: the last step of the write, which it undoes when it
+    raises."""
     sl = s["leaf"]
     ask_id = sl.get("ask")
 
@@ -267,11 +273,14 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
         # not desk-gate's: the peers module hands it to federation, which fed-signer co-signs (frontdesk/peers.py).
         # Never from here, under the person's lock: queued in peer_out with the decision, handed over after
         put_peer_out(desk, item)
-    with desk.db.tx() as db:
+    with _clear_files() as files, desk.db.tx() as db:
         if group:
+            files.append(_peer_out_path(desk, item["decision"]["C"]))
             db.x("INSERT OR IGNORE INTO peer_out(id, ask, at) VALUES(?,?,?)", item["decision"]["C"], ask_id,
                  desk.clock())
         cur = None if group else put_outbound(desk, db, item)
+        if cur is not None:
+            files.append(_out_path(desk, cur))
         unedited = int(kind == "template" and sl.get("parts") is None)
         db.x("INSERT OR REPLACE INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, "
              "unedited) VALUES(?,?,?,?,?,?,?,?,?,?)", ask_id, env["id"], json.dumps({"cursor": cur}), "queued",
@@ -282,6 +291,8 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             db.x("INSERT INTO released(ask_id, person_id, intent, contour_ids, row_ids, values_json, sent_at) "
                  "VALUES(?,?,?,?,?,?,?)", ask_id, r["person"], intent, "[]", json.dumps(ids), json.dumps(values),
                  item["slot_at"])
+        if append is not None:
+            append()                     # last: it refuses or fails, and everything above is undone with it
     if not group and kind != "refusal":
         keep_approval(desk, r["person"], item["decision"])
     texts = {"do": kind, "body": sent_text}
@@ -928,6 +939,18 @@ def _peer_refused(desk: Desk, row, code: str) -> None:
     _unlink(_peer_out_path(desk, row["id"]))
     desk.audit.append("message.sent", None, row["ask"], {"refused": code}, now_ms=desk.clock())
     desk.event("changed", f"changed:{row['ask']}:{desk.clock()}", through_quiet=False)
+
+
+@contextlib.contextmanager
+def _clear_files():
+    """The clear-text files a transaction writes beside its rows: gone again when the transaction is undone."""
+    made = []
+    try:
+        yield made
+    except BaseException:
+        for path in made:
+            _unlink(path)
+        raise
 
 
 def _unlink(path: str) -> None:

@@ -268,6 +268,10 @@ class Desk:
             raise HttpError(400, "bad_envelope", "an envelope's op is its first leaf's op")
         if any(it["leaf"]["op"] not in OPS.NEVER_APPENDED for it in out["changes"]):
             self._after_accept_ok(env, st)
+        if out["changes"] and any(r.env["key"] == env["key"] and r.env["ctr"] == env["ctr"]
+                                  and P.commitment(r.env) != P.commitment(env)
+                                  for c in P.CHAINS for r in st.records[c]):
+            raise HttpError(409, "replay", "this counter was used")      # as the chains refuse it, before any write
         out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
         out["items"] = leaves
         out["verified_as"] = (frozenset(ops), frozenset(text_ops), decision)   # apply() checks it again, as it was
@@ -321,6 +325,11 @@ class Desk:
         (`recheck`), at the state it appends to: anything appended since the route's checks is seen."""
         if any(it["leaf"]["op"] in OPS.NEVER_APPENDED for it in checked["changes"]):
             raise HttpError(422, "refused", "an approval that is never appended")
+        return self.applied(self.append(signed, checked, recheck))
+
+    def append(self, signed: dict, checked: dict, recheck=None) -> list:
+        """apply()'s write to the chains, alone: the records, or a refusal with nothing appended. It writes nothing in
+        circles.db, so a decision runs it inside its own transaction, as that transaction's last step."""
         recs = []
         with self._lock:
             for path, raw in checked.get("content") or []:
@@ -345,6 +354,10 @@ class Desk:
                         raise HttpError(409, "replay", "this counter was used") from e
                     raise HttpError(422, "refused", "the chains refuse this change") from e
                 self._st = None
+        return recs
+
+    def applied(self, recs: list) -> dict:
+        """What follows an append: the audit rows, redrafts and the readers' trigger; answers `applied`."""
         for r in recs:
             kind = "binding.changed" if r.chain == "askers" else "change.applied"
             self.audit.append(kind, texts={"op": r.op, "chain": r.chain, "seq": r.seq}, now_ms=self.clock())
