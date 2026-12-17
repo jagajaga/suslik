@@ -240,11 +240,31 @@ def chain_vectors() -> dict:
                 "valid_keys": sorted(st.valid_keys())}
 
 
+def dates_vectors() -> dict:
+    """The {date} the apps fill into desk-core's words, in every language of the words pack: one date in each month
+    (its day varying, so every weekday and both one- and two-digit days occur) in each form, and a range."""
+    import datetime as dt
+
+    import core_routes as CR
+    cases = []
+    for lang in ("en", "ru"):
+        for m in range(1, 13):
+            d = dt.date(2027, m, 2 * m + 3)
+            for form in ("day", "day_year", "weekday"):
+                cases.append({"lang": lang, "date": d.isoformat(), "form": form, "text": CR.format_date(lang, d, form)})
+            e = d + dt.timedelta(days=1)
+            cases.append({"lang": lang, "from": d.isoformat(), "to": e.isoformat(), "form": "day",
+                          "text": CR.format_range(lang, d, e)})
+    return {"about": "Dates as the apps write them into desk-core's words (core_words.json `date.*`): month and "
+                     "weekday names, the forms day, day_year and weekday, and a range with the pack's dash",
+            "cases": cases}
+
+
 def main() -> int:
     check = "--check" in sys.argv
     out = {"dcbor.json": dcbor_vectors(), "keys.json": keys_vectors(), "envelope.json": envelope_vectors(),
            "component.json": component_vectors(), "seal.json": seal_vectors(), "asker.json": asker_vectors(),
-           "chain.json": chain_vectors()}
+           "chain.json": chain_vectors(), "dates.json": dates_vectors()}
     os.makedirs(OUT, exist_ok=True)
     changed = []
     for name, v in out.items():

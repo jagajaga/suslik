@@ -1,0 +1,605 @@
+{
+ "about": "Dates as the apps write them into desk-core's words (core_words.json `date.*`): month and weekday names, the forms day, day_year and weekday, and a range with the pack's dash",
+ "cases": [
+  {
+   "lang": "en",
+   "date": "2027-01-05",
+   "form": "day",
+   "text": "5 Jan"
+  },
+  {
+   "lang": "en",
+   "date": "2027-01-05",
+   "form": "day_year",
+   "text": "5 Jan 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-01-05",
+   "form": "weekday",
+   "text": "Tue 5 Jan"
+  },
+  {
+   "lang": "en",
+   "from": "2027-01-05",
+   "to": "2027-01-06",
+   "form": "day",
+   "text": "5 Jan–6 Jan"
+  },
+  {
+   "lang": "en",
+   "date": "2027-02-07",
+   "form": "day",
+   "text": "7 Feb"
+  },
+  {
+   "lang": "en",
+   "date": "2027-02-07",
+   "form": "day_year",
+   "text": "7 Feb 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-02-07",
+   "form": "weekday",
+   "text": "Sun 7 Feb"
+  },
+  {
+   "lang": "en",
+   "from": "2027-02-07",
+   "to": "2027-02-08",
+   "form": "day",
+   "text": "7 Feb–8 Feb"
+  },
+  {
+   "lang": "en",
+   "date": "2027-03-09",
+   "form": "day",
+   "text": "9 Mar"
+  },
+  {
+   "lang": "en",
+   "date": "2027-03-09",
+   "form": "day_year",
+   "text": "9 Mar 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-03-09",
+   "form": "weekday",
+   "text": "Tue 9 Mar"
+  },
+  {
+   "lang": "en",
+   "from": "2027-03-09",
+   "to": "2027-03-10",
+   "form": "day",
+   "text": "9 Mar–10 Mar"
+  },
+  {
+   "lang": "en",
+   "date": "2027-04-11",
+   "form": "day",
+   "text": "11 Apr"
+  },
+  {
+   "lang": "en",
+   "date": "2027-04-11",
+   "form": "day_year",
+   "text": "11 Apr 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-04-11",
+   "form": "weekday",
+   "text": "Sun 11 Apr"
+  },
+  {
+   "lang": "en",
+   "from": "2027-04-11",
+   "to": "2027-04-12",
+   "form": "day",
+   "text": "11 Apr–12 Apr"
+  },
+  {
+   "lang": "en",
+   "date": "2027-05-13",
+   "form": "day",
+   "text": "13 May"
+  },
+  {
+   "lang": "en",
+   "date": "2027-05-13",
+   "form": "day_year",
+   "text": "13 May 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-05-13",
+   "form": "weekday",
+   "text": "Thu 13 May"
+  },
+  {
+   "lang": "en",
+   "from": "2027-05-13",
+   "to": "2027-05-14",
+   "form": "day",
+   "text": "13 May–14 May"
+  },
+  {
+   "lang": "en",
+   "date": "2027-06-15",
+   "form": "day",
+   "text": "15 Jun"
+  },
+  {
+   "lang": "en",
+   "date": "2027-06-15",
+   "form": "day_year",
+   "text": "15 Jun 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-06-15",
+   "form": "weekday",
+   "text": "Tue 15 Jun"
+  },
+  {
+   "lang": "en",
+   "from": "2027-06-15",
+   "to": "2027-06-16",
+   "form": "day",
+   "text": "15 Jun–16 Jun"
+  },
+  {
+   "lang": "en",
+   "date": "2027-07-17",
+   "form": "day",
+   "text": "17 Jul"
+  },
+  {
+   "lang": "en",
+   "date": "2027-07-17",
+   "form": "day_year",
+   "text": "17 Jul 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-07-17",
+   "form": "weekday",
+   "text": "Sat 17 Jul"
+  },
+  {
+   "lang": "en",
+   "from": "2027-07-17",
+   "to": "2027-07-18",
+   "form": "day",
+   "text": "17 Jul–18 Jul"
+  },
+  {
+   "lang": "en",
+   "date": "2027-08-19",
+   "form": "day",
+   "text": "19 Aug"
+  },
+  {
+   "lang": "en",
+   "date": "2027-08-19",
+   "form": "day_year",
+   "text": "19 Aug 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-08-19",
+   "form": "weekday",
+   "text": "Thu 19 Aug"
+  },
+  {
+   "lang": "en",
+   "from": "2027-08-19",
+   "to": "2027-08-20",
+   "form": "day",
+   "text": "19 Aug–20 Aug"
+  },
+  {
+   "lang": "en",
+   "date": "2027-09-21",
+   "form": "day",
+   "text": "21 Sep"
+  },
+  {
+   "lang": "en",
+   "date": "2027-09-21",
+   "form": "day_year",
+   "text": "21 Sep 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-09-21",
+   "form": "weekday",
+   "text": "Tue 21 Sep"
+  },
+  {
+   "lang": "en",
+   "from": "2027-09-21",
+   "to": "2027-09-22",
+   "form": "day",
+   "text": "21 Sep–22 Sep"
+  },
+  {
+   "lang": "en",
+   "date": "2027-10-23",
+   "form": "day",
+   "text": "23 Oct"
+  },
+  {
+   "lang": "en",
+   "date": "2027-10-23",
+   "form": "day_year",
+   "text": "23 Oct 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-10-23",
+   "form": "weekday",
+   "text": "Sat 23 Oct"
+  },
+  {
+   "lang": "en",
+   "from": "2027-10-23",
+   "to": "2027-10-24",
+   "form": "day",
+   "text": "23 Oct–24 Oct"
+  },
+  {
+   "lang": "en",
+   "date": "2027-11-25",
+   "form": "day",
+   "text": "25 Nov"
+  },
+  {
+   "lang": "en",
+   "date": "2027-11-25",
+   "form": "day_year",
+   "text": "25 Nov 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-11-25",
+   "form": "weekday",
+   "text": "Thu 25 Nov"
+  },
+  {
+   "lang": "en",
+   "from": "2027-11-25",
+   "to": "2027-11-26",
+   "form": "day",
+   "text": "25 Nov–26 Nov"
+  },
+  {
+   "lang": "en",
+   "date": "2027-12-27",
+   "form": "day",
+   "text": "27 Dec"
+  },
+  {
+   "lang": "en",
+   "date": "2027-12-27",
+   "form": "day_year",
+   "text": "27 Dec 2027"
+  },
+  {
+   "lang": "en",
+   "date": "2027-12-27",
+   "form": "weekday",
+   "text": "Mon 27 Dec"
+  },
+  {
+   "lang": "en",
+   "from": "2027-12-27",
+   "to": "2027-12-28",
+   "form": "day",
+   "text": "27 Dec–28 Dec"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-01-05",
+   "form": "day",
+   "text": "5 янв"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-01-05",
+   "form": "day_year",
+   "text": "5 янв 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-01-05",
+   "form": "weekday",
+   "text": "вт, 5 янв"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-01-05",
+   "to": "2027-01-06",
+   "form": "day",
+   "text": "5 янв – 6 янв"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-02-07",
+   "form": "day",
+   "text": "7 фев"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-02-07",
+   "form": "day_year",
+   "text": "7 фев 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-02-07",
+   "form": "weekday",
+   "text": "вс, 7 фев"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-02-07",
+   "to": "2027-02-08",
+   "form": "day",
+   "text": "7 фев – 8 фев"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-03-09",
+   "form": "day",
+   "text": "9 мар"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-03-09",
+   "form": "day_year",
+   "text": "9 мар 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-03-09",
+   "form": "weekday",
+   "text": "вт, 9 мар"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-03-09",
+   "to": "2027-03-10",
+   "form": "day",
+   "text": "9 мар – 10 мар"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-04-11",
+   "form": "day",
+   "text": "11 апр"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-04-11",
+   "form": "day_year",
+   "text": "11 апр 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-04-11",
+   "form": "weekday",
+   "text": "вс, 11 апр"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-04-11",
+   "to": "2027-04-12",
+   "form": "day",
+   "text": "11 апр – 12 апр"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-05-13",
+   "form": "day",
+   "text": "13 мая"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-05-13",
+   "form": "day_year",
+   "text": "13 мая 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-05-13",
+   "form": "weekday",
+   "text": "чт, 13 мая"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-05-13",
+   "to": "2027-05-14",
+   "form": "day",
+   "text": "13 мая – 14 мая"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-06-15",
+   "form": "day",
+   "text": "15 июн"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-06-15",
+   "form": "day_year",
+   "text": "15 июн 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-06-15",
+   "form": "weekday",
+   "text": "вт, 15 июн"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-06-15",
+   "to": "2027-06-16",
+   "form": "day",
+   "text": "15 июн – 16 июн"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-07-17",
+   "form": "day",
+   "text": "17 июл"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-07-17",
+   "form": "day_year",
+   "text": "17 июл 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-07-17",
+   "form": "weekday",
+   "text": "сб, 17 июл"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-07-17",
+   "to": "2027-07-18",
+   "form": "day",
+   "text": "17 июл – 18 июл"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-08-19",
+   "form": "day",
+   "text": "19 авг"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-08-19",
+   "form": "day_year",
+   "text": "19 авг 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-08-19",
+   "form": "weekday",
+   "text": "чт, 19 авг"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-08-19",
+   "to": "2027-08-20",
+   "form": "day",
+   "text": "19 авг – 20 авг"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-09-21",
+   "form": "day",
+   "text": "21 сен"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-09-21",
+   "form": "day_year",
+   "text": "21 сен 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-09-21",
+   "form": "weekday",
+   "text": "вт, 21 сен"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-09-21",
+   "to": "2027-09-22",
+   "form": "day",
+   "text": "21 сен – 22 сен"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-10-23",
+   "form": "day",
+   "text": "23 окт"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-10-23",
+   "form": "day_year",
+   "text": "23 окт 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-10-23",
+   "form": "weekday",
+   "text": "сб, 23 окт"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-10-23",
+   "to": "2027-10-24",
+   "form": "day",
+   "text": "23 окт – 24 окт"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-11-25",
+   "form": "day",
+   "text": "25 ноя"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-11-25",
+   "form": "day_year",
+   "text": "25 ноя 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-11-25",
+   "form": "weekday",
+   "text": "чт, 25 ноя"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-11-25",
+   "to": "2027-11-26",
+   "form": "day",
+   "text": "25 ноя – 26 ноя"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-12-27",
+   "form": "day",
+   "text": "27 дек"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-12-27",
+   "form": "day_year",
+   "text": "27 дек 2027"
+  },
+  {
+   "lang": "ru",
+   "date": "2027-12-27",
+   "form": "weekday",
+   "text": "пн, 27 дек"
+  },
+  {
+   "lang": "ru",
+   "from": "2027-12-27",
+   "to": "2027-12-28",
+   "form": "day",
+   "text": "27 дек – 28 дек"
+  }
+ ]
+}

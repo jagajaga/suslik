@@ -594,6 +594,33 @@ def test_the_mount_for_federation(kit):
         R.mount_peers(kit.router, kit.desk, types.SimpleNamespace(ROUTES=[("GET", "/v1/asks", ping)]))
 
 
+def test_the_dates_in_the_words_are_the_language_packs_and_the_vector_pins_them():
+    """The apps fill {date} from the words pack's `date.*`: the month and weekday names, the cards' form and the
+    range are the language pack's own (one date style on a card, whoever wrote it), and dates.json is what
+    core_routes.format_date writes."""
+    import datetime as dt
+
+    import core_routes as R
+    import render as RN
+    for lang in ("en", "ru"):
+        w, p = R.words(lang), RN.pack(lang)
+        assert [w[f"date.month.{i}"] for i in range(1, 13)] == p["months"]
+        assert [w[f"date.weekday.{i}"] for i in range(1, 8)] == p["weekdays"]
+        assert (w["date.weekday_day"], w["date.range"]) == (p["t"]["date"], p["t"]["range"])
+        d = dt.date(2027, 1, 14)
+        assert R.format_date(lang, d, "weekday") == RN._T(lang, None).date(d)
+    vec = json.load(open(os.path.join(os.path.dirname(__file__), "..", "frontdesk", "vectors", "dates.json"),
+                         encoding="utf-8"))
+    for c in vec["cases"]:
+        if "from" in c:
+            got = R.format_range(c["lang"], dt.date.fromisoformat(c["from"]), dt.date.fromisoformat(c["to"]))
+        else:
+            got = R.format_date(c["lang"], dt.date.fromisoformat(c["date"]), c["form"])
+        assert got == c["text"], c
+    assert {c["text"] for c in vec["cases"] if c["lang"] == "ru" and c["date" if "date" in c else "from"] ==
+            "2027-01-05" and c["form"] == "day" and "from" not in c} == {"5 янв"}           # no full stop
+
+
 def test_every_answer_carries_the_words_the_apps_read(kit):
     """The keys suslik/docs/API.md lists under `Words`, in every language the desk speaks; an app never has its own."""
     import re
@@ -604,7 +631,11 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     keys = set(re.findall(r"`([a-zA-Z][\w.]*)`", block)) - {"Words"}
     assert {"send", "delete", "recoveryTypeBack", "needsServer", "label.inYourLanguage", "label.machineTranslation",
             "line.asks", "line.asks.none", "line.asks.allClear", "removePerson", "inviteLink", "askerWillSee", "held",
-            "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey"} <= keys
+            "namesSomeone", "touches", "confirmHeld", "checkFailed", "enrol", "device.passkey",
+            "reinvited", "budget.asks_day", "budget.days", "budget.scope.person", "homeTimeZone", "homeTimeZone.unset",
+            "segment.morning", "segment.everyDay", "weekday.1", "wording.edited", "wording.placeholders",
+            "wording.noPlaceholders", "narrow.waiting", "narrow.no_page", "grant.unnamed", "grant.unshown",
+            "name.unsigned", "sign.cancelled", "sign.keyGone", "quotesAuto", "withdrawQuote", "date.month.1", "date.day", "date.range"} <= keys
 
     def base(w):                                                   # a counted word is listed by its bare key
         return {k.split("#")[0] for k in w}
@@ -626,7 +657,7 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
-@pytest.mark.parametrize("where, counted", [("core_words.json", 12), ("vectors/words.json", 2)])
+@pytest.mark.parametrize("where, counted", [("core_words.json", 16), ("vectors/words.json", 2)])
 def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
     """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare
     key, only "<key>#<form>" for exactly its language's CLDR forms, each with the count in it; each language's map
