@@ -159,6 +159,13 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # beside it, which accounts that export reached (scripts/circles-jobs.sh sets it from EXPERIMENTAL_OF_CALENDAR)
+      - type: bind
+        source: ${EXPERIMENTAL_OF_CALENDAR_SETTINGS:-/dev/null}
+        target: /main/calendar-settings.json
+        read_only: true
+        bind:
+          create_host_path: false
       - ./scripts/desk-inputs.py:/scripts/desk-inputs.py:ro
       - ./scripts/registry-snapshot.py:/scripts/registry-snapshot.py:ro
       - ${DATA_DIR:?}/circles/registry:/circles/registry

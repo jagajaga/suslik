@@ -117,6 +117,7 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("frontdesk/core_ops.py", "CONTENT_FIELDS"): "a wire format's field names: the body fields that name a content row",
     ("frontdesk/core_readers.py", "READERS"): "protocol ids: the components that keep marks, and the chains each reads",
     ("frontdesk/core_readers.py", "<module>"): "protocol ids: where a reader can stand in GET /v1/circles/state (API.md)",
+    ("frontdesk/job_status.py", "<module>"): "protocol ids: where a scheduled job can stand in GET /v1/circles/state (API.md)",
     ("frontdesk/dirty.py", "CHAINS"): "protocol ids: the four chains, in a file that imports nothing of the desk",
     ("frontdesk/core_routes.py", "owner_router.digest"): "protocol ids: the digest's line ids and their count fields",
     ("frontdesk/fdhttp.py", "serve.H._do"): "a wire format's field names: the error answer {error, code}",
