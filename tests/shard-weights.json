@@ -35,6 +35,7 @@
 "tests/test_frontdesk_core_mutants_6.py": 154.0,
 "tests/test_frontdesk_mutants.py": 65.0,
 "tests/test_frontdesk_release_mutants_canonical.py": 20.0,
+"tests/test_frontdesk_release_mutants_compose.py": 2.0,
 "tests/test_frontdesk_release_mutants_daysign.py": 461.0,
 "tests/test_frontdesk_release_mutants_draftcheck.py": 38.0,
 "tests/test_frontdesk_release_mutants_export.py": 23.0,
