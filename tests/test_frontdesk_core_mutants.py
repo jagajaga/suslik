@@ -82,6 +82,8 @@ MUTANTS = [
      DEVICES, "record_names"),
     ("the wraps are not asked for", "core_routes.py", "            if set(files) != want:", "            if False:",
      DEVICES, "anyone_but or record_names"),
+    ("a damaged file stays under a record's name", "core_routes.py",
+     "            if DV.read(desk.dir, P.hx(raw)) is None:", "            if not os.path.exists(path):", DEVICES, "damaged_file"),
     ("an audit key nothing can be sealed to", "core_routes.py", '            if "audit_pub" in body:', "            if False:",
      DEVICES, "nothing_can_be_sealed"),
     ("the audit log stays sealed to the genesis's key", "core_desk.py", "effective_audit_pub(", "genesis_audit_pub_of(",

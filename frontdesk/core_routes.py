@@ -116,7 +116,7 @@ def _apply_approver(desk: Desk, b: dict, checked: dict, files: dict) -> dict:
         except (DV.BadWraps, P.ProtoError) as e:
             raise HttpError(422, "bad_wraps", str(e)) from e
         for path, raw in rows:
-            if not os.path.exists(path):
+            if DV.read(desk.dir, P.hx(raw)) is None:              # missing, or damaged: a repeat repairs it
                 CH.write_atomic(path, raw, mode=0o600)
     return desk.apply(b, checked, recheck=write)
 

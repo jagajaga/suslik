@@ -369,6 +369,18 @@ def test_a_lost_file_is_told_never_made_up(kit):
     assert s == 200 and kid(mac) not in out["agree_pubs"] and out["generations"][-1]["wraps"] is None
 
 
+def test_a_damaged_file_is_written_again(kit):
+    """What a half-restored disk left under a file's name never stays in the place of the bytes posted."""
+    mac = add(kit)
+    signed = revoking(kit, mac)
+    path, raw = DV.path(kit.dir, signed["leaves"][0]["leaf"]["body"]["wraps_sha256"]), P.dcbor(signed["wraps"])
+    CH.write_atomic(path, b"half of a file")
+    s, out = kit.call("DELETE", f"/v1/approvers/{kid(mac)}", signed)
+    assert s == 200, out
+    with open(path, "rb") as f:
+        assert f.read() == raw
+
+
 def test_the_pending_relay_takes_an_x_wing_key(kit):
     new = P.new_key()
     entry = {"pub": P.pub_of(new), "agree_pub": P.xwing_pub(os.urandom(32)), "mac": "bWFj"}
