@@ -565,7 +565,7 @@ MUTANTS = [
      "newest_change"),
     ("an answer that waits has no end", "core_decide.py",
      "        if prev is None or lc is None:\n            _back_to_owner(desk, r)\n        elif",
-     "        if prev is None or lc is None:\n            pass\n        elif", REVIEW, "wait_ends"),
+     "        if prev is None or lc is None:\n            pass\n        elif", REVIEW, "lost_its_texts"),
     ("an undo of an answer that waits is for desk-gate to settle", "core_decide.py",
      """ or (d["state"] == "undoing" and json.loads(d["payload"] or "{}").get("waits")):""", ":", REVIEW,
      "undo_while"),

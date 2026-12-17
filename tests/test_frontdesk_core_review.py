@@ -1069,6 +1069,21 @@ def test_the_wait_ends_with_the_ask_and_he_hears_of_it(kit):
     assert [e["kind"] for e in kit.desk.events_after(0)].count("changed") == 1
 
 
+@pytest.mark.parametrize("lost", ["card", "copy"])
+def test_an_answer_that_waits_and_lost_its_texts_goes_back_to_him(kit, lost):
+    """desk-open/ is not backed up: after a restore the card or the copy for desk-gate is gone, and the answer cannot
+    be made again from newer rows. He hears that it did not leave; it never waits in silence for the ask's whole life."""
+    a = _older_than_his_change(kit)
+    if lost == "card":
+        os.unlink(kit.desk._open_path(a)[:-5] + ".card.cbor")
+    else:
+        cur = json.loads(kit.desk.db.one("SELECT payload FROM decisions WHERE ask=?", a)["payload"])["cursor"]
+        os.unlink(D._out_path(kit.desk, cur))
+    S.tick(kit.desk)
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "changed"
+    assert [e["kind"] for e in kit.desk.events_after(0)].count("changed") == 1
+
+
 def test_which_reader_an_answer_waits_for(kit):
     now = dict(kit.desk.state().heads)
     old = {**now, "release": "ab" * 32}
