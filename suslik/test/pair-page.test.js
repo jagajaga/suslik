@@ -10,7 +10,7 @@ import { Auth } from '../src/auth.js';
 import { Bridge } from '../src/bridge.js';
 import { Pairing } from '../src/pairing.js';
 import { readFileSync } from 'node:fs';
-import { ANDROID_PACKAGE, ANDROID_CERT_SHA256, APK_URL, MAC_URL, TESTFLIGHT_URL, IPHONE_INVITE_TEXT, LOOK, pairPage, isIos, assetLinks } from '../src/pair-page.js';
+import { ANDROID_PACKAGE, ANDROID_CERT_SHA256, APK_URL, MAC_URL, TESTFLIGHT_URL, IPHONE_INVITE_TEXT, LOOK, pairPage, peerPage, PEER_CODE_RE, isIos, assetLinks } from '../src/pair-page.js';
 import { buildServer } from '../src/server.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
@@ -221,4 +221,40 @@ test('an experimental instance pairs the Suslik Exp apps: their package, their s
   assert.ok(!html.includes(`package=${ANDROID_PACKAGE};`) && !html.includes('"suslik://pair'));
   assert.equal(assetLinks('AA:BB', { experimental: true })[0].target.package_name, `${ANDROID_PACKAGE}.exp`);
   assert.equal(assetLinks('AA:BB')[0].target.package_name, ANDROID_PACKAGE);
+});
+
+// ---- /peer: a Suslik-to-Suslik invite (docs/CIRCLES.md §10.4)
+
+const PEER_CODE = 'pGF2AWVncm91cFggAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const datas = (html) => [...html.matchAll(/data-peer="([^"]*)"/g)].map((m) => unescapeHtml(m[1]));
+
+test('the peer page carries no invite: its buttons are templates the hashed script fills from the fragment', () => {
+  const { html, scriptHash } = peerPage({});
+  assert.deepEqual(datas(html), ['intent://peer?c={c}#Intent;scheme=suslik;package=me.jagajaga.suslik;end', 'suslik://peer#{c}']);
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.equal(scripts.length, 1);
+  assert.equal(crypto.createHash('sha256').update(scripts[0]).digest('base64'), scriptHash);
+  assert.ok(scripts[0].includes('location.hash'));
+  assert.ok(!/https?:\/\//.test(scripts[0]) && !/fetch|XMLHttpRequest|sendBeacon|src=/.test(scripts[0]));
+  assert.match(html, /<section id="ok" hidden>/);
+  assert.match(html, /<section id="bad">/);
+  assert.ok(PEER_CODE_RE.test(PEER_CODE) && !PEER_CODE_RE.test('short') && !PEER_CODE_RE.test(`${PEER_CODE}"><x`));
+});
+
+test('the peer page on an iPhone and on an experimental instance', () => {
+  assert.deepEqual(datas(peerPage({ userAgent: IPHONE_UA }).html), ['suslik://peer#{c}']);
+  assert.deepEqual(datas(peerPage({ experimental: true }).html),
+    ['intent://peer?c={c}#Intent;scheme=suslik-exp;package=me.jagajaga.suslik.exp;end', 'suslik-exp://peer#{c}']);
+});
+
+test('GET /peer allows only its own script and style, and keeps no referrer', async () => {
+  const { app } = setup();
+  const r = await app.inject({ url: '/peer' });
+  assert.equal(r.statusCode, 200);
+  const { scriptHash, styleHash } = peerPage({});
+  const csp = r.headers['content-security-policy'];
+  assert.ok(csp.includes(`script-src 'sha256-${scriptHash}'`) && csp.includes(`style-src 'sha256-${styleHash}'`));
+  assert.ok(csp.startsWith("default-src 'none'"));
+  assert.equal(r.headers['referrer-policy'], 'no-referrer');
+  assert.equal(r.headers['cache-control'], 'no-store');
 });

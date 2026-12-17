@@ -43,8 +43,7 @@ def test_the_gateway_passes_every_route_in_it():
 def test_every_op_has_a_route_or_is_named_as_having_none():
     routed = {op for r in LIST["routes"] for op in r["ops"]}
     assert routed | set(LIST["unrouted"]) == set(OPS.OPS) == set(LIST["ops"]) and not routed & set(LIST["unrouted"])
-    # none but what connected Susliks sign: an op of the owner's with no route could never be saved
-    assert all(op.startswith("peer.") or op in ("asker.peer", "root.pin") for op in LIST["unrouted"])
+    assert LIST["unrouted"] == ["root.pin"]                # this server's own root: no app signs it
 
 
 def _value(field: str) -> str:

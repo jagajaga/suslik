@@ -36,6 +36,9 @@ main .button { align-self: stretch; }
 .more { display: flex; flex-direction: column; gap: 0.75rem; border-top: 1px solid var(--card-edge); padding-top: 1.25rem; }
 .more h2 { font-size: 1.05rem; line-height: 1.3; }
 .note { font-size: 0.9rem; }
+main > section:not(.more) { display: contents; }
+main > section[hidden] { display: none; }
+main > section > h1 + p { font-size: 1.05rem; margin-top: -0.35rem; }
 `;
 
 const STYLE = LOOK + LAYOUT.trim();
@@ -118,6 +121,39 @@ ${note}`);
 ${iphoneApp}
 </section>
 ${note}`);
+}
+
+// The Suslik-to-Suslik invite's landing page (docs/CIRCLES.md §10.4): another owner's app shows
+// <server>/peer#<code>, and this page hands the code to this owner's app. The code stays in the fragment, which no
+// browser sends, so this server never sees it and the page is the same for every invite. One hashed inline script
+// copies the fragment into the buttons; Android gets it through intent://peer?c=<code> (an intent link has its own
+// fragment), the iPhone and the Mac through <scheme>://peer#<code>.
+export const PEER_CODE_RE = /^[A-Za-z0-9_-]{40,600}$/;
+const PEER_SCRIPT = `(function(){var c=location.hash.slice(1);if(!${PEER_CODE_RE}.test(c))return;`
+  + `var a=document.querySelectorAll("a[data-peer]");for(var i=0;i<a.length;i++)a[i].href=a[i].getAttribute("data-peer").replace("{c}",c);`
+  + `document.getElementById("ok").hidden=false;document.getElementById("bad").hidden=true;})();`;
+export const PEER_SCRIPT_HASH = crypto.createHash('sha256').update(PEER_SCRIPT).digest('base64');
+
+export function peerPage ({ userAgent = '', experimental = false } = {}) {
+  const pkg = experimental ? ANDROID_PACKAGE + EXPERIMENTAL_SUFFIX : ANDROID_PACKAGE;
+  const scheme = experimental ? EXPERIMENTAL_SCHEME : 'suslik';
+  const intent = `intent://peer?c={c}#Intent;scheme=${scheme};package=${pkg};end`;
+  const appLink = `${scheme}://peer#{c}`;
+  const buttons = isIos(userAgent)
+    ? `<a class="button" href="#" data-peer="${esc(appLink)}">Open in Suslik</a>`
+    : `<a class="button" href="#" data-peer="${esc(intent)}">Open in Suslik</a>
+<a class="button quiet" href="#" data-peer="${esc(appLink)}">Open on iPhone or Mac</a>`;
+  const page = shell('Connect a Suslik', `<section id="ok" hidden>
+<h1>Connect a Suslik</h1>
+<p>Someone invited your Suslik to connect with theirs. Open the invite in your Suslik app: there you say whose Suslik it is, and you both compare a safety number before it counts as verified.</p>
+${buttons}
+</section>
+<section id="bad">
+<h1>This link is incomplete</h1>
+<p>The invite is missing or cut off. Ask for the link again, or scan the QR code in their Suslik app.</p>
+</section>`);
+  return { styleHash: page.styleHash, scriptHash: PEER_SCRIPT_HASH,
+    html: page.html.replace('</body>', `<script>${PEER_SCRIPT}</script>\n</body>`) };
 }
 
 /** A one-message page in the same look (the end of "Link account" in the browser): a heading, a line, one button. */

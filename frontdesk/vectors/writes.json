@@ -226,6 +226,135 @@
    "ops": []
   },
   {
+   "method": "DELETE",
+   "path": "/api/v1/peers/:fp",
+   "env_op": [
+    "asker.revoke",
+    "peer.remove"
+   ],
+   "ops": [
+    "asker.revoke",
+    "peer.remove"
+   ],
+   "once": [
+    "peer.remove"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/peers/:fp/asks",
+   "env_op": [
+    "peer.ask"
+   ],
+   "ops": [
+    "peer.ask"
+   ],
+   "once": [
+    "peer.ask"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/peers/:fp/bind",
+   "env_op": [
+    "asker.peer",
+    "person.name"
+   ],
+   "ops": [
+    "asker.peer",
+    "person.name"
+   ],
+   "once": [
+    "asker.peer"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/peers/:fp/verify",
+   "env_op": [
+    "peer.verify"
+   ],
+   "ops": [
+    "peer.verify"
+   ],
+   "once": [
+    "peer.verify"
+   ],
+   "of_path": true
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/peers/accept",
+   "env_op": [
+    "asker.peer",
+    "peer.accept",
+    "person.name"
+   ],
+   "ops": [
+    "asker.peer",
+    "peer.accept",
+    "person.name"
+   ],
+   "once": [
+    "asker.peer",
+    "peer.accept"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/peers/invites",
+   "env_op": [
+    "peer.invite"
+   ],
+   "ops": [
+    "peer.invite"
+   ],
+   "once": [
+    "peer.invite"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/peers/rejoin",
+   "env_op": [
+    "peer.rejoin"
+   ],
+   "ops": [
+    "peer.rejoin"
+   ],
+   "once": [
+    "peer.rejoin"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/peers/rejoin/accept",
+   "env_op": [
+    "peer.add"
+   ],
+   "ops": [
+    "peer.add"
+   ],
+   "once": [
+    "peer.add"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/peers/revocation",
+   "env_op": [
+    "peer.revocation"
+   ],
+   "ops": [
+    "peer.revocation"
+   ],
+   "once": [
+    "peer.revocation"
+   ]
+  },
+  {
    "method": "POST",
    "path": "/api/v1/trust-circles",
    "env_op": [
@@ -548,15 +677,6 @@
   "asker.confirm": "asker.nonce"
  },
  "unrouted": [
-  "asker.peer",
-  "peer.accept",
-  "peer.add",
-  "peer.ask",
-  "peer.invite",
-  "peer.rejoin",
-  "peer.remove",
-  "peer.revocation",
-  "peer.verify",
   "root.pin"
  ],
  "direct": [

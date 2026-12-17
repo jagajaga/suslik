@@ -66,8 +66,8 @@ def _steps(workflow):
     return [(job, step) for job, spec in workflow["jobs"].items() for step in spec.get("steps", [])]
 
 
-def test_the_seventeen_workflows_exist():
-    assert NAMES == ["cancel-closed-full.yml", "cancel-closed.yml", "circles-e2e.yml", "cla.yml", "dependabot-licences.yml", "experimental.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
+def test_the_eighteen_workflows_exist():
+    assert NAMES == ["cancel-closed-full.yml", "cancel-closed.yml", "circles-e2e.yml", "cla.yml", "dependabot-licences.yml", "experimental.yml", "federation.yml", "images.yml", "install.yml", "janitor.yml", "promote.yml", "release-draft.yml", "release.yml", "setup-e2e-sweep.yml",
                      "setup-e2e.yml", "setup.yml", "suslik.yml", "test.yml"]
 
 
@@ -556,11 +556,14 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
                                         "(env.PUBLISH == 'true' && !inputs.cached) }}")
     assert _load("images.yml")["on"]["workflow_call"]["inputs"]["cached"]["default"] is False
     assert '("failure", "cancelled")' in verdict["steps"][0]["run"]
-    # suslik/ and the install test run inside this run, so the verdict covers them
+    # suslik/, federation/ and the install test run inside this run, so the verdict covers them
     assert jobs["suslik"]["uses"] == "./.github/workflows/suslik.yml"
+    assert jobs["federation"]["uses"] == "./.github/workflows/federation.yml"
+    assert jobs["federation"]["if"] == "needs.changes.outputs.federation == 'true'"
+    assert jobs["changes"]["outputs"]["federation"] == "${{ steps.plan.outputs.federation }}"
     assert jobs["install"]["uses"] == "./.github/workflows/install.yml"
     # ... and not a second time on their own
-    for name in ("suslik.yml", "install.yml", "images.yml"):
+    for name in ("suslik.yml", "federation.yml", "install.yml", "images.yml"):
         on = _load(name)["on"]
         assert "pull_request" not in on and "main" not in on.get("push", {}).get("branches", []) or name == "images.yml", name
     assert "pull_request" not in _load("images.yml")["on"]
@@ -687,6 +690,33 @@ def test_the_harness_job_keeps_chromium_in_its_own_temp_directory():
             if s.get("run") == "npm ci":
                 continue
             assert s.get("env", {}).get("PLAYWRIGHT_BROWSERS_PATH") == own, s.get("name")
+
+
+def test_the_offline_browser_has_only_its_own_loopback_and_the_jobs_tools():
+    import json
+    with open(os.path.join(ROOT, "scripts", "ci-offline-browser.sh"), encoding="utf-8") as f:
+        text = f.read()
+    run = text[text.index("exec docker run "):]
+    assert "--rm --init" in run and " --network none " in run and run.rstrip().endswith('"$PLAYWRIGHT_IMAGE" "$@"')
+    assert "--cgroup-parent ghr-browsers.slice --cpus 4 " in run and '--user "$(id -u):$(id -g)"' in run
+    assert "-e E2E_REQUIRE_BROWSER=1 " in run and "-e SUSLIK_TEST_RETRIES " in run        # no browser: a failure, not a skip
+    # the tests' own Playwright (npm ci'd on the box, mounted) is the image's version, in every workflow the same image
+    version = re.search(r"playwright:v([\d.]+)-", _load("test.yml")["env"]["PLAYWRIGHT_IMAGE"]).group(1)
+    with open(os.path.join(ROOT, "tests", "setup-e2e", "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["dependencies"]["@playwright/test"] == version
+
+
+# Chromium on the box dropped its waiting requests, localhost's too, whenever another job's container came or went
+# (net::ERR_NETWORK_CHANGED): a page of these tests never loaded in runs 50034485586 and 50044724155.
+def test_the_asker_pages_browser_tests_run_with_no_network_but_their_own():
+    steps = _load("test.yml")["jobs"]["harness"]["steps"]
+    runs = [s for s in steps if "tests/asker-page/" in s.get("run", "")]
+    assert [s["name"] for s in runs] == ["node --test tests/asker-page"]
+    assert runs[0]["run"] == (
+        'ASKER_PYTHON="$RUNNER_TEMP/venv/bin/python" scripts/ci-offline-browser.sh '
+        '"asker-page-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \\\n'
+        "  node --test --test-concurrency=8 tests/asker-page/*.test.mjs\n")
+    assert runs[0]["env"] == {"ASKER_SHOTS": "${{ runner.temp }}/asker-shots"} and runs[0]["timeout-minutes"] == 5
 
 
 def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():
@@ -1132,7 +1162,7 @@ def test_every_step_that_removes_its_containers_outlasts_the_helper_s_deadline()
 # caches and every run saved them again, minutes per job. In what pull requests run, a cache is restored
 # everywhere and saved by main only (actions/cache/restore, then actions/cache/save off pull requests).
 def test_pull_requests_restore_caches_and_only_main_saves_them():
-    for wf in ("test.yml", "setup.yml", "install.yml", "suslik.yml"):
+    for wf in ("test.yml", "setup.yml", "install.yml", "suslik.yml", "federation.yml"):
         assert "uses: actions/cache@" not in _text(wf), wf
         for _job, step in _steps(_load(wf)):
             if str(step.get("uses", "")).startswith("actions/cache/save@"):
@@ -1173,6 +1203,60 @@ def test_a_pull_requests_full_browsers_run_never_stands_aside():
     assert re.search(r'if \[ "\$GITHUB_EVENT_NAME" = schedule \] && \[ "\$RANK" -ge 6 \]', step["run"])
     assert step["env"]["CI_SLOT_PR"] == "${{ github.event.pull_request.number }}"
     assert 0 < int(step["timeout-minutes"]) <= 150
+
+
+# federation.yml (docs/CIRCLES.md §16.5): every job runs a scripts/dev command, capped, with what it starts named by
+# its run and removed by that name however the job ended; the Rust toolchain is the one federation/Dockerfile pins.
+def test_federation_runs_its_three_parts_through_scripts_dev_capped_and_cleans_up_by_name():
+    wf = _load("federation.yml")
+    assert set(wf["on"]) == {"workflow_call", "workflow_dispatch"}
+    assert wf["env"]["FEDERATION_CPUS"] == "4" and wf["env"]["FEDERATION_MEMORY"] == "8g"
+    jobs = wf["jobs"]
+    assert set(jobs) == {"rust", "kat", "e2e"}
+    for job, part in (("rust", "rust"), ("kat", "kat"), ("e2e", "e2e")):
+        run = next(s for s in jobs[job]["steps"] if s.get("run") == f"scripts/dev federation {part}")
+        assert run["timeout-minutes"] < jobs[job]["timeout-minutes"], job
+        last = jobs[job]["steps"].index(run)
+        removal = [s for s in jobs[job]["steps"][last + 1:] if s.get("if") == "always()" and "ci-containers.sh remove-own" in s["run"]]
+        assert removal, job
+    assert 'remove-own "federation-rust-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in str(jobs["rust"]["steps"])
+    assert 'remove-own "federation-kat-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in str(jobs["kat"]["steps"])
+    cleanup = _step(wf, "Remove the two Susliks' containers, networks and image")["run"]
+    with open(os.path.join(ROOT, "tests", "federation-e2e", "compose.yml"), encoding="utf-8") as f:
+        compose = yaml.safe_load(f)
+    # every container and network the compose file names is removed by that name
+    for svc, spec in compose["services"].items():
+        assert spec["container_name"] == f"fede2e-{svc}-${{E2E_RUN:?}}", svc
+        assert f" {svc} " in f" {cleanup.split('for s in ', 1)[1].split(';', 1)[0]} ", svc
+    for net, spec in compose["networks"].items():
+        assert spec["name"] == f"fede2e-{net}-${{E2E_RUN:?}}" and spec["labels"] == {"suslik.ci": "${E2E_LABEL:?}"}, net
+        assert f" {net} " in f" {cleanup.split('for n in ', 1)[1].split(';', 1)[0]} ", net
+    assert all(spec["labels"] == {"suslik.ci": "${E2E_LABEL:?}"} for spec in compose["services"].values())
+    assert 'scripts/ci-images.sh remove "suslik-federation:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in cleanup
+    with open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8") as f:
+        dev = f.read()
+    assert '--name "federation-rust-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}"' in dev
+    assert "AS build$/\\1/p' federation/Dockerfile" in dev
+    with open(os.path.join(ROOT, "tests", "federation_kat.sh"), encoding="utf-8") as f:
+        kat = f.read()
+    assert '--name "$name"' in kat and 'name="federation-kat-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}"' in kat
+
+
+def test_the_two_susliks_run_on_images_a_registry_has(monkeypatch):
+    """The e2e pulls Caddy and Python. A service the stack builds itself has a name only that machine knows
+    (public-edge, since it carries the rate limiter): the test starts from the same stock Caddy, by digest."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    path = os.path.join(ROOT, "tests", "federation-e2e", "run.py")
+    spec = importlib.util.spec_from_file_location("federation_e2e_run", path)
+    run = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(run)
+    caddy, py = run.pinned_images()
+    assert re.fullmatch(r"caddy:[0-9.]+@sha256:[0-9a-f]{64}", caddy) and re.fullmatch(r"python:3\.12[^@]*@sha256:[0-9a-f]{64}", py)
+    with open(os.path.join(ROOT, "stack", "public-edge", "Dockerfile"), encoding="utf-8") as f:
+        assert [line.split()[1] for line in f if line.startswith("FROM ")][-1] == caddy
+    for ref in ("mybot/public-edge:latest", "caddy:2", "", None, caddy[:-1]):
+        with pytest.raises(SystemExit, match="not an image pinned by digest"):
+            run.pinned(ref, "a test")
 
 
 # Artifact names are one namespace per run, and a run of test.yml holds every workflow it calls (setup.yml uploads its

@@ -378,7 +378,7 @@ def test_the_setup_e2e_harness_runs_setup():
 def test_the_harness_tests_run_for_the_harness_and_what_it_reads():
     for f in ("tests/setup-e2e/lib/page.mjs", "setup/src/app.js", "scripts/release-assets.sh", "suslik/package.json",
               ".github/workflows/test.yml", "tests/asker-page/page.test.mjs", "stack/public/asker/app.js",
-              "frontdesk/gate.py"):
+              "frontdesk/gate.py", "scripts/ci-offline-browser.sh"):
         assert plan(f)["harness"], f
     for f in ("scripts/installer.py", "suslik/src/server.js", "docs/INSTALL.md"):
         assert not plan(f)["harness"], f
@@ -402,6 +402,20 @@ def test_push_runs_setup():
     assert cc.plan(None, IMAGES)["setup"] is True
 
 
+# federation.yml: the Rust workspace, the wire vectors it is held to, what its end-to-end driver signs with, its own
+# scripts and its workflow; nothing else (main and the nightly run it anyway).
+def test_the_federation_jobs_run_for_federation_its_vectors_and_its_workflow():
+    for f in ("federation/server/src/api.rs", "federation/Cargo.lock", "federation/Dockerfile", "frontdesk/vectors/envelope.json",
+              ".github/workflows/federation.yml", "tests/federation_kat.sh", "tests/federation-e2e/run.py",
+              "tests/federation-e2e/compose.yml", "tests/federation-e2e/desk_egress.py", "frontdesk/proto.py",
+              "tests/frontdesk_kit.py", "stack/cxegress/proxy.py"):
+        assert plan(f)["federation"] is True, f
+    for f in ("frontdesk/PROTOCOL.md", "suslik/src/server.js", "stack/compose.yml", "docs/CIRCLES.md", "setup/src/app.js",
+              ".github/workflows/test.yml", "tests/test_desk_egress.py"):
+        assert plan(f)["federation"] is False, f
+    assert cc.plan(None, IMAGES)["federation"] is True
+
+
 def test_go_tools():
     p = plan("telegram-backup/tools/getmedia/main.go")
     assert "go" in ran(p) and p["pythons"] == ["3.12"]
@@ -416,7 +430,7 @@ def test_the_cli_prints_every_output_on_a_real_diff():
                          capture_output=True, text=True, check=True).stdout
     keys = {line.split("=", 1)[0] for line in out.splitlines()}
     assert keys == {"pythons", "shards", "pytests", "gateway", "meetings", "compose", "go", "setup", "harness", "site",
-                    "install", "isolation", "images", "visual"}
+                    "install", "isolation", "federation", "images", "visual"}
 
 
 def test_a_manual_run_given_a_base_is_planned_like_a_pull_request():

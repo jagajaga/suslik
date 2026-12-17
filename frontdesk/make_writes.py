@@ -81,6 +81,9 @@ class Desk:
     def state(self):
         return types.SimpleNamespace(fingerprint=ID, records={c: [] for c in P.CHAINS})
 
+    def _replay_check(self, env, until):
+        """An approval that is never appended (peer.ask, peer.revocation) is spent by its id: not a write here."""
+
     def person_lock(self, person):
         return contextlib.nullcontext()
 

@@ -781,6 +781,14 @@ MODULES: dict[str, dict] = {
         "next": "Set ASKER_PUBLIC_NAME to the asker page's own host name and point it at this machine; the model key "
                 "is ./install secret DESK_LLM_API_KEY. Read docs/modules/circles.md before inviting anyone",
     },
+    "federation": {
+        "what": "Suslik to Suslik: connected Susliks ask yours and get the answers you approve, end to end "
+                "encrypted (MLS); your root key stays in fed-signer, which has no network",
+        "secrets": [], "requires": ["circles"],
+        "next": "Pair from the app: Connected Susliks, then the other owner scans your code or you both compare the "
+                "safety number. FEDERATION_PUBLIC_NAME gives it a host name of its own; empty, peers reach "
+                "/federation/v1/ on SUSLIK_PUBLIC_NAME. Read docs/modules/federation.md first",
+    },
 }
 
 
@@ -839,6 +847,9 @@ STATES: dict[str, tuple[str, str]] = {
     "circles": ("experimental", "never run by the test with a real asker: passkeys, the gate and the release are "
                                 "tested with a virtual authenticator and stand-ins; it refuses the legacy layout, "
                                 "Google actions and a Docker older than the DNS fix"),
+    "federation": ("experimental", "never run by the test between two real hosts: two Susliks end to end, MLS's "
+                                   "RFC 9420 vectors and the adversarial cases run in CI (the federation workflow); "
+                                   "pair one test Suslik before anyone real"),
 }
 
 
