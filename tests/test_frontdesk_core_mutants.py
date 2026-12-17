@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Every guard of desk-core, desk-llm-proxy, the peer hooks and the genesis can fail: each mutant breaks one rule in a
 copy of frontdesk/, and the tests that hold that rule must then fail. A control run shows the unbroken copy passes."""
+import ast
 import os
 import shutil
 import subprocess
@@ -1002,7 +1003,8 @@ def copy_tree(tmp_path):
         shutil.copy(ROOT / "tests" / k, tmp_path / "tests" / k)
 
 
-def run_copy(tmp_path, tests, k=None):
+def run_copy(tmp_path, tests, k=None, only=()):
+    """That test file on the copy: the tests -k selects, or just the functions named in `only`."""
     shutil.copy(ROOT / "tests" / tests, tmp_path / "tests" / tests)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     env.update(PYTHONPATH=str(tmp_path / "frontdesk"), PYTHONDONTWRITEBYTECODE="1",
@@ -1010,22 +1012,27 @@ def run_copy(tmp_path, tests, k=None):
     sel = " and ".join(f"({x})" for x in (k, SELECT.get(tests)) if x)
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
                            str(tmp_path), "-c", os.devnull, *(["-k", sel] if sel else []),
-                           str(tmp_path / "tests" / tests)], cwd=tmp_path, env=env, capture_output=True, text=True,
-                          timeout=900)
+                           *([f"{tmp_path / 'tests' / tests}::{t}" for t in only] or [str(tmp_path / "tests" / tests)])],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=900)
 
 
-UNBROKEN = (CORE, PEERS, GEN, REVIEW, ENTRY, RULES)
+# The control runs, by part file: (a test file, which group of its tests, how many groups). A whole file is one run,
+# except the review file: one run of it took 206 s alone on CI's box and 488 s at a load of 90, past the 300 s
+# pytest.ini gives a test, so its tests are dealt to REVIEW_GROUPS runs, every REVIEW_GROUPS-th one to each.
+REVIEW_GROUPS = 4
+CONTROLS = (((CORE, 0, 1), (REVIEW, 0, REVIEW_GROUPS)), ((PEERS, 0, 1),), ((GEN, 0, 1),),
+            ((REVIEW, 1, REVIEW_GROUPS), (REVIEW, 2, REVIEW_GROUPS)), ((ENTRY, 0, 1), (REVIEW, 3, REVIEW_GROUPS)),
+            ((RULES, 0, 1),))
 # mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
 # runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its
 # shards: one after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py
-# likewise). Each file holds one control run (a whole test file in the copy); the two largest (HEAVY: on CI's box
-# the review file's took 206 s alone, the core file's 46 s) take no mutants, so every part stays under
-# scripts/ci-local's 300 s a step (measured there: 46 s to 206 s).
+# likewise). Each file holds the control runs of its row in CONTROLS. The two with no mutants (NO_MUTANTS) hold the
+# core file's run and three of the review file's groups, so every part stays under scripts/ci-local's 300 s a step.
 CHUNK = 8
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
-PARTS = len(UNBROKEN)
-HEAVY = (CORE, REVIEW)
-_LIGHT = [i for i, t in enumerate(UNBROKEN) if t not in HEAVY]
+PARTS = len(CONTROLS)
+NO_MUTANTS = (0, 3)
+_LIGHT = [i for i in range(PARTS) if i not in NO_MUTANTS]
 
 
 def part(i: int) -> list:
@@ -1035,8 +1042,14 @@ def part(i: int) -> list:
 
 
 def unbroken(i: int) -> list:
-    """The control run of the i-th file: the unbroken copy passes that whole test file."""
-    return [pytest.param(UNBROKEN[i], id=UNBROKEN[i])]
+    """The control runs of the i-th file: the unbroken copy passes that test file, or that group of its tests."""
+    return [pytest.param(c, id=c[0] if c[2] == 1 else f"{c[0]} {c[1] + 1} of {c[2]}") for c in CONTROLS[i]]
+
+
+def group(tests, g, n) -> list:
+    """The g-th of n groups of a file's tests, by name: every n-th one, so that slow neighbours go to different ones."""
+    tree = ast.parse((ROOT / "tests" / tests).read_text(encoding="utf-8"))
+    return [f.name for f in tree.body if isinstance(f, ast.FunctionDef) and f.name.startswith("test_")][g::n]
 
 
 def _workers(n: int) -> int:
@@ -1062,9 +1075,10 @@ def test_mutant_names_are_unique():
     assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
 
 
-def unbroken_passes(tmp_path, tests):
+def unbroken_passes(tmp_path, control):
+    tests, g, n = control
     copy_tree(tmp_path)
-    r = run_copy(tmp_path, tests)
+    r = run_copy(tmp_path, tests, only=group(tests, g, n) if n > 1 else ())
     assert r.returncode == 0, r.stdout[-3000:]
 
 
@@ -1077,7 +1091,7 @@ def test_every_chunk_is_in_exactly_one_part():
     import glob
     dealt = sorted(p.values[0] for i in range(PARTS) for p in part(i))
     assert dealt == list(range(len(CHUNKS)))
-    assert sorted(p.values[0] for i in range(PARTS) for p in unbroken(i)) == sorted(UNBROKEN)
+    assert not any(part(i) for i in NO_MUTANTS)
     here = os.path.dirname(os.path.abspath(__file__))
     files = sorted(os.path.basename(f) for f in glob.glob(os.path.join(here, "test_frontdesk_core_mutants*.py")))
     assert files == ["test_frontdesk_core_mutants.py"] + [f"test_frontdesk_core_mutants_{i + 1}.py"
@@ -1086,6 +1100,25 @@ def test_every_chunk_is_in_exactly_one_part():
         with open(os.path.join(here, f), encoding="utf-8") as fh:
             text = fh.read()
             assert f"C.part({i})" in text and f"C.unbroken({i})" in text, f
+
+
+def test_the_control_runs_cover_every_test_of_their_files_exactly_once():
+    """Every file the mutants are caught by (but the model proxy's, which has no control run) has all of its groups, each
+    once; and the groups hold every test pytest itself collects from that file, none left out and none twice."""
+    runs = [p.values[0] for i in range(PARTS) for p in unbroken(i)]
+    files = {t for t, _, _ in runs}
+    assert {m[4] for m in MUTANTS} - files == {LLM}
+    for t in files:
+        (n,) = {c[2] for c in runs if c[0] == t}
+        assert sorted(c[1] for c in runs if c[0] == t) == list(range(n)), t
+        if n > 1:
+            assert t not in SELECT                         # a group is named, so a -k filter would not be seen here
+            env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")} | {"PYTHONDONTWRITEBYTECODE": "1"}
+            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "--collect-only", "-p", "no:cacheprovider",
+                                f"tests/{t}"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+            collected = {x.split("::")[1].split("[")[0] for x in r.stdout.splitlines() if "::" in x}
+            assert r.returncode == 0 and collected, r.stdout[-2000:]
+            assert sorted(x for g in range(n) for x in group(t, g, n)) == sorted(collected), t
 
 
 def catch(tmp_path, chunk):
