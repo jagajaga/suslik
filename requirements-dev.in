@@ -7,6 +7,6 @@ cryptography==51.0.1   # the connector vault (scripts/connector_vault.py), at th
 neo4j==5.28.8
 pytest==9.2.0
 PyYAML==6.0.4
-ruff==0.17.6
+ruff==0.17.7
 tree-sitter==0.27.0
 tree-sitter-javascript==0.25.0
