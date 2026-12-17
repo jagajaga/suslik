@@ -35,6 +35,7 @@ updates:
       - /graph-tools
       - /keyring
       - /embedder
+      - /federation
       - /graph-ui
       - /media-proxy
       - /secrets-panel

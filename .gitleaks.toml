@@ -113,3 +113,10 @@ description = "public key ids (sha256 of an invented test key) in the front desk
 condition = "AND"
 paths = ['''(^|/)frontdesk/vectors/[a-z-]+\.json$''']
 regexes = ['''^94dc0b2272f3846eded7e8cae846ab58$''', '''^cdb9407e1585d2156079ef64dcde0eb1$''', '''^40d6638a4e35a5829db8fcf42298ba40$''']
+
+[[allowlists]]
+description = "crate names in federation/Cargo.lock: libcrux-secrets is listed beside libcrux-sha3 (not credentials)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)federation/Cargo\.lock$''']
+regexes = ['''^libcrux-sha3$''']

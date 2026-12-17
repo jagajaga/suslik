@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# cargo-fuzz targets for what federation and fed-signer parse from outside: dCBOR, padded frames, credentials,
+# approvals and sealed values (`cargo fuzz run <target>` here). Its own workspace: libFuzzer needs a C++ toolchain the
+# service builds never do.
+[package]
+name = "suslik-fedproto-fuzz"
+version = "0.0.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1"
+suslik-fedproto = { path = "../proto" }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "dcbor"
+path = "fuzz_targets/dcbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "identity"
+path = "fuzz_targets/identity.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "approval"
+path = "fuzz_targets/approval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seal"
+path = "fuzz_targets/seal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chains"
+path = "fuzz_targets/chains.rs"
+test = false
+doc = false
+bench = false

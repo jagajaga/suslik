@@ -1,0 +1,8 @@
+{
+ "about": "The pre-signed revocation, wrapped to an approver device's P-256 key-agreement key: HPKE base mode, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, info 'suslik-revocation-wrap-v1', empty aad; sealed = base64url(enc (65 bytes, SEC1) || ct). Made by Python's cryptography; Rust, Kotlin and Swift open it.",
+ "scalar_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+ "agree_pub": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+ "info": "suslik-revocation-wrap-v1",
+ "plaintext": "{\"example\": \"a pre-signed revocation statement goes here\"}",
+ "sealed": "BPZlX2H66ZbzWkBwC4HhGt5fnlhruXCr6jLNhTwzST0dBbGuXJyyRz1sqrWKlbu1s4L02U3i9NM2uYxne-9TQzk4UcWaqYezTTcwltkBvDOK346Ok7iaub3z1suvnFS85U7AX424Zo_7jkMIg8s6pSE3J1qdnOOmj_07fsf_Kncn8W9CScCD-5aLgQ"
+}
