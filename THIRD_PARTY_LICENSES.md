@@ -161,7 +161,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `mdurl` | 0.1.2 | MIT | embedder, whatsapp-importer |
 | `mpmath` | 1.3.0 | BSD-3-Clause | embedder |
 | `narwhals` | 2.29.0 | MIT | embedder |
-| `neo4j` | 5.28.8 | Apache-2.0 AND Python-2.0 | development, graph-tools, graph-ui |
+| `neo4j` | 5.28.8 | Apache-2.0 AND Python-2.0 | development, frontdesk, graph-tools, graph-ui |
 | `networkx` | 3.7 | BSD-3-Clause | embedder |
 | `numpy` | 2.3.3, 2.5.5 | BSD-3-Clause | embedder, suslik/meetings/server |
 | `onnxruntime` | 1.31.0 | MIT | suslik/meetings/server |
@@ -184,7 +184,7 @@ From the hashed lock files; `development` is the test and lint tooling, which no
 | `python-dotenv` | 1.2.2, 1.2.4 | BSD-3-Clause | development, graph-tools, telegram-backup |
 | `python-magic` | 0.4.27 | MIT | development |
 | `python-multipart` | 0.0.34 | Apache-2.0 | development, graph-tools, telegram-backup |
-| `pytz` | 2026.5 | MIT | development, graph-tools, graph-ui |
+| `pytz` | 2026.5 | MIT | development, frontdesk, graph-tools, graph-ui |
 | `pyyaml` | 6.0.4 | MIT | development, embedder, telegram-backup |
 | `readchar` | 4.2.2 | MIT | whatsapp-importer |
 | `referencing` | 0.37.0 | MIT | development, graph-tools |
