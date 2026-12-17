@@ -1020,7 +1020,9 @@ reads come from the cache).
   signed name), `name.unsigned` (beside such a name in a list), `leftOut` (over the parts that don't go out),
   `withdrawQuote` (the button for a lapsed quote), `on` and `off`. A narrowing on its way (Stop all, a revoke, an undo):
   `narrow.waiting` until a path has confirmed it, `narrow.server` and `narrow.page` once that path has, and
-  `narrow.no_page` with no asker address to send it to. `quotesAuto` is the policy row for its quotes_auto: with it
+  `narrow.no_page` with no asker address to send it to. A signed write the server keeps refusing or failing on stays in
+  sight with `queue.discard`, the button that drops it; `queue.expired` is the line for a decision not sent within its
+  24 hours. `quotesAuto` is the policy row for its quotes_auto: with it
   off, a card that quotes is always for review.
   Dates: every {date} the apps fill in, and every range, comes from `date.month.1` … `date.month.12`,
   `date.weekday.1` … `date.weekday.7` (Monday first), `date.day` ("{day} {month}"), `date.day_year`,
@@ -1035,7 +1037,8 @@ reads come from the cache).
   `POST /api/v1/circles/people/:id/preview`, `POST /api/v1/askers/invites`, "Send at this precision once",
   `POST /api/v1/asks/:id/check` (it waits: "checking when online"), and every approvers-chain route:
   `POST /api/v1/approvers`, `DELETE /api/v1/approvers/:key`, `POST /api/v1/approvers/recovery/rotate` and
-  `POST /api/v1/approvers/recovery/cancel`.
+  `POST /api/v1/approvers/recovery/cancel`. A revocation still goes to the direct path at once ("The direct path",
+  below).
 - **Lines.** A `line` or `text` the server returns is already filled, except these three, which the app fills from a
   field beside the line, in its own zone and from its own names: `decided.line` ({time}, from `slot_at`; with `slot_at`
   null the line has no {time}), an invite's `line` ({date}, from `opened_at`) and a collapsed group's `line`
