@@ -8,7 +8,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { doneStatus, mockAll, mockKeyChecks, status } from './mock/providers.mjs';
-import { bareBlocks, decodePng, edgeSharpness, encodePng, meanFlatRun, medianFlatRun, stretch } from './lib/pixels.mjs';
+import { bareBlocks, decodePng, edgeSharpness, encodePng, meanFlatRun, medianFlatRun, stairs, stretch } from './lib/pixels.mjs';
 import { nextScreenTop, screenName, tallViewportProblem, unpaintedControls } from './lib/screens.mjs';
 
 const PAGE = 'suslik-setup.html';
@@ -896,7 +896,8 @@ async function frozenBackground(browser, width, extraHeight = 0) {
 const STRIP_HEIGHT = 160;
 // Limits on the runs down columns of that frame (deterministic: same scene each run; only the
 // dither's phase moves a few pixels by one or two levels), on the light page: the aurora turned light
-// (look.css html.liquid.light) under the liquid look's grain, stretched 8x from the pale floor.
+// (by a CSS filter when these were measured, by coaurora's `light` since) under the liquid look's grain,
+// stretched 8x from the pale floor.
 // Measured, mean run, as shipped / with coaurora's dither and the grain both off (2026-12-02):
 //   360: 1.22 / 2.64   768: 1.35 / 3.43   1280: 1.35 / 4.08   1920: 1.31 / 4.73
 // median run: 1 everywhere as shipped, 2 everywhere without. Each mean limit is the geometric
@@ -933,6 +934,38 @@ whole('background has no banding', async ({ browser, browserName }) => {
     // pixels whether it is dithered or not; down a column a banded gradient sits on one level.
     expect.soft(median, `median flat run down columns at ${width}`).toBeLessThan(MEDIAN_LIMIT);
     expect.soft(mean, `mean flat run down columns at ${width}`).toBeLessThan(MEAN_LIMIT[width]);
+    await context.close();
+  }
+});
+
+// The light aurora's gradients are smooth: no contour rings at 8x with the grain, which covers them, hidden.
+// Three things must hold for that, and each has been missing: the colour is turned light before coaurora's
+// dither (look.css's CSS filter did it after, on 8-bit colour); the picture is not rounded to 8 bits before the
+// turn, which spreads the levels apart (coaurora's half-float Store); and the dither is on. Measured as stairs(),
+// the greater of red and blue (the turn spreads those most), at 360 / 768 / 1280 / 1920 (2026-12-17):
+//   as shipped 0.25 / 0.21 / 0.20 / 0.21; an 8-bit Store 0.47 / 0.48 / 0.57 / 0.77; the CSS filter 0.60 / 0.60 / 0.67 / 0.85;
+//   the dither off 0.32 / 0.28 / 0.29 / 0.43 (caught at 1920 only)
+const STAIRS_LIMIT = 0.34;
+whole('the light aurora has no contour rings, the grain hidden', async ({ browser, browserName }) => {
+  test.skip(browserName !== 'chromium', 'software WebGL is set up for Chromium');
+  for (const width of WIDTHS) {
+    const { context, page } = await frozenBackground(browser, width);
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('.stage, footer.stamp')) el.style.display = 'none';
+      // The page's CSP refuses an inline <style>; an adopted sheet is the page's own.
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync('html, html *, html::before, html::after, body::before, body::after { --grain: none !important; }');
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    });
+    await page.waitForTimeout(300);
+    // By WebGL, and drawn: coaurora sizes the canvas (300 px wide until then) once its shaders have linked.
+    expect(await page.locator('canvas').evaluate((c) => c.getContext('2d') === null && c.width > 300), 'the background is drawn by WebGL').toBe(true);
+    const img = decodePng(await page.screenshot());
+    mkdirSync(OUT, { recursive: true });
+    writeFileSync(join(OUT, `light-aurora-${width}-x8.png`), encodePng({ ...img, rgba: stretch(img.rgba) }));
+    const [red, blue] = [0, 2].map((c) => stairs(img.rgba, img.width, img.height, c));
+    if (process.env.SETUP_E2E_PRINT_RUNS) console.log(`light aurora at ${width}: stairs red ${red.toFixed(3)}, blue ${blue.toFixed(3)}`);
+    expect.soft(Math.max(red, blue), `steps in the light aurora's gradients at ${width}, in levels`).toBeLessThan(STAIRS_LIMIT);
     await context.close();
   }
 });

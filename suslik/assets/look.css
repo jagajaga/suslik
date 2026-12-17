@@ -297,7 +297,3 @@ html.liquid .window img { box-shadow: 0 24px 50px -24px var(--glass-drop); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   html.liquid .card, html.liquid .glass, html.liquid .button.quiet { background: var(--glass-solid); }
 }
-/* coaurora on a light page (html.liquid.light: the landing page's site/aurora.js and the setup page). coaurora adds its curtains
-   onto a dark floor and has no light mode; inverted, then its hue turned back, the floor becomes near-white and
-   each curtain a pale tint of its own hue, its dithering intact. Above the still aurora, under the grain. */
-html.liquid.light body > canvas { filter: invert(1) hue-rotate(180deg) saturate(1.6) !important; }

@@ -15,6 +15,19 @@ export const hslRGB = (h, s, l) => {
   return [ch(0), ch(8), ch(4)];
 };
 
+// light : Colour -> Colour, for a light page: the CSS filter invert(1) hue-rotate(180deg) saturate(s), each
+// step clamped to [0, 1] as CSS clamps it. The floor turns near-white and each curtain a pale tint of its own
+// hue. The same steps as the compose shader's light() (shaders.js), which runs them before the dither.
+const LUMA = [0.213, 0.715, 0.072];                     // the luminance weights of CSS hue-rotate and saturate
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+const luma = (c) => LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+export const lighten = (c, s) => {
+  const inv = c.map((v) => 1 - clamp01(v));             // invert(1)
+  const l = luma(inv), turned = inv.map((v) => clamp01(2 * l - v));   // hue-rotate(180deg) is 2 luma - c
+  const m = luma(turned);
+  return turned.map((v) => clamp01(m + s * (v - m)));   // saturate(s): away from the grey of the same luma
+};
+
 // curtains : Store Coord _ -> Colour   (evaluated at one position `uv`)
 export function curtainAt(uv, T, opts, hueC, hueA) {
   const N = opts.curtains;
