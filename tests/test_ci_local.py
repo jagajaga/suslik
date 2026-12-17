@@ -429,6 +429,17 @@ def test_the_script_runs_with_the_system_python_alone():
     assert r.returncode == 0 and "ci-local" in r.stdout
 
 
+def test_the_language_pack_is_checked_before_every_push(tmp_path):
+    """Whatever the selection picks: a new file with Cyrillic nobody classified stops the push."""
+    plan = {"changed": ["README.md"], "ci": {}, "pytest": {"run": []}, "node": [], "meetings": []}
+    step = dict(cl.steps(plan, "HEAD", ROOT, sys.executable, str(tmp_path)))["language pack"]
+    tree = tmp_path / "tree"
+    write(str(tree), "tests/test_language_pack.py", "def test_every_file_is_classified():\n    assert not ['a.json'], 'classify a.json'\n")
+    bad = dict(cl.steps(plan, "HEAD", str(tree), sys.executable, str(tmp_path)))["language pack"]()
+    assert bad.status == "fail" and bad.failures[0][0] == "tests/test_language_pack.py::test_every_file_is_classified"
+    assert step().status == "ok"
+
+
 def test_tests_run_without_the_workspace_s_git_config(monkeypatch):
     """As on CI's runners: a workspace's global tag.gpgsign failed tests/test_ci_tools.py's own `git tag` here."""
     monkeypatch.setenv("GIT_DIR", "/elsewhere")

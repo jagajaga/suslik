@@ -16,8 +16,9 @@ it.
 What runs is chosen from the changed files with CI's own planner (scripts/ci-changes.py: which suites a pull request
 needs) and then narrowed to the tests that can see the change, with local tools only and never Docker:
 
-    lint     ruff, the vocabulary check, pins, the docs check, the workflows check (CI's lint job); shellcheck and
-             actionlint when they are installed; gitleaks on the branch's commits (the pinned binary, scripts/dev)
+    lint     ruff, the vocabulary check, pins, the docs check, the workflows check (CI's lint job); the language
+             pack's test (every file with Cyrillic is classified); shellcheck and actionlint when they are installed;
+             gitleaks on the branch's commits (the pinned binary, scripts/dev)
     pytest   the changed test files, the tests that name or import a changed file (or a helper that does), and the
              tests that walk the whole tree, cheapest first, within a budget of wall-clock seconds (each file's time
              here the last time it ran, else CI's tests/shard-weights.json);
@@ -583,6 +584,9 @@ def steps(plan: dict, mb: str, root: str, python: str, tmp: str) -> list:
            ("pins", lambda: tool_step("pins", [python, "scripts/pins.py", "check"], root)),
            ("docs check", lambda: tool_step("docs check", [python, "scripts/docs_check.py"], root)),
            ("workflows check", lambda: tool_step("workflows check", [python, "scripts/check_workflows.py"], root)),
+           # always: any new file can fail it, the selection below does not see that, and it takes a second or two
+           ("language pack", lambda: pytest_step("language pack", ["tests/test_language_pack.py"], python, root,
+                                                 os.path.join(tmp, "language-pack"))),
            ("gitleaks", lambda: gitleaks_step(mb, root))]
     shell = [c for c in changed if os.path.isfile(os.path.join(root, c)) and (c.endswith(".sh") or re.match(r"#!.*\b(ba)?sh\b", _read(os.path.join(root, c))[:80]))]
     if shell:
