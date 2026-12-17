@@ -30,6 +30,7 @@ import hashlib
 import http.client
 import json
 import os
+import queue
 import random
 import re
 import secrets
@@ -1928,12 +1929,36 @@ def _b64u_json(v) -> str:
     return P.b64u(json.dumps(v, separators=(",", ":")).encode())
 
 
+NOTICE_THREADS, NOTICES_MAX = 4, 200
+
+
 class Pusher:
     """One content-free Web Push notice (no payload: the service worker shows the page's own fixed words), with a
-    VAPID token, through desk-egress's CONNECT with the gate's bearer, to the push hosts the setting names only."""
+    VAPID token, through desk-egress's CONNECT with the gate's bearer, to the push hosts the setting names only.
+
+    `send` only puts it in a queue, which threads of its own empty (workers): no answer, heartbeat or fetch waits for
+    a push service. The queue is in memory and has a limit, so a notice may be lost, and none is sent twice."""
 
     def __init__(self, cfg: Config, vapid_key):
         self.cfg, self.key = cfg, vapid_key
+        self.due = queue.Queue(NOTICES_MAX)
+
+    def send(self, sub: dict) -> None:
+        try:
+            self.due.put_nowait(sub)
+        except queue.Full:
+            log("push notice dropped: too many are waiting")
+
+    def run(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            try:
+                sub = self.due.get(timeout=1)
+            except queue.Empty:
+                continue
+            try:
+                self.post(sub)
+            except Exception as e:               # its name only: the message may hold the address
+                log(f"push notice failed ({type(e).__name__})")
 
     def vapid(self, endpoint: str) -> str:
         u = urllib.parse.urlsplit(endpoint)
@@ -1944,7 +1969,7 @@ class Pusher:
         r, s = decode_dss_signature(self.key.sign(head.encode(), ec.ECDSA(hashes.SHA256())))
         return f"vapid t={head}.{P.b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}, k={P.pub_of(self.key)}"
 
-    def send(self, sub: dict) -> bool:
+    def post(self, sub: dict) -> bool:
         if not self.cfg.egress or not self.cfg.push_hosts:
             return False
         u = urllib.parse.urlsplit(sub.get("endpoint", ""))
@@ -1964,9 +1989,6 @@ class Pusher:
             ok = 200 <= r.status < 300
             log(f"push notice {'sent' if ok else 'refused'} ({r.status})")
             return ok
-        except (OSError, http.client.HTTPException) as e:
-            log(f"push notice failed ({type(e).__name__})")
-            return False
         finally:
             conn.close()
 
@@ -2259,7 +2281,10 @@ def workers(g: Gate) -> list[threading.Thread]:
             except Exception as e:
                 log(f"tick failed ({type(e).__name__})")
             g.stop.wait(10)
-    return [threading.Thread(target=f, daemon=True, name=f.__name__) for f in (inbound, outbound, clock)]
+    def notices():
+        g.push.run(g.stop)
+    return [threading.Thread(target=f, daemon=True, name=f.__name__)
+            for f in (inbound, outbound, clock, *[notices] * NOTICE_THREADS)]
 
 
 def serve(g: Gate) -> ThreadingHTTPServer:

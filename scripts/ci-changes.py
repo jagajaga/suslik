@@ -317,7 +317,8 @@ MUTANT_TARGETS = {
     "tests/test_contours_mutants.py": ("graph-tools/contours.py", "graph-tools/contour_label.py"),
     "tests/test_desk_egress_mutants.py": ("stack/cxegress/",),
     "tests/test_frontdesk_gate_mutants*.py": ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py",
-                                              "stack/public/asker-edge.Caddyfile", "connectors/"),
+                                              "stack/public/asker-edge.Caddyfile", "connectors/",
+                                              "config/instance_settings.py"),
     "tests/test_keyring_mutants.py": ("keyring/", "graph-tools/contour_seal.py", "graph-tools/profiles.py"),
     # desk-core's mutants and their parts: the copy of frontdesk/ and what copy_tree puts beside it, and the tests
     # each mutant runs there, taken from tests/

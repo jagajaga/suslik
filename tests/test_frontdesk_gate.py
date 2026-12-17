@@ -580,14 +580,14 @@ def test_a_push_notice_is_content_free_and_goes_through_desk_egress_only(tmp_pat
             pass
     monkeypatch.setattr(G.http.client, "HTTPSConnection", Conn)
     p = G.Pusher(cfg, P.new_key())
-    assert p.send({"endpoint": "https://fcm.push.example.test/send/abc?x=1"})
+    assert p.post({"endpoint": "https://fcm.push.example.test/send/abc?x=1"})
     assert seen["proxy"] == ("desk-egress", 3128) and seen["tunnel"][:2] == ("fcm.push.example.test", 443)
     method, path, body, headers = seen["req"]
     assert method == "POST" and body == b"" and headers["Content-Length"] == "0"
     assert headers["Authorization"].startswith("vapid t=") and "Encryption" not in headers
     import base64
     assert base64.b64decode(seen["tunnel"][2]["Proxy-Authorization"].split()[1]).decode() == "desk-gate:" + "t" * 43
-    assert not p.send({"endpoint": "https://evil.example.test/x"})
+    assert not p.post({"endpoint": "https://evil.example.test/x"})
 
 
 # ---------------------------------------------------------------------------------------------------- HTTP
