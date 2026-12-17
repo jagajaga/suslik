@@ -1425,6 +1425,7 @@ services:
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
       - ${DATA_DIR}/circles/registry:/circles/registry:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
@@ -1440,7 +1441,7 @@ services:
       - ./openclaw/skills/people-registry/people_names.py:/people-registry/people_names.py:ro
     networks:
       - graph
-    command: ["/app/export.py"]
+    command: ["/app/export.py", "run"]
 
   # The day signer (the circles design §4, §7.4 "Two signers"): a long-running service with no network at all. It
   # signs the day table, trips and flags into days/ whenever its inputs move, and in phase 3 co-signs each automatic
