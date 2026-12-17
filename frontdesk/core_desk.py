@@ -40,6 +40,7 @@ MIN_SLOT_DELAY_MS = 10 * 60_000
 QUOTE_THRESHOLD = 1.0
 LANGS = ("en", "ru")
 WAITING_PER_TICK = 20               # cards redraft_waiting drafts again in one pass of the clock
+WRITING_MS = 30 * 60_000            # a card whose text went to the draft check this recently is one he is writing on
 RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
 #                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES, PROBE_OTHER = 5, 3, 4, 5
@@ -1003,12 +1004,11 @@ class Desk:
         something of his was not there yet (no rows, no sorted calendar, no home zone, no name), and those whose flag
         statement ends within RENEW_MS or has ended, once a later one is there. In the order they came, each once per
         signer's run or name, at most `at_most` a pass. A waiting card that comes out the same keeps its id. One he
-        has begun to answer (a text at the draft check) is left alone, and nothing is pushed: the ask was. A decision
-        signed over the card before is answered `changed`, and the ask stays open (core_decide)."""
+        is writing on (a text went to the draft check within WRITING_MS) is left alone, and nothing is pushed: the ask
+        was. A decision signed over the card before is answered `changed`, and the ask stays open (core_decide)."""
         store, n = None, 0
         named = bool((SND.release_state(self.state()).owner or {}).get("name"))
-        rows = self.db.q("SELECT * FROM asks WHERE state='open' AND id NOT IN (SELECT ask FROM checks) "
-                         "ORDER BY received_at, id")
+        rows = self.db.q("SELECT * FROM asks WHERE state='open' ORDER BY received_at, id")
         self._waiting_tried = {k: v for k, v in self._waiting_tried.items() if k in {r["id"] for r in rows}}
         for r in rows:
             if n >= at_most:
@@ -1026,7 +1026,8 @@ class Desk:
             n += 1
             with self.person_lock(r["person"]):                   # never between a decision's checks and its writes
                 o = self.read_open(r["id"])
-                if o is None or not self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", r["id"]):
+                if o is None or self._writing(r["id"]) or \
+                        not self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", r["id"]):
                     continue
                 if not renew:
                     new = self.draft(r, o, held=self.held_now(r))
@@ -1034,6 +1035,9 @@ class Desk:
                         continue
                 self.draft_and_sign(r["id"])
         return n
+
+    def _writing(self, ask_id: str) -> bool:
+        return self.db.one("SELECT 1 FROM checks WHERE ask=? AND at>?", ask_id, self.clock() - WRITING_MS) is not None
 
     def _ends(self, card: dict) -> bool:
         """Its flag statement has ended or is about to: the card he sees would soon say what nothing vouches for."""

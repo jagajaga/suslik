@@ -269,13 +269,21 @@ def test_a_card_renewed_under_a_warning_shows_it(kit, monkeypatch):
     assert [x["code"] for x in card["risk"] if x["blocking"]] == ["blocking_run"]
 
 
-def test_a_card_he_is_writing_on_is_not_renewed(kit):
+def test_a_card_he_is_writing_on_is_renewed_only_after_he_stopped(kit):
+    """His text went to the draft check near the statement's end: the card stays for half an hour, then it takes the
+    newest statement, and his text and its check are as he left them."""
     late_digest(kit)
-    ask_id = ready_card(kit)
+    ask_id, start = ready_card(kit), kit.clock.t
+    was = kit.card(ask_id)[1]
+    pass_time(kit, start + 85 * MIN)
     text = "I will tell you on Monday."
     s, out = kit.call("POST", f"/v1/asks/{ask_id}/check", {**kit.text_signed("draft.check", P.dhash({"text": text})),
                                                            "text": text, "lang": "en"})
     assert s == 200, out
-    was = kit.card(ask_id)[1]
-    pass_time(kit, kit.clock.t + 180 * MIN)
+    his = kit.call("GET", f"/v1/asks/{ask_id}/check")
+    pass_time(kit, start + 110 * MIN)
     assert kit.card(ask_id)[1] == was
+    pass_time(kit, start + 180 * MIN)
+    card, sha = kit.card(ask_id)
+    assert sha != was and card["flag"]["obj"]["not_after"] > kit.clock.t
+    assert kit.call("GET", f"/v1/asks/{ask_id}/check") == his and his[1]["body_sha256"] == out["body_sha256"]
