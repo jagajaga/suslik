@@ -1068,9 +1068,11 @@ A rotation (audit key, recovery key) follows.
 **Recovery.** On a new device the owner types the code. The app fetches the blob, which is authenticated by a key only
 the code gives, so the gateway cannot forge it. It decrypts the recovery approver key and the pins, signs an
 `approver.add` for the new device, and then offers "Revoke the lost devices". **Before it trusts anything
-the server sends**, the app compares the genesis's component keys, and the recovery key now in force, with the blob's
-pins (each `recovery.rotate` writes a new blob). If they differ, it stops, says so, and signs nothing. A key changed
-since the genesis counts only if signed records in the approver log, checked from that genesis, carry the change.
+the server sends**, the app checks it against the blob's pins: a hash of the genesis (without the blob's own hash and
+the HMAC, which would make it circular), the component keys, and the recovery key now in force. So a hijacked server
+cannot add an approver or swap the audit key in the genesis it serves. Each `recovery.rotate` writes a new blob with the
+same genesis hash. If anything differs, the app stops, says so, and signs nothing. A key changed since the genesis
+counts only if signed records in the approver log, checked from that genesis, carry the change.
 
 **Losing both the code and every device** means circles must be reset with `./install module login circles
 --reset-approvers`, on the host. A server made by the setup page has no other path: `selfadmin` is not set up there
@@ -1283,7 +1285,7 @@ The card shows Send, Edit and Deny, plus Remember when section 8.4 offers it; th
   an owner body unseen. It becomes `kind: owner`, is checked by draft-check, is never part of a batch, and is signed on
   its own.
 - **Adjust.** Structured edits keep the answer a template that the sender re-renders: drop a part, choose a coarser
-  precision, or shorten the range.
+  precision, or shorten the range. The server returns the narrowed text, and the app shows it before signing.
 - **Send at this precision once.** For a part that had no draft only because its precision was not allowed, the owner
   can send a template at the asked precision this one time. It is a one-off signed widening leaf, followed by a
   re-export, and the policy stays as it was.
