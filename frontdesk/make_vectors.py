@@ -249,16 +249,17 @@ def devices_vectors() -> dict:
     Each set of wraps passes desk-core's check (devices.wraps_row). HPKE is randomised, so a wrap made before is kept
     while its key, purpose and seeds are unchanged."""
     import devices as DV
+    import release_vectors as RV
     import release_world as RW
     HOUR, DAY = 3600_000, 24 * 3600_000
     kept = {(w["to"], w["purpose"], tuple(w["seeds"])): w["wrap"] for w in old("devices.json").get("wraps", [])}
     wraps_out, steps = [], []
     with tempfile.TemporaryDirectory() as d:
         w = RW.World(d, label="devices")
-        keys = {"phone": w.phone, "recovery": w.recovery,
-                **{n: RW.key(f"devices:{n}") for n in ("mac", "tablet", "ipad", "found", "recovery2", "recovery3")}}
-        kid = {n: P.key_id(P.pub_of(k)) for n, k in keys.items()}
-        agree = {n: RW.det(f"devices:agree:{kid[n]}") for n in ("phone", "mac", "tablet", "ipad", "found")}
+        # each invented device's keys, made the first time a step names it
+        keys = RV._Labelled(lambda n: RW.key(f"devices:{n}"), phone=w.phone, recovery=w.recovery)
+        kid = RV._Labelled(lambda n: P.key_id(P.pub_of(keys[n])))
+        agree = RV._Labelled(lambda n: RW.det(f"devices:agree:{kid[n]}"))
         seeds = [RW.det("devices:audit")]                                            # A0, the genesis's
         rec_seed = {"recovery": RW.det("devices:rseed"), "recovery2": RW.det("devices:rseed2"),
                     "recovery3": RW.det("devices:rseed3")}

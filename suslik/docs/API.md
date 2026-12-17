@@ -1161,7 +1161,8 @@ envelope, in the same JSON object; the record names them by hash.
   the one in force when none is pending; `recovery_pubs` lists the one in force first.
 - **A lost file never stops a revocation.** `agree_pubs` leaves out a key the server has lost, and `wraps` is null for a
   file it has lost. The app keeps its last verified copy of every `agree_pub` and wraps from that. Without one it signs
-  without that device, and says that the device won't read new items until it is added again.
+  without that device and shows `audit_key.left_out`. A device that has no seed for the audit key in force shows
+  `audit_key.missing`.
 - **A revocation goes to the direct path at once,** before and whatever desk-core answers, also after a 422 `bad_wraps`
   ("The direct path", below).
 - **To read,** each device opens its own entry in every item of `generations`, in order, and adds the seeds it does not
