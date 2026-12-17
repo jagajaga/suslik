@@ -16,14 +16,14 @@ import { buildServer } from '../src/server.js';
 import { ConnectClient } from '../src/connect.js';
 import { Inbox } from '../src/inbox.js';
 import { apnsMessage } from '../src/push.js';
-import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents } from '../src/circles-proxy.js';
+import { CIRCLES_ROUTES, CirclesDesk, deskEventItem, deskPath, pollDeskEvents, withUnsignedNames } from '../src/circles-proxy.js';
 import { loadConfig } from './test-config.js';
 import { FakeOpenClaw } from './fake-openclaw.js';
 
 const SECRET = Buffer.from('12345678901234567890');
 
 /** desk-core, in memory: records each call and answers with what it got. */
-function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUnsigned = false } = {}) {
+function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUnsigned = false, contours } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
@@ -42,16 +42,17 @@ function fakeDesk ({ down = false, strangeBearer = false, events = [], refuseUns
       return { status: 400, json: async () => ({ error: 'the body carries the owner\'s envelope as `signed`', code: 'bad_request' }) };
     }
     return { status: 200, json: async () => ({ path: u.pathname, echo: init.body ? JSON.parse(init.body) : null, words: { send: 'Send' },
-      ...(u.pathname === '/v1/circles/state' && { genesis_form: 2 }) }) };
+      ...(u.pathname === '/v1/circles/state' && { genesis_form: 2 }),
+      ...(contours && u.pathname === '/v1/trust-circles' && { contours }) }) };
   };
   return { fetchImpl, calls };
 }
 
-async function setup ({ down = false, strangeBearer = false, connect = null, refuseUnsigned = false, setup: setupService = null } = {}) {
+async function setup ({ down = false, strangeBearer = false, connect = null, refuseUnsigned = false, setup: setupService = null, contours, memory = null } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'suslik-circles-'));
   fs.writeFileSync(path.join(tmp, 'desk.bearer'), 'gw-desk-bearer\n');
   const config = loadConfig({ SUSLIK_PACE_MS: '0', SUSLIK_SECRET_KEY: crypto.randomBytes(32).toString('hex'), SUSLIK_DATA_DIR: tmp });
-  const fake = fakeDesk({ down, strangeBearer, refuseUnsigned });
+  const fake = fakeDesk({ down, strangeBearer, refuseUnsigned, contours });
   const circlesDesk = new CirclesDesk({ url: 'http://desk-core:8790', bearerFile: path.join(tmp, 'desk.bearer'), fetchImpl: fake.fetchImpl, connect, setup: setupService });
   const db = openDb(':memory:');
   const store = new Store(db);
@@ -59,7 +60,7 @@ async function setup ({ down = false, strangeBearer = false, connect = null, ref
   auth.setPassword('owner password 123');
   auth.setTotpSecret(SECRET);
   const bridge = new Bridge({ store, oc: new FakeOpenClaw(), config });
-  const app = buildServer({ config, auth, bridge, store, circlesDesk });
+  const app = buildServer({ config, auth, bridge, store, circlesDesk, contours: memory });
   const r = await app.inject({ method: 'POST', url: '/api/v1/auth/login', payload: { password: 'owner password 123', totp: totpAt(SECRET, Math.floor(Date.now() / 30_000)) } });
   const h = { authorization: `Bearer ${r.json().token}` };
   const t = auth.createTestUser('t');
@@ -89,6 +90,24 @@ test('every owner route reaches desk-core under /v1 with the gateway bearer, bod
     assert.equal(c.method, method.toUpperCase());
     if (method === 'get') assert.equal(c.query, '?state=open');
   }
+});
+
+test('the contour list names each contour as the Memory page does, marked unsigned and never in place of the signed name', async () => {
+  const signed = 'ab'.repeat(32);
+  const desk = [{ id: 'ct_a', never_out: false, quotable_ok: true, name_sha: signed }, { id: 'ct_b', never_out: true, quotable_ok: false, name_sha: null, unsigned_name: 'made up' },
+    { id: 'ct_gone', never_out: false, quotable_ok: false, name_sha: signed }];
+  const memory = { enabled: true, live: () => [{ id: 'ct_a', name: 'Household' }, { id: 'ct_b', name: 'Health' }, { id: 'ct_new', name: 'Rowing' }] };
+  const out = withUnsignedNames({ title: 'Circles', contours: desk }, memory);
+  assert.deepEqual(out, { title: 'Circles', contours: [{ ...desk[0], unsigned_name: 'Household' }, { ...desk[1], unsigned_name: 'Health' }, { ...desk[2], unsigned_name: null }] });
+  for (const off of [null, { enabled: false, live: () => { throw new Error('off'); } }]) {
+    assert.deepEqual(withUnsignedNames({ contours: desk }, off).contours.map((c) => [c.name_sha, c.unsigned_name]), [[signed, null], [null, null], [signed, null]]);
+  }
+  assert.deepEqual(withUnsignedNames({ error: 'x', code: 'chains' }, memory), { error: 'x', code: 'chains' });
+
+  // and on the route itself, with the gateway's own store of contours
+  const { app, h } = await setup({ contours: desk, memory });
+  const r = await app.inject({ method: 'GET', url: '/api/v1/trust-circles', headers: h });
+  assert.deepEqual(r.json().contours.map((c) => c.unsigned_name), ['Household', 'Health', null]);
 });
 
 test('the bot-listener secret, another account and no token are refused on every app route', async () => {

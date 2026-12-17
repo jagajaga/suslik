@@ -74,6 +74,7 @@ class View:
     home_sha: str | None = None
     calendars: dict = field(default_factory=dict)
     approver_names: dict = field(default_factory=dict)
+    contour_names: dict = field(default_factory=dict)    # ct -> the newest signed name's content hash
 
     # -- policy questions ---------------------------------------------------------------------------------------
 
@@ -214,6 +215,8 @@ def _changes(v: View, rec) -> None:
     elif op == "circle.name":
         c = v.circles.setdefault(b.get("circle"), {"members": [], "members_seq": 0})
         c["name_sha"], c["urgent"] = b.get("name_sha"), bool(b.get("urgent"))
+    elif op == "contour.name":
+        v.contour_names[b.get("contour")] = b.get("name_sha")
     elif op == "approver.name":
         v.approver_names[b.get("key")] = b.get("name_sha")
     elif op == "hold.lift":
@@ -245,7 +248,7 @@ def _release(v: View, rec) -> None:
         for p in c.get("members") or []:
             v.people.setdefault(p, {})["moved_seq"] = rec.seq
         c["deleted"], c["members"] = True, []
-    elif op == "policy.widen":
+    elif op == "policy.widen" and (b.get("void") or P.widen_target(b) is not None):    # one that widens names one thing
         p = b.get("person")
         w = {k: b.get(k) for k in ("intent", "contour", "precision", "from_ask", "once", "void")}
         w["seq"], w["obj"] = rec.seq, rec.leaf["obj"]

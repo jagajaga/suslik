@@ -57,6 +57,7 @@ class ReleaseState:
     policies: dict = field(default_factory=dict)        # circle -> {intents, contours, trip_lead_days, seq}
     members: dict = field(default_factory=dict)         # circle -> set(person)
     person_circle: dict = field(default_factory=dict)   # person -> (circle, seq of the record that put them there)
+    left: dict = field(default_factory=dict)            # person -> seq of the record that last took them out of a circle
     widenings: dict = field(default_factory=dict)       # person -> {obj: {intents, contours, seq}}
     once: dict = field(default_factory=dict)            # ask -> {obj: {person, intents, contours, seq}}
     undone: dict = field(default_factory=dict)          # ask the owner took back -> its newest asks.undo's seq
@@ -89,8 +90,9 @@ class ReleaseState:
 
     def policy_for(self, person: str, ask: str | None = None) -> dict:
         """{intents: {intent: precision}, contours: set, where, trip_lead_days, circle}. A person in no circle gets
-        nothing. Widenings made before the person's last move are void, as is one naming a contour that is gone,
-        merged, split or never_out. Monotonic: every contour must still be allowed by the newest contours.set."""
+        nothing. Widenings made before the person's last move, into a circle or out of one, are void, as is one naming a
+        contour that is gone, merged, split or never_out. Monotonic: every contour must still be allowed by the newest
+        contours.set."""
         circle = self.circle_of(person)
         out = {"intents": {}, "contours": set(), "where": "none", "trip_lead_days": None, "circle": circle}
         if circle is None or circle not in self.policies:
@@ -98,12 +100,12 @@ class ReleaseState:
         pol = self.policies[circle]
         intents = dict(pol["intents"])
         contours = {c for c in pol["contours"] if self.contour_ok(c)}
-        joined = self.person_circle.get(person, (None, 0))[1]
+        moved = max(self.person_circle.get(person, (None, 0))[1], self.left.get(person, 0))
         extra = list(self.widenings.get(person, {}).values())
         if ask is not None:
             extra += [w for w in self.once.get(ask, {}).values() if w["person"] == person]
         for w in extra:
-            if not w or w["seq"] < joined or w.get("person", person) != person:
+            if not w or w["seq"] < moved or w.get("person", person) != person:
                 continue
             if any(not self.contour_ok(c) or self.contours[c].get("seq_changed", 0) > w["seq"] for c in w["contours"]):
                 continue
@@ -191,9 +193,10 @@ def release_state(st: CH.State) -> ReleaseState:
                 people = set(_ids(b.get("people")))
                 for p in people - rs.members.get(circle, set()):
                     member_since[p] = (circle, seq)
+                rs.left.update(dict.fromkeys(rs.members.get(circle, set()) - people, seq))
                 rs.members[circle] = people
             elif op == "circle.delete":
-                rs.members.pop(b["circle"], None)
+                rs.left.update(dict.fromkeys(rs.members.pop(b["circle"], set()), seq))
                 rs.policies.pop(b["circle"], None)
             elif op == "policy.widen":
                 person, intent, contour = b["person"], b.get("intent"), b.get("contour")
@@ -201,7 +204,15 @@ def release_state(st: CH.State) -> ReleaseState:
                     if not b.get("from_ask"):
                         continue
                     rs.env_widens.setdefault(P.commitment(rec.env).hex(), []).append(
-                        {"leaf": P.leaf_hash(rec.leaf).hex(), "person": person, "from_ask": b["from_ask"]})
+                        {"leaf": P.leaf_hash(rec.leaf).hex(), "person": person, "from_ask": b["from_ask"],
+                         "target": P.widen_target(b)})
+                if b.get("void"):                          # takes a widening back, whatever else its body says
+                    for ws in (rs.widenings.get(person, {}), *rs.once.values()):
+                        if ws.get(obj, {}).get("person") == person:
+                            del ws[obj]
+                    continue
+                if P.widen_target(b) is None:              # an intent and a contour, or neither: it widens nothing
+                    continue
                 w = {"person": person, "seq": seq, "intents": {}, "contours": []}
                 if intent is not None:
                     if intent not in R.LADDER or b.get("precision") not in R.LADDER[intent]:
@@ -212,8 +223,6 @@ def release_state(st: CH.State) -> ReleaseState:
                 if b.get("once"):
                     if b.get("from_ask"):
                         rs.once.setdefault(b["from_ask"], {})[obj] = w
-                elif b.get("void"):
-                    rs.widenings.get(person, {}).pop(obj, None)
                 else:
                     rs.widenings.setdefault(person, {})[obj] = w
             elif op == "wording.set":
@@ -645,7 +654,8 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
     widens = rel.env_widens.get(c_hex, [])
     if widens or snd.get("widen") is not None:     # a Remember: one widen leaf, the one this card names, for its
         _need(single and len(widens) == 1 and snd.get("widen") == widens[0]["leaf"]       # person and its ask
-              and widens[0]["person"] == person and widens[0]["from_ask"] == ask_id, "wrong_widen")
+              and widens[0]["person"] == person and widens[0]["from_ask"] == ask_id
+              and widens[0]["target"] is not None, "wrong_widen")            # an intent or a contour, never both
     base = dict(ask=ask_id, person=person, asker=asker, nonce=nonce, ctr_key=ctr_key, c_hex=c_hex)
     owner = rel.owner
     _need(owner.get("name") and owner.get("lang"), "no_owner_name")

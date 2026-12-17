@@ -26,8 +26,8 @@ KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS, FED)      # PE
 COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
 # and those that read the docs or the backup descriptions beside frontdesk/
-SELECT = {ENTRY: "not no_deployment_sets", GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",
-          PEERS: "not backup_plan"}
+SELECT = {ENTRY: "not no_deployment_sets", GEN: "not connector and not setup_origin and not docs_promise",
+          CORE: "not words_the_apps_read", PEERS: "not backup_plan"}
 
 # (what breaks, file, text, replacement, the test file that must fail, -k filter or None)
 MUTANTS = [
@@ -832,6 +832,16 @@ MUTANTS = [
      '            desk.db.x("UPDATE decisions', REVIEW, "revoking_the_asker_closes"),
     ("a Remember the card does not name", "core_decide.py",
      ' or sl.get("widen") != P.leaf_hash(widens[0]).hex() \\\n', " \\\n", REVIEW, "remember_is_the_widen"),
+    ("desk-core takes a widen of an intent and a contour", "core_ops.py",
+     'b.get("person"), P.widen_target(b)', 'b.get("person"), b.get("intent") or b.get("contour")', REVIEW,
+     "widen_of_both"),
+    ("a draft applies a widen of an intent and a contour", "core_desk.py", " and P.widen_target(b) is not None ", " ",
+     REVIEW, "widen_of_both"),
+    ("the fold keeps a widen of an intent and a contour", "core_fold.py",
+     'op == "policy.widen" and (b.get("void") or P.widen_target(b) is not None):', 'op == "policy.widen":', REVIEW,
+     "widen_of_both"),
+    ("the fold drops a void that names neither", "core_fold.py", '(b.get("void") or P.widen_target(b) is not None)',
+     "P.widen_target(b) is not None", REVIEW, "widen_of_both"),
     ("a waiting rotation's blob is served", "core_routes.py",
      'if x["cancelled"] is None and x["effective_ms"] <= desk.clock():', 'if x["cancelled"] is None:', RULES,
      "blob_in_force"),
@@ -1280,6 +1290,38 @@ MUTANTS = [
      "            return res(\"changed\", \"changed\")\n        b = desk.render_body(", REVIEW, "rows_ended"),
     ("a card without fresh rows names no reader", "core_routes.py", '["day-signer"] if old else', '["day-signer"] if False else',
      REVIEW, "rows_ended"),
+    # contour names (op contour.name)
+    ("a contour list without its signed names", "core_routes.py", '"name_sha": v.contour_names.get(k)}', '"name_sha": None}',
+     CORE, "contour_name"),
+    ("a signed contour name is not folded", "core_fold.py",
+     '        v.contour_names[b.get("contour")] = b.get("name_sha")', "        pass", CORE, "contour_name"),
+    ("the first contour name wins", "core_fold.py", '        v.contour_names[b.get("contour")] = b.get("name_sha")',
+     '        v.contour_names.setdefault(b.get("contour"), b.get("name_sha"))', CORE, "rename"),
+    ("a contour name's text is not asked for", "core_ops.py", '                  "contour.name": "name_sha",\n', "",
+     CORE, "contour_name_with_a_wrong_hash"),
+    ("any contour can be named", "core_desk.py", '            if b["contour"] not in live:', "            if False:", CORE,
+     "live_contour"),
+    ("a deleted contour can be named", "core_desk.py", 'for c in known if not c.get("deleted")}', "for c in known}", CORE,
+     "live_contour"),
+    ("the contours signed with the names do not count", "core_desk.py",
+     '            if it["leaf"]["op"] == "contours.set":\n                known', '            if False:\n                known',
+     CORE, "contour_name"),
+    ("a blank contour name is taken", "core_desk.py",
+     "            if not DG.plain(sent.get(h) or CH.load_content(self.dir, h)):", "            if False:", CORE, "shows_nothing"),
+    ("a contour.name with another field", "core_desk.py",
+     'if set(b) != {"contour", "name_sha"} or not isinstance(h, str):', "if not isinstance(h, str):", CORE, "two_fields"),
+    ("a contour.name without a hash", "core_desk.py", 'if set(b) != {"contour", "name_sha"} or not isinstance(h, str):',
+     'if set(b) != {"contour", "name_sha"}:', CORE, "two_fields"),
+    # a lost code, and what a reset loses
+    ("the help promises a command that makes a new code", "genesis.py", "./install module login circles --reset-approvers\"\"\"",
+     "./install module login circles --new-recovery-code\"\"\"", GEN, "help_names"),
+    ("the help names a screen no app has", "genesis.py", "Settings ▸ Circles ▸ Approving devices", "Settings ▸ Circles ▸ My devices",
+     GEN, "help_names"),
+    ("--new-recovery-code starts a login", "genesis.py", "            print(LOST_CODE)\n            return 2\n",
+     "            print(LOST_CODE)\n", GEN, "lost_code"),
+    ("a reset does not say the policies are lost", "genesis.py", "  - your circles, who is in them and what each may get\n", "",
+     GEN, "reset_approvers_says"),
+    ("a reset asks without its warning", "genesis.py", 'ask(RESET + "\\nType', 'ask("Type', GEN, "reset_approvers_says"),
 ]
 
 

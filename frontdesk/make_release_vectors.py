@@ -2,7 +2,7 @@
 """Writes the release path's shared vectors: frontdesk/vectors/canonical.json (the body canonical form),
 render.json (template bodies, byte for byte), sender-checks.json (what a sender accepts and refuses) and
 askers-fold.json (the askers chain's fold every reader shares) and approvers-fold.json (the approvers chain's
-72-hour rules every chain reader applies).
+72-hour rules every chain reader applies) and widens-fold.json (what each person may get, and until when).
 
     python3 frontdesk/make_release_vectors.py [--check]
 
@@ -152,12 +152,12 @@ def all_vectors() -> dict:
     return out
 
 
-def main() -> None:
+def main(build=all_vectors) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     a = ap.parse_args()
     bad = []
-    for name, v in all_vectors().items():
+    for name, v in build().items():
         data = json.dumps(v, ensure_ascii=True, indent=1, sort_keys=True) + "\n"
         path = os.path.join(VEC, name)
         if a.check:

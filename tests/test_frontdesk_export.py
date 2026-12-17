@@ -9,13 +9,14 @@ import shutil
 
 import pytest
 
+import app_signing as A
 import chains as CH
 import export as EX
 import desk_people as PE
 import proto as P
 import reader as RD
 import sender as S
-from release_world import HOUR, NOW, World
+from release_world import HOUR, NOW, World, det
 
 PERSON, CIRCLE = "pe_dana", "tc_friends"
 FACT = "Alex plays the cello on weekends."
@@ -81,6 +82,23 @@ class Shop:
 @pytest.fixture
 def shop(tmp_path):
     return Shop(tmp_path)
+
+
+def test_a_widen_naming_an_intent_and_a_contour_exports_nothing(shop):
+    """desk-export reads the senders' fold: a person whose only right to quotes is a widen that names both an intent
+    and a contour gets no row; the two signed apart give it."""
+    shop.w.commit("release", "policy.set", f"policy:{CIRCLE}", {
+        "circle": CIRCLE, "contours": [], "trip_lead_days": 3, "quotes_auto": False, "intents": {}})
+
+    def widen(n, intent, contour):
+        shop.w.commit("release", "policy.widen", f"widen:{PERSON}:{n}", {
+            "person": PERSON, "intent": intent, "contour": contour, "precision": intent and "quotable",
+            "from_ask": None, "once": False, "void": False})
+        return shop.texts(shop.compute())
+
+    assert widen("both", "status", "ct_open") == []
+    assert widen("intent", "status", None) == []
+    assert widen("contour", None, "ct_open") == [FACT, "I mostly cycle to work."]
 
 
 def test_marked_statements_and_facts_become_rows(shop):
@@ -157,7 +175,11 @@ def test_a_run_signs_rows_the_sender_accepts(shop):
     assert not EX.dirty(shop.dir, os.path.join(shop.dir, "nope.json"), NOW + 60_000)
     r = EX.run(shop.dir, FakeDriver({UUID: "Alex played the cello once."}), NOW + 60_000, shop.state)
     assert r["rows"] == 1 and r["lapsed"] == 1 and r["questions"] == 1   # the lapsed fact goes to the digest
-    assert len([f for f in os.listdir(os.path.join(shop.dir, "digest", "export")) if f != "head.cbor"]) == 1
+    d = os.path.join(shop.dir, "digest", "export")
+    (name,) = (f for f in os.listdir(d) if f != "head.cbor")
+    sealed = P.dcbor_decode(open(os.path.join(d, name), "rb").read())["sealed"]
+    q = P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", sealed))
+    assert A.digest_code("desk-export", q) == "ok", q                      # what the apps refuse is never asked (§15)
     assert EX.dirty(shop.dir, os.path.join(shop.dir, "nope.json"), NOW + 16 * 60_000)
     os.unlink(os.path.join(shop.dir, "registry", "names.json"))
     with pytest.raises(RD.NotReady):                                       # no snapshot: stop, never guess

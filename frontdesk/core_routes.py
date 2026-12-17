@@ -411,7 +411,8 @@ def owner_router(desk: Desk) -> Router:
         return 200, page(desk, "circles", {
             "circles": out, "intents": [{"id": i, "precisions": list(p)} for i, p in F.PRECISIONS.items()],
             "presets": presets, "contours": [{"id": k, "never_out": bool(c.get("never_out")),
-                                              "quotable_ok": bool(c.get("quotable_ok"))}
+                                              "quotable_ok": bool(c.get("quotable_ok")),
+                                              "name_sha": v.contour_names.get(k)}      # null: no signed name
                                              for k, c in v.contours.items() if not c.get("deleted")],
             "versions": {f"{c}:{o}": n for (c, o), n in st.versions.items()}})
     add("GET", "/v1/trust-circles", circles)

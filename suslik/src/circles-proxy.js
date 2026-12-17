@@ -3,7 +3,7 @@
 // Circles (phases 2 to 4): the owner's routes for asks, approval, circles, askers and connected Susliks, passed to desk-core
 // (frontdesk/core_routes.py) literally: /api/v1/<route> → <SUSLIK_DESK_URL>/v1/<route>, request and response bodies
 // unchanged (docs/API.md "Circles: asks, approval, circles, askers"; the circles design, jagajaga/suslik#94, §8.1,
-// §14.1). Owner only, behind the device token (requireDevice on the `api` scope): the assistant holds the bot-listener
+// §14.1), but for one field: withUnsignedNames below. Owner only, behind the device token (requireDevice on the `api` scope): the assistant holds the bot-listener
 // secret, not a device token, so it cannot reach any of these. The gateway holds no release store and can approve
 // nothing: every write that matters is an owner signature desk-core and the senders check themselves.
 //
@@ -127,8 +127,19 @@ function queryOf (req) {
   return i >= 0 ? req.url.slice(i) : '';
 }
 
+/**
+ * GET /api/v1/trust-circles: each contour gets `unsigned_name`, its name on the Memory page now (src/contours.js), or
+ * null. The app offers it for "Confirm name" and shows it nowhere else: the name in force is the one the owner signed
+ * (op contour.name), which desk-core gives as `name_sha` and never learns from here.
+ */
+export function withUnsignedNames (body, contours) {
+  if (!Array.isArray(body?.contours)) return body;
+  const names = new Map((contours?.enabled ? contours.live() : []).map((c) => [c.id, c.name]));
+  return { ...body, contours: body.contours.map((c) => ({ ...c, unsigned_name: names.get(c.id) ?? null })) };
+}
+
 /** The owner's circles routes on the signed-in `api` scope. */
-export function registerCircles (api, desk) {
+export function registerCircles (api, desk, contours = null) {
   const handler = (method, route) => async (req, reply) => {
     if (!desk?.enabled) return reply.code(404).send({ error: 'Not found' });
     if (req.device.user_id !== 1) return reply.code(403).send({ error: 'Circles are only available to the owner' });
@@ -148,6 +159,7 @@ export function registerCircles (api, desk) {
       desk.log(`circles: ${method.toUpperCase()} ${route}: desk-core refused the gateway's bearer`);
       return reply.code(503).send(DESK_DOWN);
     }
+    if (method === 'get' && route === '/api/v1/trust-circles') r.body = withUnsignedNames(r.body, contours);
     return reply.code(r.status).send(r.body);
   };
   for (const [method, route, limit] of CIRCLES_ROUTES) {

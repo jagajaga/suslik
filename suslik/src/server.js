@@ -901,9 +901,10 @@ ${v ? `<p><a href="${apk}" style="font-size:1.3em">Download for Android</a> — 
     if (!sources && fs.existsSync(path.join(config.sourcesDir, 'status.json'))) memorySources.warm();
     registerSources(api, memorySources);
     // Memory ▸ Contours (src/contours.js; circles phase 1, docs/CIRCLES.md §5): his own labels, the review, statements.
-    registerContours(api, contours || Contours.from(config, requestLog || (() => {})));
+    const theContours = contours || Contours.from(config, requestLog || (() => {}));
+    registerContours(api, theContours);
     // Asks, approval, circles and askers (src/circles-proxy.js; circles phases 2 and 3): passed to desk-core literally.
-    registerCircles(api, theDesk);
+    registerCircles(api, theDesk, theContours);
     registerTaskProfiles(api, taskProfiles);
 
     // A person's dossier (src/dossier.js): what the owner's records say about them, every fact sourced.

@@ -45,9 +45,8 @@ def _const(s: str):
 
 
 def _widen(b: dict):
-    p = b.get("person")
-    which = b.get("intent") or b.get("contour")
-    if not isinstance(p, str) or not isinstance(which, str):
+    p, which = b.get("person"), P.widen_target(b)
+    if not isinstance(p, str) or which is None:
         return None
     return f"widen:{p}:{which}"
 
@@ -93,6 +92,7 @@ OPS = {
     "person.name": ("changes", _f("person:{}", "person")),
     "person.registry": ("changes", _f("registry:{}", "person")),
     "circle.name": ("changes", _f("circle:{}", "circle")),
+    "contour.name": ("changes", _f("contour:{}", "contour")),
     "approver.name": ("changes", _f("approver:{}", "key")),
     "hold.lift": ("changes", _f("hold:{}", "person")),
     "settings.set": ("changes", _f("settings:{}", "key")),
@@ -118,13 +118,14 @@ NEVER_APPENDED = frozenset({"peer.ask", "peer.revocation"})
 CHANGES_ROUTE = frozenset({"asker.suspend", "contours.set", "policy.widen", "wording.set", "budgets.set", "owner.name",
                            "circle.members", "statement.mark", "quote.mark", "trip.confirm", "stop.all", "lift.stop",
                            "heads.min", "heads.accept", "approver.name", "settings.set", "home.set",
-                           "calendar.classify", "calendar.seen"})
+                           "calendar.classify", "calendar.seen", "contour.name"})
 
 # the ops a decision envelope may carry beside its decisions (one card only)
 DECISION_CHANGES = frozenset({"policy.widen", "parse.substitute", "slot.accept"})
 
 # fields of each body that name a content row by hash (the row rides in the request's `content`)
 CONTENT_FIELDS = {"person.name": "name_sha", "circle.name": "name_sha", "approver.name": "name_sha",
+                  "contour.name": "name_sha",
                   "home.set": "sha", "trip.confirm": "sha", "slot.accept": "sha", "statement.mark": "sha"}
 
 

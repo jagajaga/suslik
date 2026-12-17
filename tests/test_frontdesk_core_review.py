@@ -894,6 +894,42 @@ def _gate_says(kit, a, **b):
     return out["state"]
 
 
+@pytest.mark.parametrize("names", [{"intent": "availability", "contour": "ct_AAAAAAAA", "precision": "free_busy_day"},
+                                   {"intent": None, "contour": None, "precision": None}], ids=["both", "neither"])
+def test_a_widen_of_both_or_neither_is_refused_and_changes_nothing(kit, names):
+    """desk-core takes no policy.widen that names an intent and a contour, or neither: not on the changes route, not
+    with a decision, not in a draft, and not from a chain that holds one."""
+    import core_fold as F
+    import sender as SND
+    kit.setup_person(intents={"whereabouts": "country"})
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    body = {"person": kit.person, **names, "from_ask": None, "once": False, "void": False}
+    for which in ("availability", "ct_AAAAAAAA", "None"):
+        obj = f"widen:{kit.person}:{which}"
+        s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "policy.widen", obj, body)]))
+        assert (s, out["code"]) == (400, "op_not_here"), out
+        leaf = kit.owner.change("release", "policy.widen", obj, {**body, "from_ask": a})
+        (s, out), _ = kit.decide(kit.decision_leaves(a, body_text="x", preview_text="x") + [leaf])
+        assert (s, out["code"]) == (400, "op_not_here"), out
+    rel = SND.release_state(kit.desk.state())
+    was = rel.policy_for(kit.person)
+    rel.contour_ok = lambda c: True
+    got, _ = kit.desk.with_pending(rel, was, None, [leaf], kit.person, a)
+    assert (got["intents"], got["contours"]) == (was["intents"], set(was["contours"]))
+    one = {**leaf, "body": {**leaf["body"], "intent": None, "contour": "ct_AAAAAAAA"}}
+    assert "ct_AAAAAAAA" in kit.desk.with_pending(rel, was, None, [one], kit.person, a)[0]["contours"]
+    good = {**body, "intent": "availability", "contour": None, "precision": "free_busy_day"}
+    kit.owner.commit("release", "policy.widen", f"widen:{kit.person}:availability", good)
+    kit.owner.commit("release", "policy.widen", f"widen:{kit.person}:other", body)
+    v = F.fold(kit.owner.state())
+    assert [w["obj"] for w in v.widenings[kit.person]] == [f"widen:{kit.person}:availability"]
+    kit.owner.commit("release", "policy.widen", f"widen:{kit.person}:availability", {**body, "void": True})
+    assert F.fold(kit.owner.state()).widenings[kit.person] == []      # a void only takes back: it needs to name neither
+
+
 def test_after_undo_the_ask_can_be_decided_again(kit):
     a = ready_ask(kit)
     kit.decide(kit.decision_leaves(a))

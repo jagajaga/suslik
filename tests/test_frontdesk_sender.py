@@ -1397,6 +1397,96 @@ def test_a_remember_widens_only_for_its_own_cards_person_and_ask(scene):
     assert S.release_state(w.state()).policy_for(PERSON)["where"] == "city"
 
 
+BOTH = {"intent": "whereabouts", "precision": "city", "contour": "ct_open"}
+NEITHER = {"intent": None, "precision": None, "contour": None}
+
+
+@pytest.mark.parametrize("names", [BOTH, NEITHER], ids=["both", "neither"])
+def test_a_widen_names_an_intent_or_a_contour_never_both_and_never_neither(scene, names):
+    """One naming both or neither widens nothing, standing or for one ask, and a card that carries it is refused."""
+    w = scene.w
+    none = {**scene.policy["intents"], "whereabouts": "none"}
+    w.commit("release", "policy.set", f"policy:{CIRCLE}", {"circle": CIRCLE, **scene.policy, "intents": none,
+                                                            "contours": []})
+
+    def widen(n, **over):
+        w.commit("release", "policy.widen", f"widen:{PERSON}:{n}", {
+            "person": PERSON, "from_ask": None, "once": False, "void": False, **over})
+        return S.release_state(w.state())
+
+    rel = widen("standing", **names)
+    assert rel.policy_for(PERSON)["where"] == "none" and rel.policy_for(PERSON)["contours"] == set()
+    assert rel.widenings.get(PERSON, {}) == {}
+    rel = widen("once", **names, once=True, from_ask="ak_1")
+    assert rel.policy_for(PERSON, "ak_1")["where"] == "none" and rel.once == {}
+    rel = widen("a", **{**BOTH, "contour": None})                   # each alone counts
+    rel = widen("b", **{**BOTH, "intent": None})
+    assert rel.policy_for(PERSON)["where"] == "city" and rel.policy_for(PERSON)["contours"] == {"ct_open"}
+
+    item = scene.item()
+    body, preview = rendered(scene, item)
+    st = w.state()
+    leaf = w.change("release", "policy.widen", f"widen:{PERSON}:x", {
+        "person": PERSON, "from_ask": "ak_1", "once": False, "void": False, **names}, st)
+    dec = w.decision("ak_1", scene.ask_sha, {"channel": "link", "asker": ASKER, "person": PERSON}, "template", body,
+                     preview, extra_leaves=[leaf], widen=P.leaf_hash(leaf).hex())
+    CH.append(w.dir, dec["_signed"], st)
+    heads = item["rows"][0]["obj"]["heads"]
+    state = scene.state({c: w.head(c, heads=heads) for c in ("day-signer", "desk-export")})
+    item = {**item, "decision": {k: dec[k] for k in ("C", "env", "page", "sender", "sig")}}
+    assert check(scene, item, state=state).code == "wrong_widen"
+
+
+def test_a_void_only_takes_a_widening_back(scene):
+    """`void: true` removes the widening of its obj, whatever else its body names, and grants nothing, not even for
+    one ask."""
+    w = scene.w
+
+    def widen(**over):
+        w.commit("release", "policy.widen", f"widen:{PERSON}:whereabouts", {
+            "person": PERSON, "intent": "whereabouts", "contour": None, "precision": "city", "from_ask": None,
+            "once": False, "void": False, **over})
+        return S.release_state(w.state())
+
+    for gone in ({}, {"precision": None}, {"contour": "ct_open"}):
+        assert widen().policy_for(PERSON)["where"] == "city"
+        assert widen(**gone, void=True).policy_for(PERSON)["where"] == "country", gone
+    assert widen(void=True, once=True, from_ask="ak_1").policy_for(PERSON, "ak_1")["where"] == "country"
+
+
+WIDENS = json.load(open(os.path.join(os.path.dirname(S.__file__), "vectors", "widens-fold.json"), encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def widens(tmp_path_factory):
+    """(what each record does, what each person may get after it by the senders' fold, and by the file)."""
+    d = str(tmp_path_factory.mktemp("widens"))
+    os.makedirs(os.path.join(d, "anchor"))
+    with open(os.path.join(d, "anchor", "genesis.cbor"), "wb") as f:
+        f.write(bytes.fromhex(WIDENS["genesis_hex"]))
+
+    def may(policy):
+        return {"intents": {i: p for i, p in policy["intents"].items() if p != "none"}, "contours": sorted(policy["contours"])}
+    out = []
+    for n, step in enumerate(WIDENS["steps"], 1):
+        path = CH.record_path(d, "release", n)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(bytes.fromhex(step["record_hex"]))
+        rel = S.release_state(CH.verify(d))
+        (ask, one), = step["may_for_ask"].items()
+        out.append((step["what"], ({p: may(rel.policy_for(p)) for p in step["may"]}, may(rel.policy_for("pe_kim", ask))),
+                    (step["may"], one)))
+    return out
+
+
+def test_what_was_remembered_lasts_until_it_is_taken_back_or_the_person_moves(widens):
+    """The shared file's own records through the senders' fold: leaving a circle, by its list or its deletion, is a move
+    as joining one is, and a `void: true` always takes back the widening of its obj, also one for a single ask."""
+    assert [(what, got) for what, got, _ in widens] == [(what, want) for what, _, want in widens]
+    assert len(widens) > 30
+
+
 def test_the_polite_no_with_a_hidden_character_in_the_owners_wording_is_refused(scene):
     scene.w.commit("release", "wording.set", "wording:en", {"lang": "en", "templates": {
         "refusal": "{owner} can​t answer this one."}})

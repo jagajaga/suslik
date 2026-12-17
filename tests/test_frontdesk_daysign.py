@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import app_signing as A
 import canonical as CN
 import chains as CH
 import daysign as DS
@@ -392,6 +393,7 @@ def test_the_digest_question_is_signed_and_sealed_to_the_audit_key(cal):
         q = P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", f["sealed"]))
         kinds.append(q["kind"])
         assert ("name" in q) == (q["kind"] == "calendar") and ("entries" in q) == (q["kind"] == "seen")
+        assert A.digest_code("day-signer", q) == "ok", q          # what the apps refuse is never asked (§15)
         if q["kind"] == "seen":
             assert "Invented dentist" in q["detail"]
             change = q["answers"][0]["change"]

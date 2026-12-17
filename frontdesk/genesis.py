@@ -12,7 +12,8 @@ Two paths write anchor/, and nothing else ever does:
   `circles` login (`app_get`, `app_post` below) hands out a fresh secret, checks the bundle, and writes anchor/ once:
   it refuses when anchor/ exists, and has no reset and no delete.
 
-`--reset-approvers` (host only) moves the old anchor and logs aside and runs the terminal path again (`start_over`).
+`--reset-approvers` (host only) moves the old anchor and logs aside and runs the terminal path again (`start_over`):
+circles starts from scratch. `--new-recovery-code` only says what to do instead (LOST_CODE).
 """
 from __future__ import annotations
 
@@ -42,6 +43,22 @@ POST_AGE_MS, WRITE_AGE_MS, POST_AHEAD_MS = 10 * 60_000, 30 * 60_000, 2 * 60_000
 APP_ORIGINS = ("cloud", "mac")
 RESETTING = "reset-started"                    # anchor/: the stamp of a start-over that is not finished
 MARK_FILES = (*(f"{c}.json" for c in P.CHAINS), "mark.cbor", "restored.json")      # marks/<reader>/ (chains.check_marks)
+
+# Every command and screen these name exists (tests/test_frontdesk_genesis.py holds them to it).
+LOST_CODE = """The server can't make a new recovery code. What works:
+  Still have the code: make a new one in the app (Settings ▸ Circles ▸ Recovery code).
+  Lost the code, but still have an approving device: that device keeps working. Add a second device now, so that
+  losing one doesn't lock you out (Settings ▸ Circles ▸ Approving devices).
+  Lost the code and every device: start circles from scratch with
+  ./install module login circles --reset-approvers"""
+# the chains hold all of this, and a reset moves them aside: nothing reads them back
+RESET = """This starts circles from scratch. These stop working: every approving device, the recovery code and every invite
+link. These are not carried over, so you set them up again in the app:
+  - your circles, who is in them and what each may get
+  - the names of circles, contours and people
+  - limits, wording, automatic answers, and what you marked for quoting
+  - your answers about calendars and trips, and your home hours
+The contours themselves stay in Memory."""
 
 
 class GenesisError(Exception):
@@ -330,13 +347,13 @@ def login(d: str, say=print, ask=input, wait_s: int = SESSION_TTL_S, poll_s: flo
     if stopped:
         say("Starting again was stopped before it was finished. It goes on from there.")
     elif reset:
-        if ask("This makes a new genesis: every approving device, the recovery code and every invite link stop "
-               "working, and everyone must be re-invited. Type RESET to go on: ").strip() != "RESET":
+        if ask(RESET + "\nType RESET to go on: ").strip() != "RESET":
             say("Nothing changed.")
             return 1
     if reset or stopped:
         stamp = start_over(d)
-        say(f"The old anchor and logs are kept beside, as anchor-before-{stamp} and log-before-{stamp}.")
+        say(f"The old anchor and logs are kept beside, as anchor-before-{stamp} and log-before-{stamp}, but nothing "
+            "reads them.")
     comps = published(d, make=True)
     secret = secret or os.urandom(16)
     sid = P.b64u(os.urandom(12))
@@ -404,8 +421,7 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["login"]:
         flags = set(argv[1:])
         if "--new-recovery-code" in flags:
-            print("Not in this version: replace a lost recovery code from an approving device (Settings ▸ Circles ▸ "
-                  "Recovery code), or start again with --reset-approvers.")
+            print(LOST_CODE)
             return 2
         return login(d, reset="--reset-approvers" in flags)
     print("usage: genesis.py login [--reset-approvers]")

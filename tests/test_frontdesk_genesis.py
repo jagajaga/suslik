@@ -6,8 +6,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import threading
-import time
 import time
 import urllib.error
 import urllib.request
@@ -279,6 +279,68 @@ def test_after_a_reset_every_reader_takes_the_new_logs_also_one_that_kept_runnin
         assert set(CH.check_marks(d, r, new, now_ms=now + 1).values()) == {"ok"}, r
     os.close(anchor)
     os.close(log)
+
+
+def test_reset_approvers_says_everything_the_chains_held_is_gone(tmp_path):
+    """Nothing reads the old chains back, so the prompt names what they hold before he types RESET."""
+    d = str(tmp_path / "circles")
+    publish_all(d)
+    g, blob = bundle_for(G.published(d, make=False), os.urandom(16))
+    G.write_anchor(d, P.dcbor(g), P.unb64u(blob))
+    CH.write_atomic(CH.record_path(d, "release", 1), b"a signed record")
+    asked = []
+    G.login(d, say=lambda s: None, ask=lambda q: (asked.append(q), "RESET")[1], reset=True, wait_s=0, poll_s=0.01)
+    assert asked == [G.RESET + "\nType RESET to go on: "]
+    for what in ("approving device", "recovery code", "invite", "what each may get", "names of circles, contours and people",
+                 "limits", "wording", "automatic answers", "quoting", "calendars", "trips", "home hours"):
+        assert what in " ".join(G.RESET.split()), what
+    assert not any(names for _, _, names in os.walk(os.path.join(d, "log")))
+
+
+def test_a_lost_code_gets_only_advice_that_works(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CIRCLES_DIR", str(tmp_path / "circles"))
+    monkeypatch.setattr(G, "login", lambda *a, **kw: pytest.fail("a login started"))
+    assert G.main(["login", "--new-recovery-code"]) == 2
+    assert capsys.readouterr().out == G.LOST_CODE + "\n"
+    assert not os.path.exists(tmp_path / "circles")             # it changes nothing
+
+
+def _core_words():
+    with open(os.path.join(os.path.dirname(os.path.abspath(G.__file__)), "core_words.json"), encoding="utf-8") as f:
+        return json.load(f)["en"].values()
+
+
+def _flags(text):
+    return set(re.findall(r"--[a-z][a-z-]+", text))
+
+
+def test_the_help_names_no_command_or_screen_that_does_not_exist():
+    """Each command is one ./install takes and does what the text says; each screen goes by the name the apps'
+    words give it."""
+    said = []
+    G.login("/nowhere", say=said.append, ask=lambda q: "no", reset=True)
+    texts = [G.LOST_CODE, G.RESET, *said]
+    for t in texts:
+        assert _flags(t) <= {"--reset-approvers"}, t             # --new-recovery-code makes no code
+        for screen in re.findall(r"Settings ▸ ([^)\n]+)", t):
+            assert set(screen.split(" ▸ ")) <= set(_core_words()), screen
+        for command in re.findall(r"\./install [^\n]+", t):
+            assert command == "./install module login circles --reset-approvers", command
+    assert len(re.findall("Settings ▸ ", G.LOST_CODE)) == 2 and "./install " in G.LOST_CODE
+
+
+def test_the_docs_promise_no_new_recovery_code():
+    for doc in ("suslik/docs/API.md", "frontdesk/PROTOCOL.md", "docs/modules/circles.md"):
+        with open(os.path.join(ROOT, doc), encoding="utf-8") as f:
+            text = " ".join(f.read().split())
+        for m in re.finditer("--new-recovery-code", text):
+            assert "only prints" in text[m.start():m.start() + 60], (doc, text[m.start() - 80:m.end() + 80])
+
+
+def test_both_apps_say_what_losing_the_code_means():
+    with open(os.path.join(os.path.dirname(os.path.abspath(G.__file__)), "vectors", "words.json"), encoding="utf-8") as f:
+        langs = json.load(f)["langs"]
+    assert "starts from scratch" in langs["en"]["genesis.keepCode"] and "с нуля" in langs["ru"]["genesis.keepCode"]
 
 
 # ---------------------------------------------------------------------------------------------- the app path

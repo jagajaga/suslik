@@ -568,5 +568,14 @@ def confirmation_code(cred_pub_b64u: str, asker_id: str, nonce_b64u: str) -> str
     return f"{int.from_bytes(d[:8], 'big') % 1_000_000:06d}"
 
 
+def widen_target(body) -> str | None:
+    """The one thing a `policy.widen` widens: its intent or its contour. None when it names both or neither, which the
+    apps never sign, desk-core refuses and no fold applies (PROTOCOL.md §10)."""
+    if not isinstance(body, dict):
+        return None
+    named = [body[k] for k in ("intent", "contour") if body.get(k) is not None]
+    return named[0] if len(named) == 1 and isinstance(named[0], str) and named[0] else None
+
+
 OPEN_DIR = "desk-open"  # desk-core's open asks' clear text, never backed up (CIRCLES.md §4, §7.6)
 BIND_FIELDS = frozenset({"v", "k", "ask", "ask_sha256", "to", "body_sha256", "at"})  # PROTOCOL.md §10: the bound obj

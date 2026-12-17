@@ -628,6 +628,7 @@ def test_the_code_in_force_opens_the_blob_served(tmp_path):
     from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
     from frontdesk_core_kit import Kit
 
+    import app_signing as A
     kit = Kit(tmp_path)
     aad = b"suslik-recovery-blob-v1"
 
@@ -635,24 +636,24 @@ def test_the_code_in_force_opens_the_blob_served(tmp_path):
         out = Argon2id(salt=salt, length=64, iterations=3, lanes=1, memory_cost=262144).derive(P.untyped_code(code))
         return out[:32], AESGCM(out[32:])
 
-    def sealed(approver):
-        """(code, its recovery key, the blob), as the app makes them."""
+    def sealed(approver, genesis_pub=None):
+        """(code, its recovery key, the blob), as the app makes them; `genesis_pub`: the genesis's recovery key."""
         code, salt, nonce = P.typed_code(os.urandom(16)), os.urandom(16), os.urandom(12)
         seed, box = derived(code, salt)
         pub = P.xwing_pub(seed)
-        plain = {"recovery_approver": f"{approver.private_numbers().private_value:064x}", "pins": {"recovery_pub": pub},
+        plain = {"recovery_approver": f"{approver.private_numbers().private_value:064x}", "pins": A.blob_pins({**kit.owner.genesis, "recovery_pub": genesis_pub or pub}, pub),
                  "audit_seeds": [x.hex() for x in kit.owner.audit_seeds]}
         ct = box.encrypt(nonce, P.dcbor(plain), aad)
         return code, pub, P.dcbor({"v": 1, "salt": P.b64u(salt), "nonce": P.b64u(nonce), "ct": P.b64u(ct)})
 
-    old, pub, blob = sealed(kit.owner.recovery)                    # the kit's genesis, with a real code's key and blob
-    g = {**kit.owner.genesis, "recovery_pub": pub, "blob_sha256": P.hx(blob)}
+    old, first, blob = sealed(kit.owner.recovery)                    # the kit's genesis, with a real code's key and blob
+    g = {**kit.owner.genesis, "recovery_pub": first, "blob_sha256": P.hx(blob)}
     g["hmac"] = P.genesis_mac(kit.owner.secret, g)
     CH.write_atomic(os.path.join(kit.dir, "anchor", "genesis.cbor"), P.dcbor(g))
     CH.write_atomic(os.path.join(kit.dir, "anchor", "recovery-blob.cbor"), blob)
 
     def recover(code):
-        """What a new device with only this code gets from the server: whether it gets in, and the approver it signs as."""
+        """What a new device with only this code gets from the server: the app's answer, and the approver it signs as."""
         s, out = kit.call("GET", "/v1/approvers/recovery")
         assert s == 200, out
         b = P.dcbor_decode(P.unb64u(out["blob"]))
@@ -661,16 +662,15 @@ def test_the_code_in_force_opens_the_blob_served(tmp_path):
             plain = P.dcbor_decode(box.decrypt(P.unb64u(b["nonce"]), P.unb64u(b["ct"]), aad))
         except InvalidTag:
             return "does not open", None
-        assert plain["pins"]["recovery_pub"] == P.xwing_pub(seed) == kit.owner.state().effective_recovery_pub(kit.clock())
         seeds = {bytes.fromhex(x) for x in plain["audit_seeds"]} | {x for w in out["audit_wraps"] for x in P.open_seeds(seed, "audit", w)}
         # it reads what is sealed now and what was sealed before; a waiting rotation's new key it doesn't hold
         assert kit.owner.state().effective_audit_pub(kit.clock()) in {P.xwing_pub(x) for x in seeds}
         assert seeds >= set(kit.owner.audit_seeds[:-1]) and kit.owner.audit_seeds[0] in seeds
-        return "ok", plain["recovery_approver"]
+        return A.recovery_code(plain["pins"], P.xwing_pub(seed), kit.owner.state(), kit.clock()), plain["recovery_approver"]
 
     def rotate():
         key = P.new_key()
-        code, pub, blob = sealed(key)
+        code, pub, blob = sealed(key, first)
         s, out = kit.call("POST", "/v1/approvers/recovery/rotate", {**kit.signed([
             ("approvers", "recovery.rotate", "recovery", {
                 "new": {"key": kid(key), "pub": P.pub_of(key)}, "recovery_pub": pub, "blob_sha256": P.hx(blob)})],

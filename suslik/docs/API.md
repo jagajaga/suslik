@@ -921,7 +921,7 @@ the process that sends it (the circles design, jagajaga/suslik#94, §7–§9 and
 owner's own switch for automatic answers, per circle and kind of question, off by default.
 
 Owner only (another account: 403), device token as everywhere. The gateway passes these routes to desk-core literally
-(`suslik/src/circles-proxy.js`), request and response bodies unchanged; the review, search and suggestion reads stay on
+(`suslik/src/circles-proxy.js`), request and response bodies unchanged but for `unsigned_name` in the contour list; the review, search and suggestion reads stay on
 graph-tools (the Contours section above). A server without the `circles` module answers **404** on every route here, and
 the apps show no Asks section and no Circles settings. desk-core down: `503 {error, code: "desk_down"}` (show `error`;
 reads come from the cache).
@@ -1026,7 +1026,9 @@ reads come from the cache).
   The digest's calendar rows always keep the pack's text: they stand under a signature.
   Signing: `sign.cancelled` (he cancelled the prompt), `sign.keyGone` (the device's key no longer works),
   `grant.unshown` (the app can't show an item it would sign, so it refuses), `grant.unnamed` (something in it has no
-  signed name), `name.unsigned` (beside such a name in a list), `leftOut` (over the parts that don't go out),
+  signed name), `name.unsigned` (beside such a name in a list), `contour.name.text` (over the names waiting for a signature),
+  `contour.name.unsigned`, `contour.name.confirm` and `contour.name.confirmAll` (one, or all in one save),
+  `contour.name.renamed` ({name} is the Memory page's, {old} the signed one), `leftOut` (over the parts that don't go out),
   `withdrawQuote` (the button for a lapsed quote), `on` and `off`. A narrowing on its way (Stop all, a revoke, an undo):
   `narrow.waiting` until a path has confirmed it, `narrow.server` and `narrow.page` once that path has, and
   `narrow.no_page` with no asker address to send it to. When the page took it and desk-core refused it (a 4xx), the app
@@ -1139,14 +1141,14 @@ only a hint.
    confirmed in the terminal; the anchor is being written), `done`, `expired`, `refused` (the terminal refused the
    bundle: start again).
 3. The app makes the approver key, the audit key, the recovery code (shown once, typed back), the recovery approver key
-   and the recovery blob (PROTOCOL.md §6; its pins are `{components: hex(sha256(dCBOR(components))), recovery_pub}`,
-   PROTOCOL.md §14: the genesis fingerprint itself would be circular, since the genesis binds the blob's hash), and
+   and the recovery blob (PROTOCOL.md §6; its pins are exactly `{components, recovery_pub, genesis}`, where
+   `genesis` hashes the bundle without `blob_sha256` and `hmac`, so it fixes `ts` and `salt` before it seals), and
    posts the **genesis bundle** (PROTOCOL.md §4), its `hmac` under the
    enrolment secret:
 
    ```json
    POST /api/v1/circles/genesis {"session": "<id>", "bundle": {"v": 1, "approvers": [{"key", "pub", "kind": "hardware", "agree_sha256"}, {"key", "pub", "kind": "recovery"}],
-        "audit_pub", "recovery_pub", "components": {name: pub}, "blob_sha256", "ts", "hmac"},
+        "audit_pub", "recovery_pub", "components": {name: pub}, "blob_sha256", "ts", "salt", "hmac"},
         "blob": "<base64url of anchor/recovery-blob.cbor: dCBOR {v, salt, nonce, ct}>",
         "agree_pubs": {"<key id>": "<the device's key-agreement key, base64url, 1216 bytes>"}}
    → the genesis answer (state "received"), 400 {code: "bad_bundle" | "bad_blob"}, 409 {code: "anchored"} (a genesis
@@ -1171,11 +1173,20 @@ anything else, then posts the same bundle, its `hmac` under `tofu_secret`. susli
 does not exist (once only: no reset, no delete; switching the module off never clears it), and answers `state: "done"`.
 Refused (`409 {code: "not_app_path"}`) unless `SETUP_ORIGIN` says `cloud` or `mac`.
 
-**Re-runs on the host.** `./install module login circles --new-recovery-code` (the owner lost the code, still has the
-server: a new blob, signed `recovery.rotate` from the host terminal's own one-time recovery approver, shown with the
-fingerprint to confirm) and `--reset-approvers` (lost the code and every device: a new genesis, re-signing a snapshot
-of the policies, contours, statements and bindings after he confirms; "Re-invite everyone" follows). Neither exists in
-the apps.
+**When the code or a device is lost.** No command makes a new recovery code: `./install module login circles
+--new-recovery-code` only prints these three cases.
+
+- He still has the code: he makes a new one in the app (`recovery.rotate` below, which the old code's key signs).
+- He lost the code but has an approving device: that device keeps working. Nothing replaces the code, so the app asks
+  him to add a second device.
+- He lost the code and every device: `./install module login circles --reset-approvers`, on the host only, after he types
+  RESET. Circles starts from scratch with a new genesis and empty chains. What the old chains held is not carried over:
+  approving devices, invites, circles with their members and policies, the names of circles, contours and people,
+  limits, wording, automatic-answer switches, quote and statement marks, calendar classes, trips and home hours. The
+  contours themselves are Memory's and stay. The old anchor and logs are renamed beside, and nothing reads them.
+
+Before the recovery code is shown, the first run says what it is for: `genesis.keepCode` in
+`frontdesk/vectors/words.json`.
 
 ### Approvers and the recovery code
 
@@ -1282,8 +1293,9 @@ until then a later `component.add` is unpinned in the app.
 only on the same device) continues above it. `blob` is the recovery blob in force: the genesis one, or the one the
 newest `recovery.rotate` that has taken effect names by `blob_sha256`, whose `seq` it gives. While a rotation waits its
 24 hours (`rotation` above) the old blob is served, because the old code still holds, and a cancelled rotation's blob is
-deleted. The app checks the blob's hash against the chain before deriving anything, and the blob is authenticated by a
-key only the code gives, so the gateway cannot forge it. `audit_wraps`: every wrap to the recovery
+deleted. The app checks the blob's hash against the chain before deriving anything, and its pins before trusting anything
+the server sent (PROTOCOL.md §15). The blob is authenticated by a key only the code gives, so the gateway cannot forge
+it. `audit_wraps`: every wrap to the recovery
 key in force, oldest first; each opens to a list of seeds, and the app keeps the union of them and the blob's. Adding a device both ways (a phone scans the new device's QR,
 or a Mac shows its own QR and typed code) happens between the two devices; the enrolled one posts `approver.add`.
 
@@ -1472,7 +1484,8 @@ GET /api/v1/trust-circles → {
   "circles": [Circle],
   "intents": [{"id": "availability", "precisions": ["none", "free_busy_day", "free_busy_travel_day", "segments"]}, …],
   "presets": [{"id": "p1", "policy": Policy, "line": "<what it allows, one sentence>"}],
-  "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true}],
+  "contours": [{"id": "ct_…", "never_out": false, "quotable_ok": true,
+                "name_sha": "<hex>" | null, "unsigned_name": "<the Memory page's name>" | null}],
   "versions": {"<chain>:<obj>": n} }
 Circle = {"id": "tc_…", "members": ["pe_…"], "policy": Policy, "urgent": false,
           "budgets": Budgets | null, "auto": [Auto], "names": {"circle": "<hint>"}}
@@ -1495,6 +1508,18 @@ whose list was signed last, so an app never signs the new list without the old o
 lists them first) and redrafts their open asks. A move is one signature: the `circle.members` of the circle left and of
 the circle joined in one envelope to `POST /api/v1/circles/changes`, taken together or not at all. Deleting a circle
 moves its members to no circle. A person in no circle gets nothing released.
+
+**A contour's name** counts only once the owner signed it (op `contour.name`): `name_sha` is the newest signed one's
+content hash, and its text is the content row in `GET /api/v1/logs`, as for a circle. `null` means no name is signed yet.
+The app takes the `name_sha` it checks from the `contour.name` record in the chain it verified, never from this list,
+which nobody signed (PROTOCOL.md §15).
+`unsigned_name` is what the Memory page calls the contour now (phase 1's own name), given for every contour. Nobody
+signed it, so the app uses it only to ask "Confirm name" (`words["contour.name.*"]`), never on a card or a grant. Where
+it differs from the signed name, the contour was renamed: the app offers to confirm the new name, and the signed one
+stays in force until he does. One envelope may sign many names, and the `contours.set` they belong to, so the first
+set-up signs the contours and all their names in one save. A `contour.name` for a contour that is not in the newest
+`contours.set` (or the one in the same envelope), or is deleted there, is refused: 422 `unknown_contour`. A name with no
+character that shows is 400 `bad_content`.
 
 ### People who can ask (askers)
 
@@ -1620,7 +1645,7 @@ otherwise the route named above.
 | askers | `root.pin` | our root fingerprint | `{}` (phase 4) | `/peers/*` |
 | release | `contours.set` | `contours` | `{contours: [{id, version, never_out, quotable_ok, separate_storage, deleted}]}` | C (after every contour change, and at genesis) |
 | release | `policy.set` | `policy:<circle>` | `{circle, contours: [ct], intents: {intent: precision}, trip_lead_days, quotes_auto}` | trust-circle routes |
-| release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}` | decisions (Remember), C (remove: `void: true`) |
+| release | `policy.widen` | `widen:<person>:<intent>` or `widen:<person>:<contour>` | `{person, intent: null \| id, contour: null \| ct, precision: null \| id, from_ask: null \| ak, once: bool, void: bool}`, an intent or a contour, never both and never neither | decisions (Remember), C (remove: `void: true`) |
 | release | `circle.members` | `members:<circle>` | `{circle, people: [pe]}` | trust-circle routes, people, C |
 | release | `circle.delete` | `circle:<circle>` | `{circle}` | `DELETE /trust-circles/:id` |
 | release | `wording.set` | `wording:<lang>` | `{lang, templates: {id: text}}` (empty map: the pack's own) | C |
@@ -1639,6 +1664,7 @@ otherwise the route named above.
 | changes | `person.name` | `person:<pe>` | `{person, name_sha}` | people routes |
 | changes | `person.registry` | `registry:<pe>` | `{person, registry_id}` | people routes |
 | changes | `circle.name` | `circle:<tc>` | `{circle, name_sha, urgent: bool}` | trust-circle routes |
+| changes | `contour.name` | `contour:<ct>` | `{contour, name_sha}` (content: the name; after the contour is in `contours.set`, or with it) | C |
 | changes | `approver.name` | `approver:<key>` | `{key, name_sha}` | `POST /approvers`, C |
 | changes | `hold.lift` | `hold:<pe>` | `{person}` | `…/release-hold` |
 | changes | `settings.set` | `settings:<key>` | `{key: "digest" \| "quiet" \| "delivery", value}` | C |

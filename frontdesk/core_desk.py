@@ -23,6 +23,7 @@ import chains as CH
 import compkey
 import core_fold as F
 import core_ops as OPS
+import desk_digest as DG
 import parse_schema as PS
 import proto as P
 import render as R
@@ -296,6 +297,7 @@ class Desk:
                                   for c in P.CHAINS for r in st.records[c]):
             raise HttpError(409, "replay", "this counter was used")      # as the chains refuse it, before any write
         out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
+        self._contour_names_ok(out["changes"], out["content"])
         out["items"] = leaves
         out["verified_as"] = (frozenset(ops), frozenset(text_ops), decision)   # apply() checks it again, as it was
         return out
@@ -333,6 +335,29 @@ class Desk:
                 raise HttpError(400, "bad_content", "a content row does not match its hash")
             pending.append((path, raw))
         return pending
+
+    def _contour_names_ok(self, changes: list, content: list) -> None:
+        """Each contour.name names one live contour, of the newest contours.set or of the one signed in the same
+        envelope (first set-up signs both at once), and a text that shows something: an app signs no grant under a
+        blank name."""
+        names = [it["leaf"]["body"] for it in changes if it["leaf"]["op"] == "contour.name"]
+        if not names:
+            return
+        known = self.view().contours.values()
+        for it in changes:
+            if it["leaf"]["op"] == "contours.set":
+                known = [c for c in it["leaf"]["body"].get("contours") or [] if isinstance(c, dict)]
+        live = {c.get("id") for c in known if not c.get("deleted")}
+        sent = {P.hx(raw): P.dcbor_decode(raw)["text"] for _, raw in content}
+        for b in names:
+            h = b.get("name_sha")
+            if set(b) != {"contour", "name_sha"} or not isinstance(h, str):
+                raise HttpError(400, "bad_leaf", "a contour.name is {contour, name_sha}")
+            if b["contour"] not in live:
+                from core_routes import _lang, words
+                raise HttpError(422, "unknown_contour", words(_lang(self))["contour.name.unknown"])
+            if not DG.plain(sent.get(h) or CH.load_content(self.dir, h)):
+                raise HttpError(400, "bad_content", "a name needs at least one character that shows")
 
     def _replay_check(self, env: dict, until: int) -> None:
         with self.db.tx() as db:
@@ -939,7 +964,8 @@ class Desk:
             b = leaf.get("body") or {}
             if leaf.get("op") == "parse.substitute" and b.get("ask") == ask:
                 parse = b.get("parse")
-            elif leaf.get("op") == "policy.widen" and b.get("person") == person and not b.get("void") \
+            elif leaf.get("op") == "policy.widen" and P.widen_target(b) is not None \
+                    and b.get("person") == person and not b.get("void") \
                     and (not b.get("once") or b.get("from_ask") == ask):
                 i, p = b.get("intent"), b.get("precision")
                 if i in R.LADDER and p in R.LADDER[i] and R.rank(i, p) > R.rank(i, policy["intents"].get(i, "none")):

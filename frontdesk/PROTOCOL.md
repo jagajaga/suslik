@@ -298,7 +298,7 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
       minutes ahead of their clock.
     - **Its limit:** within that hour a reader cannot tell a fresh set-up from a folder whose marks were all deleted. Who
       can delete them in the first hour can also show it shortened logs.
-- `changes`: everything else, names included: `person.name`, `circle.name`, `contour.*`, `floor.set`, `label.set`,
+- `changes`: everything else, names included: `person.name`, `circle.name`, `contour.name`, `floor.set`, `label.set`,
   `statement.text`, `settings.set`, and `peer.*` unless it narrows release.
 
 **How readers fold the release chain** (`sender.release_state`; the bodies of every op are in suslik/docs/API.md,
@@ -311,8 +311,10 @@ still pending. The keyring escrows its master key to it, and fed-signer re-encry
   on `none`, `quotable`. A missing intent is `none`. A contour not in the newest `contours.set`, deleted or
   `never_out` is never allowed.
 - `circle.members` is the whole list. A person in two circles is in none. A `policy.widen` signed before the person's
-  last move into a circle is void, as is one naming a contour whose version changed, or that was deleted, merged or
-  split, after it was signed. `once` widenings count only for `from_ask`.
+  last move, into a circle or out of one (by its list or its deletion), is void, as is one naming a contour whose version
+  changed, or that was deleted, merged or split, after it was signed. `once` widenings count only for `from_ask`. One with
+  `void: true` takes back the widening of its `obj`, whatever else its body says or lacks. `vectors/widens-fold.json` has
+  each case.
 - Receivers of a mark count a circle only for members who joined before the mark was signed: adding a member is a
   widening until the owner confirms the mark again. A trip is released to a person whose policy allows all its
   contours and whose whereabouts precision is not `none`.
@@ -361,9 +363,16 @@ Kinds include `card` and `bind` (desk-core; the day signer co-signs a `bind`), `
   - **The two keys.** `out[0:32]` is the recovery X-Wing seed; its public key is `recovery_pub`. `out[32:64]` is the
     blob key.
   - **The ciphertext.** `ct` = AES-256-GCM(blob key, nonce (12 bytes), dCBOR({recovery_approver: hex P-256 scalar,
-    audit_seeds: [hex], pins: {fingerprint}}), aad = "suslik-recovery-blob-v1").
-  - **Restoring.** Anything that must restore from the code (the app, or the host with `--new-recovery-code`) reads
-    the blob's salt, derives `out`, and so holds the recovery seed.
+    audit_seeds: [hex], pins: {components, recovery_pub, genesis}}), aad = "suslik-recovery-blob-v1").
+  - **The pins** are exactly these three. `components` = `dhash(genesis.components)`. `recovery_pub` is the recovery
+    key this blob's own code gives. `genesis` = `dhash` of the genesis bundle without `blob_sha256` and `hmac`. Those
+    two are the only fields that depend on the blob, so the pin is not circular: the app fixes every other field, `ts`
+    and `salt` too, before it seals the blob. The genesis never changes, so every `recovery.rotate` blob carries the
+    same `components` and `genesis`, with its own new `recovery_pub`. What an app does with them is in §15.
+  - **Restoring.** Anything that must restore from the code (the app, or the keyring's restore on the host) reads
+    the blob's salt, derives `out`, and so holds the recovery seed. The app reads the blob in force. The keyring's
+    restore on the host does not yet: it always reads `anchor/recovery-blob.cbor`, so once a `recovery.rotate` has
+    taken effect, the new code does not work there.
 - Vectors: `vectors/seal.json`, a seed and a sealed text that every implementation must open.
 
 ## 7. Askers
@@ -416,7 +425,7 @@ release objects:
 | delivery receipt | `receipt` | `desk-gate` (later `fed-signer`) | `queue/` |
 | reader mark | `mark` | every reader | `marks/<reader>/mark.cbor` |
 | digest question | `digest` | `day-signer`, `desk-export` | `digest/horizon/`, `digest/export/` |
-| daily summary (phase 3) | `digest` | `desk-gate` (later `fed-signer`) | `digest/summary/` |
+| daily summary (phase 3), not written yet (§10) | `digest` | `desk-gate` (later `fed-signer`) | `digest/summary/` |
 
 **The objects**:
 
@@ -479,10 +488,11 @@ release objects:
   dCBOR(`{obj, sig, by, sealed}`); `sealed` = `seal(audit_pub, "digest", dCBOR(plaintext))` to the newest effective
   audit key, and `plaintext` = `{v, kind, text, detail, answers: [{id, label, change: {chain, op, obj, body}}]}`.
   Every word is from the owner-language pack; each answer's `change` is exactly the change leaf content the app signs
-  when the owner taps it (`calendar.classify` with `calendar` = hex(H(calendar id)); "Seen all" is `calendar.seen`
-  over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
-  quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
-  is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
+  when the owner taps it, and each kind may carry one change only, the table in §15 (`calendar.classify` with
+  `calendar` = hex(H(calendar id)); "Seen all" is `calendar.seen` over the exact `[event id, updated, event_sha]` list
+  shown, where a deletion is `[event id, "", ""]`; a lapsed quote is `quote.mark` with `sha256: null`). `id` = the
+  first 32 hex of `dhash(plaintext)`, so an unchanged question is not sealed again. `head.cbor` beside them is a
+  signed head whose `ids` lists the questions current now.
   - **The first two questions** are asked as soon as the home zone is set (`home.set`) and the calendar was fetched,
     with no ask waiting: one `calendar` question per calendar, and a first `seen` over what is in them, also when
     that is nothing. He answers them in either order. Until one calendar is classified and one `calendar.seen` is
@@ -493,9 +503,9 @@ release objects:
     - `kind` is `new` (no version of it seen yet), `changed`, or `removed`, which is exactly an item `[event id, "", ""]`.
     - `label` is the pack's word for the kind. `date` ("Tue 12 Jan") and `time` ("08:00", or the pack's "all day") are in
       the owner's home zone; a removed event's are the ones he last saw.
-    - `title` is one line of at most 200 characters, with line breaks, controls, hidden and direction-changing
-      characters removed ("(no title)" if nothing is left), and null exactly for `removed`: the day signer keeps no
-      titles.
+    - `title` is one line of at most 200 characters (code points, not UTF-16 units or bytes), with line breaks,
+      controls, hidden and direction-changing characters removed ("(no title)" if nothing is left), and null exactly
+      for `removed`: the day signer keeps no titles.
     - All of these come from the pack, never the owner's wording.
     - `detail` repeats the entries as lines, for an app older than `entries`. No other kind of question has `entries`.
   - A `calendar` question's plaintext also has `name`, the calendar's name, cleaned as a title is (the pack's "(no
@@ -568,7 +578,10 @@ release objects:
   bind was signed from; a reader shows the body alone when a part has none (written before it existed).
 - **Card words.** Risk lines and `ready_reason` are codes. The words for them, and for intents and precisions, are
   the app's (§15.2), from `vectors/words.json`.
-- **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.*`.
+- **Names** come from the verified `changes` records: `person.name`, `circle.name` and `contour.name`. A contour's is
+  `{contour, name_sha}` at `contour:<ct>`, and a rename is a new record: until it is signed, the old name stays in
+  force. The gateway also hands the app the name the Memory page uses, marked `unsigned_name`. desk-core never sees that
+  one, and an app uses it only to ask the owner to confirm it.
 - **The assertion** is WebAuthn's own fields, base64url: `{cred, authenticatorData, clientDataJSON, signature,
   gate_nonce, ts}`. The app verifies it against the credential key in the `askers` chain.
 - `card_sha256` is hex(H(dCBOR(card))).
@@ -587,9 +600,13 @@ leaves:
     range?}]`, which only narrows.
   - `widen` is the hash of a `policy.widen` change leaf in the same envelope (`asks.decide1` only). That widen is for
     the card's own person and names its ask as `from_ask`; a sender refuses a card whose envelope holds a widen it
-    does not name, or one for another person or ask (`wrong_widen`). A `policy.widen` under `asks.decide1` with no
-    `from_ask` is no Remember, and the fold skips it. The chain keeps change leaves only, so desk-export cannot see
-    the card's person: the sender's check is where a mismatched Remember stops.
+    does not name, or one for another person or ask (`wrong_widen`). A `policy.widen` names an intent or a contour,
+    never both and never neither (`proto.widen_target`): the app signs no other, desk-core refuses one
+    (`op_not_here`), a sender refuses a card that carries one (`wrong_widen`), and no fold applies one, desk-export's
+    included. One with `void: true` only takes the widening of its `obj` back, whatever else it names. A
+    `policy.widen` under `asks.decide1` with no `from_ask` is no Remember, and the fold skips it. The chain keeps
+    change leaves only, so desk-export cannot see the card's person: the sender's check is where a mismatched Remember
+    stops.
 - `asks.undo`: `{ask}`, posted to desk-core and on the direct narrowing path.
 
 **Hashes the leaves bind:**
@@ -783,11 +800,15 @@ bind = { v: 1, k: "auto", ask, ask_sha256, to: { channel: "link", asker, person 
   `{sig, by: "day-signer"}`. With no co-signature 30 minutes after `slot_at`, the answer falls back: the ask is open
   again with a fresh card, and the day's summary counts it under `fell_back` with the reason `no_cosign`.
 
-The sender's ledger keeps each automatic answer, `{ask, person, intents, days, at}`. `sender.publish_summary` writes
-the day's summary to `digest/summary/<from>.cbor` as dCBOR(`{obj, sig, by, sealed}`), signed by the sender with kind
-`digest`: `obj` = `{v, k: "summary", from, to, count, sealed_sha256}` and `sealed` = `seal(audit_pub, "digest",
-dCBOR({v, k: "summary", from, to, sent: [{ask, person, intents, released_days}]}))`. Who got what stays sealed to the
-approver devices.
+**The day's summary an app gets** is desk-core's own: the digest's `summary` (API.md, `AutoSummary`), counts and parts
+sealed to the audit key (§6, purpose `digest`). No component signs it, so an app cannot tell a line desk-core changed or
+left out, and MUST NOT call it verified.
+
+The sender's ledger also keeps each automatic answer, `{ask, person, intents, days, at}`, for a summary the sender
+signs. **Nothing calls `sender.publish_summary` yet**, and no route serves its file, so no app checks one. It writes
+`digest/summary/<from>.cbor` as dCBOR(`{obj, sig, by, sealed}`), signed by the sender with kind `digest`: `obj` =
+`{v, k: "summary", from, to, count, sealed_sha256}` and `sealed` = `seal(audit_pub, "digest", dCBOR({v, k: "summary",
+from, to, sent: [{ask, person, intents, released_days}]}))`. Who got what stays sealed to the approver devices.
 
 The asker page receives `{C, key, op, heads_approvers, leaf: page leaf, index, path, sig, body}`, plus the approver
 chain from `GET /v1/approvers`.
@@ -1232,5 +1253,62 @@ Vectors: `vectors/devices.json` (every kind of record above with its files, and 
   with `POST /api/v1/approvers/pending/pins {pins: {fingerprint}, mac}`, where `mac` = HMAC(secret, "suslik-pins-v1" ‖
   dCBOR(pins)), and the new device reads them back with `GET`. The gateway and desk-core only relay, and each entry
   expires after 15 minutes, single use.
-- **Recovery blob pins** are `{components: hex(H(dCBOR(genesis.components))), recovery_pub}`, not the genesis
-  fingerprint, which would be circular because the genesis carries `blob_sha256`.
+- These pins, the genesis fingerprint, are the new device's alone. The recovery blob has its own (§6), which cannot hold
+  the fingerprint, because the genesis carries the blob's hash.
+
+## 15. What an app checks before it signs or pins
+
+The server proposes, and the app decides what it signs. `frontdesk/app_signing.py` is the reference for this section,
+and `vectors/app-signing.json` its cases, good and bad. An app MUST give every case's `ok`.
+
+- **Recovery** (`recovery`). On a new device the app opens the blob with the typed code, replays the approver log from
+  the genesis the server sent, and compares. Before it pins or signs anything, all of these MUST hold:
+  - the pins are exactly `{components, recovery_pub, genesis}` (§6), so a blob without `genesis` is refused;
+  - `pins.components` and `pins.genesis` equal the same hashes of the genesis the server sent;
+  - `pins.recovery_pub` equals the recovery key the typed code gives, and the chain's recovery key in force: the
+    genesis's, or that of the newest `recovery.rotate` that took effect 24 hours after its `env.ts` and was not
+    cancelled.
+
+  If one fails, the app says so, pins nothing and signs nothing. A key changed since the genesis counts only through
+  signed records of that log. The pins do not cover `hmac` or the genesis's own `blob_sha256`: a server that changes
+  one changes the fingerprint but no key, and gets signatures that every other reader refuses.
+- **No pin, no trust.** An app that holds no pinned genesis MUST show no card, name or proof as verified, and MUST sign
+  nothing but its own enrolment or recovery. A new device's QR or typed code carries the one-time secret (§14), so the
+  pins and the audit key's wrap reach it from the enrolled device, never from the server alone.
+- **Digest questions** (`digest`). The app MUST take an answer only if it is the one change its signer and kind allow,
+  with exactly this chain, obj and body. It MUST drop a question with any other answer whole:
+
+  | Signed by, `kind` | `chain`, `op`, `obj` | `body`, exactly |
+  |---|---|---|
+  | `day-signer`, `calendar` | `changes`, `calendar.classify`, `calendar:<calendar>` | `{calendar, class: "mine" \| "shared" \| "not_mine"}`, every answer for the same calendar |
+  | `day-signer`, `seen` | `changes`, `calendar.seen`, `seen` | `{items: [[event id, updated, event_sha]]}` |
+  | `desk-export`, `lapsed` | `release`, `quote.mark`, `quote:<key>` | `{key, sha256: null, contours, receivers: {circles, people}}` |
+
+  The app writes each button's label from the body it signs, never from `label`.
+- **Every signed item is shown**, removed events included. "Seen all" MUST draw one row per entry, and the app MUST NOT
+  sign unless `entries` and the signed `items` match one to one as §9 says. A calendar question whose `name` is missing
+  or blank, or has a line break or a hidden character, is dropped too.
+- **What the server signed and sealed** (`objects`). The app checks the signature first, then `sealed_sha256` over the
+  ASCII bytes of `sealed` as it came (never over the bytes it decodes to), and only then opens it, under the purpose its
+  kind names (§6). An object that fails one of these MUST NOT be shown. The history of a person is sealed under `audit`
+  and carries no signature.
+- **Names and titles from outside** (`lines`) MUST be drawn on one line: each run of White_Space is one space, the ends
+  are trimmed, and hidden characters are dropped: general category Cc, Cf, Co or Cs, default-ignorable code points, and
+  the blank Braille cell U+2800. So a title cannot pass as another line.
+- **A grant is signed under a signed name** (`names`). The app shows each contour, circle or person a change grants from
+  or to under its name from the signed records (`person.name`, `circle.name`, `contour.name`), whose content row hashes
+  to the record's `name_sha`. If a name is blank, missing or unsigned, the app MUST say so and MUST NOT sign. A preset
+  has no record of its own, so the app shows the policy it sets, under those names.
+- **Every body is shown whole** (`bodies`), with its preview, before the signature: a template, "Send the parts I can
+  answer", an Adjust, an added sentence, the polite no and the owner's own words. The app MUST sign the hashes of those
+  two texts and the `parts` they were rendered from. With an added sentence, both texts end in a blank line and the
+  sentence, while `body.text` and `check` are of the sentence alone.
+- **A widen** (`widens`) names an intent or a contour, never both and never neither (§10). The app MUST NOT sign another.
+- **A cancelled or refused signature** leaves the card as it was, and the app says so. A card is shown as sending only
+  once its signature exists.
+- **A narrowing** (a stop, an undo, a revocation) MUST go to the direct path (`POST /v1/narrow`, §12) at the same moment
+  as to the gateway, without waiting for either. Each path retries on its own, and the app shows which one confirmed.
+- **Minimum heads.** After every change he signs, the app MUST also post a `heads.min` on the direct path: the head and
+  seq of the newest record of each chain, the new change's included (the circles design §8.2). The senders refuse
+  anything computed from older heads (§10), so a record that desk-core leaves out stops releases instead of passing
+  unseen.

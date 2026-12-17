@@ -15,6 +15,10 @@ import proto as P
 from frontdesk_core_kit import HOST, NOW, Kit
 
 
+with open(os.path.join(os.path.dirname(os.path.abspath(D.__file__)), "core_words.json"), encoding="utf-8") as _f:
+    WORDS = json.load(_f)
+
+
 @pytest.fixture
 def kit(tmp_path):
     return Kit(tmp_path)
@@ -434,6 +438,102 @@ def test_signed_changes_are_checked_before_they_are_appended(kit):
     assert s == 400 and out["code"] == "bad_content"
 
 
+def _contours(*ids, deleted=()):
+    return {"contours": [{"id": i, "version": 1, "never_out": False, "quotable_ok": True, "separate_storage": False,
+                          "deleted": i in deleted} for i in ids]}
+
+
+def _name_contours(kit, names: dict, contours=None, key=None, wrong=None):
+    """One save of signed contour names, after the contours themselves if given: (status, answer, name -> its hash)."""
+    leaves = [("release", "contours.set", "contours", contours)] if contours else []
+    content, hashes = {}, {}
+    for ct, text in names.items():
+        h, row = CH.content_row(text)
+        hashes[ct] = h
+        content[h] = wrong or P.dcbor_decode(row)
+        leaves.append(("changes", "contour.name", f"contour:{ct}", {"contour": ct, "name_sha": h}))
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed(leaves, content=content, key=key))
+    return s, out, hashes
+
+
+def _contour_list(kit) -> dict:
+    s, out = kit.call("GET", "/v1/trust-circles")
+    assert s == 200, out
+    return {c["id"]: c["name_sha"] for c in out["contours"]}
+
+
+def test_contour_names_are_signed_several_in_one_save_and_the_rest_later(kit):
+    """First set-up signs the contours phase 1 left and their names in one envelope; one left out is listed without a
+    name until it is signed."""
+    s, out, h = _name_contours(kit, {"ct_home": "Home", "ct_work": "Work"}, _contours("ct_home", "ct_work", "ct_club"))
+    assert s == 200, out
+    assert _contour_list(kit) == {**h, "ct_club": None}
+    s, out, later = _name_contours(kit, {"ct_club": "Rowing club"})
+    assert s == 200, out
+    assert _contour_list(kit) == {**h, **later}
+    s, out = kit.call("GET", "/v1/logs")                                 # where an app reads the names from
+    rows = {k: P.dcbor_decode(P.unb64u(v))["text"] for k, v in out["content"].items()}
+    assert {ct: rows[x] for ct, x in {**h, **later}.items()} == {"ct_home": "Home", "ct_work": "Work",
+                                                                 "ct_club": "Rowing club"}
+
+
+def test_a_contour_name_stays_until_the_rename_is_signed(kit):
+    """A rename is a new signed record. A new contours.set, which follows every change in Memory, changes no name."""
+    _, _, old = _name_contours(kit, {"ct_home": "Home"}, _contours("ct_home"))
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "contours.set", "contours", {"contours": [{**_contours("ct_home")["contours"][0], "version": 2,
+                                                               "name": "Household"}]})]))
+    assert s == 200 and _contour_list(kit) == old
+    s, out, new = _name_contours(kit, {"ct_home": "Household"})
+    assert s == 200, out
+    assert _contour_list(kit) == new != old
+
+
+def test_a_contour_name_with_a_wrong_hash_is_refused(kit):
+    _, _, old = _name_contours(kit, {"ct_home": "Home"}, _contours("ct_home"))
+    s, out, _ = _name_contours(kit, {"ct_home": "Work"}, wrong={"salt": P.salt(), "text": "Everyone"})
+    assert (s, out["code"]) == (400, "bad_content") and _contour_list(kit) == old
+    h, _ = CH.content_row("Work")                                        # and one whose text never came
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("changes", "contour.name", "contour:ct_home", {"contour": "ct_home", "name_sha": h})]))
+    assert (s, out["code"]) == (400, "bad_content") and _contour_list(kit) == old
+
+
+def test_a_contour_name_needs_a_live_contour(kit):
+    """One of the newest contours.set, or of the one in the same envelope: never one nobody set, or a deleted one."""
+    s, out, _ = _name_contours(kit, {"ct_home": "Home"})
+    assert (s, out["code"]) == (422, "unknown_contour") and out["error"] == WORDS["en"]["contour.name.unknown"]
+    assert _name_contours(kit, {"ct_home": "Home"}, _contours("ct_home", "ct_old", deleted=["ct_old"]))[0] == 200
+    for names in ({"ct_old": "Old"}, {"ct_other": "Other"}, {"ct_home": "Home", "ct_other": "Other"}):
+        s, out, _ = _name_contours(kit, names)
+        assert (s, out["code"]) == (422, "unknown_contour"), names
+    s, out, _ = _name_contours(kit, {"ct_home": "Home"}, _contours("ct_new"))       # the set in the envelope counts
+    assert (s, out["code"]) == (422, "unknown_contour")
+    assert len(kit.owner.state().records["changes"]) == 1
+
+
+@pytest.mark.parametrize("text", ["", " ", "\u200b\u3164\u2800"])
+def test_a_contour_name_that_shows_nothing_is_refused(kit, text):
+    s, out, _ = _name_contours(kit, {"ct_home": text}, _contours("ct_home"))
+    assert (s, out["code"]) == (400, "bad_content")
+
+
+@pytest.mark.parametrize("over", [{"name": "Home"}, {"name_sha": None}])
+def test_a_contour_name_holds_its_two_fields_only(kit, over):
+    _name_contours(kit, {"ct_home": "Home"}, _contours("ct_home"))
+    h, row = CH.content_row("Work")
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("changes", "contour.name", "contour:ct_home", {"contour": "ct_home", "name_sha": h, **over})],
+        content={h: P.dcbor_decode(row)}))
+    assert (s, out["code"]) == (400, "bad_leaf")
+
+
+def test_a_contour_name_is_signed_by_an_approver(kit):
+    _name_contours(kit, {"ct_home": "Home"}, _contours("ct_home"))
+    s, out, _ = _name_contours(kit, {"ct_home": "Work"}, key=P.new_key())
+    assert (s, out["code"]) == (403, "not_approver")
+
+
 def test_a_record_desk_core_did_not_get_signed_stops_everything(kit):
     kit.setup_person()
     st = kit.owner.state()
@@ -799,6 +899,7 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     import core_sched as S
     import sender as SND
     first = ready_ask(kit)
+    first_body = kit.card(first)[0]["body"]["text"]
     (s, out), _ = kit.decide(kit.decision_leaves(first))
     assert out["results"][0]["state"] == "queued", out
     kit.days(kit.person, "2027-01-20", 3)                 # the manifest starts today; the asked days are later
@@ -836,6 +937,18 @@ def test_an_automatic_answer_is_what_the_sender_checks_and_needs_the_switch(kit)
     assert not SND.check_outbound(bad, state, ledger, NOW).ok
     S.drop_sent(kit.desk, kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", second)["expires_at"])
     assert kit.desk.load_card(second) is None                 # decided and past its ask_ttl: its open text is gone
+    # the person's history holds rows of the shapes the apps test against (vectors/app-signing.json), and no other
+    s, out = kit.call("GET", f"/v1/circles/people/{kit.person}/asks")
+    rows = [P.dcbor_decode(P.open_sealed(kit.owner.audit_seed, "audit", x["sealed"])) for x in out["items"]]
+    with open(os.path.join(os.path.dirname(os.path.abspath(D.__file__)), "vectors", "app-signing.json"),
+              encoding="utf-8") as f:
+        known = [x["opened"] for x in json.load(f)["objects"]["history"]["items"]]
+    assert {_shape(x) for x in rows} - {("registered",)} == {_shape(x) for x in known} - {("do",), ("body", "do", "owner")}
+    assert {"do": "template", "body": first_body} in rows and all(isinstance(v, str) for x in rows for v in x.values())
+
+
+def _shape(row: dict) -> tuple:
+    return (*sorted(row), "owner") if row.get("do") == "owner" else tuple(sorted(row))
 
 
 def test_an_automatic_answer_falls_back_when_the_day_signer_holds_it(kit):

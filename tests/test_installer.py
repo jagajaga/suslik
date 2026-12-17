@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -968,6 +969,18 @@ def test_root_hand_over_keeps_the_public_edge_certificates_root_owned(tmp_path, 
     ins.take_ownership({"VAULT_HOST_DIR": str(vault), "DATA_DIR": str(data)})
     assert all(owner[p] == 0 for p in edge) and owner[str(data / "neo4j" / "db")] == 1000
 
+
+
+def test_the_circles_login_takes_the_two_flags_its_help_names(tmp_path, monkeypatch):
+    ran = []
+    monkeypatch.setattr(ins, "take_ownership", lambda settings: None)
+    monkeypatch.setattr(ins, "stack", lambda *a, **kw: ran.append(a[-1]) or types.SimpleNamespace(returncode=0))
+    settings = {"DATA_DIR": str(tmp_path)}
+    for flag in ("--reset-approvers", "--new-recovery-code"):
+        assert ins.circles_login(settings, [flag]) == 0
+    assert ran == ["--reset-approvers", "--new-recovery-code"]
+    with pytest.raises(ins.Stop, match="usage: "):
+        ins.circles_login(settings, ["--recovery"])
 
 
 def test_root_hand_over_keeps_the_circles_ownership_map(tmp_path, monkeypatch):

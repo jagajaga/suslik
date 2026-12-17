@@ -549,6 +549,96 @@ def askers_fold_vectors() -> dict:
                 "genesis_hex": w.genesis_raw.hex(), "steps": out}
 
 
+def widens_fold_vectors() -> dict:
+    """What a person may get (the circle's policy and what was remembered for them) through each release record that
+    changes it: a widening lasts until it is taken back or the person moves, into a circle or out of one."""
+    kim, lee, inner, wider, third, fourth = "pe_kim", "pe_lee", "tc_inner", "tc_wider", "tc_third", "tc_fourth"
+
+    def policy(circle, intents):
+        return ("policy.set", f"policy:{circle}", {"circle": circle, "intents": intents, "contours": [], "trip_lead_days": 3})
+
+    def members(circle, *people):
+        return ("circle.members", f"members:{circle}", {"circle": circle, "people": list(people)})
+
+    def widen(person, what, **over):
+        body = {"person": person, "intent": None if what == "ct_open" else what, "contour": what if what == "ct_open" else None,
+                "precision": "segments" if what == "availability" else None, "from_ask": None, "once": False, "void": False,
+                **over}
+        return ("policy.widen", f"widen:{person}:{what}", body)
+
+    steps = [
+        ("one contour that may go out", ("contours.set", "contours", {"contours": [
+            {"id": "ct_open", "version": 1, "never_out": False, "quotable_ok": False, "separate_storage": False,
+             "deleted": False}]})),
+        ("a circle", policy(inner, {"availability": "free_busy_day"})),
+        ("another circle", policy(wider, {"availability": "free_busy_day", "whereabouts": "country"})),
+        ("two people in the first circle", members(inner, kim, lee)),
+        ("one of them may get more of an intent", widen(kim, "availability")),
+        ("and a contour", widen(kim, "ct_open")),
+        ("someone else leaves the circle: nothing of the first one's changes", members(inner, kim)),
+        ("taken back: an intent, with no precision", widen(kim, "availability", void=True, precision=None)),
+        ("remembered again", widen(kim, "availability")),
+        ("taken back: an intent, with a precision no ladder has", widen(kim, "availability", void=True, precision="exact")),
+        ("remembered again", widen(kim, "availability")),
+        ("taken back: its body names a contour too, and only the widening of its obj goes", widen(
+            kim, "availability", void=True, contour="ct_open")),
+        ("remembered again", widen(kim, "availability")),
+        ("taken back twice: the second changes nothing", widen(kim, "availability", void=True)),
+        ("", widen(kim, "availability", void=True)),
+        ("remembered again", widen(kim, "availability")),
+        ("for one ask only: no other answer gets it", widen(kim, "whereabouts", precision="city", once=True, from_ask="ak_1")),
+        ("taken back before that ask was answered", widen(kim, "whereabouts", precision=None, void=True)),
+        ("out of the circle by its list: in none, they get nothing", members(inner)),
+        ("remembered for someone in no circle", widen(kim, "availability")),
+        ("into a circle again: what was remembered before is void", members(inner, kim)),
+        ("remembered again", widen(kim, "availability")),
+        ("the next circle's list names them too: in two circles, they are in none", members(wider, kim)),
+        ("remembered between the two lists", widen(kim, "whereabouts", precision="city")),
+        ("the first list lets them go: what was remembered before it is void, also what came after the second list",
+         members(inner)),
+        ("remembered in the new circle", widen(kim, "whereabouts", precision="city")),
+        ("the circle they left is deleted: they left it before", ("circle.delete", f"circle:{inner}", {"circle": inner})),
+        ("their circle is deleted", ("circle.delete", f"circle:{wider}", {"circle": wider})),
+        ("a new circle takes them in: nothing is left of the old one", policy(third, {"availability": "free_busy_day"})),
+        ("", members(third, kim)),
+        ("one more circle", policy(fourth, {"availability": "free_busy_day"})),
+        ("its list names them while the other circle's still does", members(fourth, kim)),
+        ("remembered meanwhile", widen(kim, "availability")),
+        ("the other circle is deleted: that is a move too, and what was remembered before it is void",
+         ("circle.delete", f"circle:{third}", {"circle": third})),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        d = os.path.join(tmp, "circles")
+        w, out, two = World(d, label="wf"), [], False
+        for what, (op, obj, body) in steps:
+            rec = w.commit("release", op, obj, body)
+            raw = open(CH.record_path(d, "release", rec.seq), "rb").read()
+            rel, core = S.release_state(w.state()), F.fold(w.state())
+            got = {p: _may(rel.policy_for(p)) for p in (kim, lee)}
+            two = sum(kim in ppl for ppl in rel.members.values()) > 1
+            for p in () if two else (kim, lee):         # in two circles desk-core still shows him the newer one
+                mine = {"intents": {i: a for i in R.LADDER if (a := core.allowed(p, i)) != "none"},
+                        "contours": sorted(core.allowed_contours(p))}
+                if mine != got[p]:
+                    raise AssertionError(f"{what}: {p}: the senders {got[p]}, desk-core {mine}")
+            out.append({"what": what or f"then its {op}", "op": op, "record_hex": raw.hex(), "may": got,
+                        "may_for_ask": {"ak_1": _may(rel.policy_for(kim, "ak_1"))}})
+        return {"about": "What each person may get, after each record of the release chain, the same in every reader that "
+                         "lets something out (the senders' release_state, federation's reader) and in desk-core's fold: "
+                         "replay the genesis and the records up to each step (chains.verify), fold, and `may` must be the "
+                         "step's: each intent above `none` with the precision of the circle's policy or a widening, the "
+                         "finer one, and the contours. A `policy.widen` counts from its record until one with `void: true` "
+                         "for the same `obj` (whatever else that one's body says or lacks), or until the person moves: a "
+                         "`circle.members` list that takes them in or no longer names them, or a `circle.delete` of their "
+                         "circle. A person named by two lists is in no circle. `may_for_ask` is the first person's for the "
+                         "ask named there: a widening with `once: true` counts for its `from_ask` only.",
+                "genesis_hex": w.genesis_raw.hex(), "steps": out}
+
+
+def _may(policy: dict) -> dict:
+    return {"intents": {i: p for i, p in sorted(policy["intents"].items()) if p != "none"}, "contours": sorted(policy["contours"])}
+
+
 def writer_verdict(st: CH.State, signed: dict, now_ms: int) -> str:
     """What a writer with the clock `now_ms` (desk-core's verify_envelope) answers one signed change before it
     appends it: "accepted", or the refusal's code. `st` is the replay of the chain so far, settled at `now_ms`
@@ -1128,4 +1218,5 @@ def approvers_fold_vectors() -> dict:
 
 def vectors() -> dict:
     return {"render.json": render_vectors(), "sender-checks.json": sender_vectors(),
-            "askers-fold.json": askers_fold_vectors(), "approvers-fold.json": approvers_fold_vectors()}
+            "askers-fold.json": askers_fold_vectors(), "approvers-fold.json": approvers_fold_vectors(),
+            "widens-fold.json": widens_fold_vectors()}
