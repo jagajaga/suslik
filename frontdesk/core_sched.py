@@ -266,7 +266,7 @@ def add_summary(desk: Desk, day: str, sent: list, fell: list) -> None:
     prev = read_summary(desk, day) or {"day": day, "sent": 0, "fell_back": 0, "sealed": []}
     prev["sent"] += len(sent)
     prev["fell_back"] += len(fell)
-    prev["sealed"].append(P.seal(desk.state().audit_pub, "digest", P.dcbor(part)))
+    prev["sealed"].append(P.seal(desk.audit_pub(), "digest", P.dcbor(part)))
     CH.write_atomic(_summary_path(desk, day), json.dumps(prev).encode(), mode=0o600)
 
 

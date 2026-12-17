@@ -376,7 +376,7 @@ def test_a_suspended_device_s_stashed_widening_is_refused_once_the_chain_has_see
     owner.commit("release", "stop.all", "stop", {}, key=mac, heads=heads, ts=t + H)  # a narrowing still goes
 
 
-APPROVERS_FOLD_SHA256 = "0e9dd18c909685d430de96a104f950d2e7405232d849f8d60f76efd68e259ff4"
+APPROVERS_FOLD_SHA256 = "330589ca21edcd38213749b3dc933322350ca2968d8087d09a6e7a73bd276cbe"
 
 
 def test_the_approvers_fold_is_the_shared_vector(tmp_path):
@@ -426,6 +426,7 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
         def state(k, a):
             return "revoked" if a.revoked_at is not None else "suspended" if st.suspended(k) else \
                 "provisional" if st.provisional(k, now) else "valid"
+        recovery = next(k for k, a in st.approvers.items() if a.kind == "recovery" and a.revoked_at is None)
         return {"approvers": {names[k]: {"kind": a.kind, "state": state(k, a), "added": a.added[0],
                                          "added_ms": a.added_ms, "revoked_at": a.revoked_at,
                                          "provisional_until": a.provisional_until, "last_revoke_ms": a.last_revoke_ms,
@@ -438,7 +439,10 @@ def test_the_approvers_fold_is_the_shared_vector(tmp_path):
                 "pending_rotations": [{"seq": r["seq"], "old": names[r["old"]], "new": names[r["new"]["key"]],
                                        "effective_ms": r["effective_ms"], "cancelled": r["cancelled"],
                                        "settled": bool(r.get("settled"))} for r in st.pending_rotations],
-                "recovery_pub": st.effective_recovery_pub(now)}
+                "recovery_pub": st.effective_recovery_pub(now),
+                "audit_sha256": hashlib.sha256(P.unb64u(st.effective_audit_pub(now))).hexdigest(),
+                "wraps": {op: sorted(names[k] for k in st.wrap_devices(op, {"key": None}, recovery, now))
+                          for op in ("approver.revoke", "recovery.rotate")}}
 
     seen = set()
     records = []                                   # the approvers records the chain holds, as a reader decoded them

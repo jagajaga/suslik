@@ -14,6 +14,7 @@ import core_decide as D
 import core_fold as F
 import core_ops as OPS
 import core_sched as S
+import devices as DV
 import plural as PL
 import proto as P
 import render as RN
@@ -78,6 +79,48 @@ def _signed_change(desk: Desk, req, ops) -> dict:
     return desk.apply(b, checked)
 
 
+def _taken(b: dict, *names) -> dict:
+    """The fields sent beside the signed envelope: taken out of it, since verify_envelope takes no field it does not
+    know."""
+    return {k: b.pop(k) for k in names if k in b}
+
+
+def _approver_change(desk: Desk, req, ops) -> dict:
+    b = _body(req)
+    files = _taken(b, "agree_pub", "wraps")
+    return _apply_approver(desk, b, desk.verify_envelope(b, frozenset(ops)), files)
+
+
+def _apply_approver(desk: Desk, b: dict, checked: dict, files: dict) -> dict:
+    """An approvers change with the device key and the wraps its body names by hash (PROTOCOL.md §14): checked and
+    written under the write lock, at the state it is appended to, so a device added or revoked meanwhile is seen.
+    They are written before the record that names them: a refused change can leave a file no record names, never a
+    record whose file is missing."""
+    changes = [i["leaf"] for i in checked["changes"] if i["leaf"]["chain"] == "approvers"]
+    if len(changes) != 1:
+        raise HttpError(400, "bad_leaf", "one approvers change at a time")
+    op, body, signer = changes[0]["op"], changes[0]["body"], checked["signer"]
+    want = {k for k, f in (("agree_pub", "agree_sha256"), ("wraps", "wraps_sha256")) if f in body}
+
+    def write():
+        st, now, rows = desk.state(), desk.clock(), []
+        try:
+            if set(files) != want:
+                raise DV.BadWraps(f"this change comes with {', '.join(sorted(want)) or 'nothing'} beside it")
+            if "agree_pub" in want:
+                rows.append(DV.agree_row(desk.dir, files["agree_pub"], body["agree_sha256"]))
+            if "wraps" in want:
+                rows.append(DV.wraps_row(desk.dir, st, signer, op, body, files["wraps"], now))
+            if "audit_pub" in body:
+                P.check_xwing(body["audit_pub"])                 # everything after this is sealed to it
+        except (DV.BadWraps, P.ProtoError) as e:
+            raise HttpError(422, "bad_wraps", str(e)) from e
+        for path, raw in rows:
+            if not os.path.exists(path):
+                CH.write_atomic(path, raw, mode=0o600)
+    return desk.apply(b, checked, recheck=write)
+
+
 # ------------------------------------------------------------------------------------------------ owner routes
 
 def owner_router(desk: Desk) -> Router:
@@ -130,15 +173,16 @@ def owner_router(desk: Desk) -> Router:
         return 200, page(desk, "approvers", {"approvers": rows, "rotation": rot, "revocations": revs,
                                              "counters": ctrs})
     add("GET", "/v1/approvers", approvers)
-    add("POST", "/v1/approvers", lambda q: (200, {"applied": _signed_change(desk, q, {"approver.add",
-                                                                                   "approver.name"})}))
+    add("POST", "/v1/approvers", lambda q: (200, {"applied": _approver_change(desk, q, {"approver.add",
+                                                                                     "approver.name"})}))
 
     def revoke_approver(req):
         b = _body(req)
+        files = _taken(b, "wraps")                   # what is left of b, the signed record, goes to desk-gate
         checked = desk.verify_envelope(b, frozenset({"approver.revoke"}))
         if [i["leaf"]["body"].get("key") for i in checked["changes"]] != [req["params"]["key"]]:
             raise HttpError(400, "bad_leaf", "the revocation names another key")
-        out = desk.apply(b, checked)
+        out = _apply_approver(desk, b, checked, files)
         D.queue_signed_for_gate(desk, b)
         return 200, {"applied": out}
     add("DELETE", "/v1/approvers/:key", revoke_approver)
@@ -159,20 +203,34 @@ def owner_router(desk: Desk) -> Router:
             raise HttpError(404, "no_blob") from e
         if P.hx(raw) != sha:
             raise HttpError(503, "blob_mismatch", "the recovery blob does not match the chain")
-        wraps = desk.db.meta("audit_wraps", [])
+        wraps = DV.recovery_wraps(desk.dir, st, desk.clock())
         return 200, {"blob": P.b64u(raw), "blob_sha256": sha, "seq": seq, "audit_wraps": wraps,
                      "words": words(_lang(desk))}
     add("GET", "/v1/approvers/recovery", recovery)
 
+    def audit_keys(req):
+        """What a device needs to open what is sealed to the audit key, and to wrap the next one: every device's
+        key-agreement key and every record's wraps, which the app checks against the hashes in the signed chain."""
+        st = desk.state()
+        agree = {}
+        for k, a in st.approvers.items():
+            raw = DV.read(desk.dir, a.agree_sha256) if a.agree_sha256 else None
+            if raw is not None:
+                agree[k] = P.b64u(raw)
+        return 200, {"audit_pub": st.effective_audit_pub(desk.clock()),
+                     "recovery_pubs": st.recovery_pubs(desk.clock()), "agree_pubs": agree,
+                     "generations": DV.generations(desk.dir, st)}
+    add("GET", "/v1/approvers/audit-keys", audit_keys)
+
     def pending_post(req):
         b = _body(req)
-        if set(b) != {"pub", "agree_pub", "mac"} or not all(isinstance(b[k], str) and len(b[k]) < 512 for k in b):
+        if set(b) != {"pub", "agree_pub", "mac"} or not all(isinstance(b[k], str) and len(b[k]) < 2048 for k in b):
             raise HttpError(400, "bad_pending", "{pub, agree_pub, mac}")
         try:
             P.load_pub(b["pub"])
-            P.load_pub(b["agree_pub"])
+            P.check_xwing(b["agree_pub"])
         except P.ProtoError as e:
-            raise HttpError(400, "bad_pending", "not P-256 keys") from e
+            raise HttpError(400, "bad_pending", "pub is a P-256 key and agree_pub an X-Wing one") from e
         _relay(desk, "pending_approver", dict(b))
         _relay(desk, "pending_pins", None, take=True)
         return 200, {"ok": True, "expires_in": PENDING_TTL_MS // 1000}
@@ -204,7 +262,7 @@ def owner_router(desk: Desk) -> Router:
 
     def rotate(req):
         b = _body(req)
-        blob = b.pop("blob", None)
+        blob, files = b.pop("blob", None), _taken(b, "wraps")
         checked = desk.verify_envelope(b, frozenset({"recovery.rotate"}))
         sha = checked["changes"][0]["leaf"]["body"].get("blob_sha256")
         try:
@@ -214,10 +272,10 @@ def owner_router(desk: Desk) -> Router:
         if not raw or P.hx(raw) != sha or len(raw) > 1 << 16:
             raise HttpError(400, "bad_blob", "the blob does not match blob_sha256")
         CH.write_atomic(os.path.join(desk.dir, "desk", "recovery", f"{sha}.cbor"), raw)
-        return 200, {"applied": desk.apply(b, checked)}
+        return 200, {"applied": _apply_approver(desk, b, checked, files)}
     add("POST", "/v1/approvers/recovery/rotate", rotate)
-    add("POST", "/v1/approvers/recovery/cancel", lambda q: (200, {"applied": _signed_change(desk, q,
-                                                                                          {"recovery.cancel"})}))
+    add("POST", "/v1/approvers/recovery/cancel", lambda q: (200, {"applied": _approver_change(desk, q,
+                                                                                            {"recovery.cancel"})}))
 
     # -- asks
     def asks(req):

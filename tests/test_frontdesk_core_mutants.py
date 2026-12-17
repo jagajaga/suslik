@@ -530,7 +530,7 @@ MUTANTS = [
     ("an acknowledged answer stays after its re-issue window", "core_sched.py", "    D.drop_acked(desk, now)\n", "",
      REVIEW, "acknowledged"),
     ("the daily summary is kept in clear", "core_sched.py",
-     '    prev["sealed"].append(P.seal(desk.state().audit_pub, "digest", P.dcbor(part)))',
+     '    prev["sealed"].append(P.seal(desk.audit_pub(), "digest", P.dcbor(part)))',
      '    prev["sealed"].append(P.b64u(P.dcbor(part)))', REVIEW, "phase_3_day"),
     ("a sent ask's question stays", "core_sched.py", "    drop_sent(desk, now)\n", "", REVIEW, "question_has_gone"),
     ("a decision past 24 hours at its slot is queued", "core_decide.py",

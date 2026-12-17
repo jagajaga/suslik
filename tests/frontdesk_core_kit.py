@@ -133,6 +133,8 @@ class Kit:
         s = self.owner.sign(op_leaves[0][1], leaves, key=key, **kw)
         if content:
             s["content"] = content
+        for x in leaves:                            # the device key and the wraps go beside the signed envelope
+            s.update(self.owner.beside.get(x["body"].get("wraps_sha256"), {}))
         return s
 
     def text_signed(self, op, sha, key=None):

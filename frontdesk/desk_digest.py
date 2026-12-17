@@ -58,12 +58,8 @@ def answer(aid: str, label: str, chain: str, op: str, obj: str, body: dict) -> d
 
 
 def audit_pub(st: CH.State, now: int) -> str:
-    """The newest effective audit key: a rotation still pending is never used."""
-    pub = st.audit_pub
-    for r in st.pending_rotations:
-        if not r["cancelled"] and r["effective_ms"] <= now:
-            pub = r["audit_pub"]
-    return pub
+    """The audit key in force: chains.State.effective_audit_pub."""
+    return st.effective_audit_pub(now)
 
 
 def publish(circles_dir: str, signer: str, sub: str, priv, st: CH.State, questions: list, state_dir: str,

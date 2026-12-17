@@ -1592,7 +1592,7 @@ def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     assert suspended() is False
 
 
-ASKERS_FOLD_SHA256 = "4516cafd32a14314396a7cb35a7523eaa9c64014e683792569d2e74743c54176"
+ASKERS_FOLD_SHA256 = "0c2a2339363235bb326cd30d54b23685b06d85297fa2e4c24467d8aaffb5ce85"
 
 
 def test_the_askers_fold_is_the_shared_vector(tmp_path):

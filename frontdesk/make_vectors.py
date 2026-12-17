@@ -192,7 +192,8 @@ def chain_vectors() -> dict:
     with tempfile.TemporaryDirectory() as d:
         phone, mac, rec = key("phone"), key("mac"), key("recovery")
         comps = {"desk-core": P.pub_of(key("desk-core"))}
-        g = {"v": 1, "approvers": [{"key": P.key_id(P.pub_of(phone)), "pub": P.pub_of(phone), "kind": "hardware"},
+        g = {"v": 1, "approvers": [{"key": P.key_id(P.pub_of(phone)), "pub": P.pub_of(phone), "kind": "hardware",
+                                    "agree_sha256": P.agree_sha256(P.xwing_pub(det("phone-agree")))},
                                    {"key": P.key_id(P.pub_of(rec)), "pub": P.pub_of(rec), "kind": "recovery"}],
              "audit_pub": P.xwing_pub(det("audit-seed")), "recovery_pub": P.xwing_pub(det("recovery-seed")),
              "components": comps, "blob_sha256": "e5" * 32, "ts": 1765700000000, "salt": b64("gsalt"),
@@ -224,7 +225,9 @@ def chain_vectors() -> dict:
                             "committed_hex": P.dcbor(CH.committed(P.dcbor_decode(raw))).hex(), "hash": r.hash})
 
         add("approvers", "approver.add", P.key_id(P.pub_of(mac)),
-            {"key": P.key_id(P.pub_of(mac)), "pub": P.pub_of(mac), "kind": "hardware"}, phone, 1, "add mac")
+            {"key": P.key_id(P.pub_of(mac)), "pub": P.pub_of(mac), "kind": "hardware",
+             "agree_sha256": P.agree_sha256(P.xwing_pub(det("mac-agree"))), "wraps_sha256": P.hx(det("mac-wraps"))},
+            phone, 1, "add mac")
         add("release", "policy.set", "tc_aaaaaaaa", {"intents": {"availability": "segments"}}, mac, 1, "policy by mac")
         st = CH.verify(d)
         return {"about": "anchor/genesis.cbor and log/<chain>/<seq>.cbor; head = sha256 of the newest record's "
@@ -238,6 +241,112 @@ def chain_vectors() -> dict:
                 "short_fingerprint": P.short_fingerprint(st.fingerprint), "enrol_secret_hex": secret.hex(),
                 "records": records, "heads": st.heads,
                 "valid_keys": sorted(st.valid_keys())}
+
+
+def devices_vectors() -> dict:
+    """The devices' key-agreement keys and the wrapped audit keys (PROTOCOL.md §14): one invented owner's approvers
+    chain with every kind of record that carries wraps, the files beside each, and who holds which audit key after it.
+    Each set of wraps passes desk-core's check (devices.wraps_row). HPKE is randomised, so a wrap made before is kept
+    while its key, purpose and seeds are unchanged."""
+    import devices as DV
+    import release_world as RW
+    HOUR, DAY = 3600_000, 24 * 3600_000
+    kept = {(w["to"], w["purpose"], tuple(w["seeds"])): w["wrap"] for w in old("devices.json").get("wraps", [])}
+    wraps_out, steps = [], []
+    with tempfile.TemporaryDirectory() as d:
+        w = RW.World(d, label="devices")
+        keys = {"phone": w.phone, "recovery": w.recovery,
+                **{n: RW.key(f"devices:{n}") for n in ("mac", "tablet", "ipad", "found", "recovery2")}}
+        kid = {n: P.key_id(P.pub_of(k)) for n, k in keys.items()}
+        agree = {n: RW.det(f"devices:agree:{kid[n]}") for n in ("phone", "mac", "tablet", "ipad", "found")}
+        seeds = [RW.det("devices:audit")]                                            # A0, the genesis's
+        rec_seed = {"recovery": RW.det("devices:rseed"), "recovery2": RW.det("devices:rseed2")}
+        held = {"phone": [0]}
+
+        def wrap(to, seed, purpose, which):
+            pub, names = P.xwing_pub(seed), [f"A{i}" for i in which]
+            sealed = kept.get((to, purpose, tuple(names)))
+            try:                                      # kept only while it still opens to the same seeds
+                ok = sealed is not None and P.open_seeds(seed, purpose, sealed) == [seeds[i] for i in which]
+            except Exception:                         # noqa: BLE001 - made under another key: made again
+                ok = False
+            if not ok:
+                sealed = P.seal_seeds(pub, purpose, [seeds[i] for i in which])
+            wraps_out.append({"to": to, "purpose": purpose, "seeds": names, "wrap": sealed})
+            return sealed
+
+        def step(what, at, op, by, obj, body, devices, full, recovery=(), target=None):
+            everything = list(range(len(seeds)))
+            files = {"v": 1, "devices": {kid[n]: wrap(n, agree[n], "device", everything if full else everything[-1:])
+                                         for n in devices},
+                     "recovery": {P.hx(P.unb64u(P.xwing_pub(rec_seed[n]))): wrap(n, rec_seed[n], "audit", everything)
+                                  for n in recovery}}
+            body = {**body, "wraps_sha256": P.dhash(files)}
+            st = w.state()
+            CH.settle_rotations(st, at)
+            DV.wraps_row(d, st, kid[by], op, body, files, at)                        # what desk-core checks
+            signed = w.sign_leaves(w.envelope(op, keys[by], ts=at), [w.change("approvers", op, obj, body)], keys[by])
+            r = CH.append(d, signed)[0]
+            for n in devices:
+                held[n] = sorted({*held.get(n, []), *(everything if full else everything[-1:])})
+            with open(CH.record_path(d, "approvers", r.seq), "rb") as f:
+                raw = f.read()
+            after = w.state()
+            steps.append({"what": what, "op": op, "by": by, "ts": at, "record_hex": raw.hex(),
+                          "agree_pub": P.xwing_pub(agree[target]) if op == "approver.add" else None, "wraps": files,
+                          "audit_pub_now": P.hx(P.unb64u(after.effective_audit_pub(at))),
+                          "audit_pub_a_day_later": P.hx(P.unb64u(after.effective_audit_pub(at + DAY))),
+                          "held": {n: [f"A{i}" for i in v] for n, v in held.items()}})
+            return r.seq
+
+        def add(what, at, by, new):
+            step(what, at, "approver.add", by, f"approver:{kid[new]}",
+                 {"key": kid[new], "pub": P.pub_of(keys[new]), "kind": "hardware",
+                  "agree_sha256": P.agree_sha256(P.xwing_pub(agree[new]))}, [new], True, target=new)
+
+        def new_seed():
+            seeds.append(RW.det(f"devices:audit:{len(seeds)}"))
+            return P.xwing_pub(seeds[-1])
+
+        def revoke(what, at, by, target, devices, recovery):
+            return step(what, at, "approver.revoke", by, f"approver:{kid[target]}",
+                        {"key": kid[target], "audit_pub": new_seed()}, devices, False, recovery)
+
+        t = RW.NOW
+        add("the phone adds the mac: every audit key, wrapped to it", t, "phone", "mac")
+        add("the phone adds the tablet", t + HOUR, "phone", "tablet")
+        revoke("the phone revokes the tablet: A1 to the phone, the mac and the recovery key, not to the tablet",
+               t + 2 * HOUR, "phone", "tablet", ["phone", "mac"], ["recovery"])
+        step("the recovery key rotates to recovery2: A2 waits a day with it, and goes to the new recovery key only",
+             t + 3 * HOUR, "recovery.rotate", "recovery", "recovery",
+             {"new": {"key": kid["recovery2"], "pub": P.pub_of(keys["recovery2"])},
+              "recovery_pub": P.xwing_pub(rec_seed["recovery2"]), "audit_pub": new_seed(),
+              "blob_sha256": P.hx(b"an invented blob")}, ["phone", "mac"], False, ["recovery2"])
+        add("the phone adds the ipad while the rotation is pending: A2 is in its list", t + 4 * HOUR, "phone", "ipad")
+        revoke("the phone revokes the ipad while the rotation is pending: A3 to both recovery keys, and in force from "
+               "now on, after the rotation too", t + 5 * HOUR, "phone", "ipad", ["phone", "mac"],
+               ["recovery", "recovery2"])
+        add("recovery2, in force after a day, adds a found device", t + 28 * HOUR, "recovery2", "found")
+        seq = revoke("recovery2 revokes the mac, enrolled more than 72 hours ago: it waits, and the mac, suspended, "
+                     "gets no A4", t + 80 * HOUR, "recovery2", "mac", ["phone", "found"], ["recovery2"])
+        step("the phone cancels that revocation: the mac gets every audit key, A4 with them", t + 81 * HOUR,
+             "recovery.cancel", "phone", "recovery", {"seq": seq}, ["mac"], True)
+        return {"about": "The approver devices' key-agreement keys and the wrapped audit keys (frontdesk/PROTOCOL.md "
+                         "§14). A key-agreement key is an X-Wing key; agree_sha256 is sha256 of its 1216 bytes. A "
+                         "device's wrap is seal(agree_pub, \"device\", dCBOR({audit_seeds: [hex, oldest first]})), "
+                         "a recovery key's the same with purpose \"audit\". wraps_sha256 is sha256(dCBOR(wraps)), "
+                         "where wraps = {v, devices: {key id: wrap}, recovery: {sha256 of the recovery_pub: wrap}}. "
+                         "Each step's record is the next on the approvers chain; `agree_pub` and `wraps` are posted "
+                         "beside it. `held`: the audit keys each device holds after the step; audit_pub_now and "
+                         "audit_pub_a_day_later: sha256 of the audit key in force at the step's ts and 24 hours "
+                         "later. `wraps` at the top lists every wrap with what it opens to.",
+                "genesis_hex": w.genesis_raw.hex(), "names": kid,
+                "agree_seeds": {n: s.hex() for n, s in agree.items()},
+                "genesis_agree_pubs": {kid["phone"]: P.xwing_pub(agree["phone"])},
+                "recovery_seeds": {n: s.hex() for n, s in rec_seed.items()},
+                "audit_seeds": {f"A{i}": s.hex() for i, s in enumerate(seeds)},
+                "audit_pubs": {f"A{i}": P.hx(P.unb64u(P.xwing_pub(s))) for i, s in enumerate(seeds)},
+                "steps": steps, "wraps": wraps_out}
 
 
 def dates_vectors() -> dict:
@@ -264,7 +373,8 @@ def main() -> int:
     check = "--check" in sys.argv
     out = {"dcbor.json": dcbor_vectors(), "keys.json": keys_vectors(), "envelope.json": envelope_vectors(),
            "component.json": component_vectors(), "seal.json": seal_vectors(), "asker.json": asker_vectors(),
-           "chain.json": chain_vectors(), "dates.json": dates_vectors()}
+           "chain.json": chain_vectors(), "dates.json": dates_vectors(),
+           "devices.json": devices_vectors()}
     os.makedirs(OUT, exist_ok=True)
     changed = []
     for name, v in out.items():

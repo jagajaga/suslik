@@ -76,7 +76,7 @@ class Desk:
         self.open_dir = os.path.join(circles_dir, P.OPEN_DIR)
         os.makedirs(self.open_dir, exist_ok=True)
         self.priv = compkey.load_or_make(circles_dir, "desk-core")
-        self.audit = Audit(self.db, self._audit_pub, self.priv, os.path.join(circles_dir, "desk"))
+        self.audit = Audit(self.db, self.audit_pub, self.priv, os.path.join(circles_dir, "desk"))
         self._st, self._st_key = None, None
         self._lock = threading.RLock()
         self._person_locks, self._person_locks_guard = {}, threading.Lock()
@@ -135,8 +135,8 @@ class Desk:
         except (HttpError, CH.ChainError, ValueError, AttributeError, P.ProtoError):
             return None
 
-    def _audit_pub(self) -> str:
-        return self.state().audit_pub
+    def audit_pub(self) -> str:
+        return self.state().effective_audit_pub(self.clock())
 
     # ---------------------------------------------------------------------------------------------- envelopes
 
