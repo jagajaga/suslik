@@ -31,6 +31,13 @@ services:
   # and after a failed one, and nothing backs this instance up. An index keeps a deleted text in its files until it
   # merges them, so they may hold what the pass deleted: never more than the main snapshot beside them holds.
   memgraph:
+    # Every start deletes them first, a restart after a crash or a reboot too (restart: unless-stopped), which
+    # refresh-graph never sees; one it cannot delete starts no Memgraph.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - d=/var/lib/memgraph/text_indices; rm -rf "$$d" && test ! -e "$$d" && exec /usr/lib/memgraph/memgraph "$$@"
+      - memgraph
     command:
       - --memory-limit=${MEMGRAPH_MEMORY_LIMIT_MB:-4608}
       - --telemetry-enabled=false
