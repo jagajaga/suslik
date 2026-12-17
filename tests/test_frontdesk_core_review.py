@@ -746,8 +746,9 @@ def test_a_widening_in_the_decision_is_sent_at_its_precision(kit, once):
 
 def test_a_remember_refused_where_it_appends_leaves_its_card_open_for_the_retry(kit):
     """A Remember (decide1 with its widen) checked just before a heads.accept from another device lands, and written
-    after it: refused (409 `heads`) before anything is written, so the card is still open, nothing is queued and no
-    widen appended; the app's re-signed retry is queued with its widen and the senders take it."""
+    after it: refused (409 `heads`) before anything is written (no statement but reads reaches the database, so nothing
+    is written and undone either), so the card is still open, nothing is queued and no widen appended; the app's
+    re-signed retry is queued with its widen and the senders take it."""
     import threading
     kit.setup_person(intents={"whereabouts": "country"})
     kit.days(kit.person, "2027-01-20", 3)
@@ -770,16 +771,20 @@ def test_a_remember_refused_where_it_appends_leaves_its_card_open_for_the_retry(
     t.start()
     assert inside.wait(10)
     _accept_now(kit)
+    ran = []                                             # what the database is asked once the heads have moved
+    kit.desk.db.c.set_trace_callback(ran.append)
     go.set()
     t.join(10)
     s, out = got["first"]
-    assert (s, out["code"]) == (409, "heads"), out
+    wrote = [x for x in ran if not x.startswith("SELECT ")]
+    assert (s, out["code"], wrote) == (409, "heads", []), out
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
     assert kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a) == [] and answers(kit, a) == []
     assert not any(r.op == "policy.widen" for r in kit.owner.state().records["release"])
     w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability", body)
     (s, out), _ = _decide_with(kit, a, w)
     assert out["results"][0]["state"] == "queued", out
+    assert any(x.startswith("INSERT OR REPLACE INTO decisions") for x in ran)      # the record does see a write
     _sender_ok(kit, a)
 
 

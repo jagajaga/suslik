@@ -93,7 +93,7 @@ when there is a pack for it, with a preview in the owner's.
 
 `frontdesk/core_words.json` (the circles' shared words: the owner apps' circles screens and the asker page's, which
 are generated from it) and `frontdesk/vectors/words.json` (the few words the apps keep themselves) are language packs
-too, each holding English and Russian.
+too, each holding English and Russian. `frontdesk/vectors/dates.json` is examples: dates as the apps write them in both.
 
 ## Tests
 
