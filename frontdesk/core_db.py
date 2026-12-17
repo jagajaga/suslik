@@ -31,6 +31,7 @@ CREATE INDEX IF NOT EXISTS released_person ON released(person_id, sent_at);
 CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, at INTEGER, prev_hash TEXT, hash TEXT, kind TEXT,
   person_id TEXT, ask_id TEXT, sealed TEXT);
 CREATE TABLE IF NOT EXISTS holds(person TEXT PRIMARY KEY, since INTEGER, reason TEXT);
+CREATE TABLE IF NOT EXISTS lifts(person TEXT PRIMARY KEY, at INTEGER);
 CREATE TABLE IF NOT EXISTS decisions(ask TEXT PRIMARY KEY, env_id TEXT, payload TEXT, state TEXT, slot_at INTEGER,
   at INTEGER, kind TEXT, person TEXT, intents TEXT, unedited INTEGER);
 CREATE TABLE IF NOT EXISTS outbound(cursor INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT, at INTEGER);

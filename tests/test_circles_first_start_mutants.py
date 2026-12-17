@@ -14,7 +14,7 @@ COPIED = ("frontdesk/", "stack/public/asker/", "stack/compose.yml",
           "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")       # what it breaks or reads, for the planner (scripts/ci-changes.py)
 EVERY, FLAG, LIST, STAND = ("test_circles_every_question.py", "test_circles_late_flag.py", "test_circles_open_list.py",
                             "test_circles_standing.py")
-READ, KEYS = "test_circles_reading.py", "test_circles_own_keys.py"
+READ, KEYS, HOLD = "test_circles_reading.py", "test_circles_own_keys.py", "test_circles_release_hold.py"
 ASKS, PEERS = "test_frontdesk_llm.py", "test_frontdesk_core_peers.py"
 KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", "gate_kit.py", "test_circles_e2e.py", "test_circles_undo.py", EVERY,
         LIST, ASKS, PEERS)
@@ -33,6 +33,8 @@ PINS = "test_the_set_up_pins_the_key_the_part_signs_with"
 STAYS = "test_a_set_up_done_again_leaves_every_mounted_folder_where_it_is"
 ASKED = "test_a_question_still_open_is_asked_again_under_the_new_set_up"
 HALF = "test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login"
+FIVE = "test_five_in_an_hour_raise_a_hold_and_once_lifted_only_five_more_do"
+ONLY = "test_a_person_only_over_budget_gets_what_waits_read_and_no_count_starts_anew"
 DOCTOR = "test_the_doctor_names_a_part_that_signs_with_another_key"
 WAY = "test_what_is_on_its_way_is_never_collapsed_and_an_automatic_answer_is_not_listed"
 
@@ -78,6 +80,27 @@ MUTANTS = [
      "    stopped = reset and unfinished_reset(d) is not None\n", KEYS, f"{HALF}[plain login]"),
     ("a file that is kept already is written over", "genesis.py", "    while os.path.lexists(kept):", "    while False:", KEYS,
      f"{HALF}[--reset-approvers]"),
+    # "Release hold": what raised a hold raises no other
+    ("a lifted hold comes back with the same days", "core_desk.py",
+     "                       person, self._counts_from(person, now - DAY_MS))", "                       person, now - DAY_MS)",
+     HOLD, "test_four_days_raise_a_hold_and_once_lifted_only_four_more_do"),
+    ("a lifted hold comes back with the same hour", "core_desk.py",
+     "        since = self._counts_from(person, now - 3600_000)", "        since = now - 3600_000", HOLD, FIVE),
+    ("a lifted hold leaves the day's questions counted", "core_desk.py",
+     "        day_from = self._counts_from(person, now - DAY_MS)", "        day_from = now - DAY_MS", HOLD, FIVE),
+    ("the question that raises a hold shows a draft", "core_desk.py",
+     '            if held is None and self.held_now(r) == "hold":', "            if False:", HOLD,
+     "test_four_days_raise_a_hold_and_once_lifted_only_four_more_do"),
+    ("a lift starts the first week's total anew", "core_desk.py", 'or len(times) >= b["first_week_total"]:',
+     'or sum(1 for t in times if t > day_from) >= b["first_week_total"]:', HOLD, "test_the_totals_go_on_after_a_lift"),
+    ("a lift without a hold starts the counts anew", "core_decide.py",
+     '            if db.one("SELECT 1 FROM holds WHERE person=?", r["person"]):', "            if True:", HOLD, ONLY),
+    ("a lift without a hold leaves the questions unread", "core_decide.py",
+     '            db.x("UPDATE asks SET collapsed=0 WHERE person=? AND state=\'open\'", r["person"])\n', "", HOLD, ONLY),
+    ("a refused lift ends the hold", "core_decide.py",
+     "        recs = desk.append(signed, checked)          # his signature, once: refused, it changes nothing here\n"
+     "        with desk.db.tx() as db:\n", "        recs = None\n        with desk.db.tx() as db:\n", HOLD,
+     "test_a_signature_lifts_one_hold_once"),
     # a set-up from a device with a fast clock
     ("desk-gate keeps a view from before the set-up's time", "gate.py",
      " and (self._view.again_at is None or now_ms < self._view.again_at):", ":", STAND, FAST),

@@ -616,8 +616,8 @@ MUTANTS = [
      "refused_and_said_to_be_unavailable"),
     ("a hold is lifted without its person's lock", "core_decide.py",
      '    with desk.person_lock(r["person"]):              # never between a decision\'s checks and its writes\n'
-     '        desk.db.x("DELETE FROM holds',
-     '    if True:\n        desk.db.x("DELETE FROM holds', REVIEW, "lifted_while"),
+     '        recs = desk.append(signed, checked)  ',
+     '    if True:\n        recs = desk.append(signed, checked)  ', REVIEW, "lifted_while"),
     ("an ask's expiry is judged at the decision's signed ts", "core_decide.py",
      '    if r["expires_at"] <= desk.clock():', '    if r["expires_at"] <= env["ts"]:', REVIEW,
      "before_its_ask_expired or past_its_life"),

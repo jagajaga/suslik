@@ -801,7 +801,8 @@ class Desk:
                          person, r["id"])
         times = [x["received_at"] for x in rows]
         first = min(times + [r["received_at"]])
-        day = sum(1 for t in times if t > now - DAY_MS)
+        day_from = self._counts_from(person, now - DAY_MS)
+        day = sum(1 for t in times if t > day_from)
         month = sum(1 for t in times if t > now - 30 * DAY_MS)
         if now - first < 7 * DAY_MS:
             if day >= b["first_week_day"] or len(times) >= b["first_week_total"]:
@@ -850,8 +851,15 @@ class Desk:
             "SELECT 1 FROM asks WHERE person=? AND id != ? AND range_key=? AND state='decided' AND decided_at > ?",
             person, r["id"], key, now - b["repeat_days"] * DAY_MS))
 
+    def _counts_from(self, person: str, since: int) -> int:
+        """`since`, or the moment the owner last lifted this person's hold if that is later: what raised that hold
+        raises no other (release_hold writes it down before anything is drafted again)."""
+        lift = self.db.one("SELECT at FROM lifts WHERE person=?", person)
+        return max(since, lift["at"]) if lift else since
+
     def _probe(self, person: str, now: int, times: list) -> bool:
-        hour = sum(1 for t in times if t > now - 3600_000) + 1
+        since = self._counts_from(person, now - 3600_000)
+        hour = sum(1 for t in times if t > since) + 1
         week = [t for t in times if now - 7 * DAY_MS < t <= now - 3600_000]
         avg = len(week) / (7 * 24 - 1)
         if hour >= PROBE_RATE_HOUR and hour > PROBE_RATE_FACTOR * max(avg, 1.0):
@@ -863,7 +871,7 @@ class Desk:
         """Sweeps across ranges and many `other` or `someone_else` parses (weak signals: the asker steers them)."""
         now = self.clock()
         rs = self.db.q("SELECT id, range_key FROM asks WHERE person=? AND received_at > ? AND state != 'preview'",
-                       person, now - DAY_MS)
+                       person, self._counts_from(person, now - DAY_MS))
         keys = {x["range_key"] for x in rs if x["range_key"]}
         others = 0
         for x in rs:
@@ -923,6 +931,8 @@ class Desk:
             CH.write_atomic(self._open_path(ask_id)[:-5] + ".card.cbor", P.dcbor(card), mode=0o600)
             self.audit.append("card.signed", r["person"], ask_id, {"card": sha}, now_ms=self.clock())
             self.probe_after_parse(r["person"])
+            if held is None and self.held_now(r) == "hold":      # this very question raised it: its card says so too
+                return self.draft_and_sign(ask_id, held="hold")
         return {"card": signed, "card_sha256": sha}
 
     @staticmethod

@@ -784,14 +784,20 @@ def _strip(signed: dict) -> dict:
 
 
 def release_hold(desk: Desk, ask_id: str, signed: dict) -> dict:
+    """The owner lifts a person's hold (§7.6): the probes' counts and the questions a day start anew from here, or the
+    same questions would raise it again at once. The totals of the first week and of 30 days go on."""
     checked = desk.verify_envelope(signed, {"hold.lift"})
     r = desk.db.one("SELECT person FROM asks WHERE id=?", ask_id)
     if r is None or [i["leaf"]["body"].get("person") for i in checked["changes"]] != [r["person"]]:
         raise HttpError(400, "bad_leaf", "the hold named is not this ask's person")
     with desk.person_lock(r["person"]):              # never between a decision's checks and its writes
-        desk.db.x("DELETE FROM holds WHERE person=?", r["person"])
-        desk.db.x("UPDATE asks SET collapsed=0 WHERE person=? AND state='open'", r["person"])
-        applied = desk.apply(signed, checked)
+        recs = desk.append(signed, checked)          # his signature, once: refused, it changes nothing here
+        with desk.db.tx() as db:
+            if db.one("SELECT 1 FROM holds WHERE person=?", r["person"]):      # only a hold's end starts the counts anew
+                db.x("DELETE FROM holds WHERE person=?", r["person"])
+                db.x("INSERT OR REPLACE INTO lifts(person, at) VALUES(?,?)", r["person"], desk.clock())
+            db.x("UPDATE asks SET collapsed=0 WHERE person=? AND state='open'", r["person"])
+        applied = desk.applied(recs)
     released = [x["id"] for x in desk.db.q("SELECT id FROM asks WHERE person=? AND state='open'", r["person"])]
     for a in released:                  # held, they never reached the parser: now they do, and are drafted
         desk.ensure_parsed(a)
