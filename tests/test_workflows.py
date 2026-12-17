@@ -669,24 +669,39 @@ def test_the_setup_e2e_browser_tests_run_in_the_harness_job_and_fail_without_chr
     assert not any("setup-e2e" in s.get("run", "") for s in jobs["lint"]["steps"]), "not in lint any more"
     runs = [(s.get("run", ""), s.get("working-directory"), s.get("env", {})) for s in harness["steps"]]
     assert ("npm ci", "tests/setup-e2e", {}) in runs
-    assert any(r[0].startswith("npx playwright install chromium") and r[1] == "tests/setup-e2e" for r in runs)
-    unit = next(r for r in runs if r[0] == "scripts/dev setup-e2e unit")
-    assert unit[2] == {"E2E_REQUIRE_BROWSER": "1", "PLAYWRIGHT_BROWSERS_PATH": "${{ runner.temp }}/ms-playwright",
-                       "SUSLIK_TEST_RETRIES": "${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}"}
+    unit = next(r for r in runs if r[0].endswith(" scripts/dev setup-e2e unit"))
+    assert unit[0].startswith("scripts/ci-offline-browser.sh ")
+    assert unit[2] == {"SUSLIK_TEST_RETRIES": "${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}"}
 
 
-def test_the_harness_job_keeps_chromium_in_its_own_temp_directory():
-    # Every runner on the CI box shares one HOME: a job restoring the cache into ~/.cache/ms-playwright
-    # rewrote the files another job's Chromium was starting from (2026-11-24).
-    steps = _load("test.yml")["jobs"]["harness"]["steps"]
-    own = "${{ runner.temp }}/ms-playwright"
-    cache = next(s for s in steps if s.get("name") == "Restore the Playwright browser cache")
-    assert cache["with"]["path"] == own
-    for s in steps:
-        if "playwright" in s.get("run", "") or "setup-e2e" in s.get("run", ""):
-            if s.get("run") == "npm ci":
-                continue
-            assert s.get("env", {}).get("PLAYWRIGHT_BROWSERS_PATH") == own, s.get("name")
+# Chromium drops its waiting requests, localhost's too, whenever an interface it sees comes or goes
+# (net::ERR_NETWORK_CHANGED), and on the box every container of every job does that: pages never loaded in 3 of 48
+# tests of run 50034485586, and in run 45667015926 before. So no job runs a browser on the box itself: each is in a
+# container, with its own interfaces, and the tests that need no network have none at all.
+def test_no_job_runs_a_browser_on_the_box_itself():
+    for name in NAMES:
+        text = _text(name)
+        assert "playwright install" not in text and "PLAYWRIGHT_BROWSERS_PATH" not in text, name
+        for job, step in _steps(_load(name)):
+            run = step.get("run", "")
+            # what drives a browser: node --test of the pages' browser tests, the harness's tests and dry run
+            for line in re.findall(r".*(?:setup-e2e unit|tests/asker-page/|site/test/browser\.mjs|run\.mjs --dry|playwright test).*", run):
+                assert "ci-offline-browser.sh" in line or re.search(r'docker run [\s\S]*"\$PLAYWRIGHT_IMAGE"', run), (name, job, line)
+            assert "--network host" not in run and "--net=host" not in run and "--net host" not in run, (name, job)
+
+
+def test_the_offline_browser_has_only_its_own_loopback_and_the_jobs_tools():
+    import json
+    with open(os.path.join(ROOT, "scripts", "ci-offline-browser.sh"), encoding="utf-8") as f:
+        text = f.read()
+    run = text[text.index("exec docker run "):]
+    assert "--rm --init" in run and " --network none " in run and run.rstrip().endswith('"$PLAYWRIGHT_IMAGE" "$@"')
+    assert "--cgroup-parent ghr-browsers.slice --cpus 4 " in run and '--user "$(id -u):$(id -g)"' in run
+    assert "-e E2E_REQUIRE_BROWSER=1 " in run and "-e SUSLIK_TEST_RETRIES " in run        # no browser: a failure, not a skip
+    # the tests' own Playwright (npm ci'd on the box, mounted) is the image's version, in every workflow the same image
+    version = re.search(r"playwright:v([\d.]+)-", _load("test.yml")["env"]["PLAYWRIGHT_IMAGE"]).group(1)
+    with open(os.path.join(ROOT, "tests", "setup-e2e", "package.json"), encoding="utf-8") as f:
+        assert json.load(f)["dependencies"]["@playwright/test"] == version
 
 
 def test_the_setup_e2e_run_leaves_its_cleanup_time_and_passes_signals_to_node():

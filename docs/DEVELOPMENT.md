@@ -109,6 +109,11 @@ so the jobs share it by these rules:
   builder: buildx sets a cgroup parent only on a cgroupfs daemon, so the builder stays in
   `system.slice`, held to 6 cores by a CPU quota (`driver-opts`). A browser draws with Mesa's
   software GL, which starts a thread per core of the box unless `LP_NUM_THREADS` says otherwise.
+- **Browsers never run on the box itself.** Chromium drops the requests it has waiting, localhost's
+  too, whenever a network interface it sees comes or goes (`net::ERR_NETWORK_CHANGED`), and every
+  container another job starts or stops does that. A job runs its browser in the Playwright image;
+  tests that need no network run through `scripts/ci-offline-browser.sh`, with only their own
+  loopback.
 - **Slots** (`scripts/ci-slot.sh`): two browser runs at a time (`setup-browsers`: a setup suite or
   the setup page's e2e harness), three heavy builds (`build`: the go tools, the install test, each
   image build), three Android emulators. A waiter of a lower rank goes first: main's and a release's
