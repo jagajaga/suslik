@@ -836,7 +836,8 @@ def send_peer_answers(desk: Desk) -> int:
 def _peer_outcome(desk: Desk, row, box: dict, now: int) -> int:
     """What a finished hand-off came to: taken (done, its send_at the decision's slot), held, failed for now (a
     doubling wait), or refused for good. "Answered or closed" after one of our own hand-offs of it ran past its
-    time is that hand-off's answer having gone: done, not refused."""
+    time is that hand-off's answer having gone: done, not refused. Only 403 `refused` says so; any other code (a
+    co-signature refused, say) is a refusal."""
     e = box.get("err")
     if e is None:
         send_at = (box.get("out") or {}).get("send_at")
@@ -848,7 +849,7 @@ def _peer_outcome(desk: Desk, row, box: dict, now: int) -> int:
             db.x("UPDATE decisions SET state='suspended' WHERE ask=? AND state='queued'", row["ask"])
         return 0
     if peer_refusal_is_final(e):
-        if row["timed_out"] and getattr(e, "status", None) == 403:
+        if row["timed_out"] and getattr(e, "status", None) == 403 and getattr(e, "code", None) == "refused":
             _peer_sent(desk, row, None, "sent_unconfirmed")
         else:
             _peer_refused(desk, row, str(getattr(e, "code", "") or "refused"))

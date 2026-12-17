@@ -601,6 +601,35 @@ def test_answered_after_our_own_late_hand_off_is_not_refused(kit, monkeypatch):
     assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "queued"
 
 
+def test_another_refusal_after_our_own_late_hand_off_is_a_refusal(kit, monkeypatch):
+    """Only 403 `refused` (answered or closed) says our late hand-off went. Another code, a co-signature refused, says
+    nothing was sent: "Not sent", never counted as sent."""
+    import core_decide as D
+    import core_sched
+    peer, ask, card, sha = _group_card(kit)
+    mod = SlowOncePeers(fail_first=True)
+    real = mod.send_answer
+
+    def send(ctx, item):
+        if mod.calls:
+            raise __import__("fdhttp").HttpError(403, "signer_refused", "fed-signer does not co-sign this")
+        return real(ctx, item)
+    mod.send_answer = send
+    mount_peers(__import__("fdhttp").Router(), kit.desk, mod)
+    monkeypatch.setattr(D, "PEER_HANDOFF_S", 0.2)
+    kit.decide(_owner_decision(kit, ask, card, sha, members=[peer.fp]))
+    mod.gate.set()
+    _wait_hand_offs(kit)
+    core_sched.tick(kit.desk)
+    kit.clock.t += 30_000
+    core_sched.tick(kit.desk)
+    _wait_hand_offs(kit)
+    core_sched.tick(kit.desk)
+    assert kit.desk.db.one("SELECT done, outcome, reason FROM peer_out")[:] == (1, "refused", "signer_refused")
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", ask)["state"] == "refused"
+    assert kit.desk.db.q("SELECT 1 FROM released WHERE ask_id=?", ask) == []
+
+
 def test_hand_offs_running_at_once_stay_bounded_under_a_stuck_module(kit, monkeypatch):
     """A stuck module: each row has at most one hand-off running, and no more than PEER_HANDOFF_LIVE run at once
     however many rows wait and however many ticks pass."""
