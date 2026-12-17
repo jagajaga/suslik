@@ -297,7 +297,8 @@ def test_a_bundle_under_another_code_is_refused_and_writes_nothing(desk, phone, 
     t = Terminal(desk)
     phone.enrol(t.code(), typed=P.typed_code(os.urandom(16)))
     t.until("Refused: .*Nothing was written")
-    assert phone.get()["state"] == "refused"                    # the app hears it before the service goes
+    time.sleep(2.5)                                              # longer than the app's 2 s between two looks
+    assert phone.get()["state"] == "refused"                    # it hears how the login ended before the service goes
     assert t.ended() == 1 and list((desk.circles / "anchor").iterdir()) == []
 
 
@@ -387,6 +388,20 @@ def test_without_the_release_s_image_it_says_so_and_asks_for_no_code(desk, clean
     (desk.box / "no-image").write_text("")
     t = Terminal(desk)
     assert t.ended() == 2 and "deploy this release first" in t.said and "Code:" not in t.said
+
+
+def test_when_its_folders_cannot_be_made_it_stops_before_any_container(desk, clean):
+    init = desk.at / "scripts" / "stack-init.py"
+    was = init.read_text()
+    assert was.count("sys.exit(main(sys.argv[1:]))") == 1        # run it fails; imported, its rules are still there
+    init.write_text(was.replace("sys.exit(main(sys.argv[1:]))", "sys.exit('a folder is in the way')"))
+    try:
+        asked = len(desk.asked())
+        t = Terminal(desk)
+        assert t.ended() == 2 and "circles may not run here (the reason is above)" in t.said and "Code:" not in t.said
+        assert not [a for a in desk.asked()[asked:] if "up" in a or "run" in a]
+    finally:
+        init.write_text(was)
 
 
 def test_with_desk_core_down_and_no_set_up_open_the_app_hears_that(desk, phone, clean):
@@ -527,6 +542,17 @@ def test_a_set_up_stopped_before_its_recovery_blob_is_not_called_finished(tmp_pa
     assert G.login(str(tmp_path), say=said.append) == 1 and "--reset-approvers" in said[0] and "last step" in said[0]
     (tmp_path / "anchor" / "recovery-blob.cbor").write_bytes(b"x")
     assert G.login(str(tmp_path), say=said.append) == 1 and "already set up" in said[1]
+
+
+def test_a_session_left_by_a_killed_login_is_over_when_its_time_is(tmp_path):
+    """Nobody is left to write "expired" into it."""
+    (tmp_path / "enrol").mkdir()
+    (tmp_path / "enrol" / "session.json").write_text(json.dumps({"v": 1, "id": "s", "state": "waiting", "expires_at": 1000}))
+    assert G.app_get(str(tmp_path), "terminal", now=999)["state"] == "waiting"
+    assert G.app_get(str(tmp_path), "terminal", now=1000)["state"] == "expired"
+    with pytest.raises(G.GenesisError) as e:
+        G.app_post(str(tmp_path), "terminal", {"session": "s", "bundle": {}, "blob": ""}, now=1000)
+    assert e.value.code == "no_session"
 
 
 def test_the_open_session_holds_nothing_secret(tmp_path):
