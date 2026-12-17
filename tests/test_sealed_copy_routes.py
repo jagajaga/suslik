@@ -448,6 +448,28 @@ def test_after_a_load_only_the_text_index_recall_reads_is_left(copy):
         assert SC.text_indexes(s) == {"edge_name_and_fact"}
 
 
+
+# The scratch Memgraph's container (.github/workflows/test.yml names it), to read its text indexes' files. CI always
+# sets it, so there the test runs; elsewhere it runs when it is set.
+MEMGRAPH = os.environ.get("MEMGRAPH")
+
+
+def _text_index_dirs() -> list[str]:
+    out = subprocess.run(["docker", "exec", MEMGRAPH, "ls", "-A", "/var/lib/memgraph/text_indices"],
+                         capture_output=True, text=True, check=True)
+    return sorted(out.stdout.split())
+
+
+@pytest.mark.skipif(not MEMGRAPH and not os.environ.get("GITHUB_ACTIONS"),
+                    reason="set MEMGRAPH to the scratch Memgraph's container to read its files")
+def test_the_dropped_text_indexes_leave_no_file_behind(copy):
+    """Each text index is a directory of its own in Memgraph's data directory, holding every text as loaded: the
+    pass's drop deletes those of the three, and leaves recall's."""
+    copy.load()
+    assert set(_text_index_dirs()) >= {"edge_name_and_fact", *SC.UNUSED_TEXT_INDEXES}
+    assert copy.serve() is None
+    assert _text_index_dirs() == ["edge_name_and_fact"]
+
 def test_recall_still_ranks_by_the_text_index_after_the_pass(copy):
     """graph-tools's recall puts the facts edge_name_and_fact finds first, by score, before its substring scan's."""
     copy.load()
