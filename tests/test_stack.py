@@ -2891,8 +2891,8 @@ def test_the_genesis_writes_only_inside_the_directories_stack_init_makes():
     made = {d: b for d, _, b in init.CIRCLES_BASE_DIRS + init.CIRCLES_DIRS if d}
     assert {"anchor", "enrol", "enrol-in", "enrol-app"} <= written       # the reading above still finds them
     assert written <= made.keys(), written - made.keys()
-    assert {d: made[d] for d in written} == {"anchor": True, "enrol": False, "enrol-in": False, "enrol-app": False,
-                                             "marks": False}
+    assert {d: made[d] for d in written} == {"anchor": True, "log": True, "enrol": False, "enrol-in": False,
+                                             "enrol-app": False, "marks": False}
 
 
 def test_the_backup_leaves_out_exactly_the_front_desk_directories_the_design_keeps_out():
@@ -3029,7 +3029,7 @@ def test_the_asker_page_is_hash_pinned():
                        text=True)
     assert r.returncode == 0, r.stderr
     html = open(os.path.join(ROOT, "stack", "public", "asker", "index.html"), encoding="utf-8").read()
-    assert html.count('integrity="sha256-') == 4 and "<script>" not in html and "style=" not in html
+    assert html.count('integrity="sha256-') == 5 and "<script>" not in html and "style=" not in html
     assert "http" not in html.replace("http-equiv", "")                          # no third-party anything
 
 

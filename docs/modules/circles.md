@@ -54,6 +54,8 @@ The app shows a recovery code once, when you set circles up. It is the way back 
 - **A scheduled job failed, is late or has never run:** each job has a line with its last success. A job that cannot start
   at all shows only by its age. Look at the scheduler (on an experimental instance: at cron's lines) and at the log,
   `data/circles-jobs.log` (there: `DATA_DIR/experimental/circles-jobs.log` and `circles-cron.log`).
+- **A calendar or an account is missing from the main instance's export** (on an experimental instance): docs/CHANNELS.md,
+  "The scheduled jobs", says what happens meanwhile, and how to accept one you removed on purpose.
 
 ## On an experimental instance
 

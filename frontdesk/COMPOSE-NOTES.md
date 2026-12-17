@@ -102,6 +102,9 @@ circles design §7.4 "Two signers". Nothing starts it through `docker-proxy`.
   `C/registry/names.json`).
 - Each run ends in `C/jobs/<job>.json` (`frontdesk/job_status.py`), which desk-core mounts read-only. desk-export and
   draft-check exit 4 when they sign nothing because something is missing: that is no success.
+- Each container carries the label `me.jagajaga.suslik.circles-job=<job>` beside compose's own project label. By the two,
+  and under the job's lock, the script finds and removes what a timed-out or killed run left: before the next start and
+  after each run. Nothing else is ever removed.
 - On an experimental instance (no scheduler, no Google token) cron starts `scripts/experimental.py desk-dirty`, `names`
   and `horizon` (docs/CHANNELS.md "The scheduled jobs"), and the last two are the one-off container `desk-inputs` of its
   settings fragment; the day signer runs there as a service of `experimental-circles`.

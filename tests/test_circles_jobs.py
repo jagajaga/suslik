@@ -3,7 +3,9 @@
 them on a main and on an experimental instance, what they start, and what shows when they stop. The crontab lines are
 run as cron runs them: /bin/sh, a short PATH, none of our settings in the environment. scripts/stack is a stand-in that
 writes down how it was called. Invented names and events only."""
+import ast
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -11,6 +13,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import time
 from pathlib import Path
 
@@ -19,7 +22,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "frontdesk"))
+import draftcheck as DC  # noqa: E402
 import job_status as JS  # noqa: E402
+from frontdesk_core_kit import Kit  # noqa: E402
+from test_frontdesk_core import ready_ask  # noqa: E402
 
 
 def load(name, path):
@@ -32,17 +38,53 @@ def load(name, path):
 exp = load("experimental_jobs", "scripts/experimental.py")
 DI = load("desk_inputs", "scripts/desk-inputs.py")
 
+# scripts/stack and docker: a container is a file in containers/, its labels and "running" one line each. `run` makes it and
+# removes it at its end, as `docker compose run --rm` does; a client that is killed leaves it, as the daemon would.
 STACK = r"""#!/bin/sh
 here="$(cd "$(dirname "$0")/.." && pwd)"
 echo "$*" >> "$here/calls"
 case "$1" in
   ps) [ -e "$here/down" ] || echo 0123abcd ;;
-  run) for a in "$@"; do
-         [ -x "$here/act/$a" ] && exec "$here/act/$a"
-       done ;;
+  run) id="$here/containers/c$$" was= act=
+       for a in "$@"; do
+         [ "$was" != --label ] || label="$a"
+         [ -n "$act" ] || [ ! -x "$here/act/$a" ] || act="$here/act/$a"
+         was="$a"
+       done
+       printf '%s\n' running "com.docker.compose.project=$COMPOSE_PROJECT_NAME" "$label" > "$id"
+       rc=0; [ -z "$act" ] || "$act" || rc=$?
+       [ -e "$here/keeps" ] || rm -f "$id"
+       exit "$rc" ;;
 esac
 exit 0
 """
+DOCKER = r"""#!/bin/sh
+here="@ROOT@"
+echo "$*" >> "$here/dockercalls"
+[ ! -e "$here/nodocker" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+verb="$1"; shift
+case "$verb" in
+  ps) all= want=
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -aq) all=1 ;; -q) ;;
+          --filter) case "$2" in label=*=*) want="$want ${2#label=}" ;; *) exit 64 ;; esac; shift ;;
+          *) exit 64 ;;
+        esac; shift
+      done
+      for c in "$here"/containers/*; do
+        [ -e "$c" ] || continue
+        [ -n "$all" ] || grep -qx running "$c" || continue
+        for l in $want; do grep -qxF -e "$l" "$c" || continue 2; done
+        basename "$c"
+      done ;;
+  rm) [ ! -e "$here/stuck" ] || exit 1
+      for c in "$@"; do case "$c" in -*) ;; *) rm "$here/containers/$c" || exit 1 ;; esac; done ;;
+  *) exit 64 ;;
+esac
+"""
+LABEL = "me.jagajaga.suslik.circles-job"
+PATH_LINE = "export PATH=/usr/local/bin:/usr/bin:/bin:$PATH\n"
 EXPERIMENTAL = {"COMPOSE_PROFILES": "experimental-circles", "MODULES": "suslik", "SUSLIK_CIRCLES_DIR": "/circles",
                 "STACK_LAYOUT": "hardened", "COMPOSE_PROJECT_NAME": "exp", "STACK_NET": "10.213.9",
                 "EXPERIMENTAL_OF_PROJECT": "main", "EXPERIMENTAL_GATEWAY_PORT": "18793",
@@ -63,6 +105,11 @@ class Box:
         (self.root / "scripts" / "stack").write_text(STACK)
         (self.root / "scripts" / "stack").chmod(0o755)
         (self.root / "act").mkdir()
+        (self.root / "containers").mkdir()
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "docker").write_text(DOCKER.replace("@ROOT@", str(self.root)))
+        (tmp / "bin" / "docker").chmod(0o755)
+        self.script(PATH_LINE, f'export PATH="{tmp / "bin"}":/usr/local/bin:/usr/bin:/bin\n')     # never the real one
         self.circles = self.data / "circles"
         (self.circles / "check-in").mkdir(parents=True)
         self.set({**EXPERIMENTAL, "DATA_DIR": str(self.data), "STATE_DIR": str(tmp / "exp" / "state"),
@@ -70,6 +117,22 @@ class Box:
                   "EXPERIMENTAL_OF_DATA_DIR": str(self.main / "data"),
                   "EXPERIMENTAL_OF_ASSISTANT_DIR": str(self.main / "home"),
                   "EXPERIMENTAL_OF_CALENDAR": str(self.main / "calendar-upcoming.jsonl"), **change})
+
+    def script(self, old: str, new: str) -> None:
+        p = self.root / "scripts" / "circles-jobs.sh"
+        text = p.read_text()
+        assert text.count(old) == 1, old
+        p.write_text(text.replace(old, new))
+
+    def container(self, name: str, job: str | None, project: str = "exp", running: bool = True) -> Path:
+        p = self.root / "containers" / name
+        p.write_text("\n".join([*(["running"] if running else []), f"com.docker.compose.project={project}",
+                                *([f"{LABEL}={job}"] if job else [])]) + "\n")
+        return p
+
+    @property
+    def containers(self) -> list:
+        return sorted(p.name for p in (self.root / "containers").iterdir())
 
     def set(self, values: dict) -> None:
         self.values = values
@@ -117,7 +180,16 @@ class Box:
 
     @property
     def runs(self) -> list:
-        return [c for c in self.calls if not c.startswith("ps ")]
+        """What was started, without its label: that names this very job, each time."""
+        out = []
+        for c in self.calls:
+            if c.startswith("ps "):
+                continue
+            job, what = re.search(rf" --label {re.escape(LABEL)}=(\S+) (.+)$", c).groups()
+            assert job == {"desk-inputs names": "registry-names", "desk-inputs calendar": "calendar-horizon",
+                           "desk-inputs calendar --accept": "calendar-horizon"}.get(what, what.split()[0]), c
+            out.append(c.replace(f"--label {LABEL}={job} ", ""))
+        return out
 
     def status(self, job: str) -> dict | None:
         p = self.circles / "jobs" / f"{job}.json"
@@ -168,9 +240,24 @@ def test_the_crontab_lines_start_only_circles_own_three_jobs(box):
                     RUN + "desk-inputs calendar"}
     box.marks()
     assert box.cron("desk-dirty") == 0 and box.runs == [RUN + "draft-check"]
-    for f in ("scripts/circles-jobs.sh",):
-        code = "\n".join(line for line in (ROOT / f).read_text().splitlines() if not line.lstrip().startswith("#"))
-        assert "contour" not in code and " label" not in code and "seal" not in code
+    code = "\n".join(x for x in (ROOT / "scripts" / "circles-jobs.sh").read_text().splitlines()
+                     if not x.lstrip().startswith("#"))
+    assert "contour" not in code and "seal" not in code
+    # nor from Python: what each line reaches starts this one script, and no other process, docker's least of all
+    started = []
+    for fn in ("circles_job", "main"):
+        tree = ast.parse(textwrap.dedent(inspect.getsource(getattr(exp, fn))))
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Call) and n.args and isinstance(n.args[0], ast.List):
+                started.append(ast.unparse(n.args[0]))
+        if fn == "main":                                # the branch the three lines take, and nothing else in it
+            (branch,) = [n for n in ast.walk(tree) if isinstance(n, ast.If) and ast.unparse(n.test) == "a.cmd in CRON"]
+            assert [ast.unparse(x) for x in branch.body] == ["return circles_job(cron_mode(a.cmd), a.dry_run)"]
+    assert started == ["[os.path.join(ROOT, 'scripts', 'circles-jobs.sh'), mode]"]
+    used = {n.func.id for n in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(exp.circles_job))))
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    assert used == {"settings_problems", "current_settings", "_real", "get", "_inside", "print", "live_call", "disk_problem",
+                    "int", "float", "open", "memory_problem", "mem_available", "mem_bytes", "runner"}
 
 
 def test_the_block_is_marked_and_each_line_stands_alone(box):
@@ -233,9 +320,10 @@ def test_a_run_that_fails_or_only_waits_is_no_success(box):
     assert got["failure"] == "exit 1"                                      # never a traceback's words
     assert box.status("desk-dirty")["rc"] == 0                             # the tick itself worked
     box.act("desk-export", "exit 0\n")
+    failed = got["failed_at"]
     box.cron("desk-dirty")
     got = box.status("desk-export")
-    assert box.state("desk-export") == "ok" and got["failure"] == "exit 1" and got["failed_at"] < got["ok_at"]
+    assert box.state("desk-export") == "ok" and got["failure"] == "exit 1" and got["failed_at"] == failed < got["ok_at"]
 
 
 def test_after_a_restore_the_readers_look_every_ten_minutes_or_when_something_was_signed(box):
@@ -252,6 +340,9 @@ def test_after_a_restore_the_readers_look_every_ten_minutes_or_when_something_wa
     assert set(box.runs) == both
     box.cron("desk-dirty")
     assert box.runs == [] and box.state("desk-dirty") == "ok"
+    (box.circles / "check-in" / "a.json").write_text("{}")                  # nor for a text: it could not be checked
+    box.cron("desk-dirty")
+    assert box.runs == []
     heads.write_text(json.dumps({"heads": {**json.loads(heads.read_text())["heads"], "release": "h2"}}))   # he signed
     box.cron("desk-dirty")
     assert set(box.runs) == both
@@ -334,7 +425,8 @@ def test_a_run_during_a_deploy_fails_alone_and_the_next_one_works(box):
 def test_a_job_that_runs_is_not_started_twice_and_holds_up_no_other(box):
     box.set_up()
     (box.circles / "check-in" / "a.json").write_text("{}")
-    box.act("desk-export", f"touch {box.root}/started; while [ ! -e {box.root}/go ]; do sleep 0.05; done\n")
+    box.act("desk-export", f"""[ ! -e {box.root}/started ] || exit 0           # a second one, which must not be
+touch {box.root}/started; while [ ! -e {box.root}/go ]; do sleep 0.05; done\n""")
     first = subprocess.Popen(["/bin/sh", "-c", box.lines()["desk-dirty"]], cwd="/", env={"PATH": "/usr/bin:/bin"})
     try:
         end = time.time() + 30
@@ -354,17 +446,163 @@ def test_a_job_that_runs_is_not_started_twice_and_holds_up_no_other(box):
 
 
 def test_a_job_past_its_time_limit_is_ended_and_counts_as_failed(box):
-    p = box.root / "scripts" / "circles-jobs.sh"
-    text = p.read_text()
-    assert text.count("RUN_S=900\n") == 1
-    p.write_text(text.replace("RUN_S=900\n", "RUN_S=0.3\n"))
+    box.script("RUN_S=900\n", "RUN_S=0.3\n")
     box.set_up()
     box.act("desk-export", "exec sleep 30\n")
     t0 = time.time()
     box.cron("desk-dirty")
     assert time.time() - t0 < 20
     got = box.status("desk-export")
-    assert got["rc"] == 124 and got["failure"] == "timed out" and box.state("desk-export") == "failed"
+    assert got["rc"] == 124 and box.state("desk-export") == "failed"
+    assert got["failure"] == "timed out; its container was stopped and removed" and box.containers == []
+    box.act("desk-export", "exit 0\n")
+    box.cron("desk-dirty")
+    assert box.state("desk-export") == "ok"
+
+
+# ── an owner's own text: desk-core and draft-check are the real ones ───────────────────────────────────────────────
+NEWER = 'if [ "$f" -nt "$out" ] || [ "$f" -ot "$out" ]; then'
+
+
+def checks_it(box) -> bool:
+    """One turn of the minute job: whether it started draft-check for a text."""
+    assert box.cron("desk-dirty") == 0
+    assert box.runs.count(RUN + "draft-check") == sum("draft-check" in r for r in box.runs) <= 1, box.runs
+    return RUN + "draft-check" in box.runs
+
+
+def own_texts(box) -> dict:
+    """What the script did at each step: an own text waits, is checked, is edited and is checked again."""
+    kit = Kit(box.data)
+    a = ready_ask(kit)
+    kit.draft_check_ready()
+    kit.draft_check()                                                  # its first look, which needs no text
+    seen = {"no text": checks_it(box)}
+    kit.ask_check(a, "Sorry, I am busy that day.")
+    seen["a text"] = checks_it(box)
+    kit.draft_check()
+    seen["its verdict, not collected yet"] = checks_it(box)
+    assert kit.check_state(a) == ("done", "proceed")
+    seen["collected"] = checks_it(box)
+    kit.clock.t += 60_000
+    kit.ask_check(a, "Sorry, that day does not work.")
+    seen["an edited text"] = checks_it(box)
+    kit.draft_check()
+    seen["the edited text's verdict"] = checks_it(box)
+    assert kit.check_state(a) == ("done", "proceed")
+    return seen
+
+
+WANT = {"no text": False, "a text": True, "its verdict, not collected yet": False, "collected": False,
+        "an edited text": True, "the edited text's verdict": False}
+
+
+def test_a_run_starts_for_each_own_text_and_only_while_it_has_no_verdict(box):
+    assert own_texts(box) == WANT
+
+
+@pytest.mark.parametrize("broken", [
+    'if [ ! -e "$out" ]; then',                      # an ask's second text starts nothing (the fault this replaced)
+    "if true; then",                                 # a run every minute until desk-core has collected the verdict
+], ids=["one verdict per ask", "a run every minute"])
+def test_the_rule_for_own_texts_can_fail(box, broken):
+    box.script(NEWER, broken)
+    assert own_texts(box) != WANT
+
+
+def test_a_run_starts_for_a_text_sent_while_the_last_run_was_writing(box, monkeypatch):
+    """The verdict's file is written after the second text's, yet answers the first: the script goes by the request a
+    verdict answers, not by which file was written last."""
+    kit, real = Kit(box.data), DC.verdict
+    a = ready_ask(kit)
+    kit.draft_check_ready()
+    kit.draft_check()
+    kit.ask_check(a, "Sorry, I am busy that day.")
+
+    def meanwhile(*args, **kw):
+        kit.ask_check(a, "Sorry, that day does not work.")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(DC, "verdict", meanwhile)
+    assert kit.draft_check()["checked"] == 1
+    monkeypatch.undo()
+    assert checks_it(box)
+    assert kit.draft_check()["checked"] == 1 and kit.check_state(a) == ("done", "proceed")
+
+
+# ── what a run leaves behind ───────────────────────────────────────────────────────────────────────────────────────
+JOB_OF = {"desk-dirty": ("desk-export", "desk-export"), "names": ("registry-names", "desk-inputs"),
+          "horizon": ("calendar-horizon", "desk-inputs")}
+
+
+@pytest.mark.parametrize("cmd", JOB_OF)
+def test_a_client_that_dies_at_once_leaves_no_container_and_is_a_failure(box, cmd):
+    """`docker compose run` is killed (out of memory, say) and the daemon lets its container go on."""
+    job, service = JOB_OF[cmd]
+    box.set_up()
+    box.act(service, 'kill -9 "$PPID"\n')
+    assert box.cron(cmd) != 0 and box.containers == []
+    got = box.status(job)
+    assert got["rc"] == 137 and got["ok_at"] is None and box.state(job) == "failed"
+    assert got["failure"] == "its start ended (exit 137) before its container, which was stopped and removed"
+    box.act(service, "exit 0\n")
+    assert box.cron(cmd) == 0 and box.state(job) == "ok" and box.containers == []
+
+
+def test_a_client_that_ends_well_while_its_container_runs_is_no_success(box):
+    box.set_up()
+    (box.root / "keeps").touch()
+    assert box.cron("desk-dirty") != 0 and box.containers == []
+    assert box.status("desk-export")["rc"] == 1 and box.state("desk-export") == "failed"
+
+
+@pytest.mark.parametrize("running", [True, False], ids=["it still runs", "it has stopped"])
+@pytest.mark.parametrize("cmd", JOB_OF)
+def test_a_leftover_is_gone_before_the_next_start_and_nothing_else_is_touched(box, cmd, running):
+    """From an earlier turn or from before a restart of the machine; also one that was made and never started."""
+    job, service = JOB_OF[cmd]
+    box.set_up()
+    box.container("left1", job, running=running)
+    box.container("left2", job, running=running)
+    others = [box.container("theirs", job, project="main").name, box.container("service", None).name,
+              box.container("other-job", next(j for j, _ in JOB_OF.values() if j != job)).name,
+              box.container("alike", job, project="exp2").name, box.container("alike-job", job + "-2").name]
+    box.act(service, f"ls {box.root}/containers > {box.root}/seen\n")
+    assert box.cron(cmd) == 0 and box.state(job) == "ok"
+    seen = set((box.root / "seen").read_text().split())
+    assert not seen & {"left1", "left2"} and seen > set(others) and box.containers == sorted(others)
+    assert f"removed a container of {job} that an earlier run left" in box.log()
+
+
+@pytest.mark.parametrize("why", ["it cannot be removed", "docker does not answer", "no project name"])
+def test_with_a_leftover_that_may_still_be_there_nothing_is_started(box, why):
+    box.set_up()
+    box.container("left", "desk-export")
+    if why == "it cannot be removed":
+        (box.root / "stuck").touch()
+        box.script("|| sleep 1", "|| sleep 0")
+    elif why == "docker does not answer":
+        (box.root / "nodocker").touch()
+    else:
+        box.script("\nmode=", "\nCOMPOSE_PROJECT_NAME=\nmode=")
+    for _ in range(3):                                                      # it never piles up
+        assert box.cron("desk-dirty") != 0 and box.containers == ["left"]
+        assert not any("desk-export" in r for r in box.runs)
+    assert box.state("desk-export") == "failed" and "nothing is started" in box.status("desk-export")["failure"]
+    if why == "no project name":
+        assert not (box.root / "dockercalls").exists()
+
+
+def test_only_containers_found_by_both_labels_are_ever_named_to_docker(box):
+    box.set_up()
+    box.container("left", "registry-names", running=False)
+    for cmd in JOB_OF:
+        assert box.cron(cmd) == 0
+    calls = (box.root / "dockercalls").read_text().splitlines()
+    for c in calls:
+        if c != "rm -f -v left":
+            assert re.fullmatch(rf"ps -a?q --filter label=com\.docker\.compose\.project=exp --filter label={re.escape(LABEL)}=\S+", c), c
+    assert calls.count("rm -f -v left") == 1
 
 
 def test_a_start_that_fails_shows_through_the_age_alone(box):
@@ -465,8 +703,10 @@ def test_only_the_container_reads_the_main_instance_and_only_through_read_only_m
                     type("L", (yaml.SafeLoader,), {"yaml_constructors": {**yaml.SafeLoader.yaml_constructors,
                          "!override": lambda ld, n: ld.construct_sequence(n)}}))["services"]["desk-inputs"]
     main = [v for v in svc["volumes"] if isinstance(v, dict)]
-    assert {v["source"] for v in main} == {"${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry", "${EXPERIMENTAL_OF_CALENDAR:-/dev/null}"}
-    assert {v["target"] for v in main} == {f"{DI.MAIN}/people-registry", f"{DI.MAIN}/calendar-upcoming.jsonl"}
+    assert {v["source"] for v in main} == {"${EXPERIMENTAL_OF_ASSISTANT_DIR:?}/people-registry", "${EXPERIMENTAL_OF_CALENDAR:-/dev/null}",
+                                            "${EXPERIMENTAL_OF_CALENDAR_SETTINGS:-/dev/null}"}
+    assert {v["target"] for v in main} == {f"{DI.MAIN}/people-registry", f"{DI.MAIN}/calendar-upcoming.jsonl",
+                                            f"{DI.MAIN}/calendar-settings.json"}
     assert all(v["type"] == "bind" and v["read_only"] is True and v["bind"] == {"create_host_path": False} for v in main)
     rest = [v for v in svc["volumes"] if isinstance(v, str)]
     assert not any("EXPERIMENTAL_OF" in v for v in rest)
@@ -537,16 +777,40 @@ def test_a_registry_that_is_gone_empty_or_moving_is_no_snapshot(tmp_path, monkey
 
 
 def test_the_calendar_copy_is_refused_when_the_main_export_stopped(tmp_path):
+    """What the copy lacks is tests/test_desk_inputs.py's."""
     main, circles = tmp_path / "main", tmp_path / "circles"
     main.mkdir()
     with pytest.raises(DI.Refused, match="cannot be read"):
         DI.calendar(str(main), str(circles), time.time())
     (main / "calendar-upcoming.jsonl").write_text("")
+    (main / "calendar-settings.json").write_text(json.dumps({
+        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "time_zones": {"personal": "UTC"}}))
     with pytest.raises(DI.Refused, match="4 h old"):
         DI.calendar(str(main), str(circles), time.time() + 4 * 3600 + 5)
     assert not circles.exists()
     DI.calendar(str(main), str(circles), time.time())
     assert json.loads((circles / "calendar" / "calendars.json").read_text())["calendars"] == []
+
+
+def test_the_list_of_accounts_is_mounted_from_beside_the_events(box):
+    """One setting names both files of the main instance's export; the script only builds the second one's name."""
+    box.act("desk-inputs", f'echo "$EXPERIMENTAL_OF_CALENDAR_SETTINGS" > {box.root}/second\n')
+    assert box.cron("horizon") == 0
+    assert (box.root / "second").read_text().strip() == str(box.main / "calendar-settings.json")
+    box.set({**box.values, "EXPERIMENTAL_OF_CALENDAR": ""})
+    assert box.cron("horizon") == 0 and (box.root / "second").read_text().strip() == ""    # /dev/null, which is refused
+
+
+def test_one_plain_command_accepts_a_calendar_removed_on_purpose(box):
+    run = lambda: subprocess.run([sys.executable, "scripts/experimental.py", "accept-calendars"], cwd=box.root,  # noqa: E731
+                                 env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+    r = run()
+    assert box.runs == [RUN + "desk-inputs calendar --accept"] and "calendar-horizon: ok" in r.stdout
+    assert box.cron("horizon") == 0 and box.runs == [RUN + "desk-inputs calendar"]             # cron's never accepts
+    (box.circles / "calendar").mkdir()
+    (box.circles / "calendar" / "incomplete.json").write_text('{"accounts": ["side"], "calendars": []}')
+    r = run()
+    assert r.returncode == 1 and "python3 scripts/experimental.py accept-calendars" in r.stdout
 
 
 def test_the_doctor_shows_the_jobs_where_the_front_desk_is_a_profile(box, monkeypatch, capsys):
