@@ -223,8 +223,7 @@ SLOT = "test_frontdesk_gate_slot.py"
 MUTANTS += [(what, file, text, repl, SLOT) for what, file, text, repl in [
     ("no second check at the slot", "gate.py", "                self._recheck(kind, item, ctx, now, v)",
      "                pass"),
-    ("the slot never comes", "gate.py", "    def tick(self) -> None:\n        self.release_due()\n",
-     "    def tick(self) -> None:\n"),
+    ("the slot never comes", "gate.py", "        self.release_due()\n        self.view() ", "        self.view() "),
     ("an answer shows before its slot let it go", "gate.py", "if delivered and deliver_at <= now and not held:",
      "if delivered and deliver_at <= now:"),
     ("the gate's own checks skipped at the slot", "gate.py",

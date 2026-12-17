@@ -615,7 +615,7 @@ MUTANTS = [
      """WHERE ask=? AND state='queued' AND payload=?", r["id"],\n                  d["payload"]) is None:""",
      """WHERE ask=?", r["id"]) is None:""", REVIEW, "undone_meanwhile"),
     ("an answer waits without a word", "core_routes.py",
-     """    waits = payload.get("waits") if d["state"] == "queued" else None""", "    waits = None", REVIEW,
+     """or payload.get("waits") or [])""", "or [])", REVIEW,
      "newest_change"),
     ("an answer waits for the wrong reader", "core_decide.py",
      "    return late if late and code == HEADS_MIN[0] else", "    return late if late else", REVIEW, "which_reader"),
