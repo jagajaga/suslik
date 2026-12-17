@@ -110,7 +110,8 @@ export function defaultResult(url) {
 //   moduleSwitchFails  every module switch ends failed
 //   connectorStale     approving a connector answers 409 stale
 //   connectorNoEpisodes an approved connector's source never gets an episode
-//   connectorSourceLate its source answers 404 (the registry has not listed it yet) for the first 150 ms after memory is switched on
+//   connectorSourceLate its source answers 404 (the registry has not listed it yet) to the first 3 requests; counted, not
+//                      timed: on a busy machine a deadline passes before the first request
 //   connectorSourceNever its source answers 404 for ever (the registry never lists it)
 //   telegramNoLink     the Telegram sign-in's QR code comes without its tg://login link
 // Scripted setup flow (contract 3), set on `state` by a test: `state.setupCode` (may be changed
@@ -384,7 +385,7 @@ ${mb().landingScript ? '<script>1</script>' : ''}
       if (!c) return send(res, 404, {error: 'unknown', code: 'unknown'});
       if (b.on === true) return send(res, 400, {error: 'signed', code: 'signed_required'});
       if (b.on === false) c.on = false;
-      if (typeof b.memory === 'boolean') { c.memory = b.memory; if (b.memory) c.memoryAt = Date.now(); }
+      if (typeof b.memory === 'boolean') c.memory = b.memory;
       return send(res, 200, moreConnectors().find((x) => x.id === more[1]));
     }
     if (path === '/api/v1/connect/telegram/login') {
@@ -487,7 +488,8 @@ ${mb().landingScript ? '<script>1</script>' : ''}
   function memorySources(req, res, path, body) {
     const m = path.match(/^\/api\/v1\/memory\/sources\/(cx-[a-z0-9-]+)(\/feed-now)?$/);
     const c = m && cx.connectors.get(m[1].slice(3));
-    if (!c || mb().connectorSourceNever || (mb().connectorSourceLate && Date.now() - (c.memoryAt ?? 0) < 150)) return send(res, 404, {error: 'unknown', code: 'unknown'});
+    if (c) c.asked = (c.asked ?? 0) + 1;
+    if (!c || mb().connectorSourceNever || (mb().connectorSourceLate && c.asked <= 3)) return send(res, 404, {error: 'unknown', code: 'unknown'});
     if (m[2]) {
       if (req.method !== 'POST' || !c.memory) return send(res, 409, {error: 'switched off', code: 'conflict'});
       if (!mb().connectorNoEpisodes) setTimeout(() => { c.episodes = 7; }, 60);
