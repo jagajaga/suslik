@@ -209,6 +209,8 @@ MUTANTS = [
      "test_a_preview_takes_no_reading_from_before_it"),
     ("a reading is refused when the gate's clock is ahead", "core_desk.py", "asked_at - AS.MAX_SKEW_MS", "asked_at", READ,
      "test_a_phone_whose_clock_runs_ahead_is_still_read"),
+    ("an ask the record has forgotten is read again", "llmproxy.py", "not now - self.ttl_ms <= signed_at <= now", "not signed_at <= now",
+     READ, "test_an_ask_older_than_the_record_is_refused_whoever_signed_it"),
     ("a peer's question counts as signed before the start", "llmproxy.py", 'sig["frame"]["at"] * 60_000', 'sig["frame"]["at"]',
      READ, AGAIN),
 ]

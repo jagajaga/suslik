@@ -1138,8 +1138,9 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   assertion, the owner's `preview` envelope or a peer's co-signed frame. It returns `{obj, sig, by}` (the parse). The
   proxy serves each signed ask once, one parse and two translations, and answers 409 `served` after that. What counts
   is the ask that was signed, never its text: two people may ask the same question, one person may ask it twice, and a
-  preview may be repeated under a new signature. Its record names an ask by `hex(H("suslik-served-ask-v1" ‖ 0x00 ‖
-  dCBOR([kind, …])))` over what was signed: `["assertion", cred_sha256, gate_nonce, ts, ask_sha256]`, `["preview", key,
+  preview may be repeated under a new signature. An ask of any kind signed longer ago than the ask TTL, or more than 5
+  minutes ahead, is refused, so the record may forget it then. Its record names an ask by
+  `hex(H("suslik-served-ask-v1" ‖ 0x00 ‖ dCBOR([kind, …])))` over what was signed: `["assertion", cred_sha256, gate_nonce, ts, ask_sha256]`, `["preview", key,
   id, ask_sha256]` (the envelope's `key` and `id`), or `["peer", hex(H(co-signed input))]` (§10). Never over signature
   bytes, since one message can have a second valid signature.
 - **The keyring → desk-export** (phase 5) runs on a Unix socket, `DATA_DIR/circles/keyring-sock/desk-export/kr.sock`,

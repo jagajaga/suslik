@@ -21,10 +21,10 @@ import reader as RD
 from core_desk import DAY_MS, Desk, NoReading
 from frontdesk_core_kit import HOST, NOW, Kit, _write_key
 from test_circles_open_list import front  # noqa: F401  (the fixture)
-from test_frontdesk_core_peers import GROUP, Peer, PeerCtx, bind
+from test_frontdesk_core_peers import GROUP, PEER_ASKER, Peer, PeerCtx, bind
 from test_frontdesk_llm import GOOD
 
-MIN = 60_000
+MIN, TTL = 60_000, 7 * DAY_MS
 TRIES = [0, 1, 6, 21, 81, 141, 201]                     # minutes after it came
 
 
@@ -164,6 +164,29 @@ def test_the_same_words_asked_again_are_read_again_and_an_older_reading_is_refus
     kit.desk.llm = kit.client
     kit.clock.t += 2 * MIN
     assert kit.desk.read_again() and kit.desk.read_open(third)["parse"]["obj"]["at"] == kit.clock()
+
+
+@pytest.mark.parametrize("age,taken", [(TTL, True), (TTL + 1, False),
+                                       (-AS.MAX_SKEW_MS, True), (-AS.MAX_SKEW_MS - 1, False)])
+@pytest.mark.parametrize("kind", ["peer", "preview"])
+def test_an_ask_older_than_the_record_is_refused_whoever_signed_it(kit, kind, age, taken):
+    """The record forgets an ask once its signature is too old: were it still taken then, it would be read twice."""
+    at = (NOW // MIN + 1) * MIN                     # a frame's time is in whole minutes, and not before the proxy began
+    ask = {"text": "Is Alex free on the 21st?", "owner_only": False, "lang": "en", "tz": "UTC"}
+    if kind == "peer":
+        peer = Peer()
+        sig = {"kind": "peer", "asker": PEER_ASKER, "frame": peer.frame(bind(kit, peer), at=at // MIN), "group": GROUP,
+               "root_pub": peer.pub}
+    else:
+        kit.clock.t = at
+        sig = {"kind": "preview", "signed": kit.text_signed("preview", P.ask_sha256(ask))}
+    kit.clock.t = at + age
+    if taken:
+        assert kit.proxy.parse({"text_obj": ask, "signature": sig})["obj"]["parse"] == GOOD
+    else:
+        with pytest.raises(LP.Refused, match="old"):
+            kit.proxy.parse({"text_obj": ask, "signature": sig})
+    assert kit.provider.calls == taken
 
 
 @pytest.mark.parametrize("early,taken", [(AS.MAX_SKEW_MS, True), (AS.MAX_SKEW_MS + 1, False)])

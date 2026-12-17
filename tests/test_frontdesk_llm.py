@@ -185,10 +185,14 @@ def test_output_that_fails_the_schema_is_this_asks_one_answer(world):
 
 
 def twin(sig_b64u: str) -> str:
-    """The other valid ECDSA signature of the same message: (r, n - s)."""
+    """The other valid ECDSA signature of the same message: (r, n - s), in the form it came in (DER from a passkey,
+    r || s from the owner's phone)."""
     from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
     n = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
-    r, s = decode_dss_signature(P.unb64u(sig_b64u))
+    raw = P.unb64u(sig_b64u)
+    if len(raw) == 64:
+        return P.b64u(raw[:32] + (n - int.from_bytes(raw[32:], "big")).to_bytes(32, "big"))
+    r, s = decode_dss_signature(raw)
     return P.b64u(encode_dss_signature(r, n - s))
 
 

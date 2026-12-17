@@ -277,10 +277,10 @@ class Proxy:
                     st.positions["approvers"] or not P.verify_leaf(env, leaf, item.get("index"), item.get("path"),
                                                                    s.get("sig", ""), signer.pub):
                 raise Refused("signature")
-            if not now - self.ttl_ms <= env["ts"] <= now + AS.MAX_SKEW_MS:
-                raise Refused("old")
             signed_at = env["ts"]
             name = served_name("preview", env["key"], env["id"], h)
+        if not now - self.ttl_ms <= signed_at <= now + AS.MAX_SKEW_MS:      # older than what the record still names
+            raise Refused("old")
         if signed_at < self.floor:          # signed before this record began: it may have been served already
             raise Refused("before_start")
         owner_lang = "en"
@@ -354,8 +354,8 @@ class Proxy:
             pass                                # it answered, and not with a parse: that is this ask's one answer
         translations = []
         if ask["lang"] != owner_lang:
-            for name in ("translate_a", "translate_b"):
-                sysp = self.prompts[name] + "\n\n" + preamble(today, ask, owner_lang, target=owner_lang)
+            for which in ("translate_a", "translate_b"):
+                sysp = self.prompts[which] + "\n\n" + preamble(today, ask, owner_lang, target=owner_lang)
                 try:
                     t = _text(self.provider(request_body(sysp, ask["text"], None, TRANSLATE_MAX_TOKENS)))
                 except (Refused, ValueError, *NO_ANSWER):
