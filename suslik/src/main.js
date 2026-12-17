@@ -84,7 +84,7 @@ const newThread = new NewThread({ store, bridge, folders, namer, config, log });
 const memoryGate = new MemoryGate({ store, config, log });
 // Circles (src/contours.js) and the task profiles of the owner's own agent (src/task-profiles.js), shared by the app's
 // routes and the bot listener's claims.
-const contours = new Contours({ dir: config.circles.dir, graphTools: config.graphTools?.url, bearerFile: config.circles.bearerFile, log });
+const contours = new Contours({ dir: config.circles.dir, graphTools: config.graphTools?.url, bearerFile: config.circles.bearerFile, keyring: config.circles.keyring, log });
 const taskProfiles = new TaskProfiles({ contours, store, enabled: config.taskProfiles, log });
 const circlesBearer = () => { try { return config.circles.bearerFile ? fs.readFileSync(config.circles.bearerFile, 'utf8').trim() : ''; } catch { return ''; } };
 const authelia = config.authelia.url ? new AutheliaClient({ url: config.authelia.url, host: config.authelia.host }) : null;

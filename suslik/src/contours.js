@@ -77,10 +77,15 @@ export const WORDS = {
 const FLAG_HELP = {
   never_out: 'Nothing with this contour ever leaves, whatever you allow later.',
   quotable_ok: 'Facts with this contour may be marked to be quoted word for word, once you allow it.',
-  separate_storage: 'Kept encrypted under a key of its own. Only what you allow can open it: your assistant while it reads mail, for example, cannot.',
+  // what the keyring does today and no more: the vault's notes are not covered (docs/CIRCLES.md D14); in English and
+  // Russian in frontdesk/core_words.json too (contour.lockedAwayHelp)
+  separate_storage: 'Its facts and conversations are kept encrypted under a key of their own, and only what you allow can open them: your assistant while it reads mail, for example, cannot. Your notes are not covered: they stay readable in your vault, on your devices and to your assistant.',
 };
 
-/** The owner's flags on a contour, in the order the apps show them. separate_storage is phase 5 (docs/CIRCLES.md §11). */
+const NO_KEYRING = 'Nothing can be locked away yet: this server does not run the keyring, which keeps the keys.';
+
+/** The owner's flags on a contour, in the order the apps show them. separate_storage is phase 5 (docs/CIRCLES.md §11) and
+ *  offered only where the keyring is on (SUSLIK_KEYRING=on): without it nothing is locked away. */
 export const FLAGS = ['never_out', 'quotable_ok', 'separate_storage'];
 
 const REFUSED = {
@@ -130,11 +135,13 @@ export class Contours {
   /**
    * @param dir        the circles directory (SUSLIK_CIRCLES_DIR); empty: circles off (every route 404)
    * @param graphTools graph-tools's base URL; bearerFile: the bearer its /circles routes take
+   * @param keyring    this instance runs the keyring (SUSLIK_KEYRING=on): a contour can be locked away
    */
-  constructor ({ dir, graphTools = '', bearerFile = '', fetchImpl = globalThis.fetch, log = () => {}, now = nowS }) {
+  constructor ({ dir, graphTools = '', bearerFile = '', keyring = false, fetchImpl = globalThis.fetch, log = () => {}, now = nowS }) {
     this.dir = dir || '';
     this.url = String(graphTools || '').replace(/\/+$/, '');
     this.bearerFile = bearerFile;
+    this.keyring = keyring === true;
     this.fetch = fetchImpl;
     this.log = log;
     this.now = now;
@@ -339,6 +346,15 @@ export class Contours {
     };
   }
 
+  /** Whether the apps show a flag's switch on this contour: without the keyring, only where it is already on (an
+   *  earlier version offered it everywhere), so that he can turn it off. */
+  offered (id, c) { return id !== 'separate_storage' || this.keyring || !!c[id]; }
+
+  help (id) { return id === 'separate_storage' && !this.keyring ? NO_KEYRING : FLAG_HELP[id]; }
+
+  /** Locking away is refused without the keyring: it would promise what nothing here does. */
+  mayLock (on) { if (on && !this.keyring) throw new ContoursError(400, NO_KEYRING); }
+
   contourView (c, n = null) {
     const items = n?.items || 0;
     const share = (k) => (items ? Math.round((n[k] / items) * 100) / 100 : 0);
@@ -346,7 +362,7 @@ export class Contours {
       id: c.id, name: c.name, description: c.description, version: c.version,
       items, queue: n?.queue || 0, shares: { floor: share('floor'), model: share('model'), owner: share('owner') },
       line: `${plural(items, 'item', 'items')} · ${num(n?.queue || 0)} to check`,
-      flags: FLAGS.map((id) => ({ id, label: WORDS[id], on: !!c[id], help: FLAG_HELP[id] })),
+      flags: FLAGS.filter((id) => this.offered(id, c)).map((id) => ({ id, label: WORDS[id], on: !!c[id], help: this.help(id) })),
       badges: FLAGS.filter((id) => c[id]).map((id) => WORDS[id]),
     };
   }
@@ -393,6 +409,7 @@ export class Contours {
     const list = Array.isArray(body?.contours) ? body.contours : null;
     if (!list || !list.length) throw new ContoursError(400, 'contours must be a list');
     const add = list.map((c) => this.input(c));
+    this.mayLock(add.some((c) => c.separate_storage));
     const live = this.live();
     if (live.length + add.length > MAX_CONTOURS) throw new ContoursError(400, `At most ${MAX_CONTOURS} contours`);
     this.uniqueNames([...live.map((c) => c.name), ...add.map((c) => c.name)]);
@@ -423,6 +440,7 @@ export class Contours {
     for (const f of FLAGS) {
       if (body[f] !== undefined) {
         if (typeof body[f] !== 'boolean') throw new ContoursError(400, `${f} must be true or false`);
+        if (f === 'separate_storage') this.mayLock(body[f] && !c[f]);
         set[f] = body[f] ? 1 : 0;
       }
     }

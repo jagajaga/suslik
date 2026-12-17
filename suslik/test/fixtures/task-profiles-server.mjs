@@ -10,7 +10,7 @@ import { Contours } from '../../src/contours.js';
 import { TaskProfiles, TaskProfilesError } from '../../src/task-profiles.js';
 
 const [dir, spec, bearer] = process.argv.slice(2);
-const contours = new Contours({ dir });
+const contours = new Contours({ dir, keyring: true });
 await contours.create({ contours: JSON.parse(fs.readFileSync(spec, 'utf8')) }, 'test');
 // one source, its floor confirmed (empty: the labels alone decide), as the owner does in Memory ▸ Contours
 fs.mkdirSync(`${dir}/labels`, { recursive: true });

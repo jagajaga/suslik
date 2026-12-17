@@ -627,6 +627,18 @@ def test_every_answer_carries_the_words_the_apps_read(kit):
     assert keys <= base(out["words"])
 
 
+def test_locked_away_says_in_both_languages_that_notes_are_not_covered():
+    """The words of the switch (suslik/src/contours.js offers it with the same English help): the keyring covers facts and
+    conversations, and the vault's notes stay readable."""
+    import core_routes as R
+    src = open(os.path.join(os.path.dirname(__file__), "..", "suslik", "src", "contours.js"), encoding="utf-8").read()
+    en, ru = R.words("en"), R.words("ru")
+    assert f"separate_storage: '{en['contour.lockedAway']}'" in src
+    assert f"separate_storage: '{en['contour.lockedAwayHelp']}'" in src
+    assert "Your notes are not covered" in en["contour.lockedAwayHelp"]
+    assert "Заметки сюда не входят" in ru["contour.lockedAwayHelp"]
+
+
 @pytest.mark.parametrize("where, counted", [("core_words.json", 12), ("vectors/words.json", 2)])
 def test_counted_words_carry_every_plural_form_of_their_language(where, counted):
     """In every words file the apps or the page read (the server's and the apps' own), a word with a count has no bare

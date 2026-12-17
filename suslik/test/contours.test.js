@@ -60,12 +60,12 @@ function fakeTools (state = {}) {
 
 function make (opts = {}, tools = fakeTools()) {
   const dir = opts.dir || circlesDir(opts);
-  const c = new Contours({ dir, graphTools: 'http://graph-tools:8000', bearerFile: path.join(dir, 'bearer'), fetchImpl: tools.fetchImpl });
+  const c = new Contours({ dir, graphTools: 'http://graph-tools:8000', bearerFile: path.join(dir, 'bearer'), keyring: opts.keyring, fetchImpl: tools.fetchImpl });
   return { c, dir, tools, defs: () => JSON.parse(fs.readFileSync(path.join(dir, 'defs', 'defs.json'), 'utf8')) };
 }
 
-async function seeded (tools = fakeTools()) {
-  const t = make({}, tools);
+async function seeded (tools = fakeTools(), opts = {}) {
+  const t = make(opts, tools);
   await t.c.create({ contours: [
     { name: 'Hobbies', description: 'Pastimes and sport.', quotable_ok: true },
     { name: 'Errands', description: 'Chores and shopping.' },
@@ -162,13 +162,14 @@ test('split deletes the parent without a merge target, keeps never_out, never in
 });
 
 test('separate_storage (phase 5): set by the owner, published, kept by a merge with either and by a split', async () => {
-  const t = await seeded();
+  const t = await seeded(fakeTools(), { keyring: true });
   assert.equal(t.defs().contours.every((c) => c.separate_storage === false), true);
   await t.c.patch(t.k.id, { version: 1, separate_storage: true }, 'x');
   assert.equal(t.defs().contours.find((c) => c.id === t.k.id).separate_storage, true);
   const view = t.c.contourView(t.c.contour(t.k.id));
   assert.deepEqual(view.flags.map((f) => f.id), ['never_out', 'quotable_ok', 'separate_storage']);
   assert.ok(view.flags.every((f) => f.label && f.help));
+  assert.match(view.flags[2].help, /Your notes are not covered/, 'the switch promises no more than it does');
   assert.ok(view.badges.includes(WORDS.separate_storage));
   await assert.rejects(t.c.patch(t.k.id, { version: 1, separate_storage: 'yes' }, 'x'), /true or false/);
   // a merge into a contour that was not kept apart keeps the merged one apart
@@ -178,6 +179,35 @@ test('separate_storage (phase 5): set by the owner, published, kept by a merge w
   assert.ok(t.defs().contours.filter((c) => c.origin === 'split').every((c) => c.separate_storage));
   await t.c.create({ contours: [{ name: 'Bank', separate_storage: true }] }, 'x');
   assert.equal(t.defs().contours.at(-1).separate_storage, true);
+});
+
+test('without the keyring no contour can be locked away, and the switch is not shown', async () => {
+  const t = await seeded();
+  const p = await t.c.page();
+  for (const c of p.contours) assert.deepEqual(c.flags.map((f) => f.id), ['never_out', 'quotable_ok']);
+  await assert.rejects(t.c.patch(t.k.id, { version: 1, separate_storage: true }, 'x'), /does not run the keyring/);
+  await assert.rejects(t.c.create({ contours: [{ name: 'Bank', separate_storage: true }] }, 'x'), /does not run the keyring/);
+  assert.ok(t.defs().contours.every((c) => !c.separate_storage) && t.c.live().length === 3);
+  await t.c.patch(t.k.id, { version: 1, separate_storage: false, never_out: false }, 'x');   // an app may send it off
+});
+
+test('a contour locked away before the keyring was off shows its switch, and can only be turned off', async () => {
+  const on = await seeded(fakeTools(), { keyring: true });
+  await on.c.patch(on.k.id, { version: 1, separate_storage: true }, 'x');
+  const t = make({ dir: on.dir });
+  const flag = (id) => t.c.contourView(t.c.contour(id)).flags.find((f) => f.id === 'separate_storage');
+  assert.equal(flag(on.k.id).on, true);
+  assert.match(flag(on.k.id).help, /does not run the keyring/, 'nothing says it is encrypted');
+  assert.equal(flag(on.e.id), undefined);
+  await t.c.patch(on.k.id, { version: 1, separate_storage: true, rank: 5 }, 'x');            // as it is: not a new promise
+  await t.c.patch(on.k.id, { version: 1, separate_storage: false }, 'x');
+  assert.equal(flag(on.k.id), undefined);
+  await assert.rejects(t.c.patch(on.k.id, { version: 1, separate_storage: true }, 'x'), /does not run the keyring/);
+});
+
+test('the instance says whether it runs the keyring (SUSLIK_KEYRING=on)', () => {
+  assert.equal(loadConfig({ SUSLIK_KEYRING: 'on' }).circles.keyring, true);
+  for (const v of [undefined, '', 'off', '1']) assert.equal(loadConfig(v === undefined ? {} : { SUSLIK_KEYRING: v }).circles.keyring, false);
 });
 
 test('a store made before phase 5 gains the separate_storage column', async () => {
@@ -191,7 +221,7 @@ test('a store made before phase 5 gains the separate_storage column', async () =
     deleted_at INTEGER, merged_into TEXT)`);
   old.prepare("INSERT INTO contour VALUES ('ct_aaaaaaaa', 'Old', '', 0, 0, 0, 1, 1, 'add', 1, 1, NULL, NULL)").run();
   old.close();
-  const t = make({ dir });
+  const t = make({ dir, keyring: true });
   t.c.publish();
   assert.equal(t.defs().contours[0].separate_storage, false);
   await t.c.patch('ct_aaaaaaaa', { version: 1, separate_storage: true }, 'x');
