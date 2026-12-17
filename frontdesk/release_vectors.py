@@ -266,22 +266,6 @@ def sender_vectors() -> dict:
             cases.append((f"asks.decide1: a Remember {name}", item(dec), {}, NOW))
         no = R.render_refusal("en", {}, "Alex", "en")
         cases.append(("the polite no", item(w.decision("ak_1", ask_sha, to, "refusal", no[0], no[1])), {}, NOW))
-        auto = {"type": "auto", "ask": "ak_1", "rows": rows, "manifest": manifest, "flag": flag, "parse": parse,
-                "slot_at": NOW, "switches": [r.hash for r in w.state().records["release"] if r.op == "auto_switch.set"]}
-        cases.append(("phase 3: an automatic answer", auto, {"receipts": {PERSON: 1}}, NOW))
-        cases.append(("phase 3: never the first answered ask", auto, {}, NOW))
-        cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {"receipts": {PERSON: 1}}, NOW))
-        cases.append(("phase 3: a range the day signer did not clear for automatic answers",
-                      {**auto, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {"receipts": {PERSON: 1}},
-                      NOW))
-        cases.append(("phase 3: an ask from an unconfirmed device", {**auto, "ask": "ak_u"},
-                      {"receipts": {PERSON: 1}}, NOW))
-        today = [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"}, "slot": None,
-                  "topic": None}]
-        cases.append(("phase 3: a part about today (the manifest's from)", {**auto, "parse": w.parse(ask_sha, today)},
-                      {"receipts": {PERSON: 1}}, NOW))
-        cases.append(("past not_after: the day signer's home-zone midnight has passed", auto,
-                      {"receipts": {PERSON: 1}}, NOW + 3 * HOUR))
         heads = {"day-signer": w.head("day-signer"), "desk-export": w.head("desk-export")}
         st = w.state()
         records = []
@@ -291,6 +275,42 @@ def sender_vectors() -> dict:
         asks = {a: {"asker": ASKER, "ask": ASK, "received_at": NOW - 2 * HOUR, "cred": c}
                 for a, c in (("ak_1", "cd" * 32), ("ak_2", "cd" * 32), ("ak_r", "ef" * 32), ("ak_u", "99" * 32))}
         state = S.SenderState(rel=S.release_state(st), heads=heads, channel="link", asks=asks)
+        named = {"asker": ASKER, "cred_sha256": "cd" * 32, "ask_lang": ASK["lang"], "ask_tz": ASK["tz"]}
+        auto = {"type": "auto", "ask": "ak_1", "rows": rows, "manifest": manifest, "flag": flag,
+                "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **named), "slot_at": NOW,
+                "switches": [r.hash for r in w.state().records["release"] if r.op == "auto_switch.set"],
+                "approved": w.approved(to)}
+        auto_body = S.auto_body(auto, state.rel, PERSON, auto["parse"]["obj"], ASK["lang"], ASK["tz"],
+                                S._head(state, "day-signer"), S._head(state, "desk-export"), S.Ledger(), NOW)[0]
+
+        def bind(body=auto_body, **over):
+            b, c = w.bind({"v": 1, "k": "auto", "ask": "ak_1", "ask_sha256": ask_sha, "to": to,
+                           "body_sha256": CN.body_sha256(body), "at": NOW - HOUR, **over})
+            return {"bind": b, "cosig": c}
+
+        auto.update(bind())
+        cases.append(("phase 3: an automatic answer", auto, {}, NOW))
+        cases.append(("phase 3: no answer the owner approved to this person", {**auto, "approved": None}, {}, NOW))
+        cases.append(("phase 3: an approved answer to another person",
+                      {**auto, "approved": w.approved({**to, "person": "pe_eve"})}, {}, NOW))
+        cases.append(("phase 3: an approved polite no", {**auto, "approved": w.approved(to, "refusal")}, {}, NOW))
+        cases.append(("phase 3: no co-signature of the day signer", {**auto, "cosig": None}, {}, NOW))
+        cases.append(("phase 3: a bind over another body", {**auto, **bind("Not this answer.")}, {}, NOW))
+        cases.append(("phase 3: a bind made before the ask arrived", {**auto, **bind(at=NOW - 3 * HOUR)}, {}, NOW))
+        cases.append(("phase 3: a parse naming another asker",
+                      {**auto, "parse": w.parse(ask_sha, parse["obj"]["parse"]["asks"], **{**named, "asker": "as_other"})}, {}, NOW))
+        cases.append(("phase 3: no verified switch named", {**auto, "switches": []}, {}, NOW))
+        cases.append(("phase 3: a range the day signer did not clear for automatic answers",
+                      {**auto, "flag": w.flags(PERSON, TODAY, "2027-03-11", auto=False)}, {},
+                      NOW))
+        cases.append(("phase 3: an ask from an unconfirmed device", {**auto, "ask": "ak_u"},
+                      {}, NOW))
+        today = [{"intent": "availability", "range": {"from": TODAY, "to": "2027-01-12"}, "slot": None,
+                  "topic": None}]
+        cases.append(("phase 3: a part about today (the manifest's from)",
+                      {**auto, "parse": w.parse(ask_sha, today, **named)}, {}, NOW))
+        cases.append(("past not_after: the day signer's home-zone midnight has passed", auto,
+                      {}, NOW + 3 * HOUR))
         out = []
         first = S.Ledger()
         for name, it, ledger, now in cases:
