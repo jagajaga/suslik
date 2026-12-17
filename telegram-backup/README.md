@@ -116,8 +116,8 @@ application named by `TG_API_ID` and `TG_API_HASH` (docs/modules/telegram.md).
 2040, and Telegram ends such sessions when they run from a server.
 
 It builds `tools/getmedia`, `tools/getcontacts`, `tools/getchatmembers` and `tools/tdl` with the
-pinned Go (local `go`, else the golang image). The Go pin is at the top of `build.sh`. Building twice gives the same bytes (`make go` checks it,
-with `tools/release-build.sh`).
+pinned Go (local `go`, else the golang image). The Go pin is at the top of `build.sh`. Building twice gives the same bytes (`make go-proof` checks it,
+with `tools/release-build.sh`, nightly and for every release).
 
 A release ships the four Go programs prebuilt for linux/amd64 and linux/arm64 (`<tool>-linux-<arch>`,
 `tools/release-build.sh`, listed in `SHA256SUMS`): compiling them holds about 3 GB of memory, more than

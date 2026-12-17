@@ -9,7 +9,8 @@
 #   scripts/dev test-clean [V]  the same tests on the committed public tree in a clean
 #                               python:V container (3.11 and 3.12 when V is not given)
 #   scripts/dev compose         `docker compose config` for each profile, pair and all-but-one (COMPOSE_ALL=1: every combination)
-#   scripts/dev go              the Go tools: modules verify, and an offline build is reproducible
+#   scripts/dev go              the Go tools: modules verify, vet, tests, one build for amd64
+#   scripts/dev go-proof        the Go tools for both architectures, built twice offline: the same bytes
 #   scripts/dev e2e [full]      the from-scratch install test (scripts/e2e-install-test.sh)
 #   scripts/dev export DEST     the public tree as a fresh repository (scripts/publish-export.sh)
 #   scripts/dev gitleaks        print the path of the pinned gitleaks (fetched once when not on PATH)
@@ -54,6 +55,9 @@ LOCKS=("requirements-dev.in:$PY311_IMAGE" "graph-tools/requirements.in:$PY312_IM
        "embedder/requirements.in:$PY312_IMAGE" "stack/scheduler/requirements.in:$PY312_IMAGE"
        "stack/gateway/requirements.in:$PY311_IMAGE")
 
+# In CI (GITHUB_RUN_ID set) every container below runs in the runners' slice on the CI box, ghr-jobs.slice, with a cap
+# on its cores: in Docker's default place (system.slice) it was outside every limit of the runners, and the go tools'
+# build alone kept 55 threads runnable on the box's 20 cores (14 Dec). docs/DEVELOPMENT.md, "Runners".
 PYTHON="${PYTHON:-python3}"
 if docker compose version >/dev/null 2>&1; then COMPOSE=(docker compose); else COMPOSE=(docker-compose); fi
 step() { printf '\n== %s ==\n' "$*"; }
@@ -82,7 +86,7 @@ cmd_lint() {
   if command -v shellcheck >/dev/null 2>&1 && [ "${DEV_TOOLS:-}" != docker ]; then
     shellcheck -S warning "${files[@]}"
   else
-    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -v "$ROOT:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" shellcheck -S warning "${files[@]}"
+    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} --rm -v "$ROOT:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" shellcheck -S warning "${files[@]}"
   fi
   echo "shellcheck: ${#files[@]} files clean"
   if [ -d .github/workflows ]; then
@@ -90,7 +94,7 @@ cmd_lint() {
     if command -v actionlint >/dev/null 2>&1 && [ "${DEV_TOOLS:-}" != docker ]; then
       actionlint
     else
-      docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -v "$ROOT:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
+      docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} --rm -v "$ROOT:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
     fi
     echo "actionlint: $(find .github/workflows -name '*.yml' | wc -l) workflows clean"
     step "workflows: no fork's pull request reaches a self-hosted runner (scripts/check_workflows.py)"
@@ -98,12 +102,20 @@ cmd_lint() {
   fi
 }
 
+# node --test FILES, judged by scripts/ci-quarantine.py: in CI a test in tests/quarantine.yml that fails does not fail
+# the run, and with SUSLIK_TEST_RETRIES (CI's full tier) a failed test file runs again and a test that passes then is
+# named flaky. On a laptop it is node --test, nothing more. Stdlib python: no virtualenv needed.
+node_test() {
+  local files; files="$(dirname "${PWD#"$ROOT"}/${*: -1}")"
+  "$PYTHON" "$ROOT/scripts/ci-quarantine.py" node --title "node --test ${files#/}" -- "$@"
+}
+
 cmd_test() {
   step "unit tests ($("$PYTHON" -V 2>&1); live tests are deselected by pytest.ini)"
   "$PYTHON" -m pytest -q -p no:cacheprovider "$@"
   if command -v node >/dev/null 2>&1; then
     step "node tests"
-    node --test tests/*.test.mjs
+    node_test tests/*.test.mjs
   fi
 }
 
@@ -119,7 +131,7 @@ cmd_test_clean() {
   docker network create "$net" >/dev/null
   # shellcheck disable=SC2064  # expand now: the names are local to this function
   trap "docker rm -f -v $net-memgraph >/dev/null 2>&1; docker network rm $net >/dev/null 2>&1; rm -f $tree" EXIT
-  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} -d --name "$net-memgraph" --network "$net" --network-alias memgraph \
+  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} -d --name "$net-memgraph" --network "$net" --network-alias memgraph \
     -e MEMGRAPH_USER=pgtest -e MEMGRAPH_PASSWORD=pgtestpassword \
     "$(python3 scripts/pins.py image memgraph)" --telemetry-enabled=false --storage-properties-on-edges=true >/dev/null
   for _ in $(seq 1 60); do
@@ -129,7 +141,7 @@ cmd_test_clean() {
   for v in "${versions[@]}"; do
     case "$v" in 3.11) image="$PY311_IMAGE" ;; 3.12) image="$PY312_IMAGE" ;; *) echo "dev: no pinned image for python $v" >&2; exit 2 ;; esac
     step "unit tests on the public tree, clean python $v, no instance settings"
-    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -i --network "$net" -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 4} --rm -i --network "$net" -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
       -e PEOPLE_GRAPH_TEST_BOLT=bolt://memgraph:7687 -e PEOPLE_GRAPH_TEST_PASSWORD=pgtestpassword "$image" sh -ec '
       apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends git >/dev/null 2>&1
       useradd -m dev && mkdir /src && tar -x -C /src && chown -R dev /src && cd /src
@@ -166,7 +178,7 @@ cmd_guard() {
 
 cmd_setup_e2e() {
   case "${1:-}" in
-    unit) step "setup-e2e: unit tests"; node --test "tests/setup-e2e/unit/*.test.mjs" ;;
+    unit) step "setup-e2e: unit tests"; node_test tests/setup-e2e/unit/*.test.mjs ;;
     dry) step "setup-e2e: dry run against the fakes"; node tests/setup-e2e/bin/run.mjs --scenarios cloud,linux,cloud-failure,linux-key-refused --source ref --dry --summary "${TMPDIR:-/tmp}/setup-e2e-dry-summary.json" ;;
     run) shift; node tests/setup-e2e/bin/run.mjs "$@" ;;
     *) echo "dev: setup-e2e unit|dry|run [args]" >&2; exit 2 ;;
@@ -178,9 +190,10 @@ cmd_suslik() {
   case "$part" in gateway|meetings|all) ;; *) echo "dev: suslik [gateway|meetings]" >&2; exit 2 ;; esac
   if [ "$part" != meetings ]; then
     step "suslik gateway: feature registry (every route mapped, every deferral's issue open), npm ci, node tests"
-    # issues reads the app repositories' open issues from GitHub (GITHUB_TOKEN or GH_TOKEN when set)
+    # issues reads the app repositories' open issues from GitHub (GITHUB_TOKEN or GH_TOKEN when set); the node tests
+    # run with package.json's own test arguments, judged (node_test; tests/test_ci_quarantine.py keeps them the same)
     (cd suslik && "$PYTHON" scripts/features.py lint --server . && "$PYTHON" scripts/features.py issues \
-      && npm ci --no-audit --no-fund && npm test)
+      && npm ci --no-audit --no-fund && node_test --test-concurrency=6 --test-timeout=30000 test/*.test.js)
     # keys/ is never in git; the tests use test/test-config.js and must write no key into the checkout
     test ! -e suslik/keys || { echo "dev: the gateway tests wrote suslik/keys" >&2; return 1; }
   fi
@@ -243,15 +256,25 @@ cmd_compose() {
   [ "$failed" = 0 ]
 }
 
-# go.sum pins the modules; this proves it is complete (verify) and that, once the modules are
-# downloaded, the build needs no network and gives the same bytes twice.
+# go.sum pins the modules; this proves it is complete (verify), vets and tests the four tools and builds each once for
+# amd64, in one container, so the build reuses what the tests compiled: a few minutes, for every change that needs it.
+# The full proof, both architectures built twice from a cold cache with no network, is `go-proof` (below): nightly
+# and for a release (test.yml, release-draft.yml), never on a pull request.
 cmd_go() {
-  step "go: modules verify, vet, test"
-  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -v "$ROOT/telegram-backup/tools:/src:ro" -e HOME=/tmp -e GOFLAGS=-mod=readonly -e CGO_ENABLED=0 "$GO_IMAGE" sh -ec '
+  step "go: modules verify, vet, test, one build for amd64"
+  # In CI the container is named by its job, and the go job removes it by that name however it ends (test.yml): a job
+  # killed at its time limit kills this client, not the container, and --rm never fires: four such builds, each on
+  # every core, still ran after their jobs had ended (14 Dec). --init: a signal the client passes on stops it.
+  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 6 --init --name "go-check-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"} --rm -v "$ROOT/telegram-backup/tools:/src:ro" -e HOME=/tmp -e GOFLAGS=-mod=readonly -e CGO_ENABLED=0 "$GO_IMAGE" sh -ec '
     for tool in getmedia getcontacts getchatmembers tdl; do
       cd /src/$tool && go mod download && go mod verify && go vet ./... && go test -count=1 ./...
+      GOOS=linux GOARCH=amd64 go build -o /dev/null .
     done'
-  # the release's prebuilt tools come from this same build (release-draft.yml)
+}
+
+# The release's proof: the four tools for both architectures, built twice offline from a cold cache, the same bytes
+# both times (telegram-backup/tools/release-build.sh, which also builds the tools a release ships).
+cmd_go_proof() {
   step "go: offline build twice, same checksums (telegram-backup/tools/release-build.sh)"
   local out
   out="$(mktemp -d)"
@@ -269,7 +292,7 @@ cmd_reuse() {
   trap "rm -f $tree" RETURN
   scripts/publish-export.sh --tar > "$tree"
   step "reuse lint on the exported tree"
-  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -i -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY312_IMAGE" sh -ec '
+  docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 2} --rm -i -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY312_IMAGE" sh -ec '
     apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends libmagic1 >/dev/null 2>&1
     mkdir /src && tar -x -C /src && cd /src
     pip install -q --require-hashes -r requirements-reuse.txt
@@ -287,7 +310,7 @@ cmd_setup_page() {
     && lake exe gate-csp | diff - .lake/build/connect-src.txt )
   step "setup page: network lint, tests, build"
   node setup/check-network.mjs
-  node --test setup/test/*.test.mjs
+  node_test setup/test/*.test.mjs
   node setup/build.mjs
 }
 
@@ -304,7 +327,7 @@ cmd_lock() {
     # An index the .in file names (embedder: PyTorch's CPU wheels) is used for resolving but not for
     # the hashes unless it is on the command line too (pip-tools 7.5).
     idx="$(sed -n 's/^--extra-index-url[ =]*\(.*\)$/--extra-index-url \1/p' "$in" | tr '\n' ' ')"
-    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --rm -v "$ROOT:/src" -w /src -e HOME=/tmp -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    docker run ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 4} --rm -v "$ROOT:/src" -w /src -e HOME=/tmp -e PIP_ROOT_USER_ACTION=ignore -e PIP_DISABLE_PIP_VERSION_CHECK=1 \
       -e CUSTOM_COMPILE_COMMAND="make lock" "$image" sh -ec "
         pip install -q $PIP_TOOLS
         pip-compile -q $idx--generate-hashes --allow-unsafe --strip-extras --no-annotate ${DEV_LOCK_UPGRADE:+--upgrade} -o '$out' '$in'
@@ -323,6 +346,7 @@ case "${1:-}" in
   guard) shift; cmd_guard "$@" ;;
   compose) cmd_compose ;;
   go) cmd_go ;;
+  go-proof) cmd_go_proof ;;
   suslik) shift; cmd_suslik "$@" ;;
   setup-page) cmd_setup_page ;;
   setup-e2e) shift; cmd_setup_e2e "$@" ;;
@@ -332,5 +356,5 @@ case "${1:-}" in
   lock) cmd_lock ;;
   reuse) cmd_reuse ;;
   ci) cmd_lint; cmd_test; cmd_compose ;;
-  *) sed -n '3,26p' "$0"; exit 2 ;;
+  *) sed -n '3,27p' "$0"; exit 2 ;;
 esac

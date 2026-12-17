@@ -1,5 +1,7 @@
 # actionlint (make lint): the labels of the owner's self-hosted runners, so `runs-on` naming
-# them is not reported as unknown. suslik-linux: the CI pool on the owner's CI box.
+# them is not reported as unknown. suslik-linux: the CI pool on the owner's CI box; suslik-quick: the
+# runners of test.yml's short jobs on the same box.
 self-hosted-runner:
   labels:
     - suslik-linux
+    - suslik-quick

@@ -61,7 +61,15 @@ def test_route_extraction_reads_the_gateway_and_the_meetings_service():
     ("    android: missing\n    mac: missing\n    ios: missing\n    android_deferred: \"%s\"\n    mac_deferred: \"%s\"\n"
      "    gateway: \"POST /x\"\n" % (A, M), False),  # building, but one app has no issue
     ("    android: missing\n    mac: missing\n    ios: platform_specific\n    platform_specific: \"x\"\n"
-     "    android_deferred: \"%s\"\n    mac_deferred: \"%s\"\n    gateway: \"POST /x\"\n" % (A, M), False),  # on no app, ever
+     "    android_deferred: \"%s\"\n    mac_deferred: \"%s\"\n    gateway: \"POST /x\"\n" % (A, M), True),  # built on the apps it belongs to
+    ("    android: platform_specific\n    mac: missing\n    ios: platform_specific\n    platform_specific: \"x\"\n"
+     "    mac_deferred: \"%s\"\n    gateway: \"POST /x\"\n" % M, True),  # a Mac-only feature being built
+    ("    android: platform_specific\n    mac: missing\n    ios: platform_specific\n    platform_specific: \"x\"\n"
+     "    mac_deferred: \"%s\"\n" % M, False),  # no routes: on no app
+    ("    android: platform_specific\n    mac: missing\n    ios: platform_specific\n    platform_specific: \"x\"\n"
+     "    gateway: \"POST /x\"\n", False),  # no issue
+    ("    android: platform_specific\n    mac: platform_specific\n    ios: platform_specific\n    platform_specific: \"x\"\n"
+     "    gateway: \"POST /x\"\n", False),  # on no app, ever
     ("    android: done\n    mac: done\n", False),  # no ios
     ("    android: done\n    mac: done\n    ios: done\n    gateway: \"GET /x, /y\"\n", False),  # no method
 ])

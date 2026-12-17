@@ -709,6 +709,15 @@ features:
     android_notes: "watches the recorder folder, resumable upload"
     mac_notes: "a picked or dropped recording, in Meetings (suslik-mac#56)"
     ios_notes: "a recording picked from Files, in Meetings (suslik-mac#56)"
+  - id: meetings.call_record
+    title: "Record calls by themselves: both sides of a call, uploaded as a meeting recording"
+    android: platform_specific
+    mac: missing
+    ios: platform_specific
+    platform_specific: "phones can't record another app's call"
+    mac_deferred: "jagajaga/suslik-mac#88 Mac: record calls automatically, offer Live"
+    gateway: "POST /api/v1/meetings/v1/uploads, HEAD /api/v1/meetings/v1/uploads/:sha, PATCH /api/v1/meetings/v1/uploads/:sha"
+    mac_notes: "a call app or browser holding the microphone for 10 s while it plays; sent as Upload Recording sends a file"
   - id: meetings.upload.settings
     title: "Recorder-folder uploads: Wi-Fi only, shrink, upload at once"
     android: done

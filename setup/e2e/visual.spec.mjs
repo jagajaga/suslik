@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The page's pixels at 360, 768, 1280 and 1920 px wide. Every state is screenshotted (normal and
-// contrast-stretched 8x around the floor colour) into test-results/visual/ for a person to look
-// at, and checked for what a person would otherwise have to catch: banding in the background,
+// The page's pixels at 360, 768, 1280 and 1920 px wide. Every state is screenshotted screen by screen, as a
+// person scrolling sees it (normal and contrast-stretched 8x around the floor colour; <state>-<width>-s01.png, -s02, ...,
+// or <state>-<width>.png for a page of one screen) into test-results/visual/ for a person to look at, and checked for what a person would otherwise have to catch: banding in the background,
 // clipped glyphs, a card built by hand, and long strings that run off a phone screen.
 // The background runs with motion and WebGL (software GL in headless Chromium), as users see it.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { doneStatus, mockAll, mockKeyChecks, status } from './mock/providers.mjs';
 import { bareBlocks, decodePng, edgeSharpness, encodePng, meanFlatRun, medianFlatRun, stretch } from './lib/pixels.mjs';
+import { nextScreenTop, screenName, tallViewportProblem, unpaintedControls } from './lib/screens.mjs';
 
 const PAGE = 'suslik-setup.html';
 // SETUP_VISUAL_WIDTHS: other widths for a person's look (e.g. "375 768 1280 1920"); CI takes these.
@@ -62,10 +63,34 @@ async function holdMotion(page) {
       held.push(cb);
       return 0;
     };
+    // endless CSS animations (look.css's drift under the glass) are held with the frames, and played again on release
+    const paused = new Set();
+    // the page's timers, held for shoot()'s pictures only: the install's progress ticks on (a counter, a new step
+    // and its spinner every few seconds), and every screen must show the same moment of the page
+    const timeout = window.setTimeout.bind(window), interval = window.setInterval.bind(window);
+    let timersHeld = false;
+    const late = [];
+    window.setTimeout = (cb, ms, ...args) => (typeof cb !== 'function' ? timeout(cb, ms, ...args)
+      : timeout(() => (timersHeld ? late.push(() => cb(...args)) : cb(...args)), ms));
+    window.setInterval = (cb, ms, ...args) => (typeof cb !== 'function' ? interval(cb, ms, ...args)
+      : interval(() => { if (!timersHeld) cb(...args); }, ms));
     window.__releaseMotion = () => new Promise((resolve) => {
       const queued = held ?? [];
       held = null;
+      timersHeld = false;
+      for (const cb of late.splice(0)) timeout(cb, 0);
+      for (const a of paused) a.play();
+      paused.clear();
       for (const cb of queued) raf(cb);
+      raf(() => raf(() => resolve()));
+    });
+    // still again after the background moved (shoot(): every screen shows the same live frame, at no GPU cost)
+    window.__holdMotionAgain = (timers = false) => new Promise((resolve) => {
+      held = held ?? [];
+      timersHeld ||= timers;
+      for (const a of document.getAnimations()) {
+        if (a.effect?.getComputedTiming().iterations === Infinity && a.playState === 'running') { a.pause(); paused.add(a); }
+      }
       raf(() => raf(() => resolve()));
     });
   });
@@ -73,6 +98,16 @@ async function holdMotion(page) {
 
 async function releaseMotion(page) {
   await page.evaluate(() => window.__releaseMotion?.());
+}
+
+// A few frames of motion, then still again: the state's pictures show a live frame of the background, and neither the
+// checks nor the pictures wait behind frames of software GL piled up while it ran free (at 1920 px the first two
+// pictures waited 33 s for them, 14 Dec 2026).
+async function stepMotion(page) {
+  await page.evaluate(async () => {
+    await window.__releaseMotion?.();
+    await window.__holdMotionAgain?.();
+  });
 }
 
 // Step 1 with an Anthropic key, then step 2 with a name (steps.js). fillAi stops on step 2;
@@ -475,25 +510,79 @@ const STATES = {
 async function shoot(page, name) {
   mkdirSync(OUT, { recursive: true });
   await page.mouse.move(0, 0); // no hover state in the pictures
-  // The whole page in one picture: a viewport as tall as the page, so the live background is laid
-  // out for all of it, as a person scrolling sees it (a full-page capture shows the still aurora
-  // under the page below the first screen; the test after the banding ones checks that).
-  const size = page.viewportSize();
-  for (let i = 0; i < 3; i++) {
-    const tall = await page.evaluate(() => document.documentElement.scrollHeight);
-    if (tall <= page.viewportSize().height) break;
-    await page.setViewportSize({ width: size.width, height: tall });
-    await page.waitForTimeout(500);
+  // As a person scrolling sees the page: one picture per screen, at the screen's height, the live background
+  // fixed and drawn for that screen (lib/screens.mjs; never a viewport grown to the page's height). The background
+  // has been moving since the test reached its state; it holds still for the pictures, so every screen shows the
+  // same live frame (as a quick scroll does) and no picture waits behind frames of software GL. The pictures are
+  // <name>-s01, -s02, ... from the top; a page of one screen keeps <name>.
+  const screen = viewport(page.viewportSize().width);
+  const live = await page.evaluate(() => document.querySelector('body > canvas') !== null);
+  const shots = [];
+  await page.evaluate(() => window.__holdMotionAgain?.(true));
+  for (let top = 0; top !== null;) {
+    const problem = tallViewportProblem(page.viewportSize().height, screen.height, live);
+    if (problem) throw new Error(`${name}: ${problem}`);
+    // each screen from its own top, at once (no smooth scroll); a field filled earlier had scrolled the page
+    const at = await page.evaluate((y) => {
+      window.scrollTo({ top: y, behavior: 'instant' });
+      const c = document.querySelector('body > canvas');
+      return { y: window.scrollY, bottom: document.documentElement.scrollHeight - window.innerHeight,
+               canvas: c ? JSON.stringify(c.getBoundingClientRect()) : null };
+    }, top);
+    expect(at.y, `${name}: scrolled to ${top}`).toBe(Math.min(top, Math.max(0, at.bottom)));
+    const started = Date.now();
+    shots.push({ ...at, ...await settledPicture(page, name), seconds: (Date.now() - started) / 1000 });
+    top = nextScreenTop(at.y, screen.height, at.bottom);
   }
-  // From the top: a field filled at the short viewport scrolled the page, and the page can still
-  // be a few pixels taller than the grown viewport (its padding is in vh), so that scroll stayed
-  // and cut the top of the picture (the mascot's head at y = 2 on the cloud form at 360).
-  await page.evaluate(() => window.scrollTo(0, 0));
-  const png = await page.screenshot({ animations: 'allow' });
-  await page.setViewportSize(size);
-  writeFileSync(join(OUT, `${name}.png`), png);
-  const img = decodePng(png);
-  writeFileSync(join(OUT, `${name}-x8.png`), encodePng({ ...img, rgba: stretch(img.rgba) }));
+  await page.evaluate(() => { window.scrollTo({ top: 0, behavior: 'instant' }); return window.__releaseMotion?.(); });
+  for (const [i, shot] of shots.entries()) {
+    const file = screenName(name, i + 1, shots.length);
+    writeFileSync(join(OUT, `${file}.png`), shot.png);
+    const img = decodePng(shot.png);
+    writeFileSync(join(OUT, `${file}-x8.png`), encodePng({ ...img, rgba: stretch(img.rgba) }));
+  }
+  // one line per state and width in the log: what each picture took (a slow one is the first sign of a regression)
+  console.log(`pictures ${name}: ${shots.length} screen(s) of ${screen.height} px, ${shots.map((x) => x.seconds.toFixed(1)).join(' ')} s`);
+  // the fixed background in the same place on every screen
+  expect(new Set(shots.map((x) => x.canvas)).size, `${name}: the background moved between screens`).toBe(1);
+  // every labelled control in every picture painted (a glass button taken before its label painted is blank glass)
+  for (const [i, shot] of shots.entries()) {
+    expect(unpaintedControls(decodePng(shot.png), shot.controls), `${screenName(name, i + 1, shots.length)}: unpainted controls`).toEqual([]);
+  }
+}
+
+// The screen as it settles after a scroll: two frames, then pictures until two in a row are the same. Glass
+// (backdrop-filter) paints its backdrop first and its label a frame or more later; a picture taken at once showed the
+// Gmail Connect button on services-open at 1920 as blank glass in 7 runs of 8 (14 Dec 2026). Motion and the page's
+// timers are held (an animation started since, such as a new step's spinner, is held here), so a settled screen
+// gives the same picture twice. With the picture, the labelled controls on top in it, for the check.
+async function settledPicture(page, name) {
+  let png = null;
+  for (let n = 0; n < 5; n++) {
+    await page.evaluate(() => window.__holdMotionAgain?.(true));
+    const next = await page.screenshot({ animations: 'allow' });
+    if (png?.equals(next)) return { png, controls: await page.evaluate(paintedControlBoxes) };
+    png = next;
+  }
+  throw new Error(`${name}: the screen did not settle in 5 pictures`);
+}
+
+// The labelled controls whole in the viewport and on top at their middle, in the picture's pixels.
+function paintedControlBoxes() {
+  const scale = window.devicePixelRatio || 1;
+  const boxes = [];
+  for (const el of document.querySelectorAll('button, .button, [role="button"]')) {
+    const name = el.innerText?.trim();
+    const r = el.getBoundingClientRect();
+    if (!name || r.width < 12 || r.height < 12) continue;
+    if (r.left < 0 || r.top < 0 || r.right > window.innerWidth || r.bottom > window.innerHeight) continue;
+    const s = getComputedStyle(el);
+    if (s.visibility !== 'visible' || Number(s.opacity) < 0.5) continue;
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!top || !(el === top || el.contains(top))) continue;
+    boxes.push({ name, x: r.left * scale, y: r.top * scale, width: r.width * scale, height: r.height * scale });
+  }
+  return boxes;
 }
 
 // Problems with text in the page as it is now: clipped by its own box, by an overflow: hidden
@@ -670,7 +759,7 @@ for (const [state, reach] of Object.entries(STATES)) {
       await page.setViewportSize(viewport(width));
       await holdMotion(page);
       await reach(page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       if (browserName === 'chromium') await shoot(page, `${state}-${width}`);
       // Soft: a clipped glyph and a hand-built card are reported together, neither hides the other.
@@ -720,7 +809,7 @@ for (const state of ['progress', 'refused', 'silent', 'signin', 'deleted']) {
       await page.setViewportSize({ width, height: 780 });
       await holdMotion(page);
       await STATES[state](page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       await expect(page.locator('.progress-steps li').first()).toBeVisible();
       if (browserName === 'chromium') await shoot(page, `${state}-steps-${width}`);
@@ -773,7 +862,7 @@ for (const width of [320, 360]) {
       await page.setViewportSize({ width, height: 780 });
       await holdMotion(page);
       await STATES[state](page);
-      await releaseMotion(page);
+      await stepMotion(page);
       await page.evaluate(() => document.fonts.ready);
       // open every collapsed section, so the paths in it are laid out and measured too
       await page.evaluate(() => { for (const d of document.querySelectorAll('details')) d.open = true; });

@@ -15,6 +15,10 @@ on:
       meetings:
         type: boolean
         default: true
+      retries:
+        # SUSLIK_TEST_RETRIES: "1" in test.yml's full tier (one retry, a flaky pass named), "0" otherwise
+        type: string
+        default: "0"
   workflow_dispatch:
     inputs:
       gateway:
@@ -54,6 +58,7 @@ jobs:
       - name: scripts/dev suslik gateway
         run: scripts/dev suslik gateway
         env:
+          SUSLIK_TEST_RETRIES: ${{ inputs.retries || '0' }}
           GH_TOKEN: ${{ github.token }}  # features.py issues: the app repositories' open issues (public; avoids the rate limit)
       - name: Remove the scratch files
         if: always()
@@ -64,7 +69,7 @@ jobs:
         run: docker build --label "suslik.ci=$GITHUB_RUN_ID" -t "suslik-gateway:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" suslik
       - name: The image has the OS's keyboard layouts (keyboard.js, wrong-layout search)
         run: |
-          docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" "suslik-gateway:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" node --input-type=module -e "
+          docker run --rm --label "suslik.ci=$GITHUB_RUN_ID" --cgroup-parent ghr-jobs.slice --cpus 1 "suslik-gateway:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" node --input-type=module -e "
             import { keyboardSwap, compileKeymap } from '/app/src/keyboard.js';
             const got = keyboardSwap(['us', 'ru'], { compile: compileKeymap, log: (m) => { throw new Error(m); } })('ghbdtn');
             if (got[0] !== '\\u043f\\u0440\\u0438\\u0432\\u0435\\u0442') throw new Error('ghbdtn read as ' + JSON.stringify(got));"
