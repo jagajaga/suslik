@@ -319,7 +319,9 @@ class Kit:
         d = os.path.join(self.dir, "check-in", "auto")
         for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
             with open(os.path.join(d, n), encoding="utf-8") as f:
-                obj = json.load(f)["bind"]["obj"]
+                entry = json.load(f)
+            assert set(entry) == {"item", "bind"}, sorted(entry)     # the day signer refuses any other key (§10)
+            obj = entry["bind"]["obj"]
             obj = mutate(obj) if mutate else obj
             CH.write_atomic(os.path.join(self.dir, "days", "auto", n), json.dumps(
                 compkey.sign_obj(self.owner.comp_keys["day-signer"], "day-signer", "bind", obj)).encode())

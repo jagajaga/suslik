@@ -266,10 +266,14 @@ def test_the_keyring_is_backed_up_without_its_master_key_sockets_signing_key_or_
     cat = mutated(lambda d: d["backup"].update(stores=[*d["backup"]["stores"], "sockets"],
                                                exclude=[x for x in d["backup"]["exclude"] if x["store"] != "sockets"]))
     assert "circles/keyring-sock/graph-tools/token" in _keyring_backup(cat, settings)[0]
-    # mutant: no keyring description (the whole data directory as before): everything is kept
+    # mutant: no keyring description: the master key and the sockets are kept; circles' own excludes still leave out
+    # keys/ and marks/ as a whole (connectors/platform/circles)
     cat = cr.Catalogue(extensions=[d for d in real_catalogue.extensions if d["id"] != "keyring"],
                        destinations=list(real_catalogue.destinations))
-    assert _keyring_backup(cat, settings) == (list(KEYRING_KEPT + KEYRING_LEFT_OUT), [])
+    under_circles = [r for r in KEYRING_LEFT_OUT if r.startswith(("circles/keys/", "circles/marks/"))]
+    assert len(under_circles) == 2
+    assert _keyring_backup(cat, settings) == (
+        [r for r in KEYRING_KEPT + KEYRING_LEFT_OUT if r not in under_circles], under_circles)
 
 
 def test_a_store_the_backup_does_not_name_is_left_out():
