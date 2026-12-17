@@ -443,6 +443,10 @@ release objects:
   over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
   quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
   is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
+  - **The first two questions** are asked as soon as the home zone is set (`home.set`) and the calendar was fetched,
+    with no ask waiting: one `calendar` question per calendar, and a first `seen` over what is in them, also when
+    that is nothing. He answers them in either order. Until one calendar is classified and one `calendar.seen` is
+    signed, the day signer signs no row, manifest, flag statement or head.
   - **What "Seen all" signs is what it shows.** A `seen` question's plaintext also has `entries`, one per signed item,
     in the same order: `{item, kind, label, date, time, title}`.
     - `item` is the signed `[event id, updated, event_sha]`, whole.

@@ -106,6 +106,44 @@ def test_no_rows_before_the_owner_classified_and_looked(cal):
     assert cal.compute()["people"]
 
 
+def _asked(cal, now=NOW) -> tuple[str, list]:
+    """One run before his first answers: why it signed no row, and the kinds of the questions it left him."""
+    with pytest.raises(RD.NotReady) as why:
+        DS.run(cal.dir, now, state_dir=cal.state_dir)
+    d = os.path.join(cal.dir, "digest", "horizon")
+    return str(why.value), sorted(P.dcbor_decode(open(os.path.join(d, n), "rb").read())["obj"]["kind"]
+                                  for n in (os.listdir(d) if os.path.isdir(d) else []) if n != "head.cbor")
+
+
+@pytest.mark.parametrize("seen_first", [False, True])
+def test_the_first_questions_are_asked_before_any_row(cal, seen_first):
+    """Both at once, neither waiting for the other's answer, and no file a sender reads until both are answered. The
+    run still moves the signed mark: his app must not say that the day signer lags behind."""
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    assert _asked(cal)[1] == ["calendar", "calendar", "calendar", "seen"]
+    mark = P.dcbor_decode(open(os.path.join(cal.dir, "marks", "day-signer", "mark.cbor"), "rb").read())
+    assert mark["obj"]["heads"] == dict(cal.w.state().heads)
+    if seen_first:
+        cal.seen_all()
+        assert _asked(cal)[1] == ["calendar"] * 3
+    else:
+        cal.ready()
+        assert _asked(cal)[1] == ["seen"]
+    assert not os.path.exists(os.path.join(cal.dir, "days")) and not os.path.exists(os.path.join(cal.dir, "days-head"))
+    cal.ready() if seen_first else cal.seen_all()
+    assert DS.run(cal.dir, NOW, state_dir=cal.state_dir)["people"]
+
+
+def test_without_a_home_zone_the_reason_is_the_zone_and_nothing_is_asked(cal):
+    cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": "", "days": {}}))})
+    cal.write_calendar()
+    _accept(cal)
+    why, asked = _asked(cal)
+    assert "home time zone" in why and asked == []
+
+
 def test_the_segment_rule(cal):
     cal.ready()
     cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T10:30:00Z"),          # own, half of the morning
