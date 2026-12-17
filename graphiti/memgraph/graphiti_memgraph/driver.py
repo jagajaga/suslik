@@ -8,20 +8,21 @@ in three places:
   * schema: build_indices_and_constraints() creates Memgraph indexes, each in its own auto-commit
     query (Memgraph refuses index DDL inside a transaction), only the ones that are missing.
 
-Index DDL on a loaded graph is expensive (the HNSW build takes minutes), so it is created here only
-if missing.
+Index DDL on a loaded graph is expensive (the HNSW build takes minutes) and stops every query meanwhile,
+so an index is created here only if missing. A text index that does not search every field (text_index.py
+says why one may not) is logged as an error.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from typing import Any
 
 from graphiti_core.driver.driver import GraphDriver
 from graphiti_core.driver.neo4j_driver import Neo4jDriver
 from neo4j import AsyncGraphDatabase
 
+from . import text_index
 from .clients import DIMENSIONS
 from .rewrite import translate
 from .search import EDGE_VECTOR_INDEX, NODE_VECTOR_INDEX, MemgraphSearchInterface
@@ -44,35 +45,27 @@ EDGE_INDEXES = [
     ("HAS_MEMBER", "uuid"), ("HAS_EPISODE", "uuid"), ("HAS_EPISODE", "group_id"),
     ("NEXT_EPISODE", "uuid"), ("NEXT_EPISODE", "group_id"),
 ]
-# group_id FIRST: with it listed last, Memgraph 3.14 did not make it searchable (trial, 2026-11-18).
-TEXT_INDEXES = [
-    ("episode_content", "", "Episodic", ("group_id", "content", "source", "source_description")),
-    ("node_name_and_summary", "", "Entity", ("group_id", "name", "summary")),
-    ("community_name", "", "Community", ("group_id", "name")),
-    ("edge_name_and_fact", "EDGE ", "RELATES_TO", ("group_id", "name", "fact")),
-]
 VECTOR_INDEXES = [
     (NODE_VECTOR_INDEX, "", "Entity", "name_embedding", VECTOR_CAPACITY["entity"]),
     (EDGE_VECTOR_INDEX, "EDGE ", "RELATES_TO", "fact_embedding", VECTOR_CAPACITY["edge"]),
 ]
 
 
-def ddl(dimension: int = DIMENSIONS, include_vector: bool = True, include_text: bool = True) -> list[tuple[str, str]]:
-    """(key, statement) for every index Graphiti relies on; key identifies it in SHOW INDEX INFO."""
+def ddl(dimension: int = DIMENSIONS, include_vector: bool = True, include_text: bool = True,
+        text_fields: dict[str, list[str]] | None = None) -> list[tuple[str, str]]:
+    """(key, statement) for every index Graphiti relies on; key identifies it in SHOW INDEX INFO.
+    text_fields: the fields of the text indexes in the order the server needs (text_index.server_order)."""
     out = [(f"label+property:{lbl}:{p}", f"CREATE INDEX ON :{lbl}({p})") for lbl, p in RANGE_INDEXES]
     out += [(f"edge-type+property:{t}:{p}", f"CREATE EDGE INDEX ON :{t}({p})") for t, p in EDGE_INDEXES]
     if include_text:
-        out += [(f"text:{name}", f"CREATE TEXT {edge}INDEX {name} ON :{lbl}({', '.join(props)})")
-                for name, edge, lbl, props in TEXT_INDEXES]
+        out += [(f"text:{name}", text_index.statement(name, edge, lbl, (text_fields or {}).get(name, props)))
+                for name, edge, lbl, props in text_index.TEXT_INDEXES]
     if include_vector:
         out += [(f"vector:{name}",
                  f'CREATE VECTOR {edge}INDEX {name} ON :{lbl}({prop}) WITH CONFIG {{"dimension": {dimension}, '
                  f'"capacity": {cap}, "metric": "cos", "scalar_kind": "f16"}}')
                 for name, edge, lbl, prop, cap in VECTOR_INDEXES]
     return out
-
-
-_TEXT_NAME = re.compile(r"_text \(name: ([^)]+)\)$")
 
 
 def existing_index_keys(rows: list[dict], vector_names: list[str] = ()) -> set[str]:
@@ -84,9 +77,8 @@ def existing_index_keys(rows: list[dict], vector_names: list[str] = ()) -> set[s
         kind = str(r.get("index type", ""))
         props = r.get("property")
         prop = props[0] if isinstance(props, list) and len(props) == 1 else props
-        m = _TEXT_NAME.search(kind)
-        if m:
-            keys.add(f"text:{m.group(1)}")
+        if text := text_index.declared_fields([r]):
+            keys.update(f"text:{name}" for name in text)
         elif kind in ("label+property", "edge-type+property") and isinstance(prop, str):
             keys.add(f"{kind}:{r.get('label')}:{prop}")
     return keys
@@ -219,8 +211,9 @@ class MemgraphDriver(Neo4jDriver):
                 await self._ddl(f"DROP INDEX ON :{label}({prop})")
             elif kind == "edge-type+property":
                 await self._ddl(f"DROP EDGE INDEX ON :{label}({prop})")
-            elif _TEXT_NAME.search(kind):
-                await self._ddl(f"DROP TEXT INDEX {_TEXT_NAME.search(kind).group(1)}")
+            else:
+                for name in text_index.declared_fields([r]):
+                    await self._ddl(f"DROP TEXT INDEX {name}")
         for r in await self._auto("CALL vector_search.show_index_info() YIELD index_name RETURN index_name"):
             await self._ddl(f"DROP VECTOR INDEX {r['index_name']}")
 
@@ -255,9 +248,32 @@ class MemgraphDriver(Neo4jDriver):
             vec, have = [], set()
         for message in stale_vector_indexes(vec):
             logger.error(message)
-        for key, statement in ddl(DIMENSIONS):
+        for key, statement in ddl(DIMENSIONS, text_fields=await self._text_fields(have)):
             if key not in have:
                 await self._ddl(statement)
+        await self._report_text_indexes()
+
+    async def _text_fields(self, have: set[str]) -> dict[str, list[str]]:
+        """The fields of the missing text indexes, in the order the server needs."""
+        out = {}
+        for name, _, _, fields in text_index.TEXT_INDEXES:
+            if f"text:{name}" in have:
+                continue
+            try:
+                out[name] = await text_index.server_order(self.client, fields)
+            except Exception as e:  # made as listed; the check below says whether it searches every field
+                logger.warning(f"could not read the server's order of {name}'s fields: {str(e)[:300]}")
+        return out
+
+    async def _report_text_indexes(self) -> None:
+        """Those just made and those that were there. Never rebuilt here: that stops every query meanwhile."""
+        try:
+            wrong = await text_index.problems(self.client)
+        except Exception as e:
+            logger.warning(f"could not check the text indexes: {str(e)[:300]}")
+            return
+        for name, why in wrong.items():
+            logger.error(f"text index {name}: {why} (docs/MEMGRAPH.md, Text index)")
 
     async def health_check(self) -> None:
         await self.client.verify_connectivity()
