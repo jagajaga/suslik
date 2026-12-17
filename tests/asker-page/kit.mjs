@@ -93,6 +93,30 @@ export async function shots(page, name) {
   await page.setViewportSize(first);
 }
 
+// What a run found wrong, in a list. On a mutant's page (`env` names one) the first finding ends the run, for one is
+// enough to catch it, and the steps after it would each wait for something that never comes: end such a run with
+// `catch (e) { return found(e); }`.
+class Found extends Error {}
+export function findings(env) {
+  const bad = [];
+  if (env.ASKER_PAGE_DIR) bad.push = (what) => { throw new Found(what); };
+  return bad;
+}
+export function found(e) {
+  if (e instanceof Found) return [e.message];
+  throw e;
+}
+
+// Every mutant through `run`, `at` of them at a time, each on a stand of its own; what each run found, in order.
+export async function eachMutant(mutants, at, run) {
+  const got = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: at }, async () => {
+    for (let i = next++; i < mutants.length; i = next++) got[i] = await run(mutants[i], i);
+  }));
+  return got;
+}
+
 // A copy of the page in `dir` with one change to `file` (app.js unless given; its text exactly once), re-pinned in
 // index.html so the browser runs it: serve it with startStand({ ASKER_PAGE_DIR: dir }). For the browser tests' mutants.
 const sri = (data) => `sha256-${createHash("sha256").update(data).digest("base64")}`;

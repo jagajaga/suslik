@@ -67,9 +67,10 @@ def channel_of(r) -> str:
 
 class Desk:
     def __init__(self, circles_dir: str, host: str = "", llm=None, clock=now_ms, ttl_ms: int = DEFAULT_TTL_MS,
-                 audit_days: int = 365, rng=None):
+                 audit_days: int = 365, rng=None, auto_answers: bool = False):
         self.dir, self.host, self.llm, self.clock = circles_dir, host, llm, clock
         self.ttl_ms, self.audit_days = ttl_ms, audit_days
+        self.auto_answers = auto_answers                    # phase 3 can be switched on at all (core.py's SETTINGS)
         self.rng = rng or random.SystemRandom()
         self.db = DB(os.path.join(circles_dir, "desk", "circles.db"))
         self.open_dir = os.path.join(circles_dir, P.OPEN_DIR)
@@ -79,6 +80,8 @@ class Desk:
         self._st, self._st_key = None, None
         self._lock = threading.RLock()
         self._person_locks, self._person_locks_guard = {}, threading.Lock()
+        self._peer_out_lock = threading.Lock()              # one pass over peer_out at a time
+        self._peer_live = {}                                # peer_out id -> its hand-off still running
         self._wake = threading.Condition()
         self.canonical = _try_import("canonical")
         self.peers = None                                   # a mounted federation module (core_routes.mount_peers)
@@ -137,11 +140,12 @@ class Desk:
 
     # ---------------------------------------------------------------------------------------------- envelopes
 
-    def clock_refused(self) -> HttpError:
-        """422 `clock`: a signed ts desk-core's clock refuses, with its time (`server_time`) so the app re-signs at
-        it, in the owner's words."""
+    def clock_refused(self, at_least: int = 0) -> HttpError:
+        """422 `clock`: a signed ts desk-core's clock refuses, with its time (`server_time`, or `at_least` if that is
+        later) so the app re-signs at it, in the owner's words."""
         from core_routes import _lang, words
-        return HttpError(422, "clock", words(_lang(self))["approvers.refused.clock"], server_time=self.clock())
+        return HttpError(422, "clock", words(_lang(self))["approvers.refused.clock"],
+                         server_time=max(self.clock(), at_least))
 
     def _heads_accept_ok(self, env: dict, body: dict, st: CH.State, leaves: list) -> None:
         """A `heads.accept` vouches, after a restore, for the heads the chains have at its position (chains.
@@ -167,7 +171,8 @@ class Desk:
         device) would stop that heads.accept vouching for the chains (chains._names_its_heads): after a restore every
         reader would stay stopped. 409 `heads`, with the current heads and seqs, so the app signs it again at them.
         One signed at the heads.accept's head but dated before it is a device clock behind: 422 `clock` with
-        `server_time`, so the app's one retry signs at the server's time. At its head and time or later: taken."""
+        `server_time`, so the app's one retry signs at the server's time, or at the heads.accept's own if that is
+        later (signed up to APPROVER_AHEAD_MS ahead): the retry is taken. At its head and time or later: taken."""
         for rec in reversed(st.records["release"]):
             if rec.op != "heads.accept" or rec.in_batch:
                 continue
@@ -175,7 +180,7 @@ class Desk:
                 raise HttpError(409, "heads", "signed before the newest heads.accept: replay the logs and sign again",
                                 heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})
             if env["ts"] < rec.env["ts"]:
-                raise self.clock_refused()
+                raise self.clock_refused(rec.env["ts"])
             return
 
     def _approver_refused(self, e: CH.ApproverRefused, st: CH.State) -> HttpError:
@@ -223,6 +228,7 @@ class Desk:
         if not narrow and (st.suspended(env["key"]) or st.suspended(env["key"], ap)):
             raise HttpError(403, "suspended", "this device's revocation is pending: it only narrows")
         out = {"changes": [], "texts": [], "pages": [], "senders": [], "signer": env["key"], "items": []}
+        before: dict = {}                 # (chain, obj) -> how many records this envelope's earlier leaves will add
         for item in leaves:
             if not isinstance(item, dict) or set(item) != {"leaf", "index", "path"}:
                 raise HttpError(400, "bad_leaf", "a leaf is {leaf, index, path}")
@@ -236,8 +242,13 @@ class Desk:
                     raise HttpError(400, "bad_leaf", "a change leaf")
                 if leaf["op"] not in ops or not OPS.obj_ok(leaf):
                     raise HttpError(400, "op_not_here", f"{leaf.get('op')} does not belong on this route")
-                cur = st.versions.get((leaf["chain"], leaf["obj"]), 0)
-                if leaf["base_version"] != cur:
+                # the leaves are appended in their order, so one for an object an earlier leaf here changes names the
+                # version that leaf makes (asker.pending, then asker.nonce). Not on the approvers chain, whose rules
+                # below are judged at the state before the envelope, nor beside a decision, which reads one change of
+                # a kind: there a second change of an object stays stale
+                vk = (leaf["chain"], leaf["obj"])
+                cur = st.versions.get(vk, 0)
+                if leaf["base_version"] != cur + before.get(vk, 0):
                     raise HttpError(409, "stale", "replay the logs and sign again",
                                     versions={f"{leaf['chain']}:{leaf['obj']}": cur})
                 if leaf["chain"] == "approvers":
@@ -247,6 +258,8 @@ class Desk:
                         raise self._approver_refused(e, st) from e
                 if leaf["op"] == "heads.accept":
                     self._heads_accept_ok(env, leaf["body"], st, leaves)
+                if not decision and leaf["chain"] != "approvers" and leaf["op"] not in OPS.NEVER_APPENDED:
+                    before[vk] = before.get(vk, 0) + 1
                 out["changes"].append(item)
             elif t == "text":
                 if set(leaf) != {"t", "salt", "sha256"} or env["op"] not in text_ops:
@@ -263,6 +276,10 @@ class Desk:
             raise HttpError(400, "bad_envelope", "an envelope's op is its first leaf's op")
         if any(it["leaf"]["op"] not in OPS.NEVER_APPENDED for it in out["changes"]):
             self._after_accept_ok(env, st)
+        if out["changes"] and any(r.env["key"] == env["key"] and r.env["ctr"] == env["ctr"]
+                                  and P.commitment(r.env) != P.commitment(env)
+                                  for c in P.CHAINS for r in st.records[c]):
+            raise HttpError(409, "replay", "this counter was used")      # as the chains refuse it, before any write
         out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
         out["items"] = leaves
         out["verified_as"] = (frozenset(ops), frozenset(text_ops), decision)   # apply() checks it again, as it was
@@ -316,6 +333,11 @@ class Desk:
         (`recheck`), at the state it appends to: anything appended since the route's checks is seen."""
         if any(it["leaf"]["op"] in OPS.NEVER_APPENDED for it in checked["changes"]):
             raise HttpError(422, "refused", "an approval that is never appended")
+        return self.applied(self.append(signed, checked, recheck))
+
+    def append(self, signed: dict, checked: dict, recheck=None) -> list:
+        """apply()'s write to the chains, alone: the records, or a refusal with nothing appended. It writes nothing in
+        circles.db, so a decision runs it inside its own transaction, as that transaction's last step."""
         recs = []
         with self._lock:
             for path, raw in checked.get("content") or []:
@@ -340,6 +362,10 @@ class Desk:
                         raise HttpError(409, "replay", "this counter was used") from e
                     raise HttpError(422, "refused", "the chains refuse this change") from e
                 self._st = None
+        return recs
+
+    def applied(self, recs: list) -> dict:
+        """What follows an append: the audit rows, redrafts and the readers' trigger; answers `applied`."""
         for r in recs:
             kind = "binding.changed" if r.chain == "askers" else "change.applied"
             self.audit.append(kind, texts={"op": r.op, "chain": r.chain, "seq": r.seq}, now_ms=self.clock())
@@ -612,15 +638,21 @@ class Desk:
         if r is None or o is None:
             return
         v = self.view()
-        with self.person_lock(r["person"]):          # never between a decision's checks and its writes
+        # under the person's lock: a decision's checks and writes, or a hold lifted (release_hold), never in between.
+        # A held ask is opened and drafted as held inside it, so a lift that waited on it finds it open and releases
+        # it; never a hold raised again, nor an ask left collapsed, after the owner lifted it
+        with self.person_lock(r["person"]):
             held = self._budget_or_probe(r, v)
             if held:
-                self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"],
-                          self.clock(), held) if held == "hold" else None
+                if held == "hold":
+                    self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"],
+                              self.clock(), held)
+                self.db.x("UPDATE asks SET state='open', collapsed=1 WHERE id=?", ask_id)
+                self.draft_and_sign(ask_id, held=held)
         if not held:                     # an ask over budget or under a hold never reaches the parser (§7.6)
             o = self.ensure_parsed(ask_id) or o
-        self.db.x("UPDATE asks SET state='open', collapsed=? WHERE id=?", 1 if held else 0, ask_id)
-        self.draft_and_sign(ask_id, held=held)
+            self.db.x("UPDATE asks SET state='open', collapsed=0 WHERE id=?", ask_id)
+            self.draft_and_sign(ask_id)
         urgent = self._is_urgent(r, v, o)
         if urgent:
             self.db.x("UPDATE asks SET urgent=1 WHERE id=?", ask_id)

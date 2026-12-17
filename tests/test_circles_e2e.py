@@ -318,6 +318,30 @@ def _registered(front: Front):
     front.release_store()
 
 
+def test_a_device_confirmed_from_one_envelope_shows_its_code_before_the_gate_reads_the_chain(front):
+    """Both apps sign asker.pending and asker.nonce together. desk-core appends both and sends desk-gate the nonce's
+    leaf, which it stores and serves the new device at once, not only when it next reads the askers chain."""
+    front.owner_setup()
+    pub = front.register()
+    front.gate_round()
+    k, sha = front.kit, P.hx(P.unb64u(pub))
+    n = k.owner.state().versions[("askers", ASKER)]
+    body, nonce = {"asker": ASKER, "cred_sha256": sha}, P.b64u(os.urandom(8))
+    signed = k.owner.sign("asker.pending", [
+        k.owner.change("askers", "asker.pending", ASKER, body, base_version=n),
+        k.owner.change("askers", "asker.nonce", ASKER, {**body, "nonce": nonce, "ts": front.now_ms - 10},
+                       base_version=n + 1)], ts=front.now_ms)
+    s, out = k.call("POST", f"/v1/askers/{ASKER}/nonce", signed)
+    assert s == 200, out
+    front.gate.poll_outbound(wait_s=0)
+    assert front.gate.store.one("SELECT asker FROM nonces WHERE cred=?", (sha,)) == (ASKER,), "not relayed"
+    s, doc, _ = front.http("GET", "/v1/nonce", cookie=front.cookie)
+    assert s == 200 and nonce in json.dumps(doc), doc
+    s, out = k.call("POST", f"/v1/askers/{ASKER}/confirm", k.signed([("askers", "asker.confirm", ASKER, body)],
+                                                                    ts=front.now_ms))
+    assert s == 200 and front.desk.view().device_state(ASKER, sha) == "confirmed", out
+
+
 def test_a_template_answer_the_owner_approves_reaches_the_page(front, tmp_path):
     _registered(front)
     t0 = front.now_ms
@@ -463,6 +487,32 @@ def test_an_automatic_answer_leaves_at_the_release_moment_and_the_page_labels_it
     assert item["state"] == "answered" and item["answer"]["auto"] is True and item["answered_at"] == out
     verdict = page_verdict(front, item, ask, tmp_path)
     assert verdict == "" if shutil.which("node") else verdict is None, verdict
+
+
+def test_without_the_setting_a_signed_switch_sends_nothing_and_the_ask_stays_a_card(front):
+    """AUTO_ANSWERS unset (as deployed): an earlier switch releases nothing, up to the gate and the page."""
+    _registered(front)
+    _released_once(front)
+    front.switch(True)
+    front.accept_heads()
+    front.desk.auto_answers = False
+    ask_id, _ = front.ask("Is Alex free on the 22nd?")
+    front.gate_round()
+    moment = _next_release_moment(front)
+    front.at(moment + 30_000)
+    front.release_store()
+    S.tick(front.desk)
+    assert DS.cosign(front.kit.dir, front.now_ms, state_dir=os.path.join(front.state, "day-signer"))["signed"] == 0
+    S.tick(front.desk)
+    front.gate_round()
+    front.at(moment + 60_000)
+    front.gate.tick()
+    sent = [json.loads(r["item"]) for r in front.desk.db.q("SELECT item FROM outbound")]
+    assert not any(i["type"] == "auto" for i in sent)
+    assert front.gate.store.one("SELECT delivered FROM asks WHERE id=?", (ask_id,))[0] == 0
+    item = front.page_asks()[ask_id]
+    assert item["state"] != "answered" and "answer" not in item
+    assert front.desk.db.one("SELECT state FROM asks WHERE id=?", ask_id)["state"] == "open"
 
 
 def test_switched_off_on_the_direct_path_the_automatic_answer_is_refused_and_looks_like_a_no(front):

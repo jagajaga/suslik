@@ -28,6 +28,9 @@ SETTINGS = {
                        "about": "the asker host (the passkeys' RP ID); unset: invites are refused"},
         "ASK_TTL_DAYS": {"required": False, "default": "7", "about": "how long an ask lives"},
         "AUDIT_DAYS": {"required": False, "default": "365", "about": "how long the audit keeps told days"},
+        "AUTO_ANSWERS": {"required": False, "default": None,
+                         "about": "`on`: automatic answers can be switched on. Never set in a deployment until the "
+                                  "sender signs the daily summary and the apps check it: only tests set it"},
         "FRONTDESK_PEERS": {"required": False, "default": None, "about": "a federation module to mount (phase 4)"},
     },
     "files": {
@@ -86,7 +89,7 @@ def main() -> None:
     llm = llm_client(s("DESK_LLM_URL"), H.read_bearer(H.setting_file(SETTINGS, "llm_bearer"))) \
         if s("DESK_LLM_URL") else None
     desk = Desk(s("CIRCLES_DIR"), host=s("ASKER_HOST"), llm=llm, ttl_ms=int(s("ASK_TTL_DAYS")) * DAY_MS,
-                audit_days=int(s("AUDIT_DAYS")))
+                audit_days=int(s("AUDIT_DAYS")), auto_answers=s("AUTO_ANSWERS") == "on")
     owner = R.owner_router(desk)
     if s("FRONTDESK_PEERS"):
         R.mount_peers(owner, desk, importlib.import_module(s("FRONTDESK_PEERS")))

@@ -5,7 +5,9 @@ The bytes every signer and verifier of circles agree on: the owner's apps (Kotli
 design is the circles design (jagajaga/suslik#94) (§8.2 keys, logs, cards and decisions). The reference code is
 `frontdesk/proto.py` (encodings, signatures, the Merkle tree, sealing) and `frontdesk/chains.py` (the genesis, the
 chains, marks). Each implementation checks itself against `frontdesk/vectors/*.json`, which
-`frontdesk/make_vectors.py` writes; `tests/test_frontdesk_proto.py` keeps the three in step. All values are invented.
+`frontdesk/make_vectors.py` writes; `tests/test_frontdesk_proto.py` keeps the three in step. `vectors/writes.json`
+lists every route that takes the owner's envelope, with its ops, their objects and their order;
+`frontdesk/make_writes.py` generates it from the handlers. All values are invented.
 
 Version 1. Everything signed carries `v: 1` or a `-v1` label; a reader refuses a version it does not know, and an app
 shows "Update the app to decide this card" (§15.2).
@@ -64,7 +66,9 @@ sig  = ECDSA-P256-SHA256(msg), raw r‖s
   `index`; bit *i* of `index` says whether the sibling at level *i* is on the left.
 - **Leaf types** (closed). Every leaf carries `t` and a 128-bit `salt`.
   - `change`: `{t, salt, chain, op, obj, base_version, body}`. It becomes a record of `chain` (§4). `base_version`
-    is the number of earlier records with the same `(chain, obj)`; a stale one is refused.
+    is the number of earlier records with the same `(chain, obj)`, counting those the envelope's own earlier leaves
+    make; a stale one is refused, and with it the envelope. desk-core takes no second change of one object in an
+    envelope of the `approvers` chain, nor beside a decision.
   - `decision.page`: `{t, salt, ask, ask_sha256, body_sha256, to, heads_approvers}`. This is the only leaf the
     asker page receives. `ask` is the ask id, so the signed answer is bound to its ask: the page leaf, the sender
     leaf and the outbound item name the same one, or the answer is refused.
@@ -439,6 +443,31 @@ release objects:
   over the exact `[event id, updated, event_sha]` list shown, where a deletion is `[event id, "", ""]`; a lapsed
   quote is `quote.mark` with `sha256: null`). `id` = the first 32 hex of `dhash(plaintext)`, so an unchanged question
   is not sealed again. `head.cbor` beside them is a signed head whose `ids` lists the questions current now.
+  - **What "Seen all" signs is what it shows.** A `seen` question's plaintext also has `entries`, one per signed item,
+    in the same order: `{item, kind, label, date, time, title}`.
+    - `item` is the signed `[event id, updated, event_sha]`, whole.
+    - `kind` is `new` (no version of it seen yet), `changed`, or `removed`, which is exactly an item `[event id, "", ""]`.
+    - `label` is the pack's word for the kind. `date` ("Tue 12 Jan") and `time` ("08:00", or the pack's "all day") are in
+      the owner's home zone; a removed event's are the ones he last saw.
+    - `title` is one line of at most 200 characters, with line breaks, controls, hidden and direction-changing
+      characters removed ("(no title)" if nothing is left), and null exactly for `removed`: the day signer keeps no
+      titles.
+    - All of these come from the pack, never the owner's wording.
+    - `detail` repeats the entries as lines, for an app older than `entries`. No other kind of question has `entries`.
+  - A `calendar` question's plaintext also has `name`, the calendar's name, cleaned as a title is (the pack's "(no
+    title)" if nothing is left; an app refuses an empty one). Only `calendar` has it.
+  - The day signer asks about at most 200 items at a time, by date, and nothing past them is in `items`; the rest is
+    asked once these are signed. `text` (the question's) counts them all. An event with no readable date is neither
+    shown nor signed, and counts on no day.
+  - **The app** draws one row per entry, never `detail`, and signs only when all of this holds, and otherwise refuses (a
+    missing `entries` included):
+    - the change is `calendar.seen`, chain `changes`, obj `seen`, its body exactly `{items}`;
+    - `items` and `entries` have the same length, at most 200, and each `entries[i].item` equals `items[i]`;
+    - each `kind` is one of the three, `removed` exactly where `updated` and `event_sha` are both empty;
+    - `label`, `date` and `time` are non-empty, and so is `title` unless the kind is `removed`, when it is null;
+    - none of them has a line break, a control, or a hidden or direction-changing character.
+
+    Both lists may be empty: the first "Seen all" of an empty calendar.
   `event_sha` = `dhash({start, end, all_day, status, transparency, self_response, organizer_self, event_type,
   calendar_id})` of the horizon record (`frontdesk/daysign.py`).
 - **The day table's rules** (`frontdesk/daysign.py`): a segment is busy when the owner's own events cover at least

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 
 import chains as CH
@@ -15,6 +16,7 @@ import core_ops as OPS
 import core_sched as S
 import plural as PL
 import proto as P
+import render as RN
 from core_desk import DAY_MS, DECISION_VALID_MS, Desk
 from fdhttp import HttpError, Router
 
@@ -28,6 +30,23 @@ def words(lang: str) -> dict:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "core_words.json"), encoding="utf-8") as f:
             _WORDS = json.load(f)
     return _WORDS.get(lang) or _WORDS["en"]
+
+
+def format_date(lang: str, d, form: str = "day") -> str:
+    """A date as the apps write it into a word's {date} (frontdesk/vectors/dates.json): `day` ("14 Jan"), `day_year`
+    ("14 Jan 2027"), `weekday` ("Thu 14 Jan", the cards' form). Month and weekday names and the forms are the words
+    pack's `date.*`, the same as the language pack the cards render with."""
+    w = words(lang)
+    vals = {"day": d.day, "month": w[f"date.month.{d.month}"], "weekday": w[f"date.weekday.{d.isoweekday()}"],
+            "year": d.year}
+    tpl = w[{"day": "date.day", "day_year": "date.day_year", "weekday": "date.weekday_day"}[form]]
+    return re.sub(r"{(\w+)}", lambda m: str(vals[m.group(1)]), tpl)
+
+
+def format_range(lang: str, a, b, form: str = "day") -> str:
+    """Two dates as one range, with the pack's own dash and spacing (`date.range`)."""
+    return words(lang)["date.range"].replace("{from}", format_date(lang, a, form)).replace(
+        "{to}", format_date(lang, b, form))
 
 
 def _lang(desk: Desk) -> str:
@@ -214,10 +233,8 @@ def owner_router(desk: Desk) -> Router:
         for x in rows:
             lc = desk.load_card(x["id"])
             if lc is None:                     # decided or closed: its question and card are gone (§7.6)
-                d = desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", x["id"])
-                items.append({"card": None, "ask": x["id"], "state": x["state"],
-                              "decided": {"state": d["state"], "slot_at": d["slot_at"],
-                                          "line": w.get(f"decided.{d['state']}", "")} if d else None})
+                d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", x["id"])
+                items.append({"card": None, "ask": x["id"], "state": x["state"], "decided": _decided(w, d)})
                 continue
             card, sig, sha = lc
             if state == "open" and x["collapsed"] and card["ready_reason"] in ("hold", "over_budget"):
@@ -228,7 +245,7 @@ def owner_router(desk: Desk) -> Router:
                 if c["count"] > 1:
                     continue
             chk = D.check_get(desk, x["id"])
-            d = desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", x["id"])
+            d = desk.db.one("SELECT state, slot_at, payload FROM decisions WHERE ask=?", x["id"])
             prev = desk.db.one("SELECT id FROM asks WHERE person=? AND received_at < ? AND state='decided' "
                                "ORDER BY received_at DESC LIMIT 1", x["person"], x["received_at"])
             items.append({"card": {"obj": card, "sig": sig, "by": "desk-core"}, "card_sha256": sha,
@@ -237,8 +254,7 @@ def owner_router(desk: Desk) -> Router:
                                                                          "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
                           "learned": S.learned(desk, card),
-                          "decided": {"state": d["state"], "slot_at": d["slot_at"],
-                                      "line": w.get(f"decided.{d['state']}", "")} if d else None})
+                          "decided": _decided(w, d)})
         for c in collapsed.values():
             c["line"] = PL.counted(w, "collapsed.line", c["count"] - 1)
         return 200, page(desk, "asks", {"banner": None, "cards": items,
@@ -315,7 +331,8 @@ def owner_router(desk: Desk) -> Router:
                     raise HttpError(400, "bad_leaf", "a leaf names another circle")
             return 200, {"applied": desk.apply(b, checked)}
         return h
-    add("PATCH", "/v1/trust-circles/:id", _for_circle({"circle.name", "policy.set", "budgets.set"}))
+    add("PATCH", "/v1/trust-circles/:id", _for_circle(
+        {"circle.name", "policy.set", "circle.members", "budgets.set"}))
     add("DELETE", "/v1/trust-circles/:id", _for_circle({"circle.delete"}))
     add("PUT", "/v1/trust-circles/:id/members", _for_circle({"circle.members"}))
     add("PUT", "/v1/trust-circles/:id/policy", _for_circle({"policy.set"}))
@@ -325,7 +342,7 @@ def owner_router(desk: Desk) -> Router:
         rows = S.auto_rows(desk, req["params"]["id"])
         for x in rows:
             x["line"] = PL.counted(w, "auto.line", x["unedited_in_row"], total=S.RECOMMENDED_UNEDITED)
-        return 200, page(desk, "auto", {"explainer": w["auto.explainer"], "rows": rows})
+        return 200, page(desk, "auto", {"explainer": _auto_explainer(desk, w), "rows": rows})
     add("GET", "/v1/trust-circles/:id/auto", auto_get)
 
     def auto_put(req):
@@ -335,11 +352,13 @@ def owner_router(desk: Desk) -> Router:
             body = i["leaf"]["body"]
             if body.get("circle") != req["params"]["id"]:
                 raise HttpError(400, "bad_leaf", "a leaf names another circle")
+            if body.get("on") and not desk.auto_answers:
+                raise HttpError(409, "auto_unavailable", words(_lang(desk))["auto.unavailable"])
             if body.get("on") and body.get("intent") not in F.TEMPLATE_INTENTS:
                 raise HttpError(422, "not_template", "only template intents answer automatically")
         out = desk.apply(b, checked)
-        if any(not i["leaf"]["body"].get("on") for i in checked["changes"]):
-            D.queue_signed_for_gate(desk, b)
+        last = {i["leaf"]["obj"]: i for i in checked["changes"]}            # a switch off, then on again, is on
+        D.queue_signed_for_gate(desk, b, leaves=[i for i in last.values() if not i["leaf"]["body"].get("on")])
         return 200, {"applied": out}
     add("PUT", "/v1/trust-circles/:id/auto", auto_put)
 
@@ -422,8 +441,8 @@ def owner_router(desk: Desk) -> Router:
                 if len(P.unb64u(body.get("nonce") or "")) != 8:
                     raise HttpError(400, "bad_leaf", "the nonce is 64 bits")
         out = desk.apply(b, checked)
-        if any(i["leaf"]["op"] == "asker.nonce" for i in checked["changes"]):
-            D.queue_signed_for_gate(desk, b, kind="nonce")
+        D.queue_signed_for_gate(desk, b, kind="nonce",
+                                leaves=[i for i in checked["changes"] if i["leaf"]["op"] == "asker.nonce"])
         return 200, {"applied": out}
     add("POST", "/v1/askers/:id/nonce", nonce)
 
@@ -470,9 +489,9 @@ def owner_router(desk: Desk) -> Router:
         w = words(_lang(desk))
         return 200, page(desk, "settings", {
             "owner_name": {"value": v.owner_name}, "digest": v.settings.get("digest") or {"times": ["09:00", "19:00"]},
-            "quiet": v.settings.get("quiet"), "delivery": v.settings.get("delivery") or "slots",
-            "send_now_line": w["send_now"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
-            "wording": [{"lang": k, "templates": t, "defaults": {}} for k, t in v.wording.items()],
+            "quiet": v.settings.get("quiet"), "delivery": "slots",       # the only one there is: a stored value is ignored
+            "send_now_line": w["delivery.nowUnavailable"], "urgent": [c for c, x in v.circles.items() if x.get("urgent")],
+            "wording": [{"lang": k, "templates": t, "defaults": dict(RN.pack(k)["t"])} for k, t in v.wording.items()],
             "calendars": [{"id": k, "class": c, "line": w[f"calendar.{c}" if c else "isThisYourCalendar"]}
                           for k, c in v.calendars.items()],
             "segments": {"sha": v.home_sha}, "trips": [{"id": k, "sha": t.get("sha"), "state": "confirmed",
@@ -480,15 +499,20 @@ def owner_router(desk: Desk) -> Router:
             "budgets": v.budgets_for(""), "asker_host": {
                 "name": desk.host or None, "can_set": False,
                 "line": w["line.askerHost"].replace("{host}", desk.host) if desk.host else w["invite.refused.no_host"]},
-            "auto_explainer": {"title": w["title.auto"], "text": w["auto.explainer"]}})
+            "auto_explainer": {"title": w["title.auto"], "text": _auto_explainer(desk, w)}})
     add("GET", "/v1/circles-settings", settings)
 
     def changes(req):
         b = _body(req)
         checked = desk.verify_envelope(b, OPS.CHANGES_ROUTE)
+        for i in checked["changes"]:
+            x = i["leaf"]
+            if x["op"] == "settings.set" and x["body"].get("key") == "delivery" and x["body"].get("value") != "slots":
+                # desk-gate draws when an answer leaves and never sees this setting: it would promise what isn't so
+                raise HttpError(409, "delivery_unavailable", words(_lang(desk))["delivery.nowUnavailable"])
         out = desk.apply(b, checked)
-        if any(i["leaf"]["op"] in ("stop.all", "heads.min") for i in checked["changes"]):
-            D.queue_signed_for_gate(desk, b)
+        D.queue_signed_for_gate(desk, b, leaves=[i for i in checked["changes"]
+                                                 if i["leaf"]["op"] in ("stop.all", "heads.min")])
         return 200, {"applied": out}
     add("POST", "/v1/circles/changes", changes)
 
@@ -660,9 +684,33 @@ class PeerCtx:
         return d
 
 
+def _auto_explainer(desk: Desk, w: dict) -> str:
+    """What the automatic answers' screen says above its rows: how they work, or why there are none yet."""
+    return w["auto.explainer" if desk.auto_answers else "auto.unavailable"]
+
+
+def _decided(w: dict, d) -> dict | None:
+    """An ask's decision for the Asks list: its state, slot and line; a refused one (a peer answer that will not go)
+    with the reason it was given. A queued one's {time} is its slot_at, which the app fills; without one the line has
+    no {time}."""
+    if d is None:
+        return None
+    line = w.get(f"decided.{d['state']}", "")
+    if d["state"] == "queued" and d["slot_at"] is None:
+        line = w["decided.queued.untimed"]
+    if d["state"] == "refused":
+        code = json.loads(d["payload"] or "{}").get("refused")
+        line = line.replace("{reason}", w.get(f"peer.refused.{code}") or w.get("peer.refused.other", ""))
+    return {"state": d["state"], "slot_at": d["slot_at"], "line": line}
+
+
 def mount_peers(router: Router, desk: Desk, module) -> int:
     """Mount `module.ROUTES`, a list of (method, path, handler(ctx, request_json) -> (status, json)), on the owner
-    listener. Paths are under /v1/peers or /v1/asks/outgoing; anything else is refused at mount time."""
+    listener. Paths are under /v1/peers or /v1/asks/outgoing; anything else is refused at mount time.
+
+    desk-core hands a peer's answer over with `module.send_answer(ctx, item) -> {id, send_at}`, never under a lock
+    of its own (core_decide.send_peer_answers), and again after a crash or a raised error: the module takes an answer
+    once per `item["decision"]["C"]` and answers a repeat as it answered the first."""
     ctx = PeerCtx(desk)
     n = 0
     for method, path, handler in getattr(module, "ROUTES", []):
