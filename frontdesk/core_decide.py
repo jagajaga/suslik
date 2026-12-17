@@ -229,7 +229,8 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
         if pending and o is not None:
             eff = desk.draft(r, o, held=desk.held_now(r), pending=pending)
         mat = material(desk, r, o, eff, pending)
-        if mat is None:
+        if mat is None:                          # what it was drafted from is gone: the new card says what it waits for
+            desk.draft_and_sign(ask_id)
             return res("changed", "changed")
         b = desk.render_body(mat["parse"], sl.get("parts"), mat["policy"], mat["quotes"], mat["first_day"],
                              mat["rows"], mat["rel"], r)

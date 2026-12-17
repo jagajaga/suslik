@@ -259,7 +259,7 @@ def owner_router(desk: Desk) -> Router:
                           "check": None if chk["state"] == "none" else {"state": chk["state"],
                                                                          "verdict": chk["verdict"]},
                           "previous": {"ask": prev["id"]} if prev else None, "receipt": None,
-                          "learned": S.learned(desk, card), **_waits(w, card, chk, held_by, unset),
+                          "learned": S.learned(desk, card), **_waits(w, card, chk, held_by, unset, desk.clock()),
                           "decided": _decided(w, d, held_by)})
         for c in collapsed.values():
             c["line"] = PL.counted(w, "collapsed.line", c["count"] - 1)
@@ -701,9 +701,10 @@ def _auto_explainer(desk: Desk, w: dict) -> str:
     return w["auto.explainer" if desk.auto_answers else "auto.unavailable"]
 
 
-def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list) -> dict:
+def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list, now: int) -> dict:
     """What a card waits for, and the line that says so: `unset`, what the owner has not set and its draft needs;
-    `waits_for`, the readers it needs that hold it back now (core_readers)."""
+    `waits_for`, the readers it needs that hold it back now (core_readers), and the day signer while the card has no
+    fresh rows or its flag statement has ended, whatever its marks say: it may have stopped."""
     days = card["ready_reason"] in ("stale", "checking", "no_draft")
     lacks = [x for x in unset if x["id"] == "owner_name" or days] if card["body"] is None else []
     needs = {"desk-gate"} if card["channel"] == "link" else set()
@@ -713,7 +714,9 @@ def _waits(w: dict, card: dict, chk: dict, held_by: list, unset: list) -> dict:
         needs.add("desk-export")
     if chk["state"] == "checking":
         needs.add("draft-check")
-    waits = [r for r in held_by if r in needs]
+    old = card["ready_reason"] == "stale" or any(p["reason"] == "stale" for p in card["parts"]) or \
+        (card["flag"] is not None and card["flag"]["obj"]["not_after"] <= now)
+    waits = (["day-signer"] if old and "day-signer" not in held_by else []) + [r for r in held_by if r in needs]
     return {"unset": [x["id"] for x in lacks], "waits_for": waits,
             "waits_line": lacks[0]["line"] if lacks else _waits_line(w, waits)}
 

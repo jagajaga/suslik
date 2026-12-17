@@ -117,6 +117,11 @@ def changes_state(st: CH.State, circles_dir: str) -> dict:
     return out
 
 
+def answered_first(ch: dict) -> bool:
+    """He has classified a calendar and signed a first "Seen all" (in either order): until both, no row is signed."""
+    return bool(ch["classes"]) and ch["seen_any"]
+
+
 def home_of(ch: dict) -> tuple[ZoneInfo, dict]:
     """The owner's home zone (never a device's or a calendar's) and his segments per weekday."""
     h = ch.get("home") or {}
@@ -502,7 +507,7 @@ def compute(st: CH.State, circles_dir: str, cals: list, events: list, labels: di
     ch = changes_state(st, circles_dir)
     ch["versions"] = versions or {}
     tz, segs = home_of(ch)
-    if not ch["classes"] or not ch["seen_any"]:
+    if not answered_first(ch):
         raise RD.NotReady("the owner has not classified a calendar and looked at his events yet")
     today = dt.datetime.fromtimestamp(now / 1000, tz).date()
     last = today + dt.timedelta(days=HORIZON_DAYS - 1)
@@ -606,6 +611,13 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
     ch = changes_state(st, circles_dir)
     _remember_versions(state_dir, versions, cals, events, ch)
     ch["versions"] = versions
+    home_of(ch)                                   # NotReady without his home zone: it is asked for first
+    if not answered_first(ch):
+        # his first two questions come before any row, and before any ask: no row can be signed without their answers
+        asked = DG.horizon_questions(st, circles_dir, cals, events, ch, priv, state_dir, now)
+        RD.sign_mark(circles_dir, NAME, priv, st, now)
+        raise RD.NotReady("no rows until the owner has said which calendar is his and looked at his events; questions "
+                          f"waiting in his digest: {asked}")
     out = compute(st, circles_dir, cals, events, load_labels(labels_dir), now, versions, meta.get("until"),
                   meta.get("covers_to"))
     seq = RD.Counter(os.path.join(state_dir, "export_seq.json")).next()
