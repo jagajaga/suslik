@@ -15,7 +15,7 @@ from cpus import usable_cpus
 
 ROOT = Path(__file__).resolve().parent.parent
 FD = ROOT / "frontdesk"
-FILES = ("proto.py", "chains.py", "webauthn.py", "gate.py")
+FILES = ("proto.py", "chains.py", "devices.py", "webauthn.py", "gate.py")
 KIT = ("frontdesk_kit.py", "gate_kit.py")
 # what copy_tree copies besides the tests, for the CI planner (scripts/ci-changes.py MUTANT_TARGETS); each part file
 # says it again, a literal the planner's test reads
