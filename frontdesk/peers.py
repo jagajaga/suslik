@@ -19,6 +19,9 @@ Hooks agreed with phase 2:
 
 It reads no setting: desk-core gives it federation's address and bearer (connect), from its own SETTINGS.
 
+Times here, in what the routes answer and in what send_answer returns are epoch milliseconds, as everywhere in
+desk-core. federation counts in seconds: _ms converts its send_at where its reply is taken, and nothing else does.
+
 Nothing a peer sends reaches the owner's assistant: asks become cards, answers are kept for Asks ▸ Asked by me (in
 clear only for OPEN_KEEP_MS) and sealed into the audit.
 """
@@ -50,6 +53,7 @@ CARD_RE = re.compile(r"[a-z0-9._:-]{1,120}")
 ASK_MAX = 1000
 POLL_WAIT_S = 20
 OPEN_KEEP_MS = 14 * 86_400_000                            # the words of an outgoing ask and its answer
+PARK_FIRST_MS, PARK_MAX_MS = 5_000, 3_600_000             # a set-aside item is tried again after 5 s, doubling to 1 h
 
 
 class FedError(Exception):
@@ -117,7 +121,8 @@ def fed() -> Federation:
 
 class Store:
     """durable (peers.db, backed up): which peer sent each inbound ask, outgoing asks without their words, the receive
-    cursor. open (desk-open/peers/open.db, never backed up): the words of outgoing asks and their answers."""
+    cursor. open (desk-open/peers/open.db, never backed up): the words of outgoing asks and their answers, and received
+    items set aside because handling them failed."""
 
     def __init__(self, db_path: str, open_dir: str):
         os.makedirs(os.path.dirname(db_path) or ".", mode=0o700, exist_ok=True)
@@ -136,6 +141,8 @@ class Store:
               send_at INTEGER, at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS open.words (id TEXT PRIMARY KEY, text TEXT NOT NULL, lang TEXT, answer TEXT,
               at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS open.parked (seq INTEGER PRIMARY KEY, item TEXT NOT NULL, tries INTEGER NOT NULL,
+              next_at INTEGER NOT NULL, at INTEGER NOT NULL);
         """)
 
     def x(self, sql: str, *args):
@@ -157,6 +164,7 @@ class Store:
 
     def expire(self, now_ms: int) -> None:
         self.x("DELETE FROM open.words WHERE at < ?", now_ms - OPEN_KEEP_MS)
+        self.x("DELETE FROM open.parked WHERE at < ?", now_ms - OPEN_KEEP_MS)
         self.x("DELETE FROM inbound WHERE at < ?", now_ms - OPEN_KEEP_MS)
         self.x("DELETE FROM answers WHERE at < ?", now_ms - OPEN_KEEP_MS)
 
@@ -176,6 +184,11 @@ def store(ctx) -> Store:
 
 def _now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _ms(seconds) -> int | None:
+    """One of federation's times (epoch seconds) in desk-core's unit."""
+    return seconds * 1000 if isinstance(seconds, int) and not isinstance(seconds, bool) else None
 
 
 def _fed_error(e: FedError) -> HttpError:
@@ -330,16 +343,16 @@ def ask(ctx, body):
         raise HttpError(403, "not_bound", "that Suslik is not bound to a person, or was revoked")
     out = _call("POST", "/v1/send", {"peer": fp, "frame": {"type": "ask", "body": frame_body}, "approval": signed,
                                      "now": body.get("now") is True})
-    s, now = store(ctx), _now_ms()
+    s, now, send_at = store(ctx), _now_ms(), _ms(out.get("send_at"))
     s.x("INSERT OR REPLACE INTO outgoing (id, peer, person, sent_at, send_at, state) VALUES (?, ?, ?, ?, ?, 'queued')",
-        out["id"], fp, bound[1], now, out.get("send_at"))
+        out["id"], fp, bound[1], now, send_at)
     s.x("INSERT OR REPLACE INTO open.words (id, text, lang, at) VALUES (?, ?, ?, ?)", out["id"], text, lang, now)
     ctx.audit("peer.ask.sent", person=bound[1], ask=out["id"], texts={"question": text})
-    return 200, {"id": out["id"], "send_at": out.get("send_at"), "state": "queued"}
+    return 200, {"id": out["id"], "send_at": send_at, "state": "queued"}
 
 
 def outgoing(ctx, body):
-    """Asks ▸ Asked by me. Times as epoch fields; the apps write the words around them."""
+    """Asks ▸ Asked by me. Times as epoch ms; the apps write the words around them."""
     s = store(ctx)
     s.expire(_now_ms())
     return 200, {"asks": s.rows(
@@ -424,12 +437,6 @@ ROUTES = [(m, p, _started(f)) for m, p, f in (
 _ANSWERING = threading.Lock()
 
 
-def _nothing_queued(e: HttpError) -> bool:
-    """federation answered, and its answer shows the frame was not queued: a 4xx (send checks everything before it
-    queues), or fed-signer out of reach (nothing co-signed). A 5xx may come after the commit (its tip write)."""
-    return e.status < 500 or e.code == "signer_unreachable"
-
-
 def send_answer(ctx, item: dict) -> dict:
     """desk-core's outbound item for a decision on a channel "group" ask (PROTOCOL.md §10): the owner's own words go
     to the peer that asked, co-signed by fed-signer after its own checks. Templates are refused until fed-signer
@@ -437,9 +444,9 @@ def send_answer(ctx, item: dict) -> dict:
 
     desk-core hands an answer over again after a crash or a raised error (core_routes.mount_peers): it is taken once
     per decision commitment C, and a repeat is answered as the first was. A hand-off whose outcome is unknown
-    (federation unreachable mid-call, its 5xx, a crash) goes again as the same frame id; federation answers an ask
-    once, so its refusal then means the first went, and nothing more leaves. An answer that shows nothing was queued
-    (a 4xx: a refusal, a hold; 503 signer_unreachable) takes nothing: the repeat asks afresh.
+    (federation unreachable mid-call, its 5xx, a crash) goes again as the same frame id, and federation gives a frame
+    id it queued its first reply again. So sent means federation's 200 and nothing else, whatever happened before: a
+    4xx means that nothing went.
 
     What it raises, for desk-core's retry (PROTOCOL.md §10, "The federation module's answer hand-off")."""
     if not isinstance(item, dict) or item.get("type") != "answer" or not isinstance(item.get("decision"), dict):
@@ -464,31 +471,24 @@ def send_answer(ctx, item: dict) -> dict:
         done = s.rows("SELECT frame, taken, send_at FROM answers WHERE c = ?", c)
         if done and done[0]["taken"]:
             return {"id": done[0]["frame"], "send_at": done[0]["send_at"]}
-        lost = bool(done)                                 # tried before, and its outcome never came back
-        frame_id = done[0]["frame"] if lost else os.urandom(16).hex()
-        if not lost:
+        frame_id = done[0]["frame"] if done else os.urandom(16).hex()      # done: its outcome never came back
+        if not done:
             s.x("INSERT INTO answers (c, frame, taken, send_at, at) VALUES (?, ?, 0, NULL, ?)", c, frame_id, _now_ms())
-        try:
-            out = _call("POST", "/v1/send", {"peer": row[0]["peer"], "decision": item["decision"],
-                                             "verdict": item.get("verdict"),
-                                             "frame": {"type": "answer", "id": frame_id, "re": ask_id,
-                                                       "body": {"text": text}}})
-        except HttpError as e:
-            if lost and e.status == 403:                  # federation answered that ask already: the first went
-                s.x("UPDATE answers SET taken = 1 WHERE c = ?", c)
-                return {"id": frame_id, "send_at": None}
-            if _nothing_queued(e):
-                s.x("DELETE FROM answers WHERE c = ?", c)
-            raise
-        s.x("UPDATE answers SET taken = 1, frame = ?, send_at = ? WHERE c = ?", out["id"], out.get("send_at"), c)
-    ctx.audit("peer.answer.sent", person=(binding(ctx, row[0]["peer"]) or (None, None))[1], ask=ask_id)
-    return {"id": out["id"], "send_at": out.get("send_at")}
+        out = _call("POST", "/v1/send", {"peer": row[0]["peer"], "decision": item["decision"],
+                                         "verdict": item.get("verdict"),
+                                         "frame": {"type": "answer", "id": frame_id, "re": ask_id, "body": {"text": text}}})
+        send_at = _ms(out.get("send_at"))
+        # before it counts as taken: an audit that fails is tried again with the repeat
+        ctx.audit("peer.answer.sent", person=(binding(ctx, row[0]["peer"]) or (None, None))[1], ask=ask_id)
+        s.x("UPDATE answers SET taken = 1, send_at = ? WHERE c = ?", send_at, c)
+    return {"id": frame_id, "send_at": send_at}
 
 
 # ---------------------------------------------------------------------------------------------------- inbound
 
 def handle(ctx, item: dict) -> bool:
-    """One item from federation's receive(); True when it may be acknowledged (taken, or dropped for good)."""
+    """One item from federation's receive(); True when it is taken, or dropped for good; False while desk-core has no
+    hook for it. What it raises is desk-core's own trouble with the item, to be tried again: doing so is safe."""
     f, fp = item.get("frame") or {}, item.get("peer", "")
     kind, s = f.get("type"), store(ctx)
     if kind == "ask":
@@ -500,7 +500,9 @@ def handle(ctx, item: dict) -> bool:
         try:
             inbound(f["id"], fp, item.get("group"), f, item.get("received_at"), item.get("root"))
         except HttpError as e:
-            return e.status < 500                         # unknown or revoked root, a duplicate: dropped; else retry
+            if e.status >= 500:
+                raise
+            return True                                   # an unknown or revoked root, a duplicate: dropped
         s.x("INSERT OR IGNORE INTO inbound (id, peer, grp, at) VALUES (?, ?, ?, ?)", f["id"], fp, item.get("group"), _now_ms())
         return True
     if kind in ("ask.held", "ask.closed", "answer"):
@@ -509,8 +511,8 @@ def handle(ctx, item: dict) -> bool:
             return True
         if kind == "answer":
             text = (f.get("body") or {}).get("text", "")
-            s.x("UPDATE outgoing SET state = 'answered', answered_at = ? WHERE id = ?", _now_ms(), f["re"])
             s.x("UPDATE open.words SET answer = ? WHERE id = ?", text, f["re"])
+            s.x("UPDATE outgoing SET state = 'answered', answered_at = COALESCE(answered_at, ?) WHERE id = ?", _now_ms(), f["re"])
             ctx.audit("peer.answer", person=row[0]["person"], ask=f["re"], texts={"answer": text})
         else:
             s.x("UPDATE outgoing SET state = ? WHERE id = ? AND state NOT IN ('answered', 'closed')",
@@ -519,15 +521,38 @@ def handle(ctx, item: dict) -> bool:
     return True                                           # proposals and newer types: not handled in this release
 
 
+def _retry_parked(ctx, s: Store) -> None:
+    """Try the items set aside earlier that are due; one that fails again waits longer, and goes after OPEN_KEEP_MS."""
+    now = _now_ms()
+    for r in s.rows("SELECT seq, item, tries FROM open.parked WHERE next_at <= ? ORDER BY seq", now):
+        try:
+            done = handle(ctx, json.loads(r["item"]))
+        except Exception:                                 # its message may hold a peer's words: never logged
+            done = False
+        if done:
+            s.x("DELETE FROM open.parked WHERE seq = ?", r["seq"])
+        else:
+            s.x("UPDATE open.parked SET tries = tries + 1, next_at = ? WHERE seq = ?",
+                now + min(PARK_FIRST_MS << min(r["tries"], 20), PARK_MAX_MS), r["seq"])
+
+
 def poll_once(ctx, wait: int = 0) -> int:
-    """Take what federation received since the cursor, in order; acknowledge what was handled."""
+    """Take what federation received since the cursor, in order; acknowledge what was handled. An item desk-core
+    cannot handle is set aside, acknowledged and tried again later: it never holds back the ones after it."""
     s = store(ctx)
+    s.expire(_now_ms())
+    _retry_parked(ctx, s)
     after = s.cursor()
     out = fed().call("GET", f"/v1/receive?after={after}&wait={wait}", timeout=wait + 10)
     upto, taken = after, 0
     for item in out.get("items", []):
-        if not handle(ctx, item):
-            break                                         # keep order: stop at the first that must wait
+        try:
+            if not handle(ctx, item):
+                break                                     # no hook yet: federation keeps it and what follows
+        except Exception:                                 # its message may hold a peer's words: never logged
+            now = _now_ms()
+            s.x("INSERT OR IGNORE INTO open.parked (seq, item, tries, next_at, at) VALUES (?, ?, 1, ?, ?)",
+                item["seq"], json.dumps(item), now + PARK_FIRST_MS, now)
         upto, taken = item["seq"], taken + 1
     if upto > after:
         fed().call("POST", "/v1/ack", {"upto": upto})

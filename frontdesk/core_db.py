@@ -98,7 +98,8 @@ class _Tx:
 
 AUDIT_KINDS = ("ask.received", "ask.parsed", "policy.decided", "release.selected", "draft.made", "card.signed",
                "owner.decided", "message.sent", "change.applied", "binding.changed", "peer.paired", "peer.verified",
-               "peer.removed", "probe.alert", "export.ran")
+               "peer.removed", "peer.invite", "peer.ask.sent", "peer.answer.sent", "peer.answer", "probe.alert",
+               "export.ran")
 
 
 class Audit:

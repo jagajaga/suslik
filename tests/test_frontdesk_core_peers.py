@@ -147,6 +147,81 @@ def _owner_decision(kit, ask_id, card, sha, text="Sorry, I'm away then.", member
     return [page, sender]
 
 
+# ------------------------------------------ the real peers module under the real desk-core, over a stand-in federation
+
+@pytest.fixture
+def mounted(kit, monkeypatch):
+    """frontdesk/peers.py mounted as core.py mounts it: the real PeerCtx, routes, chains and audit. Only federation is a
+    stand-in (it counts in seconds, as the real one)."""
+    import peers
+    from test_frontdesk_peers import FakeFed
+    fed = FakeFed()
+    monkeypatch.setattr(peers, "FED", fed)
+    monkeypatch.setattr(peers, "start", lambda ctx: None)
+    mount_peers(kit.router, kit.desk, peers)
+    return peers, fed, PeerCtx(kit.desk)
+
+
+def audited(kit, kind):
+    assert kit.desk.audit.verify()
+    return kit.desk.db.q("SELECT person_id, ask_id, sealed FROM audit WHERE kind=?", kind)
+
+
+def test_the_owner_makes_an_invite(kit, mounted):
+    _, fed, _ = mounted
+    kit.setup_person()
+    inv = "cd" * 16
+    s, out = kit.call("POST", "/v1/peers/invites", {"signed": kit.signed([
+        ("changes", "peer.invite", f"invite:{inv}", {"invite": inv})])})
+    assert s == 200 and out["code"] == "c0de", out
+    assert len(audited(kit, "peer.invite")) == 1
+    assert any(r.op == "peer.invite" for r in kit.owner.state().records["changes"])
+
+
+def test_the_owners_ask_and_its_answer(kit, mounted):
+    peers, fed, ctx = mounted
+    peer = Peer()
+    bind(kit, peer)
+    text = "When are you free next week?"
+    body = {"peer": peer.fp, "type": "ask", "body_sha256": P.dhash({"text": text, "owner_only": False})}
+    s, out = kit.call("POST", f"/v1/peers/{peer.fp}/asks", {"text": text, "signed": kit.signed([
+        ("changes", "peer.ask", f"ask:{body['body_sha256']}", body)])})
+    from test_frontdesk_peers import SEND_AT
+    assert s == 200 and out["send_at"] == SEND_AT * 1000, out
+    (row,) = audited(kit, "peer.ask.sent")
+    assert row["person_id"] == kit.person and row["ask_id"] == out["id"]
+    fed.inbox = [{"seq": 1, "group": GROUP, "peer": peer.fp, "root": peer.pub, "received_at": NOW,
+                  "frame": {"type": "answer", "re": out["id"], "body": {"text": "Thursday after five"}}}]
+    assert peers.poll_once(ctx) == 1 and fed.inbox == []
+    assert peers.store(ctx).rows("SELECT * FROM open.parked") == []
+    s, listed = kit.call("GET", "/v1/asks/outgoing")
+    (mine,) = listed["asks"]
+    assert (mine["state"], mine["answer"], mine["send_at"]) == ("answered", "Thursday after five", SEND_AT * 1000)
+    (row,) = audited(kit, "peer.answer")
+    assert row["ask_id"] == out["id"] and row["sealed"] and "Thursday" not in row["sealed"]
+
+
+def test_the_owners_answer_to_a_peer_is_queued_at_federations_time(kit, mounted):
+    peers, fed, ctx = mounted
+    peer = Peer()
+    ours = bind(kit, peer)
+    f = peer.frame(ours)
+    fed.inbox = [{"seq": 1, "group": GROUP, "peer": peer.fp, "root": peer.pub, "received_at": NOW, "frame": f}]
+    assert peers.poll_once(ctx) == 1 and fed.inbox == []
+    kit.desk.process_pending()
+    card, sha = kit.card(f["id"])
+    (s, out), _ = kit.decide(_owner_decision(kit, f["id"], card, sha))
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    assert [x["re"] for x in fed.frames] == [f["id"]] and fed.frames[0]["body"] == {"text": "Sorry, I'm away then."}
+    from test_frontdesk_peers import SEND_AT
+    at = (SEND_AT + 1) * 1000                            # ms: 10 minutes after the kit's now, not in 1970
+    assert out["results"][0]["slot_at"] == at and NOW < at < NOW + 3600_000
+    assert kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", f["id"])["slot_at"] == at
+    assert all(r["sent_at"] == at for r in kit.desk.db.q("SELECT sent_at FROM released WHERE ask_id=?", f["id"]))
+    (row,) = audited(kit, "peer.answer.sent")
+    assert (row["person_id"], row["ask_id"]) == (kit.person, f["id"])
+
+
 class FakePeers:
     ROUTES = []
 
