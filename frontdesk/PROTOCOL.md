@@ -459,7 +459,9 @@ release objects:
   (0–2), model, at}`. `asker` and `cred_sha256` (hex of the credential's `cred_sha256`) are the proxy's own reading
   of the assertion it verified (a peer ask: the peer asker and `null`; an owner preview: both `null`); `ask_lang` and
   `ask_tz` are the ask's own, byte for byte. The model's output never sets them. desk-core takes a parse only when all
-  four match the ask it holds (§10).
+  four match the ask it holds (§10), and when its `at` is no more than 5 minutes before the time signed with the ask
+  (the assertion's `ts`, a preview's `env.ts`, a peer frame's `at`): the same person may ask the same words again, and
+  an older reading of "tomorrow" names another day. It never looks a parse up by `ask_sha256`.
   - `parse` is §6.3's schema exactly, or `{"asks": [{"intent": "other", "range": null, "slot": null, "topic":
     null}], "about": "unclear", "lang": <owner's>}` when the model's output failed the schema.
   - A substitute parse the owner picks ("No AI reads this") is a `change` leaf `parse.substitute` in his decision, with
@@ -545,7 +547,7 @@ release objects:
   - `owner_only`: the asker chose that no AI reads it (`risk` has `no_ai`).
   - `unread`: the model was out of reach, too slow or busy. desk-core asks again after 1, 5, 15 and 60 minutes, then
     every hour until the ask ends, and then signs a new card. `unreadable`: it asks no more, since the parser refused
-    this very text or two answers failed the check; also a preview that was not read. An app shows the words of `ready.<ready_reason>`; it must not say
+    this very ask or two answers failed the check; also a preview that was not read. An app shows the words of `ready.<ready_reason>`; it must not say
     that the asker asked for no AI. The owner can always answer in his own words.
 - **A suspended asker** (`asker.suspend` with `on: true`; one without a boolean `on` changes nothing, and a re-invite
   keeps a suspension) still asks: the ask is parsed and drafted, its devices stay confirmed. Only its answers wait: the
@@ -1109,7 +1111,13 @@ Bearers are files: `DATA_DIR/circles/keys/<client>-<server>/bearer`, made by `sc
   (`send_at`, `paired_at`, `expires`, a card's `at`) are in epoch seconds: the module gives `send_at` on in ms, and the
   owner's routes say the unit of each (suslik/docs/API.md, "Connected Susliks").
 - **desk-llm-proxy ← desk-llm** on `desk-llm`: `POST /v1/parse {text_obj, signature}`, where `signature` is the asker
-  assertion or the owner's `preview` envelope. It returns `{obj, sig, by}` (the parse).
+  assertion, the owner's `preview` envelope or a peer's co-signed frame. It returns `{obj, sig, by}` (the parse). The
+  proxy serves each signed ask once, one parse and two translations, and answers 409 `served` after that. What counts
+  is the ask that was signed, never its text: two people may ask the same question, one person may ask it twice, and a
+  preview may be repeated under a new signature. Its record names an ask by `hex(H("suslik-served-ask-v1" ‖ 0x00 ‖
+  dCBOR([kind, …])))` over what was signed: `["assertion", cred_sha256, gate_nonce, ts, ask_sha256]`, `["preview", key,
+  id, ask_sha256]` (the envelope's `key` and `id`), or `["peer", hex(H(co-signed input))]` (§10). Never over signature
+  bytes, since one message can have a second valid signature.
 - **The keyring → desk-export** (phase 5) runs on a Unix socket, `DATA_DIR/circles/keyring-sock/desk-export/kr.sock`,
   with a token file beside it: `POST /v1/unwrap {items: [{ref, envelope}]}` returns `{items: [{ref, data} | {ref,
   error}]}`. A ref is `edge:<uuid>` or `episode:<uuid>`. desk-export exports no item the keyring refuses, and never

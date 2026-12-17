@@ -53,7 +53,7 @@ def llm_client(url: str, bearer: str):
         status, out = H.call(url.rstrip("/") + "/v1/parse", "POST", {"text_obj": ask, "signature": signature},
                              bearer=bearer, timeout=60)
         if status != 200:
-            # a refusal of this very text (served already, its proof) is final; its asker suspended or the logs not
+            # a refusal of this very ask (served already, its proof) is final; its asker suspended or the logs not
             # readable just now, a limit, a fault or a key is not
             raise NoReading(f"desk-llm answered {status}", final=status in (400, 403, 409, 413) and
                             out.get("code") not in ("asker", "chains"))

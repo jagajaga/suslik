@@ -9,6 +9,7 @@ import threading
 
 import pytest
 
+import assertion as AS
 import core as CORE
 import core_decide as D
 import core_sched as S
@@ -20,6 +21,7 @@ import reader as RD
 from core_desk import DAY_MS, Desk, NoReading
 from frontdesk_core_kit import HOST, NOW, Kit, _write_key
 from test_circles_open_list import front  # noqa: F401  (the fixture)
+from test_frontdesk_core_peers import GROUP, Peer, PeerCtx, bind
 from test_frontdesk_llm import GOOD
 
 MIN = 60_000
@@ -85,8 +87,9 @@ def test_a_question_the_model_missed_is_read_later_and_its_card_renewed(kit, dow
     new, _, now_sha = kit.desk.load_card(a)
     assert new["parse"]["obj"]["parse"] == GOOD and new["body"] is not None and now_sha != sha
     assert audited(kit, "ask.parsed") == 1
+    sig = {"kind": "assertion", "asker": kit.asker, "assertion": new["question"]["assertion"], "cred_pub": kit.cred_pub}
     with pytest.raises(LP.Refused, match="served"):
-        kit.proxy.claim(new["parse"]["obj"]["ask_sha256"])          # one parse of a text, as ever
+        kit.proxy.parse({"text_obj": new["question"]["ask"], "signature": sig})      # one parse of an ask, as ever
 
 
 def test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_nothing(kit):
@@ -117,11 +120,10 @@ def test_a_question_that_will_not_be_read_says_so_and_is_asked_no_more(kit, why)
         calls.append(1)
         if why.startswith("two"):
             return {"obj": {"k": "parse"}, "sig": "AA", "by": "desk-llm-proxy"}
+        kit.client(ask, sig)                                        # its one parse went out, and never arrived
         return kit.client(ask, sig)
     kit.desk.llm = None if why == "no model at all" else llm
     a, s, _ = kit.ask()
-    if why == "refused: served":
-        kit.proxy.claim(kit.desk.db.one("SELECT ask_sha256 FROM asks WHERE id=?", a)["ask_sha256"])
     kit.desk.process_pending()
     for minute in (1, 6, 21, 81, 141):
         kit.clock.t = NOW + minute * MIN
@@ -129,6 +131,64 @@ def test_a_question_that_will_not_be_read_says_so_and_is_asked_no_more(kit, why)
         S.tick(kit.desk)
     assert reason(kit, a) == "unreadable"
     assert len(calls) == {"two": 2, "ref": 1, "no ": 0}[why[:3]]
+
+
+@pytest.mark.parametrize("channel", ["link", "peer"])
+def test_the_same_words_asked_again_are_read_again_and_an_older_reading_is_refused(kit, channel):
+    """Monday's "tomorrow" is not Thursday's. The hash, the asker and the credential of two such asks are the same, so
+    only the time tells their readings apart: desk-core refuses one made before the ask, whoever hands it over."""
+    peer, when = Peer(), {"t": NOW}
+    ours = bind(kit, peer) if channel == "peer" else None
+
+    def ask():
+        kit.clock.t = when["t"]
+        if channel == "link":
+            return arrive(kit)
+        f = peer.frame(ours, at=when["t"] // MIN + 1)           # its own minute, not over when the proxy began
+        PeerCtx(kit.desk).inbound_peer(f["id"], peer.fp, GROUP, f, when["t"], peer.pub)
+        kit.desk.process_pending()
+        return f["id"]
+    monday = ask()
+    old = kit.desk.read_open(monday)["parse"]
+    assert old["obj"]["parse"] == GOOD and kit.provider.calls == 1
+    when["t"] = NOW + 3 * DAY_MS
+    thursday = ask()
+    new = kit.desk.read_open(thursday)["parse"]
+    assert kit.provider.calls == 2 and new["obj"]["at"] == when["t"]
+    assert new["obj"]["asker"] == old["obj"]["asker"]
+    # a third time; desk-llm hands over what it kept, then the model is back and the ask is read for itself
+    when["t"] += 60 * MIN
+    kit.desk.llm = lambda *_: new
+    third = ask()
+    assert kit.desk.read_open(third)["parse"] is None and reason(kit, third) == "unread"
+    kit.desk.llm = kit.client
+    kit.clock.t += 2 * MIN
+    assert kit.desk.read_again() and kit.desk.read_open(third)["parse"]["obj"]["at"] == kit.clock()
+
+
+@pytest.mark.parametrize("early,taken", [(AS.MAX_SKEW_MS, True), (AS.MAX_SKEW_MS + 1, False)])
+def test_a_phone_whose_clock_runs_ahead_is_still_read(kit, early, taken):
+    """The time in an ask is the gate's own, checked to 5 minutes; a reading may be that much older, and no more."""
+    a, s, _ = kit.ask()
+    o, r = kit.desk.read_open(a), kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    signed = kit.client(o["ask"], {"kind": "assertion", "asker": kit.asker, "assertion": o["assertion"], "cred_pub": kit.cred_pub})
+    who = {"asker": kit.asker, "cred_sha256": AS.cred_sha256(kit.cred_pub)}
+    assert kit.desk._parse_ok(signed, r["ask_sha256"], o["ask"], who, signed["obj"]["at"] + early) is taken
+
+
+def test_a_preview_takes_no_reading_from_before_it(kit):
+    ask = {"text": "Is Alex free on the 21st?", "owner_only": False, "lang": "en", "tz": "UTC"}
+
+    def preview():
+        s, out = kit.call("POST", f"/v1/circles/people/{kit.person}/preview",
+                          {**kit.text_signed("preview", P.ask_sha256(ask)), "ask": ask})
+        assert s == 200, out
+        return out["card"]["obj"]["parse"]
+    first = preview()
+    kit.clock.t += 10 * MIN
+    assert first["obj"]["at"] < preview()["obj"]["at"] and kit.provider.calls == 2       # the same words, read again
+    kit.desk.llm = lambda *_: first
+    assert preview() is None
 
 
 @pytest.mark.parametrize("status,code,final", [(409, "served", True), (403, "assertion", True), (403, "asker", False),
