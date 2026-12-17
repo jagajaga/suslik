@@ -15,7 +15,7 @@ use crate::approval::{check_env, commitment, signed_message, Approval, ApprovalE
 use crate::crypto::{h, p256_key_id, p256_verify, unb64};
 use crate::dcbor;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -66,6 +66,8 @@ pub struct Approver {
     pub key: String,
     pub sec1: Vec<u8>,
     pub kind: String,
+    /// a device's key-agreement key, by its sha256 (PROTOCOL.md §14); empty for a recovery key
+    pub agree_sha256: String,
     /// the approvers position it was added at (0: the genesis)
     pub added: u64,
     pub revoked_at: Option<u64>,
@@ -84,7 +86,6 @@ pub struct Rotation {
     pub seq: u64,
     pub effective_ms: i64,
     pub recovery_pub: String,
-    pub audit_pub: String,
     /// the recovery key that signed it, and the one that replaces it
     pub old: String,
     pub new_key: String,
@@ -104,6 +105,17 @@ pub struct Revocation {
     pub effective_ms: i64,
     pub cancelled: Option<u64>,
     pub settled: bool,
+    /// a device revoked the target at once meanwhile: the target is gone, and nothing of this is left to cancel
+    pub overtaken: bool,
+}
+
+/// An audit key the chain set: the genesis's (seq 0), a revocation's, a rotation's or a rotation's cancel's.
+#[derive(Debug, Clone)]
+pub struct AuditGen {
+    pub seq: u64,
+    pub audit_pub: String,
+    /// the approvers seq of the rotation it comes into force with; None: from its own record on
+    pub rotation: Option<u64>,
 }
 
 /// What [approver_rule] says one approvers change does.
@@ -172,7 +184,8 @@ pub struct State {
     pub approvers: BTreeMap<String, Approver>,
     pub components: BTreeMap<String, String>,
     pub recovery_pub: String,
-    pub audit_pub: String,
+    /// every audit key the chain set, in its order: none comes back
+    pub audit_gens: Vec<AuditGen>,
     pub rotations: Vec<Rotation>,
     pub revocations: Vec<Revocation>,
     pub records: BTreeMap<String, Vec<Record>>,
@@ -185,6 +198,8 @@ pub struct State {
     pub approvers_ts: Option<i64>,
     pub root_pin: Option<String>,
     pub peers: BTreeMap<String, PeerBinding>,
+    /// the hashes of the `stop.all` records no `lift.stop` has named yet
+    pub stops: BTreeSet<String>,
 }
 
 impl State {
@@ -237,6 +252,17 @@ impl State {
         p
     }
 
+    /// The audit key everything for the owner's devices is sealed to: the one set by the newest approvers record that
+    /// has taken effect (frontdesk/chains.py effective_audit_pub). Newest by seq: a rotation that takes effect after a
+    /// later revocation does not bring back a key the revoked device was given; a cancelled one's is never in force.
+    pub fn effective_audit_pub(&self, now_ms: i64) -> &str {
+        let due = |g: &&AuditGen| match g.rotation {
+            None => true,
+            Some(seq) => self.rotations.iter().any(|r| r.seq == seq && r.effective_ms <= now_ms),
+        };
+        self.audit_gens.iter().rev().find(due).map_or("", |g| g.audit_pub.as_str())
+    }
+
     /// The current heads are what the app last signed against: a restore (marks missing) needs a fresh signature
     /// over exactly them before anything is released.
     pub fn marks_missing(&self) -> bool {
@@ -275,6 +301,11 @@ impl State {
         CHAINS.iter().all(|c| a.head(c) == self.heads[*c])
     }
 
+    /// The owner's brake is on: no answer leaves.
+    pub fn stopped(&self) -> bool {
+        !self.stops.is_empty()
+    }
+
     pub fn peer_by_fp(&self, fp: &str) -> Option<&PeerBinding> {
         self.peers.values().find(|p| p.root_fp == fp && !p.revoked)
     }
@@ -301,6 +332,16 @@ fn xwing_len(v: &Value) -> bool {
     v.as_str().and_then(unb64).is_some_and(|b| b.len() == XWING_PUB_LEN)
 }
 
+/// A sha256 as a record names one: exactly 64 lowercase hex digits (frontdesk/proto.py sha_ok).
+fn sha_ok(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// A map with exactly these fields.
+fn exact(v: &Value, keys: &[&str]) -> bool {
+    v.as_object().is_some_and(|o| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k)))
+}
+
 pub fn check_genesis(g: &Value) -> Result<(), ChainError> {
     let o = g.as_object().ok_or(ChainError::Bad("genesis".into()))?;
     const KEYS: [&str; 9] = ["v", "approvers", "audit_pub", "recovery_pub", "components", "blob_sha256", "ts", "salt", "hmac"];
@@ -315,14 +356,21 @@ pub fn check_genesis(g: &Value) -> Result<(), ChainError> {
     if kinds.len() != apps.len() || kinds.iter().filter(|k| **k == "recovery").count() != 1 || !kinds.contains(&"hardware") {
         return bad("the genesis has one recovery approver and at least one device");
     }
+    let mut agree = BTreeSet::new();
     for a in apps {
-        let ao = a.as_object().ok_or(ChainError::Bad("approver".into()))?;
-        if ao.len() != 3 || !ao.contains_key("key") || !ao.contains_key("pub") {
-            return bad("an approver is {key, pub, kind}");
+        let device = a["kind"] == json!("hardware");
+        if !exact(a, if device { &["key", "pub", "kind", "agree_sha256"] } else { &["key", "pub", "kind"] }) {
+            return bad("a device is {key, pub, kind, agree_sha256}, the recovery approver {key, pub, kind}");
         }
-        let sec1 = check_pub(&ao["pub"])?;
-        if ao["key"].as_str() != Some(p256_key_id(&sec1).as_str()) {
+        let sec1 = check_pub(&a["pub"])?;
+        if a["key"].as_str() != Some(p256_key_id(&sec1).as_str()) {
             return bad("an approver's key id does not match its key");
+        }
+        if device && !sha_ok(&a["agree_sha256"]) {
+            return bad("a device names its key-agreement key by its sha256");
+        }
+        if device && !agree.insert(a["agree_sha256"].as_str()) {
+            return bad("two devices name one key-agreement key");
         }
     }
     for (name, p) in o["components"].as_object().ok_or(ChainError::Bad("components is a map".into()))? {
@@ -419,7 +467,7 @@ pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, C
         approvers: BTreeMap::new(),
         components: g["components"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned())).collect(),
         recovery_pub: g["recovery_pub"].as_str().unwrap().to_owned(),
-        audit_pub: g["audit_pub"].as_str().unwrap().to_owned(),
+        audit_gens: vec![AuditGen { seq: 0, audit_pub: g["audit_pub"].as_str().unwrap().to_owned(), rotation: None }],
         rotations: vec![],
         revocations: vec![],
         records: CHAINS.iter().map(|c| (c.to_string(), vec![])).collect(),
@@ -429,12 +477,14 @@ pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, C
         approvers_ts: None,
         root_pin: None,
         peers: BTreeMap::new(),
+        stops: BTreeSet::new(),
     };
     for a in g["approvers"].as_array().unwrap() {
         let key = a["key"].as_str().unwrap().to_owned();
         let sec1 = unb64(a["pub"].as_str().unwrap()).unwrap();
-        st.approvers.insert(key.clone(), Approver { key, sec1, kind: a["kind"].as_str().unwrap().to_owned(), added: 0, revoked_at: None,
-                                                    added_ms: g["ts"].as_i64().unwrap(), provisional_until: 0, last_revoke_ms: None });
+        st.approvers.insert(key.clone(), Approver { key, sec1, kind: a["kind"].as_str().unwrap().to_owned(),
+                                                    agree_sha256: a["agree_sha256"].as_str().unwrap_or_default().to_owned(), added: 0,
+                                                    revoked_at: None, added_ms: g["ts"].as_i64().unwrap(), provisional_until: 0, last_revoke_ms: None });
     }
     let mut ctr_env: HashMap<String, HashMap<i64, [u8; 32]>> = HashMap::new();
     let mut versions: HashMap<(String, String), i64> = HashMap::new();
@@ -527,6 +577,7 @@ pub fn verify_at_most(circles_dir: &Path, max_records: usize) -> Result<State, C
         }
     }
     derive_peers(&mut st);
+    derive_stops(&mut st);
     Ok(st)
 }
 
@@ -656,7 +707,7 @@ fn judge(st: &State, key: &str, op: &str, body: &Value, t: i64, signed: i64) -> 
                 return no("bad_cancel", "a cancel names a pending change by its seq, an integer");
             };
             let rot = st.rotations.iter().find(|r| r.seq == seq);
-            let rev = st.revocations.iter().find(|r| r.seq == seq);
+            let rev = st.revocations.iter().find(|r| r.seq == seq && !r.overtaken);
             let live = rot.map(|r| (r.cancelled, r.effective_ms)).or(rev.map(|r| (r.cancelled, r.effective_ms)));
             match live {
                 Some((None, eff)) if eff > t => {}
@@ -694,8 +745,9 @@ fn apply_approver(st: &mut State, rec: &Record, circles_dir: &Path) -> Result<()
     };
     match rec.op() {
         "approver.add" => {
-            let bo = b.as_object().unwrap();
-            if bo.keys().any(|k| !["key", "pub", "kind", "audit_wrap"].contains(&k.as_str())) || b["kind"] != json!("hardware") {
+            if !exact(b, &["key", "pub", "kind", "agree_sha256", "wraps_sha256"]) || b["kind"] != json!("hardware")
+                || !sha_ok(&b["agree_sha256"]) || !sha_ok(&b["wraps_sha256"])
+            {
                 return bad(format!("approvers #{i}: a bad approver.add"));
             }
             let sec1 = check_pub(&b["pub"])?;
@@ -703,22 +755,30 @@ fn apply_approver(st: &mut State, rec: &Record, circles_dir: &Path) -> Result<()
             if p256_key_id(&sec1) != key || st.approvers.contains_key(&key) {
                 return bad(format!("approvers #{i}: a bad approver.add"));
             }
+            let agree_sha256 = b["agree_sha256"].as_str().unwrap().to_owned();
+            if st.approvers.values().any(|a| a.agree_sha256 == agree_sha256) {
+                return bad(format!("approvers #{i}: another device named that key-agreement key"));
+            }
             let provisional_until = rule.unwrap().provisional_until;
-            st.approvers.insert(key.clone(), Approver { key, sec1, kind: "hardware".into(), added: i, revoked_at: None, added_ms: at,
-                                                        provisional_until, last_revoke_ms: None });
+            st.approvers.insert(key.clone(), Approver { key, sec1, kind: "hardware".into(), agree_sha256, added: i, revoked_at: None,
+                                                        added_ms: at, provisional_until, last_revoke_ms: None });
         }
         "approver.revoke" => {
+            if !exact(b, &["key", "audit_pub", "wraps_sha256"]) || !sha_ok(&b["wraps_sha256"]) {
+                return bad(format!("approvers #{i}: a revocation is {{key, audit_pub, wraps_sha256}}"));
+            }
+            new_audit_pub(st, i, &b["audit_pub"], None)?;
             let rule = rule.unwrap();
             let target = b["key"].as_str().unwrap().to_owned();
             st.approvers.get_mut(&signer_key).unwrap().last_revoke_ms = Some(at);
             if rule.at_once {
                 st.approvers.get_mut(&target).unwrap().revoked_at = Some(i); // a device may retire itself
                 for r in st.revocations.iter_mut().filter(|r| r.target == target && r.cancelled.is_none()) {
-                    r.settled = true;
+                    (r.settled, r.overtaken) = (true, true);
                 }
             } else {
                 st.revocations.push(Revocation { seq: i, target, by: signer_key, effective_ms: rule.effective_ms.unwrap(), cancelled: None,
-                                                 settled: false });
+                                                 settled: false, overtaken: false });
             }
         }
         "component.add" => {
@@ -734,18 +794,25 @@ fn apply_approver(st: &mut State, rec: &Record, circles_dir: &Path) -> Result<()
             st.components.insert(name.into(), p.into());
         }
         "recovery.rotate" => {
-            let new = &b["new"];
-            let new_sec1 = new["pub"].as_str().and_then(unb64).unwrap_or_default();
-            let ok = Some(p256_key_id(&new_sec1)) == new["key"].as_str().map(str::to_owned)
-                && !new["key"].as_str().is_some_and(|k| st.approvers.contains_key(k));
-            if !ok || !xwing_len(&b["recovery_pub"]) || !xwing_len(&b["audit_pub"]) {
-                return bad(format!("approvers #{i}: a bad rotation"));
+            if !exact(b, &["new", "recovery_pub", "audit_pub", "wraps_sha256", "blob_sha256"]) || !sha_ok(&b["wraps_sha256"])
+                || !sha_ok(&b["blob_sha256"])
+            {
+                return bad(format!("approvers #{i}: a rotation is {{new, recovery_pub, audit_pub, wraps_sha256, blob_sha256}}"));
             }
+            let new = &b["new"];
+            let Some(new_sec1) = new["pub"].as_str().and_then(unb64).filter(|p| {
+                exact(new, &["key", "pub"]) && new["key"].as_str().is_some_and(|k| k == p256_key_id(p) && !st.approvers.contains_key(k))
+            }) else {
+                return bad(format!("approvers #{i}: a bad new recovery key"));
+            };
+            if !xwing_len(&b["recovery_pub"]) {
+                return bad(format!("approvers #{i}: recovery_pub is not an X-Wing key"));
+            }
+            new_audit_pub(st, i, &b["audit_pub"], Some(i))?;
             st.rotations.push(Rotation {
                 seq: i,
                 effective_ms: at + RECOVERY_DELAY_MS,
                 recovery_pub: b["recovery_pub"].as_str().unwrap().into(),
-                audit_pub: b["audit_pub"].as_str().unwrap().into(),
                 old: signer_key,
                 new_key: new["key"].as_str().unwrap().into(),
                 new_sec1,
@@ -754,8 +821,15 @@ fn apply_approver(st: &mut State, rec: &Record, circles_dir: &Path) -> Result<()
             });
         }
         "recovery.cancel" => {
+            // a cancelled revocation gives its target the audit keys it missed while suspended; a cancelled rotation sets
+            // a new audit key, so the cancelled recovery key opens nothing sealed afterwards
+            let rotation = rule.unwrap().cancels == Some("rotation");
+            if !exact(b, if rotation { &["seq", "audit_pub", "wraps_sha256"] } else { &["seq", "wraps_sha256"] }) || !sha_ok(&b["wraps_sha256"]) {
+                return bad(format!("approvers #{i}: a cancel is {{seq, wraps_sha256}}, a rotation's with audit_pub too"));
+            }
             let seq = b["seq"].as_u64();
-            if rule.unwrap().cancels == Some("rotation") {
+            if rotation {
+                new_audit_pub(st, i, &b["audit_pub"], None)?;
                 st.rotations.iter_mut().find(|r| Some(r.seq) == seq).unwrap().cancelled = Some(i);
             } else {
                 st.revocations.iter_mut().find(|r| Some(r.seq) == seq).unwrap().cancelled = Some(i);
@@ -764,6 +838,18 @@ fn apply_approver(st: &mut State, rec: &Record, circles_dir: &Path) -> Result<()
         other => return bad(format!("approvers #{i}: {other} does not belong in this chain")),
     }
     Ok(())
+}
+
+/// A revocation, a rotation or a rotation's cancel sets a new audit key: an X-Wing key that was never an audit key of
+/// this chain, so none that a revoked device holds comes back.
+fn new_audit_pub(st: &mut State, i: u64, p: &Value, rotation: Option<u64>) -> Result<(), ChainError> {
+    match p.as_str() {
+        Some(s) if xwing_len(p) && !st.audit_gens.iter().any(|g| g.audit_pub == s) => {
+            st.audit_gens.push(AuditGen { seq: i, audit_pub: s.to_owned(), rotation });
+            Ok(())
+        }
+        _ => bad(format!("approvers #{i}: audit_pub is not a new X-Wing key")),
+    }
 }
 
 /// Rotations whose day, and recovery-key revocations whose 72 hours, had passed by `now_ms`: the old recovery key and
@@ -781,10 +867,9 @@ fn settle_by(st: &mut State, now_ms: i64, at_seq: Option<u64>) {
             }
         }
         st.approvers.insert(r.new_key.clone(), Approver { key: r.new_key.clone(), sec1: r.new_sec1.clone(), kind: "recovery".into(),
-                                                          added: r.seq, revoked_at: None, added_ms: r.effective_ms, provisional_until: 0,
+                                                          agree_sha256: String::new(), added: r.seq, revoked_at: None, added_ms: r.effective_ms, provisional_until: 0,
                                                           last_revoke_ms: None });
         st.recovery_pub = r.recovery_pub.clone();
-        st.audit_pub = r.audit_pub.clone();
         st.rotations[k].settled = true;
     }
     for k in 0..st.revocations.len() {
@@ -805,6 +890,22 @@ fn settle_by(st: &mut State, now_ms: i64, at_seq: Option<u64>) {
 /// that began them (on replay, verify settles what had passed by each approvers record's own time, at that record).
 pub fn settle_rotations(st: &mut State, now_ms: i64) {
     settle_by(st, now_ms, None);
+}
+
+/// Stop all release (PROTOCOL.md §4): each `stop.all` holds until a `lift.stop` names its hash, as the senders fold it
+/// (frontdesk/sender.py release_state).
+fn derive_stops(st: &mut State) {
+    for r in st.records["release"].iter().filter(|r| !r.in_batch()) {
+        match r.op() {
+            "stop.all" => {
+                st.stops.insert(r.hash.clone());
+            }
+            "lift.stop" => {
+                st.stops.remove(r.body()["stop"].as_str().unwrap_or_default());
+            }
+            _ => {}
+        }
+    }
 }
 
 fn derive_peers(st: &mut State) {
@@ -989,6 +1090,11 @@ pub mod testchains {
         pub at: Option<i64>,
     }
 
+    /// An invented sha256 for a device's key-agreement key: one per device.
+    pub fn agree_sha(key: &str) -> String {
+        hex::encode(h(&[b"agree:", key.as_bytes()]))
+    }
+
     impl Writer {
         /// The recovery key of the test genesis: frontdesk/vectors/seal.json's, a real X-Wing key whose seed is known,
         /// so a test can open what is sealed to it.
@@ -1012,7 +1118,7 @@ pub mod testchains {
             let rec = testkeys::approver(9);
             let (s1, s9) = (testkeys::sec1(&k), testkeys::sec1(&rec));
             let g = json!({"v": 1, "approvers": [
-                    {"key": p256_key_id(&s1), "pub": b64(&s1), "kind": "hardware"},
+                    {"key": p256_key_id(&s1), "pub": b64(&s1), "kind": "hardware", "agree_sha256": agree_sha(&p256_key_id(&s1))},
                     {"key": p256_key_id(&s9), "pub": b64(&s9), "kind": "recovery"}],
                 "audit_pub": b64(&[5u8; XWING_PUB_LEN]), "recovery_pub": Self::recovery_pub(), "components": components,
                 "blob_sha256": "00".repeat(32), "ts": 1, "salt": b64(&[3; 16]), "hmac": b64(&[0; 32])});
@@ -1105,7 +1211,7 @@ pub mod testchains {
 
 #[cfg(test)]
 mod tests {
-    use super::testchains::Writer;
+    use super::testchains::{Writer, agree_sha};
     use super::*;
 
     fn tmp() -> PathBuf {
@@ -1166,7 +1272,6 @@ mod tests {
     /// does: a bound peer's `token_sha256` is null in the vector at every step.
     #[test]
     fn the_askers_fold_vector_binds_each_peer_as_desk_core_folds_it() {
-        use std::collections::BTreeSet;
         let v: Value = serde_json::from_str(include_str!("../../../frontdesk/vectors/askers-fold.json")).unwrap();
         let d = tmp();
         std::fs::create_dir_all(d.join("anchor")).unwrap();
@@ -1254,16 +1359,23 @@ mod tests {
             "pending_rotations": st.rotations.iter().map(|r| json!({"seq": r.seq, "old": names[&r.old], "new": names[&r.new_key],
                 "effective_ms": r.effective_ms, "cancelled": r.cancelled, "settled": r.settled})).collect::<Vec<_>>(),
             "recovery_pub": st.effective_recovery_pub(now_ms),
+            "audit_sha256": sha_of(st.effective_audit_pub(now_ms)),
         })
+    }
+
+    fn sha_of(pub_b64: &str) -> String {
+        hex::encode(h(&[&unb64(pub_b64).unwrap()]))
     }
 
     /// The 72-hour rules as every chain reader replays them (frontdesk/vectors/approvers-fold.json, made by
     /// frontdesk/release_vectors.py approvers_fold_vectors): per step, the writer's verdict at its clock, whether a
     /// replay (no clock) takes the record, and the whole settled state after it. A refused record never reaches the
     /// chain. Every refusal code the vector has is reached, so a rule dropped here fails a step.
+    ///
+    /// Not replayed: `wraps` and `revocation_recovery_pub`, whom a writer wraps the audit keys for. Only desk-core and
+    /// the owner's devices hold the wraps; any other reader checks the shape of their hash (PROTOCOL.md §14).
     #[test]
     fn the_approvers_fold_vector_replays_every_verdict_and_settled_state() {
-        use std::collections::BTreeSet;
         let v: Value = serde_json::from_str(include_str!("../../../frontdesk/vectors/approvers-fold.json")).unwrap();
         let d = tmp();
         std::fs::create_dir_all(d.join("anchor")).unwrap();
@@ -1307,7 +1419,11 @@ mod tests {
             replay_only += (on_replay && verdict != "accepted") as usize;
             let mut after = verify(&d).unwrap();
             settle_rotations(&mut after, now);
-            assert_eq!(approvers_view(&after, now, &names), s["state"], "step {i} ({what}): the settled state");
+            let mut want = s["state"].clone();
+            for writers in ["wraps", "revocation_recovery_pub"] {
+                assert!(want.as_object_mut().unwrap().remove(writers).is_some(), "step {i}: the vector has no {writers}");
+            }
+            assert_eq!(approvers_view(&after, now, &names), want, "step {i} ({what}): the settled state");
             verdicts.insert(verdict);
         }
         let want: BTreeSet<String> = [
@@ -1319,6 +1435,41 @@ mod tests {
         .collect();
         assert_eq!(verdicts, want, "the vector no longer reaches every refusal");
         assert!(replay_refused > 0 && replay_only > 0, "the vector no longer covers a replay refusal and a clock-only refusal");
+    }
+
+    /// frontdesk/vectors/devices.json: every kind of approvers change that carries wrapped audit keys, as the chain
+    /// names them. Each record replays, the device it adds is known by the key-agreement key posted beside it, and the
+    /// audit key in force is the vector's, at the step's time and a day later.
+    #[test]
+    fn the_devices_vector_replays_every_change_that_carries_wraps() {
+        let v: Value = serde_json::from_str(include_str!("../../../frontdesk/vectors/devices.json")).unwrap();
+        let d = tmp();
+        std::fs::create_dir_all(d.join("anchor")).unwrap();
+        std::fs::create_dir_all(d.join("log/approvers")).unwrap();
+        std::fs::write(d.join("anchor/genesis.cbor"), hex::decode(v["genesis_hex"].as_str().unwrap()).unwrap()).unwrap();
+        let st = verify(&d).unwrap();
+        for (key, p) in v["genesis_agree_pubs"].as_object().unwrap() {
+            assert_eq!(st.approvers[key].agree_sha256, sha_of(p.as_str().unwrap()));
+        }
+        let mut ops: BTreeSet<String> = BTreeSet::new();
+        for (i, s) in v["steps"].as_array().unwrap().iter().enumerate() {
+            let what = s["what"].as_str().unwrap();
+            std::fs::write(d.join(format!("log/approvers/{:010}.cbor", i + 1)), hex::decode(s["record_hex"].as_str().unwrap()).unwrap()).unwrap();
+            let st = verify(&d).unwrap_or_else(|e| panic!("step {i} ({what}): {e}"));
+            let last = st.records["approvers"].last().unwrap();
+            assert_eq!(last.op(), s["op"].as_str().unwrap(), "step {i}");
+            assert_eq!(last.body()["wraps_sha256"], json!(hex::encode(h(&[&dcbor::encode(&s["wraps"]).unwrap()]))), "step {i} ({what})");
+            if let Some(p) = s["agree_pub"].as_str() {
+                assert_eq!(st.approvers[last.body()["key"].as_str().unwrap()].agree_sha256, sha_of(p), "step {i} ({what})");
+            }
+            let ts = s["ts"].as_i64().unwrap();
+            for (at, want) in [(ts, "audit_pub_now"), (ts + DAY_MS, "audit_pub_a_day_later")] {
+                assert_eq!(sha_of(st.effective_audit_pub(at)), s[want].as_str().unwrap(), "step {i} ({what}): {want}");
+            }
+            ops.insert(last.op().to_owned());
+        }
+        let want = ["approver.add", "approver.revoke", "recovery.cancel", "recovery.rotate"].map(String::from);
+        assert_eq!(ops, BTreeSet::from(want), "the vector no longer has every kind of change that carries wraps");
     }
 
     #[test]
@@ -1490,7 +1641,36 @@ mod tests {
 
     fn add_body(k: &SigningKey) -> Value {
         let (id, s) = key_of(k);
-        json!({"key": id, "pub": b64(&s), "kind": "hardware"})
+        add(&id, &s)
+    }
+
+    const WRAPS: &str = "ab";
+
+    fn add(id: &str, sec1: &[u8]) -> Value {
+        json!({"key": id, "pub": b64(sec1), "kind": "hardware", "agree_sha256": agree_sha(id), "wraps_sha256": WRAPS.repeat(32)})
+    }
+
+    /// An audit key no chain had before.
+    fn new_audit() -> String {
+        b64(&[rand::random::<[u8; 32]>().as_slice(), &[7u8; XWING_PUB_LEN - 32]].concat())
+    }
+
+    fn revoke(id: &str) -> Value {
+        json!({"key": id, "audit_pub": new_audit(), "wraps_sha256": WRAPS.repeat(32)})
+    }
+
+    fn rotate_to(id: &str, sec1: &[u8]) -> Value {
+        json!({"new": {"key": id, "pub": b64(sec1)}, "recovery_pub": b64(&[6u8; XWING_PUB_LEN]), "audit_pub": new_audit(),
+               "wraps_sha256": WRAPS.repeat(32), "blob_sha256": "cd".repeat(32)})
+    }
+
+    /// recovery.cancel of a revocation; of a rotation it sets a new audit key too.
+    fn cancel(seq: u64) -> Value {
+        json!({"seq": seq, "wraps_sha256": WRAPS.repeat(32)})
+    }
+
+    fn cancel_rotation(seq: u64) -> Value {
+        json!({"seq": seq, "audit_pub": new_audit(), "wraps_sha256": WRAPS.repeat(32)})
     }
 
     /// PROTOCOL.md §2: a change leaf signed inside a batch of decisions (`asks.decide`) stays on its chain and no
@@ -1536,7 +1716,7 @@ mod tests {
             Approval::parse(&testsign::sign(&k2, &env, &[testsign::change("changes", "peer.invite", "pr_1", 0, json!({}))])).unwrap()
         };
         verify(&d).unwrap().verify_approval(&by_k2(1)).unwrap();
-        w.append("approvers", "approver.revoke", &id2, json!({"key": id2}));
+        w.append("approvers", "approver.revoke", &id2, revoke(&id2));
         let st = verify(&d).unwrap();
         assert!(!st.key_valid(&id2, Some(0), false), "not yet added");
         assert!(st.key_valid(&id2, Some(1), false));
@@ -1558,7 +1738,7 @@ mod tests {
         w.append("approvers", "approver.add", &id2, add_body(&k2));
         let old = heads_of(&w);
         put(&mut w, "changes", &k2, &old, 1, testsign::change("changes", "peer.verify", "a", 0, json!({})));
-        w.append("approvers", "approver.revoke", &id2, json!({"key": id2}));
+        w.append("approvers", "approver.revoke", &id2, revoke(&id2));
         // signed before the revocation and recorded with nothing after it: still counts
         verify(&d).unwrap();
         w.append("changes", "peer.verify", "b", json!({}));
@@ -1604,7 +1784,7 @@ mod tests {
         assert_eq!(verify(&d).unwrap().effective_recovery_pub(i64::MAX), r0);
         let r1 = b64(&[6u8; XWING_PUB_LEN]);
         let (nid, ns) = key_of(&testkeys::approver(10));
-        let rotate = json!({"new": {"key": nid, "pub": b64(&ns)}, "recovery_pub": r1, "audit_pub": b64(&[7u8; XWING_PUB_LEN])});
+        let rotate = rotate_to(&nid, &ns);
         w.approver = rec.clone();
         let a = w.append("approvers", "recovery.rotate", "recovery", rotate.clone());
         let ts = a["env"]["ts"].as_i64().unwrap();
@@ -1613,7 +1793,7 @@ mod tests {
         assert_eq!(st.effective_recovery_pub(ts + DAY_MS), r1);
         // a device cancels it (rotation #1)
         w.approver = k1.clone();
-        w.append("approvers", "recovery.cancel", "recovery", json!({"seq": 1}));
+        w.append("approvers", "recovery.cancel", "recovery", cancel_rotation(1));
         let st = verify(&d).unwrap();
         assert_eq!(st.rotations[0].cancelled, Some(2));
         assert_eq!(st.effective_recovery_pub(ts + 2 * DAY_MS), r0);
@@ -1628,7 +1808,7 @@ mod tests {
         refuses("the recovery key cancels its own rotation", |w| {
             rotated(w, rotate.clone());
             w.approver = testkeys::approver(9);
-            w.append("approvers", "recovery.cancel", "recovery", json!({"seq": 1}));
+            w.append("approvers", "recovery.cancel", "recovery", cancel_rotation(1));
         });
         refuses("a second rotation while one is pending", |w| {
             rotated(w, rotate.clone());
@@ -1639,7 +1819,7 @@ mod tests {
         });
         refuses("a cancel of no rotation", |w| {
             rotated(w, rotate.clone());
-            w.append("approvers", "recovery.cancel", "recovery", json!({"seq": 2}));
+            w.append("approvers", "recovery.cancel", "recovery", cancel_rotation(2));
         });
         refuses("a rotation signed by a device", |w| {
             w.append("approvers", "recovery.rotate", "recovery", rotate.clone());
@@ -1659,6 +1839,132 @@ mod tests {
         }
     }
 
+    /// `body` without one of its fields, with one more, and with each value of `values`: all of them refused by `f`.
+    fn refuses_other_bodies(what: &str, body: &Value, values: &[(&str, Value)], f: impl Fn(&mut Writer, Value)) {
+        let d = tmp();
+        f(&mut Writer::new(&d), body.clone());
+        verify(&d).unwrap_or_else(|e| panic!("{what}, as it must be: {e}"));
+        for k in body.as_object().unwrap().keys() {
+            let mut b = body.clone();
+            b.as_object_mut().unwrap().remove(k);
+            refuses(&format!("{what} without {k}"), |w| f(w, b));
+        }
+        let mut more = body.clone();
+        more["note"] = json!("x");
+        refuses(&format!("{what} with another field"), |w| f(w, more));
+        for (k, v) in values {
+            let mut b = body.clone();
+            b[*k] = v.clone();
+            refuses(&format!("{what} with {k} {v:.80}"), |w| f(w, b));
+        }
+    }
+
+    fn not_a_sha(k: &'static str) -> Vec<(&'static str, Value)> {
+        vec![(k, json!("a".repeat(63))), (k, json!("a".repeat(65))), (k, json!("A".repeat(64))), (k, json!("g".repeat(64))), (k, json!(""))]
+    }
+
+    fn genesis_audit() -> Value {
+        json!(b64(&[5u8; XWING_PUB_LEN]))
+    }
+
+    /// PROTOCOL.md §4: an approvers change has exactly its fields, names what it must by a sha256, and every audit key
+    /// it sets is an X-Wing key this chain never had.
+    #[test]
+    fn every_approvers_change_has_exactly_its_body() {
+        let k2 = testkeys::approver(2);
+        let (id2, _) = key_of(&k2);
+        let no_key = json!(b64(&[6u8; XWING_PUB_LEN - 1]));
+
+        let values = [not_a_sha("agree_sha256"), not_a_sha("wraps_sha256")].concat();
+        refuses_other_bodies("an approver.add", &add_body(&k2), &values, |w, b| {
+            w.append("approvers", "approver.add", "k", b);
+        });
+
+        let audit = [("audit_pub", no_key.clone()), ("audit_pub", genesis_audit()), ("audit_pub", json!(5))];
+        let values = [not_a_sha("wraps_sha256"), audit.to_vec()].concat();
+        refuses_other_bodies("a revocation", &revoke(&id2), &values, |w, b| {
+            w.append("approvers", "approver.add", "k", add_body(&k2));
+            w.append("approvers", "approver.revoke", "k", b);
+        });
+
+        let (nid, ns) = key_of(&testkeys::approver(10));
+        let new = [("new", json!({"key": nid, "pub": b64(&ns), "kind": "recovery"})), ("new", json!({"key": nid})), ("new", json!("x")),
+                   ("new", json!({"key": p256_key_id(&[]), "pub": "not base64url"}))];
+        let values = [not_a_sha("wraps_sha256"), not_a_sha("blob_sha256"), audit.to_vec(), new.to_vec()].concat();
+        refuses_other_bodies("a rotation", &rotate_to(&nid, &ns), &values, |w, b| as_recovery(w, T, "recovery.rotate", "recovery", b));
+
+        let values = [not_a_sha("wraps_sha256"), audit.to_vec()].concat();
+        refuses_other_bodies("a rotation's cancel", &cancel_rotation(1), &values, |w, b| {
+            as_recovery(w, T, "recovery.rotate", "recovery", rotate_to(&nid, &ns));
+            w.append("approvers", "recovery.cancel", "recovery", b);
+        });
+
+        let mut with_audit = not_a_sha("wraps_sha256");
+        with_audit.push(("audit_pub", json!(new_audit())));       // it sets none: the revocation's stays in force
+        let (id1, _) = key_of(&testkeys::approver(1));
+        refuses_other_bodies("a revocation's cancel", &cancel(2), &with_audit, |w, b| {
+            w.at = Some(2);
+            w.append("approvers", "approver.add", "k", add_body(&k2));
+            as_recovery(w, T, "approver.revoke", "k", revoke(&id1));
+            let k = std::mem::replace(&mut w.approver, k2.clone());
+            w.append("approvers", "recovery.cancel", "recovery", b);
+            w.approver = k;
+        });
+    }
+
+    /// A key-agreement key belongs to one device of the chain for good, a revoked one's too.
+    #[test]
+    fn no_two_devices_name_one_key_agreement_key() {
+        let (k2, k3) = (testkeys::approver(2), testkeys::approver(3));
+        let (id1, id2) = (key_of(&testkeys::approver(1)).0, key_of(&k2).0);
+        let same = |as_of: &str| {
+            let mut b = add_body(&k3);
+            b["agree_sha256"] = json!(agree_sha(as_of));
+            b
+        };
+        refuses("the genesis device's", |w| {
+            w.append("approvers", "approver.add", "k", same(&id1));
+        });
+        refuses("a revoked device's", |w| {
+            w.append("approvers", "approver.add", "k", add_body(&k2));
+            w.append("approvers", "approver.revoke", "k", revoke(&id2));
+            w.append("approvers", "approver.add", "k", same(&id2));
+        });
+        refuses("an approver added twice, with another key-agreement key", |w| {
+            let mut b = add_body(&testkeys::approver(1));
+            b["agree_sha256"] = json!(agree_sha("another"));
+            w.append("approvers", "approver.add", "k", b);
+        });
+    }
+
+    /// No audit key comes back: not a revocation's, nor that of a rotation that was cancelled and so never in force.
+    #[test]
+    fn an_audit_key_is_set_once() {
+        let k2 = testkeys::approver(2);
+        let (id2, _) = key_of(&k2);
+        let again = |audit: &Value| {
+            let mut b = revoke(&key_of(&testkeys::approver(3)).0);
+            b["audit_pub"] = audit.clone();
+            b
+        };
+        let first = revoke(&id2);
+        refuses("a revocation's", |w| {
+            w.append("approvers", "approver.add", "k", add_body(&k2));
+            w.append("approvers", "approver.add", "k", add_body(&testkeys::approver(3)));
+            w.append("approvers", "approver.revoke", "k", first.clone());
+            w.append("approvers", "approver.revoke", "k", again(&first["audit_pub"]));
+        });
+        let (nid, ns) = key_of(&testkeys::approver(10));
+        let rotate = rotate_to(&nid, &ns);
+        refuses("a cancelled rotation's", |w| {
+            w.at = Some(T);
+            w.append("approvers", "approver.add", "k", add_body(&testkeys::approver(3)));
+            as_recovery(w, T, "recovery.rotate", "recovery", rotate.clone());
+            w.append("approvers", "recovery.cancel", "recovery", cancel_rotation(2));
+            w.append("approvers", "approver.revoke", "k", again(&rotate["audit_pub"]));
+        });
+    }
+
     // ---- the 72-hour rules (frontdesk/chains.py approver_rule; PROTOCOL.md §4): k1 is the genesis device, enrolled at
     // ts 1 and so long seasoned; k2 a second device added just after; the recovery key is approver(9)
     const T: i64 = 1_800_000_000_000;
@@ -1670,7 +1976,7 @@ mod tests {
         let k2 = testkeys::approver(2);
         let (id2, s2) = key_of(&k2);
         w.at = Some(2);
-        w.append("approvers", "approver.add", &id2, json!({"key": id2, "pub": b64(&s2), "kind": "hardware"}));
+        w.append("approvers", "approver.add", &id2, add(&id2, &s2));
         (w, k1, id1, k2, id2)
     }
 
@@ -1685,7 +1991,7 @@ mod tests {
     fn the_recovery_keys_revocation_of_a_seasoned_device_suspends_it_and_waits_72_hours() {
         let d = tmp();
         let (mut w, k1, id1, _k2, _id2) = seasoned_pair(&d);
-        as_recovery(&mut w, T, "approver.revoke", &id1, json!({"key": id1}));
+        as_recovery(&mut w, T, "approver.revoke", &id1, revoke(&id1));
         let st = verify(&d).unwrap();
         assert!(st.suspended(&id1, None) && !st.key_valid(&id1, None, false) && st.key_valid(&id1, None, true));
         assert_eq!(st.revocations.len(), 1, "pending, not at once");
@@ -1718,7 +2024,7 @@ mod tests {
         let add = |w: &mut Writer, n: u8, at: i64| {
             let (id, s) = key_of(&testkeys::approver(n));
             w.at = Some(at);
-            w.append("approvers", "approver.add", &id, json!({"key": id, "pub": b64(&s), "kind": "hardware"}));
+            w.append("approvers", "approver.add", &id, add(&id, &s));
             id
         };
         add(&mut w, 2, T);
@@ -1744,22 +2050,21 @@ mod tests {
         let (id1, _) = key_of(&w.approver);
         let (id2, s2) = key_of(&testkeys::approver(2));
         w.at = Some(T);
-        w.append("approvers", "approver.add", &id2, json!({"key": id2, "pub": b64(&s2), "kind": "hardware"}));
+        w.append("approvers", "approver.add", &id2, add(&id2, &s2));
         w.at = Some(T - APPROVER_BACK_MS);
-        w.append("approvers", "approver.revoke", &id2, json!({"key": id2}));
+        w.append("approvers", "approver.revoke", &id2, revoke(&id2));
         assert_eq!(verify(&d).unwrap().approvers[&id1].last_revoke_ms, Some(T));
         // 72 hours less 1 ms after the newest time, not after its own: the recovery key's revocation is at once
-        as_recovery(&mut w, T + APPROVER_WAIT_MS - 1, "approver.revoke", &id1, json!({"key": id1}));
+        as_recovery(&mut w, T + APPROVER_WAIT_MS - 1, "approver.revoke", &id1, revoke(&id1));
         let st = verify(&d).unwrap();
         assert!(st.revocations.is_empty() && st.approvers[&id1].revoked_at.is_some(), "it revoked another within 72 hours");
 
         let d = tmp();
         let mut w = Writer::new(&d);
         w.at = Some(T);
-        w.append("approvers", "approver.add", &id2, json!({"key": id2, "pub": b64(&s2), "kind": "hardware"}));
+        w.append("approvers", "approver.add", &id2, add(&id2, &s2));
         let (nid, ns) = key_of(&testkeys::approver(10));
-        let rotate = json!({"new": {"key": nid, "pub": b64(&ns)}, "recovery_pub": b64(&[6u8; XWING_PUB_LEN]),
-                            "audit_pub": b64(&[7u8; XWING_PUB_LEN])});
+        let rotate = rotate_to(&nid, &ns);
         as_recovery(&mut w, T - APPROVER_BACK_MS, "recovery.rotate", "recovery", rotate);
         assert_eq!(verify(&d).unwrap().rotations[0].effective_ms, T + RECOVERY_DELAY_MS, "a day after the newest time");
     }
@@ -1775,13 +2080,12 @@ mod tests {
         std::fs::create_dir_all(d.join("pub/draft-check")).unwrap();
         std::fs::write(d.join("pub/draft-check/key.pub"), b64(&sc)).unwrap();
         let (nid, ns) = key_of(&testkeys::approver(10));
-        let rotate = json!({"new": {"key": nid, "pub": b64(&ns)}, "recovery_pub": b64(&[6u8; XWING_PUB_LEN]),
-                            "audit_pub": b64(&[7u8; XWING_PUB_LEN])});
+        let rotate = rotate_to(&nid, &ns);
         as_recovery(&mut w, T, "recovery.rotate", "recovery", rotate);
         let before = heads_of(&w);
         let (id2, s2) = key_of(&testkeys::approver(2));
         w.at = Some(T + RECOVERY_DELAY_MS);
-        w.append("approvers", "approver.add", &id2, json!({"key": id2, "pub": b64(&s2), "kind": "hardware"}));
+        w.append("approvers", "approver.add", &id2, add(&id2, &s2));
         verify(&d).unwrap();
         let leaf = testsign::change("approvers", "component.add", "draft-check", 0, json!({"name": "draft-check", "pub": b64(&sc)}));
         let r = records_at(&w, "approvers", &testkeys::approver(9), &before, 900, T + RECOVERY_DELAY_MS - 1, &[leaf]).remove(0);
@@ -1797,9 +2101,9 @@ mod tests {
     fn the_writer_refuses_with_clock_when_the_two_times_refuse_for_different_reasons() {
         let d = tmp();
         let (mut w, _k1, id1, _k2, _) = seasoned_pair(&d);
-        as_recovery(&mut w, T, "approver.revoke", &id1, json!({"key": id1}));
+        as_recovery(&mut w, T, "approver.revoke", &id1, revoke(&id1));
         let (id3, s3) = key_of(&testkeys::approver(3));
-        as_recovery(&mut w, T + 1, "approver.add", &id3, json!({"key": id3, "pub": b64(&s3), "kind": "hardware"}));
+        as_recovery(&mut w, T + 1, "approver.add", &id3, add(&id3, &s3));
         let st = verify(&d).unwrap();
         let cancel = json!({"seq": 2});
         let (ts, now) = (T + APPROVER_WAIT_MS, T + APPROVER_WAIT_MS + 2);
@@ -1816,7 +2120,7 @@ mod tests {
         let d = tmp();
         let (mut w, k1, id1, k2, _id2) = seasoned_pair(&d);
         let before = heads_of(&w);
-        as_recovery(&mut w, T, "approver.revoke", &id1, json!({"key": id1}));
+        as_recovery(&mut w, T, "approver.revoke", &id1, revoke(&id1));
         w.approver = k2;
         w.at = Some(T + 1);
         w.append("release", "policy.set", "p", json!({}));
@@ -1834,8 +2138,8 @@ mod tests {
             let mut w = Writer::new(&d);
             let (id2, s2) = key_of(&testkeys::approver(2));
             w.at = Some(T);
-            w.append("approvers", "approver.add", &id2, json!({"key": id2, "pub": b64(&s2), "kind": "hardware"}));
-            as_recovery(&mut w, T + after, "approver.revoke", &id2, json!({"key": id2}));
+            w.append("approvers", "approver.add", &id2, add(&id2, &s2));
+            as_recovery(&mut w, T + after, "approver.revoke", &id2, revoke(&id2));
             let st = verify(&d).unwrap();
             assert_eq!(st.revocations.len() == 1, pending, "{after} ms after its enrolment");
             assert_eq!(st.approvers[&id2].revoked_at.is_none(), pending, "{after} ms after its enrolment");
@@ -1847,16 +2151,16 @@ mod tests {
     fn a_revocation_is_cancelled_once() {
         let d = tmp();
         let (mut w, _k1, id1, k2, id2) = seasoned_pair(&d);
-        as_recovery(&mut w, T, "approver.revoke", &id1, json!({"key": id1}));
+        as_recovery(&mut w, T, "approver.revoke", &id1, revoke(&id1));
         w.approver = k2;
         w.at = Some(T + 1);
-        w.append("approvers", "recovery.cancel", "recovery", json!({"seq": 2}));
+        w.append("approvers", "recovery.cancel", "recovery", cancel(2));
         let st = verify(&d).unwrap();
         assert_eq!(st.revocations[0].cancelled, Some(3));
         let again = approver_rule(&st, &id2, "recovery.cancel", &json!({"seq": 2}), T + 2, Some(T + 2));
         assert_eq!(again.map_err(|e| e.code), Err("bad_cancel"));
         w.at = Some(T + 2);
-        w.append("approvers", "recovery.cancel", "recovery", json!({"seq": 2}));
+        w.append("approvers", "recovery.cancel", "recovery", cancel(2));
         assert!(verify(&d).is_err(), "a replay refuses the second cancel");
     }
 
@@ -1866,11 +2170,11 @@ mod tests {
     fn approver_rule_refuses_every_approvers_change_from_a_suspended_device() {
         let d = tmp();
         let (mut w, _k1, id1, _k2, id2) = seasoned_pair(&d);
-        as_recovery(&mut w, T, "approver.revoke", &id1, json!({"key": id1}));
+        as_recovery(&mut w, T, "approver.revoke", &id1, revoke(&id1));
         let st = verify(&d).unwrap();
         let (id3, s3) = key_of(&testkeys::approver(3));
         for (op, body) in [
-            ("approver.add", json!({"key": id3, "pub": b64(&s3), "kind": "hardware"})),
+            ("approver.add", add(&id3, &s3)),
             ("approver.revoke", json!({"key": id2})),
             ("recovery.cancel", json!({"seq": 2})),
         ] {
@@ -1890,13 +2194,13 @@ mod tests {
         std::fs::write(d.join("pub/draft-check/key.pub"), format!("{p}\n")).unwrap();
         let (id2, s2) = key_of(&testkeys::approver(2));
         w.at = Some(T);
-        w.append("approvers", "approver.add", &id2, json!({"key": id2, "pub": b64(&s2), "kind": "hardware"}));
+        w.append("approvers", "approver.add", &id2, add(&id2, &s2));
         w.at = Some(T);
         w.append("approvers", "component.add", "draft-check", json!({"name": "draft-check", "pub": p}));
         verify(&d).unwrap(); // the same time is not going back
         refuses("a component.add an hour before the record it follows", |w| {
             w.at = Some(T);
-            w.append("approvers", "approver.add", &id2, json!({"key": id2, "pub": b64(&s2), "kind": "hardware"}));
+            w.append("approvers", "approver.add", &id2, add(&id2, &s2));
             std::fs::create_dir_all(w.dir.join("pub/draft-check")).unwrap();
             std::fs::write(w.dir.join("pub/draft-check/key.pub"), format!("{p}\n")).unwrap();
             w.at = Some(T - 3_600_000);
@@ -1908,12 +2212,12 @@ mod tests {
     fn replay_settles_a_revocation_at_the_first_approvers_record_after_its_wait() {
         let d = tmp();
         let (mut w, _k1, id1, k2, _id2) = seasoned_pair(&d);
-        as_recovery(&mut w, T, "approver.revoke", &id1, json!({"key": id1}));
+        as_recovery(&mut w, T, "approver.revoke", &id1, revoke(&id1));
         let k3 = testkeys::approver(3);
         let (id3, s3) = key_of(&k3);
         w.approver = k2;
         w.at = Some(T + APPROVER_WAIT_MS);
-        w.append("approvers", "approver.add", &id3, json!({"key": id3, "pub": b64(&s3), "kind": "hardware"}));
+        w.append("approvers", "approver.add", &id3, add(&id3, &s3));
         let st = verify(&d).unwrap();
         assert_eq!(st.approvers[&id1].revoked_at, Some(3), "revoked at the record signed once the wait was over");
         assert!(!st.key_valid(&id1, None, true), "gone even for a narrowing");
@@ -1923,26 +2227,26 @@ mod tests {
     fn a_seasoned_device_cancels_the_revocation_and_its_target_cannot() {
         let d = tmp();
         let (mut w, k1, id1, k2, _) = seasoned_pair(&d);
-        as_recovery(&mut w, T, "approver.revoke", &id1, json!({"key": id1}));
+        as_recovery(&mut w, T, "approver.revoke", &id1, revoke(&id1));
         let mut own = clone_writer(&w, &d);
         own.approver = k1;
         own.at = Some(T + 1);
-        own.append("approvers", "recovery.cancel", "cancel", json!({"seq": 2}));
+        own.append("approvers", "recovery.cancel", "cancel", cancel(2));
         assert!(verify(&d).is_err(), "the target is suspended: it cancels nothing, its own revocation included");
         std::fs::remove_file(d.join("log/approvers/0000000003.cbor")).unwrap();
         w.approver = k2;
         w.at = Some(T + 1);
-        w.append("approvers", "recovery.cancel", "cancel", json!({"seq": 2}));
+        w.append("approvers", "recovery.cancel", "cancel", cancel(2));
         let st = verify(&d).unwrap();
         assert_eq!(st.revocations[0].cancelled, Some(3));
         assert!(!st.suspended(&id1, None) && st.key_valid(&id1, None, false));
         // and a cancel once the wait is over is refused
         let d2 = tmp();
         let (mut w2, _, id1b, k2b, _) = seasoned_pair(&d2);
-        as_recovery(&mut w2, T, "approver.revoke", &id1b, json!({"key": id1b}));
+        as_recovery(&mut w2, T, "approver.revoke", &id1b, revoke(&id1b));
         w2.approver = k2b;
         w2.at = Some(T + APPROVER_WAIT_MS);
-        w2.append("approvers", "recovery.cancel", "cancel", json!({"seq": 2}));
+        w2.append("approvers", "recovery.cancel", "cancel", cancel(2));
         assert!(verify(&d2).is_err(), "nothing pending to cancel");
     }
 
@@ -1959,7 +2263,7 @@ mod tests {
         let (mut w, _k1, _id1, _k2, id2) = seasoned_pair(&d);
         let k3 = testkeys::approver(3);
         let (id3, s3) = key_of(&k3);
-        as_recovery(&mut w, T, "approver.add", &id3, json!({"key": id3, "pub": b64(&s3), "kind": "hardware"}));
+        as_recovery(&mut w, T, "approver.add", &id3, add(&id3, &s3));
         let st = verify(&d).unwrap();
         assert_eq!(st.approvers[&id3].provisional_until, T + APPROVER_WAIT_MS);
         // the device it adds stays provisional until the same moment
@@ -1967,11 +2271,11 @@ mod tests {
         let (id4, s4) = key_of(&k4);
         w.approver = k3.clone();
         w.at = Some(T + 1);
-        w.append("approvers", "approver.add", &id4, json!({"key": id4, "pub": b64(&s4), "kind": "hardware"}));
+        w.append("approvers", "approver.add", &id4, add(&id4, &s4));
         assert_eq!(verify(&d).unwrap().approvers[&id4].provisional_until, T + APPROVER_WAIT_MS);
         // until then it revokes no older approver
         w.at = Some(T + 2);
-        w.append("approvers", "approver.revoke", &id2, json!({"key": id2}));
+        w.append("approvers", "approver.revoke", &id2, revoke(&id2));
         assert!(verify(&d).is_err());
         assert_eq!(approver_rule(&st, &id3, "approver.revoke", &json!({"key": id2}), T + APPROVER_WAIT_MS - 1, None).unwrap_err().code,
                    "provisional");
@@ -2001,13 +2305,12 @@ mod tests {
             let (mut w, ..) = seasoned_pair(&d);
             let (nid, ns) = key_of(&testkeys::approver(10));
             as_recovery(&mut w, T, "recovery.rotate", "recovery",
-                        json!({"new": {"key": nid, "pub": b64(&ns)}, "recovery_pub": b64(&[6u8; XWING_PUB_LEN]),
-                               "audit_pub": b64(&[7u8; XWING_PUB_LEN])}));
+                        rotate_to(&nid, &ns));
             let k5 = testkeys::approver(5);
             let (id5, s5) = key_of(&k5);
             w.approver = testkeys::approver(10);
             w.at = Some(at);
-            w.append("approvers", "approver.add", &id5, json!({"key": id5, "pub": b64(&s5), "kind": "hardware"}));
+            w.append("approvers", "approver.add", &id5, add(&id5, &s5));
             (d, nid)
         };
         let (early, _) = mk(T + RECOVERY_DELAY_MS - 1);
@@ -2027,7 +2330,7 @@ mod tests {
             d
         })
         .unwrap();
-        let rot = |seq, effective_ms, p: &str, cancelled| Rotation { seq, effective_ms, recovery_pub: p.into(), audit_pub: String::new(),
+        let rot = |seq, effective_ms, p: &str, cancelled| Rotation { seq, effective_ms, recovery_pub: p.into(),
                                                                      old: String::new(), new_key: String::new(), new_sec1: vec![], cancelled,
                                                                      settled: false };
         st.rotations = vec![rot(1, 100, "r1", None), rot(2, 200, "r2", Some(5)), rot(3, 300, "r3", None)];
@@ -2044,7 +2347,7 @@ mod tests {
         let k2 = testkeys::approver(2);
         let (id2, _) = key_of(&k2);
         w.append("approvers", "approver.add", &id2, add_body(&k2));
-        w.append("approvers", "approver.revoke", &id2, json!({"key": id2}));
+        w.append("approvers", "approver.revoke", &id2, revoke(&id2));
         let st = verify(&d).unwrap();
         assert_eq!(st.approvers[&id2].revoked_at, Some(2));
         let (id9, _) = key_of(&testkeys::approver(9));
@@ -2067,15 +2370,15 @@ mod tests {
             w.append("approvers", "approver.add", "k", add_body(&testkeys::approver(1)));
         });
         refuses("the recovery approver revoked", |w| {
-            w.append("approvers", "approver.revoke", "k", json!({"key": id9}));
+            w.append("approvers", "approver.revoke", "k", revoke(&id9));
         });
         refuses("a key revoked twice", |w| {
             w.append("approvers", "approver.add", "k", add_body(&k2));
-            w.append("approvers", "approver.revoke", "k", json!({"key": id2}));
-            w.append("approvers", "approver.revoke", "k", json!({"key": id2}));
+            w.append("approvers", "approver.revoke", "k", revoke(&id2));
+            w.append("approvers", "approver.revoke", "k", revoke(&id2));
         });
         refuses("an unknown key revoked", |w| {
-            w.append("approvers", "approver.revoke", "k", json!({"key": "1".repeat(32)}));
+            w.append("approvers", "approver.revoke", "k", revoke(&"1".repeat(32)));
         });
     }
 
@@ -2103,7 +2406,7 @@ mod tests {
         let (s1, s9) = (testkeys::sec1(&testkeys::approver(1)), testkeys::sec1(&testkeys::approver(9)));
         let (_, sc) = key_of(&testkeys::approver(30));
         json!({"v": 1, "approvers": [
-                {"key": p256_key_id(&s1), "pub": b64(&s1), "kind": "hardware"},
+                {"key": p256_key_id(&s1), "pub": b64(&s1), "kind": "hardware", "agree_sha256": agree_sha(&p256_key_id(&s1))},
                 {"key": p256_key_id(&s9), "pub": b64(&s9), "kind": "recovery"}],
             "audit_pub": b64(&[5u8; XWING_PUB_LEN]), "recovery_pub": b64(&[6u8; XWING_PUB_LEN]),
             "components": {"draft-check": b64(&sc)}, "blob_sha256": "00".repeat(32), "ts": 1, "salt": b64(&[3; 16]), "hmac": b64(&[0; 32])})
@@ -2114,7 +2417,8 @@ mod tests {
         check_genesis(&genesis()).unwrap();
         let s2 = testkeys::sec1(&testkeys::approver(2));
         let mut two_devices = genesis();
-        two_devices["approvers"].as_array_mut().unwrap().push(json!({"key": p256_key_id(&s2), "pub": b64(&s2), "kind": "hardware"}));
+        two_devices["approvers"].as_array_mut().unwrap().push(json!({"key": p256_key_id(&s2), "pub": b64(&s2), "kind": "hardware",
+                                                                          "agree_sha256": agree_sha(&p256_key_id(&s2))}));
         check_genesis(&two_devices).unwrap();
         let app = |base: &Value, i: usize, k: &str, v: Value| {
             let mut g = base.clone();
@@ -2146,8 +2450,19 @@ mod tests {
         })
         .collect();
         bad.push(("a kind that is not text", app(&two_devices, 2, "kind", json!(5))));
-        bad.push(("two recovery approvers", app(&two_devices, 2, "kind", json!("recovery"))));
-        bad.push(("an approver with a fourth field", app(&genesis(), 0, "note", json!("x"))));
+        let mut two_recovery = app(&two_devices, 2, "kind", json!("recovery"));
+        two_recovery["approvers"][2].as_object_mut().unwrap().remove("agree_sha256");
+        bad.push(("two recovery approvers", two_recovery));
+        bad.push(("a device with a fifth field", app(&genesis(), 0, "note", json!("x"))));
+        bad.push(("a recovery approver with a key-agreement key", app(&genesis(), 1, "agree_sha256", json!("a".repeat(64)))));
+        for (_, v) in not_a_sha("agree_sha256") {
+            bad.push(("a key-agreement key not named by a sha256", app(&genesis(), 0, "agree_sha256", v)));
+        }
+        let mut without = genesis();
+        without["approvers"][0].as_object_mut().unwrap().remove("agree_sha256");
+        bad.push(("a device without a key-agreement key", without));
+        let first = two_devices["approvers"][0]["agree_sha256"].clone();
+        bad.push(("two devices with one key-agreement key", app(&two_devices, 2, "agree_sha256", first)));
         for missing in ["key", "pub"] {
             let mut g = app(&genesis(), 0, "id", json!("x"));
             g["approvers"][0].as_object_mut().unwrap().remove(missing);

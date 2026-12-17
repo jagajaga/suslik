@@ -31,23 +31,35 @@
         are sealed from the vault mount and withheld by graph-tools' raw-text index and its readers of the vault,
         never deleted. Resumable, and quiet when nothing changed. The same guards as label. Exit 0: ran; 2: skipped;
         1: failed.
-    experimental.py horizon [--dry-run]
-        on the machine (cron, hourly, after the main instance's calendar export), where circles is on: this instance
-        has no scheduler and no Google token, so it turns what the main instance already exports
-        (EXPERIMENTAL_OF_CALENDAR, its data/calendar-upcoming.jsonl, read-only) into this instance's own
-        DATA_DIR/circles/calendar/ for the day signer (frontdesk/daysign.py). Conservatively: fields the main export
-        lacks read as "not organised by the owner", "made by the assistant" and "shown as busy", so every event
-        counts only once the owner has seen it and any overlap is busy; the horizon is that export's 7 days. Exit 0:
-        written; 2: skipped; 1: refused.
+    experimental.py desk-dirty | names | horizon [--dry-run]
+        on the machine (cron: the lines `cron-block` prints), where the front desk is on
+        (COMPOSE_PROFILES=experimental-circles): one scheduled job of circles, through scripts/circles-jobs.sh. There is
+        no scheduler and no Google token here. desk-dirty, every minute: desk-export and draft-check when they are due.
+        names and horizon, twice an hour: the front desk's copy of the main instance's people registry (the folded names)
+        and calendar export, made by the container desk-inputs from read-only mounts (scripts/desk-inputs.py).
+        Conservatively: fields that calendar export lacks read as "not organised by the owner", "made by the assistant"
+        and "shown as busy", so every event counts only once the owner has seen it and any overlap is busy; it reaches 7
+        days. Nothing is pulled, built or started while desk-core is not running, and nothing here costs money. Exit 0:
+        ran; 2: skipped; 1: failed. When each last succeeded: DATA_DIR/circles/jobs/ (./install doctor circles).
+    experimental.py cron-block
+        prints those three crontab lines for this checkout, between two marker lines. It writes no crontab.
     experimental.py asker-block
         where circles is on: prints the asker host's block for the machine's own Caddy, which terminates TLS for
         ASKER_PUBLIC_NAME and proxies it to desk-edge on 127.0.0.1:EXPERIMENTAL_ASKER_PORT, and the tmpfiles.d line
         that keeps its access log's directory on /run, a tmpfs (docs/modules/circles.md). Exit 1 without the name.
+    experimental.py front-desk [--dry-run] [--room]
+        on the machine (ship runs it at every ship): where the front desk is on (COMPOSE_PROFILES=experimental-circles),
+        makes its directories, keys and bearers (stack-init.py --front-desk), then starts its services on this
+        release's images and waits until each is healthy. Off: starts nothing. --room changes nothing: it only says
+        whether the memory left to the machine and the free disk stay above the floors with the front desk at its
+        memory caps and a release's images pulled. Exit 0: running (or off, or room enough); 1: refused or failed.
     experimental.py ship --target HOST --target-dir DIR [--release exp-N] [--repo OWNER/NAME] [--dry-run]
         from the operator's computer: the release's images.lock (checked against SHA256SUMS), each image the
         instance runs pulled here by digest and streamed to the machine (docker save | ssh docker load), the
-        instance's checkout moved to the release's commit, the gateway started, and the graph started through
-        refresh-graph (with its guards). Never during a live call.
+        instance's checkout moved to the release's commit, the gateway started, the front desk where it is on
+        (front-desk), and the graph started through refresh-graph (with its guards). Never during a live call. With the
+        front desk on and too little memory or disk for it (front-desk --room, the release's own), it stops before
+        anything there changes. A front desk that does not start holds nothing else up: ship goes on and exits 1.
 
 Settings, in this instance's config/instance.env (beside its own DATA_DIR, STATE_DIR, OPENCLAW_CONFIG_DIR,
 SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
@@ -59,10 +71,12 @@ SETUP_STATE_DIR, COMPOSE_PROJECT_NAME and STACK_NET, which must all be its own):
     EXPERIMENTAL_MIN_DOCKER_FREE_GB free disk kept where Docker keeps its data (5)
     EXPERIMENTAL_MIN_MEMORY_LEFT_GB memory left to the machine once this Memgraph is at its cap (4)
     EXPERIMENTAL_OF_CALENDAR        the main instance's data/calendar-upcoming.jsonl (read-only; horizon)
+    EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL  on: desk-dirty, names and horizon wait during a live call (default: they run)
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -498,73 +512,85 @@ def seal(dry_run: bool, runner=None) -> int:
     return 0
 
 
-# ----------------------------------------------------------------------------- horizon
+# ----------------------------------------------------------------------------- circles' scheduled jobs
 
-def horizon_from_upcoming(lines: list[str], mtime_ms: int) -> tuple[dict, list[dict]]:
-    """calendars.json and events.jsonl (scripts/calendar-export.py --horizon's shape) from the main instance's
-    calendar-upcoming.jsonl records. What that export lacks is filled in the strict direction."""
-    cals: dict = {}
-    events = []
-    for line in lines:
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(r, dict) or not r.get("id") or not r.get("start") or not r.get("end"):
-            continue
-        cal_id = f"{r.get('account', '')}/{r.get('calendar', '')}"
-        cals.setdefault(cal_id, {"account": r.get("account", ""), "id": cal_id, "name": r.get("calendar", ""),
-                                 "access_role": "", "primary": False, "generated": False})
-        me = r.get("self_email") or ""
-        attendees = [a for a in r.get("attendees") or [] if isinstance(a, str)]
-        events.append({
-            "account": r.get("account", ""), "calendar_id": cal_id, "id": str(r["id"]), "uid": r.get("uid", ""),
-            "recurring_id": "", "start": r["start"], "end": r["end"], "all_day": bool(r.get("all_day")),
-            "status": "confirmed", "organizer_self": bool(me) and r.get("organizer") == me,
-            "organizer": r.get("organizer", ""), "event_type": "", "transparency": "opaque",
-            "self_response": r.get("self_response", ""),
-            # no `updated` in that export: any change to the record is a new version, unseen until the owner looks
-            "updated": hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest()[:16],
-            "assistant": True, "others": len([a for a in attendees if a != me]),
-            "summary": r.get("summary", ""), "location": r.get("location", ""), "time_zone": r.get("time_zone", "")})
-    until = time.strftime("%Y-%m-%d", time.gmtime(mtime_ms / 1000 + 7 * 86400))
-    return {"calendars": sorted(cals.values(), key=lambda c: c["id"]), "fetched_at": mtime_ms, "until": until}, events
-
-
-def horizon(dry_run: bool) -> int:
+def circles_job(mode: str, dry_run: bool, runner=subprocess.run, accept: bool = False) -> int:
+    """One of circles' scheduled jobs (cron_block) through scripts/circles-jobs.sh, which has each job's lock, time
+    limit, log and status file. Quiet where the front desk is off; a run kept back for want of memory or disk is written
+    down as skipped, so it shows with its reason and, after a while, as late."""
     problems = settings_problems(current_settings())
+    data = _real(get("DATA_DIR"))
+    circles = os.path.realpath(os.path.join(data, "circles"))
+    if not problems and (not _inside(circles, data) or _inside(circles, _real(get("EXPERIMENTAL_OF_DATA_DIR")))):
+        problems = ["DATA_DIR/circles is not under this instance's own DATA_DIR"]
     if problems:
         for p in problems:
-            log(f"horizon refused: {p}")
+            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {mode} refused: {p}", file=sys.stderr)
         return 1
-    circles = get("SUSLIK_CIRCLES_DIR")
-    src = _real(get("EXPERIMENTAL_OF_CALENDAR"))
-    if not circles:
-        log("horizon skipped: circles is off on this instance")
+    if not get("SUSLIK_CIRCLES_DIR") or "experimental-circles" not in get("COMPOSE_PROFILES").replace(",", " ").split():
         return 2
-    out = os.path.join(_real(get("DATA_DIR")), "circles", "calendar")
-    main_data = _real(get("EXPERIMENTAL_OF_DATA_DIR"))
-    if not _inside(out, _real(get("DATA_DIR"))) or _inside(out, main_data):
-        log("horizon refused: the output is not under this instance's own DATA_DIR")
-        return 1
-    if not src or not os.path.isfile(src):
-        log("horizon skipped: EXPERIMENTAL_OF_CALENDAR names no file")
-        return 2
-    with open(src, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    meta, events = horizon_from_upcoming(lines, int(os.stat(src).st_mtime * 1000))
+    why = None
+    if get("EXPERIMENTAL_CIRCLES_WAIT_FOR_CALL") == "on" and live_call(get("EXPERIMENTAL_OF_PROJECT")):
+        why = "a live call is on in the main instance"
+    why = why or disk_problem(shutil.disk_usage(data).free, CIRCLES_JOB_DISK, 1 << 62,
+                              int(float(get("EXPERIMENTAL_MIN_FREE_GB", "8")) * GB), 0)
+    if not why:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            why = memory_problem(mem_available(f.read()), mem_bytes(CIRCLES_JOB_MEMORY),
+                                 int(float(get("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4")) * GB))
     if dry_run:
-        log(f"dry run: would write {len(meta['calendars'])} calendars and {len(events)} events")
-        return 0
-    os.makedirs(out, exist_ok=True)
-    for name, text in (("events.jsonl", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events)),
-                       ("calendars.json", json.dumps(meta, ensure_ascii=False, indent=1) + "\n")):
-        fd, tmp = tempfile.mkstemp(dir=out, prefix=".tmp-")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, os.path.join(out, name))
-    log(f"horizon: {len(meta['calendars'])} calendars, {len(events)} events")
-    return 0
+        print(f"dry run: {mode} would {'be skipped: ' + why if why else 'run; guards fine'}")
+        return 2 if why else 0
+    logs = os.path.join(data, "experimental")
+    with contextlib.suppress(OSError):              # what cron's own lines caught (a start that failed): kept short too
+        if os.path.getsize(os.path.join(logs, "circles-cron.log")) > 1_000_000:
+            os.truncate(os.path.join(logs, "circles-cron.log"), 0)
+    env = {**os.environ, "CIRCLES_JOBS_LOG": os.path.join(logs, "circles-jobs.log")}
+    if why:
+        env["CIRCLES_JOBS_SKIP"] = why
+    if accept:
+        env["CIRCLES_ACCEPT_CALENDARS"] = "1"
+    return runner([os.path.join(ROOT, "scripts", "circles-jobs.sh"), mode], cwd=ROOT, env=env).returncode
+
+
+CIRCLES_JOB_DISK = 64 * 1024 ** 2
+CIRCLES_JOB_MEMORY = "512m"        # each job's own mem_limit (stack/compose.yml)
+# this instance's circles jobs: subcommand -> when, and its mode in circles-jobs.sh. names and horizon twice an hour, so
+# that one that fails is made good long before the day signer calls the calendar old (3 h)
+CRON_BEGIN, CRON_END = "# BEGIN suslik experimental circles jobs", "# END suslik experimental circles jobs"
+CRON = {"desk-dirty": "* * * * *", "names": "7,37 * * * *", "horizon": "12,42 * * * *"}
+
+
+def accept_calendars() -> int:
+    """The owner unlinked an account or removed a calendar of the main instance on purpose: copy what its export has now,
+    comparing with nothing (scripts/desk-inputs.py), and say where the jobs stand."""
+    circles_job("horizon", False, accept=True)
+    return subprocess.run([sys.executable, os.path.join(ROOT, "frontdesk", "job_status.py"), "show",
+                           os.path.join(_real(get("DATA_DIR")), "circles")]).returncode
+
+
+def cron_mode(cmd: str) -> str:
+    return cmd.removeprefix("desk-")
+
+
+def cron_block(root: str, data: str) -> str:
+    """The crontab lines of this instance's circles jobs, to append by hand: nothing here writes a crontab. Each line
+    stands alone: its own PATH, no PATH= line that other jobs of that crontab would see, and the folder of its log made
+    each time, since the shell starts nothing whose log has no folder."""
+    logs = os.path.join(data, "experimental")
+    for p in (root, logs):
+        if not re.fullmatch(r"/[A-Za-z0-9._/-]+", p):          # cron reads % as a newline, the shell the rest
+            raise ValueError(f"a path no crontab line can hold as it is: {p}")
+    lines = [f"{when} mkdir -p {logs} && (cd {root} && PATH=/usr/local/bin:/usr/bin:/bin python3 "
+             f"scripts/experimental.py {cmd}) >>{logs}/circles-cron.log 2>&1"
+             for cmd, when in CRON.items()]
+    return "\n".join([CRON_BEGIN, *lines, CRON_END]) + "\n"
+
+
+CRON_HOW = """# Before: save a copy (crontab -l > crontab.before-circles) and look whether a line of these jobs is there already;
+# if one is, stop and say so: this block replaces nothing. Then append the block below; no other line changes.
+# To remove it, delete from its BEGIN line to its END line. No job here costs money or starts contour-label.
+"""
 
 
 # ----------------------------------------------------------------------------- ship
@@ -649,17 +675,27 @@ def ship(target: str, target_dir: str, release: str | None, repo: str, dry_run: 
         lock = lock_lines(lock_bytes.decode())
         d = shlex.quote(target_dir)
         # never during a live call of the main instance; the instance's own settings say which that is
-        ssh(target, f"""set -euo pipefail; cd {d}
+        try:
+            ssh(target, f"""set -euo pipefail; cd {d}
 p="$(sed -n 's/^EXPERIMENTAL_OF_PROJECT=//p' config/instance.env)"; [ -n "$p" ] || {{ echo "no EXPERIMENTAL_OF_PROJECT" >&2; exit 1; }}
 rc=0; docker exec "$p-suslik-gateway-1" suslik-admin live status >/dev/null 2>&1 || rc=$?
 [ "$rc" != {LIVE_CALL} ] || {{ echo "a live call is on in the main instance: not now" >&2; exit 3; }}
 git fetch -q origin "+refs/tags/{release}:refs/tags/{release}" experimental
 [ "$(git rev-parse '{release}^{{commit}}')" = {commit} ] || {{ echo "{release} is not {commit}" >&2; exit 1; }}
+# the front desk's room, by the release's own code from a copy beside the checkout: nothing here has changed yet
+new="$(mktemp -d)"; trap 'rm -rf "$new"' EXIT
+git archive {commit} config scripts stack | tar -x -C "$new"
+if grep -q '^def front_desk_room' "$new/scripts/experimental.py"; then
+  MYBOT_INSTANCE_ENV="$PWD/config/instance.env" MYBOT_CONFIG_DIR="$new/config" python3 "$new/scripts/experimental.py" front-desk --room
+fi
 git rev-parse HEAD > .git/experimental-prev-head
 git checkout -q --detach {commit}
 sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG={release}/' config/instance.env
 grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}' >> config/instance.env
 """, dry_run)
+        except subprocess.CalledProcessError as e:
+            print(f"ship: {release} was not shipped (exit {e.returncode}): the reason is above", file=sys.stderr)
+            return e.returncode
         want = ssh(target, f"cd {d} && scripts/stack config --images", dry_run, capture=True).stdout.split()
         prefix = f"ghcr.io/{repo.lower()}/"
         names = sorted({w[len(prefix):].split(":")[0] for w in want if w.startswith(prefix)})
@@ -689,13 +725,116 @@ grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}'
         # the keyring, where the instance has it on (SUSLIK_KEYRING=on): no network, its own sockets
         ssh(target, f"set -euo pipefail; cd {d}; if grep -qx 'SUSLIK_KEYRING=on' config/instance.env; then "
                     "scripts/stack up -d --no-build --no-deps keyring; fi", dry_run)
+        # the front desk, where the instance has it on; a release from before this has no such command
+        rc = 0
+        try:
+            ssh(target, f"set -euo pipefail; cd {d}; if grep -q '^def front_desk_room' scripts/experimental.py; then "
+                        "python3 scripts/experimental.py front-desk; fi", dry_run)
+        except subprocess.CalledProcessError as e:
+            rc = e.returncode
+            print(f"shipped {release}, but the front desk did not start (exit {rc}): the reason is above. The apps say it is "
+                  "not reachable until it runs", file=sys.stderr)
         try:
             ssh(target, f"cd {d} && python3 scripts/experimental.py refresh-graph", dry_run)
         except subprocess.CalledProcessError as e:
             print(f"shipped {release}, but the graph did not start (refresh-graph exit {e.returncode}): see its log line above",
                   file=sys.stderr)
             return e.returncode
+        if rc:
+            return rc
         print(f"shipped {release} ({commit[:12]}) to {target}: {len(names)} images; back: experimental.py ship --release <the previous exp-N>")
+    return 0
+
+
+# ----------------------------------------------------------------------------- front-desk: the circles services
+
+FRONT_DESK_PROFILE = "experimental-circles"
+# Each service after those it calls: the way out, the model's path, desk-core, the day signer (no network), then what
+# the world reaches.
+FRONT_DESK = ("desk-egress", "desk-llm-proxy", "desk-llm", "desk-core", "day-signer", "desk-gate", "desk-edge")
+FRONT_DESK_HEALTHY_S = 180
+RELEASE_IMAGES_GB = 3         # what the pull of one release's images may add to Docker's disk, counted in full
+COMPOSE_FILES = ("stack/compose.yml", "stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml")
+
+
+def front_desk_on() -> bool:
+    """As scripts/stack reads it: the profile named in COMPOSE_PROFILES, by commas, spaces or both."""
+    return FRONT_DESK_PROFILE in get("COMPOSE_PROFILES").replace(",", " ").split()
+
+
+def memory_caps(compose: str) -> dict[str, str]:
+    """service -> its mem_limit as written, in a compose file (no YAML reader on the machine)."""
+    out, service = {}, ""
+    for line in compose[compose.find("\nservices:") + 1:].splitlines():
+        if m := re.match(r"  ([a-z0-9-]+):(\s|$)", line):
+            service = m[1]
+        elif m := re.match(r"    mem_limit: (\S+)", line):
+            out[service] = m[1]
+    return out
+
+
+def room_problem(caps: dict[str, str], available: int, disk: dict[str, int], floors: dict[str, int], images_gb: int) -> str | None:
+    """None when the front desk, and a release's images where they are still to be pulled (images_gb), leave the machine
+    its floors. The caps count in full, also while an older front desk runs. `disk`: free bytes where this instance writes (`data`) and where Docker does (`docker`);
+    `floors`: those two and `memory`."""
+    if uncapped := [s for s in FRONT_DESK if not re.fullmatch(r"\d+(\.\d+)?[bkmgBKMG]?", caps.get(s, ""))]:
+        return f"no memory cap this check can read for {', '.join(uncapped)}"
+    need = sum(mem_bytes(caps[s]) for s in FRONT_DESK)
+    if available - need < floors["memory"]:
+        return (f"{available / GB:.1f} GB of memory are available and the front desk may use {need / GB:.1f} GB, which "
+                f"would leave the main instance less than {floors['memory'] / GB:.0f} GB")
+    if disk["docker"] - images_gb * GB < floors["docker"]:
+        images = f", and a release's images may take {images_gb} GB" if images_gb else ""
+        return (f"{disk['docker'] / GB:.1f} GB are free where Docker keeps its data{images}, which would leave less than "
+                f"{floors['docker'] / GB:.0f} GB")
+    if disk["data"] < floors["data"]:
+        return f"{disk['data'] / GB:.1f} GB are free where this instance writes, less than {floors['data'] / GB:.0f} GB"
+    return None
+
+
+def front_desk_room(images_gb: int) -> str | None:
+    """room_problem of this machine now, for the release this script belongs to."""
+    caps = {}
+    for name in COMPOSE_FILES:
+        with open(os.path.join(ROOT, name), encoding="utf-8") as f:
+            caps.update(memory_caps(f.read()))
+    with open("/proc/meminfo", encoding="utf-8") as f:
+        available = mem_available(f.read())
+    docker_root = subprocess.run(["docker", "info", "-f", "{{.DockerRootDir}}"], capture_output=True, text=True).stdout.strip()
+    floor = lambda key, default: int(float(get(key, default)) * GB)          # noqa: E731
+    return room_problem(caps, available,
+                        {"data": shutil.disk_usage(get("DATA_DIR")).free, "docker": shutil.disk_usage(docker_root or "/").free},
+                        {"memory": floor("EXPERIMENTAL_MIN_MEMORY_LEFT_GB", "4"), "data": floor("EXPERIMENTAL_MIN_FREE_GB", "8"),
+                         "docker": floor("EXPERIMENTAL_MIN_DOCKER_FREE_GB", "5")}, images_gb)
+
+
+def front_desk(dry_run: bool, room_only: bool = False) -> int:
+    if not front_desk_on():
+        print(f"front-desk: off (COMPOSE_PROFILES has no {FRONT_DESK_PROFILE}); nothing started")
+        return 0
+    problems = settings_problems(current_settings())
+    if not problems and (why := front_desk_room(RELEASE_IMAGES_GB if room_only else 0)):
+        problems = [why]
+    if problems:
+        for p in problems:
+            log(f"front desk refused, nothing changed: {p}")
+        return 1
+    if room_only:
+        return 0
+    if dry_run:
+        print(f"dry run: would make the front desk's directories, then start {' '.join(FRONT_DESK)}")
+        return 0
+    # before any of them starts: Docker would make a missing directory as root, and each reads its bearer at start
+    if subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "stack-init.py"), "--front-desk"], cwd=ROOT).returncode:
+        log("front desk not started: its directories are not in place (the reason is above)")
+        return 1
+    failed = [s for s in FRONT_DESK if stack("up", "-d", "--no-build", "--no-deps", s, check=False).returncode]
+    end = time.time() + FRONT_DESK_HEALTHY_S
+    failed += [s for s in FRONT_DESK if s not in failed and not wait_healthy(s, max(1, int(end - time.time())))]
+    if failed:
+        log(f"front desk: not healthy: {', '.join(failed)} (docker logs {container(failed[0])})")
+        return 1
+    log(f"front desk: {len(FRONT_DESK)} services healthy")
     return 0
 
 
@@ -766,8 +905,13 @@ def main(argv: list[str]) -> int:
     lb.add_argument("--dry-run", action="store_true")
     se = sub.add_parser("seal")
     se.add_argument("--dry-run", action="store_true")
-    hz = sub.add_parser("horizon")
-    hz.add_argument("--dry-run", action="store_true")
+    for cmd in CRON:
+        sub.add_parser(cmd).add_argument("--dry-run", action="store_true")
+    sub.add_parser("cron-block")
+    sub.add_parser("accept-calendars")
+    fd = sub.add_parser("front-desk")
+    fd.add_argument("--dry-run", action="store_true")
+    fd.add_argument("--room", action="store_true", help="only whether there is room for it; changes nothing")
     sub.add_parser("asker-block")
     s = sub.add_parser("ship")
     s.add_argument("--target", required=True)
@@ -787,8 +931,19 @@ def main(argv: list[str]) -> int:
         return label(a.max_usd, a.dry_run)
     if a.cmd == "seal":
         return seal(a.dry_run)
-    if a.cmd == "horizon":
-        return horizon(a.dry_run)
+    if a.cmd in CRON:
+        return circles_job(cron_mode(a.cmd), a.dry_run)
+    if a.cmd == "accept-calendars":
+        return accept_calendars()
+    if a.cmd == "cron-block":
+        problems = settings_problems(current_settings())
+        if problems:
+            print("\n".join(f"experimental: {p}" for p in problems), file=sys.stderr)
+            return 1
+        print(CRON_HOW + cron_block(ROOT, _real(get("DATA_DIR"))), end="")
+        return 0
+    if a.cmd == "front-desk":
+        return front_desk(a.dry_run, a.room)
     if a.cmd == "asker-block":
         text, why = asker_block({**current_settings(), "ASKER_PUBLIC_NAME": get("ASKER_PUBLIC_NAME")})
         print(text or f"experimental: {why}", end="" if text else "\n", file=sys.stdout if text else sys.stderr)

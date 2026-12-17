@@ -39,6 +39,12 @@ SLOT_MS = 30 * 60_000
 MIN_SLOT_DELAY_MS = 10 * 60_000
 QUOTE_THRESHOLD = 1.0
 LANGS = ("en", "ru")
+# how long after each failed try a question is read again: then every hour, until the ask ends
+READ_AGAIN_MS = (60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000)
+WAITING_PER_TICK = 20               # cards redraft_waiting drafts again in one pass of the clock
+WRITING_MS = 30 * 60_000            # a card whose text went to the draft check this recently is one he is writing on
+RENEW_MS = 30 * 60_000              # a card's flag statement this near its end is replaced (the day signer signs one
+#                                     every 15 minutes for 2 hours, less only before the owner's midnight)
 PROBE_RATE_HOUR, PROBE_RATE_FACTOR, PROBE_SWEEP_RANGES, PROBE_OTHER = 5, 3, 4, 5
 POLICY_REASONS = ("policy_intent", "policy_contour", "policy_precision")
 _ID = re.compile(r"^[a-z]{2}_[A-Za-z0-9]{8,24}$")
@@ -65,20 +71,32 @@ def channel_of(r) -> str:
     return (r["channel"] if "channel" in r.keys() else None) or "link"
 
 
+class NoReading(Exception):
+    """desk-llm gave no parse. `final`: it refused this very ask, so asking again changes nothing."""
+
+    def __init__(self, what: str, final: bool = False):
+        super().__init__(what)
+        self.final = final
+
+
 class Desk:
     def __init__(self, circles_dir: str, host: str = "", llm=None, clock=now_ms, ttl_ms: int = DEFAULT_TTL_MS,
-                 audit_days: int = 365, rng=None):
+                 audit_days: int = 365, rng=None, auto_answers: bool = False):
         self.dir, self.host, self.llm, self.clock = circles_dir, host, llm, clock
         self.ttl_ms, self.audit_days = ttl_ms, audit_days
+        self.auto_answers = auto_answers                    # phase 3 can be switched on at all (core.py's SETTINGS)
         self.rng = rng or random.SystemRandom()
         self.db = DB(os.path.join(circles_dir, "desk", "circles.db"))
         self.open_dir = os.path.join(circles_dir, P.OPEN_DIR)
         os.makedirs(self.open_dir, exist_ok=True)
         self.priv = compkey.load_or_make(circles_dir, "desk-core")
-        self.audit = Audit(self.db, self._audit_pub, self.priv, os.path.join(circles_dir, "desk"))
+        self.audit = Audit(self.db, self.audit_pub, self.priv, os.path.join(circles_dir, "desk"))
         self._st, self._st_key = None, None
         self._lock = threading.RLock()
         self._person_locks, self._person_locks_guard = {}, threading.Lock()
+        self._waiting_tried = {}                            # ask -> what redraft_waiting last drafted it from
+        self._peer_out_lock = threading.Lock()              # one pass over peer_out at a time
+        self._peer_live = {}                                # peer_out id -> its hand-off still running
         self._wake = threading.Condition()
         self.canonical = _try_import("canonical")
         self.peers = None                                   # a mounted federation module (core_routes.mount_peers)
@@ -132,16 +150,17 @@ class Desk:
         except (HttpError, CH.ChainError, ValueError, AttributeError, P.ProtoError):
             return None
 
-    def _audit_pub(self) -> str:
-        return self.state().audit_pub
+    def audit_pub(self) -> str:
+        return self.state().effective_audit_pub(self.clock())
 
     # ---------------------------------------------------------------------------------------------- envelopes
 
-    def clock_refused(self) -> HttpError:
-        """422 `clock`: a signed ts desk-core's clock refuses, with its time (`server_time`) so the app re-signs at
-        it, in the owner's words."""
+    def clock_refused(self, at_least: int = 0) -> HttpError:
+        """422 `clock`: a signed ts desk-core's clock refuses, with its time (`server_time`, or `at_least` if that is
+        later) so the app re-signs at it, in the owner's words."""
         from core_routes import _lang, words
-        return HttpError(422, "clock", words(_lang(self))["approvers.refused.clock"], server_time=self.clock())
+        return HttpError(422, "clock", words(_lang(self))["approvers.refused.clock"],
+                         server_time=max(self.clock(), at_least))
 
     def _heads_accept_ok(self, env: dict, body: dict, st: CH.State, leaves: list) -> None:
         """A `heads.accept` vouches, after a restore, for the heads the chains have at its position (chains.
@@ -167,7 +186,8 @@ class Desk:
         device) would stop that heads.accept vouching for the chains (chains._names_its_heads): after a restore every
         reader would stay stopped. 409 `heads`, with the current heads and seqs, so the app signs it again at them.
         One signed at the heads.accept's head but dated before it is a device clock behind: 422 `clock` with
-        `server_time`, so the app's one retry signs at the server's time. At its head and time or later: taken."""
+        `server_time`, so the app's one retry signs at the server's time, or at the heads.accept's own if that is
+        later (signed up to APPROVER_AHEAD_MS ahead): the retry is taken. At its head and time or later: taken."""
         for rec in reversed(st.records["release"]):
             if rec.op != "heads.accept" or rec.in_batch:
                 continue
@@ -175,7 +195,7 @@ class Desk:
                 raise HttpError(409, "heads", "signed before the newest heads.accept: replay the logs and sign again",
                                 heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})
             if env["ts"] < rec.env["ts"]:
-                raise self.clock_refused()
+                raise self.clock_refused(rec.env["ts"])
             return
 
     def _approver_refused(self, e: CH.ApproverRefused, st: CH.State) -> HttpError:
@@ -223,6 +243,7 @@ class Desk:
         if not narrow and (st.suspended(env["key"]) or st.suspended(env["key"], ap)):
             raise HttpError(403, "suspended", "this device's revocation is pending: it only narrows")
         out = {"changes": [], "texts": [], "pages": [], "senders": [], "signer": env["key"], "items": []}
+        before: dict = {}                 # (chain, obj) -> how many records this envelope's earlier leaves will add
         for item in leaves:
             if not isinstance(item, dict) or set(item) != {"leaf", "index", "path"}:
                 raise HttpError(400, "bad_leaf", "a leaf is {leaf, index, path}")
@@ -236,8 +257,13 @@ class Desk:
                     raise HttpError(400, "bad_leaf", "a change leaf")
                 if leaf["op"] not in ops or not OPS.obj_ok(leaf):
                     raise HttpError(400, "op_not_here", f"{leaf.get('op')} does not belong on this route")
-                cur = st.versions.get((leaf["chain"], leaf["obj"]), 0)
-                if leaf["base_version"] != cur:
+                # the leaves are appended in their order, so one for an object an earlier leaf here changes names the
+                # version that leaf makes (asker.pending, then asker.nonce). Not on the approvers chain, whose rules
+                # below are judged at the state before the envelope, nor beside a decision, which reads one change of
+                # a kind: there a second change of an object stays stale
+                vk = (leaf["chain"], leaf["obj"])
+                cur = st.versions.get(vk, 0)
+                if leaf["base_version"] != cur + before.get(vk, 0):
                     raise HttpError(409, "stale", "replay the logs and sign again",
                                     versions={f"{leaf['chain']}:{leaf['obj']}": cur})
                 if leaf["chain"] == "approvers":
@@ -247,6 +273,8 @@ class Desk:
                         raise self._approver_refused(e, st) from e
                 if leaf["op"] == "heads.accept":
                     self._heads_accept_ok(env, leaf["body"], st, leaves)
+                if not decision and leaf["chain"] != "approvers" and leaf["op"] not in OPS.NEVER_APPENDED:
+                    before[vk] = before.get(vk, 0) + 1
                 out["changes"].append(item)
             elif t == "text":
                 if set(leaf) != {"t", "salt", "sha256"} or env["op"] not in text_ops:
@@ -263,6 +291,10 @@ class Desk:
             raise HttpError(400, "bad_envelope", "an envelope's op is its first leaf's op")
         if any(it["leaf"]["op"] not in OPS.NEVER_APPENDED for it in out["changes"]):
             self._after_accept_ok(env, st)
+        if out["changes"] and any(r.env["key"] == env["key"] and r.env["ctr"] == env["ctr"]
+                                  and P.commitment(r.env) != P.commitment(env)
+                                  for c in P.CHAINS for r in st.records[c]):
+            raise HttpError(409, "replay", "this counter was used")      # as the chains refuse it, before any write
         out["content"] = self._content(signed, out["changes"])      # this request's own: never shared across requests
         out["items"] = leaves
         out["verified_as"] = (frozenset(ops), frozenset(text_ops), decision)   # apply() checks it again, as it was
@@ -316,6 +348,11 @@ class Desk:
         (`recheck`), at the state it appends to: anything appended since the route's checks is seen."""
         if any(it["leaf"]["op"] in OPS.NEVER_APPENDED for it in checked["changes"]):
             raise HttpError(422, "refused", "an approval that is never appended")
+        return self.applied(self.append(signed, checked, recheck))
+
+    def append(self, signed: dict, checked: dict, recheck=None) -> list:
+        """apply()'s write to the chains, alone: the records, or a refusal with nothing appended. It writes nothing in
+        circles.db, so a decision runs it inside its own transaction, as that transaction's last step."""
         recs = []
         with self._lock:
             for path, raw in checked.get("content") or []:
@@ -340,6 +377,10 @@ class Desk:
                         raise HttpError(409, "replay", "this counter was used") from e
                     raise HttpError(422, "refused", "the chains refuse this change") from e
                 self._st = None
+        return recs
+
+    def applied(self, recs: list) -> dict:
+        """What follows an append: the audit rows, redrafts and the readers' trigger; answers `applied`."""
         for r in recs:
             kind = "binding.changed" if r.chain == "askers" else "change.applied"
             self.audit.append(kind, texts={"op": r.op, "chain": r.chain, "seq": r.seq}, now_ms=self.clock())
@@ -385,20 +426,10 @@ class Desk:
 
     def marks(self) -> list:
         """Every reader's signed mark (marks/<reader>/mark.cbor, PROTOCOL.md §9), passed on unread."""
-        out = []
+        import core_readers
         d = os.path.join(self.dir, "marks")
-        if not os.path.isdir(d):
-            return out
-        for reader in sorted(os.listdir(d)):
-            p = os.path.join(d, reader, "mark.json")
-            try:
-                with open(p, encoding="utf-8") as f:
-                    m = json.load(f)
-                if isinstance(m, dict) and set(m) == {"obj", "sig", "by"}:
-                    out.append(m)
-            except (OSError, ValueError):
-                continue
-        return out
+        names = sorted(os.listdir(d)) if os.path.isdir(d) else []
+        return [m for m in (core_readers.signed_mark(self.dir, r) for r in names) if m is not None]
 
     # ---------------------------------------------------------------------------------------------- inbound (gate)
 
@@ -415,6 +446,12 @@ class Desk:
         if body.get("type") == "sent":
             import core_decide as D
             return D.delivered(self, body)
+        if body.get("type") == "slot":
+            import core_decide as D
+            return D.slot_set(self, body)
+        if body.get("type") == "undone":
+            import core_decide as D
+            return D.taken_back(self, body)
         if body.get("type") == "cred_count":
             return self._cred_count(body)
         raise HttpError(400, "bad_type")
@@ -612,33 +649,85 @@ class Desk:
         if r is None or o is None:
             return
         v = self.view()
-        with self.person_lock(r["person"]):          # never between a decision's checks and its writes
+        # under the person's lock: a decision's checks and writes, or a hold lifted (release_hold), never in between.
+        # A held ask is opened and drafted as held inside it, so a lift that waited on it finds it open and releases
+        # it; never a hold raised again, nor an ask left collapsed, after the owner lifted it
+        with self.person_lock(r["person"]):
             held = self._budget_or_probe(r, v)
             if held:
-                self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"],
-                          self.clock(), held) if held == "hold" else None
+                if held == "hold":
+                    self.db.x("INSERT OR IGNORE INTO holds(person, since, reason) VALUES(?,?,?)", r["person"],
+                              self.clock(), held)
+                self.db.x("UPDATE asks SET state='open', collapsed=1 WHERE id=?", ask_id)
+                self.draft_and_sign(ask_id, held=held)
         if not held:                     # an ask over budget or under a hold never reaches the parser (§7.6)
             o = self.ensure_parsed(ask_id) or o
-        self.db.x("UPDATE asks SET state='open', collapsed=? WHERE id=?", 1 if held else 0, ask_id)
-        self.draft_and_sign(ask_id, held=held)
-        urgent = self._is_urgent(r, v, o)
-        if urgent:
-            self.db.x("UPDATE asks SET urgent=1 WHERE id=?", ask_id)
-            self.event("urgent", f"urgent:{ask_id}", through_quiet=False)
+            # closed while the model was asked (its asker revoked): it stays closed
+            self.db.x("UPDATE asks SET state='open', collapsed=0 WHERE id=? AND state='new'", ask_id)
+            if self.read_open(ask_id) is None:
+                return
+            self.draft_and_sign(ask_id)
+        self._tell_urgent(r, v, o)
+
+    def _tell_urgent(self, r, v: F.View, o: dict) -> None:
+        if self._is_urgent(r, v, o):
+            self.db.x("UPDATE asks SET urgent=1 WHERE id=?", r["id"])
+            self.event("urgent", f"urgent:{r['id']}", through_quiet=False)
 
     def ensure_parsed(self, ask_id: str) -> dict | None:
-        """The ask's open record, parsed by desk-llm through the proxy if it was not yet (never an owner-only ask)."""
+        """The ask's open record, parsed by desk-llm through the proxy if it was not yet (never an owner-only ask). A
+        try that failed is written down in it (`reading`: the tries, the answers that failed the check, and when the next
+        one is due, null for never), so a restart changes nothing."""
         r = self.db.one("SELECT * FROM asks WHERE id=?", ask_id)
         o = self.read_open(ask_id)
         if r is None or o is None or r["owner_only"] or o.get("parse") is not None or self.llm is None:
             return o
-        o["parse"] = self._parse(o, r)
-        self._write_open(ask_id, o)
-        self.audit.append("ask.parsed", r["person"], ask_id, None, now_ms=self.clock())
+        signed, why = self._parse(o, r)                            # up to a minute, so under no lock
+        with self.person_lock(r["person"]):
+            o = self.read_open(ask_id)
+            if o is None or o.get("parse") is not None:            # gone meanwhile, or another try was quicker
+                return o
+            if signed is not None:
+                o["parse"] = signed
+                o.pop("reading", None)
+            else:
+                had = o.get("reading") or {"tries": 0, "bad": 0}
+                tries, bad = had["tries"] + 1, had["bad"] + (why == "bad")
+                wait = READ_AGAIN_MS[min(tries, len(READ_AGAIN_MS)) - 1]
+                o["reading"] = {"tries": tries, "bad": bad,
+                                "next_at": None if why == "final" or bad > 1 else self.clock() + wait}
+            self._write_open(ask_id, o)
+        if signed is not None:
+            self.audit.append("ask.parsed", r["person"], ask_id, None, now_ms=self.clock())
         return o
 
-    def _parse(self, o: dict, r) -> dict | None:
-        """desk-llm, then desk-llm-proxy, which checks the assertion again and signs. Failures mean no parse."""
+    def read_again(self) -> bool:
+        """Read the one open question whose next try is due longest (READ_AGAIN_MS), if any. Never one held, over
+        budget, suspended or for the owner alone. The card follows in redraft_waiting, with its care for what he is
+        writing."""
+        due, now = [], self.clock()
+        for r in self.db.q("SELECT * FROM asks WHERE state='open' AND owner_only=0") if self.llm is not None else []:
+            o = self.read_open(r["id"])
+            if o is None or o.get("parse") is not None or self.held_now(r):
+                continue
+            at = (o.get("reading") or {"next_at": 0})["next_at"]
+            if at is not None and at <= now:
+                due.append((at, r["received_at"], r["id"]))
+        if due:
+            self.ensure_parsed(min(due)[2])
+        return bool(due)
+
+    def _unread(self, r, o: dict) -> str | None:
+        """Why a question has no parse: "owner_only" (it was asked so), "unread" (it is tried again) or "unreadable"."""
+        if r["owner_only"]:
+            return "owner_only"
+        if o.get("parse") is not None:
+            return None
+        return "unreadable" if self.llm is None or (o.get("reading") or {"next_at": 0})["next_at"] is None else "unread"
+
+    def _parse(self, o: dict, r) -> tuple[dict | None, str | None]:
+        """desk-llm, then desk-llm-proxy, which checks the assertion again and signs: (the signed parse, None), or (None,
+        "later" | "bad" | "final"): no answer this time, one that fails the check, or a refusal of this very ask."""
         if r["channel"] == "group":
             sig = {"kind": "peer", "asker": r["asker"], "frame": o["frame"], "group": o["group"],
                    "root_pub": o.get("root_pub")}
@@ -646,14 +735,19 @@ class Desk:
             sig = {"kind": "assertion", "asker": r["asker"], "assertion": o["assertion"], "cred_pub": o["cred_pub"]}
         try:
             signed = self.llm(o["ask"], sig)
-        except Exception:                                          # the provider down: the ask still reaches him
-            return None
+        except NoReading as e:                                     # the ask still reaches him, without a draft
+            return None, "final" if e.final else "later"
+        except Exception:                                          # unreachable, or too slow
+            return None, "later"
         who = {"asker": r["asker"], "cred_sha256": AS.cred_sha256(o["cred_pub"]) if r["channel"] != "group" else None}
-        return signed if self._parse_ok(signed, r["ask_sha256"], o["ask"], who) else None
+        asked_at = o["frame"]["at"] * 60_000 if r["channel"] == "group" else o["assertion"]["ts"]
+        return (signed, None) if self._parse_ok(signed, r["ask_sha256"], o["ask"], who, asked_at) else (None, "bad")
 
-    def _parse_ok(self, signed, ask_hex: str, ask: dict, who: dict) -> bool:
+    def _parse_ok(self, signed, ask_hex: str, ask: dict, who: dict, asked_at: int) -> bool:
         """The proxy's signed parse of this very ask: its hash, who asked (asker and credential, as the proxy read them
-        from the proof it verified) and the ask's own language and zone (§12, option B)."""
+        from the proof it verified), the ask's own language and zone (§12, option B), and made after it was asked: the
+        same person may ask the same words again, and Monday's "tomorrow" is not Thursday's. `asked_at`: the time that
+        was signed with the ask, by a clock up to 5 minutes ahead."""
         pub = self.state().components.get("desk-llm-proxy")
         if not pub or not compkey.verify_obj(signed, "desk-llm-proxy", "parse", pub):
             return False
@@ -663,6 +757,8 @@ class Desk:
         if obj.get("asker") != who["asker"] or obj.get("cred_sha256") != who["cred_sha256"]:
             return False
         if obj.get("ask_lang") != ask["lang"] or obj.get("ask_tz") != ask["tz"]:
+            return False
+        if not CH.is_int(obj.get("at")) or obj["at"] < asked_at - AS.MAX_SKEW_MS:
             return False
         text_len = len(ask["text"])
         try:
@@ -929,7 +1025,7 @@ class Desk:
         chk = None if preview else self.db.one("SELECT verdict FROM checks WHERE ask=?", r["id"])
         check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
         reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held, proof,
-                                    check_held)
+                                    check_held, self._unread(r, o))
         widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
@@ -945,10 +1041,9 @@ class Desk:
 
     @staticmethod
     def told_range(parts: list) -> dict | None:
-        """The days a card's drafted parts tell (not whereabouts, not quotes): the range its flag must cover."""
-        told = sorted({d for p in parts if p["status"] == "draft" and p.get("range") and p["intent"] != "whereabouts"
-                       and p["intent"] not in F.QUOTE_INTENTS for d in R.dates_of(p["range"])})
-        return {"from": told[0].isoformat(), "to": told[-1].isoformat()} if told else None
+        """The range a card's flag must cover: the days its drafted parts tell, as the senders count them."""
+        told = R.told_days([p for p in parts if p["status"] == "draft"])
+        return {"from": told[0], "to": told[-1]} if told else None
 
     def fresh_flag(self, card: dict, store=None):
         """The day signer's flag statement for the card's told days as the store holds it now, or None."""
@@ -971,6 +1066,83 @@ class Desk:
                 self.draft_and_sign(x["id"])
                 n += 1
         return n
+
+    def redraft_waiting(self, at_most: int = WAITING_PER_TICK) -> int:
+        """Open cards that the day signer's newest run can make better are drafted again: those with no draft because
+        something of his was not there yet (no rows, no sorted calendar, no home zone, no name), and those whose flag
+        statement ends within RENEW_MS or has ended, once a later one is there. And those whose question has been read
+        since, or is tried no more. In the order they came, each once per signer's run or name, at most `at_most` a pass. A waiting card that comes out the same keeps its id. One he
+        is writing on (a text went to the draft check within WRITING_MS) is left alone, and nothing is pushed: the ask
+        was. A decision signed over the card before is answered `changed`, and the ask stays open (core_decide)."""
+        store, n = None, 0
+        named = bool((SND.release_state(self.state()).owner or {}).get("name"))
+        rows = self.db.q("SELECT * FROM asks WHERE state='open' ORDER BY received_at, id")
+        self._waiting_tried = {k: v for k, v in self._waiting_tried.items() if k in {r["id"] for r in rows}}
+        for r in rows:
+            if n >= at_most:
+                break
+            lc = self.load_card(r["id"])
+            renew = read = lc is not None and self._read_since(r, lc[0])
+            if lc is None or not (read or self._ends(lc[0]) or self._waits(lc[0])):
+                continue
+            if not read:
+                store = store or ReleaseStore(self.dir, self.state().components, self.clock())
+                had = (named, *((h or {}).get("obj", {}).get("export_seq") for h in (store.day_head, store.export_head)))
+                renew = self._ends(lc[0]) and self._later_flag(store, lc[0])
+                if self._waiting_tried.get(r["id"]) == had or \
+                        not (renew or self._waits(lc[0]) and self._there(store, lc[0])):
+                    continue
+                self._waiting_tried[r["id"]] = had
+            n += 1
+            with self.person_lock(r["person"]):                   # never between a decision's checks and its writes
+                o = self.read_open(r["id"])
+                if o is None or self._writing(r["id"]) or \
+                        not self.db.one("SELECT 1 FROM asks WHERE id=? AND state='open'", r["id"]):
+                    continue
+                if not renew:
+                    new = self.draft(r, o, held=self.held_now(r))
+                    if all(new[k] == lc[0][k] for k in ("body", "parts", "ready_reason")):
+                        continue
+                self.draft_and_sign(r["id"])
+                if read:                                             # only now is it known to be about today
+                    self._tell_urgent(r, self.view(), o)
+        return n
+
+    def _read_since(self, r, card: dict) -> bool:
+        """The card says that its question was not read (or not yet), and that is no longer so."""
+        if card["ready_reason"] not in ("unread", "unreadable", "owner_only") or r["owner_only"] or card["parts"]:
+            return False
+        o = self.read_open(r["id"])
+        return o is not None and self._unread(r, o) != card["ready_reason"]
+
+    def _writing(self, ask_id: str) -> bool:
+        return self.db.one("SELECT 1 FROM checks WHERE ask=? AND at>?", ask_id, self.clock() - WRITING_MS) is not None
+
+    def _ends(self, card: dict) -> bool:
+        """Its flag statement has ended or is about to: the card he sees would soon say what nothing vouches for."""
+        return card.get("flag") is not None and card["flag"]["obj"]["not_after"] <= self.clock() + RENEW_MS
+
+    def _later_flag(self, store, card: dict) -> bool:
+        """A statement for the same days that holds longer is there, with the rows it is about."""
+        f = self.fresh_flag(card, store)
+        return f is not None and f["obj"]["not_after"] > card["flag"]["obj"]["not_after"] and store.heads_ok() \
+            and store.day_manifest(card["person"]) is not None
+
+    @staticmethod
+    def _waits(card: dict) -> bool:
+        """No draft, and for want of rows, a calendar or his name: nothing he decides on the card itself. Rows of
+        another precision than the circle may hear now (policy_precision) wait for the signer's next run too."""
+        if card["body"] is not None or not card["parts"] or card["ready_reason"] not in ("stale", "no_draft"):
+            return False
+        return all(p["status"] == "draft" or p["reason"] in (
+            "stale", "no_calendar", "beyond_calendar", "policy_precision") for p in card["parts"])
+
+    @staticmethod
+    def _there(store, card: dict) -> bool:
+        """The rows the card's parts wanted are there and fresh."""
+        wants = [p for p in card["parts"] if p["status"] != "draft"]
+        return not wants or (store.day_manifest(card["person"]) is not None and store.heads_ok() and all(
+            p["range"] is None or store.days(card["person"], p["range"]) is not None for p in wants))
 
     def render_body(self, parse, adjust, policy, quotes_by_n, first_day, rows_used, rel, r) -> dict | None:
         """The body and preview the sender will render byte for byte, or None (no draft)."""
@@ -1046,7 +1218,8 @@ class Desk:
             return no("stale")
         days = store.days(person, res["range"])
         if days is None:
-            return no("no_calendar" if not any(v.calendars.values()) else "stale")
+            return no("no_calendar" if not any(v.calendars.values()) else
+                      "beyond_calendar" if res["range"]["to"] > manifest["obj"]["to"] else "stale")
         if any(R.rank("availability", d["obj"].get("precision", "segments")) >
                R.rank("availability", max((policy["intents"].get(i, "none") for i in R.DAY_INTENTS),
                                           key=lambda p: R.rank("availability", p))) for d in days):
@@ -1110,13 +1283,17 @@ class Desk:
 
     @staticmethod
     def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None, proof=True,
-                      check_held=False) -> str:
+                      check_held=False, unread=None) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
         if check_held:
             return "check_held"                  # the draft check held the owner's own text: he confirms it again
         if not parts:
+            if unread == "unread":
+                return "unread"
+            if unread == "unreadable":
+                return "unreadable"
             return "owner_only"
         for p in parts:
             if p["reason"] in ("hold", "over_budget"):

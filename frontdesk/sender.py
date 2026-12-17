@@ -59,7 +59,7 @@ class ReleaseState:
     person_circle: dict = field(default_factory=dict)   # person -> (circle, seq of the record that put them there)
     widenings: dict = field(default_factory=dict)       # person -> {obj: {intents, contours, seq}}
     once: dict = field(default_factory=dict)            # ask -> {obj: {person, intents, contours, seq}}
-    undone: set = field(default_factory=set)            # asks the owner took back (asks.undo)
+    undone: dict = field(default_factory=dict)          # ask the owner took back -> its newest asks.undo's seq
     wording: dict = field(default_factory=dict)         # lang -> {key: text}
     budgets: dict = field(default_factory=dict)         # scope -> body
     owner: dict = field(default_factory=dict)           # {name, lang}
@@ -252,7 +252,7 @@ def release_state(st: CH.State) -> ReleaseState:
                     if c in P.CHAINS:
                         rs.heads_min[c] = max(int(n), rs.heads_min.get(c, 0))     # never goes down
             elif op == "asks.undo":
-                rs.undone.add(b["ask"])
+                rs.undone[b["ask"]] = seq
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
     for p, (circle, seq) in member_since.items():
@@ -630,7 +630,9 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
     env, page, snd = check_decision(dec, rel, now, chains=state.chains)
     c_hex = P.commitment(env).hex()
     _need(snd.get("ask") == ask_id and snd["ask_sha256"] == ask_hash, "wrong_ask")
-    _need(ask_id not in rel.undone, "undone")
+    # taken back (asks.undo): only a decision the owner signed with that undo in sight may leave. By position in the
+    # chain, not by clock: the decision that was taken back never saw its own undo
+    _need(_pos(rel, "release", env["heads"]["release"]) >= rel.undone.get(ask_id, 0), "undone")
     nonce, ctr_key = env["nonce"], f"{env['key']}:{env['ctr']}"
     _need(not ledger.replayed(c_hex, nonce, ctr_key, ask_id), "replay")
     _check_change_leaf(dec, env, rel, c_hex)
@@ -816,21 +818,20 @@ def _check_quote(obj: dict, person: str, policy: dict, rel: ReleaseState) -> Non
 
 
 def _check_flag(flag, parts, snd, single, person, rel, head_days, now, chains=P.CHAINS) -> dict | None:
-    """A verified "no flag" over every day the body tells, or a card the owner signed alone with its flag line shown
-    (`flagged: true` under `asks.decide1`): a flagged card is never batch-signed (§7.6)."""
-    days = sorted(d.isoformat() for p in parts if p["range"] and p["intent"] in R.DAY_INTENTS + ("whereabouts",)
-                  for d in R.dates_of(p["range"]))
+    """A body that tells days goes only with the day signer's fresh statement about this person over all of them: one
+    that says no flag, or one that says `flag: true` on a card the owner signed alone with that line shown
+    (`flagged: true` under `asks.decide1`, never in a batch, §7.6). With no statement nothing goes."""
+    days = R.told_days(parts)
     if not days:
         return None
-    if flag is not None:
-        obj = _signed(flag, "flags", rel, "day-signer")
-        _need(obj.get("k") == "flags" and obj.get("person") == person and obj.get("flag") is False, "flagged")
-        _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)
-              and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
-        _fresh(obj, rel, head_days, now, chains)
-        return obj
-    _need(snd.get("flagged") is True and single, "flagged")
-    return None
+    _need(flag is not None, "flagged")
+    obj = _signed(flag, "flags", rel, "day-signer")
+    _need(obj.get("k") == "flags" and obj.get("person") == person, "flagged")
+    _need(isinstance(obj.get("from"), str) and isinstance(obj.get("to"), str)
+          and obj["from"] <= days[0] and days[-1] <= obj["to"], "flagged")
+    _fresh(obj, rel, head_days, now, chains)
+    _need(obj.get("flag") is False or (obj.get("flag") is True and snd.get("flagged") is True and single), "flagged")
+    return obj
 
 
 def _day_manifest(item: dict, rel: ReleaseState, person: str, head_days, now: int, chains) -> dict:

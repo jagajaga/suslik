@@ -216,6 +216,7 @@ def horizon(tokens: dict[str, str], sec: dict[str, str], days: int, out: str, dr
     write_atomic(os.path.join(out, "settings.json"), json.dumps({"time_zones": tzs}, indent=1) + "\n")
     write_atomic(os.path.join(out, "calendars.json"), json.dumps({
         "calendars": cals_out, "fetched_at": int(now.timestamp() * 1000),
+        "covers_to": int((now + timedelta(days=days)).timestamp() * 1000),
         "until": (now + timedelta(days=days)).date().isoformat()}, ensure_ascii=False, indent=1) + "\n")
 
 

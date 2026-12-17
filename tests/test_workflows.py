@@ -1232,7 +1232,8 @@ def test_federation_runs_its_three_parts_through_scripts_dev_capped_and_cleans_u
         assert spec["name"] == f"fede2e-{net}-${{E2E_RUN:?}}" and spec["labels"] == {"suslik.ci": "${E2E_LABEL:?}"}, net
         assert f" {net} " in f" {cleanup.split('for n in ', 1)[1].split(';', 1)[0]} ", net
     assert all(spec["labels"] == {"suslik.ci": "${E2E_LABEL:?}"} for spec in compose["services"].values())
-    assert 'scripts/ci-images.sh remove "suslik-federation:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in cleanup
+    for image in ("suslik-federation", "suslik-frontdesk"):
+        assert f'scripts/ci-images.sh remove "{image}:ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"' in cleanup
     with open(os.path.join(ROOT, "scripts", "dev"), encoding="utf-8") as f:
         dev = f.read()
     assert '--name "federation-rust-${GITHUB_RUN_ID:-dev}-${GITHUB_RUN_ATTEMPT:-$$}"' in dev

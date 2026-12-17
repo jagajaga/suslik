@@ -18,7 +18,7 @@ const VECTOR = JSON.parse(fs.readFileSync(new URL('./fixtures/profile-token-vect
 
 async function make ({ enabled = true, now = () => 1_800_000_000_000 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'circles-tp-'));
-  const contours = new Contours({ dir });
+  const contours = new Contours({ dir, keyring: true });
   await contours.create({ contours: [{ name: 'Health', separate_storage: true }, { name: 'Work' }, { name: 'Hobbies' }] }, 'test');
   const ids = Object.fromEntries(contours.live().map((c) => [c.name, c.id]));
   const chats = { 'agent:main:suslik:mine': { id: 1, user_id: 1 }, 'agent:main:suslik:theirs': { id: 2, user_id: 9 }, 'agent:main:suslik:gone': { id: 3, user_id: 1, deleted: 1 } };

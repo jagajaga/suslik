@@ -3,12 +3,16 @@
 (and, in tests/test_frontdesk_core_mutants.py, a mutant that breaks the rule). Invented names and data only."""
 import json
 import os
+from pathlib import Path
 
 import pytest
 
 import core_decide as D
+import core_desk
 import core_sched as S
+import proto as P
 from frontdesk_core_kit import NOW, Kit
+from frontdesk_kit import log_dirs
 from test_frontdesk_core import another_day, answers, opened_summary, ready_ask
 
 
@@ -114,17 +118,6 @@ def test_an_automatic_answer_is_written_to_the_released_ledger(kit):
     assert json.loads(rows[0]["values_json"])["days"] == {"2027-01-22": "busy"}
 
 
-def test_with_phase_3_on_an_owner_decision_waits_for_the_release_moment(kit):
-    """§7.2: every decision the owner makes in a digest goes with its automatic answers, not at its own slot."""
-    first, a = first_then_another(kit)
-    auto_on(kit)
-    m = D.digest_moments(kit.desk, kit.desk.today(kit.desk.home_tz()), kit.desk.view())[0]
-    kit.clock.t = m + 60_000
-    (s, out), _ = kit.decide(kit.decision_leaves(a), ts=kit.clock())
-    assert out["results"][0]["state"] == "queued", out
-    assert out["results"][0]["slot_at"] == m + D.RELEASE_DELAY_MS
-
-
 # ------------------------------------------------------------------------------------------------ the peer hooks
 
 def test_an_approval_only_peer_op_is_recent_and_spent_once(kit):
@@ -199,7 +192,7 @@ def test_answer_items_and_the_daily_summary_never_sit_in_circles_db(kit):
     canon = "Sorry, I am away with Jordan Placeholder then."
     sha = P.dhash({"text": canon})
     kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": kit.clock()}
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
         compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     S.tick(kit.desk)
@@ -241,7 +234,7 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
     canon = "Sorry, I am away with Jordan Placeholder then."
     sha = P.dhash({"text": canon})
     kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": kit.clock()}
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
         compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     S.tick(kit.desk)
@@ -263,36 +256,46 @@ def test_after_a_phase_3_day_no_question_body_or_recipient_is_left_in_clear(kit)
                                             "body": sent["body"], "preview": sent["preview"]}]
     _poll(kit, _poll(kit, 0)["cursor"])                       # desk-gate has handled both
     for x in (proof, a, second):                              # and sent them
-        s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": x}, router=kit.gate)
+        s, r = kit.notice("sent", x)
         assert r["state"] == "sent", r
-    kit.clock.t = max(out["results"][0]["slot_at"], release_at) + D.REISSUE_WINDOW_MS
+    kit.clock.t = release_at + D.REISSUE_WINDOW_MS
     S.tick(kit.desk)
     secrets = [q1, q2, canon, "Jordan Placeholder", "Quillfeather", "Brindlemoor", sent["body"]]
     found = []
-    for root, _dirs, files in os.walk(kit.dir):
-        for n in files:
-            with open(os.path.join(root, n), "rb") as f:
-                raw = f.read()
-            found += [(os.path.relpath(os.path.join(root, n), kit.dir), x) for x in secrets if x.encode() in raw]
+    for p in Path(kit.dir).rglob("*"):
+        if p.is_file():
+            raw = p.read_bytes()
+            found += [(str(p.relative_to(kit.dir)), x) for x in secrets if x.encode() in raw]
     assert found == []
 
 
-def test_a_decision_is_good_for_24_hours_up_to_its_slot(kit):
-    """The senders refuse a decision older than 24 hours at its slot (decision_expired), so desk-core never queues one
-    that would be: a second either side of the edge, and the same edge at the time it is posted."""
+def test_a_decision_is_good_for_24_hours_up_to_its_latest_slot(kit):
+    """The senders refuse a decision older than 24 hours at its slot (decision_expired), and desk-gate draws the slot,
+    so desk-core queues none whose latest slot is past them: a second either side of the edge, and the same edge at
+    the time it is posted. desk-gate never draws a later one, wherever in a slot the approval falls."""
+    import random
+
+    import gate as G
     import sender as SND
     from core_desk import DAY_MS
     from test_frontdesk_core import sender_state
     a = ready_ask(kit)
-    kit.desk.rng = type("Mid", (), {"randrange": staticmethod(lambda n: n // 2)})()      # a known slot
-    slot = D.next_slot(kit.desk, kit.desk.db.one("SELECT received_at FROM asks WHERE id=?", a)["received_at"])
+    received = kit.desk.db.one("SELECT received_at FROM asks WHERE id=?", a)["received_at"]
+    for at in range(NOW, NOW + 40 * 60_000, 61_000):
+        kit.clock.t = at
+        latest = D.latest_slot(kit.desk, received)
+        gate = type("Gate", (), {"rand": random.Random(at), "slot_after": G.Gate.slot_after})()
+        drawn = [gate.slot_after(max(at, received + D.MIN_SLOT_DELAY_MS) / 1000) * 1000 for _ in range(50)]
+        assert max(drawn) <= latest <= max(at, received + D.MIN_SLOT_DELAY_MS) + 2 * D.SLOT_MS
+    kit.clock.t = NOW
+    slot = D.latest_slot(kit.desk, received)
     (s, out), _ = kit.decide(kit.decision_leaves(a), ts=slot - DAY_MS - 1000)
     assert out["results"][0]["state"] == "refused" and out["results"][0]["code"] == "expired", out
     assert answers(kit, a) == []
     (s, out), _ = kit.decide(kit.decision_leaves(a), ts=NOW - DAY_MS - 1000)
     assert s == 422 and out["code"] == "expired", out
     (s, out), _ = kit.decide(kit.decision_leaves(a), ts=slot - DAY_MS + 1000)
-    assert out["results"][0]["state"] == "queued" and out["results"][0]["slot_at"] == slot, out
+    assert out["results"][0]["state"] == "queued", out
     (it,) = answers(kit, a)
     kit.clock.t = slot
     res = SND.check_outbound(it, sender_state(kit, a), SND.Ledger(), slot)
@@ -305,12 +308,12 @@ def test_a_refusal_after_the_copy_has_gone_puts_the_card_back(kit):
     import os
     a = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a))
-    slot = out["results"][0]["slot_at"]
     _poll(kit, _poll(kit, 0)["cursor"])
+    slot = kit.slot_drawn(a)
     kit.clock.t = slot + D.REISSUE_WINDOW_MS + 1
     S.tick(kit.desk)
     assert not os.listdir(os.path.join(kit.desk.open_dir, "out"))           # the copy has gone
-    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": "stale"}, router=kit.gate)
+    s, r = kit.notice("refused", a, code="stale")
     assert r["state"] == "changed", r
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
     assert kit.desk.load_card(a) is not None
@@ -323,7 +326,7 @@ def test_a_refusal_after_the_question_has_gone_closes_the_ask_and_says_so(kit):
     kit.clock.t = kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", a)["expires_at"]       # ask_ttl passed
     S.tick(kit.desk)
     assert kit.desk.read_open(a) is None
-    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": "stale"}, router=kit.gate)
+    s, r = kit.notice("refused", a, code="stale")
     assert r["state"] == "changed", r
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "closed"
     assert any(e["kind"] == "changed" for e in kit.desk.events_after(0))
@@ -357,13 +360,13 @@ def test_desk_gate_saying_an_answer_went_drops_its_question_card_and_copy(kit):
     import os
     a = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a))
-    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": a}, router=kit.gate)
+    s, r = kit.notice("sent", a)
     assert r["state"] == "sent", r
     assert kit.desk.read_open(a) is None and kit.desk.load_card(a) is None
     assert not os.listdir(os.path.join(kit.desk.open_dir, "out")) and answers(kit, a) == []
-    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": a}, router=kit.gate)
+    s, r = kit.notice("sent", a)
     assert r["state"] == "unknown"
-    s, r = kit.call("POST", "/v1/inbound", {"type": "sent", "ask": "../x"}, router=kit.gate)
+    s, r = kit.notice("sent", "../x")
     assert s == 400
 
 
@@ -377,6 +380,112 @@ def _auto_waiting(kit):
     assert [x["ask"] for x in S.auto_release(kit.desk, NOW + 3600_000)] == [a]
     with open(os.path.join(kit.dir, "check-in", "auto", f"{a}.json"), encoding="utf-8") as f:
         return a, json.load(f)
+
+
+@pytest.mark.parametrize("lang", ["en", "ru"])
+def test_a_line_the_server_returns_is_filled_except_the_three_the_app_fills(tmp_path, lang):
+    """suslik/docs/API.md: only decided.line ({time} from slot_at), an invite's line ({date} from opened_at) and a
+    collapsed group's ({person}) are the app's to fill, each with its field beside it; a queued answer with no slot_at
+    has a line without {time}. The kit checks every answer of every test for any other (frontdesk_core_kit.unfilled)."""
+    from frontdesk_core_kit import APP_FILLS, unfilled
+    kit = Kit(tmp_path, genesis_ms=NOW)
+    a = ready_ask(kit)
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    assert out["results"][0]["state"] == "queued", out
+    kit.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": lang})
+    kit.gate_looks()                                     # else the line says that the answer waits for desk-gate
+
+    def decided():
+        _s, page = kit.call("GET", "/v1/asks", query={"state": "closed"})
+        return page, next(c["decided"] for c in page["cards"] if a in (c.get("ask"), c["card"] and c["card"]["obj"]["ask"]))
+    page, d = decided()
+    assert d["slot_at"] is None and d["line"] == page["words"]["decided.queued.untimed"] and unfilled(page) == []
+    at = kit.slot_drawn(a)
+    page, d = decided()
+    assert "{time}" in d["line"] and d["slot_at"] == at and unfilled(page) == [("decided", "{time}", "slot_at")]
+    kit.desk.db.x("UPDATE decisions SET state='undoing' WHERE ask=?", a)
+    page, d = decided()
+    assert d["line"] == page["words"]["decided.undoing"] and unfilled(page) == []
+    kit.desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", a)
+    assert decided()[1]["line"] == page["words"]["decided.suspended"]
+    _s, people = kit.call("GET", "/v1/askers")
+    assert set(unfilled(people)) == {("invites", "{date}", "opened_at")} < APP_FILLS
+    for path in ("/v1/circles/state", "/v1/approvers", "/v1/asks", "/v1/asks/digest", "/v1/trust-circles",
+                 f"/v1/trust-circles/{kit.circle}/auto", "/v1/circles-settings"):
+        s, got = kit.call("GET", path)
+        assert s == 200 and unfilled(got) == [], (path, got)
+
+
+def test_sending_at_once_is_refused_and_said_to_be_unavailable(kit):
+    """desk-gate draws when an answer leaves and never sees the setting, so "now" is not offered: refused with the
+    owner's line, a value stored before ignored by the settings answer and by the decision."""
+    a = ready_ask(kit)
+
+    def put(v):
+        return kit.call("POST", "/v1/circles/changes", kit.signed([
+            ("changes", "settings.set", "settings:delivery", {"key": "delivery", "value": v})]))
+    for v in ("now", "digest", None):
+        s, out = put(v)
+        assert (s, out["code"]) == (409, "delivery_unavailable") and "isn't available yet" in out["error"], out
+    assert put("slots")[0] == 200
+    kit.owner.commit("changes", "settings.set", "settings:delivery", {"key": "delivery", "value": "now"})
+    _s, st = kit.call("GET", "/v1/circles-settings")
+    assert st["delivery"] == "slots" and st["send_now_line"] == out["error"]
+    (s, out), _ = kit.decide(kit.decision_leaves(a))
+    assert out["results"][0]["state"] == "queued", out
+    assert kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", a)["slot_at"] is None
+    assert set(answers(kit, a)[0]) & {"slot_at", "delivery"} == set()
+
+
+@pytest.mark.parametrize("lang, says", [("en", "aren't available yet"), ("ru", "пока недоступны")])
+def test_while_unavailable_automatic_answers_cannot_be_switched_on(kit, lang, says):
+    """Without AUTO_ANSWERS: no row may be switched on or is recommended, `on: true` is refused with its own code and
+    the owner's line, `on: false` is still taken, and both screens say why in place of the explainer."""
+    ready_ask(kit)
+    kit.owner.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": lang})
+    path = f"/v1/trust-circles/{kit.circle}/auto"
+
+    def put(on, intent="availability"):
+        return kit.call("PUT", path, kit.signed([("release", "auto_switch.set", f"auto:{kit.circle}:{intent}",
+                                                  {"circle": kit.circle, "intent": intent, "on": on})]))
+    auto_on(kit)                                              # signed while it was available
+    for n in range(S.RECOMMENDED_UNEDITED):
+        kit.desk.db.x("INSERT INTO decisions(ask, env_id, payload, state, slot_at, at, kind, person, intents, unedited) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?)", f"ak_{n}", "e", "{}", "sent", NOW, NOW + n, "send", kit.person,
+                      '["availability"]', 1)
+    _s, before = kit.call("GET", path)
+    row = {x["intent"]: x for x in before["rows"]}["availability"]
+    assert row["allowed"] is row["recommended"] is True and says not in before["explainer"]
+    kit.desk.auto_answers = False
+    s, got = kit.call("GET", path)
+    assert s == 200 and got["rows"] and not any(x["allowed"] or x["recommended"] for x in got["rows"]), got["rows"]
+    _s, st = kit.call("GET", "/v1/circles-settings")
+    assert says in got["explainer"] and st["auto_explainer"]["text"] == got["explainer"]
+    seq = len(kit.owner.state().records["release"])
+    s, out = put(True, "plans")
+    assert (s, out["code"], out["error"]) == (409, "auto_unavailable", got["explainer"]), out
+    assert len(kit.owner.state().records["release"]) == seq
+    s, out = put(False)
+    assert s == 200, out
+    assert not kit.desk.view().auto.get((kit.circle, "availability"))
+
+
+def test_while_unavailable_a_signed_switch_releases_nothing(kit):
+    """A switch signed while it was available: the ask stays an ordinary card."""
+    first, a = first_then_another(kit)
+    auto_on(kit)
+    kit.desk.auto_answers = False
+    assert S.auto_release(kit.desk, NOW + 3600_000) == []
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and answers(kit, a) == []
+    assert not kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a)
+
+
+def test_an_answer_waiting_for_its_cosignature_is_a_card_again_once_unavailable(kit):
+    a, _got = _auto_waiting(kit)
+    kit.desk.auto_answers = False
+    kit.cosign()
+    assert answers(kit, a) == []
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and kit.card(a)[0] is not None
 
 
 def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
@@ -496,8 +605,8 @@ def _poll(kit, after):
 
 def test_an_item_desk_gate_has_acknowledged_loses_its_clear_text(kit):
     """desk-gate asks for what follows a cursor only once it has handled the items up to it. An acknowledged answer
-    stays only while a stale refusal could still re-queue it (its decision queued, its slot not past the re-issue
-    window); any other acknowledged item, a superseded answer included, goes at once. OUTBOUND_KEEP_MS (above) is the
+    stays only while a stale refusal could still re-queue it (its decision queued, its slot not told yet or
+    not past the re-issue window); any other acknowledged item, a superseded answer included, goes at once. OUTBOUND_KEEP_MS (above) is the
     most any item waits."""
     import os
     import sender as SND
@@ -505,19 +614,22 @@ def test_an_item_desk_gate_has_acknowledged_loses_its_clear_text(kit):
     out_dir = os.path.join(kit.desk.open_dir, "out")
     a = ready_ask(kit)
     (s, out), _ = kit.decide(kit.decision_leaves(a))
-    slot = out["results"][0]["slot_at"]
     first = _poll(kit, 0)["cursor"]
     _poll(kit, first)
     assert os.listdir(out_dir) == [f"{first}.json"]            # held: desk-gate may still refuse it as stale
     kit.release_run()
     (old,) = answers(kit, a)
     code = SND.check_outbound(old, sender_state(kit, a), SND.Ledger(), NOW).code
-    s, r = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": code}, router=kit.gate)
+    s, r = kit.notice("refused", a, code=code)
     assert r["state"] == "reissued", r                        # from the acknowledged copy
     second = _poll(kit, first)["cursor"]
     _poll(kit, second)
     assert os.listdir(out_dir) == [f"{second}.json"]          # the superseded one went at the acknowledgement
     assert kit.desk.db.one("SELECT count(*) n FROM outbound WHERE cursor=?", first)["n"] == 0
+    kit.clock.t += D.OUTBOUND_KEEP_MS // 2                    # no slot told yet: kept, until OUTBOUND_KEEP_MS
+    S.tick(kit.desk)
+    assert os.listdir(out_dir) == [f"{second}.json"]
+    slot = kit.slot_drawn(a)
     kit.clock.t = slot + D.REISSUE_WINDOW_MS - 1
     S.tick(kit.desk)
     assert os.listdir(out_dir) == [f"{second}.json"]
@@ -636,6 +748,116 @@ def test_a_widening_in_the_decision_is_sent_at_its_precision(kit, once):
     _sender_ok(kit, a)
 
 
+def test_a_remember_refused_where_it_appends_leaves_its_card_open_for_the_retry(kit):
+    """A Remember (decide1 with its widen) checked just before a heads.accept from another device lands, and written
+    after it: refused (409 `heads`) before anything is written (no statement but reads reaches the database, so nothing
+    is written and undone either), so the card is still open, nothing is queued and no widen appended; the app's
+    re-signed retry is queued with its widen and the senders take it."""
+    import threading
+    kit.setup_person(intents={"whereabouts": "country"})
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    body = {"person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
+            "from_ask": a, "once": False, "void": False}
+    real, inside, go = kit.desk._replay_check, threading.Event(), threading.Event()
+
+    def paused(env, until):                              # after decide's own checks, before its writes
+        real(env, until)
+        if threading.current_thread().name == "remember" and not inside.is_set():
+            inside.set()
+            go.wait(10)
+    kit.desk._replay_check = paused
+    w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability", body)
+    got = {}
+    t = threading.Thread(target=lambda: got.setdefault("first", _decide_with(kit, a, w)[0]), name="remember")
+    t.start()
+    assert inside.wait(10)
+    _accept_now(kit)
+    ran = []                                             # what the database is asked once the heads have moved
+    kit.desk.db.c.set_trace_callback(ran.append)
+    go.set()
+    t.join(10)
+    s, out = got["first"]
+    wrote = [x for x in ran if not x.startswith("SELECT ")]
+    assert (s, out["code"], wrote) == (409, "heads", []), out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a) == [] and answers(kit, a) == []
+    assert not any(r.op == "policy.widen" for r in kit.owner.state().records["release"])
+    w = kit.owner.change("release", "policy.widen", f"widen:{kit.person}:availability", body)
+    (s, out), _ = _decide_with(kit, a, w)
+    assert out["results"][0]["state"] == "queued", out
+    assert any(x.startswith("INSERT OR REPLACE INTO decisions") for x in ran)      # the record does see a write
+    _sender_ok(kit, a)
+
+
+@pytest.mark.parametrize("op", ["policy.widen", "slot.accept"])
+@pytest.mark.parametrize("fault", ["counter", "chain_refuses", "disk"])
+def test_a_decision_whose_change_is_not_appended_leaves_its_card_open(kit, monkeypatch, op, fault):
+    """A Remember or an accepted slot rides with its card's answer, all or nothing. A counter an earlier change used is
+    refused before anything is written; an append the chains refuse, or a disk that fails under it, undoes the
+    decision: the card open, nothing queued, released or left in clear, and the change on no chain. Signed again, it
+    goes through."""
+    import chains as CH
+    import proto as P
+    kit.setup_person(intents={"availability": "free_busy_day"} if op == "slot.accept" else {"whereabouts": "country"})
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    a, s, _ = kit.ask()
+    kit.desk.process_pending()
+    out_dir = os.path.join(kit.desk.open_dir, "out")
+    before = sorted(os.listdir(out_dir)) if os.path.isdir(out_dir) else []
+
+    def decide(**kw):
+        if op == "policy.widen":
+            leaf = kit.owner.change("release", op, f"widen:{kit.person}:availability", {
+                "person": kit.person, "intent": "availability", "contour": None, "precision": "free_busy_day",
+                "from_ask": a, "once": False, "void": False})
+            content = {}
+        else:
+            h, row = CH.content_row(json.dumps({"start": "2027-01-21T10:00", "minutes": 30, "tz": "Europe/Lisbon"}))
+            leaf, content = kit.owner.change("changes", op, f"slot:{a}", {"ask": a, "sha": h}), {h: P.dcbor_decode(row)}
+        eff = kit.desk.draft(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a), kit.desk.read_open(a), pending=[leaf])
+        extra = {"widen": P.leaf_hash(leaf).hex()} if op == "policy.widen" else None
+        leaves = kit.decision_leaves(a, body_text=eff["body"]["text"], preview_text=eff["body"]["preview"],
+                                     extra=extra) + [leaf]
+        return kit.call("POST", "/v1/asks/decisions", {**kit.owner.sign(P.DECIDE_ONE, leaves, **kw), "content": content})
+
+    if fault == "counter":
+        used = kit.owner.state().records["release"][-1].env["ctr"]
+        writes = []
+        with monkeypatch.context() as m:
+            m.setattr(D, "_decide_one", lambda *a, **kw: writes.append(a))
+            s, out = decide(ctr=used)
+        assert (s, out["code"], writes) == (409, "replay", []), out
+    else:
+        real = CH.write_atomic
+
+        def fails(path, data, **kw):
+            if f"{os.sep}log{os.sep}" in path and path.endswith(".cbor") and "content" not in path:
+                raise OSError(28, "No space left on device") if fault == "disk" else CH.ChainError("refused")
+            return real(path, data, **kw)
+        with monkeypatch.context() as m:
+            m.setattr(CH, "write_atomic", fails)
+            if fault == "disk":
+                with pytest.raises(OSError):
+                    decide()
+            else:
+                s, out = decide()
+                assert (s, out["code"]) == (422, "refused"), out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+    assert answers(kit, a) == []
+    for table, col in (("decisions", "ask"), ("released", "ask_id")):
+        assert kit.desk.db.q(f"SELECT 1 FROM {table} WHERE {col}=?", a) == [], table
+    assert (sorted(os.listdir(out_dir)) if os.path.isdir(out_dir) else []) == before
+    st = kit.owner.state()
+    assert not any(r.op == op for c in P.CHAINS for r in st.records[c])
+    s, out = decide()
+    assert s == 200 and out["results"][0]["state"] == "queued", out
+    assert [r["chain"] for r in out["applied"]["records"]] == ["release" if op == "policy.widen" else "changes"]
+
+
 @pytest.mark.parametrize("wrong", ["unnamed", "another_person", "another_ask"])
 def test_a_remember_is_the_widen_its_card_names_for_its_person_and_ask(kit, wrong):
     """As the senders check (wrong_widen): desk-core refuses a Remember its sender leaf does not name, or one for
@@ -662,15 +884,535 @@ def test_a_remember_is_the_widen_its_card_names_for_its_person_and_ask(kit, wron
     assert answers(kit, a) == []
 
 
+def _undo(kit, a, **kw):
+    return kit.call("POST", f"/v1/asks/{a}/undo", kit.signed([("release", "asks.undo", f"undo:{a}", {"ask": a})], **kw))
+
+
+def _gate_says(kit, a, **b):
+    s, out = kit.notice(b.pop("type"), a, **b)
+    assert s == 200, out
+    return out["state"]
+
+
 def test_after_undo_the_ask_can_be_decided_again(kit):
     a = ready_ask(kit)
     kit.decide(kit.decision_leaves(a))
-    s, out = kit.call("POST", f"/v1/asks/{a}/undo", kit.signed([("release", "asks.undo", f"undo:{a}", {"ask": a})]))
+    s, out = _undo(kit, a)
     assert s == 200, out
+    assert _gate_says(kit, a, type="undone") == "undone"
     assert kit.desk.read_open(a) is not None and kit.desk.load_card(a) is not None
-    kit.desk.redraft()
     (s, out), _ = kit.decide(kit.decision_leaves(a))
     assert out["results"][0]["state"] == "queued", out
+
+
+@pytest.mark.parametrize("says, state, ask", [
+    ({"type": "undone"}, "undone", "open"), ({"type": "refused", "code": "gate_undone"}, "undone", "open"),
+    ({"type": "refused", "code": "undone"}, "undone", "open"), ({"type": "refused", "code": "stale"}, "undone", "open"),
+    ({"type": "sent"}, "sent", "decided")], ids=["undone", "gate_undone", "senders_undone", "stale", "sent"])
+def test_an_undo_is_done_only_when_desk_gate_says_so(kit, says, state, ask):
+    """desk-core holds it as `undoing` (nothing taken out of the released ledger yet) until desk-gate's one notice:
+    taken back or refused for any reason (never sent again: that is what he asked for), or gone."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    s, out = _undo(kit, a)
+    assert (s, out["decided"]["state"]) == (200, "undoing"), out
+    assert kit.desk.db.one("SELECT COUNT(*) n FROM released")["n"] == 1 and len(answers(kit, a)) == 1
+    assert _gate_says(kit, a, **says) == state
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == state
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == ask
+    assert kit.desk.db.one("SELECT COUNT(*) n FROM released")["n"] == (1 if state == "sent" else 0)
+    assert len(answers(kit, a)) <= 1                                               # nothing queued again
+    assert not kit.desk.db.q("SELECT 1 FROM events WHERE kind='changed'")
+    s, out = _undo(kit, a)                                   # once more: taken for one that came back, not one that went
+    assert s == (422 if state == "sent" else 200), out
+
+
+@pytest.mark.parametrize("says", [{"type": "undone"}, {"type": "refused", "code": "gate_undone"},
+                                  {"type": "refused", "code": "undone"}], ids=["undone", "gate_undone", "senders_undone"])
+def test_an_undo_desk_gate_had_first_takes_the_answer_back_here_too(kit, says):
+    """The app posts an undo on the direct path as well, and that one may be first: nothing is sent again, and the
+    app's own post to desk-core is still taken (the chain needs the record)."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    assert _gate_says(kit, a, **says) == "undone"
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "undone"
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open" and len(answers(kit, a)) <= 1
+    assert not kit.desk.db.q("SELECT 1 FROM events WHERE kind='changed'")
+    s, out = _undo(kit, a)
+    assert (s, out["decided"]["state"]) == (200, "undone") and kit.owner.state().records["release"][-1].op == "asks.undo"
+
+
+def test_the_released_log_and_the_decision_take_the_time_desk_gate_drew(kit):
+    """Also for one being taken back (he may read when it would have gone), never for one that has gone."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+
+    def times():
+        return (kit.desk.db.one("SELECT slot_at FROM decisions WHERE ask=?", a)["slot_at"],
+                kit.desk.db.one("SELECT sent_at FROM released WHERE ask_id=?", a)["sent_at"])
+    at = kit.slot_drawn(a)
+    assert times() == (at, at)
+    _undo(kit, a)
+    at = kit.slot_drawn(a, after_ms=40 * 60_000)
+    assert times() == (at, at)
+    assert _gate_says(kit, a, type="sent") == "sent"
+    assert _gate_says(kit, a, type="slot", slot_at=at + 1) == "unknown" and times()[0] == at
+
+
+def test_an_answer_queued_again_has_no_time_until_desk_gate_draws_one(kit):
+    """The time of the copy that did not leave is no one's: a re-issue and a lifted suspension start without one."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+
+    def slot():
+        d = kit.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", a)
+        return d["state"], d["slot_at"]
+    kit.slot_drawn(a)
+    assert _gate_says(kit, a, type="refused", code="stale") == "reissued" and slot() == ("queued", None)
+    kit.slot_drawn(a)
+    _suspend(kit, True)
+    assert _gate_says(kit, a, type="refused", code="asker_suspended") == "held" and slot()[0] == "suspended"
+    _suspend(kit, False)
+    assert slot() == ("queued", None)
+
+
+def test_revoking_the_asker_ends_an_undo_still_waiting_for_desk_gate(kit):
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    _undo(kit, a)
+    s, out = kit.call("DELETE", f"/v1/askers/{kit.asker}", kit.signed([
+        ("askers", "asker.revoke", kit.asker, {"asker": kit.asker})]))
+    assert s == 200, out
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "closed"
+
+
+def test_an_undo_of_an_answer_held_for_a_suspended_asker_is_done_at_once(kit):
+    """The senders refused and desk-core holds it: desk-gate has nothing to take back, so nothing to say."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    kit.desk.db.x("UPDATE decisions SET state='suspended' WHERE ask=?", a)
+    s, out = _undo(kit, a)
+    assert (s, out["decided"]["state"]) == (200, "undone"), out
+    assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "open"
+
+
+def test_an_undo_of_an_answer_desk_gate_has_called_sent_is_too_late(kit):
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    assert _gate_says(kit, a, type="sent") == "sent"
+    s, out = _undo(kit, a)
+    assert (s, out["code"]) == (422, "too_late")
+    assert _gate_says(kit, a, type="undone") == "unknown"
+
+
+@pytest.mark.parametrize("b", [{"type": "slot"}, {"type": "slot", "slot_at": "soon"}, {"type": "slot", "slot_at": True},
+                               {"type": "slot", "slot_at": 0}, {"type": "slot", "slot_at": NOW, "x": 1},
+                               {"type": "undone", "x": 1}, {"type": "undone", "C": None}, {"type": "sent", "C": "AB" * 32},
+                               {"type": "sent", "x": 1}, {"type": "refused", "code": "stale", "x": 1}, {"type": "refused"},
+                               {"type": "refused", "code": "stale", "C": "ab"}, {"type": "refused", "code": 7}])
+def test_desk_gate_s_notices_have_one_shape(kit, b):
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    s, out = kit.notice(b["type"], a, **{k: v for k, v in b.items() if k != "type"})
+    assert s == 400, out
+    d = kit.desk.db.one("SELECT state, slot_at FROM decisions WHERE ask=?", a)
+    assert (d["state"], d["slot_at"]) == ("queued", None)
+    c = kit.commitment(a)
+    for bad in ({"type": "slot", "ask": "ak_x", "slot_at": NOW, "C": c}, {"type": "undone", "ask": None, "C": c},
+                {"type": "undone", "ask": a}, {"type": "sent", "ask": a}, {"type": "refused", "ask": a, "code": "stale"}):
+        assert kit.call("POST", "/v1/inbound", bad, router=kit.gate)[0] == 400
+
+
+@pytest.mark.parametrize("says", [{"type": "slot", "slot_at": NOW + 1}, {"type": "undone"}, {"type": "sent"},
+                                  {"type": "refused", "code": "stale"}, {"type": "refused", "code": "gate_undone"}],
+                         ids=["slot", "undone", "sent", "stale", "gate_undone"])
+def test_a_notice_about_the_decision_before_changes_nothing(kit, says):
+    """It is answered as done, so desk-gate stops sending it; the decision it names is the one before."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    old = kit.commitment(a)
+    s, out = _undo(kit, a)
+    assert _gate_says(kit, a, type="undone") == "undone"
+    (s, r), _ = kit.decide(kit.decision_leaves(a), heads=out["applied"]["heads"])
+    assert r["results"][0]["state"] == "queued" and kit.commitment(a) != old, r
+
+    def all_of_it():
+        return (kit.desk.db.one("SELECT * FROM decisions WHERE ask=?", a), kit.desk.db.q("SELECT * FROM released"),
+                kit.desk.db.one("SELECT state FROM asks WHERE id=?", a), answers(kit, a))
+    before = [list(x) if x is not None and not isinstance(x, list) else x for x in all_of_it()]
+    assert _gate_says(kit, a, C=old, **says) == "unknown"
+    assert [list(x) if x is not None and not isinstance(x, list) else x for x in all_of_it()] == before
+    assert _gate_says(kit, a, **says) != "unknown"                      # the same words about this decision count
+
+
+def test_an_automatic_answer_is_named_by_its_bound_object_and_the_owner_s_by_its_envelope(kit):
+    a = ready_ask(kit)
+    (_, signed) = kit.decide(kit.decision_leaves(a))
+    (item,) = answers(kit, a)
+    assert kit.commitment(a) == P.commitment(signed["env"]).hex() == P.item_commitment({**item, "rows": []})
+    obj = {"v": 1, "k": "auto", "ask": a}
+    auto = {"type": "auto", "ask": a, "bind": {"obj": obj, "sig": "x", "by": "desk-core"}}
+    assert P.item_commitment(auto) == P.dhash(obj) != P.item_commitment({**auto, "bind": {"obj": {**obj, "ask": "b"}}})
+    for bad in ({}, {"type": "auto"}, {"type": "auto", "bind": None}, {"type": "answer", "decision": {"env": {}}}, None):
+        assert P.item_commitment(bad) is None
+
+
+def _told(kit, a):
+    """What his app reads of the decision."""
+    s, page = kit.call("GET", "/v1/asks", query={"state": "closed"})
+    return next(c["decided"] for c in page["cards"] if (c.get("ask") or c["card"]["obj"]["ask"]) == a)
+
+
+def _older_than_his_change(kit):
+    """An answer desk-gate holds a time for, then a change of his: at its time it is refused as too old."""
+    a = ready_ask(kit)
+    kit.decide(kit.decision_leaves(a))
+    kit.slot_drawn(a)
+    kit.budget("default", days_ask=20)
+    assert _gate_says(kit, a, type="refused", code="gate_heads_min") == "waiting"
+    return a
+
+
+def test_an_answer_older_than_his_newest_change_waits_for_the_signers_and_goes_again_as_often_as_he_changes(kit):
+    a = _older_than_his_change(kit)
+    n = len(answers(kit, a))
+    for i in range(D.MAX_REISSUES + 2):
+        told = _told(kit, a)
+        assert told == {"state": "queued", "slot_at": None, "waits_for": ["day-signer"],
+                        "line": "Waiting for the calendar check"}
+        S.tick(kit.desk)
+        assert _gate_says(kit, a, type="refused", code="gate_heads_min") == "waiting"
+        assert len(answers(kit, a)) == n + i                           # not again until a signer has run
+        kit.release_run()
+        S.tick(kit.desk)
+        assert len(answers(kit, a)) == n + i + 1 and "waits_for" not in _told(kit, a)
+        kit.slot_drawn(a)
+        kit.budget("default", days_ask=21 + i)
+        assert _gate_says(kit, a, type="refused", code="gate_heads_min") == "waiting"
+    kit.release_run()
+    assert _gate_says(kit, a, type="refused", code="gate_heads_min") == "reissued"      # the signers were faster
+    for _ in range(D.MAX_REISSUES):                                    # and the three tries of a stale one are whole
+        assert _gate_says(kit, a, type="refused", code="stale") == "reissued"
+    assert _gate_says(kit, a, type="refused", code="stale") == "changed"
+
+
+def test_an_answer_from_no_slice_goes_again_once_per_state_of_the_chains(kit):
+    a = ready_ask(kit)
+    rb = kit.desk.refusal_body(kit.desk.db.one("SELECT * FROM asks WHERE id=?", a))
+    kit.decide(kit.decision_leaves(a, kind="refusal", body_text=rb["text"], preview_text=rb["preview"]))
+    ahead = {"type": "refused", "code": "gate_heads_min_ahead_of_the_chain"}
+    assert [_gate_says(kit, a, **ahead) for _ in range(3)] == ["reissued", "waiting", "waiting"]
+    assert _told(kit, a)["waits_for"] == ["desk-core"] and _told(kit, a)["line"] == "Waiting for the server"
+    n = len(answers(kit, a))
+    S.tick(kit.desk)
+    assert len(answers(kit, a)) == n
+    kit.budget("default", days_ask=20)                                 # the chain moved: the missing record may be in
+    S.tick(kit.desk)
+    assert len(answers(kit, a)) == n + 1
+    assert _gate_says(kit, a, **ahead) == "waiting"
+
+
+def test_an_undo_while_an_answer_waits_is_done_at_once_and_it_is_not_sent(kit):
+    a = _older_than_his_change(kit)
+    n = len(answers(kit, a))
+    s, out = _undo(kit, a)
+    assert s == 200 and out["decided"]["state"] == "undone" and "waits_for" not in out["decided"], out
+    kit.release_run()
+    S.tick(kit.desk)
+    assert len(answers(kit, a)) == n
+
+
+def test_an_answer_undone_meanwhile_is_not_sent_by_the_clock_that_read_it_before(kit):
+    a = _older_than_his_change(kit)
+    kit.release_run()
+    d = kit.desk.db.one("SELECT * FROM decisions WHERE ask=?", a)
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    prev = D.outbound_item(kit.desk, json.loads(d["payload"])["cursor"])
+    card = kit.desk.load_card(a)[0]
+    n = len(answers(kit, a))
+    kit.desk.db.x("UPDATE decisions SET state='undoing' WHERE ask=?", a)
+    assert D._with_newer_heads(kit.desk, r, d, card, prev, "gate_heads_min") == "unknown"
+    assert len(answers(kit, a)) == n
+
+
+def test_the_wait_ends_with_the_ask_and_he_hears_of_it(kit):
+    a = _older_than_his_change(kit)
+    kit.clock.t = kit.desk.db.one("SELECT expires_at FROM asks WHERE id=?", a)["expires_at"] + 1
+    S.tick(kit.desk)
+    S.tick(kit.desk)
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "changed"
+    assert [e["kind"] for e in kit.desk.events_after(0)].count("changed") == 1
+
+
+@pytest.mark.parametrize("lost", ["card", "copy"])
+def test_an_answer_that_waits_and_lost_its_texts_goes_back_to_him(kit, lost):
+    """desk-open/ is not backed up: after a restore the card or the copy for desk-gate is gone, and the answer cannot
+    be made again from newer rows. He hears that it did not leave; it never waits in silence for the ask's whole life."""
+    a = _older_than_his_change(kit)
+    if lost == "card":
+        os.unlink(kit.desk._open_path(a)[:-5] + ".card.cbor")
+    else:
+        cur = json.loads(kit.desk.db.one("SELECT payload FROM decisions WHERE ask=?", a)["payload"])["cursor"]
+        os.unlink(D._out_path(kit.desk, cur))
+    S.tick(kit.desk)
+    assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "changed"
+    assert [e["kind"] for e in kit.desk.events_after(0)].count("changed") == 1
+
+
+def test_which_reader_an_answer_waits_for(kit):
+    now = dict(kit.desk.state().heads)
+    old = {**now, "release": "ab" * 32}
+
+    def part(by, heads):
+        return {"obj": {"heads": heads}, "by": by}
+    day, quote = part("day-signer", old), part("desk-export", old)
+    for rows, manifest, code, want in [
+            ([day, quote], day, "gate_heads_min", ["day-signer", "desk-export"]),
+            ([quote], part("day-signer", now), "gate_heads_min", ["desk-export"]),
+            ([day], day, "gate_heads_min_ahead_of_the_chain", ["desk-core"]),
+            ([], None, "gate_heads_min", ["desk-core"])]:
+        assert D._behind(kit.desk, {"rows": rows, "manifest": manifest}, code) == want
+
+
+def test_a_decision_must_have_seen_every_undo_of_its_ask(kit):
+    """409 `heads`, as for a heads.accept, with the heads to sign at; nothing is spent, and another ask's undo asks
+    for nothing. By the chain's order: a later clock does not help."""
+    a = ready_ask(kit)
+    old = dict(kit.owner.state().heads)
+    kit.decide(kit.decision_leaves(a))
+    s, out = _undo(kit, a)
+    assert _gate_says(kit, a, type="undone") == "undone"
+    (s, r), _ = kit.decide(kit.decision_leaves(a), heads=old, ts=NOW + 4 * 60_000)
+    assert (s, r["code"]) == (409, "heads") and r["heads"] == out["applied"]["heads"], r
+    assert r["seqs"]["release"] == kit.owner.state().seq("release")
+    b = another_day(kit)
+    (s, r), _ = kit.decide(kit.decision_leaves(b), heads=old)
+    assert s == 200 and r["results"][0]["state"] == "queued", r
+    (s, r), _ = kit.decide(kit.decision_leaves(a), heads=out["applied"]["heads"])
+    assert r["results"][0]["state"] == "queued", r
+
+
+def _waiting(kit, n: int) -> list:
+    """Open asks with no row for their days: no draft."""
+    asks = [kit.ask()[0] for _ in range(n)]
+    kit.desk.process_pending()
+    S.tick(kit.desk)
+    for a in asks:
+        card, _ = kit.card(a)
+        assert card["body"] is None and card["parts"][0]["reason"] in ("stale", "beyond_calendar"), card["parts"]
+    return asks
+
+
+def test_a_card_that_waited_for_rows_is_drafted_when_they_come(kit):
+    """Not the one he has begun to answer in his own words, nor one he has closed; and he is not pushed again."""
+    kit.setup_person()
+    waits, writes, gone = _waiting(kit, 3)
+    assert kit.call("POST", "/v1/asks/dismiss", {"asks": [gone]})[0] == 200
+    text = "I will tell you on Monday."
+    s, out = kit.call("POST", f"/v1/asks/{writes}/check", {**kit.text_signed("draft.check", D.body_sha256(text)),
+                                                           "text": text, "lang": "en"})
+    assert s == 200, out
+    was = kit.card(writes)[1]
+
+    def pushes():                                             # but the digests', which come at their times
+        return [tuple(e) for e in kit.desk.db.q("SELECT kind, dedupe FROM events WHERE kind != 'digest'")]
+    pushed = pushes()
+    kit.days(kit.person, "2027-01-20", 3)
+    S.tick(kit.desk)
+    card, _ = kit.card(waits)
+    assert card["parts"][0]["status"] == "draft" and card["body"]["text"]
+    assert kit.card(writes)[1] == was and kit.desk.load_card(gone) is None
+    assert pushes() == pushed
+
+
+def test_a_card_that_waited_for_his_name_is_drafted_when_he_gives_it(kit):
+    kit.owner.commit("release", "owner.name", "owner.name", {"name": "", "lang": "en"})        # setup_person skips it
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    ask_id, s, out = kit.ask()
+    kit.desk.process_pending()
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] is None
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "owner.name", "owner.name", {"name": "Alex", "lang": "en"})]))
+    assert s == 200, out
+    S.tick(kit.desk)
+    assert "Alex" in kit.card(ask_id)[0]["body"]["text"]
+
+
+def test_a_card_that_still_cannot_be_drafted_keeps_its_reason_and_is_tried_once_a_run(kit, monkeypatch):
+    kit.setup_person()
+    (ask_id,) = _waiting(kit, 1)
+    (was, sha), draft, drafted = kit.card(ask_id), kit.desk.draft, []
+
+    def still_stale(r, *a, **kw):                             # a trip's row is missing, say
+        drafted.append(r["id"])
+        return {**draft(r, *a, **kw), **{k: was[k] for k in ("parts", "body", "ready_reason")}}
+    monkeypatch.setattr(kit.desk, "draft", still_stale)
+    kit.days(kit.person, "2027-01-20", 3)
+    for runs in (1, 2):
+        for _ in range(3):
+            S.tick(kit.desk)
+        assert drafted == [ask_id] * runs and kit.card(ask_id) == (was, sha)
+        kit.release_run()
+
+
+def _change_circle(kit, intents: dict) -> None:
+    """He changes what the circle may be told, from his app: his open cards are drafted again at once."""
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/policy", kit.signed([
+        ("release", "policy.set", f"policy:{kit.circle}", {"circle": kit.circle, "contours": [], "intents": intents,
+                                                           "trip_lead_days": 3, "quotes_auto": False})]))
+    assert s == 200, out
+
+
+def _ready(kit, precision="free_busy_day") -> str:
+    kit.setup_person(intents={"availability": precision})
+    kit.days(kit.person, "2027-01-20", 3)
+    ask_id, s, out = kit.ask()
+    kit.desk.process_pending()
+    kit.release_run()
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] and kit.card(ask_id)[0]["flag"]
+    return ask_id
+
+
+@pytest.mark.parametrize("was, now", [("free_busy_day", "segments"), ("segments", "free_busy_day")])
+def test_a_circle_changed_under_an_open_ask_leaves_no_card_without_a_draft(kit, was, now):
+    """The day signer's rows say less, or more, than the circle may hear now, so the card drafted at once has no
+    draft. The signer's next run brings it back within a tick, not at the next digest."""
+    ask_id = _ready(kit, was)
+    _change_circle(kit, {"availability": now})
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] is None
+    kit.release_run()
+    S.tick(kit.desk)                                          # the draft, and a request for its flag statement
+    kit.release_run()
+    S.tick(kit.desk)
+    card, _ = kit.card(ask_id)
+    assert card["body"] and card["parts"][0]["precision"] == now, card["parts"]
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+
+
+def _later(kit, minutes: int, signer=True) -> None:
+    kit.clock.t += minutes * 60_000
+    if signer:
+        kit.release_run()
+    S.tick(kit.desk)
+
+
+def test_a_card_is_drafted_again_before_its_flag_statement_ends(kit):
+    """Statements hold two hours, and a new one comes every 15 minutes: the card takes a new one near its end, once,
+    and only then. The one he is writing on stays while he is: a text at the draft check half an hour ago, checked or
+    not, is no reason any more."""
+    kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
+    ask_id, writes = _ready(kit), kit.ask()[0]
+    kit.desk.process_pending()
+    S.tick(kit.desk)
+    (card, was), other, old = kit.card(ask_id), kit.card(writes)[1], kit.decision_leaves(ask_id)
+    assert kit.card(writes)[0]["flag"]
+    _later(kit, 80)
+    assert kit.card(ask_id)[1] == was
+    text = "I will tell you on Monday."
+    s, out = kit.call("POST", f"/v1/asks/{writes}/check", {**kit.text_signed("draft.check", D.body_sha256(text)),
+                                                           "text": text, "lang": "en"})
+    assert s == 200, out
+    _later(kit, 15)
+    new, sha = kit.card(ask_id)
+    assert sha != was and new["flag"]["obj"]["not_after"] == card["flag"]["obj"]["not_after"] + 95 * 60_000
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[1] == sha and kit.card(writes)[1] == other
+    _later(kit, 16)
+    again = kit.card(writes)
+    assert again[1] != other and again[0]["flag"]["obj"]["not_after"] > kit.clock.t + core_desk.RENEW_MS
+    assert kit.card(ask_id)[1] == sha
+    (s, out), _ = kit.decide(old)                             # signed over the card he had open
+    assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card"), out
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "queued", out
+
+
+def test_a_text_that_comes_while_the_cards_are_drafted_again_keeps_its_card(kit, monkeypatch):
+    """He sends his own words just as the pass reaches his card: the card he wrote them over stays."""
+    kit.setup_person()
+    (ask_id,) = _waiting(kit, 1)
+    was, there = kit.card(ask_id)[1], kit.desk._there
+
+    def he_writes(*a):
+        kit.desk.db.x("INSERT INTO checks(ask, state, at) VALUES(?,'checking',?)", ask_id, kit.clock.t)
+        return there(*a)
+    monkeypatch.setattr(kit.desk, "_there", he_writes)
+    kit.days(kit.person, "2027-01-20", 3)
+    S.tick(kit.desk)
+    assert kit.desk.db.one("SELECT 1 FROM checks WHERE ask=?", ask_id) and kit.card(ask_id)[1] == was
+
+
+def test_a_card_whose_rows_ended_says_that_it_waits_for_the_day_signer(kit):
+    """The day signer has stopped. The card is not touched until he answers it; then it has no draft any more."""
+    kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
+    ask_id = _ready(kit)
+
+    def listed():
+        s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
+        (x,) = out["cards"]
+        return x["card_sha256"], "day-signer" in x["waits_for"], x["waits_line"] == "Waiting for the calendar check"
+    was = kit.card(ask_id)[1]
+    assert listed() == (was, False, False)
+    _later(kit, 95, signer=False)
+    assert listed() == (was, False, False), "drafted again with no later statement"
+    _later(kit, 85, signer=False)
+    assert listed() == (was, True, True)
+    marks = os.path.join(kit.dir, "marks", "day-signer")
+    os.rename(marks, marks + ".away")
+    assert listed() == (was, True, True), "its marks are gone too, and the line names another"
+    os.rename(marks + ".away", marks)
+    (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
+    assert out["results"][0]["state"] == "changed", out
+    assert (kit.card(ask_id)[0]["body"], kit.card(ask_id)[0]["ready_reason"]) == (None, "stale")
+    assert listed()[1:] == (True, True)
+    kit.days(kit.person, "2027-01-20", 3)
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] and not listed()[1]
+
+
+def test_a_permission_taken_away_takes_the_draft_with_it(kit):
+    """The card he had open offered the day; after the change neither the old card nor the new one does."""
+    ask_id = _ready(kit)
+    old = kit.decision_leaves(ask_id)
+    _change_circle(kit, {"availability": "none"})
+    for _ in range(2):
+        (s, out), _s = kit.decide(old)
+        assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card"), out
+        kit.release_run()
+        S.tick(kit.desk)
+    card, _ = kit.card(ask_id)
+    assert card["body"] is None and card["parts"][0]["rows"] == [] and card["flag"] is None
+    assert card["parts"][0]["reason"] in ("policy_intent", "policy_precision") and answers(kit, ask_id) == []
+
+
+def test_a_card_whose_days_have_no_row_waits_for_them(kit, monkeypatch):
+    """The signer ran, but its calendar ends before the days asked about: nothing this card wants has come."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-17", 1)
+    (ask_id,) = _waiting(kit, 1)
+    assert kit.card(ask_id)[0]["parts"][0]["range"] == {"from": "2027-01-20", "to": "2027-01-22"}
+    monkeypatch.setattr(kit.desk, "draft", lambda *a, **kw: pytest.fail("no row of its days is there"))
+    kit.release_run()
+    S.tick(kit.desk)
+    monkeypatch.undo()
+    kit.days(kit.person, "2027-01-20", 3)
+    S.tick(kit.desk)
+    assert kit.card(ask_id)[0]["body"] is not None
+
+
+def test_only_so_many_cards_are_drafted_again_in_one_pass(kit):
+    kit.setup_person()
+    asks = sorted(_waiting(kit, 3))                           # received at one moment: then by id
+    kit.days(kit.person, "2027-01-20", 3)
+    assert kit.desk.redraft_waiting(at_most=2) == 2
+    assert [kit.card(a)[0]["body"] is not None for a in asks] == [True, True, False]
+    assert kit.desk.redraft_waiting(at_most=2) == 1 and kit.card(asks[2])[0]["body"] is not None
+    assert kit.desk.redraft_waiting() == 0
 
 
 def test_the_ledger_records_what_the_body_tells(kit):
@@ -883,6 +1625,22 @@ def test_a_device_a_minute_slow_gets_its_change_in_on_its_one_retry(kit):
     assert s == 200, out
 
 
+def test_a_slow_device_s_one_retry_is_taken_after_a_heads_accept_from_a_fast_one(kit):
+    """A heads.accept from a phone 2 seconds fast (the most desk-core takes), then a change from one 60 seconds slow:
+    422 `clock` with `server_time` no earlier than the heads.accept, so the retry signed at it is taken at once."""
+    import proto as P
+    kit.clock.t += 60_000
+    st = kit.owner.state()
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "heads.accept", "heads.accept", {
+        "heads": dict(st.heads), "seqs": {c: st.seq(c) for c in P.CHAINS}})], ts=kit.clock() + 2_000))
+    assert s == 200, out
+    s, out = _setting(kit, "warm", ts=kit.clock() - 60_000)
+    assert (s, out["code"], out["server_time"]) == (422, "clock", kit.clock() + 2_000), out
+    kit.clock.t += 300
+    s, out = _setting(kit, "warm", ts=out["server_time"])
+    assert s == 200, out
+
+
 def test_desk_core_judges_an_approvers_change_again_at_its_clock_where_it_appends(kit):
     """A cancel verified just before a waited revocation falls due and appended after it: apply judges the rules again
     at desk-core's clock, and the outcome differs (422 `clock`), as if it had arrived then."""
@@ -901,6 +1659,7 @@ def test_desk_core_judges_an_approvers_change_again_at_its_clock_where_it_append
     (rev,) = kit.call("GET", "/v1/approvers")[1]["revocations"]
     kit.clock.t = rev["effective_at"] - 5000
     signed = kit.signed([("approvers", "recovery.cancel", "recovery", {"seq": rev["seq"]})])
+    signed.pop("wraps")                         # it goes beside the envelope; the route takes it out
     checked = kit.desk.verify_envelope(signed, frozenset({"recovery.cancel"}))
     kit.clock.t = rev["effective_at"]
     with pytest.raises(HttpError) as e:
@@ -964,6 +1723,51 @@ def test_two_decisions_for_one_ask_at_once_queue_one(kit):
     assert states == ["queued", "refused"], got
     assert got["second"][1]["results"][0]["code"] == "decided", got
     assert len(kit.desk.db.q("SELECT 1 FROM decisions WHERE ask=?", a)) == 1
+
+
+def _lift(kit, a):
+    return kit.call("POST", f"/v1/asks/{a}/release-hold", kit.signed([
+        ("changes", "hold.lift", f"hold:{kit.person}", {"person": kit.person})]))
+
+
+def test_a_hold_lifted_while_a_new_ask_is_held_releases_that_ask_too(kit):
+    """An ask arriving under a hold is found held, and the owner lifts the hold before it is opened: the lift waits on
+    the person's lock until the ask is opened and drafted as held, then releases it with the others. Never a hold
+    raised again after the lift, nor an ask left collapsed with a held card."""
+    import threading
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-20", 3)
+    kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
+    kit.desk._alert(kit.person, "sweep")
+    first = kit.ask()[0]
+    kit.desk.process_pending()
+    second = kit.ask(text="And the 22nd?")[0]
+    real, inside, go = kit.desk._budget_or_probe, threading.Event(), threading.Event()
+
+    def paused(r, v):
+        out = real(r, v)
+        if threading.current_thread().name == "process" and not inside.is_set():
+            inside.set()
+            go.wait(10)
+        return out
+    kit.desk._budget_or_probe = paused
+    proc = threading.Thread(target=kit.desk.process_pending, name="process")
+    proc.start()
+    assert inside.wait(10)                               # the new ask found held, not yet opened
+    got = {}
+    lift = threading.Thread(target=lambda: got.setdefault("lift", _lift(kit, first)))
+    lift.start()
+    lift.join(0.5)
+    assert lift.is_alive()                               # waiting on the person's lock
+    go.set()
+    proc.join(10)
+    lift.join(10)
+    s, out = got["lift"]
+    assert s == 200 and sorted(out["released"]) == sorted([first, second]), out
+    assert kit.desk.db.q("SELECT 1 FROM holds WHERE person=?", kit.person) == []
+    for a in (first, second):
+        assert kit.desk.db.one("SELECT collapsed FROM asks WHERE id=?", a)["collapsed"] == 0
+        assert kit.card(a)[0]["ready_reason"] != "hold", kit.card(a)[0]
 
 
 def test_after_a_restore_a_late_change_is_signed_again_and_every_reader_resumes(kit):
@@ -1096,6 +1900,36 @@ def test_a_blocking_card_goes_only_flagged(kit, monkeypatch):
     assert _result(kit, _leaves(kit, a, extra={"flagged": True}))["state"] == "queued"
 
 
+def test_a_calendar_that_goes_missing_takes_every_card_out_of_a_batch(kit):
+    """scripts/desk-inputs.py names a calendar that could not be read and the real day signer flags every range for it:
+    one card was drafted before, one after. Neither leaves in a batch; alone, only under its warning."""
+    kit.setup_person()
+    kit.days(kit.person, "2027-01-16", 10, "free")
+    path = os.path.join(kit.dir, "calendar", "calendars.json")
+    with open(path, encoding="utf-8") as f:
+        meta = json.load(f)
+    asks = []
+    for day, missing in (("2027-01-20", []), ("2027-01-21", [{"id": "personal/Work", "until": kit.clock() + 86400_000}])):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({**meta, "missing": missing}, f)
+        kit.parse = dict(kit.parse, asks=[dict(kit.parse["asks"][0], range={"from": day, "to": day})])
+        a, s, out = kit.ask(text=f"Is Alex free on {day}?")
+        kit.desk.process_pending()
+        kit.flag(kit.person, {"from": day, "to": day})
+        assert kit.desk.refresh_flags() == 1
+        asks.append(a)
+    before, after = asks
+    assert [any(r["blocking"] for r in kit.card(a)[0]["risk"]) for a in asks] == [False, True]
+    (s, out), _ = kit.decide(kit.decision_leaves(after) + kit.decision_leaves(before))
+    assert s == 200 and [(r["ask"], r["code"]) for r in out["results"]] == [
+        (after, "blocking_in_batch"), (before, "changed")], out
+    assert any(r["blocking"] for r in kit.card(before)[0]["risk"]) and not answers(kit, before)     # drafted again, flagged
+    (s, out), _ = kit.decide(kit.decision_leaves(after) + kit.decision_leaves(before))
+    assert [r["code"] for r in out["results"]] == ["blocking_in_batch"] * 2
+    assert _result(kit, _leaves(kit, after))["code"] == "flagged"
+    assert _result(kit, _leaves(kit, after, extra={"flagged": True}))["state"] == "queued"
+
+
 def _checked(kit, a, text, cls):
     """An owner body checked by draft-check with verdict `cls`; the verdict's hash for the leaf."""
     import os
@@ -1106,7 +1940,7 @@ def _checked(kit, a, text, cls):
     sha = P.dhash({"text": text})
     s, out = kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": text})
     assert s == 200, out
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": cls, "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": cls, "detail": "", "at": kit.clock()}
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
         compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     kit.call("GET", f"/v1/asks/{a}/check")
@@ -1386,7 +2220,7 @@ def test_a_suspension_lasts_until_lifted_and_a_reinvite_does_not_lift_it(kit):
     assert suspended() is False
 
 
-ASKERS_FOLD_SHA256 = "4516cafd32a14314396a7cb35a7523eaa9c64014e683792569d2e74743c54176"
+ASKERS_FOLD_SHA256 = "0c2a2339363235bb326cd30d54b23685b06d85297fa2e4c24467d8aaffb5ce85"
 
 
 def test_the_askers_fold_is_the_shared_vector(tmp_path):
@@ -1403,6 +2237,7 @@ def test_the_askers_fold_is_the_shared_vector(tmp_path):
     assert hashlib.sha256(raw).hexdigest() == ASKERS_FOLD_SHA256          # vendored byte for byte, never edited here
     vec = json.loads(raw)
     d = str(tmp_path)
+    log_dirs(d)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(vec["genesis_hex"]))
     assert len(vec["steps"]) >= 30
     for step in vec["steps"]:
@@ -1741,7 +2576,7 @@ def test_a_sender_finding_the_asker_suspended_holds_the_answer_until_the_lift(ki
     kit.decide(kit.decision_leaves(a))
     (before,) = answers(kit, a)
     _suspend(kit, True)
-    s, out = kit.call("POST", "/v1/inbound", {"type": "refused", "ask": a, "code": D.SUSPENDED}, router=kit.gate)
+    s, out = kit.notice("refused", a, code=D.SUSPENDED)
     assert (s, out["state"]) == (200, "held"), out
     assert kit.desk.db.one("SELECT state FROM decisions WHERE ask=?", a)["state"] == "suspended"
     assert kit.desk.db.one("SELECT state FROM asks WHERE id=?", a)["state"] == "decided"
@@ -1798,7 +2633,7 @@ def _send_owner_words(kit, a, canon):
     import proto as P
     sha = P.dhash({"text": canon})
     kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": canon})
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": "proceed", "detail": "", "at": kit.clock()}
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
         compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     S.tick(kit.desk)
@@ -1904,7 +2739,7 @@ def _own_text_checked(kit, a, cls, text="Sorry, I'm away then."):
     sha = P.dhash({"text": text})
     s, out = kit.call("POST", f"/v1/asks/{a}/check", {**kit.text_signed("draft.check", sha), "text": text})
     assert s == 200 and out["state"] == "checking", out
-    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": cls, "detail": "", "at": NOW}
+    verdict = {"v": 1, "k": "verdict", "body_sha256": sha, "class": cls, "detail": "", "at": kit.clock()}
     CH.write_atomic(os.path.join(kit.dir, "check-out", f"{a}.json"), json.dumps(
         compkey.sign_obj(kit.owner.comp_keys["draft-check"], "draft-check", "verdict", verdict)).encode())
     s, out = kit.call("GET", f"/v1/asks/{a}/check")
@@ -2020,3 +2855,397 @@ def test_an_automatic_answers_summary_row_carries_the_owners_preview(kit):
     kit.cosign()
     (row,) = opened_summary(kit)["sent"]
     assert (row["ask"], row["body"], row["preview"]) == (a, card["body"]["text"], card["body"]["preview"])
+
+
+# -- two changes of one object in one envelope: each names the version the one before it makes
+
+def _new_device(kit) -> str:
+    import assertion as AS
+    import proto as P
+    pub = P.pub_of(P.new_key())
+    s, out = kit.call("POST", "/v1/inbound", {"type": "register", "asker": kit.asker, "cred": "bmV3", "cred_pub": pub},
+                      router=kit.gate)
+    assert s == 200, out
+    return AS.cred_sha256(pub)
+
+
+def _pending_and_nonce(kit, sha, versions=(0, 1), ops=("asker.pending", "asker.nonce"), **kw):
+    """What both apps sign to confirm a device: asker.pending and asker.nonce in one envelope, each at the asker's
+    version plus `versions`."""
+    import proto as P
+    n = kit.owner.state().versions.get(("askers", kit.asker), 0)
+    body = {"asker": kit.asker, "cred_sha256": sha}
+    nonce = {**body, "nonce": P.b64u(os.urandom(8)), "ts": kit.clock() - 10}
+    leaves = [kit.owner.change("askers", op, kit.asker, nonce if op == "asker.nonce" else body, base_version=n + d)
+              for op, d in zip(ops, versions)]
+    return kit.owner.sign(ops[0], leaves, ts=kit.clock(), **kw)
+
+
+def _files(kit) -> list:
+    return sorted(str(p) for p in Path(kit.dir, "log").rglob("*.cbor"))
+
+
+def _relayed(kit) -> list:
+    return [json.loads(r["item"]) for r in kit.desk.db.q("SELECT item FROM outbound ORDER BY cursor")
+            if json.loads(r["item"])["type"] in ("nonce", "narrow")]
+
+
+def test_a_device_is_confirmed_from_pending_and_nonce_in_one_envelope(kit):
+    """Both leaves are appended, in order; desk-gate is sent the nonce's leaf alone, the only one it relays; and the
+    same envelope again, its 200 lost on the way, is refused whole and writes nothing."""
+    kit.setup_person()
+    sha = _new_device(kit)
+    signed, before = _pending_and_nonce(kit, sha), len(_relayed(kit))
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/nonce", json.loads(json.dumps(signed)))
+    assert s == 200 and [r["chain"] for r in out["applied"]["records"]] == ["askers", "askers"], out
+    assert [r.op for r in kit.desk.state().records["askers"][-2:]] == ["asker.pending", "asker.nonce"]
+    assert kit.desk.view().device_state(kit.asker, sha) == "nonce_sent"
+    (item,) = _relayed(kit)[before:]
+    assert item == {"type": "nonce", "signed": {**{k: signed[k] for k in ("env", "sig")}, "leaves": signed["leaves"][1:]}}
+    files = _files(kit)
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/nonce", signed)
+    assert (s, out["code"]) == (409, "stale") and _files(kit) == files and len(_relayed(kit)) == before + 1
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/confirm", kit.signed([
+        ("askers", "asker.confirm", kit.asker, {"asker": kit.asker, "cred_sha256": sha})]))
+    assert s == 200 and kit.desk.view().device_state(kit.asker, sha) == "confirmed", out
+
+
+@pytest.mark.parametrize("versions, reverse", [((-1, 0), False), ((0, 2), False), ((0, 0), False), ((1, 1), False),
+                                               ((0, 1), True), ((1, 0), False)],
+                         ids=["stale_first", "gap", "same_twice", "first_ahead", "wrong_order", "versions_swapped"])
+def test_an_envelope_with_one_wrong_version_is_refused_whole(kit, versions, reverse):
+    kit.setup_person()
+    signed = _pending_and_nonce(kit, _new_device(kit), versions)
+    if reverse:
+        signed = {**signed, "leaves": signed["leaves"][::-1]}
+    files, sent = _files(kit), len(_relayed(kit))
+    s, out = kit.call("POST", f"/v1/askers/{kit.asker}/nonce", signed)
+    assert (s, out["code"]) == (409, "stale"), out
+    n = kit.owner.state().versions[("askers", kit.asker)]
+    assert out["versions"] == {f"askers:{kit.asker}": n}                 # what the chain holds, to sign again at
+    assert _files(kit) == files and len(_relayed(kit)) == sent
+
+
+def test_every_standing_stop_is_lifted_in_one_envelope_and_desk_gate_hears_only_what_it_takes(kit):
+    """Two lift.stop leaves of one object go in together. Beside another change, a stop.all still reaches desk-gate,
+    alone: it refuses an envelope that shows it a leaf it does not take."""
+    kit.setup_person()
+    n = kit.owner.state().versions.get(("release", "stop"), 0)
+    tone = kit.owner.change("changes", "settings.set", "settings:tone", {"key": "tone", "value": "warm"})
+    stops = [kit.owner.change("release", "stop.all", "stop", {"on": True}, base_version=n + d) for d in (0, 1)]
+    signed = kit.owner.sign("settings.set", [tone, *stops], ts=kit.clock())
+    s, out = kit.call("POST", "/v1/circles/changes", signed)
+    assert s == 200, out
+    assert _relayed(kit)[-1]["signed"]["leaves"] == signed["leaves"][1:]
+    standing = [h for h, on in kit.desk.view().stops.items() if on]
+    assert len(standing) == 2
+    sent = len(_relayed(kit))
+    lifts = [kit.owner.change("release", "lift.stop", "stop", {"stop": h}, base_version=n + 2 + d)
+             for d, h in enumerate(standing)]
+    s, out = kit.call("POST", "/v1/circles/changes", kit.owner.sign("lift.stop", lifts, ts=kit.clock()))
+    assert s == 200 and not kit.desk.view().stopped and len(_relayed(kit)) == sent, out
+
+
+@pytest.mark.parametrize("order, off", [((False, True), False), ((True, False), True)], ids=["off_on", "on_off"])
+def test_desk_gate_hears_of_a_switch_only_as_the_envelope_leaves_it(kit, order, off):
+    kit.setup_person()
+    kit.desk.auto_answers = True
+    obj = f"auto:{kit.circle}:availability"
+    leaves = [kit.owner.change("release", "auto_switch.set", obj,
+                               {"circle": kit.circle, "intent": "availability", "on": on}, base_version=d)
+              for d, on in enumerate(order)]
+    signed, sent = kit.owner.sign("auto_switch.set", leaves, ts=kit.clock()), len(_relayed(kit))
+    s, out = kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", signed)
+    assert s == 200, out
+    assert [i["signed"]["leaves"] for i in _relayed(kit)[sent:]] == ([signed["leaves"][1:]] if off else [])
+
+
+def test_a_second_approvers_change_of_one_object_in_an_envelope_is_refused(kit):
+    """The approvers rules are judged at the state before the envelope, so a second change of the same approver, which
+    in order each rule would judge after the first, is never taken with it."""
+    import proto as P
+    kit.setup_person()
+    pub = P.pub_of(P.new_key())
+    body = {"key": P.key_id(pub), "pub": pub, "kind": "hardware"}
+    obj = f"approver:{body['key']}"
+    add = kit.owner.change("approvers", "approver.add", obj, body)
+    for d, refusal in ((0, (400, "bad_leaf")), (1, (409, "stale"))):        # one approvers change at a time
+        again = {**add, "salt": P.salt(), "base_version": d}
+        files = _files(kit)
+        s, out = kit.call("POST", "/v1/approvers", kit.owner.sign("approver.add", [add, again], ts=kit.clock()))
+        assert (s, out["code"]) == refusal and _files(kit) == files, out
+    s, out = kit.call("POST", "/v1/approvers", kit.signed([("approvers", "approver.add", obj, body)]))
+    assert s == 200, out                                                   # alone it is taken
+
+
+def test_a_decisions_envelope_takes_one_change_of_an_object(kit):
+    """A decision reads one change of a kind beside it, so a second one of the same object, which the chain would take
+    as the newest, is refused."""
+    import core_ops as OPS
+    import proto as P
+    from fdhttp import HttpError
+    kit.setup_person()
+    ask = "ak_" + "A" * 16
+    sub = kit.owner.change("release", "parse.substitute", f"parse:{ask}", {"ask": ask})
+    again = {**sub, "salt": P.salt(), "base_version": 1}
+
+    def verify(*leaves):
+        return kit.desk.verify_envelope(kit.owner.sign(P.DECIDE_ONE, list(leaves), ts=kit.clock()),
+                                        OPS.DECISION_CHANGES, decision=True)
+    assert len(verify(sub)["changes"]) == 1
+    with pytest.raises(HttpError) as e:
+        verify(sub, again)
+    assert (e.value.status, e.value.code) == (409, "stale")
+
+
+# -- a circle's save and a person's move, each one signature
+
+WIDE = "tc_BBBBBBBB"
+
+
+def _two_circles(kit) -> None:
+    """The kit's circle, its person in it with a remembered widening, and an empty one that tells more."""
+    import chains as CH
+    import proto as P
+    kit.setup_person(intents={"availability": "free_busy_day"})
+    h, row = CH.content_row("Wide circle")
+    s, out = kit.call("POST", "/v1/trust-circles", kit.signed([
+        ("changes", "circle.name", f"circle:{WIDE}", {"circle": WIDE, "name_sha": h, "urgent": False}),
+        ("release", "policy.set", f"policy:{WIDE}", {"circle": WIDE, "contours": [], "trip_lead_days": 3,
+                                                     "intents": {"availability": "segments"}, "quotes_auto": False}),
+    ], content={h: P.dcbor_decode(row)}))
+    assert s == 200, out
+    s, out = kit.call("POST", "/v1/circles/changes", kit.signed([
+        ("release", "policy.widen", f"widen:{kit.person}:whereabouts",
+         {"person": kit.person, "intent": "whereabouts", "contour": None, "precision": "country", "from_ask": None,
+          "once": False, "void": False})]))
+    assert s == 200 and _gets(kit)["remembered"] == 1, out
+    assert _gets(kit)["desk"]["whereabouts"] == _gets(kit)["sender"]["whereabouts"] == "country"
+
+
+def _gets(kit) -> dict:
+    """What the person may be told, as desk-core and as the senders read the chains."""
+    import sender as SND
+    v, rel = kit.desk.view(), SND.release_state(kit.desk.state())
+    intents = rel.policy_for(kit.person)["intents"]
+    return {"circle": (v.circle_of(kit.person), rel.circle_of(kit.person)),
+            "remembered": len(v.widenings.get(kit.person, [])),
+            "desk": {i: v.allowed(kit.person, i) for i in ("availability", "whereabouts")},
+            "sender": {i: intents.get(i, "none") for i in ("availability", "whereabouts")}}
+
+
+def _members(circle, *people):
+    return ("release", "circle.members", f"members:{circle}", {"circle": circle, "people": list(people)})
+
+
+@pytest.mark.parametrize("how", ["one_envelope", "joined_first", "two_routes"])
+def test_a_move_to_a_circle_that_tells_more_voids_what_was_remembered(kit, how):
+    """Both lists in one envelope to the changes route do what the two members routes do one after the other: the
+    person has the new circle's policy and nothing remembered, and their open question is drafted again."""
+    _two_circles(kit)
+    ask, s, out = kit.ask()
+    assert s == 200, out
+    kit.desk.process_pending()
+    before = kit.card(ask)[1]
+    move = [_members(kit.circle), _members(WIDE, kit.person)]
+    if how == "two_routes":
+        for leaf in move:
+            s, out = kit.call("PUT", f"/v1/trust-circles/{leaf[3]['circle']}/members", kit.signed([leaf]))
+            assert s == 200, out
+    else:
+        s, out = kit.call("POST", "/v1/circles/changes", kit.signed(move[::-1] if how == "joined_first" else move))
+        assert s == 200 and len(out["applied"]["records"]) == 2, out
+    assert _gets(kit) == {"circle": (WIDE, WIDE), "remembered": 0,
+                          "desk": {"availability": "segments", "whereabouts": "none"},
+                          "sender": {"availability": "segments", "whereabouts": "none"}}
+    assert kit.card(ask)[1] != before
+
+
+def test_a_move_is_taken_whole_or_not_at_all(kit):
+    _two_circles(kit)
+    was, files = _gets(kit), _files(kit)
+    for stale in (0, 1):
+        leaves = [kit.owner.change(*x) for x in (_members(kit.circle), _members(WIDE, kit.person))]
+        leaves[stale]["base_version"] += 1
+        s, out = kit.call("POST", "/v1/circles/changes", kit.owner.sign("circle.members", leaves, ts=kit.clock()))
+        assert (s, out["code"]) == (409, "stale") and _files(kit) == files and _gets(kit) == was, out
+
+
+@pytest.mark.parametrize("half", ["left", "joined"])
+def test_half_a_move_does_what_a_plain_members_change_does(kit, half, tmp_path):
+    got = []
+    for n, route in enumerate(("changes", "members")):
+        (tmp_path / str(n)).mkdir()
+        k = Kit(tmp_path / str(n))
+        _two_circles(k)
+        leaf = _members(k.circle) if half == "left" else _members(WIDE, k.person)
+        s, out = k.call(*(("POST", "/v1/circles/changes") if route == "changes" else
+                          ("PUT", f"/v1/trust-circles/{leaf[3]['circle']}/members")), k.signed([leaf]))
+        assert s == 200, out
+        got.append(_gets(k))
+    assert got[0] == got[1] and got[0]["remembered"] == 0, got
+
+
+def test_a_circles_save_takes_its_name_policy_and_members_and_no_other_circles(kit):
+    import chains as CH
+    import proto as P
+    _two_circles(kit)
+    h, row = CH.content_row("Renamed")
+    save = [("changes", "circle.name", f"circle:{WIDE}", {"circle": WIDE, "name_sha": h, "urgent": True}),
+            ("release", "policy.set", f"policy:{WIDE}", {"circle": WIDE, "contours": [], "trip_lead_days": 5,
+                                                         "intents": {"availability": "free_busy_day"},
+                                                         "quotes_auto": False}),
+            _members(WIDE, "pe_CCCCCCCC")]
+    files = _files(kit)
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{WIDE}", kit.signed([*save, _members(kit.circle)],
+                                                                      content={h: P.dcbor_decode(row)}))
+    assert (s, out["code"]) == (400, "bad_leaf") and _files(kit) == files, out
+    s, out = kit.call("PATCH", f"/v1/trust-circles/{WIDE}", kit.signed(save, content={h: P.dcbor_decode(row)}))
+    assert s == 200 and len(out["applied"]["records"]) == 3, out
+    c = kit.desk.view().circles[WIDE]
+    assert (c["members"], c["urgent"], c["policy"]["trip_lead_days"]) == (["pe_CCCCCCCC"], True, 5)
+
+
+# ------------------------------------------------------------------------------- one verdict file, many requests (§7.6)
+
+def _own_text_kit(kit):
+    a = ready_ask(kit)
+    kit.draft_check_ready()
+    return a
+
+
+def _send_own(kit, a, text):
+    import proto as P
+    s, out = kit.call("GET", f"/v1/asks/{a}/check")
+    (s, out), _ = kit.decide(kit.decision_leaves(a, kind="owner", body_text=text, extra={
+        "body": {"text": text}, "check": P.dhash(out["verdict"]["obj"])}))
+    return out["results"][0]
+
+
+def test_an_edited_own_text_is_checked_by_the_real_draft_check_and_goes_out(kit):
+    """The owner writes his own answer, has it checked, edits it and has that checked: the real draft-check checks the
+    second text too, and desk-core sends it. One verdict file per ask, so the first text's verdict is never taken as
+    the second's, whichever of the two runs first."""
+    a = _own_text_kit(kit)
+    first, edited = "Sorry, I am busy that day.", "Sorry, that day does not work."
+    kit.ask_check(a, first)
+    assert kit.draft_check()["checked"] == 1
+    f_in, f_out = (os.stat(os.path.join(kit.dir, d, f"{a}.json")).st_mtime_ns for d in ("check-in", "check-out"))
+    assert f_in == f_out                                                # a verdict has its request's file time
+    assert kit.check_state(a) == ("done", "proceed")
+    kit.clock.t += 60_000
+    kit.ask_check(a, edited)
+    assert kit.check_state(a) == ("checking", None)                     # the first text's verdict is still there
+    S.tick(kit.desk)                                                    # the scheduler's look takes it no more than his
+    assert kit.check_state(a) == ("checking", None)
+    assert os.path.exists(os.path.join(kit.dir, "check-in", f"{a}.json"))          # still asked for
+    assert kit.draft_check()["checked"] == 1
+    assert kit.draft_check()["checked"] == 0                            # answered, not yet collected: not again
+    assert kit.check_state(a) == ("done", "proceed")
+    r = _send_own(kit, a, edited)
+    assert r["state"] == "queued", r
+    (it,) = answers(kit, a)
+    assert it["decision"]["sender"]["leaf"]["body"] == {"text": edited}
+
+
+def test_the_same_own_text_can_be_checked_again_after_a_failed_check(kit):
+    """A check that could not run (the graph was down) says `failed`; asked for again with the same words, it is
+    checked again, and the old `failed` is not taken as the new answer. Each finished check is an event of its own."""
+    a = _own_text_kit(kit)
+    text = "Sorry, I am busy that day."
+    kit.ask_check(a, text)
+    assert kit.draft_check(driver=None)["checked"] == 1 and kit.check_state(a) == ("failed", "failed")
+    kit.clock.t += 60_000
+    kit.ask_check(a, text)
+    assert kit.check_state(a) == ("checking", None)
+    assert kit.draft_check()["checked"] == 1 and kit.check_state(a) == ("done", "proceed")
+    done = [e for e in kit.desk.db.q("SELECT kind, dedupe FROM events WHERE kind='check'")]
+    assert len(done) == 2, [dict(e) for e in done]
+
+
+def test_a_verdict_for_this_request_with_a_bad_signature_fails_the_check(kit):
+    """A file that claims to answer this very request but that draft-check did not sign fails the check; one asked for
+    again is checked afresh over it."""
+    a = _own_text_kit(kit)
+    text = "Sorry, I am busy that day."
+    kit.ask_check(a, text)
+    kit.draft_check()
+    path = os.path.join(kit.dir, "check-out", f"{a}.json")
+    with open(path, encoding="utf-8") as f:
+        v = json.load(f)
+    v["obj"]["class"] = "held"                                                  # the signature no longer covers it
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(v, f)
+    assert kit.check_state(a) == ("failed", None)
+    kit.ask_check(a, text)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(v, f)
+    assert kit.draft_check()["checked"] == 1                                     # a forged verdict answers nothing
+    assert kit.check_state(a) == ("done", "proceed")
+
+
+def test_a_run_that_read_the_earlier_text_does_not_answer_the_edited_one(kit, monkeypatch):
+    """draft-check read the first text, then the owner sent the second, then the run wrote its verdict: desk-core waits
+    for the second text's own."""
+    import draftcheck as DC
+    a = _own_text_kit(kit)
+    kit.ask_check(a, "Sorry, I am busy that day.")
+    real = DC.verdict
+
+    def slow(*args, **kw):                                  # in the same ms, so only the text tells the two apart
+        kit.ask_check(a, "Sorry, that day does not work.")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(DC, "verdict", slow)
+    assert kit.draft_check()["checked"] == 1
+    monkeypatch.undo()
+    assert kit.check_state(a) == ("checking", None)
+    f_in, f_out = (os.stat(os.path.join(kit.dir, d, f"{a}.json")).st_mtime_ns for d in ("check-in", "check-out"))
+    assert f_in != f_out                                    # so scripts/circles-jobs.sh starts a run for the second
+    kit.clock.t += 1
+    assert kit.draft_check()["checked"] == 1 and kit.check_state(a) == ("done", "proceed")
+
+
+@pytest.mark.parametrize("what", ["an automatic switch", "Stop all", "a suspension"])
+@pytest.mark.parametrize("first", ["the narrowing", "the widening"])
+def test_the_second_of_two_changes_signed_at_one_version_is_stale(kit, what, first):
+    """The owner signs a widening that gets stuck, then the narrowing that takes it back, both at the version his log
+    shows. Whichever reaches desk-core first is taken. The other is 409 `stale` with the version to sign at, and
+    changes nothing; the narrowing signed again there is taken, so his last word can hold (PROTOCOL.md §4)."""
+    kit.setup_person()
+    stop = None
+    if what == "Stop all":                          # an older stop is on: the widening lifts that one
+        s, out = kit.call("POST", "/v1/circles/changes", kit.signed([("release", "stop.all", "stop", {"on": True})]))
+        assert s == 200, out
+        stop = out["applied"]["heads"]["release"]
+
+    def leaf(on):                                   # on: the widening
+        return {"an automatic switch": ("release", "auto_switch.set", f"auto:{kit.circle}:availability",
+                                        {"circle": kit.circle, "intent": "availability", "on": on}),
+                "Stop all": ("release", "lift.stop" if on else "stop.all", "stop",
+                             {"stop": stop} if on else {"on": True}),
+                "a suspension": ("askers", "asker.suspend", kit.asker, {"asker": kit.asker, "on": not on})}[what]
+
+    def post(signed):
+        if what == "an automatic switch":
+            return kit.call("PUT", f"/v1/trust-circles/{kit.circle}/auto", signed)
+        return kit.call("POST", "/v1/circles/changes", signed)
+
+    def narrowed():
+        v = kit.desk.view()
+        return {"an automatic switch": not v.auto.get((kit.circle, "availability")), "Stop all": bool(v.stopped),
+                "a suspension": v.askers[kit.asker].suspended}[what]
+    widening = kit.signed([leaf(True)])
+    narrowing = kit.signed([leaf(False)])
+    order = [narrowing, widening] if first == "the narrowing" else [widening, narrowing]
+    s, out = post(order[0])
+    assert s == 200, out
+    n = kit.owner.state().seq(leaf(True)[0])
+    s, out = post(order[1])
+    assert (s, out["code"]) == (409, "stale"), out
+    assert kit.owner.state().seq(leaf(True)[0]) == n and narrowed() == (first == "the narrowing")
+    assert list(out["versions"].values()) == [kit.owner.state().versions[(leaf(True)[0], leaf(True)[2])]]
+    if first == "the widening":
+        s, out = post(kit.signed([leaf(False)]))
+        assert s == 200, out
+    assert narrowed()

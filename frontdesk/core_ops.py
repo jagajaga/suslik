@@ -116,9 +116,9 @@ NEVER_APPENDED = frozenset({"peer.ask", "peer.revocation"})
 
 # what the generic route, POST /v1/circles/changes, takes
 CHANGES_ROUTE = frozenset({"asker.suspend", "contours.set", "policy.widen", "wording.set", "budgets.set", "owner.name",
-                           "statement.mark", "quote.mark", "trip.confirm", "stop.all", "lift.stop", "heads.min",
-                           "heads.accept", "approver.name", "settings.set", "home.set", "calendar.classify",
-                           "calendar.seen"})
+                           "circle.members", "statement.mark", "quote.mark", "trip.confirm", "stop.all", "lift.stop",
+                           "heads.min", "heads.accept", "approver.name", "settings.set", "home.set",
+                           "calendar.classify", "calendar.seen"})
 
 # the ops a decision envelope may carry beside its decisions (one card only)
 DECISION_CHANGES = frozenset({"policy.widen", "parse.substitute", "slot.accept"})

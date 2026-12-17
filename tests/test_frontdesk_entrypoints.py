@@ -9,6 +9,7 @@ import os
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +18,7 @@ FD = os.path.join(ROOT, "frontdesk")
 sys.path.insert(0, FD)
 
 import fdhttp as H  # noqa: E402
+from frontdesk_kit import Owner  # noqa: E402
 
 # module -> (its listener settings, what else it needs to get as far as binding)
 ENTRIES = {
@@ -26,7 +28,7 @@ ENTRIES = {
 }
 ALL_SETTINGS = {"CIRCLES_DIR", "DESK_LISTEN", "DESK_GATE_LISTEN", "DESK_LLM_URL", "ASKER_HOST", "ASK_TTL_DAYS",
                 "AUDIT_DAYS", "FRONTDESK_PEERS", "DESK_LLM_KEYS", "LLM_LISTEN", "PROXY_URL", "DESK_LLM_API_KEY",
-                "DESK_EGRESS", "PROXY_STATE", "PROXY_LISTEN"}
+                "DESK_EGRESS", "PROXY_STATE", "PROXY_LISTEN", "AUTO_ANSWERS", "FEDERATION_URL"}
 
 
 def run(module, env, *args, timeout=20):
@@ -117,3 +119,82 @@ def test_the_code_reads_only_its_settings_table(module):
     assert read_env <= set(table["env"]) and read_files == set(table["files"]), (read_env, read_files)
     under = {spec["under"] for spec in table["files"].values()}
     assert set(table["env"]) == read_env | under, set(table["env"]) - read_env - under
+
+
+@pytest.mark.parametrize("value, on", [(None, False), ("", False), ("off", False), ("true", False), ("on", True)])
+def test_automatic_answers_are_available_only_with_the_setting_on(value, on, tmp_path, monkeypatch):
+    """AUTO_ANSWERS: anything but `on`, unset included, leaves automatic answers unavailable in the desk main builds."""
+    import core
+
+    class Built(Exception):
+        pass
+
+    def built(desk):
+        raise Built(desk.auto_answers)
+    monkeypatch.delenv("AUTO_ANSWERS", raising=False)
+    if value is not None:
+        monkeypatch.setenv("AUTO_ANSWERS", value)
+    for k in ("DESK_GATE_LISTEN", "DESK_LLM_URL", "FRONTDESK_PEERS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("CIRCLES_DIR", str(tmp_path))
+    monkeypatch.setenv("DESK_LISTEN", f"127.0.0.1:{free_port()}")
+    monkeypatch.setattr(core.R, "owner_router", built)
+    with pytest.raises(Built) as e:
+        core.main()
+    assert e.value.args == (on,)
+
+
+def test_automatic_answers_the_peers_module_and_federation_s_address_work_together(tmp_path, monkeypatch):
+    """desk-core's main with AUTO_ANSWERS, FRONTDESK_PEERS and FEDERATION_URL set at once: each takes effect. The owner's
+    peers route, over HTTP, answers what federation at that address says, for its bearer."""
+    import core
+    import peers
+
+    class Started(Exception):
+        pass
+
+    def started(desk, stop):
+        raise Started(desk)
+    seen, servers, serve, port = [], [], H.serve, free_port()
+    fed = H.Router()
+    fed.add("GET", "/v1/peers", lambda req: (seen.append(req["headers"].get("authorization")),
+                                             (200, {"peers": [{"fp": "ab" * 32, "state": "ready"}]}))[1])
+    fed_srv = H.serve(fed, "127.0.0.1", 0, "f" * 43, "federation")
+    for name, token in (("suslik-gateway-desk-core", "g" * 43), ("federation-local", "f" * 43)):
+        d = tmp_path / "keys" / name
+        d.mkdir(parents=True)
+        (d / "bearer").write_text(token)
+    Owner(str(tmp_path))
+    monkeypatch.delenv("DESK_GATE_LISTEN", raising=False)
+    monkeypatch.delenv("DESK_LLM_URL", raising=False)
+    for k, v in (("CIRCLES_DIR", str(tmp_path)), ("DESK_LISTEN", f"127.0.0.1:{port}"), ("AUTO_ANSWERS", "on"),
+                 ("FRONTDESK_PEERS", "peers"), ("FEDERATION_URL", f"http://127.0.0.1:{fed_srv.server_address[1]}")):
+        monkeypatch.setenv(k, v)
+    for name in ("FED", "_CONNECT"):
+        monkeypatch.setattr(peers, name, None)                             # main connects it; undone afterwards
+    monkeypatch.setattr(peers, "start", lambda ctx: None)                  # its receive loop: not what is asked here
+    monkeypatch.setattr(core, "worker", started)
+    monkeypatch.setattr(H, "serve", lambda *a: servers.append(serve(*a)) or servers[-1])
+    try:
+        with pytest.raises(Started) as e:
+            core.main()
+        (desk,) = e.value.args
+        assert desk.auto_answers is True and desk.peers is peers
+        status, out = H.call(f"http://127.0.0.1:{port}/v1/peers", "GET", bearer="g" * 43, timeout=10)
+        assert status == 200 and [p["fp"] for p in out["peers"]] == ["ab" * 32], out
+        assert len(seen) == 1
+    finally:
+        for srv in (fed_srv, *servers):
+            srv.shutdown()
+
+
+def test_no_deployment_sets_automatic_answers_on():
+    """AUTO_ANSWERS is in no compose file, module, script, unit or settings template: only tests, and their own
+    overrides, set it."""
+    root = Path(FD).parent
+    files = [p for d in ("config", "connectors", "frontdesk", "install", "scripts", "selfadmin", "setup", "stack")
+             for p in (root / d).rglob("*")]
+    files = [p for p in [*files, *root.glob("*")] if p.is_file() and "__pycache__" not in p.parts]
+    assert len(files) > 200 and any("compose" in p.name for p in files)
+    found = [p.relative_to(root).as_posix() for p in files if b"AUTO_ANSWERS" in p.read_bytes()]
+    assert found == ["frontdesk/core.py"], found

@@ -93,21 +93,29 @@ circles design §7.4 "Two signers". Nothing starts it through `docker-proxy`.
 ## Scheduler jobs (`config/jobs.toml`)
 
 - `desk-dirty`: every minute, `scripts/circles-jobs.sh dirty` (stdlib `frontdesk/dirty.py` on the host; it reads
-  desk-core's published heads file `C/desk/heads.json` as an untrusted trigger, never the logs).
+  desk-core's published heads file `C/desk/heads.json` as an untrusted trigger, never the logs). It starts nothing
+  before the genesis or while desk-core is not running; after a restore, while a reader waits for the owner's
+  signature, it starts that reader every 10 minutes or when the heads move.
 - `calendar-horizon`: hourly, `scripts/circles-jobs.sh horizon` (`scripts/calendar-export.py --horizon 366 --out
   C/calendar`; the day signer, a service, sees the new fetch itself). The fetch writes only `C/calendar/`.
 - The registry snapshot runs as the last step of `link-people.sh` (`scripts/registry-snapshot.py`, writing
   `C/registry/names.json`).
-- On the experimental instance (no scheduler, no Google token): `scripts/experimental.py horizon` hourly by cron; the
-  day signer runs there as a service of `experimental-circles`.
+- Each run ends in `C/jobs/<job>.json` (`frontdesk/job_status.py`), which desk-core mounts read-only. desk-export and
+  draft-check exit 4 when they sign nothing because something is missing: that is no success.
+- Each container carries the label `me.jagajaga.suslik.circles-job=<job>` beside compose's own project label. By the two,
+  and under the job's lock, the script finds and removes what a timed-out or killed run left: before the next start and
+  after each run. Nothing else is ever removed.
+- On an experimental instance (no scheduler, no Google token) cron starts `scripts/experimental.py desk-dirty`, `names`
+  and `horizon` (docs/CHANNELS.md "The scheduled jobs"), and the last two are the one-off container `desk-inputs` of its
+  settings fragment; the day signer runs there as a service of `experimental-circles`.
 
 ## Directories to create (`scripts/stack-init.py`)
 
 `days/`, `days-head/`, `digest/horizon/`, `digest/export/`, `release/`, `release-head/`, `check-out/`,
 `check-in/auto/` and `check-in/flags/` (700: the day signer's two binds, made before Docker would make them as root),
-`registry/`, `calendar/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`,
+`registry/`, `calendar/`, `jobs/`, `day-signer/`, `desk-export/`, and `keys/`, `pub/`, `marks/` for `day-signer`,
 `desk-export`, `draft-check`. Not backed up: `days/`, `days-head/`, `release/`, `release-head/`, `digest/`,
-`check-out/`, `calendar/`, `registry/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up,
+`check-out/`, `calendar/`, `registry/`, `jobs/`, `marks/`, `keys/` (except as the stack already decides for keys). Backed up,
 both 700: `day-signer/`, whose auto ledger must survive a restore, and `desk-export/`, whose `export_seq.json` and
 `digest_seq.json` must never go back (a reset export sequence would have the senders refuse every new row as
 `older_than_head` until it climbed back).
@@ -152,16 +160,16 @@ required or default, and the key files it reads); the env rows below are that ta
 | | |
 |---|---|
 | networks | `desk` (the gateway calls it), `desk-core` (desk-gate calls it), `desk-llm` (it calls desk-llm); phase 4: `federation` |
-| env | `CIRCLES_DIR=/circles`, `DESK_LISTEN=<its address on desk>:8790`, `DESK_GATE_LISTEN=<its address on desk-core>:8793` (each its own interface address: unset or a wildcard address stops it), `DESK_LLM_URL=http://desk-llm:8791`, `ASKER_HOST` (the asker site's name, the passkeys' RP ID), `ASK_TTL_DAYS=7`, `AUDIT_DAYS=365`; phase 4: `FRONTDESK_PEERS=peers` |
+| env | `CIRCLES_DIR=/circles`, `DESK_LISTEN=<its address on desk>:8791`, `DESK_GATE_LISTEN=<its address on desk-core>:8792` (each its own interface address: unset or a wildcard address stops it), `DESK_LLM_URL=http://<desk-llm's address>:8793`, `ASKER_HOST` (the asker site's name, the passkeys' RP ID), `ASK_TTL_DAYS=7`, `AUDIT_DAYS=365`; `FRONTDESK_PEERS` (`peers` while module `federation` is on, set by scripts/stack; empty: no peers routes) and `FEDERATION_URL` (`http://<STACK_NET>.228:8461`) |
 | read-only | `C/anchor`, `C/pub`, `C/marks`, `C/days`, `C/release`, `C/release-head`, `C/digest`, `C/check-out`, `C/enrol` (the pending component, `enrol/component.json`) |
-| read-write | `C/log` (it is the logs' only writer), `C/desk` (circles.db, the sealed audit and its signed head, `heads.json`, `recovery/`; phase 4 `peers.db`), `C/desk-open` (open asks' clear text and cards: tmpfs-like, never backed up), `C/check-in`, `C/keys/desk-core`, `C/pub/desk-core` |
-| bearers | `C/keys/suslik-gateway-desk-core/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/desk-core.bearer`), `C/keys/desk-gate-desk-core/bearer`, `C/keys/desk-core-desk-llm/bearer` |
+| read-write | `C/log` (it is the logs' only writer), `C/desk` (circles.db, the sealed audit and its signed head, `heads.json`, `recovery/`; phase 4 `peers.db`), `C/devices` (the devices' key-agreement keys and the wrapped audit keys, PROTOCOL.md §14; no other service mounts it; backed up), `C/desk-open` (open asks' clear text and cards: tmpfs-like, never backed up), `C/check-in`, `C/keys/desk-core`, `C/pub/desk-core` |
+| bearers | `C/keys/suslik-gateway-desk-core/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/desk-core.token`), `C/keys/desk-gate-desk-core/bearer`, `C/keys/desk-core-desk-llm/bearer`, `C/keys/federation-local/bearer` (to federation; missing or empty: the peers routes answer 503 and the rest goes on) |
 | healthcheck | `python core.py --check`: exit 0 when every listener it has answers HTTP (401 without the bearer is enough), 1 when one does not; it starts nothing |
 | limits | 256 MB, 1 CPU, 64 processes |
 | cost | idle: one Python process (~40 MB); per ask a few ms plus one desk-llm call; no money of its own |
 
-The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.bearer`, the gateway on
-`desk` too. desk-core publishes `C/desk/heads.json` after every append and every 30 s, the `desk-dirty` trigger above.
+The gateway: `SUSLIK_DESK_URL=http://<desk-core's address on desk>:8791` (set by `scripts/stack` while the front desk is on, else
+empty), `SUSLIK_DESK_BEARER_FILE=/keys/desk-core.token`, the gateway on `desk` too. desk-core publishes `C/desk/heads.json` after every append and every 30 s, the `desk-dirty` trigger above.
 
 ## desk-llm (`python llm.py`)
 
@@ -169,7 +177,7 @@ The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/
 |---|---|
 | networks | `desk-llm` only (desk-core calls it, it calls the proxy) |
 | mounts | exactly one: `C/keys/desk-llm` read-only at `/keys`, holding `core.bearer` (desk-core's bearer to it, the same bytes as `C/keys/desk-core-desk-llm/bearer`) and `proxy.bearer` (its bearer to the proxy, the same bytes as `C/keys/desk-llm-desk-llm-proxy/bearer`) |
-| env | `DESK_LLM_KEYS=/keys`, `LLM_LISTEN=<its address on desk-llm>:8791` (unset or a wildcard address stops it), `PROXY_URL=http://desk-llm-proxy:8792` |
+| env | `DESK_LLM_KEYS=/keys`, `LLM_LISTEN=<its address on desk-llm>:8793` (unset or a wildcard address stops it), `PROXY_URL=http://<desk-llm-proxy's address>:8794` |
 | healthcheck | `python llm.py --check` |
 | limits | 128 MB, 0.5 CPU, 32 processes (one fresh `python -I` worker per request) |
 | cost | idle: one Python process; per parse one worker for the length of the provider call |
@@ -180,9 +188,9 @@ The gateway: `SUSLIK_DESK_URL=http://desk-core:8790`, `SUSLIK_DESK_BEARER_FILE=/
 |---|---|
 | networks | `desk-llm` (desk-llm calls it) and `desk-egress` (its only way out: CONNECT to `api.anthropic.com:443`) |
 | secrets | `DESK_LLM_API_KEY`, its own scope, to add with the stack: `stack-init.py` `SCOPES["desk-llm"] = ["DESK_LLM_API_KEY"]`, `SCOPE_SERVICES["desk-llm"] = ["desk-llm-proxy"]` (tests/test_extension_scopes.py's goldens move with it). Set on the server only; refused on every staged path already (selfadmin/secret_formats.py `HOST_ONLY`) |
-| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8792` (unset or a wildcard address stops it), `PROXY_STATE=/circles/llm-proxy`, `DESK_EGRESS=desk-egress:<port>` |
+| env | `CIRCLES_DIR=/circles`, `ASKER_HOST`, `ASK_TTL_DAYS=7`, `PROXY_LISTEN=<its address on desk-llm>:8794` (unset or a wildcard address stops it), `PROXY_STATE=/circles/llm-proxy`, `DESK_EGRESS=desk-egress:<port>` |
 | read-only | `C/anchor`, `C/log` (it verifies the askers chain and the owner's `preview` envelopes itself), `C/keys/desk-llm-desk-llm-proxy`, `C/keys/desk-llm-proxy-desk-egress` |
-| read-write | `C/keys/desk-llm-proxy`, `C/pub/desk-llm-proxy`, and its served-texts record at `PROXY_STATE` (`C/llm-proxy`, the stack mounts it at `/circles/llm-proxy`: hashes only, pruned after the ask TTL) |
+| read-write | `C/keys/desk-llm-proxy`, `C/pub/desk-llm-proxy`, and its record of the asks it served at `PROXY_STATE` (`C/llm-proxy`, the stack mounts it at `/circles/llm-proxy`: hashes only, pruned once an ask's signature is past the ask TTL) |
 | healthcheck | `python llmproxy.py --check` |
 | desk-egress | client `desk-llm-proxy`, bearer file `C/keys/desk-llm-proxy-desk-egress/bearer`, `--allow desk-llm-proxy api.anthropic.com`; it sends `Proxy-Authorization: Basic base64("desk-llm-proxy:" + bearer)` |
 | limits | 128 MB, 0.5 CPU |
@@ -197,8 +205,27 @@ missing. Component keys are made by each component on its first start (`compkey.
 `enrol-app/`, `check-in/`, `queue/`, `log/names/`, `llm-proxy/`, `bearer/` (stack-init makes its token again when
 missing) and the release path's directories above that are not (connectors/platform/circles, the circles design §4).
 
+## circles-setup (`python circles_setup.py`)
+
+An experimental instance's only (`stack/optional/suslik/EXPERIMENTAL_OF_DATA_DIR.yml`), where suslik-connect is off: it
+takes the app's genesis bundle from the gateway and leaves it for the login in the terminal. No `up` starts it:
+`./install module login circles` does, beside `circles-login` (`genesis.py login`, the whole of `C`, no network), and
+removes both at the end, also on Ctrl-C. It ends by itself after 46 minutes.
+
+| | |
+|---|---|
+| networks | `desk` (the gateway calls it) |
+| env | `CIRCLES_DIR=/circles`, `SETUP_LISTEN=<its address on desk>:8795` |
+| read-only | `C/enrol` (the open session), `C/keys/suslik-gateway-circles-setup` |
+| read-write | `C/enrol-in` (the app's bundle, for the login to check) |
+| bearers | `C/keys/suslik-gateway-circles-setup/bearer` (the gateway's copy in `DATA_DIR/suslik/keys/circles-setup.token`) |
+| healthcheck | `python circles_setup.py --check` |
+| limits | 96 MB, 0.25 CPU, 64 processes |
+
 ## The genesis (`./install module login circles`)
 
 Runs `python3 frontdesk/genesis.py login` in suslik-connect's image (`stack run --rm --no-deps suslik-connect`, with
-`CIRCLES_DIR=$DATA_DIR/circles`). suslik-connect's `GET/POST /v1/logins/circles` reads `SETUP_ORIGIN` from
+`CIRCLES_DIR=$DATA_DIR/circles`); on an experimental instance in the front desk's own (circles-setup, above).
+suslik-connect's `GET/POST /v1/logins/circles` reads `SETUP_ORIGIN` from
 `config/instance.env` (written by `scripts/setup_boot.py`): on `cloud` and `mac` it writes `anchor/` itself, once.
+Either way the genesis devices' key-agreement keys go to `devices/` first (PROTOCOL.md §14).

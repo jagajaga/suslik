@@ -15,7 +15,7 @@ import time
 import core_routes as R
 import core_sched as S
 import fdhttp as H
-from core_desk import DAY_MS, Desk
+from core_desk import DAY_MS, Desk, NoReading
 
 SETTINGS = {
     "env": {
@@ -28,7 +28,12 @@ SETTINGS = {
                        "about": "the asker host (the passkeys' RP ID); unset: invites are refused"},
         "ASK_TTL_DAYS": {"required": False, "default": "7", "about": "how long an ask lives"},
         "AUDIT_DAYS": {"required": False, "default": "365", "about": "how long the audit keeps told days"},
-        "FRONTDESK_PEERS": {"required": False, "default": None, "about": "a federation module to mount (phase 4)"},
+        "AUTO_ANSWERS": {"required": False, "default": None,
+                         "about": "`on`: automatic answers can be switched on. Never set in a deployment until the "
+                                  "sender signs the daily summary and the apps check it: only tests set it"},
+        "FRONTDESK_PEERS": {"required": False, "default": None, "about": "the peers module to mount (`peers`); empty: none"},
+        "FEDERATION_URL": {"required": False, "default": None,
+                           "about": "federation's local interface, on `desk`; needed with FRONTDESK_PEERS"},
     },
     "files": {
         "gateway_bearer": {"under": "CIRCLES_DIR", "path": "keys/suslik-gateway-desk-core/bearer", "when": "DESK_LISTEN",
@@ -37,6 +42,8 @@ SETTINGS = {
                         "about": "what desk-gate presents on DESK_GATE_LISTEN"},
         "llm_bearer": {"under": "CIRCLES_DIR", "path": "keys/desk-core-desk-llm/bearer", "when": "DESK_LLM_URL",
                        "about": "what desk-core presents to desk-llm"},
+        "federation_bearer": {"under": "CIRCLES_DIR", "path": "keys/federation-local/bearer", "when": "FRONTDESK_PEERS",
+                              "about": "what the peers module presents to federation"},
     },
 }
 
@@ -46,7 +53,10 @@ def llm_client(url: str, bearer: str):
         status, out = H.call(url.rstrip("/") + "/v1/parse", "POST", {"text_obj": ask, "signature": signature},
                              bearer=bearer, timeout=60)
         if status != 200:
-            raise RuntimeError(f"desk-llm answered {status}")
+            # a refusal of this very ask (served already, its proof) is final; its asker suspended or the logs not
+            # readable just now, a limit, a fault or a key is not
+            raise NoReading(f"desk-llm answered {status}", final=status in (400, 403, 409, 413) and
+                            out.get("code") not in ("asker", "chains"))
         return out
     return call
 
@@ -65,6 +75,18 @@ def worker(desk: Desk, stop: threading.Event) -> None:
             H._log(f"desk-core worker: {type(e).__name__}")
         with desk._wake:
             desk._wake.wait(timeout=5)
+
+
+def reader(desk: Desk, stop: threading.Event) -> None:
+    """Questions whose reading failed on the way, one at a time, beside the worker: waiting for the model holds up
+    neither the clock nor anybody's lock."""
+    while not stop.is_set():
+        try:
+            if desk.has_genesis() and desk.read_again():
+                continue
+        except Exception as e:                                       # never the message: it may hold data
+            H._log(f"desk-core reader: {type(e).__name__}")
+        stop.wait(10)
 
 
 def listeners() -> list:
@@ -86,14 +108,19 @@ def main() -> None:
     llm = llm_client(s("DESK_LLM_URL"), H.read_bearer(H.setting_file(SETTINGS, "llm_bearer"))) \
         if s("DESK_LLM_URL") else None
     desk = Desk(s("CIRCLES_DIR"), host=s("ASKER_HOST"), llm=llm, ttl_ms=int(s("ASK_TTL_DAYS")) * DAY_MS,
-                audit_days=int(s("AUDIT_DAYS")))
+                audit_days=int(s("AUDIT_DAYS")), auto_answers=s("AUTO_ANSWERS") == "on")
     owner = R.owner_router(desk)
     if s("FRONTDESK_PEERS"):
-        R.mount_peers(owner, desk, importlib.import_module(s("FRONTDESK_PEERS")))
+        peers = importlib.import_module(s("FRONTDESK_PEERS"))
+        path = H.setting_file(SETTINGS, "federation_bearer")
+        # read when first needed, again until it is there: without it connected Susliks are down, never the front desk
+        peers.connect(s("FEDERATION_URL") or "", lambda: H.read_bearer(path))
+        R.mount_peers(owner, desk, peers)
     for name, host, port, bearer in lst:
         H.serve(owner if name == "desk" else R.gate_router(desk), host, port, H.read_bearer(bearer), name)
     stop = threading.Event()
     H._log("desk-core: listening")
+    threading.Thread(target=reader, args=(desk, stop), name="reader", daemon=True).start()
     worker(desk, stop)
 
 

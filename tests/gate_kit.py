@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import threading
 import time
 
@@ -89,10 +90,12 @@ class World:
     """An owner with one invited asker ("Dana", as_dana / pe_dana), and a gate reading his circles directory."""
 
     def __init__(self, tmp, sender=None, push_hosts=("*.push.example.test",), clock=None,
-                 components=("desk-core", "day-signer", "desk-llm-proxy")):
+                 components=("desk-core", "day-signer", "desk-llm-proxy"), set_up_ago_s=2 * 3600):
         self.tmp = str(tmp)
         self.circles = os.path.join(self.tmp, "circles")
-        self.owner = Owner(self.circles, components=components)
+        # set up two hours ago unless told: marks lost now are not a first start's (chains.FIRST_MARKS_MS)
+        self.owner = Owner(self.circles, components=components, now_ms=int((time.time() - set_up_ago_s) * 1000))
+        self.owner.now_ms = int(time.time() * 1000)       # what it signs from now on
         self.token = os.urandom(16)
         self.owner.commit("askers", "asker.invite", "as_dana",
                           {"asker": "as_dana", "person": "pe_dana", "token_sha256": hashlib.sha256(self.token).hexdigest(),
@@ -257,3 +260,10 @@ class Server:
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
+
+
+def told(got: list, kind: str, ask: str | None = None) -> list[dict]:
+    """desk-gate's notices of one kind to desk-core, each without the decision's commitment it must name."""
+    out = [dict(i) for i in got if i.get("type") == kind and ask in (None, i.get("ask"))]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", n.pop("C", None) or "") for n in out), out
+    return out

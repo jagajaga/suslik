@@ -45,7 +45,8 @@ class World:
         self.comp = {c: key(f"{label}:{c}") for c in COMPONENTS}
         self.ctr = 0
         g = {"v": 1,
-             "approvers": [{"key": P.key_id(P.pub_of(self.phone)), "pub": P.pub_of(self.phone), "kind": "hardware"},
+             "approvers": [{"key": P.key_id(P.pub_of(self.phone)), "pub": P.pub_of(self.phone), "kind": "hardware",
+                            "agree_sha256": self.agree(P.key_id(P.pub_of(self.phone)))},
                            {"key": P.key_id(P.pub_of(self.recovery)), "pub": P.pub_of(self.recovery),
                             "kind": "recovery"}],
              "audit_pub": P.xwing_pub(det(f"{label}:audit")), "recovery_pub": P.xwing_pub(det(f"{label}:rseed")),
@@ -53,6 +54,10 @@ class World:
              "blob_sha256": "e5" * 32, "ts": now - 30 * 24 * HOUR, "salt": P.b64u(det(f"{label}:gsalt", 16)), "hmac": ""}
         g["hmac"] = P.genesis_mac(det(f"{label}:enrol", 16), g)
         self.genesis_raw = P.dcbor(g)
+        for c in P.CHAINS:                              # as scripts/stack-init.py makes them
+            os.makedirs(os.path.join(circles_dir, "log", c), exist_ok=True)
+        os.makedirs(os.path.join(circles_dir, "calendar"), exist_ok=True)
+        CH.write_atomic(os.path.join(circles_dir, "defs", "defs.json"), b'{"v":1,"contours":[]}')    # the gateway's
         CH.write_atomic(os.path.join(circles_dir, "anchor", "genesis.cbor"), self.genesis_raw)
         for c, k in self.comp.items():
             CH.write_atomic(os.path.join(circles_dir, "pub", c, "key.pub"), P.pub_of(k).encode())
@@ -64,6 +69,23 @@ class World:
     def b64(self, what: str, n: int = 16) -> str:
         self.n += 1
         return P.b64u(det(f"{self.label}:{what}:{self.n}", n))
+
+    def agree(self, key_id) -> str:
+        """The hash of a device's key-agreement key, the same for the same device on every run."""
+        return P.agree_sha256(P.xwing_pub(det(f"{self.label}:agree:{key_id}")))
+
+    def approver_body(self, op: str, body: dict, st: CH.State) -> dict:
+        """What an approvers change names by hash, for what `body` leaves out. A chain reader never sees a wrap, so
+        wraps_sha256 is a fixed stand-in here: vectors/devices.json has real ones."""
+        fill = {"approver.add": ("agree_sha256", "wraps_sha256"), "approver.revoke": ("audit_pub", "wraps_sha256"),
+                "recovery.rotate": ("audit_pub", "wraps_sha256", "blob_sha256")}.get(op, ())
+        if op == "recovery.cancel":
+            revocation = any(r["seq"] == body.get("seq") for r in st.pending_revocations)
+            fill = ("wraps_sha256",) if revocation else ("audit_pub", "wraps_sha256")
+        n = f"{self.label}:{op}:{st.seq('approvers')}"
+        made = {"agree_sha256": lambda: self.agree(body.get("key")), "audit_pub": lambda: P.xwing_pub(det(f"{n}:audit")),
+                "wraps_sha256": lambda: P.hx(det(f"{n}:wraps")), "blob_sha256": lambda: P.hx(det(f"{n}:blob"))}
+        return {**{k: made[k]() for k in fill}, **body}
 
     def state(self) -> CH.State:
         return CH.verify(self.dir)
@@ -84,6 +106,8 @@ class World:
 
     def change(self, chain: str, op: str, obj: str, body: dict, st=None) -> dict:
         st = st or self.state()
+        if chain == "approvers":
+            body = self.approver_body(op, body, st)
         return {"t": "change", "salt": self.b64("leaf"), "chain": chain, "op": op, "obj": obj,
                 "base_version": st.versions.get((chain, obj), 0), "body": body}
 

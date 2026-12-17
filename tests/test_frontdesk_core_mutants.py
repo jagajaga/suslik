@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Every guard of desk-core, desk-llm-proxy, the peer hooks and the genesis can fail: each mutant breaks one rule in a
 copy of frontdesk/, and the tests that hold that rule must then fail. A control run shows the unbroken copy passes."""
+import ast
 import os
 import shutil
 import subprocess
@@ -18,16 +19,86 @@ CORE, PEERS, GEN, LLM = ("test_frontdesk_core.py", "test_frontdesk_core_peers.py
 REVIEW = "test_frontdesk_core_review.py"           # imports the core and peers tests' helpers: copied with the kits
 ENTRY = "test_frontdesk_entrypoints.py"           # desk-core, desk-llm and the proxy's entry points
 RULES = "test_frontdesk_approver_rules.py"         # the approvers chain's 72-hour rules (chains.approver_rule)
-KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS)
+FED = "test_frontdesk_peers.py"                    # frontdesk/peers.py, the federation module, against a fake
+DEVICES = "test_frontdesk_devices.py"               # the devices' key-agreement keys and the wrapped audit keys (§14)
+KITS = ("frontdesk_core_kit.py", "frontdesk_kit.py", CORE, PEERS, FED)      # PEERS uses FED's stand-in federation
 # what copy_tree copies, for the planner (scripts/ci-changes.py MUTANT_TARGETS); the kits and tests come from tests/
 COPIED = ("frontdesk/", "scripts/qr_text.py", "connectors/platform/circles/connector.json")
 # the genesis tests that need the whole checkout (suslik-connect, setup_boot) are not run on the copy,
 # and those that read the docs or the backup descriptions beside frontdesk/
-SELECT = {GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",
+SELECT = {ENTRY: "not no_deployment_sets", GEN: "not connector and not setup_origin", CORE: "not words_the_apps_read",
           PEERS: "not backup_plan"}
 
 # (what breaks, file, text, replacement, the test file that must fail, -k filter or None)
 MUTANTS = [
+    # the wrapped audit keys (devices.py, PROTOCOL.md §14)
+    ("a revoked device gets the new audit key", "chains.py", '            return out - {body["key"]}', "            return out",
+     DEVICES, "opens_on_every_other_device"),
+    ("a suspended device gets the new audit key", "chains.py",
+     "               and not self.suspended(k) and not self.removed_by(k, now_ms)}", "               }", RULES, "shared_vector"),
+    ("a device the old recovery key added gets the rotation's audit key", "chains.py",
+     "{k for k in out if self.approvers[k].via != signer}", "out", DEVICES, "wraps_its_key_for_the_new_code"),
+    ("a provisional device's device counts as not added by the recovery key", "chains.py",
+     'signer.via if rule["provisional_until"] else ""', '""', RULES, "shared_vector"),
+    ("the old recovery key gets what a revocation sets while a rotation is pending", "chains.py",
+     "            return pubs[1:] or pubs", "            return pubs", DEVICES, "opens_nothing_new"),
+    ("a revocation signed at an older approvers head is taken", "core_routes.py",
+     'if op == "approver.revoke" and b["env"]["heads"]["approvers"] != st.heads["approvers"]:', "if False:", DEVICES,
+     "older_head"),
+    ("a pending rotation's key gets no revocation's audit key", "chains.py",
+     "            return pubs[1:] or pubs", "            return pubs[:1]", DEVICES, "opens_nothing_new"),
+    ("a cancelled rotation sets no new audit key", "chains.py",
+     '            _new_audit_pub(st, i, b["audit_pub"], None)\n        pending', "            pass\n        pending",
+     DEVICES, "makes_the_old_code_whole"),
+    ("a rotation's cancel wraps for nobody's code", "chains.py",
+     'return pubs[:1] if op == "recovery.cancel"', 'return [] if op == "recovery.cancel"', DEVICES, "code_in_force"),
+    ("a rotation's audit key is in force at once", "chains.py",
+     'if rot is None or rot["effective_ms"] <= now_ms:', "if True:", DEVICES, "wraps_its_key_for_the_new_code"),
+    ("an audit key comes back", "chains.py", 'or pub in [g["pub"] for g in st.audit_gens]', "", RULES, "shared_vector"),
+    ("two devices share a key-agreement key", "chains.py",
+     'if any(a.agree_sha256 == b["agree_sha256"] for a in st.approvers.values()):', "if False:", RULES, "shared_vector"),
+    ("a genesis device without a key-agreement key", "chains.py",
+     'if a["kind"] == "hardware" and not P.sha_ok(a["agree_sha256"]):', "if False:", GEN, "names_each_devices"),
+    ("two genesis devices share a key-agreement key", "chains.py", "    if len(set(agree)) != len(agree):", "    if False:",
+     GEN, "names_each_devices"),
+    ("the wraps may leave out any device", "devices.py", 'if not need <= set(wraps["devices"]) <= devices:',
+     'if not set(wraps["devices"]) <= devices:', DEVICES, "anyone_but"),
+    ("the wraps may be for a stranger", "devices.py", 'if not need <= set(wraps["devices"]) <= devices:',
+     'if not need <= set(wraps["devices"]):', DEVICES, "anyone_but"),
+    ("a lost key file stops a revocation", "devices.py",
+     'op == "approver.add" or read(circles_dir, st.approvers[k].agree_sha256) is not None', "True", DEVICES,
+     "lost_key_file"),
+    ("a new device's own wrap may be left out", "devices.py",
+     'op == "approver.add" or read(circles_dir, st.approvers[k].agree_sha256) is not None', 'op != "approver.add"',
+     DEVICES, "never_left_out"),
+    ("a changed file is served", "devices.py", "    return raw if P.hx(raw) == sha else None", "    return raw",
+     DEVICES, "lost_file or lost_key_file"),
+    ("an unreadable key file breaks the route", "devices.py", "    except OSError:", "    except FileNotFoundError:",
+     DEVICES, "lost_key_file"),
+    ("any recovery key may get a wrap", "devices.py",
+     'if set(wraps["recovery"]) != {P.hx(P.unb64u(p)) for p in pubs}:', "if False:", DEVICES, "anyone_but"),
+    ("an old audit key is wrapped beside the new", "devices.py", "seeds_in(w) != 1 if one else not seeds_in(w)",
+     "not seeds_in(w)", DEVICES, "anyone_but"),
+    ("what is no wrap is taken", "devices.py", "any(seeds_in(w) != 1 if one else not seeds_in(w) for w in", "any(False for w in",
+     DEVICES, "anyone_but"),
+    ("the wraps need not be those the record names", "devices.py",
+     'if len(raw) > MAX_WRAPS or P.hx(raw) != body.get("wraps_sha256"):', "if len(raw) > MAX_WRAPS:", DEVICES, "anyone_but"),
+    ("a device key need not be the one its record names", "devices.py", "    if P.hx(raw) != sha:", "    if False:",
+     DEVICES, "record_names"),
+    ("the wraps are not asked for", "core_routes.py", "            if set(files) != want:", "            if False:",
+     DEVICES, "anyone_but or record_names"),
+    ("a damaged file stays under a record's name", "core_routes.py",
+     "            if DV.read(desk.dir, P.hx(raw)) is None:", "            if not os.path.exists(path):", DEVICES, "damaged_file"),
+    ("an audit key nothing can be sealed to", "core_routes.py", '            if "audit_pub" in body:', "            if False:",
+     DEVICES, "nothing_can_be_sealed"),
+    ("the audit log stays sealed to the genesis's key", "core_desk.py", "effective_audit_pub(", "genesis_audit_pub_of(",
+     DEVICES, "opens_on_every_other_device"),
+    ("the pending relay takes any key", "core_routes.py", '            P.check_xwing(b["agree_pub"])\n', "", DEVICES,
+     "pending_relay"),
+    ("the genesis writes no device keys", "genesis.py", "    for path, raw in agree:", "    for path, raw in []:", GEN, "under_the_hashes"),
+    ("a genesis without every device's key", "genesis.py",
+     "if not isinstance(agree_pubs, dict) or set(agree_pubs) != set(devices):", "if not isinstance(agree_pubs, dict):",
+     GEN, "under_the_hashes"),
     # the approvers chain's 72-hour rules (chains.approver_rule, docs/CIRCLES.md §8.2)
     ("a device the recovery key adds is not provisional", "chains.py",
      "            out[\"provisional_until\"] = signed + APPROVER_WAIT_MS\n", "            pass\n", RULES,
@@ -60,7 +131,7 @@ MUTANTS = [
     ("a cancelled revocation still suspends", "chains.py",
      '(r["cancelled"] is None or r["cancelled"] > pos)', "True", RULES, "cancels_the_revocation"),
     ("a revocation is cancelled after its wait", "chains.py",
-     ' or live["effective_ms"] <= t:', ":", RULES, "cancels_the_revocation"),
+     ' or live["effective_ms"] <= t or live', " or live", RULES, "cancels_the_revocation"),
     ("a young device cancels a revocation", "chains.py", "        if not _seasoned(s, t):", "        if False:",
      RULES, "cancels_the_revocation"),
     ("a device cannot revoke a suspended device at once", "chains.py",
@@ -175,9 +246,9 @@ MUTANTS = [
      '        if s.provisional_until > signed:\n            no("provisional", "a device added through recovery cancels',
      RULES, "approvers_fold"),
     ("at the writer's clock, a cancel is as due as at the signed time", "chains.py",
-     'live["effective_ms"] <= t:', 'live["effective_ms"] <= signed:', RULES, "approvers_fold or late_cancel"),
+     'live["effective_ms"] <= t or live', 'live["effective_ms"] <= signed or live', RULES, "approvers_fold or late_cancel"),
     ("a cancel exactly at its due time is taken", "chains.py",
-     'live["effective_ms"] <= t:', 'live["effective_ms"] < t:', RULES, "approvers_fold"),
+     'live["effective_ms"] <= t or live', 'live["effective_ms"] < t or live', RULES, "approvers_fold"),
     ("at the writer's clock, a canceller is as young as at the signed time", "chains.py",
      "        if not _seasoned(s, t):", "        if not _seasoned(s, signed):", RULES, "approvers_fold"),
     ("the shared approvers fold: a suspended device passes approver_rule", "chains.py",
@@ -186,8 +257,13 @@ MUTANTS = [
      '            if not narrowing and st.suspended(env["key"], acked):', "            if False:", RULES,
      "approvers_fold"),
     ("the shared approvers fold: a cancelled revocation is cancelled again before its due time", "chains.py",
-     'if live is None or live["cancelled"] is not None or live["effective_ms"] <= t:',
-     'if live is None or live["effective_ms"] <= t:', RULES, "approvers_fold"),
+     'if live is None or live["cancelled"] is not None or live["effective_ms"] <= t or live',
+     'if live is None or live["effective_ms"] <= t or live', RULES, "approvers_fold"),
+    ("the shared approvers fold: a revocation is cancelled after another device's took effect", "chains.py",
+     ' or live.get("overtaken"):', ":", RULES, "approvers_fold"),
+    ("the shared approvers fold: a device's key is no point of the curve", "chains.py",
+     '            P.load_pub(b["pub"])              # a chain', "            pass                              # a chain",
+     RULES, "approvers_fold"),
     ("the shared approvers fold: the replay takes a component.add dated before the newest", "chains.py",
      '                if st.approvers_ts is not None and env["ts"] < st.approvers_ts - APPROVER_BACK_MS:',
      "                if False:", RULES, "approvers_fold"),
@@ -228,7 +304,8 @@ MUTANTS = [
     ("desk-core's ts_order says it in English only", "core_desk.py",
      'words(_lang(self))[f"approvers.refused.{e.code}"]', "str(e)", RULES, "desk_core"),
     ("desk-core's clock refusal leaves out its time", "core_desk.py",
-     '["approvers.refused.clock"], server_time=self.clock())', '["approvers.refused.clock"])', RULES, "desk_core"),
+     '["approvers.refused.clock"],\n                         server_time=max(self.clock(), at_least))',
+     '["approvers.refused.clock"])', RULES, "desk_core"),
     ("desk-core's clock refusal says it in English only", "core_desk.py",
      'words(_lang(self))["approvers.refused.clock"]', '"clock"', RULES, "desk_core"),
     ("desk-core checks the rules without its clock", "core_desk.py",
@@ -265,7 +342,7 @@ MUTANTS = [
      '            elif rec.op == "asker.revoke" and bound and rec.leaf.get("obj") == bound[0]:',
      "            elif False:", PEERS, "unknown_or_revoked"),
     ("the co-signature is not verified", "llmproxy.py",
-     'Ed25519PublicKey.from_public_bytes(raw).verify(cosig, cosig_input(f, sig["group"], [ours]))',
+     "Ed25519PublicKey.from_public_bytes(raw).verify(cosig, signed)",
      "Ed25519PublicKey.from_public_bytes(raw)", PEERS, "proxy"),
     ("any root key passes for the pinned root", "llmproxy.py", "P.hx(raw) != root or ", "", PEERS, "proxy"),
     ("a peer's answer goes to desk-gate", "core_decide.py", "cur = None if group else put_outbound(",
@@ -322,8 +399,6 @@ MUTANTS = [
      "stops_the_automatic"),
     ("an automatic answer is not in the ledger", "core_sched.py", "json.dumps(values), release_at)",
      "json.dumps(values), release_at) if False else None", REVIEW, "released_ledger"),
-    ("an owner decision in a digest leaves before its automatic answers", "core_decide.py",
-     "    if held_to is not None and not group:", "    if False:", REVIEW, "release_moment"),
     ("an old approval-only op passes", "core_routes.py",
      '            if not now - DECISION_VALID_MS <= env["ts"] <= now + 5 * 60_000:', "            if False:", REVIEW,
      "spent_once"),
@@ -362,16 +437,16 @@ MUTANTS = [
      'if st.positions["release"][env["heads"]["release"]] < rec.seq:',
      'if st.positions["release"][env["heads"]["release"]] < rec.seq - 1:', REVIEW, "newest_heads_accept"),
     ('desk-core takes a change dated before the heads.accept', 'core_desk.py',
-     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused()\n',
+     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused(rec.env["ts"])\n',
      '', REVIEW, "newest_heads_accept or minute_slow"),
     ('desk-core refuses a change dated at the heads.accept', 'core_desk.py',
-     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused()\n',
-     '            if env["ts"] <= rec.env["ts"]:\n                raise self.clock_refused()\n', REVIEW, "newest_heads_accept"),
+     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused(rec.env["ts"])\n',
+     '            if env["ts"] <= rec.env["ts"]:\n                raise self.clock_refused(rec.env["ts"])\n', REVIEW, "newest_heads_accept"),
     ('desk-core takes a change dated 1 ms before the heads.accept', 'core_desk.py',
-     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused()\n',
-     '            if env["ts"] < rec.env["ts"] - 1:\n                raise self.clock_refused()\n', REVIEW, "newest_heads_accept"),
+     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused(rec.env["ts"])\n',
+     '            if env["ts"] < rec.env["ts"] - 1:\n                raise self.clock_refused(rec.env["ts"])\n', REVIEW, "newest_heads_accept"),
     ('desk-core answers a slow clock after a heads.accept with 409 heads', 'core_desk.py',
-     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused()\n',
+     '            if env["ts"] < rec.env["ts"]:\n                raise self.clock_refused(rec.env["ts"])\n',
      '            if env["ts"] < rec.env["ts"]:\n                raise HttpError(409, "heads", "signed before the newest heads.accept")\n', REVIEW, "newest_heads_accept or minute_slow"),
     ('desk-core holds a change to the oldest heads.accept', 'core_desk.py',
      '        for rec in reversed(st.records["release"]):\n            if rec.op != "heads.accept" or rec.in_batch:',
@@ -392,8 +467,157 @@ MUTANTS = [
      '        rules()\n        out = desk.apply(b, checked, recheck=rules)\n        first =',
      '        rules()\n        out = desk.apply(b, checked)\n        first =', REVIEW, "two_invites"),
     ("a decision runs without its person's lock", 'core_decide.py',
-     '    with desk.person_lock(r["person"] if r else None):\n        return _decide_one(',
+     '    with desk.person_lock(_person_of(desk, s)):\n        return _decide_one(',
      '    if True:\n        return _decide_one(', REVIEW, "two_decisions"),
+    ("a decision with a change is written before its envelope is checked again", "core_decide.py",
+     '            desk.verify_envelope(signed, *checked["verified_as"])\n            results.append(_decide_one(',
+     '            results.append(_decide_one(', REVIEW, "refused_where_it_appends_leaves"),
+    ("a clock refusal after a heads.accept answers the server's time only", "core_desk.py",
+     '                raise self.clock_refused(rec.env["ts"])\n', '                raise self.clock_refused()\n',
+     REVIEW, "fast_one"),
+    ("an ask is found held without its person's lock", "core_desk.py",
+     '        with self.person_lock(r["person"]):\n            held = self._budget_or_probe(r, v)',
+     '        if True:\n            held = self._budget_or_probe(r, v)', REVIEW, "lifted_while"),
+    ("a peer's answer is handed to the peers module under the person's lock", "core_decide.py",
+     '    if group:\n        desk.drop_open(ask_id)\n',
+     '    if group:\n        send_peer_answers(desk)\n        desk.drop_open(ask_id)\n', PEERS, "every_desk_lock"),
+    ("a peer_out row is marked done when the hand-off failed for now", "core_decide.py",
+     '    desk.db.x("UPDATE peer_out SET tries=tries+1, next_at=? WHERE id=?", now + wait, row["id"])\n',
+     '    desk.db.x("UPDATE peer_out SET done=1 WHERE id=?", row["id"])\n', PEERS,
+     "sends_the_answer_once or fails_for_now"),
+    ("a final refusal of a peer answer is tried again", "core_decide.py",
+     '    if peer_refusal_is_final(e):\n', '    if False:\n', PEERS, "tried_once_and_shown"),
+    ("a template refused for a peer is tried again", "core_decide.py",
+     '400 <= status < 500 and status not in (408, 429)', '400 <= status < 500 and status not in (408, 409, 429)',
+     PEERS, "tried_once_and_shown"),
+    ("a peer hand-off failing for now is taken as final", "core_decide.py",
+     '    return isinstance(status, int) and 400 <= status < 500 and status not in (408, 429)',
+     '    return True', PEERS, "fails_for_now"),
+    ("fed-signer's hold is taken as final", "core_decide.py",
+     '    if getattr(e, "code", None) == PEER_HELD:\n        return False\n', '', PEERS, "lifted_while_the_hand_off"),
+    ("fed-signer's hold is tried again like an unreachable peer", "core_decide.py",
+     '    if getattr(e, "code", None) == PEER_HELD and _peer_suspended(desk, row):', '    if False:',
+     PEERS, "once_the_suspension_is_lifted"),
+    ("a hold already lifted waits for another lift", "core_decide.py",
+     '    if getattr(e, "code", None) == PEER_HELD and _peer_suspended(desk, row):',
+     '    if getattr(e, "code", None) == PEER_HELD:', PEERS, "lifted_while_the_hand_off"),
+    ("a held peer answer is tried on every tick", "core_decide.py",
+     '                if _peer_suspended(desk, row):\n                    continue ',
+     '                if False:\n                    continue ', PEERS, "once_the_suspension_is_lifted"),
+    ("a held peer answer outlives its 24 hours", "core_decide.py",
+     '            if gone is not None:\n', '            if gone is not None and row["outcome"] != "held":\n', PEERS,
+     "ends_with_its_24_hours"),
+    ("a second hand-off of a row starts beside the one running", "core_decide.py",
+     '            if row["id"] in live:\n', '            if False:\n', PEERS, "slower_than_its_time"),
+    ("hand-offs run at once without a cap", "core_decide.py",
+     '            if sum(1 for t, _ in live.values() if t.is_alive()) >= PEER_HANDOFF_LIVE:\n', '            if False:\n',
+     PEERS, "stay_bounded"),
+    ("with federation off, a waiting answer never ends", "core_decide.py",
+     '    n = 0\n    # one pass at a time', '    if getattr(desk, "peers", None) is None:\n        return 0\n    n = 0\n    # one pass at a time',
+     PEERS, "federation_off"),
+    ("a reused counter is refused only at the append", "core_desk.py",
+     '            raise HttpError(409, "replay", "this counter was used")      # as', '            pass      # as', REVIEW,
+     "whose_change_is_not_appended"),
+    # two changes of one object in one envelope
+    ("a second change of an object in an envelope is stale", "core_desk.py",
+     'if leaf["base_version"] != cur + before.get(vk, 0):', 'if leaf["base_version"] != cur:', REVIEW,
+     "one_envelope or standing_stop"),
+    ("leaves of other objects count for a version", "core_desk.py",
+     "!= cur + before.get(vk, 0):", "!= cur + sum(before.values()):", REVIEW, "standing_stop"),
+    ("a wrong version later in an envelope is left to the chains", "core_desk.py",
+     "!= cur + before.get(vk, 0):", "!= cur and not before.get(vk):", REVIEW, "one_wrong_version"),
+    ("a second approvers change of an object rides along", "core_desk.py",
+     'if not decision and leaf["chain"] != "approvers" and', "if not decision and", REVIEW, "second_approvers"),
+    ("a decision's envelope takes two changes of an object", "core_desk.py",
+     'if not decision and leaf["chain"] != "approvers" and', 'if leaf["chain"] != "approvers" and', REVIEW,
+     "takes_one_change"),
+    ("desk-gate is sent the pending leaf with the nonce", "core_routes.py",
+     'leaves=[i for i in checked["changes"] if i["leaf"]["op"] == "asker.nonce"])', 'leaves=checked["changes"])',
+     REVIEW, "one_envelope"),
+    ("desk-gate is sent a change it refuses beside a stop", "core_routes.py",
+     """        D.queue_signed_for_gate(desk, b, leaves=[i for i in checked["changes"]
+                                                 if i["leaf"]["op"] in ("stop.all", "heads.min")])
+""", "        D.queue_signed_for_gate(desk, b)\n", REVIEW, "standing_stop"),
+    ("desk-gate is sent a switch off that the envelope turns on again", "core_routes.py",
+     "leaves=[i for i in last.values() if", 'leaves=[i for i in checked["changes"] if', REVIEW, "only_as_the_envelope"),
+    # a person's move and a circle's save, each one signature
+    ("a move is not taken in one envelope", "core_ops.py", '"circle.members", "statement.mark"', '"statement.mark"',
+     REVIEW, "a_move or half_a_move"),
+    ("a circle's save leaves its members out", "core_routes.py",
+     '{"circle.name", "policy.set", "circle.members", "budgets.set"}', '{"circle.name", "policy.set", "budgets.set"}',
+     REVIEW, "circles_save"),
+    ("a circle's save takes another circle's members", "core_routes.py",
+     'if i["leaf"]["body"].get("circle", i["leaf"]["body"].get("scope")) != req["params"]["id"]:', "if False:",
+     REVIEW, "circles_save"),
+    ("a person joining a circle keeps what was remembered", "core_fold.py",
+     'for p in set(c["members"]) ^ before:', 'for p in before - set(c["members"]):', REVIEW, "joined"),
+    ("an answer is queued before its change is appended", "core_decide.py",
+     "        if append is not None:\n            append() ", "    if append is not None:\n            append() ", REVIEW,
+     "whose_change_is_not_appended"),
+    ("an undone answer stays in clear", "core_decide.py", "        for path in made:\n            _unlink(path)\n", "",
+     REVIEW, "whose_change_is_not_appended"),
+    ("a hand-off's late outcome is dropped", "core_decide.py",
+     '                n += _peer_outcome(desk, row, box, desk.clock())\n', '                n += 1\n', PEERS,
+     "slower_than_its_time"),
+    ("a failed peer hand-off is tried again on every tick", "core_decide.py",
+     '    wait = min(PEER_RETRY_MS << min(row["tries"], 20), PEER_RETRY_MAX_MS)\n',
+     '    wait = 0\n', PEERS, "fails_for_now"),
+    ("a failed peer hand-off waits ever longer", "core_decide.py",
+     'wait = min(PEER_RETRY_MS << min(row["tries"], 20), PEER_RETRY_MAX_MS)',
+     'wait = PEER_RETRY_MS << min(row["tries"], 20)', PEERS, "whole_life"),
+    ("a hung peers module holds the hand-off up", "core_decide.py",
+     '    t.join(PEER_HANDOFF_S)\n', '    t.join()\n', PEERS, "slower_than_its_time"),
+    ("a lost peer answer is marked done as if handed over", "core_decide.py",
+     '                _peer_refused(desk, row, "lost")\n',
+     '                desk.db.x("UPDATE peer_out SET done=1 WHERE id=?", row["id"])\n', PEERS, "lost"),
+    ("an unknown refusal code is shown to the owner as it is", "core_routes.py",
+     'w.get("peer.refused.other", "")', '"" + code', PEERS, "reason_has_a_word"),
+    ("a later hand-off goes out after the answer's 24 hours", "core_decide.py",
+     '    if not isinstance(ts, int) or now > ts + DECISION_VALID_MS:\n', '    if not isinstance(ts, int):\n',
+     PEERS, "day_over"),
+    ("a later hand-off goes out with Stop all release on", "core_decide.py",
+     '    if v.stopped:\n        return "stopped"', '    if False:\n        return "stopped"', PEERS, "stop_all"),
+    ("a later hand-off goes out to a revoked peer", "core_decide.py",
+     '    if a is None or a.revoked:\n        return "recipient"', '    if a is None:\n        return "recipient"',
+     PEERS, "peer_revoked"),
+    ("the scheduler never hands a left peer answer over", "core_sched.py",
+     '    D.send_peer_answers(desk)                         # a peer answer', '    (desk)                         # a peer answer',
+     PEERS, "sends_the_answer_once"),
+    # automatic answers are unavailable until the sender signs the daily summary (core.py AUTO_ANSWERS)
+    ("automatic answers are available by default", "core.py",
+     'auto_answers=s("AUTO_ANSWERS") == "on")', 'auto_answers=s("AUTO_ANSWERS") != "off")', ENTRY, "only_with_the_setting"),
+    ("an unavailable switch may be turned on in the apps", "core_sched.py",
+     '"allowed": desk.auto_answers and intent', '"allowed": intent', REVIEW, "cannot_be_switched_on"),
+    ("an unavailable switch is recommended", "core_sched.py",
+     '"recommended": desk.auto_answers and n', '"recommended": n', REVIEW, "cannot_be_switched_on"),
+    ("an unavailable switch is signed on", "core_routes.py",
+     '            if body.get("on") and not desk.auto_answers:\n', "            if False:\n", REVIEW,
+     "cannot_be_switched_on"),
+    ("turning a switch off is refused while unavailable", "core_routes.py",
+     '            if body.get("on") and not desk.auto_answers:\n', "            if not desk.auto_answers:\n", REVIEW,
+     "cannot_be_switched_on"),
+    ("a switch signed before releases answers while unavailable", "core_sched.py",
+     "    if not desk.auto_answers:\n        return []\n", "", REVIEW, "releases_nothing"),
+    ("a co-signed answer goes while unavailable", "core_sched.py",
+     "        if not desk.auto_answers:\n            mine = cosig = None ", "        if False:\n            mine = cosig = None ", REVIEW,
+     "card_again_once_unavailable"),
+    ("nothing says why automatic answers are unavailable", "core_routes.py",
+     'w["auto.explainer" if desk.auto_answers else "auto.unavailable"]', 'w["auto.explainer"]', REVIEW,
+     "cannot_be_switched_on"),
+    ("a queued answer with no time yet says {time}", "core_routes.py",
+     'if d["state"] == "queued" and d["slot_at"] is None:', "if False:", REVIEW, "filled_except_the_three"),
+    ("a line goes out with a placeholder nobody fills", "core_routes.py",
+     'w["line.askerHost"].replace("{host}", desk.host)', 'w["line.askerHost"]', REVIEW, "filled_except_the_three"),
+    ("sending at once is accepted", "core_routes.py",
+     'x["body"].get("key") == "delivery" and x["body"].get("value") != "slots":', "False:", REVIEW,
+     "refused_and_said_to_be_unavailable"),
+    ("a stored delivery value is still offered", "core_routes.py",
+     '"delivery": "slots", ', '"delivery": v.settings.get("delivery") or "slots", ', REVIEW,
+     "refused_and_said_to_be_unavailable"),
+    ("a hold is lifted without its person's lock", "core_decide.py",
+     '    with desk.person_lock(r["person"]):              # never between a decision\'s checks and its writes\n'
+     '        desk.db.x("DELETE FROM holds',
+     '    if True:\n        desk.db.x("DELETE FROM holds', REVIEW, "lifted_while"),
     ("an ask's expiry is judged at the decision's signed ts", "core_decide.py",
      '    if r["expires_at"] <= desk.clock():', '    if r["expires_at"] <= env["ts"]:', REVIEW,
      "before_its_ask_expired or past_its_life"),
@@ -418,11 +642,101 @@ MUTANTS = [
     ("an acknowledged answer stays after its re-issue window", "core_sched.py", "    D.drop_acked(desk, now)\n", "",
      REVIEW, "acknowledged"),
     ("the daily summary is kept in clear", "core_sched.py",
-     '    prev["sealed"].append(P.seal(desk.state().audit_pub, "digest", P.dcbor(part)))',
+     '    prev["sealed"].append(P.seal(desk.audit_pub(), "digest", P.dcbor(part)))',
      '    prev["sealed"].append(P.b64u(P.dcbor(part)))', REVIEW, "phase_3_day"),
     ("a sent ask's question stays", "core_sched.py", "    drop_sent(desk, now)\n", "", REVIEW, "question_has_gone"),
     ("a decision past 24 hours at its slot is queued", "core_decide.py",
-     '    if not group and slot > env["ts"] + DECISION_VALID_MS:', "    if False:", REVIEW, "24_hours"),
+     '    if not group and latest_slot(desk, r["received_at"]) > env["ts"] + DECISION_VALID_MS:', "    if False:", REVIEW,
+     "24_hours"),
+    # an undo is settled by desk-gate, and an answer's time is the one it drew (tests/test_circles_undo.py runs both)
+    ("the latest slot is a slot early", "core_decide.py", "(t // SLOT_MS + 2) * SLOT_MS", "(t // SLOT_MS + 1) * SLOT_MS",
+     REVIEW, "24_hours"),
+    ("a decision that has not seen an undo is queued", "core_decide.py",
+     "    _seen_every_undo(desk, env, senders)\n", "", REVIEW, "every_undo"),
+    ("a 409 heads without the heads to sign at", "core_decide.py",
+     "                        heads=dict(st.heads), seqs={c: st.seq(c) for c in P.CHAINS})",
+     "                        )", REVIEW, "every_undo"),
+    ("an undo reads done before desk-gate says so", "core_decide.py",
+     "UPDATE decisions SET state='undoing' WHERE ask=? AND state='queued'",
+     "UPDATE decisions SET state='undone' WHERE ask=? AND state='queued'", REVIEW, "only_when_desk_gate"),
+    ("a refusal after his undo sends the answer again", "core_decide.py",
+     '    if d["state"] == "undoing" or code in UNDONE:', "    if code in UNDONE:", REVIEW, "only_when_desk_gate"),
+    ("a refusal for an undo desk-core has not had sends it again", "core_decide.py",
+     '    if d["state"] == "undoing" or code in UNDONE:', '    if d["state"] == "undoing":', REVIEW, "had_first"),
+    ("an undo of an answer already back is refused", "core_decide.py",
+     'UNDOABLE = ("queued", "undoing", "undone", "changed", "suspended")',
+     'UNDOABLE = ("queued", "undoing", "suspended")', REVIEW, "had_first"),
+    ("an undo of an answer that has gone is taken", "core_decide.py",
+     'UNDOABLE = ("queued", "undoing", "undone", "changed", "suspended")',
+     'UNDOABLE = ("queued", "undoing", "undone", "changed", "suspended", "sent")', REVIEW, "called_sent"),
+    ("an undo of a held answer waits for desk-gate for ever", "core_decide.py",
+     """    if d["state"] == "suspended" or (d["state"]""", """    if (d["state"]""", REVIEW, "done_at_once"),
+    # older than his own newest change: the answer waits for the signers, says so, and is no failed try
+    ("an answer older than his change goes back to him", "core_decide.py",
+     "    if code in HEADS_MIN and prev is not None", "    if False and prev is not None", REVIEW, "newest_change"),
+    ("an answer older than his change goes to and fro", "core_decide.py", "    go = now_from != (", "    go = True or (",
+     REVIEW, "newest_change"),
+    ("an answer from no slice goes to and fro", "core_decide.py", 'json.dumps(new), r["id"])\n    if not go',
+     """json.dumps({k: x for k, x in new.items() if k != "from"}), r["id"])\n    if not go""", REVIEW, "from_no_slice"),
+    ("an answer that waits is never sent again", "core_sched.py", "    D.resume_waiting(desk) ", "    pass ", REVIEW,
+     "newest_change"),
+    ("an answer that waits has no end", "core_decide.py",
+     "        if prev is None or lc is None:\n            _back_to_owner(desk, r)\n        elif",
+     "        if prev is None or lc is None:\n            pass\n        elif", REVIEW, "lost_its_texts"),
+    ("an undo of an answer that waits is for desk-gate to settle", "core_decide.py",
+     """ or (d["state"] == "undoing" and json.loads(d["payload"] or "{}").get("waits")):""", ":", REVIEW,
+     "undo_while"),
+    ("an answer undone meanwhile is sent after all", "core_decide.py",
+     """WHERE ask=? AND state='queued' AND payload=?", r["id"],\n                  d["payload"]) is None:""",
+     """WHERE ask=?", r["id"]) is None:""", REVIEW, "undone_meanwhile"),
+    ("an answer waits without a word", "core_routes.py",
+     """(payload.get("waits") or [r for r in held_by""", "([r for r in held_by", REVIEW,
+     "newest_change"),
+    ("an answer waits for the wrong reader", "core_decide.py",
+     "    return late if late and code == HEADS_MIN[0] else", "    return late if late else", REVIEW, "which_reader"),
+    ("the owner told to look again for his own undo", "core_decide.py",
+     '    if state == "changed":\n        desk.event(', "    if True:\n        desk.event(", REVIEW,
+     "only_when_desk_gate"),
+    ("an answer that went while being undone reads undoing", "core_decide.py",
+     """    d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state IN ('queued', 'undoing')", b["ask"])""",
+     """    d = desk.db.one("SELECT * FROM decisions WHERE ask=? AND state='queued'", b["ask"])""", REVIEW,
+     "only_when_desk_gate"),
+    ("a notice about the decision before counts for this one", "core_decide.py",
+     'json.loads(d["payload"] or "{}").get("C") == b["C"] else None', "True else None", REVIEW, "decision_before"),
+    ("a decision queued without its commitment", "core_decide.py",
+     'json.dumps({"cursor": cur, "C": P.item_commitment(item)}), "queued"', 'json.dumps({"cursor": cur}), "queued"',
+     REVIEW, "decision_before"),
+    ("an automatic answer queued without its commitment", "core_sched.py",
+     'json.dumps({"cursor": cur, "C": P.item_commitment(item)}), a)', 'json.dumps({"cursor": cur}), a)', REVIEW, None),
+    ("an automatic answer named by nothing", "proto.py",
+     '            return dhash(item["bind"]["obj"])', "            return None", REVIEW, "bound_object"),
+    ("a notice with any commitment", "core_decide.py",
+     """ \\
+            or not isinstance(b["C"], str) or not _C.match(b["C"]):""", ":", REVIEW, "one_shape"),
+    ("a notice of any shape", "core_decide.py",
+     """    if set(b) != {"type", "ask", "C", *more} or not""", "    if not", REVIEW, "one_shape"),
+    ("a slot of true", "core_decide.py", " or isinstance(at, bool) or at <= 0:", " or at <= 0:", REVIEW, "one_shape"),
+    ("a slot at zero", "core_decide.py", " or isinstance(at, bool) or at <= 0:", " or isinstance(at, bool):", REVIEW,
+     "one_shape"),
+    ("a slot notice moves the time of an answer that has gone", "core_decide.py",
+     """ AND state IN ('queued', 'undoing')", b["ask"])""", """", b["ask"])""", REVIEW, "time_desk_gate_drew"),
+    ("the released log keeps the time of the decision", "core_decide.py",
+     '        db.x("UPDATE released SET sent_at=? WHERE ask_id=?", at, ask_id)\n', "", REVIEW,
+     "time_desk_gate_drew"),
+    ("an answer sent again keeps its old time", "core_decide.py",
+     '        db.x("UPDATE decisions SET payload=?, slot_at=NULL WHERE ask=?",   ',
+     '        db.x("UPDATE decisions SET payload=? WHERE ask=?",   ', REVIEW, "queued_again"),
+    ("an answer that waits keeps its old time", "core_decide.py",
+     '        db.x("UPDATE decisions SET payload=?, slot_at=NULL WHERE ask=?", json',
+     '        db.x("UPDATE decisions SET payload=? WHERE ask=?", json', REVIEW, "newest_change"),
+    ("an answer held for a suspension keeps its old time", "core_decide.py",
+     "SET state='queued', payload=?, slot_at=NULL WHERE ask=?", "SET state='queued', payload=? WHERE ask=?", REVIEW,
+     "queued_again"),
+    ("an answer with no time yet loses its copy", "core_decide.py",
+     "state='queued' AND (slot_at IS NULL OR slot_at > ?)", "state='queued' AND slot_at > ?", REVIEW, None),
+    ("a revoked asker's undo waits for ever", "core_routes.py",
+     "SET state='closed' WHERE ask=? AND state IN ('queued', 'undoing')",
+     "SET state='closed' WHERE ask=? AND state='queued'", REVIEW, "revoking_the_asker"),
     ("a held ask goes to the parser", "core_desk.py", "        if not held:                     # an ask over budget",
      "        if True:                     # an ask over budget", CORE, "over_budget or lifted"),
     ("a burst counts the asks not yet processed", "core_desk.py", "state NOT IN ('preview', 'new')",
@@ -518,6 +832,18 @@ MUTANTS = [
      '            desk.db.x("UPDATE decisions', REVIEW, "revoking_the_asker_closes"),
     ("a Remember the card does not name", "core_decide.py",
      ' or sl.get("widen") != P.leaf_hash(widens[0]).hex() \\\n', " \\\n", REVIEW, "remember_is_the_widen"),
+    ("a waiting rotation's blob is served", "core_routes.py",
+     'if x["cancelled"] is None and x["effective_ms"] <= desk.clock():', 'if x["cancelled"] is None:', RULES,
+     "blob_in_force"),
+    ("a cancelled rotation's blob is served", "core_routes.py",
+     'if x["cancelled"] is None and x["effective_ms"] <= desk.clock():', 'if x["effective_ms"] <= desk.clock():', RULES,
+     "blob_in_force"),
+    ("the genesis's blob is served for good", "core_routes.py",
+     'if x["cancelled"] is None and x["effective_ms"] <= desk.clock():', "if False:", RULES, "blob_in_force"),
+    ("a cancelled rotation's blob is kept", "core_routes.py", "        for sha in gone - live: ", "        for sha in (): ",
+     RULES, "blob_in_force"),
+    ("a cancel throws away the blob in force", "core_routes.py", "        for sha in gone - live: ",
+     "        for sha in gone | live: ", RULES, "blob_in_force"),
     ("a Remember for another person", "core_decide.py", 'or wb.get("person") != r["person"] or ', "or ", REVIEW,
      "remember_is_the_widen"),
     ("a Remember for another ask", "core_decide.py", ' or wb.get("from_ask") != ask_id:', ":", REVIEW,
@@ -746,7 +1072,7 @@ MUTANTS = [
      '"risk.told_changed": "{n} day changed since {person} was last told",\n'
      '   "risk.told_changed#one": "{n} day changed since {person} was last told",', CORE, "plural_form"),
     ("an app word without its ru many", "vectors/words.json",
-     '   "risk.blocking_run#many": "{n} занятых дней подряд из того, что не выходит наружу, {from}–{to}",\n', "", CORE,
+     '   "risk.told_changed#many": "{person}: {n} дней изменились с последнего сообщения",\n', "", CORE,
      "plural_form"),
     ("the app's ru words say they are en", "vectors/words.json", '"lang": "ru"', '"lang": "en"', CORE, "plural_form"),
     ("a ru word guesses the gender", "vectors/words.json", '"risk.first_ask": "{person}: первый ответ"',
@@ -808,6 +1134,33 @@ MUTANTS = [
     ("an uncosigned answer falls back early", "core_sched.py",
      'elif mine is None or now > d["slot_at"] + AUTO_COSIGN_WAIT_MS:',
      'elif mine is None or now >= d["slot_at"] + AUTO_COSIGN_WAIT_MS:', REVIEW, "never_cosigned"),
+    # one verdict file per ask, many requests (§7.6): desk-core and draft-check each match a verdict to its request
+    ("another text's verdict fails the check", "core_decide.py",
+     'if not isinstance(obj, dict) or obj.get("body_sha256") != c["body_sha256"] \\', "if not isinstance(obj, dict) \\",
+     REVIEW, "read_the_earlier_text"),
+    ("an earlier verdict answers the same text asked again", "core_decide.py",
+     'or not isinstance(obj.get("at"), int) or obj["at"] < c["at"]:', 'or not isinstance(obj.get("at"), int):', REVIEW,
+     "checked_again_after_a_failed"),
+    ("a verdict for this request with a bad signature waits", "core_decide.py",
+     '        P.component_verify(pub, "draft-check", "verdict", obj, v.get("sig", ""))\n    state =',
+     '        P.component_verify(pub, "draft-check", "verdict", obj, v.get("sig", ""))\n    if not ok:\n        return\n'
+     "    state =", REVIEW, "bad_signature_fails"),
+    ("a second check of the same text is not pushed", "core_decide.py", "{c['body_sha256'][:16]}:{c['at']}\"",
+     "{c['body_sha256'][:16]}\"", REVIEW, "checked_again_after_a_failed"),
+    ("the request carries no time", "core_decide.py", '"ask": ask_id, "at": now}', '"ask": ask_id}', REVIEW,
+     "checked_again_after_a_failed"),
+    ("draft-check checks an ask once", "draftcheck.py", 'obj["body_sha256"] == CN.body_sha256(text) and obj["at"] >= at',
+     "True", REVIEW, "edited_own_text"),
+    ("draft-check never checks the same text again", "draftcheck.py", ' and obj["at"] >= at', "", REVIEW,
+     "checked_again_after_a_failed"),
+    ("draft-check takes a forged verdict for its own", "draftcheck.py",
+     'return bool(P.component_verify(pub, NAME, "verdict", obj, v["sig"])) and', "return True and", REVIEW,
+     "bad_signature_fails"),
+    ("draft-check checks an answered request again", "draftcheck.py",
+     'if not isinstance(text, str) or answered(os.path.join(circles_dir, "check-out", n), text, at, P.pub_of(priv)):',
+     "if not isinstance(text, str):", REVIEW, "edited_own_text"),
+    ("a verdict's file has its own time", "draftcheck.py", "        os.utime(out, ns=(stamp, stamp))\n", "", REVIEW,
+     "edited_own_text"),
     ("an owner body waits in check-in/ for the app", "core_sched.py", "        D._collect_verdict(desk, c[\"ask\"], c)",
      "        pass", REVIEW, "never_sit"),
     ("the replay key is the signature's bytes", "assertion.py",
@@ -833,6 +1186,31 @@ MUTANTS = [
     ("a group decision may name any roots", "core_decide.py",
      '        want["members"] = [(desk.read_open(ask_id) or {}).get("peer")]',
      '        want["members"] = sl["to"]["members"]', PEERS, "peers_module"),
+    # the federation module takes an answer once per decision commitment (core_routes.mount_peers)
+    ("a repeated answer is handed to federation again", "peers.py",
+     '        if done and done[0]["taken"]:\n', "        if False:\n", FED, "taken_once"),
+    ("an attempt counts as sent", "peers.py", '        if done and done[0]["taken"]:\n', "        if done:\n", FED,
+     "reply_was_lost or never_arrived"),
+    ("a refusal after a lost attempt counts as sent", "peers.py",
+     "        return fed().call(method, path, body, timeout)\n    except FedError as e:\n",
+     "        return fed().call(method, path, body, timeout)\n    except FedError as e:\n"
+     '        if e.status == 403 and path == "/v1/send":\n            return {}\n', FED, "never_arrived"),
+    ("a lost hand-off goes again as a new frame", "peers.py",
+     'frame_id = done[0]["frame"] if done else os.urandom(16).hex()', "frame_id = os.urandom(16).hex()", FED,
+     "reply_was_lost"),
+    ("the audit refuses the peers module's entries", "core_db.py",
+     '"peer.invite", "peer.ask.sent", "peer.answer.sent", "peer.answer", ', "", PEERS,
+     "makes_an_invite or ask_and_its_answer or federations_time"),
+    ("federation's seconds are read as milliseconds", "peers.py", "return seconds * 1000 if", "return seconds if", PEERS,
+     "ask_and_its_answer or federations_time"),
+    ("one item desk-core fails on holds back the rest", "peers.py",
+     "        except Exception:                                 # its message may hold a peer's words: never logged\n"
+     "            now = _now_ms()\n", "        except ZeroDivisionError:\n            now = _now_ms()\n", FED, "holds_back"),
+    ("an item set aside is never tried again", "peers.py", "    _retry_parked(ctx, s)\n", "", FED, "holds_back"),
+    ("an item set aside stays for ever", "peers.py",
+     '        self.x("DELETE FROM open.parked WHERE at < ?", now_ms - OPEN_KEEP_MS)\n', "", FED, "fourteen"),
+    ("an answer needs no decision commitment", "peers.py",
+     "    if not isinstance(c, str) or not C_RE.fullmatch(c):", "    if False:", FED, "commitment"),
     ("a decided ask's text goes at once", "core_decide.py", "    if group:\n        desk.drop_open(ask_id)\n",
      "    desk.drop_open(ask_id)\n", REVIEW, "undo"),
     ("a batch carries a change leaf", "core_decide.py", "    if checked[\"changes\"] and not one:",
@@ -867,6 +1245,41 @@ MUTANTS = [
      GEN, None),
     ("the terminal writes without the owner's yes", "genesis.py",
      'if ask("Is it the same on the app? Type yes to finish: ").strip().lower() != "yes":', "if False:", GEN, None),
+    # cards that wait for his rows or his name, or whose flag statement ends (Desk.redraft_waiting)
+    ("a waiting card is never drafted again", "core_sched.py", "    desk.redraft_waiting()\n", "", REVIEW,
+     "waited_for or whose_days_have_no_row"),
+    ("a card he is writing on is drafted again", "core_desk.py", "if o is None or self._writing(r[\"id\"]) or",
+     "if o is None or", REVIEW, "text_that_comes"),
+    ("a card he once wrote on is never renewed", "core_desk.py", "ask=? AND at>?\", ask_id, self.clock() - WRITING_MS)",
+     "ask=? AND at>?\", ask_id, 0)", REVIEW, "statement_ends"),
+    ("a lost mark hides the day signer", "core_routes.py", "    first = [\"day-signer\"] if old else []\n",
+     "    first = [\"day-signer\"] if old and \"day-signer\" not in held_by else []\n", REVIEW, "rows_ended"),
+    ("his name is no news to a waiting card", "core_desk.py", "            had = (named, *", "            had = (None, *",
+     REVIEW, "waited_for_his_name"),
+    ("a waiting card is tried on every tick", "core_desk.py", "self._waiting_tried.get(r[\"id\"]) == had or ", "", REVIEW,
+     "tried_once_a_run"),
+    ("a card that comes out the same gets a new id", "core_desk.py",
+     '                    if all(new[k] == lc[0][k] for k in ("body", "parts", "ready_reason")):',
+     "                    if False:", REVIEW, "tried_once_a_run"),
+    ("every waiting card is drafted in one pass", "core_desk.py", "            if n >= at_most:", "            if False:",
+     REVIEW, "only_so_many"),
+    ("a card is tried before its days have a row", "core_desk.py",
+     '            p["range"] is None or store.days(card["person"], p["range"]) is not None for p in wants))',
+     "            True for p in wants))", REVIEW, "whose_days_have_no_row"),
+    ("rows of the old precision leave a card without a draft", "core_desk.py",
+     '"beyond_calendar", "policy_precision")', '"beyond_calendar")', REVIEW, "circle_changed"),
+    ("a card outlives its flag statement", "core_desk.py",
+     'card["flag"]["obj"]["not_after"] <= self.clock() + RENEW_MS', "False", REVIEW, "statement_ends"),
+    ("a card is drafted again on every run", "core_desk.py",
+     'card["flag"]["obj"]["not_after"] <= self.clock() + RENEW_MS', "True", REVIEW, "statement_ends"),
+    ("a card is renewed with nothing fresh to renew it from", "core_desk.py",
+     '        return f is not None and f["obj"]["not_after"] > card["flag"]["obj"]["not_after"] and', "        return",
+     REVIEW, "rows_ended"),
+    ("a card keeps the draft of rows that ended", "core_decide.py",
+     "            desk.draft_and_sign(ask_id)\n            return res(\"changed\", \"changed\")\n        b = desk.render_body(",
+     "            return res(\"changed\", \"changed\")\n        b = desk.render_body(", REVIEW, "rows_ended"),
+    ("a card without fresh rows names no reader", "core_routes.py", '["day-signer"] if old else', '["day-signer"] if False else',
+     REVIEW, "rows_ended"),
 ]
 
 
@@ -882,7 +1295,8 @@ def copy_tree(tmp_path):
         shutil.copy(ROOT / "tests" / k, tmp_path / "tests" / k)
 
 
-def run_copy(tmp_path, tests, k=None):
+def run_copy(tmp_path, tests, k=None, only=()):
+    """That test file on the copy: the tests -k selects, or just the functions named in `only`."""
     shutil.copy(ROOT / "tests" / tests, tmp_path / "tests" / tests)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     env.update(PYTHONPATH=str(tmp_path / "frontdesk"), PYTHONDONTWRITEBYTECODE="1",
@@ -890,22 +1304,27 @@ def run_copy(tmp_path, tests, k=None):
     sel = " and ".join(f"({x})" for x in (k, SELECT.get(tests)) if x)
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
                            str(tmp_path), "-c", os.devnull, *(["-k", sel] if sel else []),
-                           str(tmp_path / "tests" / tests)], cwd=tmp_path, env=env, capture_output=True, text=True,
-                          timeout=900)
+                           *([f"{tmp_path / 'tests' / tests}::{t}" for t in only] or [str(tmp_path / "tests" / tests)])],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=900)
 
 
-UNBROKEN = (CORE, PEERS, GEN, REVIEW, ENTRY, RULES)
+# The control runs, by part file: (a test file, which group of its tests, how many groups). A whole file is one run,
+# except the review file: one run of it took 206 s alone on CI's box and 488 s at a load of 90, past the 300 s
+# pytest.ini gives a test, so its tests are dealt to REVIEW_GROUPS runs, every REVIEW_GROUPS-th one to each.
+REVIEW_GROUPS = 4
+CONTROLS = (((CORE, 0, 1),), ((PEERS, 0, 1),), ((GEN, 0, 1),),
+            ((REVIEW, 1, REVIEW_GROUPS), (REVIEW, 2, REVIEW_GROUPS)), ((ENTRY, 0, 1), (REVIEW, 3, REVIEW_GROUPS)),
+            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1)), ((REVIEW, 0, REVIEW_GROUPS),))
 # mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
 # runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its
 # shards: one after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py
-# likewise). Each file holds one control run (a whole test file in the copy); the two largest (HEAVY: on CI's box
-# the review file's took 206 s alone, the core file's 46 s) take no mutants, so every part stays under
-# scripts/ci-local's 300 s a step (measured there: 46 s to 206 s).
+# likewise). Each file holds the control runs of its row in CONTROLS. The three with no mutants (NO_MUTANTS) hold the
+# core file's run and three of the review file's groups, so every part stays under scripts/ci-local's 300 s a step.
 CHUNK = 8
 CHUNKS = [MUTANTS[i:i + CHUNK] for i in range(0, len(MUTANTS), CHUNK)]
-PARTS = len(UNBROKEN)
-HEAVY = (CORE, REVIEW)
-_LIGHT = [i for i, t in enumerate(UNBROKEN) if t not in HEAVY]
+PARTS = len(CONTROLS)
+NO_MUTANTS = (0, 3, 6)
+_LIGHT = [i for i in range(PARTS) if i not in NO_MUTANTS]
 
 
 def part(i: int) -> list:
@@ -915,8 +1334,14 @@ def part(i: int) -> list:
 
 
 def unbroken(i: int) -> list:
-    """The control run of the i-th file: the unbroken copy passes that whole test file."""
-    return [pytest.param(UNBROKEN[i], id=UNBROKEN[i])]
+    """The control runs of the i-th file: the unbroken copy passes that test file, or that group of its tests."""
+    return [pytest.param(c, id=c[0] if c[2] == 1 else f"{c[0]} {c[1] + 1} of {c[2]}") for c in CONTROLS[i]]
+
+
+def group(tests, g, n) -> list:
+    """The g-th of n groups of a file's tests, by name: every n-th one, so that slow neighbours go to different ones."""
+    tree = ast.parse((ROOT / "tests" / tests).read_text(encoding="utf-8"))
+    return [f.name for f in tree.body if isinstance(f, ast.FunctionDef) and f.name.startswith("test_")][g::n]
 
 
 def _workers(n: int) -> int:
@@ -942,9 +1367,10 @@ def test_mutant_names_are_unique():
     assert len({m[0] for m in MUTANTS}) == len(MUTANTS)
 
 
-def unbroken_passes(tmp_path, tests):
+def unbroken_passes(tmp_path, control):
+    tests, g, n = control
     copy_tree(tmp_path)
-    r = run_copy(tmp_path, tests)
+    r = run_copy(tmp_path, tests, only=group(tests, g, n) if n > 1 else ())
     assert r.returncode == 0, r.stdout[-3000:]
 
 
@@ -957,7 +1383,7 @@ def test_every_chunk_is_in_exactly_one_part():
     import glob
     dealt = sorted(p.values[0] for i in range(PARTS) for p in part(i))
     assert dealt == list(range(len(CHUNKS)))
-    assert sorted(p.values[0] for i in range(PARTS) for p in unbroken(i)) == sorted(UNBROKEN)
+    assert not any(part(i) for i in NO_MUTANTS)
     here = os.path.dirname(os.path.abspath(__file__))
     files = sorted(os.path.basename(f) for f in glob.glob(os.path.join(here, "test_frontdesk_core_mutants*.py")))
     assert files == ["test_frontdesk_core_mutants.py"] + [f"test_frontdesk_core_mutants_{i + 1}.py"
@@ -966,6 +1392,25 @@ def test_every_chunk_is_in_exactly_one_part():
         with open(os.path.join(here, f), encoding="utf-8") as fh:
             text = fh.read()
             assert f"C.part({i})" in text and f"C.unbroken({i})" in text, f
+
+
+def test_the_control_runs_cover_every_test_of_their_files_exactly_once():
+    """Every file the mutants are caught by (but the model proxy's, which has no control run) has all of its groups, each
+    once; and the groups hold every test pytest itself collects from that file, none left out and none twice."""
+    runs = [p.values[0] for i in range(PARTS) for p in unbroken(i)]
+    files = {t for t, _, _ in runs}
+    assert {m[4] for m in MUTANTS} - files == {LLM}
+    for t in files:
+        (n,) = {c[2] for c in runs if c[0] == t}
+        assert sorted(c[1] for c in runs if c[0] == t) == list(range(n)), t
+        if n > 1:
+            assert t not in SELECT                         # a group is named, so a -k filter would not be seen here
+            env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")} | {"PYTHONDONTWRITEBYTECODE": "1"}
+            r = subprocess.run([sys.executable, "-m", "pytest", "-q", "--collect-only", "-p", "no:cacheprovider",
+                                f"tests/{t}"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+            collected = {x.split("::")[1].split("[")[0] for x in r.stdout.splitlines() if "::" in x}
+            assert r.returncode == 0 and collected, r.stdout[-2000:]
+            assert sorted(x for g in range(n) for x in group(t, g, n)) == sorted(collected), t
 
 
 def catch(tmp_path, chunk):

@@ -77,23 +77,18 @@ MUTANTS = [
 
 
 def copy_tree(tmp_path):
-    for f in ("proto.py", "chains.py", "make_vectors.py"):
-        shutil.copy(FD / f, tmp_path / f)
-    shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
-    shutil.copy(FD / "make_vectors.py", tmp_path / "frontdesk" / "make_vectors.py")
-    shutil.copy(ROOT / "tests" / "frontdesk_kit.py", tmp_path / "frontdesk_kit.py")
+    # the whole of frontdesk/: the vectors' generator imports more than the two files the mutants break
+    shutil.copytree(FD, tmp_path / "frontdesk", ignore=shutil.ignore_patterns("__pycache__"))
     os.makedirs(tmp_path / "tests", exist_ok=True)
+    shutil.copy(ROOT / "tests" / "frontdesk_kit.py", tmp_path / "tests" / "frontdesk_kit.py")
 
 
 def run_copy(tmp_path, tests):
     # the test files find vectors at <root>/frontdesk/vectors with <root> = their parent's parent
     shutil.copy(ROOT / "tests" / tests, tmp_path / "tests" / tests)
-    shutil.copy(tmp_path / "frontdesk_kit.py", tmp_path / "tests" / "frontdesk_kit.py")
-    for f in ("proto.py", "chains.py"):
-        shutil.copy(tmp_path / f, tmp_path / "frontdesk" / f)
     # the copy runs only its own file: never the outer run's selection or shard (PYTEST_ADDOPTS, PYTEST_SHARD)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
-    env.update({"PYTHONPATH": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"})
+    env.update({"PYTHONPATH": str(tmp_path / "frontdesk"), "PYTHONDONTWRITEBYTECODE": "1"})
     return subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--rootdir",
                            str(tmp_path), "-c", os.devnull, str(tmp_path / "tests" / tests)], cwd=tmp_path, env=env,
                           capture_output=True, text=True, timeout=300)
@@ -109,8 +104,9 @@ def test_the_unbroken_copy_passes(tmp_path, tests):
 @pytest.mark.parametrize("what, file, text, repl, tests", MUTANTS, ids=[m[0] for m in MUTANTS])
 def test_mutant_is_caught(tmp_path, what, file, text, repl, tests):
     copy_tree(tmp_path)
-    src = (tmp_path / file).read_text(encoding="utf-8")
+    path = tmp_path / "frontdesk" / file
+    src = path.read_text(encoding="utf-8")
     assert src.count(text) == 1, f"the mutant's text is in {file} once: {text!r}"
-    (tmp_path / file).write_text(src.replace(text, repl), encoding="utf-8")
+    path.write_text(src.replace(text, repl), encoding="utf-8")
     r = run_copy(tmp_path, tests)
     assert r.returncode != 0, f"no test caught the mutant: {what}\n{r.stdout[-2000:]}"

@@ -21,8 +21,14 @@ function load() {
     return {};
   }
 }
+// Whether the browser took it: one that refuses storage still runs the page, for as long as it stands.
 function save(s) {
-  localStorage.setItem(KEY, JSON.stringify(s));
+  try {
+    localStorage.setItem(KEY, JSON.stringify(s));
+    return true;
+  } catch {
+    return false;
+  }
 }
 let store = load();
 
@@ -85,6 +91,19 @@ async function api(method, path, body) {
   return { status: r.status, doc };
 }
 
+// A GET a load of the page stands on, asked again when nothing answered at all: a phone that changes network between
+// two steps loses every request in flight. An answer, any at all, is taken as it is.
+const PAUSES_MS = [300, 900, 2000];
+async function getOnLoad(path) {
+  let r = await api("GET", path);
+  for (const ms of PAUSES_MS) {
+    if (r.status !== 0) break;
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    r = await api("GET", path);
+  }
+  return r;
+}
+
 // a panel's line: the parts of a line of words (say), or nothing to hide it
 function show(id, parts) {
   const e = $(id);
@@ -93,9 +112,15 @@ function show(id, parts) {
 }
 
 // ── the invite link ──
+// The link is read again on every load until the page has kept it and knows its state (dropFragment): a load that loses
+// a request, or a browser that refuses storage, must not lose the invite with it.
+let kept = true;
+function dropFragment() {
+  if (kept && location.hash) history.replaceState(null, "", location.pathname);
+}
+
 function takeFragment() {
   const inv = L.parseInvite(location.hash);
-  if (location.hash) history.replaceState(null, "", location.pathname);
   if (!inv) {
     if (!store.fingerprint) pinState = "none";
     return;
@@ -104,7 +129,7 @@ function takeFragment() {
     // never silently replace the pin: the owner must confirm the reset, and a fresh passkey follows
     pinState = "reset";
     store.pendingInvite = inv;
-    save(store);
+    kept = save(store);
     return;
   }
   // The asker id: a link pins it only where nothing is pinned yet (a first visit, or storage lost: the old link
@@ -123,12 +148,12 @@ function takeFragment() {
     if (inv.name) store.inviteName = inv.name;           // the link's word only: shown as such, until a session
     else delete store.inviteName;
   }
-  save(store);
+  kept = save(store);
 }
 
 // ── what the gate serves to verify with ──
 async function loadChain() {
-  const { status, doc } = await api("GET", "/v1/approvers");
+  const { status, doc } = await getOnLoad("/v1/approvers");
   if (status !== 200 || !doc) return false;
   try {
     const g = L.unb64u(doc.genesis);
@@ -296,10 +321,10 @@ async function send() {
 }
 
 // A dead link and a front desk that can't be reached end the page: their heading and its note alone, with no owner
-// name (§9.1).
+// name (§9.1), and for the front desk a way to ask again.
 const FINAL = new Set(["link_dead", "down"]);
 // The page's panels, each shown by the state it belongs to.
-const PANELS = ["intro", "intro-note", "signin", "ask", "device", "history", "nopasskey", "reset", "other", "newdevice",
+const PANELS = ["intro", "intro-note", "again", "signin", "ask", "device", "history", "nopasskey", "reset", "other", "newdevice",
                 "notify-box"];
 // The line for a failed request: the front desk unreachable, or a rate limit, the edge's and desk-gate's alike (both
 // answer 429 {"error":"rate"}, and the page shows one line for both, §9.1); otherwise the caller's own.
@@ -307,10 +332,17 @@ function why(status, otherwise) {
   return status === 0 ? "down" : status === 429 ? "rate" : otherwise;
 }
 
+// The page shows something of its own: the line for one whose scripts never came goes.
+function ready() {
+  $("stuck").hidden = true;
+}
+
 function fail(key) {
+  ready();
   if (FINAL.has(key)) {
     for (const id of PANELS) $(id).hidden = true;
     $("message").hidden = true;
+    $("again").hidden = key !== "down";
     return heading(key);
   }
   show("message", say(key));
@@ -417,7 +449,7 @@ async function device() {
     return;
   }
   box.hidden = false;
-  const { doc } = await api("GET", "/v1/nonce");
+  const { doc } = await getOnLoad("/v1/nonce");
   const pf = doc?.nonce;
   const p = box.querySelector("p");
   const code = $("code");
@@ -472,10 +504,12 @@ async function start() {
   words();
   for (const id of PANELS) $(id).hidden = true;
   if (pinState === "reset") {
+    ready();
     $("reset").hidden = false;
     return;
   }
   if (!passkeysWork()) {
+    ready();
     $("nopasskey").hidden = false;
     if (/Android/i.test(navigator.userAgent)) {
       const a = $("android");
@@ -484,11 +518,13 @@ async function start() {
     }
     return;
   }
-  const s = await api("GET", "/v1/session");
+  const s = await getOnLoad("/v1/session");
   if (s.status === 0 || s.status >= 500 || s.status === 429) return fail(why(s.status, "down"));
+  dropFragment();
   session = s.status === 200 ? s.doc : null;
   if (pinState === "none") $("newdevice").hidden = false;
   if (!session) {
+    ready();
     heading(store.invite ? "heading_invite" : "heading_signin");
     $("signin").hidden = false;
     $("create").hidden = !store.invite;
@@ -501,6 +537,7 @@ async function start() {
   // It shows that line and Sign out, and nothing of the session's own: no form to ask in the other asker's name, no
   // status, no notices. It neither re-pins nor registers until signed out. A load without the link is as usual.
   if (otherInvite()) {
+    ready();
     $("other").hidden = false;
     return;
   }
@@ -519,6 +556,7 @@ async function start() {
   // each state has its own heading: this one asks for a question, so it stands only over the form that takes one.
   // The invite and sign-in have theirs, a dead link and the front desk down theirs (fail); another invite, a reset
   // and no passkeys show their own card alone
+  ready();
   $("ask").hidden = false;
   heading("intro");
   $("question").focus();
@@ -527,7 +565,18 @@ async function start() {
   if (store.vapid && "serviceWorker" in navigator && "PushManager" in window) $("notify-box").hidden = false;
 }
 
+// The front desk couldn't be reached: the page stays as it is until it answers, and then starts again, with what was
+// typed in the form still there.
+async function tryAgain() {
+  const b = $("try-again");
+  b.disabled = true;
+  const { status } = await getOnLoad("/v1/session");
+  b.disabled = false;
+  if (status !== 0 && status < 500) await start();
+}
+
 async function main() {
+  if (history.state?.tries) history.replaceState(null, "", location.href);      // the scripts came: boot.js's count ends
   words();
   takeFragment();
   words();
@@ -538,6 +587,7 @@ async function main() {
   $("reset-go").addEventListener("click", register);
   $("sign-out").addEventListener("click", signOut);
   $("notify").addEventListener("click", notifyOptIn);
+  $("try-again").addEventListener("click", tryAgain);
   count();
   await start();
   setInterval(() => session && !otherInvite() && refresh(), 30000);

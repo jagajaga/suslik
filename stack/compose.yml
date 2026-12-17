@@ -828,9 +828,15 @@ services:
       GRAPH_TOOLS_URL: http://graph-tools:8000
       # Memory ▸ Contours (src/contours.js; docs/CIRCLES.md): /circles when the instance turns circles on; empty: off.
       SUSLIK_CIRCLES_DIR: ${SUSLIK_CIRCLES_DIR:-}
+      # on: this instance runs the keyring, so the apps offer "Locked away" on a contour (src/contours.js)
+      SUSLIK_KEYRING: ${SUSLIK_KEYRING:-}
       # Task profiles for the owner's own agent (src/task-profiles.js; docs/CIRCLES.md §12b): on only with circles.
       SUSLIK_TASK_PROFILES: ${SUSLIK_TASK_PROFILES:-}
       SUSLIK_CIRCLES_BEARER_FILE: /circles-bearer/token
+      # desk-core's owner routes (src/circles-proxy.js): its address while the front desk is on (scripts/stack sets it),
+      # else empty and they answer 404. scripts/stack-init.py writes the bearer under the name given here.
+      SUSLIK_DESK_URL: ${SUSLIK_DESK_URL:-}
+      SUSLIK_DESK_BEARER_FILE: /keys/desk-core.token
       # Tidy up's embedder (src/tidy.js); empty: off. It must be reachable on one of this service's networks.
       SUSLIK_EMBEDDER_URL: ${SUSLIK_EMBEDDER_URL:-}
       SUSLIK_VAULT_DIR: /vault
@@ -899,7 +905,7 @@ services:
         ipv4_address: ${STACK_NET:-10.213.7}.162
       public:
       connect:
-      # circles: desk-core's owner routes (its bearer in DATA_DIR/suslik/keys/desk-core.token)
+      # circles: desk-core's owner routes (SUSLIK_DESK_URL)
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.226
 
@@ -1216,11 +1222,15 @@ services:
       DESK_LLM_URL: http://${STACK_NET:-10.213.7}.251:8793
       ASKER_HOST: ${ASKER_PUBLIC_NAME:-}
       ASK_TTL_DAYS: ${DESK_ASK_TTL_DAYS:-7}
+      # `peers` while module federation is on (scripts/stack sets it), else empty: no connected Susliks
+      FRONTDESK_PEERS: ${FRONTDESK_PEERS:-}
+      FEDERATION_URL: http://${STACK_NET:-10.213.7}.228:8461
       TZ: ${OWNER_TZ:-UTC}
     volumes:
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log:/circles/log
       - ${DATA_DIR}/circles/desk:/circles/desk
+      - ${DATA_DIR}/circles/devices:/circles/devices
       - ${DATA_DIR}/circles/desk-open:/circles/desk-open
       - ${DATA_DIR}/circles/check-in:/circles/check-in
       - ${DATA_DIR}/circles/check-out:/circles/check-out:ro
@@ -1229,6 +1239,8 @@ services:
       - ${DATA_DIR}/circles/days:/circles/days:ro
       - ${DATA_DIR}/circles/days-head:/circles/days-head:ro
       - ${DATA_DIR}/circles/digest:/circles/digest:ro
+      # when each scheduled job last succeeded (frontdesk/job_status.py), for the owner's apps and the doctor
+      - ${DATA_DIR}/circles/jobs:/circles/jobs:ro
       - ${DATA_DIR}/circles/marks:/circles/marks:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/desk-core:/circles/pub/desk-core
@@ -1236,6 +1248,7 @@ services:
       - ${DATA_DIR}/circles/keys/suslik-gateway-desk-core:/circles/keys/suslik-gateway-desk-core:ro
       - ${DATA_DIR}/circles/keys/desk-gate-desk-core:/circles/keys/desk-gate-desk-core:ro
       - ${DATA_DIR}/circles/keys/desk-core-desk-llm:/circles/keys/desk-core-desk-llm:ro
+      - ${DATA_DIR}/circles/keys/federation-local:/circles/keys/federation-local:ro
     networks:
       desk:
         ipv4_address: ${STACK_NET:-10.213.7}.227
@@ -1364,6 +1377,7 @@ services:
       SUSLIK_FALLBACK_NAME: ${SUSLIK_FALLBACK_NAME:-}
       FEDERATION_PUBLIC_NAME: ${FEDERATION_PUBLIC_NAME:-}
       ASKER_PUBLIC_NAME: ${ASKER_PUBLIC_NAME:-}          # only beside federation, the one client with any public host
+      FRONTDESK_PEERS: ${FRONTDESK_PEERS:-}              # set while module federation is on: its client, only then
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     working_dir: /app
@@ -1390,7 +1404,7 @@ services:
     # every few minutes, are refused to every client, and until each has first answered every CONNECT is. The asker's
     # name joins them only with federation's client: it alone may reach any public host, and without it a name that does
     # not resolve yet never stops desk-llm-proxy.
-    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy api.anthropic.com; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; if [ -s /bearers/federation/bearer ]; then set -- "$$@" --bearer federation /bearers/federation/bearer --allow federation "*" --max-tunnels federation 64; if [ -n "$$ASKER_PUBLIC_NAME" ]; then set -- "$$@" --refuse-name "$$ASKER_PUBLIC_NAME"; fi; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; for n in $$SUSLIK_PUBLIC_NAME $$SUSLIK_FALLBACK_NAME $$FEDERATION_PUBLIC_NAME; do set -- "$$@" --refuse-name "$$n"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
+    command: ["sh", "-c", 'set -f; set -- --bearer desk-llm-proxy /bearers/desk-llm-proxy/bearer --allow desk-llm-proxy api.anthropic.com; if [ -n "$$DESK_PUSH_HOSTS" ]; then set -- "$$@" --bearer desk-gate /bearers/desk-gate/bearer --allow desk-gate $$DESK_PUSH_HOSTS; fi; if [ -n "$$FRONTDESK_PEERS" ] && [ -s /bearers/federation/bearer ]; then set -- "$$@" --bearer federation /bearers/federation/bearer --allow federation "*" --max-tunnels federation 64; if [ -n "$$ASKER_PUBLIC_NAME" ]; then set -- "$$@" --refuse-name "$$ASKER_PUBLIC_NAME"; fi; fi; for c in $$CX_EGRESS_REFUSE; do set -- "$$@" --refuse "$$c"; done; for n in $$SUSLIK_PUBLIC_NAME $$SUSLIK_FALLBACK_NAME $$FEDERATION_PUBLIC_NAME; do set -- "$$@" --refuse-name "$$n"; done; exec python3 stack/cxegress/proxy.py --static --listen ${STACK_NET:-10.213.7}.236,${STACK_NET:-10.213.7}.253:3128 --stack-net ${STACK_NET:-10.213.7} --heartbeat /tmp/heartbeat "$$@"']
     tmpfs:
       - /tmp:size=1m,mode=1777,noexec
     healthcheck:
@@ -1425,6 +1439,7 @@ services:
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
       - ${DATA_DIR}/circles/log:/circles/log:ro
+      - ${DATA_DIR}/circles/defs:/circles/defs:ro
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
       - ${DATA_DIR}/circles/registry:/circles/registry:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
@@ -1440,7 +1455,7 @@ services:
       - ./openclaw/skills/people-registry/people_names.py:/people-registry/people_names.py:ro
     networks:
       - graph
-    command: ["/app/export.py"]
+    command: ["/app/export.py", "run"]
 
   # The day signer (the circles design §4, §7.4 "Two signers"): a long-running service with no network at all. It
   # signs the day table, trips and flags into days/ whenever its inputs move, and in phase 3 co-signs each automatic
@@ -1512,7 +1527,7 @@ services:
     volumes:
       - ${VAULT_HOST_DIR:?set VAULT_HOST_DIR in config/instance.env}:/vault:ro
       - ${DATA_DIR}/circles/anchor:/circles/anchor:ro
-      - ${DATA_DIR}/circles/log/approvers:/circles/log/approvers:ro
+      - ${DATA_DIR}/circles/log:/circles/log:ro
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
       - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
       - ${DATA_DIR}/circles/registry:/circles/registry:ro
@@ -1520,6 +1535,7 @@ services:
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/draft-check:/circles/pub/draft-check
       - ${DATA_DIR}/circles/keys/draft-check:/circles/keys/draft-check
+      - ${DATA_DIR}/circles/marks/draft-check:/circles/marks/draft-check
       - ${DATA_DIR}/circles/check-out:/circles/check-out
       # code from the checkout the image does not carry: frontdesk/desk_people.py folds names with the first,
       # frontdesk/draftcheck.py tells a common word from a rare one with the second

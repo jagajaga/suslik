@@ -9,9 +9,12 @@ import pytest
 
 import chains as CH
 import proto as P
-from frontdesk_kit import Owner
+from frontdesk_kit import Owner, log_dirs
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+HOUR = 60 * 60 * 1000
 
 
 @pytest.fixture
@@ -19,9 +22,23 @@ def owner(tmp_path):
     return Owner(str(tmp_path / "circles"))
 
 
+def test_a_chain_whose_folder_cannot_be_seen_is_refused_not_read_as_empty(tmp_path):
+    """stack-init makes the four folders, so a missing one is a container that was not given it (or a lost disk): read
+    as an empty chain, a reader would miss every circle, contour or Stop in it and say nothing."""
+    for c in P.CHAINS:
+        o = Owner(str(tmp_path / c))
+        assert CH.verify(o.dir).seq(c) == 0                                   # the folder there and empty: no records
+        os.rmdir(os.path.join(o.dir, "log", c))
+        with pytest.raises(CH.ChainError, match=f"log/{c} cannot be read"):
+            CH.verify(o.dir)
+        if c != "approvers":                                                  # a reader that does not ask for it goes on
+            CH.verify(o.dir, chains=tuple(x for x in P.CHAINS if x != c))
+
+
 def test_the_vector_directory_replays_to_its_heads(tmp_path):
     v = json.load(open(os.path.join(ROOT, "frontdesk", "vectors", "chain.json"), encoding="utf-8"))
     d = str(tmp_path)
+    log_dirs(d)
     CH.write_atomic(os.path.join(d, "anchor", "genesis.cbor"), bytes.fromhex(v["genesis_hex"]))
     seqs = {}
     for r in v["records"]:
@@ -146,7 +163,7 @@ def accept_heads(owner, ts):
 
 def test_no_mark_releases_nothing_until_the_owner_accepts_the_heads(owner):
     owner.commit("release", "policy.set", "tc_a", {})
-    t0 = owner.now_ms
+    t0 = owner.now_ms + 2 * HOUR                 # no fresh set-up: a reader added later, or a restore
     assert set(CH.check_marks(owner.dir, "desk-gate", owner.state(), now_ms=t0).values()) == {"missing"}
     # an acceptance signed before the reader found its marks missing (an old one, restored with the logs) is not enough
     accept_heads(owner, t0 - 1)
@@ -175,7 +192,7 @@ def test_a_heads_accept_vouches_only_for_the_heads_at_its_own_position(owner):
     head at or after the heads.accept; and `seqs` naming the same positions (PROTOCOL.md §4)."""
     owner.commit("release", "policy.set", "tc_a", {})
     owner.commit("changes", "settings.set", "settings:a", {})
-    t0 = owner.now_ms
+    t0 = owner.now_ms + 2 * HOUR                 # no fresh set-up: a reader added later, or a restore
     past = owner.state()
     owner.commit("release", "policy.set", "tc_b", {})
     accept_named(owner, t0 + 1, release=past)                  # release's head before a record it never saw
@@ -211,13 +228,112 @@ def test_a_rolled_back_chain_needs_a_fresh_heads_accept(owner):
     nothing, and only a fresh one at the rolled-back heads does."""
     owner.commit("changes", "settings.set", "settings:a", {})
     owner.commit("changes", "settings.set", "settings:b", {})
-    t0 = owner.now_ms
+    t0 = owner.now_ms + 2 * HOUR                 # no fresh set-up: a reader added later, or a restore
     accept_named(owner, t0 + 1)
     assert accepted(owner, t0)
     os.unlink(CH.record_path(owner.dir, "changes", owner.state().seq("changes")))
     assert not accepted(owner, t0)
     accept_named(owner, t0 + 2)
     assert accepted(owner, t0)
+
+
+def look(owner, at, **kw):
+    """One look of desk-gate's at `at`: "ok", "missing" (some or all) or "refused"."""
+    try:
+        got = set(CH.check_marks(owner.dir, "desk-gate", owner.state(), now_ms=at, **kw).values())
+    except CH.ChainError:
+        return "refused"
+    return "missing" if "missing" in got else "ok"
+
+
+def marks_of(owner):
+    d = os.path.join(owner.dir, "marks", "desk-gate")
+    return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+
+ALL_MARKS = sorted(f"{c}.json" for c in P.CHAINS)
+
+
+@pytest.mark.parametrize("after, state", [(0, "ok"), (HOUR, "ok"), (HOUR + 1, "missing")])
+def test_a_fresh_set_up_needs_no_second_signature(owner, after, state):
+    """A reader whose first look comes within an hour of the genesis' own time takes the chains by itself: no app
+    signs a heads.accept at a set-up. A later one waits for it, and waiting does not make it fresh."""
+    owner.commit("release", "policy.set", "tc_a", {})
+    first = owner.now_ms + after
+    assert look(owner, first) == state
+    assert marks_of(owner) == (ALL_MARKS if state == "ok" else ["restored.json"])
+    assert look(owner, first + 1) == state
+    if state == "missing":
+        accept_heads(owner, first)                                # not after the look
+        assert look(owner, first + 2) == "missing"
+        accept_heads(owner, first + 1)
+        assert look(owner, first + 3) == "ok" and marks_of(owner) == ALL_MARKS
+
+
+def test_a_reader_whose_clock_is_behind_the_genesis_has_not_looked_yet(owner):
+    """A phone up to 2 minutes fast is taken at the set-up (genesis.POST_AHEAD_MS). Until the reader's own clock gets
+    there it notes nothing, so its first look is still to come."""
+    assert look(owner, owner.now_ms - 1) == "missing" and marks_of(owner) == []
+    assert look(owner, owner.now_ms) == "ok" and marks_of(owner) == ALL_MARKS
+
+
+@pytest.mark.parametrize("left", [*ALL_MARKS, "mark.cbor"])
+def test_marks_lost_within_the_hour_need_the_owner(owner, left):
+    """Any mark still there shows this reader once had them: no first look, at any age of the genesis. One that lost
+    every file cannot know (the rule's limit, PROTOCOL.md §4)."""
+    owner.commit("release", "policy.set", "tc_a", {})
+    assert look(owner, owner.now_ms) == "ok"
+    d = os.path.join(owner.dir, "marks", "desk-gate")
+    CH.write_atomic(os.path.join(d, "mark.cbor"), b"\xa0")
+    for n in os.listdir(d):
+        if n != left:
+            os.unlink(os.path.join(d, n))
+    at = owner.now_ms + 60_000
+    assert look(owner, at) == "missing"
+    accept_heads(owner, at + 1)
+    assert look(owner, at + 2) == "ok"
+    for n in os.listdir(d):
+        os.unlink(os.path.join(d, n))
+    assert look(owner, at + 3) == "ok"                            # the limit: an empty folder looks like a first start
+
+
+def test_first_marks_half_written_are_finished(owner, monkeypatch):
+    """A reader that dies while it writes its first marks has some of them, and its note of the first look."""
+    real, n = CH.write_atomic, []
+
+    def dies(path, raw, **kw):
+        if path.endswith("release.json"):
+            raise OSError("no space left")
+        n.append(os.path.basename(path))
+        real(path, raw, **kw)
+    monkeypatch.setattr(CH, "write_atomic", dies)
+    with pytest.raises(OSError):
+        look(owner, owner.now_ms)
+    assert n[0] == "restored.json" and len(n) > 1
+    monkeypatch.setattr(CH, "write_atomic", real)
+    assert look(owner, owner.now_ms + 2 * HOUR) == "ok" and marks_of(owner) == ALL_MARKS
+
+
+def test_a_first_look_never_passes_a_chain_behind_a_mark(owner):
+    owner.commit("release", "policy.set", "tc_a", {})
+    assert look(owner, owner.now_ms) == "ok"
+    os.unlink(CH.record_path(owner.dir, "release", 1))
+    d = os.path.join(owner.dir, "marks", "desk-gate")
+    os.unlink(os.path.join(d, "askers.json"))
+    CH.write_atomic(os.path.join(d, "restored.json"), json.dumps(
+        {"at": owner.now_ms, "genesis": owner.state().fingerprint, "first": True}).encode())
+    assert look(owner, owner.now_ms + 1) == "refused"
+
+
+def test_a_look_at_another_genesis_is_none(tmp_path):
+    """restored.json about an older genesis (a reset), or one written before it named its genesis."""
+    for old in ({"at": 1, "genesis": "ab" * 32, "first": False}, {"at": 1}):
+        owner = Owner(str(tmp_path / str(len(old))))
+        CH.write_atomic(os.path.join(owner.dir, "marks", "desk-gate", "restored.json"), json.dumps(old).encode())
+        assert look(owner, owner.now_ms) == "ok"
+    CH.write_atomic(os.path.join(owner.dir, "marks", "desk-export", "restored.json"), b"[]")
+    with pytest.raises(CH.ChainError, match="unreadable"):
+        CH.check_marks(owner.dir, "desk-export", owner.state(), now_ms=owner.now_ms)
 
 
 def marked(owner, reader):

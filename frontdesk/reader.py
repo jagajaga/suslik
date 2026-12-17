@@ -18,6 +18,11 @@ class NotReady(Exception):
     """The logs cannot be trusted yet (no genesis, a missing mark, a chain behind its mark). Release nothing."""
 
 
+class TooEarly(NotReady):
+    """Nothing is missing but time: the set-up is dated a moment ahead of this clock. A reader that keeps running looks
+    again by itself (chains.looks_again_at)."""
+
+
 def now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -29,6 +34,8 @@ def open_logs(circles_dir: str, reader: str, now: int, write_marks: bool = True)
     except CH.ChainError as e:
         raise NotReady(str(e)) from e
     if any(v != "ok" for v in marks.values()):
+        if CH.looks_again_at(circles_dir, reader, st, now) is not None:
+            raise TooEarly("the set-up is dated a moment ahead of this clock: looks again by itself")
         raise NotReady("a mark is missing: waiting for the owner to sign the current heads")
     return st
 

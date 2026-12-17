@@ -12,7 +12,7 @@ import pytest
 
 import gate as G
 import proto as P
-from gate_kit import World, Yes
+from gate_kit import World, Yes, told
 
 
 class ChainSender(Yes):
@@ -66,7 +66,7 @@ def _taken_back(w, sess, ask_id):
     a = _page(w, sess, ask_id)
     assert a["state"] == "waiting" and "answer" not in a
     w.gate.push_inbound()
-    return [i for i in w.core.got if i.get("type") == "refused" and i.get("ask") == ask_id]
+    return told(w.core.got, "refused", ask_id)
 
 
 def _with_push(w, sess):
@@ -97,7 +97,7 @@ def test_desk_core_hears_once_that_an_answer_went_and_never_for_one_taken_back(t
     _at_slot(w, deliver_at)
     w.gate.tick()
     w.gate.push_inbound()
-    assert [i for i in w.core.got if i.get("type") == "sent"] == [{"type": "sent", "ask": ask_id}]
+    assert told(w.core.got, "sent") == [{"type": "sent", "ask": ask_id}]
     w2 = World(tmp_path / "b")
     sess2, ask2, _, at2 = _fetched(w2)
     w2.gate.narrow(w2.narrow("stop.all", {"on": True}), forward=False)
@@ -284,8 +284,28 @@ def test_no_answer_shows_after_its_ask_closed(tmp_path):
     a = _page(w2, sess2, ask2)
     assert a["state"] == "closed" and "answer" not in a
     w2.gate.push_inbound()
-    assert [i for i in w2.core.got if i.get("type") == "refused"] == [
-        {"type": "refused", "ask": ask2, "code": "gate_closed"}]
+    assert told(w2.core.got, "refused") == [{"type": "refused", "ask": ask2, "code": "gate_closed"}]
+
+
+def test_an_undo_that_meets_the_slot_waits_for_it_and_one_thing_is_said(tmp_path):
+    """The undo arrives while the slot's check runs: the answer goes, or is taken back, and desk-core never hears
+    both."""
+    w = World(tmp_path)
+    sess, ask_id, ask, deliver_at = _fetched(w)
+    signed = w.narrow("asks.undo", {"ask": ask_id}, obj=f"undo:{ask_id}")
+    undo = threading.Thread(target=w.gate.narrow, args=(signed,))
+
+    def during(item, state, ledger, now):
+        undo.start()
+        undo.join(0.5)                  # held by the slot's lock until this check and its release have ended
+        return {"ok": True}
+    w.gate.sender = during
+    w.clock.t = deliver_at
+    w.gate.release_due()
+    undo.join(10)
+    w.gate.push_inbound()
+    said = [i["type"] for i in w.core.got if i.get("type") in ("sent", "undone")]
+    assert said == ["sent"] and _page(w, sess, ask_id)["state"] == "answered"
 
 
 def test_two_clocks_at_one_slot_take_an_answer_back_once(tmp_path):

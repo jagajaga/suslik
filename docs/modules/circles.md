@@ -45,6 +45,20 @@ The app shows a recovery code once, when you set circles up. It is the way back 
   what each may get, the names of circles, contours and people, limits, wording, automatic answers, quote marks, trips,
   calendar answers and home hours are not carried over: you set them up again. The contours themselves stay in Memory.
 
+## When nothing goes out
+
+`./install doctor circles` says what holds it up.
+
+- **A part waits for your signature, or refuses the signed changes:** every part that checks your signatures has a line.
+  One that waits after a restore goes on once you have signed the current state in the app.
+- **A part looks again by itself:** the device you set circles up on has a clock slightly ahead of the server's. Nothing to
+  do: it goes on within two minutes.
+- **A scheduled job failed, is late or has never run:** each job has a line with its last success. A job that cannot start
+  at all shows only by its age. Look at the scheduler (on an experimental instance: at cron's lines) and at the log,
+  `data/circles-jobs.log` (there: `DATA_DIR/experimental/circles-jobs.log` and `circles-cron.log`).
+- **A calendar or an account is missing from the main instance's export** (on an experimental instance): docs/CHANNELS.md,
+  "The scheduled jobs", says what happens meanwhile, and how to accept one you removed on purpose.
+
 ## On an experimental instance
 
 There public-edge is off: the machine's own Caddy terminates TLS for the asker name and proxies it to desk-edge on the

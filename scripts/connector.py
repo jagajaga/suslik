@@ -1741,7 +1741,7 @@ class Connector:
                 return g.app_get(d, origin)
             return g.app_post(d, origin, body)
         except g.GenesisError as e:
-            raise Refused(e.status, e.code, str(e)) from None
+            raise Refused(e.status, e.code, str(e), **e.extra) from None
 
     def login(self, conn: str) -> dict:
         with self.lock:

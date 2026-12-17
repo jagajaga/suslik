@@ -47,6 +47,15 @@ def test_a_lift_signed_in_a_batch_lifts_no_stop(w):
     assert not w.gate.narrowings("stop.all")
 
 
+def test_an_undo_signed_in_a_batch_takes_nothing_back(w):
+    """Nor does it count as the place in the chain a direct undo waits for."""
+    item = w.answer("ak_1", {"text": "Are you free?", "owner_only": False, "lang": "en", "tz": "Europe/Lisbon"})
+    _batch(w, "release", "asks.undo", "undo:ak_1", {"ask": "ak_1"})
+    assert not w.gate.undone(item, w.gate.view())
+    assert not w.gate.undone({"type": "auto", "ask": "ak_1"}, w.gate.view())        # which any undo of its ask stops
+    assert CH.undo_seq(w.gate.view().state, "ak_1") == 0
+
+
 def test_a_switch_signed_in_a_batch_turns_no_automatic_answer_on(tmp_path):
     w = World(tmp_path, sender=AutoYes())
     auth, sess, _ = w.register()

@@ -118,11 +118,14 @@ export function loadConfig (env = process.env) {
     /** graph-tools' JSON graph routes (src/graphs.js) on the bot's compose network; empty = Graphs off. readOnlyCopy: it
      *  serves the experimental instance's read-only copy of the main graph (GRAPH_READ_ONLY_COPY=1): nothing cached. */
     graphTools: { url: env.GRAPH_TOOLS_URL || '', readOnlyCopy: env.GRAPH_READ_ONLY_COPY === '1' },
-    /** Circles (src/contours.js): the circles directory (empty = off: the routes answer 404) and graph-tools's bearer. */
-    circles: { dir: env.SUSLIK_CIRCLES_DIR || '', bearerFile: env.SUSLIK_CIRCLES_BEARER_FILE || '' },
+    /** Circles (src/contours.js): the circles directory (empty = off: the routes answer 404), graph-tools's bearer, and
+     *  whether the keyring runs here (a contour can be locked away). */
+    circles: { dir: env.SUSLIK_CIRCLES_DIR || '', bearerFile: env.SUSLIK_CIRCLES_BEARER_FILE || '', keyring: env.SUSLIK_KEYRING === 'on' },
     /** Circles phases 2 and 3 (src/circles-proxy.js): desk-core on `desk` (empty = off: the routes answer 404) and the
-     *  gateway's bearer for it (DATA_DIR/circles/keys/suslik-gateway-desk-core/bearer, mounted in DATA_DIR/suslik/keys). */
-    desk: { url: env.SUSLIK_DESK_URL || '', bearerFile: env.SUSLIK_DESK_BEARER_FILE || '/keys/desk-core.bearer' },
+     *  gateway's bearer for it (stack/compose.yml names the file; scripts/stack-init.py writes it there). */
+    desk: { url: env.SUSLIK_DESK_URL || '', bearerFile: env.SUSLIK_DESK_BEARER_FILE || '',
+      // the genesis' way to the terminal's login where suslik-connect is off (frontdesk/circles_setup.py); empty: suslik-connect
+      setup: { url: env.SUSLIK_CIRCLES_SETUP_URL || '', tokenFile: env.SUSLIK_CIRCLES_SETUP_BEARER_FILE || '' } },
     /** Task profiles for the owner's own agent (src/task-profiles.js; docs/CIRCLES.md §12b): on only with circles. */
     taskProfiles: env.SUSLIK_TASK_PROFILES === 'on',
     /** Characters of meeting context (summaries + transcripts) a chat started from meetings may carry. */

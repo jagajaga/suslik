@@ -66,12 +66,14 @@ Russian:
 
 ## The asker page (stack/public/asker/)
 
-The static page an invited asker opens to ask the owner's Suslik is written in English and Russian, picked by the
-asker's browser language: `stack/public/asker/words.js` holds both sets of its interface words, and
-`stack/public/asker/sw.js` the two languages of its one notification ("Для вас что-то есть…"). They are a
-language pack in two files, not examples: the page is pinned by integrity hashes and loads nothing else, so its
-words ship inside it. Both are generated from `frontdesk/core_words.json`, the circles' shared words in both
-languages, which is the same language pack at its source.
+The static page an invited asker opens to ask the owner's Suslik is written in English and Russian, picked by
+the asker's browser language: `stack/public/asker/words.js` holds both sets of its interface words, and
+`stack/public/asker/sw.js` the two languages of its one notification ("Для вас что-то есть…"). One line stands
+in both languages in the page itself, `stack/public/asker/index.html`: "If nothing happens, reload this
+page.", shown while the scripts have not started and no language is picked yet. They are a language pack in
+three files, not examples: the page is pinned by integrity hashes and loads nothing else, so its words ship
+inside it. All are generated from `frontdesk/core_words.json`, the circles' shared words in both languages,
+which is the same language pack at its source.
 
 ## The Suslik server (suslik/)
 
@@ -93,7 +95,7 @@ when there is a pack for it, with a preview in the owner's.
 
 `frontdesk/core_words.json` (the circles' shared words: the owner apps' circles screens and the asker page's, which
 are generated from it) and `frontdesk/vectors/words.json` (the few words the apps keep themselves) are language packs
-too, each holding English and Russian.
+too, each holding English and Russian. `frontdesk/vectors/dates.json` is examples: dates as the apps write them in both.
 
 ## Tests
 

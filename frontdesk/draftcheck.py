@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """draft-check (docs/CIRCLES.md §7.6): owner-written bodies are checked by code, not a model.
 
-desk-core writes `check-in/<ask>.json` = {signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang, ask}; the
+desk-core writes `check-in/<ask>.json` = {signed: {env, leaves, sig}, text, lang, owner_lang, asker_lang, ask, at}; the
 envelope is the owner's, op `draft.check`, with one `text` leaf whose sha256 is the body's `body_sha256`
 (PROTOCOL.md §13). draft-check:
 
@@ -14,7 +14,10 @@ envelope is the owner's, op `draft.check`, with one `text` leaf whose sha256 is 
 - **signs a verdict** `{v, k: "verdict", body_sha256, class, detail, at}` to `check-out/<ask>.json`: `held` when the
   body names someone else or touches a never_out or unsorted item, `failed` when the check cannot run (the body is not
   in canonical form, no registry snapshot), else `proceed`. `detail` (which contours, which names, how many items) is
-  sealed to the owner's audit key; the overlapping text itself is never returned or kept.
+  sealed to the owner's audit key; the overlapping text itself is never returned or kept. An ask has one verdict file,
+  so a request is skipped only when the verdict there answers it (`answered`): an edited text, or the same one asked
+  for again, is checked afresh. The file takes its request's mtime, so scripts/circles-jobs.sh starts a run only for a
+  request whose verdict has another, and reads neither.
 
 The threshold is stated, not tuned per call: TOUCH_MIN 3-grams of RARE_IN_GRAM rare words. Its false-hold rate is
 measured on the owner's own sent answers (tests/test_frontdesk_draftcheck.py measures it on an invented corpus).
@@ -33,6 +36,7 @@ import chains as CH
 import compkey
 import desk_digest as DG
 import desk_people as PE
+import job_status as JS
 import proto as P
 import reader as RD
 
@@ -47,6 +51,19 @@ _SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 
 
 # ------------------------------------------------------------------------------------------------ the signature
+
+def answered(path: str, text: str, at: int, pub: str) -> bool:
+    """Whether the verdict at `path` answers this very request: this draft-check signed it, over this text, and not
+    before desk-core wrote the request (`at`)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+        obj = v["obj"]
+        return bool(P.component_verify(pub, NAME, "verdict", obj, v["sig"])) and \
+            obj["body_sha256"] == CN.body_sha256(text) and obj["at"] >= at
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
 
 def accepted(signed: dict, text: str, st: CH.State) -> bool:
     """Only a text the owner signed with op draft.check: one text leaf over exactly this body's hash."""
@@ -182,7 +199,7 @@ def graph_facts(driver) -> list[tuple[str, str, str]]:
 def verdict(text: str, langs: tuple, check: PE.PersonCheck | None, corpus: Corpus, labels: dict,
             contours: dict, missing: str | None = None) -> tuple[str, dict]:
     """(class, detail). detail is sealed before it leaves; it holds ids and folded names, never the overlap. Without
-    the data it compares against (`missing`: the graph or the vault) it cannot say a body is clean: `failed`."""
+    the data it compares against (`missing`: the graph, the vault or the calendar) it cannot say a body is clean: `failed`."""
     if missing:
         return "failed", {"reason": missing}
     try:
@@ -212,7 +229,7 @@ def verdict(text: str, langs: tuple, check: PE.PersonCheck | None, corpus: Corpu
 
 def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None = None, stats=None) -> dict:
     import sender as S
-    now = now or RD.now_ms()
+    fixed, now = now is not None, now or RD.now_ms()
     priv = compkey.load_or_make(circles_dir, NAME)
     st = RD.open_logs(circles_dir, NAME, now)
     if st.components.get(NAME) != P.pub_of(priv):
@@ -221,6 +238,8 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
     missing = None if driver is not None else "no_graph"
     if not vault or not os.path.isdir(vault):
         missing = missing or "no_vault"
+    if not os.path.isdir(os.path.join(circles_dir, "calendar")):       # made at every install, empty until a fetch
+        missing = missing or "no_calendar"
     try:
         registry = PE.load_registry(circles_dir)
         others, owner = PE.graph_person_names(driver) if driver is not None else (set(), set())
@@ -234,16 +253,20 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
     todo = []
     for n in names:
         ask = n[:-5]
-        if not _SAFE.match(ask) or os.path.exists(os.path.join(circles_dir, "check-out", n)):
+        if not _SAFE.match(ask):
             continue
         try:
             with open(os.path.join(inbox, n), encoding="utf-8") as f:
+                stamp = os.fstat(f.fileno()).st_mtime_ns
                 req = json.load(f)
-            text = req["text"]
-        except (OSError, ValueError, KeyError, TypeError):
+            text, at = req["text"], int(req.get("at") or 0)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
-        if isinstance(text, str) and accepted(req.get("signed") or {}, text, st):
-            todo.append((ask, req, text))
+        if not isinstance(text, str) or answered(os.path.join(circles_dir, "check-out", n), text, at, P.pub_of(priv)):
+            continue
+        if accepted(req.get("signed") or {}, text, st):
+            todo.append((ask, req, text, stamp))
+    read_at = now if fixed else RD.now_ms()      # the verdicts' time: after the requests were read, never before one
     if not todo:
         RD.sign_mark(circles_dir, NAME, priv, st, now)
         return {"checked": 0, "skipped": len(names)}
@@ -254,15 +277,22 @@ def run(circles_dir: str, driver=None, vault: str | None = None, now: int | None
     corpus = Corpus(facts + vault_notes(vault) + calendar_entries(circles_dir), stats)
     labels = load_labels(circles_dir)
     pub = DG.audit_pub(st, now)
-    for ask, req, text in todo:
+    for ask, req, text, stamp in todo:
         langs = tuple(x for x in (req.get("owner_lang"), req.get("asker_lang"), req.get("lang")) if isinstance(x, str))
         cls, detail = verdict(text, langs, check, corpus, labels, rel.contours, missing)
         obj = {"v": P.VERSION, "k": "verdict", "body_sha256": CN.body_sha256(text), "class": cls,
-               "detail": P.seal(pub, "verdict", P.dcbor(detail)), "at": now}
-        RD.write_json(os.path.join(circles_dir, "check-out", f"{ask}.json"), compkey.sign_obj(priv, NAME, "verdict",
-                                                                                              obj))
+               "detail": P.seal(pub, "verdict", P.dcbor(detail)), "at": read_at}
+        out = os.path.join(circles_dir, "check-out", f"{ask}.json")
+        RD.write_json(out, compkey.sign_obj(priv, NAME, "verdict", obj))
+        os.utime(out, ns=(stamp, stamp))
     RD.sign_mark(circles_dir, NAME, priv, st, now)
     return {"checked": len(todo), "skipped": len(names) - len(todo)}
+
+
+def look(circles_dir: str, now: int | None = None) -> None:
+    """Read the logs once and keep the marks, with no text to check: a reader's first look after the set-up must not
+    wait for the owner's first text (chains.check_marks)."""
+    RD.open_logs(circles_dir, NAME, now or RD.now_ms())
 
 
 def _stats(vault: str | None):
@@ -288,14 +318,22 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="draftcheck", description="draft-check: sign verdicts on owner-written bodies.")
     ap.add_argument("--circles", default=os.environ.get("CIRCLES_DIR", "/circles"))
     ap.add_argument("--vault", default=os.environ.get("VAULT_DIR", "/vault"))
+    ap.add_argument("--look", action="store_true", help="only read the logs and keep the marks")
     a = ap.parse_args(argv)
+    if a.look:
+        try:
+            look(a.circles)
+        except RD.NotReady as e:
+            print(f"draft-check: {e}")
+            return JS.WAITING
+        return 0
     import export as EX
     driver = EX._driver()
     try:
         r = run(a.circles, driver, a.vault, stats=_stats(a.vault))
     except RD.NotReady as e:
         print(f"draft-check: nothing signed: {e}")
-        return 0
+        return JS.WAITING
     finally:
         if driver is not None:
             driver.close()

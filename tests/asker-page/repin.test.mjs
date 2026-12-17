@@ -14,7 +14,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { SHOTS, WIDTHS, chromium, mutantPage, pageWithAuthenticator, shots, skip, startStand } from "./kit.mjs";
+import { SHOTS, WIDTHS, chromium, eachMutant, findings, found, mutantPage, pageWithAuthenticator, shots, skip,
+         startStand } from "./kit.mjs";
 
 let browser;
 before(async () => {
@@ -30,7 +31,7 @@ const OTHER = "This device is signed in to another invite. Sign out first to use
 
 /** The whole rule on a fresh stand: returns what went wrong, [] when nothing did. `shoot`: the screenshots too. */
 async function life(env = {}, shoot = false) {
-  const bad = [];
+  const bad = findings(env);
   const stand = await startStand(env);
   const { ctx, page } = await pageWithAuthenticator(browser, WIDTHS[0]);
   const create = page.getByRole("button", { name: "Create a passkey" });
@@ -112,6 +113,8 @@ async function life(env = {}, shoot = false) {
       await page.getByText("Waiting for Alex to confirm this device.").waitFor();
     } else bad.push("signed out: the real invite offered no passkey");
     if ((await asker(page)) !== "as_eli") bad.push(`a registered invite left ${await asker(page)} pinned`);
+  } catch (e) {
+    return found(e);
   } finally {
     await ctx.close();
     stand.p.kill();
@@ -186,12 +189,11 @@ const MUTANTS = [
 test("each mutant of the page's asker pin is caught", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "asker-repin-mut-"));
   try {
-    assert.deepEqual(await life(), [], "the baseline is green");
-    for (const [i, [what, text, repl]] of MUTANTS.entries()) {
+    await eachMutant(MUTANTS, 2, async ([what, text, repl], i) => {
       const bad = await life({ ASKER_PAGE_DIR: mutantPage(join(dir, String(i)), what, text, repl) });
       assert.notDeepEqual(bad, [], `no check caught the mutant: ${what}`);
       console.log(`mutant caught: ${what}: ${bad.join("; ")}`);
-    }
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

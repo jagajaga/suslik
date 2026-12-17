@@ -26,7 +26,11 @@ def tick(desk: Desk) -> None:
     now = desk.clock()
     _expire(desk, now)
     desk.refresh_flags()
+    desk.redraft_waiting()
+    D.withdraw_flagged(desk)                          # an answer desk-gate holds, flagged since he signed it
+    D.resume_waiting(desk)                            # an answer older than the owner's newest change, its rows newer now
     drop_sent(desk, now)
+    D.send_peer_answers(desk)                         # a peer answer a crash or a failed hand-off left queued
     collect_cosigns(desk, now)
     for c in desk.db.q("SELECT * FROM checks WHERE state='checking'"):    # the owner body leaves check-in/ at once
         D._collect_verdict(desk, c["ask"], c)
@@ -84,7 +88,8 @@ def _prune(desk: Desk, now: int) -> None:
 # ------------------------------------------------------------------------------------------------ phase 3
 
 def auto_rows(desk: Desk, circle: str) -> list:
-    """The switch screen's rows: per template intent, on or off, and how many unedited sends in a row there were."""
+    """The switch screen's rows: per template intent, on or off, and how many unedited sends in a row there were. While
+    automatic answers are unavailable (desk.auto_answers), no row may be switched on."""
     v = desk.view()
     members = set((v.circles.get(circle) or {}).get("members") or [])
     out = []
@@ -100,14 +105,17 @@ def auto_rows(desk: Desk, circle: str) -> list:
                 break
             n += 1
         out.append({"intent": intent, "on": bool(v.auto.get((circle, intent))),
-                    "allowed": intent in F.TEMPLATE_INTENTS, "unedited_in_row": n,
-                    "recommended": n >= RECOMMENDED_UNEDITED})
+                    "allowed": desk.auto_answers and intent in F.TEMPLATE_INTENTS, "unedited_in_row": n,
+                    "recommended": desk.auto_answers and n >= RECOMMENDED_UNEDITED})
     return out
 
 
 def auto_release(desk: Desk, release_at: int) -> list:
     """At a digest's release moment, hand desk-gate the open asks the owner's signed switch covers (§19 phase 3).
-    Anything short of every condition falls back to an ordinary card, whose ready reason says so."""
+    Anything short of every condition falls back to an ordinary card, whose ready reason says so. While automatic
+    answers are unavailable, a signed switch covers nothing."""
+    if not desk.auto_answers:
+        return []
     v = desk.view()
     st = desk.state()
     sent, fell = [], []
@@ -215,11 +223,14 @@ def collect_cosigns(desk: Desk, now: int) -> None:
                 cosig = {"sig": got["sig"], "by": "day-signer"}
         except (OSError, ValueError):
             pass
+        if not desk.auto_answers:
+            mine = cosig = None                     # unavailable by now: it goes to nobody, and is a card again
         if cosig is not None:
             item = {**mine["item"], "bind": mine["bind"], "cosig": cosig}
             with desk.db.tx() as db:
                 cur = D.put_outbound(desk, db, item)
-                db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?", json.dumps({"cursor": cur}), a)
+                db.x("UPDATE decisions SET state='queued', payload=? WHERE ask=?",
+                     json.dumps({"cursor": cur, "C": P.item_commitment(item)}), a)
             _unlink(_cosign_in(desk, a))
             # the card the bind was signed from: a decided ask is never drafted again
             shown = (desk.load_card(a) or [{}])[0].get("body") or {}
@@ -259,7 +270,7 @@ def add_summary(desk: Desk, day: str, sent: list, fell: list) -> None:
     prev = read_summary(desk, day) or {"day": day, "sent": 0, "fell_back": 0, "sealed": []}
     prev["sent"] += len(sent)
     prev["fell_back"] += len(fell)
-    prev["sealed"].append(P.seal(desk.state().audit_pub, "digest", P.dcbor(part)))
+    prev["sealed"].append(P.seal(desk.audit_pub(), "digest", P.dcbor(part)))
     CH.write_atomic(_summary_path(desk, day), json.dumps(prev).encode(), mode=0o600)
 
 

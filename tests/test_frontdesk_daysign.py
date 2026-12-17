@@ -5,6 +5,7 @@ calendars and places only."""
 import datetime as dt
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -103,6 +104,44 @@ def test_no_rows_before_the_owner_classified_and_looked(cal):
         cal.compute()
     cal.seen_all()
     assert cal.compute()["people"]
+
+
+def _asked(cal, now=NOW) -> tuple[str, list]:
+    """One run before his first answers: why it signed no row, and the kinds of the questions it left him."""
+    with pytest.raises(RD.NotReady) as why:
+        DS.run(cal.dir, now, state_dir=cal.state_dir)
+    d = os.path.join(cal.dir, "digest", "horizon")
+    return str(why.value), sorted(P.dcbor_decode(open(os.path.join(d, n), "rb").read())["obj"]["kind"]
+                                  for n in (os.listdir(d) if os.path.isdir(d) else []) if n != "head.cbor")
+
+
+@pytest.mark.parametrize("seen_first", [False, True])
+def test_the_first_questions_are_asked_before_any_row(cal, seen_first):
+    """Both at once, neither waiting for the other's answer, and no file a sender reads until both are answered. The
+    run still moves the signed mark: his app must not say that the day signer lags behind."""
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.write_calendar()
+    _accept(cal)
+    assert _asked(cal)[1] == ["calendar", "calendar", "calendar", "seen"]
+    mark = P.dcbor_decode(open(os.path.join(cal.dir, "marks", "day-signer", "mark.cbor"), "rb").read())
+    assert mark["obj"]["heads"] == dict(cal.w.state().heads)
+    if seen_first:
+        cal.seen_all()
+        assert _asked(cal)[1] == ["calendar"] * 3
+    else:
+        cal.ready()
+        assert _asked(cal)[1] == ["seen"]
+    assert not os.path.exists(os.path.join(cal.dir, "days")) and not os.path.exists(os.path.join(cal.dir, "days-head"))
+    cal.ready() if seen_first else cal.seen_all()
+    assert DS.run(cal.dir, NOW, state_dir=cal.state_dir)["people"]
+
+
+def test_without_a_home_zone_the_reason_is_the_zone_and_nothing_is_asked(cal):
+    cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": "", "days": {}}))})
+    cal.write_calendar()
+    _accept(cal)
+    why, asked = _asked(cal)
+    assert "home time zone" in why and asked == []
 
 
 def test_the_segment_rule(cal):
@@ -352,11 +391,173 @@ def test_the_digest_question_is_signed_and_sealed_to_the_audit_key(cal):
         assert obj["sealed_sha256"] == P.hx(f["sealed"].encode()) and "dentist" not in json.dumps(f)
         q = P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", f["sealed"]))
         kinds.append(q["kind"])
+        assert ("name" in q) == (q["kind"] == "calendar") and ("entries" in q) == (q["kind"] == "seen")
         if q["kind"] == "seen":
             assert "Invented dentist" in q["detail"]
             change = q["answers"][0]["change"]
             assert change["op"] == "calendar.seen" and change["body"]["items"][0][2] == DS.event_sha(cal.events[0])
     assert sorted(kinds) == ["calendar", "calendar", "seen"]
+
+
+def _seen_question(cal):
+    """The "Seen all" question the day signer asks now: its text, its shown entries and its signed items."""
+    st = cal.w.state()
+    ch = DS.changes_state(st, cal.dir)
+    DS._remember_versions(cal.state_dir, cal.versions, cal.cals, cal.events, ch)
+    ch["versions"] = cal.versions
+    DG.horizon_questions(st, cal.dir, cal.cals, cal.events, ch, cal.w.comp["day-signer"], cal.state_dir, NOW)
+    d = os.path.join(cal.dir, "digest", "horizon")
+    for name in os.listdir(d):
+        if name != "head.cbor":
+            f = P.dcbor_decode(open(os.path.join(d, name), "rb").read())
+            q = P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", f["sealed"]))
+            if q["kind"] == "seen":
+                items = q["answers"][0]["change"]["body"]["items"]
+                assert [x["item"] for x in q["entries"]] == items            # by id and order, what PROTOCOL.md has an app check
+                assert len(q["detail"].splitlines()) == len(items)
+                for x in q["entries"]:
+                    assert set(x) == {"item", "kind", "label", "date", "time", "title"} and x["kind"] in (
+                        "new", "changed", "removed")
+                    assert (x["kind"] == "removed") == (x["item"][1:] == ["", ""]) == (x["title"] is None), x
+                    for k in ("label", "date", "time", "title"):
+                        assert x[k] is None or (x[k] and x[k].isprintable()), (k, x)
+                return q["text"], q["entries"], items
+    return None
+
+
+def _hour_ev(eid, day, hour, **kw):
+    d = f"2027-01-{day:02d}"
+    return ev(eid, f"{d}T{hour:02d}:00:00Z", f"{d}T{hour:02d}:30:00Z", **{"summary": f"Invented {eid}", **kw})
+
+
+def _seen_cases():
+    """name -> (the events he saw, the events now)"""
+    was = [_hour_ev("a", 12, 8), _hour_ev("b", 13, 9), ev("c", "2027-01-14", "2027-01-15", all_day=True)]
+    many = [_hour_ev(f"m{i:03d}", 12 + i % 15, 8 + i % 9) for i in range(150)]
+    return {
+        "new": ([], was),
+        "moved": (was, [_hour_ev("a", 20, 15, updated="2"), *was[1:]]),
+        "removed": (was, []),
+        "mixed": (was, [_hour_ev("a", 20, 15, updated="2"), _hour_ev("n", 21, 10), was[1]]),
+        "at the cap": (many, [_hour_ev(f"n{i:03d}", 12 + i % 15, 8 + i % 9) for i in range(150)]),
+        "all removed past the cap": ([*many, *[_hour_ev(f"x{i:03d}", 13, 10) for i in range(100)]], []),
+        "a title with line breaks hiding a removal": ([was[1]], [_hour_ev(
+            "a", 12, 8, summary="One\nTue 12 Jan 09:00 · Two\r\nThree\u2028Four")]),
+    }
+
+
+@pytest.mark.parametrize("case", list(_seen_cases()))
+def test_seen_all_signs_exactly_the_entries_it_shows(cal, case):
+    """§7.4, §8.2: "Seen all" signs the exact list shown. Each signed item has its own entry, in the same order, with
+    the event's kind, date, time and title (a removed one's date and time as he last saw it), at most MAX_SEEN at a
+    time; what did not fit is asked next, until nothing is left."""
+    was, now = _seen_cases()[case]
+    cal.ready()
+    cal.events = was
+    _seen_question(cal)                                  # shown, so the day signer holds their times
+    cal.seen_all()
+    cal.events = now
+    then = {e["id"]: e for e in was}
+    cur = {e["id"]: e for e in now}
+    left = {e["id"] for e in now if e not in was} | (set(then) - set(cur))
+    rounds = 0
+    while left:
+        rounds += 1
+        text, entries, items = _seen_question(cal)
+        assert text.endswith(f": {len(left)}"), text
+        assert len(entries) == len(items) == min(len(left), DG.MAX_SEEN), (len(entries), len(items))
+        for x, (eid, updated, sha) in zip(entries, items):
+            e = cur.get(eid) or then[eid]
+            when = "all day" if e["all_day"] else e["start"][11:16]
+            assert (x["date"].split(" ", 1)[1], x["time"]) == (f"{int(e['start'][8:10])} Jan", when), (x, e)
+            if eid in cur:
+                assert (updated, sha) == (e["updated"], DS.event_sha(e))
+                assert (x["kind"], x["title"]) == ("changed" if eid in then else "new",
+                                                   " ".join(e["summary"].split())), x
+            else:
+                assert (updated, sha) == ("", "") and (x["kind"], x["label"]) == (
+                    "removed", "removed from the calendar"), x
+        assert len({i[0] for i in items}) == len(items) and {i[0] for i in items} <= left
+        left -= {i[0] for i in items}
+        cal.w.commit("changes", "calendar.seen", "seen", {"items": items})
+    assert rounds == (2 if "cap" in case else 1) and _seen_question(cal) is None
+
+
+def test_a_removed_event_reads_removed_in_russian_too(cal):
+    cal.w.commit("release", "owner.name", "owner.name", {"name": "Alex", "lang": "ru"})
+    cal.ready()
+    cal.events = [_hour_ev("a", 12, 8)]
+    _seen_question(cal)
+    cal.seen_all()
+    cal.events = []
+    _text, (x,), _items = _seen_question(cal)
+    assert (x["label"], x["date"], x["time"], x["title"]) == ("удалено из календаря", "вт, 12 янв", "08:00", None)
+
+
+@pytest.mark.parametrize("title, shown", [
+    ("a\u202eb\u2066c\u200bd\x00e\u00adf\U000e0041g", "abcdefg"), ("\u2060\u3164 \u2800\n", "(no title)"),
+    ("", "(no title)"), ("Обед с\u00a0Аней 🎂", "Обед с Аней 🎂"), ("x" * 900, "x" * 199 + "…")])
+def test_a_title_from_outside_shows_on_one_line_and_hides_nothing(cal, title, shown):
+    """Anyone can send the owner an invitation, so its title is cleaned: no hidden or direction-changing characters,
+    no endless line, and a title of only those reads as untitled."""
+    cal.ready()
+    cal.events = [_hour_ev("a", 12, 8, summary=title)]
+    _text, (x,), _items = _seen_question(cal)
+    assert x["title"] == shown
+
+
+def test_a_calendar_question_names_the_calendar_on_one_line(cal):
+    """"Is this your calendar?" carries the name by itself, cleaned: anyone who shares a calendar picks its name."""
+    cal.cals = [{"account": "personal", "id": MINE, "name": "Fam\u202eily\nMine?", "access_role": "reader"}]
+    st = cal.w.state()
+    DG.horizon_questions(st, cal.dir, cal.cals, [], DS.changes_state(st, cal.dir), cal.w.comp["day-signer"],
+                         cal.state_dir, NOW)
+    d = os.path.join(cal.dir, "digest", "horizon")
+    qs = [P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", P.dcbor_decode(
+        open(os.path.join(d, n), "rb").read())["sealed"])) for n in os.listdir(d) if n != "head.cbor"]
+    (q,) = [q for q in qs if q["kind"] == "calendar"]
+    assert q["name"] == "Family Mine?" and q["text"] == "Is this your calendar? Family Mine?"
+
+
+@pytest.mark.parametrize("name", ["", None, " \n\u200b\u202e"])
+def test_a_calendar_with_no_visible_name_can_still_be_classified(cal, name):
+    """The app refuses a calendar question with no name, so a blank one carries the pack's word for it."""
+    cal.cals = [{"account": "personal", "id": MINE, "name": name, "access_role": "reader"}]
+    st = cal.w.state()
+    DG.horizon_questions(st, cal.dir, cal.cals, [], DS.changes_state(st, cal.dir), cal.w.comp["day-signer"],
+                         cal.state_dir, NOW)
+    d = os.path.join(cal.dir, "digest", "horizon")
+    qs = [P.dcbor_decode(P.open_sealed(det("w:audit"), "digest", P.dcbor_decode(
+        open(os.path.join(d, n), "rb").read())["sealed"])) for n in os.listdir(d) if n != "head.cbor"]
+    (q,) = [q for q in qs if q["kind"] == "calendar"]
+    assert q["name"] == "(no title)" and q["text"] == "Is this your calendar? (no title)"
+
+
+def test_an_event_with_no_readable_date_is_neither_shown_nor_signed(cal):
+    cal.ready()
+    cal.events = [_hour_ev("a", 12, 8), {**_hour_ev("b", 12, 8), "start": "soon"}]
+    text, entries, items = _seen_question(cal)
+    assert [x[0] for x in items] == ["a"] and text.endswith(": 1")
+
+
+def test_the_owners_wording_never_blanks_or_splits_a_row_he_signs(cal):
+    """An edited wording may drop a placeholder or add a line break; the rows under "Seen all" keep the pack's text."""
+    cal.ready()
+    cal.events = [_hour_ev("a", 12, 8)]
+    _seen_question(cal)
+    cal.seen_all()
+    cal.w.commit("release", "wording.set", "wording", {"lang": "en", "templates": {
+        "digest.seen_line": "", "digest.removed": "x\ny", "date": "", "digest.new": ""}})
+    assert S.release_state(cal.w.state()).wording["en"]["digest.seen_line"] == ""
+    cal.events = [_hour_ev("b", 13, 9)]
+    _text, entries, _items = _seen_question(cal)
+    assert [(x["label"], x["date"], x["time"], x["title"]) for x in entries] == [
+        ("removed from the calendar", "Tue 12 Jan", "08:00", None), ("new", "Wed 13 Jan", "09:00", "Invented b")]
+
+
+def test_the_first_seen_all_of_an_empty_calendar_signs_nothing_unseen(cal):
+    cal.ready()
+    assert _seen_question(cal) == ("Calendar changes since you last looked: 0", [], [])
 
 
 # ------------------------------------------------------------------------------------------------ review #130
@@ -553,11 +754,11 @@ def test_no_row_manifest_flag_or_head_names_the_home_zone(cal):
 
     seen = 0
     for sub in ("days", "days-head"):
-        for root, _dirs, files in os.walk(os.path.join(cal.dir, sub)):
-            for f in files:
-                raw = open(os.path.join(root, f), "rb").read()
-                assert b"Reykjavik" not in raw and b"Atlantic" not in raw, f
-                assert "tz" not in keys(json.loads(raw)), f
+        for p in Path(cal.dir, sub).rglob("*"):
+            if p.is_file():
+                raw = p.read_bytes()
+                assert b"Reykjavik" not in raw and b"Atlantic" not in raw, p.name
+                assert "tz" not in keys(json.loads(raw)), p.name
                 seen += 1
     assert seen >= 5                                      # rows, manifests, a flag statement and both heads
 
@@ -1053,3 +1254,57 @@ def test_the_service_beats_co_signs_and_recomputes_on_a_change(cal, tmp_path, mo
     os.utime(beat, (old, old))
     assert not DS.heartbeat_ok(beat) and DS.main(["--check", beat]) == 1
     assert DS.main(["--check", str(tmp_path / "none")]) == 1
+
+
+@pytest.mark.parametrize("tz,fetched,last,evening", [
+    ("UTC", "2027-01-11T09:00:00+00:00", "2027-01-17", "2027-01-18T20:00:00Z"),
+    ("UTC", "2027-01-11T06:30:00+00:00", "2027-01-17", "2027-01-18T20:00:00Z"),                  # some hours old
+    ("Pacific/Auckland", "2027-01-11T09:00:00+00:00", "2027-01-17", "2027-01-18T22:30:00+13:00"),
+    ("America/Los_Angeles", "2027-01-11T07:30:00+00:00", "2027-01-16", "2027-01-17T23:45:00-08:00"),   # still Sunday there
+])
+def test_the_table_ends_with_the_last_day_the_fetch_covers_whole(cal, tz, fetched, last, evening):
+    """The main instance's export ends seven days after it began, in the middle of a day, and its hour depends on the
+    owner's home zone: an evening event on that day is not in it, so that day must have no row rather than say "free"."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T12:00:00Z")]
+    cal.seen_all()
+    cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": tz, "days": {}}))})
+    covers = int((dt.datetime.fromisoformat(fetched) + dt.timedelta(days=7)).timestamp() * 1000)
+    assert dt.datetime.fromisoformat(evening.replace("Z", "+00:00")).timestamp() * 1000 > covers    # so it is not in it
+    out = DS.compute(cal.w.state(), cal.dir, cal.cals, cal.events, {}, NOW, {}, until="2027-03-01", covers_to=covers)
+    days = [r["date"] for r in out["people"][PERSON]["days"]]
+    assert days[-1] == last and out["last"].isoformat() == last
+    assert dt.datetime.fromisoformat(evening.replace("Z", "+00:00")).astimezone(DS.ZoneInfo(tz)).date().isoformat() > last
+
+
+@pytest.mark.parametrize("covers,last", [
+    ("2027-03-28T21:59:00+00:00", "2027-03-27"),     # Berlin loses an hour on the 28th: it ends at 22:00 UTC
+    ("2027-03-28T22:00:00+00:00", "2027-03-28"),
+    ("2027-10-31T22:59:00+00:00", "2027-10-30"),     # and gains one on 31 October: it ends at 23:00 UTC
+    ("2027-10-31T23:00:00+00:00", "2027-10-31"),
+])
+def test_the_last_whole_day_across_a_clock_change(covers, last):
+    at = int(dt.datetime.fromisoformat(covers).timestamp() * 1000)
+    assert DS.last_whole_day(at, DS.ZoneInfo("Europe/Berlin")).isoformat() == last
+
+
+def test_a_run_signs_no_day_past_the_fetch_s_own_end(cal):
+    """The whole way: calendars.json's covers_to to the signed rows and the manifest the senders and desk-core read."""
+    cal.ready()
+    cal.events = [ev("e1", "2027-01-12T08:00:00Z", "2027-01-12T13:00:00Z")]
+    cal.seen_all()
+    cal.write_calendar()
+    p = os.path.join(cal.dir, "calendar", "calendars.json")
+    with open(p, encoding="utf-8") as f:
+        meta = json.load(f)
+    RD.write_json(p, {**meta, "covers_to": NOW + 7 * 24 * HOUR})
+    with pytest.raises(RD.NotReady):                                     # first start: no marks yet
+        DS.run(cal.dir, NOW - 2 * HOUR, state_dir=cal.state_dir)
+    st = cal.w.state()
+    cal.w.commit("release", "heads.accept", "heads.accept",
+                 {"heads": st.heads, "seqs": {c: st.seq(c) for c in P.CHAINS}})
+    DS.run(cal.dir, NOW, state_dir=cal.state_dir)
+    rows = sorted(n for n in os.listdir(os.path.join(cal.dir, "days", PERSON)) if n.startswith("2027-"))
+    assert rows[-1] == "2027-01-17.json" and len(rows) == 7
+    with open(os.path.join(cal.dir, "days", PERSON, "manifest.json"), encoding="utf-8") as f:
+        assert json.load(f)["obj"]["to"] == "2027-01-17"

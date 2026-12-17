@@ -85,6 +85,24 @@ def new_recovery(o: Owner, key):
             "recovery_pub": P.xwing_pub(os.urandom(32)), "audit_pub": P.xwing_pub(os.urandom(32))}
 
 
+def fold() -> dict:
+    """frontdesk/vectors/approvers-fold.json, its approvers steps as the page would get them: each record in its
+    committed form (the one that is no dCBOR as it is), the writer's verdict, and after each step which keys may sign an
+    owner's answer at the head."""
+    with open(os.path.join(ROOT, "frontdesk", "vectors", "approvers-fold.json"), encoding="utf-8") as f:
+        v = json.load(f)
+    steps = []
+    for n, s in enumerate(v["steps"]):
+        if s["chain"] != "approvers":
+            continue
+        raw = bytes.fromhex(s["record_hex"])
+        record = raw if s["verdict"] == "malformed" else P.dcbor(CH.committed(P.dcbor_decode(raw)))
+        steps.append({"n": n, "what": s["what"], "verdict": s["verdict"], "record": P.b64u(record),
+                      "valid": sorted(k for k, a in s["state"]["approvers"].items() if a["key_valid"]["decision"])})
+    genesis = P.genesis_committed(P.dcbor_decode(bytes.fromhex(v["genesis_hex"])))
+    return {"genesis": P.b64u(P.dcbor(genesis)), "names": v["names"], "steps": steps}
+
+
 def main() -> None:
     out = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -100,14 +118,59 @@ def main() -> None:
         out["rotation"] = {**served(o), "forms": {"old_before": before, "old_after": form(o, o.recovery, "Alex"),
                                                   "new_after": form(o, nu, "Alex"), "phone": form(o, o.phone, "Alex")}}
 
-        # the same rotation cancelled by a hardware approver: the new key is revoked there, the old one stays revoked
+        # the same rotation cancelled by a hardware approver: the new key is revoked there, the old one counts again
+        # from the cancel on, not for what it signed while the rotation stood. A device the old key added meanwhile is
+        # held with it, and a component key it set then is dropped
         o = Owner(os.path.join(tmp, "cancel"))
         nu = P.new_key()
         rot = o.commit("approvers", "recovery.rotate", "recovery", new_recovery(o, nu), key=o.recovery)
-        new_between = form(o, nu, "Alex")
+        between, tablet = {"new": form(o, nu, "Alex"), "old": form(o, o.recovery, "Alex")}, P.new_key()
+        add_approver(o, tablet, by=o.recovery)
+        o.commit("approvers", "component.add", "component:desk-core",
+                 {"name": "desk-core", "pub": P.pub_of(o.comp_keys["desk-core"])}, key=o.recovery)
+        out["waiting"] = {**served(o), "forms": {"phone": form(o, o.phone, "Alex"), "tablet": form(o, tablet, "Alex")}}
         o.commit("approvers", "recovery.cancel", "recovery:cancel", {"seq": rot.seq})
-        out["cancel"] = {**served(o), "forms": {"new_after": new_between, "old_after": form(o, o.recovery, "Alex"),
-                                                "phone": form(o, o.phone, "Alex")}}
+        out["cancel"] = {**served(o), "forms": {"new_between": between["new"], "new_after": form(o, nu, "Alex"),
+                                                "old_between": between["old"], "old_after": form(o, o.recovery, "Alex"),
+                                                "tablet": form(o, tablet, "Alex"), "phone": form(o, o.phone, "Alex")}}
+
+        # the recovery key's revocation of a laptop enrolled long before, which waits: held, then cancelled by the phone
+        o = Owner(os.path.join(tmp, "held"))
+        laptop = P.new_key()
+        add_approver(o, laptop)
+        o.now_ms += 80 * 3_600_000
+        lid = P.key_id(P.pub_of(laptop))
+
+        laptop_before = form(o, laptop, "Alex")
+        rev = o.commit("approvers", "approver.revoke", f"approver:{lid}", {"key": lid}, key=o.recovery)
+        assert o.state().suspended(lid)
+        laptop_held = form(o, laptop, "Alex")
+        out["held"] = {**served(o), "forms": {"before": laptop_before, "held": laptop_held,
+                                              "phone": form(o, o.phone, "Alex")}}
+        o.commit("approvers", "recovery.cancel", "recovery:cancel", {"seq": rev.seq})
+        out["lifted"] = {**served(o), "forms": {
+            "before": laptop_before, "held": laptop_held, "after": form(o, laptop, "Alex"),
+            "phone": form(o, o.phone, "Alex")}}
+        # and revoked by a device, the phone: for good, so a cancel of that is no record any writer takes
+        rev = o.commit("approvers", "approver.revoke", f"approver:{lid}", {"key": lid})
+        cancel = o.change("approvers", "recovery.cancel", "recovery:cancel", {"seq": rev.seq})
+        out["for_good"] = {**served(o), "forms": {"after": form(o, laptop, "Alex"), "phone": form(o, o.phone, "Alex")},
+                           "cancelled": by_hand(o, o.phone, cancel)}
+
+        # the old recovery key, its rotation waiting, adds a tablet and revokes a laptop; the tablet then cancels that. No
+        # writer takes it, and the page, which cannot tell whether the tablet counts, lifts nothing for it
+        o = Owner(os.path.join(tmp, "unsure"))
+        laptop, tablet = P.new_key(), P.new_key()
+        add_approver(o, laptop)
+        o.now_ms += 80 * 3_600_000
+        o.commit("approvers", "recovery.rotate", "recovery", new_recovery(o, P.new_key()), key=o.recovery)
+        add_approver(o, tablet, by=o.recovery)
+        lid, before = P.key_id(P.pub_of(laptop)), form(o, laptop, "Alex")
+        rev = o.commit("approvers", "approver.revoke", f"approver:{lid}", {"key": lid}, key=o.recovery)
+        s = served(o)
+        cancel = by_hand(o, tablet, o.change("approvers", "recovery.cancel", "recovery:cancel", {"seq": rev.seq}))
+        out["unsure"] = {**s, "records": [*s["records"], cancel], "head": P.hx(P.unb64u(cancel)),
+                         "files": s["files"], "forms": {"laptop": before, "phone": form(o, o.phone, "Alex")}}
 
         # an approver.add signed in a batch of decisions: on the chain, applied by no reader
         o = Owner(os.path.join(tmp, "batch"))
@@ -199,6 +262,7 @@ def main() -> None:
         assert thief["fingerprint"] == real["fingerprint"] and len(thief["records"]) == len(real["records"])
         out["fork"] = {**real, "ask_sha256": P.ask_sha256(ASK), "ask_id": ASK_ID,
                        "fork": {**thief, "answers": {"stolen": answer(o, stolen, "Free all week.")}}}
+    out["fold"] = fold()
     print(json.dumps(out))
 
 

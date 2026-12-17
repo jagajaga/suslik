@@ -10,7 +10,8 @@ bare key; each language's own `lang` entry goes with it, and lib.js's plural() p
 from sw.js.in the same way: its notice's title and text are `asker.notify_title` and `asker.notify_body`.
 
 stack/public/asker/index.html is written from index.html.in with each script's and the style's sha-256 as its
-`integrity`, so the browser refuses a changed file. SHA256SUMS beside it lists every file the edge serves, which the
+`integrity`, so the browser refuses a changed file, and with `asker.stuck` in every language: the line it shows by
+itself when its scripts never come. SHA256SUMS beside it lists every file the edge serves, which the
 tests and an operator can check against the served copy.
 
   scripts/asker_page.py           write words.js, sw.js, index.html and SHA256SUMS
@@ -22,11 +23,12 @@ import json
 import os
 import re
 import sys
+from html import escape as html_escape
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PAGE = os.path.join(ROOT, "stack", "public", "asker")
-PINNED = ("style.css", "lib.js", "words.js", "app.js")
-SERVED = ("index.html", "style.css", "lib.js", "words.js", "app.js", "sw.js")
+PINNED = ("boot.js", "style.css", "lib.js", "words.js", "app.js")
+SERVED = ("index.html", "boot.js", "style.css", "lib.js", "words.js", "app.js", "sw.js")
 
 
 CORE_WORDS = os.path.join(ROOT, "frontdesk", "core_words.json")
@@ -66,6 +68,16 @@ def sw_js() -> bytes:
     return tmpl.replace("@TEXT@", json.dumps(text, ensure_ascii=False, indent=2)).encode()
 
 
+def stuck_html() -> str:
+    """The line index.html shows by itself when no script came: in every language, for nothing has picked one yet."""
+    out = []
+    for lang, words in page_words().items():
+        if not isinstance(words.get("stuck"), str):
+            raise SystemExit(f"asker_page: core_words.json has no asker.stuck in {lang}")
+        out.append(f'<p lang="{html_escape(lang)}">{html_escape(words["stuck"])}</p>')
+    return "".join(out)
+
+
 def sri_of(data: bytes) -> str:
     return "sha256-" + base64.b64encode(hashlib.sha256(data).digest()).decode()
 
@@ -81,6 +93,7 @@ def render() -> dict[str, bytes]:
         html = f.read()
     for name in PINNED:
         html = html.replace(f'integrity="@{name}@"', f'integrity="{sri_of(out[name]) if name in out else sri(name)}"')
+    html = html.replace("@stuck@", stuck_html())
     if re.search(r"@[a-z.]+@", html):
         raise SystemExit("asker_page: a pin in index.html.in names no pinned file")
     out["index.html"] = html.encode()

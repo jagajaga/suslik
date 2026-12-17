@@ -8,11 +8,12 @@ It accepts only desk-llm's bearer and builds every provider request itself:
   - exactly one user message, byte-equal to a text that carries a valid asker assertion (checked against log/askers/)
     or an owner `preview` signature (checked against log/approvers/);
   - the pinned model, fixed limits, thinking off, a structured output for the parse; no tools, no files, no betas.
-It refuses `owner_only` asks, serves at most one parse and two translations per signed text (a hash record on disk,
-pruned at ask_ttl), schema-checks the parse and signs it bound to the text's hash. The record is not backed up: when
-the proxy starts with none (first start, or after a restore), it refuses every text signed before that start, so a
-replay a fresh record could not see is refused all the same. Its only way out is desk-egress,
-to the provider's host.
+It refuses `owner_only` asks and serves at most one parse and two translations per signed ask, whatever its text: two
+people may ask the same question, and one person twice. The record on disk holds one hash per signed ask (served_name),
+pruned once its signature is too old to be taken; an ask the provider gave no answer to was not served, and may be asked
+again. It schema-checks the parse and signs it bound to the ask's hash and to who asked. The record is not backed up:
+when the proxy starts with none (first start, or after a restore), it refuses every ask signed before that start, so a
+replay a fresh record could not see is refused all the same. Its only way out is desk-egress, to the provider's host.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import ssl
 import sys
 import threading
@@ -49,6 +51,16 @@ SIG_KEYS = {"assertion": {"kind", "asker", "assertion", "cred_pub"}, "preview": 
             "peer": {"kind", "asker", "frame", "group", "root_pub"}}
 FRAME_KEYS = {"v", "type", "id", "re", "to", "at", "body", "cosig"}
 COSIG_LABEL = b"suslik-cosig-v1\x00"
+SERVED_LABEL = b"suslik-served-ask-v1\x00"
+
+
+def served_name(kind: str, *signed) -> str:
+    """One signed ask in the served record: a hash over what was signed, under its kind. Never over the signature's
+    bytes: one message can have a second valid signature, and the ask would be served twice.
+      assertion  the credential's hash, the gate's nonce, ts, the ask's hash
+      preview    the signing key, the envelope's id, the ask's hash
+      peer       the co-signed message's hash (cosig_input: the group, the frame's id, at, the body's hash, ...)"""
+    return P.hx(SERVED_LABEL + P.dcbor([kind, *signed]))
 
 
 def cosig_input(frame: dict, group: str, recipients: list[str]) -> bytes:
@@ -60,10 +72,10 @@ def cosig_input(frame: dict, group: str, recipients: list[str]) -> bytes:
     return COSIG_LABEL + P.dcbor(m)
 
 
-def check_peer_proof(st, sig: dict, ask: dict) -> str:
+def check_peer_proof(st, sig: dict, ask: dict) -> tuple[str, str]:
     """A peer's ask: the frame carries exactly this text, the asker is bound to a root in `askers` (asker.peer, not
     revoked), root_pub is that root, and the frame's co-signature verifies under it for our own pinned root.
-    Answers the ask hash, dhash(frame)."""
+    Answers (the ask's hash: dhash(frame), its name in the served record)."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     f = sig["frame"]
@@ -94,13 +106,16 @@ def check_peer_proof(st, sig: dict, ask: dict) -> str:
     if len(raw) != 32 or P.hx(raw) != root or len(cosig) != 64:
         raise Refused("cosig")
     try:
-        Ed25519PublicKey.from_public_bytes(raw).verify(cosig, cosig_input(f, sig["group"], [ours]))
+        signed = cosig_input(f, sig["group"], [ours])
+        Ed25519PublicKey.from_public_bytes(raw).verify(cosig, signed)
     except (InvalidSignature, ValueError) as e:
         raise Refused("cosig") from e
-    return P.dhash(f)
+    return P.dhash(f), served_name("peer", P.hx(signed))
 
 
-SINCE = "since.json"                       # when the served record began (state_dir); every other file is a hash
+SINCE = "since.json"                       # when the served record began (state_dir); every other file names a signed ask
+NO_ANSWER = (OSError, http.client.HTTPException)         # the provider was not reached, or took too long
+
 
 class Refused(Exception):
     def __init__(self, code: str):
@@ -129,6 +144,11 @@ def preamble(today: dt.date, ask: dict, owner_lang: str, target: str | None = No
     return "\n".join(lines)
 
 
+# each of an ask's three calls; together they end before desk-core stops waiting (core.llm_client): an answer that
+# comes later would count as served and reach nobody
+PROVIDER_TIMEOUT_S = 18
+
+
 class Provider:
     """The one HTTPS client: CONNECT through desk-egress, TLS to the provider's host, POST /v1/messages."""
 
@@ -140,18 +160,28 @@ class Provider:
         ctx = ssl.create_default_context()
         if self.egress:
             host, _, port = self.egress.rpartition(":")
-            conn = http.client.HTTPSConnection(host, int(port), timeout=60, context=ctx)
+            conn = http.client.HTTPSConnection(host, int(port), timeout=PROVIDER_TIMEOUT_S, context=ctx)
             auth = base64.b64encode(f"desk-llm-proxy:{self.egress_bearer}".encode()).decode()
             conn.set_tunnel(PROVIDER_HOST, 443, headers={"Proxy-Authorization": f"Basic {auth}"})
         else:
-            conn = http.client.HTTPSConnection(PROVIDER_HOST, 443, timeout=60, context=ctx)
+            conn = http.client.HTTPSConnection(PROVIDER_HOST, 443, timeout=PROVIDER_TIMEOUT_S, context=ctx)
         conn.request("POST", "/v1/messages", body=data, headers={
             "content-type": "application/json", "x-api-key": self.key, "anthropic-version": API_VERSION})
         r = conn.getresponse()
-        out = json.loads(r.read() or b"{}")
-        if r.status != 200:
+        raw = r.read()
+        if r.status != 200:                     # its limits, its faults, the credit or the key
+            H._log(f"desk-llm-proxy: the provider answered {r.status} {error_kind(raw)}")
             raise Refused("provider")
-        return out
+        return json.loads(raw or b"{}")
+
+
+def error_kind(raw: bytes) -> str:
+    """The provider's own fixed name for an error (authentication_error, rate_limit_error), never its message."""
+    try:
+        kind = json.loads(raw)["error"]["type"]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    return kind if isinstance(kind, str) and re.fullmatch(r"[a-z_]{1,40}", kind) else ""
 
 
 def request_body(system: str, user_text: str, schema: dict | None, max_tokens: int) -> dict:
@@ -190,9 +220,10 @@ class Proxy:
         except CH.ChainError as e:
             raise Refused("chains") from e
 
-    def check(self, req) -> tuple[dict, str, str, dict]:
-        """(the canonical ask, its hash, the owner's language, who asked), or Refused. Structural: unknown fields
-        refuse. Who asked is the proxy's own reading of the proof it verified, never the model's."""
+    def check(self, req) -> tuple[dict, str, str, str, dict]:
+        """(the canonical ask, its hash, its name in the served record, the owner's language, who asked), or Refused.
+        Structural: unknown fields refuse. Who asked is the proxy's own reading of the proof it verified, never the
+        model's."""
         if not isinstance(req, dict) or set(req) != REQUEST_KEYS:
             raise Refused("fields")
         ask, sig = req["text_obj"], req["signature"]
@@ -210,9 +241,9 @@ class Proxy:
         now = self.clock()
         who = {"asker": None, "cred_sha256": None}          # an owner's preview: nobody asked
         if sig["kind"] == "peer":
-            h = check_peer_proof(st, sig, ask)
+            h, name = check_peer_proof(st, sig, ask)
             who["asker"] = sig["asker"]
-            signed_at = sig["frame"]["at"]
+            signed_at = sig["frame"]["at"] * 60_000             # a frame's time is in whole minutes (§10)
         elif sig["kind"] == "assertion":
             v = F.fold(st)
             a = v.askers.get(sig["asker"])
@@ -226,6 +257,7 @@ class Proxy:
                 raise Refused("assertion") from e
             who = {"asker": sig["asker"], "cred_sha256": AS.cred_sha256(sig["cred_pub"])}
             signed_at = sig["assertion"]["ts"]
+            name = served_name("assertion", who["cred_sha256"], sig["assertion"]["gate_nonce"], signed_at, h)
         else:
             s = sig["signed"]
             try:
@@ -245,21 +277,22 @@ class Proxy:
                     st.positions["approvers"] or not P.verify_leaf(env, leaf, item.get("index"), item.get("path"),
                                                                    s.get("sig", ""), signer.pub):
                 raise Refused("signature")
-            if not now - self.ttl_ms <= env["ts"] <= now + 5 * 60_000:
-                raise Refused("old")
             signed_at = env["ts"]
+            name = served_name("preview", env["key"], env["id"], h)
+        if not now - self.ttl_ms <= signed_at <= now + AS.MAX_SKEW_MS:      # older than what the record still names
+            raise Refused("old")
         if signed_at < self.floor:          # signed before this record began: it may have been served already
             raise Refused("before_start")
         owner_lang = "en"
         for rec in st.records["release"]:
             if rec.op == "owner.name" and isinstance(rec.body.get("lang"), str):
                 owner_lang = rec.body["lang"]
-        return ask, h, owner_lang, who
+        return ask, h, name, owner_lang, who
 
-    # -- one parse and two translations per signed text, kept as hashes only
+    # -- one parse and two translations per signed ask, kept as hashes only
     def _floor(self) -> int:
         """When this record began: a start that finds no record (llm-proxy/ is not backed up, CIRCLES.md §4) begins
-        one now, and nothing signed before it is served, since a record kept before it might have held its hash."""
+        one now, and nothing signed before it is served, since a record kept before it might have named it."""
         p = os.path.join(self.state_dir, SINCE)
         try:
             with open(p, encoding="utf-8") as f:
@@ -272,18 +305,22 @@ class Proxy:
         CH.write_atomic(p, json.dumps({"at": at}).encode())
         return at
 
-    def _served(self, h: str) -> str:
-        return os.path.join(self.state_dir, f"{h}.json")
+    def _served(self, name: str) -> str:
+        return os.path.join(self.state_dir, f"{name}.json")
 
-    def claim(self, h: str) -> None:
+    def claim(self, name: str) -> None:
         with self.lock:
-            p = self._served(h)
+            p = self._served(name)
             if os.path.exists(p):
                 raise Refused("served")
             CH.write_atomic(p, json.dumps({"at": self.clock()}).encode())
 
+    def unclaim(self, name: str) -> None:
+        with self.lock:
+            os.unlink(self._served(name))
+
     def prune(self) -> None:
-        cut = self.clock() - self.ttl_ms
+        cut = self.clock() - self.ttl_ms - AS.MAX_SKEW_MS          # a signature may be that far ahead of this clock
         for n in os.listdir(self.state_dir):
             if n == SINCE:
                 continue
@@ -296,8 +333,8 @@ class Proxy:
                 continue
 
     def parse(self, req) -> dict:
-        ask, h, owner_lang, who = self.check(req)
-        self.claim(h)
+        ask, h, name, owner_lang, who = self.check(req)
+        self.claim(name)
         try:
             from zoneinfo import ZoneInfo
             z = ZoneInfo(ask["tz"])
@@ -310,15 +347,18 @@ class Proxy:
             out = json.loads(_text(self.provider(request_body(system, ask["text"], PS.json_schema(LANGS),
                                                               PARSE_MAX_TOKENS))))
             p = PS.check(out, len(ask["text"]), LANGS)
-        except (Refused, ValueError, PS.SchemaError, TypeError, AttributeError):
-            pass
+        except (Refused, *NO_ANSWER) as e:      # unreachable, too slow or busy: nothing was served. First, since a
+            self.unclaim(name)                  # certificate that does not verify is an OSError and a ValueError
+            raise Refused("provider") from e
+        except (ValueError, PS.SchemaError, TypeError, AttributeError):
+            pass                                # it answered, and not with a parse: that is this ask's one answer
         translations = []
         if ask["lang"] != owner_lang:
-            for name in ("translate_a", "translate_b"):
-                sysp = self.prompts[name] + "\n\n" + preamble(today, ask, owner_lang, target=owner_lang)
+            for which in ("translate_a", "translate_b"):
+                sysp = self.prompts[which] + "\n\n" + preamble(today, ask, owner_lang, target=owner_lang)
                 try:
                     t = _text(self.provider(request_body(sysp, ask["text"], None, TRANSLATE_MAX_TOKENS)))
-                except Refused:
+                except (Refused, ValueError, *NO_ANSWER):
                     t = ""
                 if t:
                     translations.append({"lang": owner_lang, "text": t[:4000]})
@@ -336,7 +376,7 @@ def router(proxy: Proxy) -> H.Router:
         try:
             return 200, proxy.parse(req["body"])
         except Refused as e:
-            raise H.HttpError(403 if e.code != "served" else 409, e.code) from e
+            raise H.HttpError({"served": 409, "provider": 503}.get(e.code, 403), e.code) from e
     r.add("POST", "/v1/parse", parse)
     return r
 
