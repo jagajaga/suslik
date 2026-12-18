@@ -294,7 +294,7 @@ FAST_SHARDS = 4
 # shard waits more than it computes (58 s of CPU in 139 s, 18 Dec), so 12 processes answer in about 90 s while one gate
 # holds 2 quick runners for its tests, not 8: three pull requests' gates fit in the 14 quick runners side by side
 GATE_SHARDS = 2
-GATE_PROCS = 6
+GATE_PROCS = 8                  # 20 cores of the box are the runners' (18 Dec): 16 processes for one gate's tests
 GATE_SPECS = [f"g{i}/{GATE_SHARDS}" for i in range(1, GATE_SHARDS + 1)]
 # the jobs the gate keeps when the change needs them, on the quick runners beside its unit shards: each about 2 minutes
 # on the box (18 Dec: compose 10 s, go 2.1, gateway 1.7, meetings 2.2 at the median, site 1.8, the setup-e2e harness
@@ -367,6 +367,7 @@ MUTANT_TARGETS = {
 }
 MUTANT_FILES = "tests/test_*mutant*.py"
 FAST_MUTANT_SECONDS = 180      # a mutant file longer than this (CI's weight) waits for the full tier
+SCOPE_MAX_FILES = 300          # a gate's change of more files runs every mutant of its mutant files
 UNKNOWN_MUTANT_SECONDS = 60
 
 
@@ -440,6 +441,7 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     jobs = [f"job:{k}" for k, v in sorted(p.items()) if v is True and k not in FAST_KEEP]
     jobs += [f"image:{i['name']}" for i in p.get("images", [])]
     out["deferred"] = " ".join(jobs)
+    out["scope"] = ""
     if not p["shards"]:
         return out                                          # no Python test reads what changed
     tests = None if changed is None else fast_tests(changed, root)
@@ -462,6 +464,9 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     out["deferred"] = " ".join(jobs + sorted(set(left) - set(mutants)))
     seconds = sum(_weights(root or ROOT).get(t, UNKNOWN_MUTANT_SECONDS) for t in mutants)
     m = min(FAST_SHARDS, max(len(mutants) and 1, -(-int(seconds) // FAST_MUTANT_SECONDS)))
+    # the changed files, for the mutant files that run only the mutants a change can reach (tests/mutant_scope.py);
+    # too many, and every mutant runs
+    out["scope"] = " ".join(sorted(changed)) if len(changed) <= SCOPE_MAX_FILES else ""
     return {**out, "shards": GATE_SPECS + [f"m{i}/{m}" for i in range(1, m + 1)], "pytests": " ".join(mutants)}
 
 
@@ -590,7 +595,7 @@ def main(argv: list[str]) -> int:
     if a.tested:
         p = tested(p)
     for key, value in p.items():
-        print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests', 'deferred') else str(value).lower()}")
+        print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests', 'deferred', 'scope') else str(value).lower()}")
     if a.summary:
         with open(a.summary, "a", encoding="utf-8") as f:
             f.write("### What this run checks\n\n")
