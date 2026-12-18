@@ -40,7 +40,8 @@ GROUP = ("test-${{ github.ref }}${{ (github.event_name == 'schedule' || inputs.n
 # test.yml's short jobs, a minute or two each, on runners of their own (a plan or a verdict never waits behind the
 # pool's long jobs); nothing else runs there
 QUICK = ["self-hosted", "suslik-quick"]
-QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict", "shards-once", "nightly-experimental")}
+QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict", "shards-once", "nightly-experimental",
+                                                    "nightly-alarm")}
 # the unit tests: the gate's shards ("g", and "m" with pytests set) and a docs change's chosen files (pytests set, at
 # most four shards) on the quick runners, all eight shards on the pool (tests/test_ci_changes.py pins that a fast plan
 # without pytests and without "g" shards is the whole suite), but a shard that passed already for this tree, which only
@@ -121,7 +122,10 @@ def test_permissions_are_read_only_unless_a_job_says_why(name):
                                     # and cancels the runs of the heads before it (actions: write)
                                     "changes": {"pull-requests", "actions"},
                                     # main's nightly run starts experimental's (GitHub schedules run on main only)
-                                    "nightly-experimental": {"actions"}},
+                                    "nightly-experimental": {"actions"},
+                                    # a red nightly run: its issue, the revert's branch and pull request, the failed
+                                    # jobs' logs and the revert's gate run (scripts/ci-nightly.py)
+                                    "nightly-alarm": {"contents", "issues", "pull-requests", "actions"}},
                        # the experimental channel (docs/CHANNELS.md): the scratch merge branch, the tests on it and an
                        # issue when main conflicts; the fast forward of experimental; images.yml's build (its images by
                        # digest); the pre-release exp-N
@@ -363,7 +367,11 @@ def test_experimental_follows_main_only_through_a_green_merge_and_publishes_only
 def test_the_install_test_is_quick_on_pull_requests_and_full_nightly_and_on_tags():
     wf = _load("install.yml")
     # pull requests and main reach it through test.yml (test_one_verdict_...)
-    assert set(wf["on"]) == {"workflow_call", "push", "schedule", "workflow_dispatch"}
+    # nightly: from each branch's nightly run (test.yml), so that its verdict and alarm cover it; no cron of its own
+    assert set(wf["on"]) == {"workflow_call", "push", "workflow_dispatch"}
+    install = _load("test.yml")["jobs"]["install"]
+    assert install["if"] == "needs.changes.outputs.install == 'true'"
+    assert install["with"] == {"full": "${{ github.event_name == 'schedule' || inputs.nightly == true }}"}
     assert wf["on"]["push"]["tags"] == ["v*"]
     full = wf["jobs"]["e2e"]["env"]["FULL"]
     assert "github.event_name == 'schedule'" in full and "startsWith(github.ref, 'refs/tags/v')" in full
@@ -580,7 +588,7 @@ def test_one_verdict_waits_for_every_job_of_a_pull_request():
     # (file-times: the nightly run's unit test times, kept for the shard weights; shards-once: where a shard runs, and
     # the unit job, which the verdict waits for, runs whatever becomes of it. They judge nothing)
     assert set(verdict["needs"]) == set(jobs) - {"verdict", "pins-moved", "upstream", "file-times", "shards-once",
-                                                 "nightly-experimental"}
+                                                 "nightly-experimental", "nightly-alarm"}
     # the upstream build: only after a green verdict of main's nightly full run (a push runs only the gate, owner 18 Dec
     # 2026), one at a time, never for a pull request
     up = jobs["upstream"]
@@ -1637,13 +1645,13 @@ def test_every_push_runs_the_gate_and_a_merge_waits_for_its_verdict():
 
     # labels: the event's; now: the pull request's when the step asks (None: the API fails); added: when full-ci was
     # last put on; the push at 12:00:00
-    def tier_of(event, action="", labels=(), now=(), added=""):
+    def tier_of(event, action="", labels=(), now=(), added="", base="", nightly=""):
         if (STUB / "calls").exists():
             (STUB / "calls").unlink()
         env = {**os.environ, "GITHUB_EVENT_NAME": event, "ACTION": action, "PR": "1",
                "HAS_FULL": "true" if "full-ci" in labels else "false", "PUSHED_AT": "2026-12-14T12:00:00Z",
                "STUB_LABELS": " ".join(now or ()), "STUB_FAIL": "1" if now is None else "", "STUB_ADDED": added,
-               "HEAD_REF": "topic", "HEAD_SHA": "new",
+               "HEAD_REF": "topic", "HEAD_SHA": "new", "DISPATCH_BASE": base, "NIGHTLY": nightly,
                "GITHUB_OUTPUT": os.devnull, "GITHUB_STEP_SUMMARY": os.devnull, "GITHUB_REPOSITORY": "o/r",
                "PATH": f"{STUB}:{os.environ['PATH']}"}
         out = subprocess.run(["bash", "-c", tier["run"]], env=env, capture_output=True, text=True, check=True).stdout
@@ -1672,6 +1680,14 @@ def test_every_push_runs_the_gate_and_a_merge_waits_for_its_verdict():
     assert tier_of("push") == fast                                  # main and experimental: the gate; the rest nightly
     for event in ("schedule", "workflow_dispatch"):
         assert tier_of(event) == full, event
+    assert tier_of("workflow_dispatch", nightly="false") == full                   # a manual run
+    assert tier_of("workflow_dispatch", base="", nightly="true") == full           # experimental's nightly run
+    assert tier_of("workflow_dispatch", base="abc", nightly="true") == full        # a nightly run is never the gate
+    # a run planned like a pull request, started for a commit a workflow's token pushed (dependabot-licences.yml, the
+    # nightly revert): that pull request's gate, whose "CI verdict" its merge needs
+    assert tier_of("workflow_dispatch", base="abc", nightly="false") == fast
+    assert tier_of("workflow_dispatch", base="abc") == fast
+    assert tier["env"]["DISPATCH_BASE"] == "${{ inputs.base }}" and tier["env"]["NIGHTLY"] == "${{ inputs.nightly }}"
     # a push cancels the runs of the heads before it, in both tiers' groups, and nothing else
     tier_of("pull_request", "synchronize")
     calls = (STUB / "calls").read_text().splitlines()
@@ -1802,3 +1818,28 @@ def test_a_full_tier_waits_for_the_same_heads_shards_and_then_judges_each_itself
     assert unit["if"] == GUARD + " && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.shards != '[]'"
     assert unit["strategy"]["matrix"]["shard"] == "${{ fromJSON(needs.changes.outputs.shards) }}"
     assert not any("shards-once" in str(s) for s in unit["steps"])
+
+
+# A red nightly run (owner, 18 Dec 2026): an alarm, a revert, and a hold on the branch until it is green
+# (scripts/ci-nightly.py; tests/test_ci_nightly.py tests the script itself).
+def test_a_red_nightly_run_raises_the_alarm_and_the_gate_holds_its_branch():
+    jobs = _load("test.yml")["jobs"]
+    alarm = jobs["nightly-alarm"]
+    assert alarm["needs"] == "verdict"
+    # every nightly run, red, cancelled or green, of either branch; never a pull request's or a push's
+    assert alarm["if"] == GUARD + " && always() && (github.event_name == 'schedule' || inputs.nightly)"
+    step = alarm["steps"][-1]
+    assert step["env"]["VERDICT"] == "${{ needs.verdict.result }}" and step["env"]["BRANCH"] == "${{ github.ref_name }}"
+    assert 'if [ "$VERDICT" = success ]; then' in step["run"]
+    assert 'ci-nightly.py green --branch "$BRANCH"' in step["run"]
+    assert 'ci-nightly.py red --branch "$BRANCH" --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA"' in step["run"]
+    assert alarm["steps"][0]["with"] == {"persist-credentials": False, "fetch-depth": 0}
+    # the hold: the gate's verdict of a pull request (or of a run planned like one) fails while its base is red
+    verdict = jobs["verdict"]
+    assert verdict["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    hold = next(s for s in verdict["steps"] if "ci-nightly.py hold" in s.get("run", ""))
+    when = "needs.changes.outputs.tier == 'fast' && (github.event_name == 'pull_request' || inputs.base != '')"
+    assert hold["if"] == when and verdict["steps"][1]["if"] == when and verdict["steps"][1]["uses"].startswith("actions/checkout@")
+    assert hold["run"] == 'python3 scripts/ci-nightly.py hold --pr "$PR" --head "$HEAD"'
+    assert hold["env"]["PR"] == "${{ github.event.pull_request.number }}" and hold["env"]["HEAD"] == "${{ github.ref_name }}"
+    assert verdict["steps"].index(hold) > 0                     # after "every job that ran passed"
