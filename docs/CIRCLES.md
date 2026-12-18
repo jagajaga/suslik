@@ -1178,7 +1178,9 @@ The recovery-code screen warns about all this when the code is first shown.
   the policies and widenings, circle membership (ids only), confirmed trip records (ids and hashes), statements and
   quotable marks (as salted hashes, with contours and receivers), the owner's display name, and the phase-3
   `auto_switch`. Senders take wording and budgets from here only. Accepted meeting slots and the home time zone are
-  not here: they are salted records in `log/content/` that only the day signer reads;
+  not here: they are salted records in `log/content/` that only the day signer reads. The senders never learn the
+  zone's name, but today they can work out his UTC offset: each day manifest's `not_after` is his next midnight.
+  Before the main channel, `not_after` moves to a coarse bound that does not reveal the offset;
 - `log/changes/` holds everything else, names included.
 
 Each record carries the previous record's hash, a `base_version` for the object it changes, and the owner's signature
