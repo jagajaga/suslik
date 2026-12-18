@@ -1137,7 +1137,7 @@ export async function botNotify ({ inbox, bridge = null, deliver, log = () => {}
   return { id: item.id, created, chatId: chat?.id ?? null, sessionKey: chat?.session_key ?? null };
 }
 
-export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, log = () => {} }) {
+export function buildBotServer ({ inbox, token, deliver, connectors = null, bridge = null, cards = null, widgets = null, newThread = null, macTools = null, macToolsToken = '', memoryGate = null, ownerZone = null, log = () => {} }) {
   const app = Fastify({ logger: false, bodyLimit: 64 * 1024 });
   app.addHook('onRequest', async (req, reply) => {
     const h = req.headers.authorization || '';
@@ -1154,6 +1154,12 @@ export function buildBotServer ({ inbox, token, deliver, connectors = null, brid
     if (err.statusCode === 413) return reply.code(413).send({ error: 'Too large' });
     log(`bot notify: ${err.message}`);
     return reply.code(500).send({ error: 'internal error' });
+  });
+  // The owner's current time zone, read only (the bot's jobs that run at his local hour gate on it): the same answer as
+  // the apps' GET /api/v1/settings/time-zone. Setting it is his, in Settings ▸ Time zone; there is no bot route for it.
+  app.get('/internal/time-zone', async () => {
+    if (!ownerZone) throw new BridgeError(501, 'The time zone is not available here');
+    return ownerZone.json();
   });
   // The owner's notifications (the bot is his). Bigger body than the rest: a 20 000-character body and a full card.
   app.post('/internal/notify', { bodyLimit: 256 * 1024 }, async (req) => botNotify({ inbox, bridge, deliver, log }, 1, req.body));
