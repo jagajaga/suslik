@@ -738,8 +738,12 @@ def test_a_gate_shard_s_processes_split_its_files_exactly_and_keep_the_graph_in_
         got = par.parts(spec, cc.GATE_PROCS)
         flat = [f for p in got for f in p]
         assert len(got) <= cc.GATE_PROCS and all(got) and len(flat) == len(set(flat))
-        assert sorted(flat) == sorted(_kept(monkeypatch, spec, conftest._test_files("g")))      # the shard, exactly
-        reads = {f for f in flat if par.READS_GRAPH.search(open(os.path.join(ROOT, f), encoding="utf-8").read())}
+        whole = [f for f in flat if "::" not in f]
+        split = {f.split("::")[0] for f in flat if "::" in f}
+        assert not split & set(whole) and all(sorted(n.split("::")[1] for n in flat if n.startswith(f + "::"))
+                                              == sorted(par.tests_of(f)) for f in split)    # a split file: all its tests
+        assert sorted(whole + list(split)) == sorted(_kept(monkeypatch, spec, conftest._test_files("g")))  # the shard, exactly
+        reads = {f for f in whole if par.READS_GRAPH.search(open(os.path.join(ROOT, f), encoding="utf-8").read())}
         assert reads <= set(got[0]), spec
         readers |= reads
     assert {"tests/test_people_graph.py", "tests/test_graph_text_index.py"} <= readers
@@ -751,6 +755,19 @@ def test_a_gate_shard_s_processes_split_its_files_exactly_and_keep_the_graph_in_
     monkeypatch.setenv("SHARD_WEIGHTS", str(zero))
     got = [len(p) for p in par.parts(cc.GATE_SPECS[0], cc.GATE_PROCS)]
     assert len(got) == cc.GATE_PROCS and max(got) <= -(-sum(got) // len(got)) + len(conftest._test_files("g")) // 20, got
+    # a long file is dealt by its tests, so it does not set the shard's time alone; one whose tests cannot all be
+    # named so (imported, or a module-scoped fixture) stays whole
+    spec = cc.GATE_SPECS[0]
+    long = next(f for f in _kept(monkeypatch, spec, conftest._test_files("g")) if len(par.tests_of(f)) >= cc.GATE_PROCS
+                and not par.READS_GRAPH.search(open(os.path.join(ROOT, f), encoding="utf-8").read()))
+    zero.write_text(json.dumps({long: 1000.0}))
+    got = par.parts(spec, cc.GATE_PROCS)
+    assert all(any(n.startswith(long + "::") for n in p) for p in got) and long not in [n for p in got for n in p]
+    mod = tmp_path / "m.py"
+    mod.write_text("import pytest\n@pytest.fixture(scope='module')\ndef s(): pass\ndef test_a(s): pass\ndef test_b(s): pass\n")
+    assert par.tests_of(str(mod)) == [] and par.tests_of("tests/test_ci_weights.py")
+    mod.write_text("from x import test_a\ndef test_b(): pass\n")
+    assert par.tests_of(str(mod)) == []
 
 
 def test_a_failing_part_fails_the_gate_shard_and_every_part_is_printed(monkeypatch, tmp_path, capsys):
