@@ -125,6 +125,25 @@ class _T:
         return self("list_sep").join(out)
 
 
+@functools.lru_cache(maxsize=1)
+def _territories() -> dict:
+    """CLDR's territory names per language (territories.json, written by make_territories.py)."""
+    with open(os.path.join(HERE, "territories.json"), encoding="utf-8") as f:
+        return json.load(f)["names"]
+
+
+def place_name(lang: str, place) -> str:
+    """The name a day row's `place` ({"country": ISO 3166-1 alpha-2}) goes by in `lang`. A place without a name there
+    raises: no draft, and never an empty bracket."""
+    if not isinstance(place, dict) or set(place) != {"country"} or not isinstance(place["country"], str) \
+            or not re.fullmatch(r"[A-Z]{2}", place["country"]):
+        raise RenderError("a place is a country")
+    name = _territories().get(lang, {}).get(place["country"])
+    if not isinstance(name, str) or not name.strip():
+        raise RenderError("the place has no name in this language")
+    return name
+
+
 def _date(s) -> dt.date:
     if not isinstance(s, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         raise RenderError("not a date")
