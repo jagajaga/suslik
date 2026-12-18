@@ -618,3 +618,318 @@ def test_a_damaged_master_key_or_escrow_does_not_stop_the_keyring(escrowed, caps
     krserver.ensure_escrow(escrowed.keyring())
     said = capsys.readouterr()
     assert escrowed.escrow() == was and "master key is damaged" in said.out + said.err
+
+
+def _sealed_status(path, store: dict, updated: float) -> None:
+    """contour-seal's status.json as it writes it: the generations its envelopes use, and when."""
+    gens: dict = {}
+    for env in store.values():
+        for c, g in json.loads(env)["layers"]:
+            gens.setdefault(c, set()).add(g)
+    path.write_text(json.dumps({"updated": int(updated), "generations": {c: sorted(g) for c, g in gens.items()}}))
+
+
+def _rotate_code(kit, owner, seed, blob):
+    new_key = P.new_key()
+    signed = kit.signed([("approvers", "recovery.rotate", "recovery", {
+        "new": {"key": P.key_id(P.pub_of(new_key)), "pub": P.pub_of(new_key)},
+        "recovery_pub": P.xwing_pub(seed), "blob_sha256": P.hx(blob)})], key=owner.recovery)
+    s, out = kit.call("POST", "/v1/approvers/recovery/rotate", {**signed, "blob": P.b64u(blob)})
+    assert s == 200, out
+
+
+def test_a_new_recovery_code_relocks_every_key_so_an_old_backup_and_code_open_nothing_current(tmp_path, monkeypatch, capsys):
+    """The owner changes the recovery code. Once that counts, the keyring re-locks every stored key: a new master key,
+    a new generation of every contour's key, the sealed store re-wrapped (contour-seal's pass, new data keys too), and
+    the old generations retired once the store no longer uses them. An old backup with the old code then opens nothing
+    the store holds now, a backup of now opens everything with the new code, and nothing changed hands meanwhile."""
+    import io
+
+    import chains as CH
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from frontdesk_core_kit import Kit
+    from krstore import SEAL_LABEL, fingerprint, recovery_rp
+
+    kit = Kit(tmp_path / "desk")
+    cdir, owner = kit.desk.dir, kit.owner
+    code0, seed0, blob0 = _code_and_blob()
+    owner.genesis["recovery_pub"] = P.xwing_pub(seed0)
+    owner.genesis["hmac"] = ""
+    owner.genesis["hmac"] = P.genesis_mac(owner.secret, owner.genesis)
+    CH.write_atomic(os.path.join(cdir, "anchor", "genesis.cbor"), P.dcbor(owner.genesis))
+    CH.write_atomic(os.path.join(cdir, "anchor", "recovery-blob.cbor"), blob0)
+    kdir, status = tmp_path / "kr", tmp_path / "status.json"
+    monkeypatch.setenv("KEYRING_DIR", str(kdir))
+    monkeypatch.setenv("CIRCLES_DIR", cdir)
+    monkeypatch.setenv("KEYRING_SEALED_STATUS", str(status))
+    now = lambda: kit.clock() / 1000  # noqa: E731
+    kr = Keyring(str(kdir), defs_path=defs(tmp_path), clock=now)
+    kr.init_master()
+    kr.genesis = True
+    for c in (H, M):
+        _grant(owner, "component:contour-seal", c, unwrap=False)
+        _grant(owner, "component:desk-export", c, unwrap=True)
+    kr.replace_chain_grants(krchain.chain_grants(owner.state()))
+
+    # the sealed store: two contours, H in its second generation (the first retired), an item under both
+    store = {"edge:h1": kr.seal("component:contour-seal", "edge:h1", [H], b"h1")}
+    assert kr.rotate(H) == 2
+    store["edge:h1"] = kr.rewrap("component:contour-seal", "edge:h1", store["edge:h1"])
+    kr.retire(H, 1)
+    store["edge:h2"] = kr.seal("component:contour-seal", "edge:h2", [H], CANARY)
+    store["edge:m1"] = kr.seal("component:contour-seal", "edge:m1", [M], b"m1")
+    store["edge:hm"] = kr.seal("component:contour-seal", "edge:hm", [H, M], b"hm")
+    plain = {"edge:h1": b"h1", "edge:h2": CANARY, "edge:m1": b"m1", "edge:hm": b"hm"}
+    krserver.ensure_escrow(kr, owner.state())
+    m0, esc0 = kr.master(), (kdir / "escrow.json").read_bytes()
+    assert kr.relocked_for() == recovery_rp(P.xwing_pub(seed0))
+    other = Keyring(str(tmp_path / "other"))
+    other.init_master()
+    other_esc = other.escrow(P.xwing_pub(seed0))
+    (kdir / "escrow.other.json").write_bytes(other_esc)                  # another keyring's, kept: not this one's to drop
+    old_store = dict(store)
+    old_backup = tmp_path / "old-backup"
+    old_backup.mkdir()
+    for n in ("keyring.db", "escrow.json"):
+        shutil.copy(kdir / n, old_backup / n)
+
+    code1, seed1, blob1 = _code_and_blob()
+    _rotate_code(kit, owner, seed1, blob1)
+    krserver.ensure_escrow(kr, owner.state())                             # pending a day: nothing changes
+    assert kr.master() == m0 and (kdir / "escrow.json").read_bytes() == esc0
+    kit.clock.t += CH.RECOVERY_DELAY_MS + 1
+    krserver.ensure_escrow(kr, owner.state())
+    assert "re-locked every stored key" in capsys.readouterr().err
+    m1 = kr.master()
+    assert m1 != m0 and (kdir / "master.key").read_bytes() == m1 and not (kdir / "master.key.next").exists()
+    assert oct(os.stat(kdir / "master.key").st_mode & 0o777) == "0o600"
+    assert {k["contour"]: k["gen"] for k in kr.keys() if k["current"]} == {H: 3, M: 2}
+    esc1 = json.loads((kdir / "escrow.json").read_bytes())
+    assert (esc1["fp"], esc1["rp"]) == (fingerprint(m1), recovery_rp(P.xwing_pub(seed1)))
+    assert sorted(p.read_bytes() for p in kdir.glob("escrow.*.json")) == [other_esc]
+    assert kr.pending_rotation_from() is None and kr.relocked_for() == esc1["rp"]
+    kr.check_master(every=True)
+    for ref, env in store.items():                                       # the store still opens before its re-wrap
+        assert kr.open("component:desk-export", ref, env) == plain[ref]
+
+    # contour-seal has not passed since: its status is older than the re-lock, so nothing is retired
+    _sealed_status(status, {}, now() - 1)                                 # whatever it lists
+    krserver.ensure_escrow(kr, owner.state())
+    assert not [k for k in kr.keys() if k["retired"] and (k["contour"], k["gen"]) != (H, 1)]
+    # its pass re-wraps the whole store to the new generations, and its status lets the keyring retire the old ones
+    store = {ref: kr.rewrap("component:contour-seal", ref, env) for ref, env in store.items()}
+    kit.clock.t += 1000
+    _sealed_status(status, store, now())
+    krserver.ensure_escrow(kr, owner.state())
+    assert "retired 2 key generations" in capsys.readouterr().err
+    assert sorted((k["contour"], k["gen"]) for k in kr.keys() if not k["retired"]) == [(H, 3), (M, 2)]
+    store["edge:after"] = kr.seal("component:contour-seal", "edge:after", [H, M], b"after")
+    plain["edge:after"] = b"after"
+    for ref, env in store.items():
+        assert kr.open("component:desk-export", ref, env) == plain[ref]
+    now_backup = tmp_path / "now-backup"
+    now_backup.mkdir()
+    for n in ("keyring.db", "escrow.json"):
+        shutil.copy(kdir / n, now_backup / n)
+
+    # the old backup, restored with the old code, opens nothing the store holds now
+    k_old = Keyring(str(tmp_path / "old-restored"), defs_path=kr.defs_path)
+    shutil.copy(old_backup / "keyring.db", tmp_path / "old-restored" / "keyring.db")
+    k_old.restore(esc0, seed0)
+    for c in (H, M):
+        k_old.set_grant("component:desk-export", c, True)
+    for ref, env in store.items():
+        with pytest.raises(KeyringError):
+            k_old.open("component:desk-export", ref, env)
+        if ref in old_store:                                              # ...not even through its old envelope's data key
+            assert k_old.open("component:desk-export", ref, old_store[ref]) == plain[ref]
+            new = Envelope.load(env)
+            with pytest.raises(InvalidTag):
+                AESGCM(k_old._dek(Envelope.load(old_store[ref]))).decrypt(new.nonce, new.ct, SEAL_LABEL + new.header())
+    # the old code opens neither escrow of now, beside keyring.db of now
+    for esc in (esc0, (now_backup / "escrow.json").read_bytes()):
+        d = tmp_path / f"try{os.urandom(3).hex()}"
+        d.mkdir()
+        shutil.copy(now_backup / "keyring.db", d / "keyring.db")
+        with pytest.raises(KeyringError) as e:
+            Keyring(str(d), defs_path=kr.defs_path).restore(esc, seed0)
+        assert e.value.status == 422
+
+    # the backup of now, with the new code (typed, as the owner would), opens everything; the old code is refused
+    restored = tmp_path / "now-restored"
+    restored.mkdir()
+    for n in ("keyring.db", "escrow.json"):
+        shutil.copy(now_backup / n, restored / n)
+    monkeypatch.setenv("KEYRING_DIR", str(restored))
+    monkeypatch.setattr("sys.stdin", io.StringIO(code0 + "\n"))
+    assert krcli.main(["restore"]) == 1
+    capsys.readouterr()
+    monkeypatch.setattr("sys.stdin", io.StringIO(code1 + "\n"))
+    assert krcli.main(["restore"]) == 0, capsys.readouterr().err
+    k_new = Keyring(str(restored), defs_path=kr.defs_path)
+    for c in (H, M):
+        k_new.set_grant("component:desk-export", c, True)
+    assert k_new.master() == m1
+    for ref, env in store.items():
+        assert k_new.open("component:desk-export", ref, env) == plain[ref]
+
+
+def test_a_cancelled_change_of_the_recovery_code_relocks_nothing(tmp_path, monkeypatch):
+    """A recovery.rotate cancelled before it counts changes neither the master key nor any key."""
+    import chains as CH
+    from frontdesk_core_kit import Kit
+
+    kit = Kit(tmp_path / "desk")
+    cdir, owner = kit.desk.dir, kit.owner
+    kdir = tmp_path / "kr"
+    monkeypatch.setenv("KEYRING_DIR", str(kdir))
+    monkeypatch.setenv("CIRCLES_DIR", cdir)
+    kr = Keyring(str(kdir), defs_path=defs(tmp_path), clock=lambda: kit.clock() / 1000)
+    kr.init_master()
+    kr.genesis = True
+    _grant(owner, "component:contour-seal", H, unwrap=False)
+    _grant(owner, "component:desk-export", H, unwrap=True)
+    kr.replace_chain_grants(krchain.chain_grants(owner.state()))
+    env = kr.seal("component:contour-seal", "edge:c1", [H], CANARY)
+    krserver.ensure_escrow(kr, owner.state())
+    m0, esc0 = kr.master(), (kdir / "escrow.json").read_bytes()
+    keks0 = kr.db.execute("SELECT contour, gen, sealed FROM kek ORDER BY contour, gen").fetchall()
+    _, seed1, blob1 = _code_and_blob()
+    _rotate_code(kit, owner, seed1, blob1)
+    seq = owner.state().pending_rotations[-1]["seq"]
+    cancel = kit.signed([("approvers", "recovery.cancel", "recovery", {"seq": seq})], key=owner.phone)
+    s, out = kit.call("POST", "/v1/approvers/recovery/cancel", cancel)
+    assert s == 200, out
+    kit.clock.t += CH.RECOVERY_DELAY_MS + 1
+    krserver.ensure_escrow(kr, owner.state())
+    assert kr.master() == m0 and (kdir / "escrow.json").read_bytes() == esc0
+    assert kr.db.execute("SELECT contour, gen, sealed FROM kek ORDER BY contour, gen").fetchall() == keks0
+    assert kr.open("component:desk-export", "edge:c1", env) == CANARY
+
+
+def test_krcli_escrow_relocks_after_the_recovery_code_changed(escrowed, capsys):
+    """`krcli escrow` by hand after the recovery code changed re-locks too, and says what is left to do."""
+    k = escrowed.keyring()
+    k.init_master()
+    k.set_grant("component:contour-seal", H, False)
+    k.set_grant("component:desk-export", H, True)
+    env = k.seal("component:contour-seal", "edge:cli", [H], CANARY)
+    krserver.ensure_escrow(k)
+    m0 = k.master()
+    seed1 = os.urandom(32)
+    escrowed.pub = P.xwing_pub(seed1)
+    assert krcli.main(["escrow"]) == 0
+    assert "run contour-seal" in capsys.readouterr().err
+    again = escrowed.keyring()
+    assert again.master() != m0 and escrowed.recovers(seed1) == again.master()
+    assert [k["gen"] for k in again.keys() if k["current"]] == [2] and escrowed.kept() == []
+    assert again.open("component:desk-export", "edge:cli", env) == CANARY
+
+
+_RELOCK_STEP = """
+import os, sys
+sys.path.insert(0, {src!r})
+import krcli
+from krstore import Keyring
+pub, step = open({pub!r}).read(), {step!r}
+kr = Keyring({kdir!r}, defs_path={defs!r})
+
+
+def after(name, fn, also=None):
+    def run(*a, **kw):
+        if also:
+            also(*a, **kw)
+        out = fn(*a, **kw)
+        if step == name:
+            os._exit(137)
+        return out
+    return run
+
+
+def torn(*a):
+    kr.db.execute("BEGIN IMMEDIATE")
+    kr.db.execute("UPDATE kek SET sealed = randomblob(60) WHERE rowid = (SELECT min(rowid) FROM kek)")
+    os._exit(137)
+
+
+kr._stage_next_master = after("next staged", kr._stage_next_master)
+krcli.keep_copy = after("escrow kept", krcli.keep_copy)
+kr._relock_db = torn if step == "inside the transaction" else after("committed", kr._relock_db)
+krcli.write_escrow = after("escrowed", krcli.write_escrow,
+                           also=lambda *a, **kw: step == "master in place" and os._exit(137))
+krcli.keep_escrow(kr, pub)
+"""
+
+
+@pytest.mark.parametrize("step", ["next staged", "escrow kept", "inside the transaction", "committed",
+                                  "master in place", "escrowed"])
+def test_a_relock_killed_at_any_step_leaves_the_old_keys_or_the_new_whole(tmp_path, monkeypatch, step):
+    """The process dies (os._exit) at each step of a re-lock. After a start, every backup that could have been taken
+    meanwhile opens with an escrow it holds, the keyring holds either the old keys or the new ones (never a mix), the
+    next tick finishes the job, and no escrow of the old master key is left."""
+    import subprocess
+    import sys
+
+    from krstore import fingerprint, recovery_rp
+    kdir, dpath = tmp_path / "kr", defs(tmp_path)
+    seed0, seed1 = os.urandom(32), os.urandom(32)
+    pub = [P.xwing_pub(seed0)]
+    monkeypatch.setenv("KEYRING_DIR", str(kdir))
+    monkeypatch.setattr(krcli, "recovery_public", lambda kr, state=None: pub[0])
+    kr = Keyring(str(kdir), defs_path=dpath)
+    kr.init_master()
+    for c in (H, M):
+        kr.set_grant("component:contour-seal", c, False)
+        kr.set_grant("component:desk-export", c, True)
+    envs = {"edge:h": kr.seal("component:contour-seal", "edge:h", [H], CANARY),
+            "edge:m": kr.seal("component:contour-seal", "edge:m", [M], b"m")}
+    plain = {"edge:h": CANARY, "edge:m": b"m"}
+    krserver.ensure_escrow(kr)
+    m0 = kr.master()
+    pub[0] = P.xwing_pub(seed1)
+    (tmp_path / "pub").write_text(pub[0])
+    code = _RELOCK_STEP.format(src=str(pathlib.Path(krcli.__file__).resolve().parent), pub=str(tmp_path / "pub"),
+                               kdir=str(kdir), defs=dpath, step=step)
+    r = subprocess.run([sys.executable, "-c", code], check=False,
+                       env={**os.environ, "KEYRING_DIR": str(kdir), "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
+    assert r.returncode == 137
+
+    def opens_from_backup():
+        """A backup taken now (keyring.db and every escrow, never master.key) restores with one of the two codes."""
+        for seed in (seed0, seed1):
+            for esc in [kdir / "escrow.json", *kdir.glob("escrow.*.json")]:
+                d = tmp_path / f"b{os.urandom(3).hex()}"
+                d.mkdir()
+                shutil.copy(kdir / "keyring.db", d / "keyring.db")
+                try:
+                    k = Keyring(str(d), defs_path=dpath)
+                    k.restore(esc.read_bytes(), seed)
+                except KeyringError:
+                    continue
+                return k.master()
+        return None
+    before_start = opens_from_backup()
+    restarted = Keyring(str(kdir), defs_path=dpath)                      # the next start finishes or drops it
+    assert not (kdir / "master.key.next").exists()
+    restarted.check_master(every=True)
+    assert before_start == restarted.master()                            # the backup of that moment opened its keys
+    if step in ("next staged", "escrow kept", "inside the transaction"):
+        assert restarted.master() == m0
+        assert restarted.relocked_for() == recovery_rp(P.xwing_pub(seed0))
+        assert list(kdir.glob("escrow.*.json")) == []                    # the escrow made for the dropped key went too
+    else:
+        assert restarted.master() != m0
+    for ref, env in envs.items():
+        assert restarted.open("component:desk-export", ref, env) == plain[ref]
+    krserver.ensure_escrow(restarted)
+    final = restarted.master()
+    assert final != m0 and restarted.pending_rotation_from() is None
+    assert restarted.relocked_for() == recovery_rp(pub[0])
+    assert [k["gen"] for k in restarted.keys() if k["current"]] == [2, 2]
+    assert list(kdir.glob("escrow.*.json")) == []
+    d = json.loads((kdir / "escrow.json").read_bytes())
+    assert (d["fp"], d["rp"]) == (fingerprint(final), recovery_rp(pub[0]))
+    assert opens_from_backup() == final
+    for ref, env in envs.items():
+        assert restarted.open("component:desk-export", ref, env) == plain[ref]

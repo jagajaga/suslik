@@ -10,7 +10,8 @@ need no signature; what they may do is still narrow:
                                             one too, so nothing of the contour ever opens again (also the way out
                                             for a key that is damaged and in no backup)
     escrow                                  (re)write escrow.json: the master key sealed to the newest effective
-                                            recovery public key of the approvers chain
+                                            recovery public key of the approvers chain; after the recovery code
+                                            changed, first re-lock every stored key (keep_escrow)
     restore                                 take the master key back from escrow.json into a restored keyring: the
                                             owner types his recovery code (stdin; never an argument, so never in a
                                             shell history), the first one or the one that replaced it, which with
@@ -32,7 +33,7 @@ import secrets
 import sys
 
 import krchain
-from krstore import Keyring, KeyringError, fingerprint
+from krstore import Keyring, KeyringError, drop_escrows, fingerprint, recovery_rp
 
 
 def circles_dir() -> str:
@@ -59,7 +60,7 @@ def recovery_public(kr: Keyring, state=None) -> str | None:
                 state = krchain.verified_state(circles_dir())
             except krchain.ChainUnavailable:
                 return None
-        return krchain.recovery_pub(state)
+        return krchain.recovery_pub(state, now_ms=int(kr.clock() * 1000))
     path = os.environ.get("KEYRING_DEV_RECOVERY_PUB", "")
     try:
         with open(path, encoding="utf-8") as f:
@@ -89,26 +90,67 @@ def read_escrow() -> tuple[bytes, dict]:
     return raw, d if isinstance(d, dict) else {}
 
 
-def write_escrow(kr: Keyring, pub: str) -> str:
+def _write_file(path: str, data: bytes) -> None:
+    with open(path + ".tmp", "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(path + ".tmp", 0o640)
+    os.replace(path + ".tmp", path)
+
+
+def keep_copy(data: bytes) -> str:
+    """An escrow kept beside escrow.json, as escrow.<its hash>.json: `restore` tries those too."""
+    import hashlib
+    path = os.path.join(os.path.dirname(escrow_path()), f"escrow.{hashlib.sha256(data).hexdigest()[:16]}.json")
+    _write_file(path, data)
+    return path
+
+
+def write_escrow(kr: Keyring, pub: str, *, drop_fp: str | None = None) -> str:
     """Escrows the master key to `pub`, only when it is the one keyring.db needs (Keyring.check_master). An escrow
     of another master key, or a damaged one, is kept beside the new one, as escrow.<its hash>.json: `restore` tries
-    those too."""
-    import hashlib
-
-    def write(path: str, data: bytes) -> None:
-        with open(path + ".tmp", "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(path + ".tmp", 0o640)
-        os.replace(path + ".tmp", path)
+    those too. `drop_fp`: the master key a relock replaced, whose escrows go (it opens nothing current any more)."""
     kr.check_master()
     path = escrow_path()
     old, cur = read_escrow()
     if old and cur.get("fp") != fingerprint(kr.master()):
-        write(os.path.join(os.path.dirname(path), f"escrow.{hashlib.sha256(old).hexdigest()[:16]}.json"), old)
-    write(path, kr.escrow(pub))
+        keep_copy(old)
+    _write_file(path, kr.escrow(pub))
+    drop_escrows(os.path.dirname(path), fingerprint(kr.master()))          # what escrow.json now holds, once is enough
+    if drop_fp:
+        drop_escrows(os.path.dirname(path), drop_fp)
     return path
+
+
+def keep_escrow(kr: Keyring, pub: str) -> str:
+    """The escrow as the recovery key `pub` needs it; says what it did ("", "escrowed", "relocked").
+
+    After the recovery code changed (`pub` is not the key the stored keys were last locked for: meta.relocked_for, or
+    before any relock the escrow's own `rp`), every stored key is re-locked first (Keyring.relock): the new master
+    key's escrow is written as a kept copy before keyring.db commits to it, so a backup taken at any moment holds an
+    escrow that opens its keyring.db; then escrow.json, and the old master key's escrows are removed. A relock that
+    committed but did not finish its escrow (a crash) is finished here first."""
+    rp = recovery_rp(pub)
+    done = ""
+    pending = kr.pending_rotation_from()
+    if pending:
+        write_escrow(kr, pub, drop_fp=pending)
+        kr.clear_pending_rotation()
+        done = "escrowed"
+    _, cur = read_escrow()
+    base = kr.relocked_for() or cur.get("rp")
+    if base and base != rp:
+        old_fp = kr.relock(rp, before_commit=lambda key: keep_copy(kr.escrow(pub, key=key)))
+        write_escrow(kr, pub, drop_fp=old_fp)
+        kr.clear_pending_rotation()
+        return "relocked"
+    if (cur.get("rp"), cur.get("fp")) != (rp, fingerprint(kr.master())):
+        write_escrow(kr, pub)
+        done = "escrowed"
+    if kr.relocked_for() is None:
+        kr.set_relocked_for(rp)
+    return done
 
 
 def recovery_blobs() -> tuple[list[dict], list[str]]:
@@ -174,14 +216,21 @@ def recovery_seed(code: str, escrow: bytes) -> bytes:
                             "missing here: restore circles/anchor and circles/desk/recovery from the backup" + unread)
 
 
-def in_use() -> dict:
-    """{contour: [gens]} the sealed store still uses, from contour-seal's status (contour_seal.py)."""
+def sealed_status() -> tuple[dict, int | None]:
+    """({contour: gens} the sealed store still uses, when contour-seal wrote that (seconds)), from its status.json
+    (contour_seal.py); ({}, None) without one."""
     path = os.environ.get("KEYRING_SEALED_STATUS", "/sealed/status.json")
     try:
         with open(path, encoding="utf-8") as f:
-            return {c: set(g) for c, g in (json.load(f).get("generations") or {}).items()}
-    except (OSError, ValueError):
-        return {}
+            d = json.load(f)
+        return {c: set(g) for c, g in (d.get("generations") or {}).items()}, d.get("updated")
+    except (OSError, ValueError, AttributeError):
+        return {}, None
+
+
+def in_use() -> dict:
+    """{contour: [gens]} the sealed store still uses, from contour-seal's status (contour_seal.py)."""
+    return sealed_status()[0]
 
 
 def main(argv=None) -> int:
@@ -237,7 +286,10 @@ def main(argv=None) -> int:
             if pub is None:
                 print("No recovery public key yet (it comes with the genesis).", file=sys.stderr)
                 return 2
-            print(write_escrow(kr, pub))
+            if keep_escrow(kr, pub) == "relocked":
+                print("Re-locked every stored key for the new recovery code: run contour-seal (it re-wraps the sealed "
+                      "store); the old key generations are retired once it has.", file=sys.stderr)
+            print(escrow_path())
         elif a.cmd == "restore":
             if kr.has_master():
                 raise KeyringError(409, "this keyring already has a master key")

@@ -178,6 +178,9 @@ class Keyring:
     def check(self, items):
         return {ref: True for ref, _, _ in items}
 
+    def status(self):
+        return {"keys": []}                     # no generation of its ever changes: nothing to re-wrap
+
 
 class Copy:
     """The experimental instance's graph-tools over a scratch Memgraph."""

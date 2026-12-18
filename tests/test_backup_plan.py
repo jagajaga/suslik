@@ -231,6 +231,7 @@ KEYRING_KEPT = ("circles/keyring/keyring.db", "circles/keyring/escrow.json",
                 # the recovery codes' blobs: without a code's blob, the code opens no escrow
                 "circles/anchor/recovery-blob.cbor", "circles/desk/recovery/0f3a.cbor")
 KEYRING_LEFT_OUT = ("circles/keyring/master.key", "circles/keyring/master.key.tmp",
+                    "circles/keyring/master.key.next", "circles/keyring/master.key.lock",
                     "circles/keyring-sock/graph-tools/sock", "circles/keyring-sock/graph-tools/token",
                     "circles/keys/keyring/key.pem", "circles/marks/keyring/release.json")
 

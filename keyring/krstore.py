@@ -9,7 +9,10 @@ from the host. No model, no network.
 - The **master key** (32 random bytes) is the file `master.key`, mode 600, in the keyring's own directory, which only
   the keyring mounts. It is never backed up in clear: a backup holds an *escrow*, the master key sealed with HPKE to
   the newest effective recovery public key of the approvers chain (X-Wing, frontdesk/PROTOCOL.md §6), and restoring
-  needs the recovery key.
+  needs the recovery key. When a `recovery.rotate` takes effect, `relock()` re-locks every stored key: a new master key
+  and a new generation of every contour's KEK, after which contour-seal re-wraps every envelope (with a new data key)
+  and the old generations are retired. An old backup opened with the old recovery code then opens nothing the sealed
+  store holds now.
 - A **key-encryption key** (KEK) per `separate_storage` contour and *generation*: 32 random bytes, stored only sealed
   under the master key (AES-256-GCM, bound to the contour and generation). Rotating a contour makes a new generation,
   which new envelopes use; old generations open old envelopes until every envelope has been re-wrapped, and are then
@@ -30,6 +33,9 @@ counts once a genesis exists.
 from __future__ import annotations
 
 import base64
+import contextlib
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -136,6 +142,20 @@ def _file_id(path: str) -> tuple:
     return st.st_dev, st.st_ino
 
 
+def _fsync_dir(path: str) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.EBADF, errno.EROFS):
+            raise
+    finally:
+        os.close(fd)
+
+
 def _wrap_aad(header: bytes, i: int) -> bytes:
     return WRAP_LABEL + b"|" + header + b"|" + str(i).encode()
 
@@ -156,11 +176,74 @@ class Keyring:
         self._db_id = _file_id(os.path.join(directory, "keyring.db"))
         self._master = None
         self.genesis = False          # set by the owner of the process: an anchor exists, so only chain grants count
+        self._recover_master_rotation()
 
     # ── the master key ───────────────────────────────────────────────────────────────────────────────────────────
     @property
     def master_path(self) -> str:
         return os.path.join(self.dir, "master.key")
+
+    @property
+    def next_master_path(self) -> str:
+        return os.path.join(self.dir, "master.key.next")
+
+    @contextlib.contextmanager
+    def _rotation_lock(self, blocking: bool = True):
+        """master.key.lock, held while a relock stages, commits and puts its key in place, and while a start finishes
+        one: yields whether it was taken (always, when blocking)."""
+        fd = os.open(self.master_path + ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB))
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+    def _stage_next_master(self, key: bytes) -> None:
+        tmp = self.next_master_path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, self.next_master_path)
+        _fsync_dir(self.dir)
+
+    def _recover_master_rotation(self) -> None:
+        """Finish or roll back a master-key rotation interrupted between staging master.key.next, committing
+        keyring.db under it, and replacing master.key."""
+        if not os.path.exists(self.next_master_path):
+            return
+        with self._rotation_lock(blocking=False) as got:
+            if not got or not os.path.exists(self.next_master_path):
+                return
+            try:
+                with open(self.next_master_path, "rb") as f:
+                    nxt = f.read()
+            except OSError:
+                return
+            if len(nxt) != 32:
+                os.unlink(self.next_master_path)
+                _fsync_dir(self.dir)
+                return
+            bad, _ = self._unopened(self.db, nxt)
+            if self._meta("master_fp") == fingerprint(nxt) and not bad:
+                # the relock committed: its key is the one keyring.db needs now
+                os.replace(self.next_master_path, self.master_path)
+                _fsync_dir(self.dir)
+                self._master = nxt
+            else:
+                # it did not: the old key and keyring.db stand, and the escrow made for the next key goes with it
+                os.unlink(self.next_master_path)
+                _fsync_dir(self.dir)
+                drop_escrows(self.dir, fingerprint(nxt))
 
     def has_master(self) -> bool:
         return os.path.exists(self.master_path)
@@ -200,6 +283,134 @@ class Keyring:
         if self._master is None:
             self._master = self._read_master()
         return self._master
+
+    def _relock_db(self, old_key: bytes, new_key: bytes, rp: str) -> None:
+        """One transaction: every stored KEK sealed again under `new_key`, a new generation for every contour that has a
+        key, the old generations queued to be retired once nothing uses them, and the recovery key it was all for."""
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            now = int(self.clock())
+            old: dict = {}
+            for contour, gen, sealed in self.db.execute("SELECT contour, gen, sealed FROM kek WHERE sealed IS NOT NULL").fetchall():
+                aad, raw = self._kek_aad(contour, gen), bytes(sealed)
+                try:
+                    kek = AESGCM(old_key).decrypt(raw[:12], raw[12:], aad)
+                except (InvalidTag, ValueError) as e:
+                    raise KeyringError(409, "a sealed key does not open with this master key") from e
+                nonce = secrets.token_bytes(12)
+                self.db.execute("UPDATE kek SET sealed = ? WHERE contour = ? AND gen = ?",
+                                (nonce + AESGCM(new_key).encrypt(nonce, kek, aad), contour, gen))
+                old.setdefault(contour, []).append(int(gen))
+            for (contour,) in self.db.execute("SELECT contour FROM current ORDER BY contour").fetchall():
+                gen = int(self.db.execute("SELECT max(gen) FROM kek WHERE contour = ?", (contour,)).fetchone()[0] or 0) + 1
+                nonce = secrets.token_bytes(12)
+                self.db.execute("INSERT INTO kek (contour, gen, sealed, created_at) VALUES (?, ?, ?, ?)",
+                                (contour, gen, nonce + AESGCM(new_key).encrypt(nonce, secrets.token_bytes(32),
+                                                                               self._kek_aad(contour, gen)), now))
+                self.db.execute("UPDATE current SET gen = ? WHERE contour = ?", (gen, contour))
+            queued = self._meta_json("relock_retire")
+            for contour, gens in old.items():
+                queued[contour] = sorted(set(queued.get(contour, [])) | set(gens))
+            for k, v in (("relock_retire", json.dumps(queued, sort_keys=True)), ("relock_at", str(now)),
+                         ("master_fp", fingerprint(new_key)), ("rotated_from_fp", fingerprint(old_key)), ("relocked_for", rp)):
+                self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (k, v))
+            self.db.execute("INSERT INTO audit (at, principal, op, contours, ok) VALUES (?, ?, ?, ?, ?)",
+                            (now, "host", "relock", json.dumps(sorted(old)), 1))
+            self.db.execute("DELETE FROM audit WHERE seq <= (SELECT max(seq) FROM audit) - ?", (AUDIT_KEEP,))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+
+    def relock(self, rp: str, before_commit=None) -> str:
+        """Re-locks every stored key, for the recovery key whose hash is `rp` (a `recovery.rotate` took effect): a new
+        master key, every KEK sealed again under it, and a new generation for every contour, in one transaction; the
+        old generations are retired once the sealed store no longer uses them (retire_relocked). An old backup's
+        keyring.db opened with the old recovery code then opens no envelope the sealed store holds now.
+        `before_commit(new_master)` runs before the transaction commits (the new escrow, kept beside the old one).
+        Returns the old master key's fingerprint.
+
+        Crash safety: master.key.next is written and synced before the transaction, and replaces master.key after it.
+        A crash before the commit leaves the old master key and the old keyring.db (master.key.next is dropped at the
+        next start); after it, the next start puts master.key.next in place, and meta.rotated_from_fp tells
+        ensure_escrow to finish the escrow."""
+        with self._lock:
+            self.check_master(every=True)
+            old_key, new_key = self.master(), secrets.token_bytes(32)
+            with self._rotation_lock(blocking=True):
+                self._stage_next_master(new_key)
+                try:
+                    if before_commit is not None:
+                        before_commit(new_key)
+                    self._relock_db(old_key, new_key, rp)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.unlink(self.next_master_path)
+                        _fsync_dir(self.dir)
+                    drop_escrows(self.dir, fingerprint(new_key))
+                    raise
+                os.replace(self.next_master_path, self.master_path)
+                _fsync_dir(self.dir)
+                self._master = new_key
+            self.db.execute("VACUUM")
+            return fingerprint(old_key)
+
+    def _meta_json(self, k: str) -> dict:
+        row = self.db.execute("SELECT v FROM meta WHERE k = ?", (k,)).fetchone()
+        try:
+            d = json.loads(row[0]) if row else {}
+        except ValueError:
+            d = {}
+        return d if isinstance(d, dict) else {}
+
+    def _meta(self, k: str) -> str | None:
+        row = self.db.execute("SELECT v FROM meta WHERE k = ?", (k,)).fetchone()
+        return row[0] if row else None
+
+    def relocked_for(self) -> str | None:
+        """The hash (`rp`) of the recovery key this master key and these KEKs were last locked for."""
+        with self._lock:
+            return self._meta("relocked_for")
+
+    def set_relocked_for(self, rp: str) -> None:
+        with self._lock:
+            self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('relocked_for', ?)", (rp,))
+
+    def pending_rotation_from(self) -> str | None:
+        """The old master key's fingerprint while a committed relock still owes its escrow."""
+        with self._lock:
+            return self._meta("rotated_from_fp")
+
+    def clear_pending_rotation(self) -> None:
+        with self._lock:
+            self.db.execute("DELETE FROM meta WHERE k = 'rotated_from_fp'")
+
+    def retire_relocked(self, in_use: dict, updated) -> list:
+        """Retires the generations a relock left behind that the sealed store no longer uses: `in_use` {contour:
+        gens} and `updated` (seconds) are its status (contour-seal's status.json), which counts only when written after
+        the relock. Returns [[contour, gen]] retired."""
+        with self._lock:
+            queued, at = self._meta_json("relock_retire"), self._meta("relock_at")
+            # a status of the same second may predate the relock: only a later one counts
+            if not queued or at is None or updated is None or int(updated) <= int(at):
+                return []
+            done, left = [], {}
+            for contour, gens in sorted(queued.items()):
+                for gen in gens:
+                    if gen in set(in_use.get(contour, ())):
+                        left.setdefault(contour, []).append(gen)
+                        continue
+                    try:
+                        self.retire(contour, int(gen))
+                    except KeyringError as e:
+                        if e.status != 404:
+                            raise
+                    done.append([contour, int(gen)])
+            if left:
+                self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('relock_retire', ?)", (json.dumps(left, sort_keys=True),))
+            else:
+                self.db.execute("DELETE FROM meta WHERE k = 'relock_retire'")
+            return done
 
     # ── KEKs ─────────────────────────────────────────────────────────────────────────────────────────────────────
     def _kek_aad(self, contour: str, gen: int) -> bytes:
@@ -406,8 +617,9 @@ class Keyring:
         return secrets.compare_digest(hashlib.sha256(plain).hexdigest(), str(sha256 or ""))
 
     def rewrap(self, principal: str, ref: str, raw: bytes) -> bytes:
-        """The same envelope with its data key wrapped by each contour's current key (after a rotation). The content
-        is not touched and the caller learns nothing new."""
+        """The same content in an envelope for each contour's current key (after a rotation or a relock), under a new
+        data key: what still opens the old envelope (an old backup's keys) learns nothing of the new one. The content
+        is not changed and the caller learns nothing new."""
         env = self._load(ref, raw)
         with self._lock:
             self._need(principal, env.contours(), unwrap=False)
@@ -416,8 +628,9 @@ class Keyring:
             if layers == env.layers:
                 return env.dump()
             keks = [self._kek(c, g) for c, g in layers]
-        # the content is bound to the header (with the generations), so it is sealed again under the same DEK
+        # the content is bound to the header (with the generations), so it is sealed again, under a new DEK
         plain = AESGCM(dek).decrypt(env.nonce, env.ct, SEAL_LABEL + env.header())
+        dek = secrets.token_bytes(32)
         new = _wrap(env.ref, layers, keks, dek)
         nonce = secrets.token_bytes(12)
         self._audit(principal, "rewrap", env.contours(), True)
@@ -431,12 +644,13 @@ class Keyring:
         return env
 
     # ── escrow (backup of the master key) ────────────────────────────────────────────────────────────────────────
-    def escrow(self, recovery_pub: str) -> bytes:
-        """The master key sealed to the recovery public key (frontdesk/PROTOCOL.md §6: HPKE, X-Wing, purpose
-        "keyring"), with the master key's and the recovery key's fingerprints beside it."""
+    def escrow(self, recovery_pub: str, key: bytes | None = None) -> bytes:
+        """The master key (or `key`, a relock's next one) sealed to the recovery public key (frontdesk/PROTOCOL.md §6:
+        HPKE, X-Wing, purpose "keyring"), with the master key's and the recovery key's fingerprints beside it."""
         import proto as P
-        return canonical({"v": V, "fp": fingerprint(self.master()), "rp": hashlib.sha256(recovery_pub.encode()).hexdigest()[:32],
-                          "sealed": P.seal(recovery_pub, ESCROW_PURPOSE, self.master())})
+        key = self.master() if key is None else key
+        return canonical({"v": V, "fp": fingerprint(key), "rp": recovery_rp(recovery_pub),
+                          "sealed": P.seal(recovery_pub, ESCROW_PURPOSE, key)})
 
     def _unopened(self, db, key: bytes) -> tuple[list[str], int]:
         """(the sealed KEKs in `db` that do not open with the master key `key`, as "contour generation"; how many
@@ -530,6 +744,30 @@ def _check_principal(p: str) -> None:
     kind, _, name = str(p or "").partition(":")
     if kind not in ("component", "profile") or not name or len(name) > 64 or not all(ch.isalnum() or ch in "-_." for ch in name):
         raise KeyringError(400, "a principal is component:<name> or profile:<id>")
+
+
+def recovery_rp(recovery_pub: str) -> str:
+    """The recovery key's hash an escrow names (`rp`)."""
+    return hashlib.sha256(recovery_pub.encode()).hexdigest()[:32]
+
+
+def drop_escrows(directory: str, fp: str) -> list[str]:
+    """Removes the kept escrow.<hash>.json copies in `directory` that hold the master key `fp`. Returns their paths."""
+    import glob
+    gone = []
+    for path in glob.glob(os.path.join(glob.escape(directory), "escrow.*.json")):
+        try:
+            with open(path, "rb") as f:
+                d = json.loads(f.read())
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("fp") == fp:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(path)
+                gone.append(path)
+    if gone:
+        _fsync_dir(directory)
+    return gone
 
 
 def fingerprint(key: bytes) -> str:

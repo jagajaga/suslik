@@ -174,13 +174,13 @@ def serve_caller(service: Service, sockets_dir: str, caller: str) -> _Server:
 
 def ensure_escrow(kr: Keyring, state=None) -> None:
     """The master key escrowed to the newest recovery public key (§8.2): written when there is none yet, when the
-    recovery key changed (a rotation), or when it holds another master key (a backup from before anything was sealed,
-    restored without `krcli restore`: this keyring then made a new one). Never while keyring.db holds a key that this
-    master key does not open (krcli.write_escrow): the escrow there may be what opens it. Without a recovery key (no
-    genesis yet) nothing is written, and the backup holds sealed keys that only this machine's master key opens. What
-    stops it is logged, once, and never stops the keyring."""
-    import hashlib
-
+    recovery key changed, or when it holds another master key (a backup from before anything was sealed, restored
+    without `krcli restore`: this keyring then made a new one). A changed recovery key first re-locks every stored key
+    (krcli.keep_escrow, Keyring.relock), and the generations that leaves behind are retired once contour-seal's status
+    no longer lists them (Keyring.retire_relocked). Never while keyring.db holds a key that this master key does not
+    open (krcli.write_escrow): the escrow there may be what opens it. Without a recovery key (no genesis yet) nothing
+    is written, and the backup holds sealed keys that only this machine's master key opens. What stops it is logged,
+    once, and never stops the keyring."""
     import krcli
     if not kr.has_master():
         return
@@ -193,10 +193,14 @@ def ensure_escrow(kr: Keyring, state=None) -> None:
         if pub is None:
             kr.escrow_problem = ""
             return
-        _, cur = krcli.read_escrow()
-        if (cur.get("rp"), cur.get("fp")) != (hashlib.sha256(pub.encode()).hexdigest()[:32], fingerprint(kr.master())):
-            krcli.write_escrow(kr, pub)
+        did = krcli.keep_escrow(kr, pub)
+        if did == "relocked":
+            log("keyring: the recovery code changed: re-locked every stored key and escrowed the new master key")
+        elif did:
             log("keyring: escrowed the master key to the recovery key")
+        retired = kr.retire_relocked(*krcli.sealed_status())
+        if retired:
+            log(f"keyring: retired {len(retired)} key generations the re-lock replaced")
     except KeyringError as e:
         why = e.message
     except OSError as e:
