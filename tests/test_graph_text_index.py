@@ -43,9 +43,14 @@ def driver_module(monkeypatch):
     ours = [n for n in sys.modules if n.split(".")[0] == "graphiti_memgraph"]
     for n in ours:
         monkeypatch.delitem(sys.modules, n)
-    yield importlib.import_module("graphiti_memgraph.driver")
-    for n in [n for n in sys.modules if n.split(".")[0] == "graphiti_memgraph"]:
-        del sys.modules[n]
+    prev_disable = logging.root.manager.disable
+    logging.disable(logging.NOTSET)
+    try:
+        yield importlib.import_module("graphiti_memgraph.driver")
+    finally:
+        logging.disable(prev_disable)
+        for n in [n for n in sys.modules if n.split(".")[0] == "graphiti_memgraph"]:
+            del sys.modules[n]
 
 
 class Scratch:
@@ -127,7 +132,8 @@ def test_an_index_that_misses_a_field_is_an_error_in_the_log_and_is_left_alone(g
     graph.run(f"CREATE TEXT INDEX {graph.nodes} ON :{graph.label}{fields}")
     graph.run(f"CREATE TEXT EDGE INDEX {graph.edges} ON :{graph.type}{fields}")
     assert graph.found(graph.second, "brindle") == [0, 0]       # fixed in Memgraph? then text_index.py can go
-    graph.start_driver()
+    with caplog.at_level(logging.WARNING):
+        graph.start_driver()
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 2
     for name, e in zip((graph.nodes, graph.edges), errors):
