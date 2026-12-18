@@ -650,6 +650,14 @@ def ssh(target: str, script: str, dry_run: bool = False, capture: bool = False) 
     return subprocess.run(["ssh", target, "bash", "-s"], input=script, text=True, check=True, capture_output=capture)
 
 
+# The circles directories that services mount, also for a keyring switched on later: one that the release adds would
+# otherwise be made by Docker, as root. Only with the release's own flag for it: an older stack-init (a ship back) would
+# do all of its work. A failure stops the ship only where the keyring is on, which needs them.
+CIRCLES_DIRS = ("if grep -q -e --circles-dirs scripts/stack-init.py && ! python3 scripts/stack-init.py --circles-dirs; then "
+                "if grep -qx 'SUSLIK_KEYRING=on' config/instance.env; then exit 1; fi; "
+                "echo 'ship: not every circles folder is there; they are needed before the keyring is switched on' >&2; fi")
+
+
 def ship(target: str, target_dir: str, release: str | None, repo: str, dry_run: bool) -> int:
     with tempfile.TemporaryDirectory(prefix="suslik-exp-ship-") as tmp:
         if not release:
@@ -720,6 +728,8 @@ grep -qx 'IMAGE_TAG={release}' config/instance.env || echo 'IMAGE_TAG={release}'
         finally:
             if not dry_run:
                 subprocess.run(["docker", "logout", "ghcr.io"], env=env, capture_output=True)
+        # before anything starts, so that a failure leaves the instance as it runs
+        ssh(target, f"set -euo pipefail; cd {d}; {CIRCLES_DIRS}", dry_run)
         # the gateway now; the graph through refresh-graph, behind the same live-call, snapshot, disk and memory guards
         ssh(target, f"set -euo pipefail; cd {d}; scripts/stack up -d --no-build --no-deps suslik-gateway", dry_run)
         # the keyring, where the instance has it on (SUSLIK_KEYRING=on): no network, its own sockets

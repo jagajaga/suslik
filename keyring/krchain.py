@@ -50,8 +50,9 @@ def replay(changes) -> list:
 
 def verified_state(circles_dir: str, now_ms: int | None = None):
     """The chains, verified from the genesis and checked against the keyring's own marks, which then move up. Marks
-    are never backed up: with any missing (a restore, or the first start) nothing counts until the owner's app signs
-    a `heads.accept` after that moment (frontdesk/chains.py check_marks; PROTOCOL.md §4)."""
+    are never backed up: with any missing (a restore) nothing counts until the owner's app signs a `heads.accept`
+    after that moment. A keyring that never wrote a mark and first looks within an hour of the genesis takes the
+    chains as they are, a fresh set-up (frontdesk/chains.py check_marks, _fresh_set_up; PROTOCOL.md §4)."""
     try:
         import chains
         st = chains.verify(circles_dir)

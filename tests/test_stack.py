@@ -1776,8 +1776,12 @@ def test_circles_directories_and_the_bearer_are_made_once_for_the_installation(t
         # phase 5 (§11): the keyring's own, each caller's socket directory, the sealed store, and the keyring as a reader
         "circles/keyring", "circles/keyring-sock", "circles/keyring-sock/graph-tools", "circles/keyring-sock/contour-seal",
         "circles/sealed", "circles/anchor", "circles/log", "circles/pub", "circles/pub/keyring", "circles/keys",
-        "circles/keys/keyring", "circles/marks", "circles/marks/keyring"]
-    assert oct(os.stat(tmp_path / "circles" / "keyring").st_mode & 0o777) == "0o700"
+        "circles/keys/keyring", "circles/marks", "circles/marks/keyring",
+        "circles/desk", "circles/desk/recovery"]
+    # desk/recovery: the keyring mounts it, so without it here Docker would make it as root, and desk-core could not write
+    # the blob of the first recovery rotation
+    for private in ("keyring", "desk", "desk/recovery"):
+        assert oct(os.stat(tmp_path / "circles" / private).st_mode & 0o777) == "0o700", private
     assert oct(os.stat(tmp_path / "circles" / "core").st_mode & 0o777) == "0o700"
     token = (tmp_path / "circles" / "bearer" / "token").read_text()
     assert len(token) == 64 and oct(os.stat(tmp_path / "circles" / "bearer" / "token").st_mode & 0o777) == "0o640"
@@ -1795,6 +1799,9 @@ def test_the_keyring_has_no_network_and_each_caller_reaches_only_its_own_socket(
     assert kr["read_only"] is True and kr["cap_drop"] == ["ALL"] and kr["profiles"] == ["feeder"]
     assert "no-new-privileges:true" in kr["security_opt"] and kr["mem_limit"]
     assert not [k for k in kr.get("environment", {}) if "KEY" in k and k.endswith("_FILE")]
+    # of desk-core's own folder it sees the recovery blobs alone (a restore needs each code's salt), never circles.db
+    assert [m for m in _mounts("keyring") if "/circles/desk" in m] == [
+        "${DATA_DIR}/circles/desk/recovery:/circles/desk/recovery:ro"]
     for name in SERVICES:
         for m in _mounts(name):
             src = m.split(":")[0]
@@ -1808,6 +1815,24 @@ def test_the_keyring_has_no_network_and_each_caller_reaches_only_its_own_socket(
     assert set(seal["networks"]) == {"graph"} and seal["profiles"] == ["feeder"] and seal["read_only"] is True
     exp = open(os.path.join(ROOT, "scripts", "experimental.py"), encoding="utf-8").read()
     assert "scripts/stack up -d --no-build --no-deps keyring" in exp and "SUSLIK_KEYRING=on" in exp
+
+
+def test_stack_init_makes_the_circles_directories_alone(tmp_path, monkeypatch):
+    vals = {"STACK_LAYOUT": "hardened", "DATA_DIR": str(tmp_path)}
+    monkeypatch.setattr(init.settings, "get", lambda k, d="": vals.get(k, d))
+    monkeypatch.setattr(init.settings, "get_list", lambda k: [])
+    monkeypatch.setattr(init, "write_private", lambda p, *a, **k: p.startswith(str(tmp_path)) or pytest.fail(p))
+    (tmp_path / "circles" / "anchor").mkdir(parents=True)
+    (tmp_path / "circles" / "anchor").chmod(0o711)
+    real, changed = os.chmod, []
+    monkeypatch.setattr(init.os, "chmod", lambda p, m: (changed.append(os.path.relpath(p, tmp_path)), real(p, m)))
+    assert init.main(["--circles-dirs"]) == 0
+    assert os.listdir(tmp_path) == ["circles"] and not (tmp_path / "circles" / "bearer" / "token").exists()
+    assert (tmp_path / "circles" / "desk" / "recovery").is_dir() and "circles/desk/recovery" in changed
+    # what was there is left alone: another user's (Docker made it) would refuse the chmod and stop the ship
+    monkeypatch.setattr(init, "make_circles_dirs", lambda *a, **k: (_ for _ in ()).throw(PermissionError(13, "no", "x")))
+    assert init.main(["--circles-dirs"]) == 1                                    # one line, no traceback
+    assert "circles/anchor" not in changed and oct((tmp_path / "circles" / "anchor").stat().st_mode & 0o777) == "0o711"
 
 
 def test_task_profiles_are_one_setting_for_the_gateway_the_assistant_and_graph_tools():

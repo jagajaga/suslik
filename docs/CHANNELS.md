@@ -218,7 +218,7 @@ reaches desk-core on `desk` while the profile is on.
 ### Circles: the keyring and the sealed contours (phase 5)
 
 With `SUSLIK_KEYRING=on` the instance runs a fourth service, the keyring (`keyring/`, the circles spec §11): no
-network at all, 128 MB, its own master key and sealed keys in this instance's `DATA_DIR/circles/keyring`, and one Unix
+network at all, at most 384 MB (a restore needs 256), its own master key and sealed keys in this instance's `DATA_DIR/circles/keyring`, and one Unix
 socket per caller under `DATA_DIR/circles/keyring-sock`. `scripts/experimental.py seal`, run from cron right after
 `label`, copies the items of the contours the owner locked away (`separate_storage`) into this instance's own sealed
 store (`DATA_DIR/circles/sealed`), encrypted under their contours' keys, and checks each copy. This instance's graph is

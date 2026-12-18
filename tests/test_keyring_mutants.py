@@ -28,7 +28,7 @@ MUTANTS = [
     ("a re-wrap keeps the old generations", "keyring/krstore.py", "layers = tuple((c, self.current_gen(c)) for c, _ in env.layers)",
      "layers = env.layers", "test_contour_seal.py"),
     ("an escrow from another keyring is taken", "keyring/krstore.py",
-     "                    AESGCM(key).decrypt(sealed[:12], sealed[12:], self._kek_aad(c, g))\n", "                    pass\n",
+     "            if bad:\n                raise KeyringError(422", "            if False:\n                raise KeyringError(422",
      "test_keyring.py"),
     ("any caller acts for a profile", "keyring/krserver.py", "if caller not in self.relays:", "if False:", "test_keyring.py"),
     ("an expired profile token counts", "keyring/krprofile.py", 'if not isinstance(p.get("exp"), int) or p["exp"] < now_ms:',
@@ -39,6 +39,38 @@ MUTANTS = [
      '        log(f"keyring: no grants count: {e}")\n        kr.replace_chain_grants([])', '        log(f"keyring: no grants count: {e}")',
      "test_keyring.py"),
     ("missing marks count", "keyring/krchain.py", 'if any(v != "ok" for v in marks.values()):', "if False:", "test_keyring.py"),
+    ("only the first recovery code restores", "keyring/krcli.py", "        names += [", "        _ = [", "test_keyring.py"),
+    ("only a replaced code's blob is read", "keyring/krcli.py", "names, out, bad = [first], [], []", "names, out, bad = [], [], []",
+     "test_keyring.py"),
+    ("a blob that cannot be read is passed over in silence", "keyring/krcli.py", "            bad.append(name)\n", "",
+     "test_keyring.py"),
+    ("the escrow keeps another master key", "keyring/krserver.py", "[:32], fingerprint(kr.master())):", "[:32], cur.get(\"fp\")):",
+     "test_keyring.py"),
+    ("an escrow that is still needed is replaced", "keyring/krcli.py", "    kr.check_master()\n", "", "test_keyring.py"),
+    ("a key is made under any master key", "keyring/krstore.py", "        self.check_master(every=False)\n", "", "test_keyring.py"),
+    ("a wrong master key beside its own escrow is not said", "keyring/krserver.py",
+     "        kr.check_master()\n", "", "test_keyring.py"),
+    ("a wrong master key is said only once the recovery key is known", "keyring/krserver.py",
+     "        kr.check_master()\n        pub = krcli.recovery_public(kr, state)\n        if pub is None:\n"
+     '            kr.escrow_problem = ""\n            return\n',
+     "        pub = krcli.recovery_public(kr, state)\n        if pub is None:\n"
+     '            kr.escrow_problem = ""\n            return\n        kr.check_master()\n', "test_keyring.py"),
+    ("a running keyring does not see that keyring.db was replaced", "keyring/krstore.py",
+     "if _file_id(path) != self._db_id:", "if False:", "test_keyring.py"),
+    ("one damaged key is another master key", "keyring/krstore.py", "            if total and len(bad) == total:", "            if bad:",
+     "test_keyring.py"),
+    ("a kept escrow is not tried", "keyring/krcli.py", "for path in [escrow_path(), *kept_escrows()]:",
+     "for path in [escrow_path()]:", "test_keyring.py"),
+    ("the escrow follows a key that opens nothing", "keyring/krstore.py",
+     "                    bad, total = self._unopened(db, self.master())", "                    bad, total = [], 1", "test_keyring.py"),
+    ("a running keyring trusts the master key it started with", "keyring/krstore.py",
+     "if self._read_master() != self.master():", "if False:", "test_keyring.py"),
+    ("a replaced escrow is not kept", "keyring/krcli.py", '    if old and cur.get("fp") != fingerprint(kr.master()):', "    if False:",
+     "test_keyring.py"),
+    ("a damaged escrow stops the keyring", "keyring/krcli.py", "return raw, d if isinstance(d, dict) else {}", "return raw, d",
+     "test_keyring.py"),
+    ("the other code is refused without a reason", "keyring/krcli.py", "            another = True\n", "            pass\n",
+     "test_keyring.py"),
     # graph-tools's task profiles
     ("unsorted facts reach a restricted task", "graph-tools/profiles.py",
      "return sorted_ and bool(contours) and contours <= profile.allowed", "return bool(contours) and contours <= profile.allowed",
@@ -72,7 +104,7 @@ MUTANTS = [
 ]
 
 COPY = ["keyring", "graph-tools", "frontdesk", "config", "suslik/src", "suslik/test/fixtures", "tests/fixtures"]
-TESTS = ["conftest.py", "frontdesk_kit.py"]
+TESTS = ["conftest.py", "frontdesk_kit.py", "frontdesk_core_kit.py"]
 
 
 def run_copy(tmp_path, tests, mutate=None):

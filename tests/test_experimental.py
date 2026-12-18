@@ -240,6 +240,33 @@ def test_the_host_block_for_the_asker_trusts_no_header_proxies_to_the_setting_an
     assert exp.main(["asker-block"]) == 1 and "ASKER_PUBLIC_NAME" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("flag", [True, False])
+def test_a_ship_makes_the_circles_directories_only_with_a_stack_init_that_can(tmp_path, flag):
+    """An older release's stack-init ignores the flag and would do all of its work: a ship back must not run it."""
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "stack-init.py").write_text(
+        ("# --circles-dirs\n" if flag else "") + "import sys; open('ran', 'w').write(' '.join(sys.argv[1:]))\n")
+    r = subprocess.run(["bash", "-c", "set -euo pipefail; " + exp.CIRCLES_DIRS], cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "ran").exists() is flag
+    if flag:
+        assert (tmp_path / "ran").read_text() == "--circles-dirs"
+    src = open(exp.__file__, encoding="utf-8").read()
+    assert src.index("{CIRCLES_DIRS}") < src.index("--no-deps suslik-gateway")       # a failure stops it before anything starts
+
+
+@pytest.mark.parametrize("keyring", ["on", "off", None])
+def test_a_ship_stops_for_a_missing_circles_folder_only_where_the_keyring_needs_it(tmp_path, keyring):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "instance.env").write_text(f"SUSLIK_KEYRING={keyring}\n" if keyring else "")
+    (tmp_path / "scripts" / "stack-init.py").write_text("# --circles-dirs\nraise SystemExit(1)\n")
+    r = subprocess.run(["bash", "-c", "set -euo pipefail; " + exp.CIRCLES_DIRS + "; echo went on"], cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert (r.returncode == 0 and "went on" in r.stdout and "circles folder" in r.stderr) if keyring != "on" else \
+        (r.returncode == 1 and "went on" not in r.stdout)
+
+
 def test_ship_copies_images_only_to_another_docker(monkeypatch):
     calls = []
     monkeypatch.setattr(exp, "run", lambda cmd, dry_run, **kw: calls.append((cmd if isinstance(cmd, str) else " ".join(cmd), kw.get("check", True))))
