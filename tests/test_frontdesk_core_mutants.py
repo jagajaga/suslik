@@ -1280,6 +1280,32 @@ MUTANTS = [
      "            return res(\"changed\", \"changed\")\n        b = desk.render_body(", REVIEW, "rows_ended"),
     ("a card without fresh rows names no reader", "core_routes.py", '["day-signer"] if old else', '["day-signer"] if False else',
      REVIEW, "rows_ended"),
+    # his days: drafted only from the day signer's statement for this very question (tests/test_frontdesk_core.py)
+    ("a part that tells days is drafted without the statement", "core_desk.py",
+     "        if not group and not preview and any(SND.day_bound(", "        if False and any(SND.day_bound(", CORE,
+     "another_zone or cannot_be_told"),
+    ("the statement's reason for no draft is not the card's", "core_desk.py",
+     '            if entry["reason"] is not None:', "            if False:", CORE, "cannot_be_told or his_night"),
+    ("a statement for another question is drafted from", "core_desk.py",
+     '        if s is not None and SND.hisdays_code(s["obj"], question, r["person"], reading, intents) == "ok":',
+     "        if s is not None:", CORE, "for_another_question"),
+    ("the card does not name the statement", "core_desk.py",
+     '"hisdays_sha256": P.dhash(hisdays["obj"]) if hisdays else None', '"hisdays_sha256": None', CORE, "another_zone"),
+    ("the answer leaves without the statement", "core_decide.py", '            "hisdays": mat["hisdays"] if mat else None,',
+     '            "hisdays": None,', CORE, "another_zone"),
+    ("a waiting card is not drafted when the statement comes", "core_desk.py",
+     '                and store.hisdays(card["person"], card["ask"]) is None:', "                and True:", CORE,
+     "waits_for_the_statement"),
+    ("an answer goes on a statement that moved since the card", "core_decide.py",
+     '        if not his_same(hisdays, card["hisdays"]):', "        if False:", CORE, "his_days_moved"),
+    ("a request goes while its answer waits at its slot", "core_desk.py",
+     """            {x["ask"] for x in self.db.q("SELECT ask FROM decisions WHERE state IN ('queued', 'suspended', 'undoing')")}""",
+     "            set()", CORE, "request_goes"),
+    ("a request stays after its question is answered", "core_desk.py",
+     "        return ReleaseStore(self.dir, self.state().components, self.clock()).drop_hisdays(keep)",
+     "        return 0", CORE, "request_goes"),
+    ("an automatic answer tells a date he left out", "core_sched.py", ' or e["dropped"] or e["whole"]', ' or e["whole"]',
+     CORE, "never_goes_automatically"),
 ]
 
 
@@ -1311,10 +1337,13 @@ def run_copy(tmp_path, tests, k=None, only=()):
 # The control runs, by part file: (a test file, which group of its tests, how many groups). A whole file is one run,
 # except the review file: one run of it took 206 s alone on CI's box and 488 s at a load of 90, past the 300 s
 # pytest.ini gives a test, so its tests are dealt to REVIEW_GROUPS runs, every REVIEW_GROUPS-th one to each.
-REVIEW_GROUPS = 4
+REVIEW_GROUPS = 8
 CONTROLS = (((CORE, 0, 1),), ((PEERS, 0, 1),), ((GEN, 0, 1),),
-            ((REVIEW, 1, REVIEW_GROUPS), (REVIEW, 2, REVIEW_GROUPS)), ((ENTRY, 0, 1), (REVIEW, 3, REVIEW_GROUPS)),
-            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1)), ((REVIEW, 0, REVIEW_GROUPS),))
+            ((REVIEW, 2, REVIEW_GROUPS), (REVIEW, 3, REVIEW_GROUPS),
+             (REVIEW, 4, REVIEW_GROUPS), (REVIEW, 5, REVIEW_GROUPS)),
+            ((ENTRY, 0, 1), (REVIEW, 6, REVIEW_GROUPS), (REVIEW, 7, REVIEW_GROUPS)),
+            ((RULES, 0, 1), (FED, 0, 1), (DEVICES, 0, 1)),
+            ((REVIEW, 0, REVIEW_GROUPS), (REVIEW, 1, REVIEW_GROUPS)))
 # mutants per test, run side by side, each in its own copy and its own pytest process, and dealt with the control
 # runs to PARTS files (this one, test_frontdesk_core_mutants_2.py, ...), whole files being what CI deals to its
 # shards: one after another in one file, the list outgrew a shard's 20 minutes (tests/test_frontdesk_gate_mutants.py

@@ -1484,9 +1484,11 @@ services:
       - ${DATA_DIR}/circles/log:/circles/log:ro
       - ${DATA_DIR}/circles/labels:/circles/labels:ro
       - ${DATA_DIR}/circles/calendar:/circles/calendar:ro
-      # of desk-core's check-in/, only what it reads: the flag requests and the automatic answers it co-signs
+      # of desk-core's check-in/, only what it reads: the flag and his-days requests and the automatic answers it
+      # co-signs
       - ${DATA_DIR}/circles/check-in/auto:/circles/check-in/auto:ro
       - ${DATA_DIR}/circles/check-in/flags:/circles/check-in/flags:ro
+      - ${DATA_DIR}/circles/check-in/hisdays:/circles/check-in/hisdays:ro
       - ${DATA_DIR}/circles/pub:/circles/pub:ro
       - ${DATA_DIR}/circles/pub/day-signer:/circles/pub/day-signer
       - ${DATA_DIR}/circles/keys/day-signer:/circles/keys/day-signer

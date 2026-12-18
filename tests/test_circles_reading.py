@@ -4,6 +4,7 @@ is drafted once it was read. desk-core, desk-llm-proxy and the calls between the
 stand-in. Invented names only."""
 import http.client
 import json
+import os
 import ssl
 import threading
 
@@ -397,10 +398,12 @@ def test_the_proxys_log_names_the_fault_and_nothing_else(kit, monkeypatch, capsy
 
 def test_the_day_signer_answers_a_new_question_at_its_next_look_and_then_rests(front, monkeypatch):
     """desk-core's request for a flag statement is a change the day signer sees, like a new record: one run for all the
-    requests there are, and none while nothing changes."""
+    requests there are, and none while nothing changes. A new question's flag comes in the run that states his days for
+    it; a flag asked for alone (a card renewing its own) gets a run of its own."""
     runs, real = [], DS.run
     monkeypatch.setattr(RD, "now_ms", lambda: front.now_ms)
-    monkeypatch.setattr(DS, "run", lambda d: runs.append(front.now_ms) or real(d))
+    monkeypatch.setattr(DS, "run", lambda d, *a, **kw: runs.append(front.now_ms) or real(d, *a, **kw))
+    front.kit.his_days_waits = True        # only the serving day signer answers: his days and their flag, one run
     start, asks = front.now_ms, []
 
     def sleep(s):
@@ -410,8 +413,16 @@ def test_the_day_signer_answers_a_new_question_at_its_next_look_and_then_rests(f
             front.gate.push_inbound()
             front.desk.process_pending()
             assert {front.kit.card(a)[0]["ready_reason"] for a in asks} == {"checking"}
+        if front.now_ms == start + 120_000:
+            os.makedirs(os.path.join(front.kit.dir, "check-in", "flags"), exist_ok=True)
+            with open(os.path.join(front.kit.dir, "check-in", "flags", f"{person()}_2027-01-24_2027-01-24"), "wb"):
+                pass
+
+    def person():
+        return front.kit.card(asks[0])[0]["person"]
     DS.serve(front.kit.dir, stop=lambda: front.now_ms >= start + 5 * MIN, sleep=sleep, clock=lambda: front.now_ms / 1000)
-    assert runs == [start, start + 60_000], "the first run, then one for both questions"
+    assert runs == [start, start + 60_000, start + 120_000], "the first run, one for both questions, one for the flag"
+    assert os.path.exists(os.path.join(front.kit.dir, "days", "flags", f"{person()}_2027-01-24_2027-01-24.json"))
     S.tick(front.desk)
     for a in asks:
         card = front.kit.card(a)[0]

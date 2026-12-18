@@ -910,10 +910,13 @@ def test_the_day_signer_co_signs_an_automatic_answer_the_senders_then_take(cal):
     rel = S.release_state(cal.w.state())
     assert S._signed(cos, "bind", rel, "day-signer") == entry["bind"]["obj"]
     item = {**entry["item"], "bind": entry["bind"], "cosig": {"sig": cos["sig"], "by": "day-signer"}}
-    state = S.SenderState(rel=rel, heads={"day-signer": _days(cal, "head.json"),
-                                          "desk-export": cal.w.head("desk-export")}, channel="link",
-                          asks={"ak_1": {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR,
-                                         "received_at": NOW - HOUR, "cred": CRED}})
+    head = _days(cal, "head.json")
+    asked = {"asker": ASKER, "ask": ASK, "asked_at": NOW - 2 * HOUR, "received_at": NOW - HOUR, "cred": CRED}
+    item["hisdays"] = cal.w.plain_hisdays(PERSON, "ak_1", P.ask_sha256(ASK), S._asked_at(asked), ASK["tz"],
+                                          item["parse"], item["manifest"]["obj"]["from"],
+                                          export_seq=head["obj"]["export_seq"], heads=head["obj"]["heads"])
+    state = S.SenderState(rel=rel, heads={"day-signer": head, "desk-export": cal.w.head("desk-export")},
+                          channel="link", asks={"ak_1": asked})
     out = S.check_outbound(item, state, S.Ledger(), NOW + HOUR)
     assert out.ok and out.auto and out.bind == entry["bind"]["obj"], out.code
     DS.run(cal.dir, NOW + 60_000, state_dir=cal.state_dir)               # a full run keeps days/auto/
@@ -1317,3 +1320,232 @@ def test_a_run_signs_no_day_past_the_fetch_s_own_end(cal):
     assert rows[-1] == "2027-01-17.json" and len(rows) == 7
     with open(os.path.join(cal.dir, "days", PERSON, "manifest.json"), encoding="utf-8") as f:
         assert json.load(f)["obj"]["to"] == "2027-01-17"
+
+
+# ------------------------------------------------------------------------------------------------ his days
+# the his-days statement (frontdesk/hisdays.py; tests/test_circles_his_days.py has the decided cases)
+
+ASK_ID, TOKYO_ASK = "ak_tokyo", {"text": "Is Alex free on Wednesday?", "owner_only": False, "lang": "en",
+                                 "tz": "Asia/Tokyo"}
+MIN = 60_000
+WEDNESDAY = [{"intent": "availability", "range": {"from": "2027-01-13", "to": "2027-01-13"}, "slot": None,
+              "topic": None}]
+
+
+def _home(cal, tz):
+    cal.w.commit("changes", "home.set", "home", {"sha": cal.w.content(json.dumps({"tz": tz, "days": {}}))})
+
+
+def _ready(cal, tz="Europe/Berlin"):
+    _home(cal, tz)
+    cal.ready()
+    cal.seen_all()
+    cal.write_calendar()
+
+
+def _run(cal, now=NOW) -> dict:
+    """A run of the day signer once the owner has signed the current heads."""
+    _accept(cal)
+    return DS.run(cal.dir, now, state_dir=cal.state_dir)
+
+
+def _parse(cal, asks=WEDNESDAY, signer="desk-llm-proxy", **kw):
+    p = cal.w.parse(P.ask_sha256(TOKYO_ASK), asks, **{"asker": "as_kim", "cred_sha256": "c1" * 32, "ask_lang": "en",
+                                                      "ask_tz": "Asia/Tokyo", **kw})
+    return cal.w.signed(signer, "parse", p["obj"]) if signer != "desk-llm-proxy" else p
+
+
+def _request(cal, parse, ask=ASK_ID, **over):
+    d = os.path.join(cal.dir, "check-in", "hisdays")
+    os.makedirs(d, exist_ok=True)
+    RD.write_json(os.path.join(d, f"{ask}.json"), {"person": PERSON, "ask": ask, "asked_at": NOW - 2 * HOUR,
+                                                    "reading": {"parse": parse}, **over})
+
+
+def _statement(cal, ask=ASK_ID, person=PERSON):
+    p = os.path.join(cal.dir, "days", "hisdays", f"{person}_{ask}.json")
+    if not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as f:
+        signed = json.load(f)
+    return S._signed(signed, "hisdays", S.release_state(cal.w.state()), "day-signer")
+
+
+def test_the_day_signer_states_his_days_from_the_reading_it_verified(cal):
+    """A question from Tokyo about Wednesday: his Wednesday in Berlin, said as his, his Tuesday left out. The
+    statement is the one every sender takes for this question (hisdays_code), and it goes when the request goes."""
+    _ready(cal)
+    parse = _parse(cal)
+    _request(cal, parse)
+    assert _run(cal)["statements"] == 1
+    obj = _statement(cal)
+    assert obj["parts"] == [{"n": 0, "dates": ["2027-01-13"], "cut": {}, "dropped": ["2027-01-12"],
+                             "name_place": True, "whole": False, "reason": None}]
+    question = {"ask": ASK_ID, "ask_sha256": P.ask_sha256(TOKYO_ASK), "asked_at": NOW - 2 * HOUR, "tz": "Asia/Tokyo"}
+    reading = {"kind": "proxy", "sha256": P.dhash(parse["obj"])}
+    assert S.hisdays_code(obj, question, PERSON, reading, ["availability"]) == "ok"
+    os.unlink(os.path.join(cal.dir, "check-in", "hisdays", f"{ASK_ID}.json"))
+    _run(cal)
+    assert _statement(cal) is None
+
+
+@pytest.mark.parametrize("asked, tz", [
+    ({"intent": "availability", "range": {"from": "9999-12-30", "to": "9999-12-31"}, "slot": None, "topic": None},
+     "Asia/Tokyo"),
+    ({"intent": "meeting_request", "range": None, "slot": {"start": "9999-12-31T10:00", "minutes": 60},
+      "topic": None}, "Asia/Tokyo"),
+    ({"intent": "availability", "range": {"from": "0001-01-01", "to": "0001-01-01"}, "slot": None, "topic": None},
+     "America/New_York")])                       # his first date is then the very first one, and he has a country
+def test_a_question_at_the_calendar_s_end_stops_no_statement(cal, asked, tz):
+    """A reading about the first or last days Python can hold (one the proxy no longer signs, signed before it
+    refused them): the day signer refuses that one request and states the others, run after run."""
+    _ready(cal)
+    edge = _parse(cal, [asked], ask_tz=tz)
+    with pytest.raises(S.Refusal, match="bad_parse"):           # refused as a reading, before any of his days
+        S.check_parse(edge["obj"]["parse"])
+    _request(cal, edge, ask="ak_edge")
+    _request(cal, _parse(cal))
+    for _ in range(2):
+        assert _run(cal)["statements"] == 1
+        assert _statement(cal, "ak_edge") is None and _statement(cal)["parts"][0]["dates"] == ["2027-01-13"]
+
+
+def test_desk_core_cannot_tell_the_day_signer_another_zone_or_time(cal):
+    """The zone and the time come from the signed reading alone: a request that names others changes nothing."""
+    _ready(cal)
+    _request(cal, _parse(cal), asked_at=NOW - 30 * HOUR, asker_tz="Europe/Berlin", tz="Europe/Berlin")
+    _run(cal)
+    obj = _statement(cal)
+    assert obj["asked_at"] == NOW - 2 * HOUR and obj["asker_tz"] == "Asia/Tokyo"
+    assert obj["parts"][0]["name_place"] is True
+
+
+@pytest.mark.parametrize("how", ["another signer", "changed after signing", "another question", "for another person"])
+def test_no_statement_from_a_reading_the_proxy_did_not_sign_for_it(cal, how):
+    _ready(cal)
+    parse = _parse(cal, signer="desk-core") if how == "another signer" else _parse(cal)
+    if how == "changed after signing":
+        parse = {**parse, "obj": {**parse["obj"], "ask_tz": "Europe/Berlin"}}
+    if how == "another question":
+        _request(cal, parse, ask="ak_other")
+        os.rename(os.path.join(cal.dir, "check-in", "hisdays", "ak_other.json"),
+                  os.path.join(cal.dir, "check-in", "hisdays", f"{ASK_ID}.json"))
+    elif how == "for another person":
+        _request(cal, parse, person="pe_nobody")
+    else:
+        _request(cal, parse)
+    assert _run(cal)["statements"] == 0
+    assert _statement(cal) is None and _statement(cal, person="pe_nobody") is None
+
+
+def test_a_reading_made_before_the_update_counts_for_its_own_question_only(cal):
+    """A reading with no `asked_at` (made before the field came) stands for desk-core's time of the question when it
+    was made at most 5 minutes before it, as the senders take it; an older one stands for no question."""
+    _ready(cal)
+    parse = _parse(cal)
+    old = cal.w.signed("desk-llm-proxy", "parse", {k: v for k, v in parse["obj"].items() if k != "asked_at"})
+    _request(cal, old, asked_at=NOW + 4 * MIN)
+    _run(cal)
+    assert _statement(cal)["asked_at"] == NOW + 4 * MIN
+    _request(cal, old, asked_at=NOW + 6 * MIN)
+    _run(cal)
+    assert _statement(cal) is None
+
+
+def test_every_part_that_tells_days_has_an_entry_in_order(cal):
+    """A meeting is all in his parts of the day or not answered; a part with no dates has no draft; a part that
+    tells no days has no entry (the senders check exactly these)."""
+    _ready(cal)
+    asks = [{"intent": "recommendation", "range": None, "slot": None, "topic": None},
+            {"intent": "meeting_request", "range": None, "slot": {"start": "2027-01-14T03:00", "minutes": 60},
+             "topic": None},                                           # 19:00 his Wednesday
+            {"intent": "whereabouts", "range": None, "slot": None, "topic": None}]
+    _request(cal, _parse(cal, asks))
+    _run(cal)
+    parts = _statement(cal)["parts"]
+    assert [p["n"] for p in parts] == [1, 2]
+    assert parts[0]["dates"] == ["2027-01-13"] and parts[0]["reason"] is None and parts[0]["name_place"] is False
+    assert parts[1]["reason"] == "no_range" and parts[1]["dates"] == []
+    asks[1]["slot"] = {"start": "2027-01-14T06:30", "minutes": 60}     # 22:30 his time: half of it at night
+    _request(cal, _parse(cal, asks))
+    _run(cal)
+    assert _statement(cal)["parts"][0]["reason"] == "night"
+
+
+def test_no_place_is_named_where_his_country_has_several_clocks_or_none(cal):
+    """Home in Madrid (the Canaries an hour behind) or in UTC (no country): the Tokyo Wednesday can't be told as his."""
+    for tz in ("Europe/Madrid", "UTC"):
+        _ready(cal, tz)
+        _request(cal, _parse(cal))
+        _run(cal)
+        assert _statement(cal)["parts"][0]["reason"] == "two_days", tz
+
+
+@pytest.mark.parametrize("contours", [("ct_open",), ("ct_never",)])
+def test_a_day_he_is_away_is_not_told_as_his(cal, contours):
+    """A trip the circle sees, or one it may not see: either way the day is not said to be in Germany."""
+    _ready(cal)
+    _trip(cal, "2027-01-25", "2027-01-27", contours=contours)
+    asks = [{"intent": "availability", "range": {"from": "2027-01-26", "to": "2027-01-26"}, "slot": None,
+             "topic": None}]
+    _request(cal, _parse(cal, asks))
+    _run(cal)
+    assert _statement(cal)["parts"][0]["reason"] == "away"
+
+
+def test_a_day_row_names_his_country_only_where_it_may(cal):
+    _ready(cal)
+    _trip(cal, "2027-01-25", "2027-01-27")
+    out = cal.compute()
+    assert cal.day(out, PERSON, "2027-01-13")["place"] == {"country": "DE"}
+    assert cal.day(out, PERSON, "2027-01-26")["place"] is None          # on a trip
+    assert cal.day(out, OTHER, "2027-01-13")["place"] is None           # a circle that may not know where he is
+    for tz in ("Europe/Madrid", "UTC"):
+        _home(cal, tz)
+        assert cal.day(cal.compute(), PERSON, "2027-01-13")["place"] is None, tz
+
+
+def _at(tz, y, m, d, h, mi=0):
+    return int(dt.datetime(y, m, d, h, mi, tzinfo=DS.ZoneInfo(tz)).timestamp() * 1000)
+
+
+def test_the_manifest_keeps_his_yesterday_for_one_slot(cal):
+    """Just after his midnight yesterday's row is still signed, and the manifest keeps it until 00:35; `from` is his
+    today. At 00:35 it is gone."""
+    _ready(cal, "UTC")
+    cal.write_calendar(now=_at("UTC", 2027, 1, 11, 0, 20))
+    _run(cal, _at("UTC", 2027, 1, 11, 0, 20))
+    with open(os.path.join(cal.dir, "days", PERSON, "manifest.json"), encoding="utf-8") as f:
+        m = json.load(f)["obj"]
+    assert m["from"] == "2027-01-11" and m["kept"] == {"date": "2027-01-10", "until": _at("UTC", 2027, 1, 11, 0, 35)}
+    assert os.path.exists(os.path.join(cal.dir, "days", PERSON, "2027-01-10.json"))
+    out = cal.compute(now=_at("UTC", 2027, 1, 11, 0, 35))
+    assert out["kept"] is None and out["people"][PERSON]["days"][0]["date"] == "2027-01-11"
+
+
+def test_the_kept_slot_counts_from_his_midnight_after_a_short_day(cal):
+    """The night after the clocks go forward his Sunday had 23 hours: his Monday's 00:20 still keeps Sunday."""
+    _ready(cal)
+    out = cal.compute(now=_at("Europe/Berlin", 2027, 3, 29, 0, 20))
+    assert out["kept"] == {"date": "2027-03-28", "until": _at("Europe/Berlin", 2027, 3, 29, 0, 35)}
+    assert out["people"][PERSON]["days"][0]["date"] == "2027-03-28"
+    assert out["people"][PERSON]["days"][1]["date"] == "2027-03-29"
+
+
+def test_the_statement_is_signed_fresh_like_every_row(cal):
+    _ready(cal)
+    _request(cal, _parse(cal))
+    _run(cal)
+    obj = _statement(cal)
+    with open(os.path.join(cal.dir, "days", PERSON, "manifest.json"), encoding="utf-8") as f:
+        m = json.load(f)["obj"]
+    assert {k: obj[k] for k in ("export_seq", "heads", "not_after")} == {k: m[k] for k in
+                                                                         ("export_seq", "heads", "not_after")}
+    assert obj["id"] == f"h:{PERSON}:{ASK_ID}" and obj["at"] == NOW
+
+
+def test_a_his_days_request_wakes_the_day_signer(cal):
+    """desk-core's request is answered at the next poll, not at the next recompute a quarter of an hour on."""
+    key = DS._watch_key(cal.dir)
+    _request(cal, _parse(cal))
+    assert DS._watch_key(cal.dir) != key

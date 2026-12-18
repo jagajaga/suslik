@@ -21,7 +21,7 @@ import sender as SND
 from core_desk import DAY_MS, DECISION_VALID_MS, MIN_SLOT_DELAY_MS, NONCE_KEEP_MS, SLOT_MS, Desk, channel_of
 from fdhttp import HttpError
 
-OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "parse", "verdict", "quotes", "slot_at",
+OUTBOUND_KEYS = {"type", "ask", "decision", "rows", "manifest", "flag", "hisdays", "parse", "verdict", "quotes", "slot_at",
                  "switches", "signed", "asker", "nonce", "bind", "cosig", "approved"}
 
 
@@ -233,7 +233,7 @@ def _decide_one(desk: Desk, env: dict, s: dict, pages: dict, checked: dict, batc
             desk.draft_and_sign(ask_id)
             return res("changed", "changed")
         b = desk.render_body(mat["parse"], sl.get("parts"), mat["policy"], mat["quotes"], mat["first_day"],
-                             mat["rows"], mat["rel"], r)
+                             mat["rows"], mat["rel"], r, mat["his"])
         if b is None:
             return res("refused", "bad_body")
         text, prev = b["text"], b["preview"]
@@ -505,7 +505,7 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
         if mat is None:
             return None
         b = desk.render_body(mat["parse"], sl.get("parts"), mat["policy"], mat["quotes"], mat["first_day"],
-                             mat["rows"], mat["rel"], r)
+                             mat["rows"], mat["rel"], r, mat["his"])
         if b is None:
             return None
         text, prev = b["text"], b["preview"]
@@ -514,7 +514,7 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
         if body_sha256(text) != sl["body_sha256"] or body_sha256(prev) != sl["preview_sha256"]:
             return None
         return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],
-                "quotes": mat["quotes"]}
+                "quotes": mat["quotes"]} | {"hisdays": mat["hisdays"]}
     if item.get("type") == "auto":
         mat = material(desk, r, None, card)
         if mat is None or (mat["flag"] or {}).get("obj", {}).get("auto") is not True:
@@ -523,10 +523,11 @@ def _rematerialise(desk: Desk, r, card: dict, item: dict) -> dict | None:
         switches = sorted({(mat["rel"].auto_on(circle, p["intent"]) or {}).get("hash") for p in card["parts"]}
                           - {None})
         b = desk.render_body(mat["parse"], None, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
-                             mat["rel"], r)
+                             mat["rel"], r, mat["his"])
         if switches != item["switches"] or b is None or b["text"] != (card.get("body") or {}).get("text"):
             return None
-        return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"]}
+        return {**item, "rows": list(mat["rows"].values()), "manifest": mat["manifest"], "flag": mat["flag"],
+                "hisdays": mat["hisdays"]}
     return None
 
 
@@ -635,9 +636,25 @@ def material(desk: Desk, r, o, card: dict, pending: list | None = None) -> dict 
         if t is None:
             return None
         rows[tid] = t
+    hisdays, his = None, None
+    if card.get("hisdays") is not None:
+        hisdays = store.hisdays(card["person"], card["ask"])
+        if not his_same(hisdays, card["hisdays"]):
+            return None                          # his days moved since the card (one is over): back to him
+        his = {e["n"]: e for e in hisdays["obj"]["parts"]}
     return {"parse": parse, "policy": policy, "quotes": quotes,
             "first_day": manifest["obj"]["from"], "rows": rows, "manifest": manifest, "rel": rel,
-            "flag": desk.fresh_flag(card, store)}
+            "flag": desk.fresh_flag(card, store), "hisdays": hisdays, "his": his}
+
+
+def his_same(new, old) -> bool:
+    """A later run's his-days statement says what the card's said about the question (its run, `at`, `export_seq`,
+    `heads` and `not_after`, may differ): the card's answer stands. The store gave it for the same person and ask."""
+    if new is None:
+        return False
+    a, b = new["obj"], old["obj"]
+    return a["parts"] == b["parts"] and a["reading"] == b["reading"] and a["asked_at"] == b["asked_at"] \
+        and a["asker_tz"] == b["asker_tz"] and a["ask_sha256"] == b["ask_sha256"]
 
 
 def _told(desk: Desk, kind: str, card: dict, rows_obj: dict, adjust) -> list:
@@ -721,6 +738,7 @@ def _answer_item(desk, env, s, page, signed, card, o, checked, pending=None) -> 
     return {"type": "answer", "ask": card["ask"], "decision": dec,
             "rows": list(mat["rows"].values()) if mat else [], "manifest": mat["manifest"] if mat else None,
             "flag": mat["flag"] if mat else desk.fresh_flag(card), "parse": card.get("parse"),
+            "hisdays": mat["hisdays"] if mat else None,
             "verdict": json.loads(chk["verdict"]) if chk and chk["verdict"] and with_verdict else None,
             "quotes": mat["quotes"] if mat else {},
             "_rows_obj": {k: x["obj"] for k, x in (mat["rows"] if mat else {}).items()}}

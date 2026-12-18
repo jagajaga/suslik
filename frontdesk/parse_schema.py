@@ -28,9 +28,12 @@ def _day(s) -> dt.date:
     if not isinstance(s, str) or not _DAY.match(s):
         raise SchemaError("a day is YYYY-MM-DD")
     try:
-        return dt.date.fromisoformat(s)
+        d = dt.date.fromisoformat(s)
     except ValueError as e:
         raise SchemaError("not a day") from e
+    if not R.in_years(d):
+        raise SchemaError("a day outside the years asked about")
+    return d
 
 
 def check(p, text_len: int, langs) -> dict:
@@ -61,9 +64,11 @@ def check(p, text_len: int, langs) -> dict:
                     or not 1 <= s["minutes"] <= 24 * 60:
                 raise SchemaError("slot")
             try:
-                dt.datetime.fromisoformat(s["start"])
+                start = dt.datetime.fromisoformat(s["start"])
             except ValueError as e:
                 raise SchemaError("slot start") from e
+            if not R.in_years(start.date()):
+                raise SchemaError("slot outside the years asked about")
         t = a["topic"]
         if t is not None:
             if not isinstance(t, list) or not 1 <= len(t) <= MAX_SPANS:

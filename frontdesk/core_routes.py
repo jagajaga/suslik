@@ -674,7 +674,7 @@ def _partial(desk: Desk, r, card: dict):
         return None
     adjust = [{"n": n} for n in drafted]
     b = desk.render_body(mat["parse"], adjust, mat["policy"], mat["quotes"], mat["first_day"], mat["rows"],
-                         mat["rel"], r)
+                         mat["rel"], r, mat["his"])
     return None if b is None else {"parts": adjust, "text": b["text"], "preview": b["preview"]}
 
 

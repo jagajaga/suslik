@@ -17,7 +17,7 @@ MUTANTS = [
      '    if s == "travel" and rank("availability", precision) < rank("availability", "free_busy_travel_day"):',
      "    if False:", ["test_hours_only_with_the_city_and_travel_only_where_allowed"]),
     ("clock times show without whereabouts", "render.py",
-     '            times = r.get("times") if times_ok else None', '            times = r.get("times")',
+     '        times = r.get("times") if times_ok else None', '        times = r.get("times")',
      ["test_hours_only_with_the_city_and_travel_only_where_allowed"]),
     ("hours show for a country", "render.py", 'return rank("whereabouts", where) >= rank("whereabouts", "city")',
      'return rank("whereabouts", where) >= 1', ["test_hours_only_with_the_city_and_travel_only_where_allowed"]),

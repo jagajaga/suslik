@@ -2086,7 +2086,7 @@ DESK_MOUNT_SOURCES = {
                     "./connectors/schema.json": RO, "C/keys/desk-gate-desk-egress": RO,
                     "C/keys/desk-llm-proxy-desk-egress": RO, "C/keys/desk-egress-federation": RO},
     "day-signer": {"C/anchor": RO, "C/log": RO, "C/labels": RO, "C/calendar": RO, "C/check-in/auto": RO,
-                   "C/check-in/flags": RO, "C/pub": RO, "C/pub/day-signer": RW, "C/keys/day-signer": RW,
+                   "C/check-in/flags": RO, "C/check-in/hisdays": RO, "C/pub": RO, "C/pub/day-signer": RW, "C/keys/day-signer": RW,
                    "C/marks/day-signer": RW, "C/days": RW, "C/days-head": RW, "C/digest/horizon": RW,
                    "C/day-signer": RW},
     "desk-export": {VAULT: RO, "C/anchor": RO, "C/log": RO, "C/defs": RO, "C/labels": RO, "C/registry": RO, "C/pub": RO,
@@ -2132,6 +2132,7 @@ FRONTDESK_SHIPS = ("vectors/digest_groups.json",     # core_decide, at import
                    "core_words.json",                # core_routes, genesis
                    "prompts/*.txt",                  # llmproxy refuses to start without them
                    "lang/*.json",                    # render, canonical
+                   "territories.json",               # render, his country's name in brackets
                    "unicode/ucd-*.json", "unicode/uri-schemes.json")    # canonical
 # Code a module reaches outside frontdesk/ (two directories up from itself): how each service that runs it gets it.
 # None: no service of the image runs that module (genesis runs on the host, in suslik-connect's image).
@@ -2319,7 +2320,7 @@ def test_desk_egress_listens_on_its_two_stack_addresses_only():
 
 DAY_SIGNER_MOUNTS = {
     "anchor": True, "log": True, "labels": True, "calendar": True, "check-in/auto": True, "check-in/flags": True,
-    "pub": True,
+    "check-in/hisdays": True, "pub": True,
     "pub/day-signer": False, "keys/day-signer": False, "marks/day-signer": False, "days": False, "days-head": False,
     "digest/horizon": False, "day-signer": False}
 
@@ -2385,22 +2386,23 @@ def test_the_day_signer_s_command_and_healthcheck_parse_with_daysign_s_own_argum
     assert check["check"] == run["heartbeat"] and not check["serve"], check      # it checks the file the loop beats
 
 
-def test_the_day_signer_mounts_exactly_its_list_and_of_check_in_only_auto_and_flags_read_only():
-    """The day signer's volumes, exactly: of desk-core's check-in/ (the drafts draft-check reads) only check-in/flags/
-    and check-in/auto/, read-only; stack-init makes both (700) so Docker never makes a bind source as root. The
-    experimental overlay leaves its volumes alone."""
+def test_the_day_signer_mounts_exactly_its_list_and_of_check_in_only_its_requests_read_only():
+    """The day signer's volumes, exactly: of desk-core's check-in/ (the drafts draft-check reads) only check-in/flags/,
+    check-in/hisdays/ and check-in/auto/, read-only; stack-init makes them (700) so Docker never makes a bind source
+    as root. The experimental overlay leaves its volumes alone."""
     D = "${DATA_DIR}/circles"
     assert SERVICES["day-signer"]["volumes"] == [
         f"{D}/anchor:/circles/anchor:ro", f"{D}/log:/circles/log:ro", f"{D}/labels:/circles/labels:ro",
         f"{D}/calendar:/circles/calendar:ro", f"{D}/check-in/auto:/circles/check-in/auto:ro",
-        f"{D}/check-in/flags:/circles/check-in/flags:ro", f"{D}/pub:/circles/pub:ro",
+        f"{D}/check-in/flags:/circles/check-in/flags:ro", f"{D}/check-in/hisdays:/circles/check-in/hisdays:ro",
+        f"{D}/pub:/circles/pub:ro",
         f"{D}/pub/day-signer:/circles/pub/day-signer", f"{D}/keys/day-signer:/circles/keys/day-signer",
         f"{D}/marks/day-signer:/circles/marks/day-signer", f"{D}/days:/circles/days",
         f"{D}/days-head:/circles/days-head", f"{D}/digest/horizon:/circles/digest/horizon",
         f"{D}/day-signer:/circles/day-signer"]
     assert "volumes" not in OPTIONAL["suslik"][EXPERIMENTAL]["services"]["day-signer"]
     made = {d: m for d, m, _ in init.CIRCLES_DIRS}
-    assert made["check-in/auto"] == made["check-in/flags"] == made["check-in"] == 0o700
+    assert made["check-in/auto"] == made["check-in/flags"] == made["check-in/hisdays"] == made["check-in"] == 0o700
 
 def test_desk_gate_sees_the_day_signer_s_head_only_and_desk_core_its_days_read_only():
     assert [m for m in _mounts("desk-gate") if "/circles/days" in m] == [

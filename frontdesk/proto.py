@@ -556,6 +556,39 @@ def zone(name):
     return ZoneInfo(name) if isinstance(name, str) and name in _zones() else None
 
 
+@functools.cache
+def _zone_tab() -> tuple[dict, dict]:
+    """(zone -> country, link -> target) from the `tzdata` package the images install: zone.tab, never zone1970.tab,
+    which gives one zone to several countries (Europe/Berlin to DE, DK, NO, SE and SJ), and tzdata.zi's links."""
+    from importlib import resources
+    files = resources.files("tzdata.zoneinfo")
+    tab = {}
+    for line in files.joinpath("zone.tab").read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            cc, _, name = line.split("\t")[:3]
+            tab[name] = cc
+    links = {}
+    for line in files.joinpath("tzdata.zi").read_text(encoding="utf-8").splitlines():
+        if line.startswith("L "):
+            _, target, name = line.split()[:3]
+            links[name] = target
+    return tab, links
+
+
+def zone_country(name) -> str | None:
+    """The country (ISO 3166-1 alpha-2) of a home zone, by zone.tab: the zone's own line, else, for an old name, that
+    of the zone it links to (Asia/Calcutta: IN). None for a name that is no zone, or that no country has (UTC,
+    Etc/GMT+3). The one reading of the day row's `place` (PROTOCOL.md §9)."""
+    if zone(name) is None:
+        return None
+    tab, links = _zone_tab()
+    seen = set()
+    while name not in tab and name in links and name not in seen:
+        seen.add(name)
+        name = links[name]
+    return tab.get(name)
+
+
 def ask_sha256(ask: dict) -> str:
     """The canonical ask {text, owner_only, lang, tz}: what the passkey assertion and every later check bind to."""
     if not isinstance(ask, dict) or set(ask) != ASK_KEYS or not isinstance(ask["owner_only"], bool):

@@ -168,6 +168,11 @@ def test_an_owner_preview_signature_is_accepted_and_nothing_else_is(world):
     json.dumps({**GOOD, "lang": "xx"}),
     json.dumps({**GOOD, "asks": GOOD["asks"] * 4}),
     json.dumps({**GOOD, "asks": [{**GOOD["asks"][0], "slot": {"start": "2027-01-20T10:00", "minutes": 60}}]}),
+    # dates no calendar is asked about, where the day signer's arithmetic would run off the dates Python holds
+    json.dumps({**GOOD, "asks": [{**GOOD["asks"][0], "range": {"from": "9999-12-30", "to": "9999-12-31"}}]}),
+    json.dumps({**GOOD, "asks": [{**GOOD["asks"][0], "range": {"from": "0001-01-01", "to": "0001-01-01"}}]}),
+    json.dumps({**GOOD, "asks": [{"intent": "meeting_request", "range": None,
+                                  "slot": {"start": "9999-12-31T10:00", "minutes": 60}, "topic": None}]}),
 ])
 def test_output_that_fails_the_schema_becomes_other(world, answer):
     kit, proxy, rec = world

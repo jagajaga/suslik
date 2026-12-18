@@ -30,6 +30,7 @@
   "t": {
     "date": "{weekday} {day} {month}",
     "date_year": "{weekday} {day} {month} {year}",
+    "date_place": "{date} ({place})",
     "range": "{from}–{to}",
     "time_range": "{start}–{end}",
     "list_sep": ", ",
@@ -47,9 +48,9 @@
     "seg.day": "{date}: {items}.",
     "seg.allday": "{date}: {state} all day.",
     "seg.item": "{label} {state}",
-    "seg.label": "{owner}'s {segment}",
-    "seg.label_times": "{owner}'s {segment} ({start}–{end} your time)",
-    "seg.label_times_preview": "{owner}'s {segment} ({local_start}–{local_end}; {start}–{end} their time)",
+    "seg.label": "{segment}",
+    "seg.label_times": "{segment} ({start}–{end} your time)",
+    "seg.label_times_preview": "{segment} ({local_start}–{local_end}; {start}–{end} their time)",
     "trip.country": "{owner} is away in {country}, {from}–{to}.",
     "trip.city": "{owner} is away in {city}, {country}, {from}–{to}.",
     "trip.none": "{owner} has no trips to share for {from}–{to}.",
@@ -83,6 +84,8 @@
     "digest.trip_yes": "Yes, a trip",
     "digest.trip_no": "No",
     "digest.event": "New in your calendar: {title}, {date} {when}",
-    "digest.event_seen": "Seen"
+    "digest.event_seen": "Seen",
+    "seg.whose": "{owner}'s {label}",
+    "seg.and": "{a} and {b}"
   }
 }

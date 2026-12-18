@@ -10,18 +10,21 @@ Layout (fd-release writes it; PROTOCOL.md §9's objects, one {obj, sig, by} per 
   days/<person>/trips/<trip>.json             a trip row (id t:<person>:<trip>)
   days/<person>/manifest.json                 the day signer's manifest: from, to, trips (what senders take)
   days/flags/<person>_<from>_<to>.json        a flag statement
+  days/hisdays/<person>_<ask>.json            a his-days statement: which of his days the question is about
   release-head/head.json                      desk-export's head
   release/<person>/manifest.json              desk-export's manifest: quotes, quote_stats (what desk-core ranks)
   release/<person>/quotes/<sha256 of id>.json a quote row
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
 import os
 import re
 
+import chains as CH
 import proto as P
 
 _SAFE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
@@ -131,6 +134,47 @@ class ReleaseStore:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, "w", encoding="ascii") as f:
                 f.write("")
+
+    def hisdays(self, person: str, ask: str):
+        """The day signer's his-days statement for this question and person, of its newest run, or None."""
+        if not _SAFE.match(person) or not _SAFE.match(ask):
+            return None
+        s = self._signed(os.path.join("days", "hisdays", f"{person}_{ask}.json"), "day-signer", "hisdays")
+        if s is None or not self._fresh(s, self.day_head):
+            return None
+        o = s["obj"]
+        if o.get("k") != "hisdays" or o.get("person") != person or o.get("id") != f"h:{person}:{ask}":
+            return None
+        return s
+
+    def request_hisdays(self, person: str, ask: str, asked_at: int, parse: dict) -> None:
+        """Ask the day signer which of his days the question is about (check-in/hisdays/; desk-core is that directory's
+        writer). It reads the zone and the dates from the proxy-signed `parse` only; `asked_at` counts only for a
+        reading made before the field came."""
+        if not _SAFE.match(person) or not _SAFE.match(ask):
+            return
+        p = os.path.join(self.dir, "check-in", "hisdays", f"{ask}.json")
+        data = json.dumps({"person": person, "ask": ask, "asked_at": asked_at, "reading": {"parse": parse}},
+                          sort_keys=True, separators=(",", ":")).encode()
+        try:
+            with open(p, "rb") as f:
+                if f.read() == data:
+                    return
+        except FileNotFoundError:
+            pass
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        CH.write_atomic(p, data)
+
+    def drop_hisdays(self, keep: set) -> int:
+        """Requests for questions no card or queued answer needs any more go: the day signer then stops stating them."""
+        d = os.path.join(self.dir, "check-in", "hisdays")
+        n = 0
+        for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if name.endswith(".json") and name[:-5] not in keep:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(d, name))
+                n += 1
+        return n
 
     def manifest(self, person: str):
         s = self._signed(os.path.join("release", person, "manifest.json"), "desk-export", "manifest") \

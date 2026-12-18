@@ -1,0 +1,1444 @@
+{
+ "about": "PROTOCOL.md \u00a79, the his-days statement. `zones`: zone_country, by zone.tab (never zone1970.tab) and tzdata's links; null for no country. `statements`: hisdays_code(obj, question, person, reading, intents) for a statement whose signature and freshness are good. `parts`: his_part_code(entry, Adjust's range in his dates or null). `passed`: the senders' coarse check. `manifest`: in_manifest, his today from `from` and his yesterday's row while `kept` lasts.",
+ "manifest": [
+  {
+   "date": "2027-01-15",
+   "in": true,
+   "manifest": {
+    "from": "2027-01-15",
+    "kept": {
+     "date": "2027-01-14",
+     "until": 1799969700000
+    },
+    "to": "2027-03-15"
+   },
+   "now": 1799968800000,
+   "what": "his today"
+  },
+  {
+   "date": "2027-01-14",
+   "in": true,
+   "manifest": {
+    "from": "2027-01-15",
+    "kept": {
+     "date": "2027-01-14",
+     "until": 1799969700000
+    },
+    "to": "2027-03-15"
+   },
+   "now": 1799968800000,
+   "what": "his yesterday, kept, at a slot 20 minutes after his midnight"
+  },
+  {
+   "date": "2027-01-14",
+   "in": false,
+   "manifest": {
+    "from": "2027-01-15",
+    "kept": {
+     "date": "2027-01-14",
+     "until": 1799969700000
+    },
+    "to": "2027-03-15"
+   },
+   "now": 1799969700000,
+   "what": "his yesterday, once it is no longer kept"
+  },
+  {
+   "date": "2027-01-13",
+   "in": false,
+   "manifest": {
+    "from": "2027-01-15",
+    "kept": {
+     "date": "2027-01-14",
+     "until": 1799969700000
+    },
+    "to": "2027-03-15"
+   },
+   "now": 1799968800000,
+   "what": "the day before his yesterday"
+  },
+  {
+   "date": "2027-01-14",
+   "in": false,
+   "manifest": {
+    "from": "2027-01-15",
+    "kept": null,
+    "to": "2027-03-15"
+   },
+   "now": 1799968800000,
+   "what": "his yesterday, with nothing kept"
+  }
+ ],
+ "parts": [
+  {
+   "code": "not_answerable",
+   "entry": {
+    "cut": {},
+    "dates": [
+     "2027-01-14",
+     "2027-01-15"
+    ],
+    "dropped": [],
+    "n": 0,
+    "name_place": true,
+    "reason": "two_days",
+    "whole": true
+   },
+   "range": null,
+   "want": "not_answerable",
+   "what": "a reason the day signer gave"
+  },
+  {
+   "code": "ok",
+   "entry": {
+    "cut": {},
+    "dates": [
+     "2027-01-14",
+     "2027-01-15"
+    ],
+    "dropped": [],
+    "n": 0,
+    "name_place": true,
+    "reason": null,
+    "whole": true
+   },
+   "range": null,
+   "want": "ok",
+   "what": "the whole part"
+  },
+  {
+   "code": "one_of_two_days",
+   "entry": {
+    "cut": {},
+    "dates": [
+     "2027-01-14",
+     "2027-01-15"
+    ],
+    "dropped": [],
+    "n": 0,
+    "name_place": true,
+    "reason": null,
+    "whole": true
+   },
+   "range": {
+    "from": "2027-01-15",
+    "to": "2027-01-15"
+   },
+   "want": "one_of_two_days",
+   "what": "one asked day touches two of his, and Adjust keeps one"
+  },
+  {
+   "code": "ok",
+   "entry": {
+    "cut": {},
+    "dates": [
+     "2027-01-14",
+     "2027-01-15"
+    ],
+    "dropped": [],
+    "n": 0,
+    "name_place": true,
+    "reason": null,
+    "whole": true
+   },
+   "range": {
+    "from": "2027-01-14",
+    "to": "2027-01-15"
+   },
+   "want": "ok",
+   "what": "both of his dates kept"
+  },
+  {
+   "code": "ok",
+   "entry": {
+    "cut": {},
+    "dates": [
+     "2027-01-14",
+     "2027-01-15"
+    ],
+    "dropped": [],
+    "n": 0,
+    "name_place": true,
+    "reason": null,
+    "whole": false
+   },
+   "range": {
+    "from": "2027-01-15",
+    "to": "2027-01-15"
+   },
+   "want": "ok",
+   "what": "days of their own, one kept"
+  },
+  {
+   "code": "widens_range",
+   "entry": {
+    "cut": {},
+    "dates": [
+     "2027-01-14",
+     "2027-01-15"
+    ],
+    "dropped": [],
+    "n": 0,
+    "name_place": true,
+    "reason": null,
+    "whole": true
+   },
+   "range": {
+    "from": "2027-01-15",
+    "to": "2027-01-16"
+   },
+   "want": "widens_range",
+   "what": "a date the statement does not answer"
+  }
+ ],
+ "passed": [
+  {
+   "now": 1800075599999,
+   "passed": false,
+   "range": {
+    "from": "2027-01-15",
+    "to": "2027-01-15"
+   },
+   "tz": "Asia/Tokyo",
+   "what": "14 hours after her Friday, less a millisecond"
+  },
+  {
+   "now": 1800075600000,
+   "passed": true,
+   "range": {
+    "from": "2027-01-15",
+    "to": "2027-01-15"
+   },
+   "tz": "Asia/Tokyo",
+   "what": "14 hours after her Friday"
+  }
+ ],
+ "person": "pe_kim",
+ "question": {
+  "ask": "ak_TOKYOFRIDAY",
+  "ask_sha256": "abababababababababababababababababababababababababababababababab",
+  "asked_at": 1799830800000,
+  "tz": "Asia/Tokyo"
+ },
+ "reading": {
+  "kind": "proxy",
+  "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+ },
+ "statements": [
+  {
+   "code": "ok",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "ok",
+   "what": "the statement for this question"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Europe/Berlin",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "a Tokyo asker's Friday with the asker's zone given as Berlin"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800001,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "another time the question was signed at"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "another question"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_lee",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "another person"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_lee:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "an id of another person"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "another reading of the same question"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "substitute",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "the owner's substitute named where the proxy's reading goes"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability",
+    "plans"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "a part that tells days with no entry"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "recommendation"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "an entry for a quote part"
+  },
+  {
+   "code": "ok",
+   "intents": [
+    "recommendation",
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 1,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "ok",
+   "what": "a quote part, then a part that tells days"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "over_at": 1799830860000,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "an entry with a field of its own"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-16": [
+        "evening",
+        "evening"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "parts of a date it does not answer"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-14": [
+        "night",
+        "evening"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "parts of a date, by a segment that does not exist"
+  },
+  {
+   "code": "ok",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-14": [
+        "evening",
+        "evening"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "ok",
+   "what": "the part still running on his Thursday"
+  },
+  {
+   "code": "ok",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-15": [
+        "morning",
+        "afternoon"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "ok",
+   "what": "his Friday up to the part her Friday reaches"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-15": [
+        "afternoon",
+        "morning"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "parts out of order"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-15": [
+        "morning",
+        "evening"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "a date told whole, given as cut"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-15": "morning"
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "one part, not a pair"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [
+       "2027-01-15"
+      ],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "an edge date both left out and answered"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-15",
+       "2027-01-14"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "dates out of order"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": "far",
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "a reason no reader knows"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "no dates and no reason"
+  },
+  {
+   "code": "ok",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": "night",
+      "whole": false
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "ok",
+   "what": "no dates, at night for him"
+  },
+  {
+   "code": "ok",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
+      "dates": [],
+      "dropped": [],
+      "n": 0,
+      "name_place": false,
+      "reason": "no_range",
+      "whole": false
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "ok",
+   "what": "a part the reading gives no dates"
+  }
+ ],
+ "zones": [
+  {
+   "country": "DE",
+   "tz": "Europe/Berlin"
+  },
+  {
+   "country": "DE",
+   "tz": "Europe/Busingen"
+  },
+  {
+   "country": "LI",
+   "tz": "Europe/Vaduz"
+  },
+  {
+   "country": "CH",
+   "tz": "Europe/Zurich"
+  },
+  {
+   "country": "IN",
+   "tz": "Asia/Calcutta"
+  },
+  {
+   "country": "UA",
+   "tz": "Europe/Kiev"
+  },
+  {
+   "country": "JP",
+   "tz": "Asia/Tokyo"
+  },
+  {
+   "country": "US",
+   "tz": "America/New_York"
+  },
+  {
+   "country": "ES",
+   "tz": "Atlantic/Canary"
+  },
+  {
+   "country": "ES",
+   "tz": "Europe/Madrid"
+  },
+  {
+   "country": "NZ",
+   "tz": "Pacific/Auckland"
+  },
+  {
+   "country": null,
+   "tz": "UTC"
+  },
+  {
+   "country": null,
+   "tz": "Etc/GMT+3"
+  },
+  {
+   "country": null,
+   "tz": "GMT"
+  },
+  {
+   "country": null,
+   "tz": "Nowhere/Else"
+  }
+ ]
+}

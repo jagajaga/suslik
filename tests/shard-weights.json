@@ -378,6 +378,7 @@
 "tests/test_frontdesk_release_mutants_daysign.py": 461.0,
 "tests/test_frontdesk_release_mutants_draftcheck.py": 38.0,
 "tests/test_frontdesk_release_mutants_export.py": 23.0,
+"tests/test_frontdesk_release_mutants_hisdays.py": 3.0,
 "tests/test_frontdesk_release_mutants_proto.py": 3.0,
 "tests/test_frontdesk_release_mutants_render.py": 6.0,
 "tests/test_frontdesk_release_mutants_sender.py": 243.0,

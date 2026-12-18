@@ -506,7 +506,8 @@ def test_desk_core_binds_an_automatic_answer_to_its_ask_asker_and_body(kit):
     assert not P.component_verify(pub, "desk-core", "card", got["bind"]["obj"], got["bind"]["sig"])
     signed_card = kit.desk.load_card(a)
     assert not P.component_verify(pub, "desk-core", "bind", signed_card[0], signed_card[1])
-    assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at", "approved"}
+    assert set(got["item"]) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "slot_at",
+                                "approved"}
 
 
 def test_the_bind_hashes_the_body_the_asker_reads_not_the_owners_preview(kit):
@@ -715,7 +716,10 @@ def _sender_ok(kit, a):
     assert res.ok, res.code
 
 
-def test_no_ai_reads_this_with_a_substitute_parse_is_sent(kit):
+def test_no_ai_reads_this_with_a_substitute_parse_about_days_has_no_draft(kit):
+    """His own reading of a question no model read names no time zone the day signer verified, so there is no his-days
+    statement for it (PROTOCOL.md §9: a substitute reading is reserved): its parts that tell days get no draft and he
+    answers in his own words."""
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
     kit.flag(kit.person, {"from": "2027-01-20", "to": "2027-01-22"})
@@ -726,10 +730,11 @@ def test_no_ai_reads_this_with_a_substitute_parse_is_sent(kit):
                      "slot": None, "topic": None}], "about": "owner", "lang": "en"}
     leaf = kit.owner.change("release", "parse.substitute", f"parse:{a}",
                             {"ask": a, "ask_sha256": kit.card(a)[0]["question"]["ask_sha256"], "parse": sub})
-    (s, out), _ = _decide_with(kit, a, leaf)
-    assert out["results"][0]["state"] == "queued", out
-    assert out["applied"]["records"]
-    _sender_ok(kit, a)
+    r = kit.desk.db.one("SELECT * FROM asks WHERE id=?", a)
+    eff = kit.desk.draft(r, kit.desk.read_open(a), pending=[leaf])
+    assert [(p["status"], p["reason"]) for p in eff["parts"]] == [("no_draft", "no_statement")]
+    assert eff["body"] is None and eff["hisdays"] is None
+    assert not os.path.exists(os.path.join(kit.dir, "check-in", "hisdays", f"{a}.json"))
 
 
 @pytest.mark.parametrize("once", [True, False], ids=["send_once", "remember"])
@@ -1301,31 +1306,50 @@ def _later(kit, minutes: int, signer=True) -> None:
     S.tick(kit.desk)
 
 
+def _peer_ask(kit) -> str:
+    """One verified peer's open ask: drafted with a flag statement and no his-days statement."""
+    from core_routes import PeerCtx
+    from test_frontdesk_core_peers import GROUP, PEER_ASKER, Peer, verify
+    peer, ours = Peer(), "ab" * 32
+    kit.owner.commit("askers", "root.pin", ours, {})
+    kit.owner.commit("askers", "asker.peer", PEER_ASKER, {"person": kit.person, "root": peer.fp})
+    verify(kit, peer)
+    f = peer.frame(ours, at=kit.clock() // 60_000)
+    assert PeerCtx(kit.desk).inbound_peer(f["id"], peer.fp, GROUP, f, kit.clock(), peer.pub)["ok"]
+    kit.desk.process_pending()
+    card, _ = kit.card(f["id"])
+    assert card["body"] and card["flag"] and card["hisdays"] is None
+    return f["id"]
+
+
 def test_a_card_is_drafted_again_before_its_flag_statement_ends(kit):
     """Statements hold two hours, and a new one comes every 15 minutes: the card takes a new one near its end, once,
-    and only then. The one he is writing on stays while he is: a text at the draft check half an hour ago, checked or
-    not, is no reason any more."""
+    and only then (also a peer card, which carries a flag statement alone). The one he is writing on stays while he is:
+    a text at the draft check half an hour ago, checked or not, is no reason any more."""
     kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
-    ask_id, writes = _ready(kit), kit.ask()[0]
+    ask_id, peer_id, writes = _ready(kit), _peer_ask(kit), kit.ask()[0]
     kit.desk.process_pending()
     S.tick(kit.desk)
-    (card, was), other, old = kit.card(ask_id), kit.card(writes)[1], kit.decision_leaves(ask_id)
+    (card, was), (peer_card, peer_was) = kit.card(ask_id), kit.card(peer_id)
+    other, old = kit.card(writes)[1], kit.decision_leaves(ask_id)
     assert kit.card(writes)[0]["flag"]
     _later(kit, 80)
-    assert kit.card(ask_id)[1] == was
+    assert kit.card(ask_id)[1] == was and kit.card(peer_id)[1] == peer_was
     text = "I will tell you on Monday."
     s, out = kit.call("POST", f"/v1/asks/{writes}/check", {**kit.text_signed("draft.check", D.body_sha256(text)),
                                                            "text": text, "lang": "en"})
     assert s == 200, out
     _later(kit, 15)
-    new, sha = kit.card(ask_id)
+    (new, sha), (peer_new, peer_sha) = kit.card(ask_id), kit.card(peer_id)
     assert sha != was and new["flag"]["obj"]["not_after"] == card["flag"]["obj"]["not_after"] + 95 * 60_000
+    assert peer_sha != peer_was \
+        and peer_new["flag"]["obj"]["not_after"] == peer_card["flag"]["obj"]["not_after"] + 95 * 60_000
     S.tick(kit.desk)
-    assert kit.card(ask_id)[1] == sha and kit.card(writes)[1] == other
+    assert kit.card(ask_id)[1] == sha and kit.card(peer_id)[1] == peer_sha and kit.card(writes)[1] == other
     _later(kit, 16)
     again = kit.card(writes)
     assert again[1] != other and again[0]["flag"]["obj"]["not_after"] > kit.clock.t + core_desk.RENEW_MS
-    assert kit.card(ask_id)[1] == sha
+    assert kit.card(ask_id)[1] == sha and kit.card(peer_id)[1] == peer_sha
     (s, out), _ = kit.decide(old)                             # signed over the card he had open
     assert (out["results"][0]["state"], out["results"][0]["code"]) == ("changed", "stale_card"), out
     (s, out), _ = kit.decide(kit.decision_leaves(ask_id))
@@ -1350,18 +1374,19 @@ def test_a_text_that_comes_while_the_cards_are_drafted_again_keeps_its_card(kit,
 def test_a_card_whose_rows_ended_says_that_it_waits_for_the_day_signer(kit):
     """The day signer has stopped. The card is not touched until he answers it; then it has no draft any more."""
     kit.owner.commit("changes", "settings.set", "settings:digest", {"key": "digest", "value": {"times": ["23:00"]}})
-    ask_id = _ready(kit)
+    ask_id, peer_id = _ready(kit), _peer_ask(kit)
 
-    def listed():
+    def listed(aid=ask_id):
         s, out = kit.call("GET", "/v1/asks", query={"state": "open"})
-        (x,) = out["cards"]
+        (x,) = [c for c in out["cards"] if c["card"]["obj"]["ask"] == aid]
         return x["card_sha256"], "day-signer" in x["waits_for"], x["waits_line"] == "Waiting for the calendar check"
-    was = kit.card(ask_id)[1]
-    assert listed() == (was, False, False)
+    was, peer_was = kit.card(ask_id)[1], kit.card(peer_id)[1]
+    assert listed() == (was, False, False) and listed(peer_id) == (peer_was, False, False)
     _later(kit, 95, signer=False)
-    assert listed() == (was, False, False), "drafted again with no later statement"
+    assert listed() == (was, False, False) and listed(peer_id) == (peer_was, False, False), \
+        "drafted again with no later statement"
     _later(kit, 85, signer=False)
-    assert listed() == (was, True, True)
+    assert listed() == (was, True, True) and listed(peer_id) == (peer_was, True, True)
     marks = os.path.join(kit.dir, "marks", "day-signer")
     os.rename(marks, marks + ".away")
     assert listed() == (was, True, True), "its marks are gone too, and the line names another"
@@ -1903,6 +1928,7 @@ def test_a_blocking_card_goes_only_flagged(kit, monkeypatch):
 def test_a_calendar_that_goes_missing_takes_every_card_out_of_a_batch(kit):
     """scripts/desk-inputs.py names a calendar that could not be read and the real day signer flags every range for it:
     one card was drafted before, one after. Neither leaves in a batch; alone, only under its warning."""
+    kit.flags_wait = True                              # each card's flag comes with kit.flag
     kit.setup_person()
     kit.days(kit.person, "2027-01-16", 10, "free")
     path = os.path.join(kit.dir, "calendar", "calendars.json")
@@ -2621,8 +2647,8 @@ def test_an_automatic_answer_carries_the_newest_send_the_owner_signed_to_that_pe
     s, ob = kit.call("GET", "/v1/outbound", query={"after": "0", "wait": "0"}, router=kit.gate)
     (it,) = [i["item"] for i in ob["items"] if i["item"].get("ask") == b]
     assert it["approved"] == got["item"]["approved"]
-    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "parse", "slot_at", "approved", "bind",
-                       "cosig"}
+    assert set(it) == {"type", "ask", "switches", "rows", "manifest", "flag", "hisdays", "parse", "slot_at", "approved",
+                       "bind", "cosig"}
 
 
 def _send_owner_words(kit, a, canon):

@@ -108,30 +108,70 @@ class _T:
             tpl = base
         return _PH.sub(lambda m: str(vals[m.group(1)]) if m.group(1) in vals else m.group(0), tpl)
 
-    def date(self, d: dt.date, year: bool = False) -> str:
+    def date(self, d: dt.date, year: bool = False, place=None) -> str:
+        """`place`: a day row's place, named in brackets after the date (place_name): "Fri 18 Dec (Germany)"."""
         vals = {"weekday": self.p["weekdays"][d.weekday()], "day": d.day, "month": self.p["months"][d.month - 1]}
-        return self("date_year", year=d.year, **vals) if year else self("date", **vals)
+        out = self("date_year", year=d.year, **vals) if year else self("date", **vals)
+        return out if place is None else self("date_place", date=out, place=place_name(self.lang, place))
 
-    def runs(self, dates: list[dt.date], year: bool) -> str:
-        """Consecutive dates joined into ranges: "Mon 12 Jan–Wed 14 Jan, Fri 16 Jan"."""
+    def runs(self, dates: list[dt.date], year: bool, places: dict | None = None) -> str:
+        """Consecutive dates joined into ranges: "Mon 12 Jan–Wed 14 Jan, Fri 16 Jan". `places` (date -> place) names
+        each run's place once, after it, and a run never joins dates of two places or of a place and none."""
+        places = places or {}
         out, i = [], 0
         while i < len(dates):
             j = i
-            while j + 1 < len(dates) and dates[j + 1] - dates[j] == dt.timedelta(days=1):
+            while j + 1 < len(dates) and dates[j + 1] - dates[j] == dt.timedelta(days=1) \
+                    and places.get(dates[j + 1]) == places.get(dates[i]):
                 j += 1
             a = self.date(dates[i], year)
-            out.append(a if i == j else self("range", **{"from": a, "to": self.date(dates[j], year)}))
+            run = a if i == j else self("range", **{"from": a, "to": self.date(dates[j], year)})
+            place = places.get(dates[i])
+            out.append(run if place is None else self("date_place", date=run, place=place_name(self.lang, place)))
             i = j + 1
         return self("list_sep").join(out)
+
+
+@functools.lru_cache(maxsize=1)
+def _territories() -> dict:
+    """CLDR's territory names per language (territories.json, written by make_territories.py)."""
+    with open(os.path.join(HERE, "territories.json"), encoding="utf-8") as f:
+        return json.load(f)["names"]
+
+
+def place_name(lang: str, place) -> str:
+    """The name a day row's `place` ({"country": ISO 3166-1 alpha-2}) goes by in `lang`. A place without a name there
+    raises: no draft, and never an empty bracket."""
+    if not isinstance(place, dict) or set(place) != {"country"} or not isinstance(place["country"], str) \
+            or not re.fullmatch(r"[A-Z]{2}", place["country"]):
+        raise RenderError("a place is a country")
+    name = _territories().get(lang, {}).get(place["country"])
+    if not isinstance(name, str) or not name.strip():
+        raise RenderError("the place has no name in this language")
+    return name
+
+
+# The years a question's dates may lie in. Nobody asks a calendar about others, and the his-days arithmetic (a day either
+# side, his zone 14 hours away) must never run off the dates Python can hold: a reading of 9999-12-31 stopped the day
+# signer for good. The proxy refuses such a reading (parse_schema), and the senders and the day signer refuse one signed
+# before.
+YEARS = (1900, 2999)
+
+
+def in_years(d: dt.date) -> bool:
+    return YEARS[0] <= d.year <= YEARS[1]
 
 
 def _date(s) -> dt.date:
     if not isinstance(s, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         raise RenderError("not a date")
     try:
-        return dt.date.fromisoformat(s)
+        d = dt.date.fromisoformat(s)
     except ValueError as e:
         raise RenderError("not a date") from e
+    if not in_years(d):
+        raise RenderError("a date outside the years a calendar is asked about")
+    return d
 
 
 def dates_of(rng: dict) -> list[dt.date]:
@@ -186,6 +226,30 @@ def _seg_states(row: dict) -> dict:
     return segs
 
 
+def _places(part: dict, rows: dict, person: str, dates: list[dt.date]) -> dict:
+    """{date: place} for a part whose dates must say whose they are (the his-days statement's `name_place`), from
+    each date's day row; {} for every other part. A date with no place: no answer, never an empty bracket."""
+    if not part.get("name_place"):
+        return {}
+    out = {d: day_row(rows, person, d).get("place") for d in dates}
+    if any(p is None for p in out.values()):
+        raise RenderError("a date that must say whose it is has no place")
+    return out
+
+
+def told_segments(part: dict, d: dt.date) -> tuple[str, ...]:
+    """His parts of date `d` a by-segment answer tells: the his-days statement's `cut` for that date, first to last
+    (what is still running, what the asked stretch reaches), else all three. A coarse answer says the day's own
+    state: his whole date by nature."""
+    c = (part.get("cut") or {}).get(d.isoformat())
+    if c is None:
+        return SEGMENTS
+    if not isinstance(c, list) or len(c) != 2 or any(s not in SEGMENTS for s in c) \
+            or SEGMENTS.index(c[0]) > SEGMENTS.index(c[1]):
+        raise RenderError("parts of a day are [first, last] of morning, afternoon and evening")
+    return SEGMENTS[SEGMENTS.index(c[0]):SEGMENTS.index(c[1]) + 1]
+
+
 def _availability(t: _T, part: dict, rows: dict, person: str, owner: str, asker_tz, preview: bool) -> list[str]:
     p = part["precision"]
     if rank("availability", p) == 0:
@@ -196,31 +260,60 @@ def _availability(t: _T, part: dict, rows: dict, person: str, owner: str, asker_
     for r in rs:
         if rank("availability", r.get("precision", "none")) < rank("availability", p):
             raise RenderError("a day row is coarser than the part")
-    if p != "segments":
+    places = _places(part, rows, person, dates)
+    if p != "segments":                  # the day's own state, also on a day half over (D12)
         by = {s: [d for d, r in zip(dates, rs) if _coarse_state(r, p) == s] for s in STATES}
-        return [t(f"avail.{s}", owner=owner, dates=t.runs(by[s], year)) for s in STATES if by[s]]
+        return [t(f"avail.{s}", owner=owner, dates=t.runs(by[s], year, places)) for s in STATES if by[s]]
     times_ok = hours_ok(part.get("where", "none")) and asker_tz
     out = []
     for d, r in zip(dates, rs):
         segs = _seg_states(r)
-        date = t.date(d, year)
-        if len(set(segs.values())) == 1:
+        date = t.date(d, year, place=places.get(d))
+        shown = told_segments(part, d)
+        if shown == SEGMENTS and len(set(segs.values())) == 1:
             out.append(t("seg.allday", date=date, state=t(f"state.{segs['morning']}")))
             continue
+        times = r.get("times") if times_ok else None
+        times = times if isinstance(times, dict) else {}
+        local = (r.get("local") or {}) if preview else {}
         items = []
-        for s in SEGMENTS:
-            label = t("seg.label", owner=owner, segment=t(f"seg.{s}"))
-            times = r.get("times") if times_ok else None
-            if isinstance(times, dict) and isinstance(times.get(s), list) and len(times[s]) == 2:
-                start, end = (_hm(int(x), asker_tz) for x in times[s])
-                local = (r.get("local") or {}).get(s)
-                if preview and isinstance(local, list) and len(local) == 2:
-                    label = t("seg.label_times_preview", owner=owner, segment=t(f"seg.{s}"), start=start, end=end,
-                              local_start=local[0], local_end=local[1])
+        for group in _seg_groups(shown, segs, times):
+            first, last = group[0], group[-1]
+            segment = t(f"seg.{first}")
+            for s in group[1:]:
+                segment = t("seg.and", a=segment, b=t(f"seg.{s}"))
+            label = t("seg.label", owner=owner, segment=segment)
+            if _span(times, first) and _span(times, last):
+                start, end = _hm(int(times[first][0]), asker_tz), _hm(int(times[last][1]), asker_tz)
+                if _span(local, first) and _span(local, last):
+                    label = t("seg.label_times_preview", owner=owner, segment=segment, start=start, end=end,
+                              local_start=local[first][0], local_end=local[last][1])
                 else:
-                    label = t("seg.label_times", owner=owner, segment=t(f"seg.{s}"), start=start, end=end)
-            items.append(t("seg.item", label=label, state=t(f"state.{segs[s]}")))
+                    label = t("seg.label_times", owner=owner, segment=segment, start=start, end=end)
+            if not items:                          # his name once per date, on its first part: his day, not hers
+                label = t("seg.whose", owner=owner, label=label)
+            items.append(t("seg.item", label=label, state=t(f"state.{segs[first]}")))
         out.append(t("seg.day", date=date, items=t("item_sep").join(items)))
+    return out
+
+
+def _span(times: dict, s: str) -> bool:
+    v = times.get(s)
+    return isinstance(v, list) and len(v) == 2
+
+
+def _seg_groups(shown: tuple, segs: dict, times: dict) -> list[list[str]]:
+    """Neighbouring parts of one date with the same state, joined ("afternoon and evening mostly free"); with hours,
+    only where one part's hours end as the next one's begin, so a joined span is one stretch of time."""
+    out: list[list[str]] = []
+    for s in shown:
+        prev = out[-1][-1] if out else None
+        if prev is not None and segs[prev] == segs[s] and (
+                (not _span(times, prev) and not _span(times, s))
+                or (_span(times, prev) and _span(times, s) and int(times[prev][1]) == int(times[s][0]))):
+            out[-1].append(s)
+        else:
+            out.append([s])
     return out
 
 
@@ -255,7 +348,10 @@ def _trips(t: _T, part: dict, rows: dict, person: str, owner: str, say_none: boo
         else:
             out.append(t("trip.country", **vals))
     if not out and say_none:
-        out.append(t("trip.none", owner=owner, **{"from": t.date(dates[0], year), "to": t.date(dates[-1], year)}))
+        places = _places(part, rows, person, [dates[0], dates[-1]])
+        a, b = places.get(dates[0]), places.get(dates[-1])       # one bracket after both when they share it
+        out.append(t("trip.none", owner=owner, **{"from": t.date(dates[0], year, None if a == b else a),
+                                                  "to": t.date(dates[-1], year, b)}))
     return out
 
 
@@ -282,9 +378,12 @@ def _slot(part: dict):
             or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", s["start"]):
         raise RenderError("a meeting has a slot")
     try:
-        return dt.datetime.fromisoformat(s["start"]), s["minutes"]
+        start = dt.datetime.fromisoformat(s["start"])
     except ValueError as e:
         raise RenderError("a meeting has a slot") from e
+    if not in_years(start.date()):
+        raise RenderError("a meeting outside the years a calendar is asked about")
+    return start, s["minutes"]
 
 
 def week_of(slot_start: str) -> dict:
