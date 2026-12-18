@@ -97,16 +97,17 @@ class Kit:
                                          "slot": None, "topic": None}], "about": "owner", "lang": "en"}
         self.llm_calls = []
         self.cred_id = "Y3JlZA"                    # the WebAuthn credential id the asker's assertions name
+        # the day signer looks at check-in/hisdays/ every few seconds: here it answers a request at once, so a card
+        # is drafted from its statement as soon as there is one (his_days_waits keeps the request unanswered). A desk
+        # made again (a restart) gets the same (the setter below)
+        self.his_days_waits = False
+        self.flags_wait = False                    # True: the flag statement that run makes too is not there yet
         self.desk = Desk(self.dir, host=HOST, llm=self.llm, clock=self.clock, auto_answers=True)     # as no deployment
         self.router = R.owner_router(self.desk)
         self.gate = R.gate_router(self.desk)
         self.state = str(tmp / "state")
+        self.ds_state = os.path.join(self.state, "ds")     # the day signer's own state: a harness with its own sets it
         self.accepted = {}
-        # the day signer looks at check-in/hisdays/ every few seconds: here it answers a request at once, so a card
-        # is drafted from its statement as soon as there is one (his_days_waits keeps the request unanswered)
-        self.his_days_waits = False
-        self._his_statement = self.desk.his_statement
-        self.desk.his_statement = self._his_statement_at_once
         for c in ("day-signer", "desk-export"):
             _write_key(self.dir, c, self.owner.comp_keys[c])
         RD.write_json(os.path.join(self.dir, "registry", "names.json"),
@@ -348,7 +349,7 @@ class Kit:
     def release_run(self, at: int | None = None) -> None:
         """One day-signer run and one desk-export run at `at` (default now), as their timers start them."""
         at = at or self.clock()
-        for name, run in (("day-signer", lambda: DS.run(self.dir, at, state_dir=os.path.join(self.state, "ds"))),
+        for name, run in (("day-signer", lambda: DS.run(self.dir, at, state_dir=self.ds_state)),
                           ("desk-export", lambda: EX.run(self.dir, _NoGraph(), at,
                                                          state_dir=os.path.join(self.state, "ex")))):
             try:
@@ -362,14 +363,30 @@ class Kit:
                 else:
                     raise
 
+    @property
+    def desk(self):
+        return self._desk
+
+    @desk.setter
+    def desk(self, desk):
+        self._desk = desk
+        if desk.his_statement != self._his_statement_at_once:
+            self._his_statement = desk.his_statement
+            desk.his_statement = self._his_statement_at_once
+
     def _his_statement_at_once(self, store, r, o, signed_parse):
         s = self._his_statement(store, r, o, signed_parse)
         if s is not None or signed_parse is None or self.his_days_waits:
             return s
+        flags = os.path.join(self.dir, "days", "flags")
+        had = set(os.listdir(flags)) if os.path.isdir(flags) else set()
         try:
-            DS.run(self.dir, self.clock(), state_dir=os.path.join(self.state, "ds"))
+            DS.run(self.dir, self.clock(), state_dir=self.ds_state)
         except RD.NotReady:
             return None                           # no rows yet: the card waits for them in any case
+        if self.flags_wait:
+            for name in set(os.listdir(flags)) - had:
+                os.remove(os.path.join(flags, name))
         return self._his_statement(ReleaseStore(self.dir, self.desk.state().components, self.clock()), r, o,
                                    signed_parse)
 

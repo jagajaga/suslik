@@ -92,6 +92,7 @@ class Front:
         threading.Thread(target=self.gate_srv.serve_forever, daemon=True).start()
         self.port = self.gate_srv.server_address[1]
         self.state = self.kit.dir                                         # day-signer/ and desk-export/ in it
+        self.kit.ds_state = os.path.join(self.state, "day-signer")       # one day signer, also for his-days at once
         self.events = []                                                  # his calendar, as the horizon fetch finds it
         for c in ("day-signer", "desk-export"):                          # their keys, as the genesis enrolled them
             _write_key(self.kit.dir, c, self.kit.owner.comp_keys[c])

@@ -1928,6 +1928,7 @@ def test_a_blocking_card_goes_only_flagged(kit, monkeypatch):
 def test_a_calendar_that_goes_missing_takes_every_card_out_of_a_batch(kit):
     """scripts/desk-inputs.py names a calendar that could not be read and the real day signer flags every range for it:
     one card was drafted before, one after. Neither leaves in a batch; alone, only under its warning."""
+    kit.flags_wait = True                              # each card's flag comes with kit.flag
     kit.setup_person()
     kit.days(kit.person, "2027-01-16", 10, "free")
     path = os.path.join(kit.dir, "calendar", "calendars.json")

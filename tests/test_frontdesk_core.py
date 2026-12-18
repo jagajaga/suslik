@@ -176,7 +176,9 @@ def answers(kit, ask_id):
 
 def test_a_card_waits_for_its_flag_and_is_redrafted_when_it_arrives(kit):
     """No flag statement yet: the card is not ready ("checking"), approving it gives "changed" and never a queued
-    item; once the day signer answers, the open card is redrafted with the flag."""
+    item; once the day signer answers, the open card is redrafted with the flag. (The run that states his days for a
+    new question makes its flag too: here that flag is not there yet.)"""
+    kit.flags_wait = True
     kit.setup_person()
     kit.days(kit.person, "2027-01-20", 3)
     ask_id, s, out = kit.ask()

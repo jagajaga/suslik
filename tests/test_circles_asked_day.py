@@ -340,7 +340,8 @@ def test_no_draft_once_the_day_is_over_for_the_asker_and_an_open_card_says_so(ki
 def test_a_day_that_is_over_for_him_has_no_draft_either(kit):
     at(kit, "2027-01-16T00:20")
     a = ask(kit, "Are you free today?", tz="America/New_York")               # 19:20 on the 15th there
-    assert part(kit, a) == ("no_draft", "past", None)
+    # what is left of the asker's 15th is his night: the his-days statement says "night", not "past"
+    assert part(kit, a) == ("no_draft", "night", None)
 
 
 # ------------------------------------------------------------------------------------------------ zones
@@ -377,10 +378,15 @@ def test_his_home_zone_may_have_an_old_name_too(tmp_path, zone, today):
 
 def test_days_signed_with_hours_this_person_may_not_hear_wait_for_the_next_run(tmp_path):
     """Right after the update the store still has the rows of before it, with hours for who may hear the country only.
-    The senders refuse those, so there is no draft from them; the day signer's next run brings the draft by itself."""
+    The senders refuse those, so there is no draft from them; the day signer's next run brings the draft by itself.
+    The question's own run (his days for it) would sign them again: here it comes first, and the old rows after."""
     kit = Kit(tmp_path)
     kit.setup_person(intents={"availability": "segments", "whereabouts": "country"})
     kit.days(kit.person, "2027-01-20", 3)
+    kit.his_days_waits = True
+    a = kit.ask()[0]
+    kit.desk.process_pending()
+    kit.release_run()
     d = os.path.join(kit.dir, "days", kit.person)
     for day in ("2027-01-20", "2027-01-21", "2027-01-22"):
         path = os.path.join(d, f"{day}.json")
@@ -390,10 +396,10 @@ def test_days_signed_with_hours_this_person_may_not_hear_wait_for_the_next_run(t
         obj["times"] = {s: [NOW, NOW + HOUR] for s in ("morning", "afternoon", "evening")}
         CH.write_atomic(path, json.dumps(compkey.sign_obj(kit.owner.comp_keys["day-signer"], "day-signer", "row",
                                                           obj)).encode())
-    a = kit.ask()[0]
-    kit.desk.process_pending()
+    S.tick(kit.desk)
     card = kit.card(a)[0]
-    assert card["body"] is None and [(p["status"], p["reason"]) for p in card["parts"]] == [("no_draft", "stale")]
+    assert card["hisdays"] is not None and card["body"] is None and \
+        [(p["status"], p["reason"]) for p in card["parts"]] == [("no_draft", "stale")]
     S.tick(kit.desk)
     assert kit.card(a)[0]["body"] is None
     kit.clock.t += MIN

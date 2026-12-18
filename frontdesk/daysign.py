@@ -699,18 +699,7 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
             "v": 1, "k": "manifest", "person": person, "from": out["today"].isoformat(),
             "to": out["last"].isoformat(), "trips": [o["id"] for o in p["trips"]],
             "quotes": [], "quote_stats": {}, "kept": out["kept"]})
-    flags = 0
-    for person, a, b in flag_requests(circles_dir):
-        p = out["people"].get(person)
-        if p is None:
-            continue
-        lo, hi = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
-        flag = out["unclassified"] or any(lo <= d <= hi for d in p["block"])
-        auto = not flag and not any(lo <= d <= hi for d in p["auto_block"])
-        put(os.path.join("flags", f"{person}_{a}_{b}.json"), "flags",
-            {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag), "auto": auto})
-        flags += 1
-    statements = 0
+    statements, told = 0, set()
     rel = S.release_state(st)
     for name, path in hisdays_requests(circles_dir):
         try:
@@ -722,6 +711,20 @@ def _run(circles_dir: str, now: int | None, cal_dir: str | None, labels_dir: str
             continue                       # in check_parse already); P.ProtoError is a ValueError: no statement
         put(os.path.join("hisdays", f"{obj['person']}_{name}.json"), "hisdays", obj)
         statements += 1
+        dates = sorted(d for e in obj["parts"] if e["reason"] is None for d in e["dates"])
+        if dates:                          # the flag desk-core asks for next, for the days its card will tell: in
+            told.add((obj["person"], dates[0], dates[-1]))      # this run, so a new question costs one run, not two
+    flags = 0
+    for person, a, b in sorted(set(flag_requests(circles_dir)) | told):
+        p = out["people"].get(person)
+        if p is None:
+            continue
+        lo, hi = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+        flag = out["unclassified"] or any(lo <= d <= hi for d in p["block"])
+        auto = not flag and not any(lo <= d <= hi for d in p["auto_block"])
+        put(os.path.join("flags", f"{person}_{a}_{b}.json"), "flags",
+            {"v": 1, "k": "flags", "person": person, "from": a, "to": b, "flag": bool(flag), "auto": auto})
+        flags += 1
     RD.prune(days_dir, keep | {os.path.join(days_dir, "head.json")} | _files(os.path.join(days_dir, "auto")))
     publish_head(circles_dir, compkey.sign_obj(priv, NAME, "head", {
         "v": 1, "k": "head", "signer": NAME, "export_seq": seq, "heads": dict(st.heads), "at": now,

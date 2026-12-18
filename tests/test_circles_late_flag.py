@@ -218,9 +218,7 @@ def test_a_remember_that_brings_in_a_flagged_day_is_refused_before_anything_is_w
 
     def with_it():
         return front.desk.draft(front.desk.db.one("SELECT * FROM asks WHERE id=?", a), front.desk.read_open(a), pending=[w])
-    assert with_it()["flag"] is None                       # asked for now, and answered by the day signer's next run
-    front.release_store()
-    eff = with_it()
+    eff = with_it()                                        # the run that stated his days signed their flag too
     assert eff["flag"]["obj"]["flag"] is True and eff["body"]
 
     def sign(**more):

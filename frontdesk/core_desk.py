@@ -1041,7 +1041,7 @@ class Desk:
         chk = None if preview else self.db.one("SELECT verdict FROM checks WHERE ask=?", r["id"])
         check_held = bool(chk and chk["verdict"] and json.loads(chk["verdict"])["obj"].get("class") == "held")
         reason = self._ready_reason(parts, body, flag, first, dev, v, circle, stale, rng is not None, held, proof,
-                                    check_held, self._unread(r, o))
+                                    check_held, self._unread(r, o), his == "stale")
         widen = self._widen(parts, v, person)
         export_seq = store.day_head["obj"].get("export_seq", 0) if store.day_head else 0
         return {"v": 1, "k": "card", "id": new_id("cd_"), "ask": "preview" if preview else r["id"],
@@ -1151,10 +1151,12 @@ class Desk:
 
     def _outlived(self, r, card: dict) -> bool:
         """It drafts an answer about days that have ended for the asker since. A part drafted from the his-days
-        statement is his dates: the day signer's next statement says when they are over for him."""
+        statement tells his dates: it has ended once the days asked about have (_part)."""
         his = {e["n"] for e in ((card.get("hisdays") or {}).get("obj") or {}).get("parts") or []}
-        return any(p["status"] == "draft" and p["n"] not in his and self.over(p["range"], r["tz"])
-                   for p in card["parts"])
+        asks = (((card.get("parse") or {}).get("obj") or {}).get("parse") or {}).get("asks") or []
+        return any(p["status"] == "draft" and self.over(
+            (asks[p["n"]].get("range") if p["n"] < len(asks) else None) if p["n"] in his else p["range"], r["tz"])
+            for p in card["parts"])
 
     def _later_flag(self, store, card: dict) -> bool:
         """Statements for the same days and question that hold longer are there, with the rows they are about."""
@@ -1170,9 +1172,11 @@ class Desk:
 
     @staticmethod
     def _waits(card: dict) -> bool:
-        """No draft, and for want of rows, a calendar or his name: nothing he decides on the card itself. Rows of
-        another precision than the circle may hear now (policy_precision) wait for the signer's next run too."""
-        if card["body"] is not None or not card["parts"] or card["ready_reason"] not in ("stale", "no_draft"):
+        """No draft, and for want of rows, a calendar, his name or his days ("checking"): nothing he decides on the
+        card itself. Rows of another precision than the circle may hear now (policy_precision) wait for the signer's
+        next run too."""
+        if card["body"] is not None or not card["parts"] or card["ready_reason"] not in ("stale", "no_draft",
+                                                                                         "checking"):
             return False
         return all(p["status"] == "draft" or p["reason"] in (
             "stale", "no_calendar", "beyond_calendar", "policy_precision") for p in card["parts"])
@@ -1278,9 +1282,10 @@ class Desk:
             return no({"past": "past", "no_range": "no_dates", "policy_intent": "policy_intent",
                        "no_template": "other"}.get(e.code, "other"))
         part["range"], part["quotes"] = res["range"], quotes
-        if entry is None:                      # a part drafted from the statement is his dates: it says when they end
-            if self.over(part["range"], tz):
-                return no("past")              # a hold or an unread question can outlast the day it was about
+        if self.over(part["range"] if entry is None else a.get("range"), tz):
+            # a hold or an unread question can outlast the day it was about. A part drafted from the statement tells
+            # his dates: it is over once the asked days are where the asker is ("past", as the next statement says)
+            return no("past")
         if intent in F.QUOTE_INTENTS:
             for q in qs:
                 rows_used[q["obj"]["id"]] = q
@@ -1357,7 +1362,7 @@ class Desk:
 
     @staticmethod
     def _ready_reason(parts, body, flag, first, dev, v, circle, stale, told=False, held=None, proof=True,
-                      check_held=False, unread=None) -> str:
+                      check_held=False, unread=None, his_waits=False) -> str:
         """§8.4 "Ready". The app works this out again from signed inputs; this is only the server's explanation."""
         if held in ("hold", "over_budget", "suspended"):
             return held                          # held asks are not parsed (a suspended one is), no parts say so
@@ -1376,6 +1381,8 @@ class Desk:
             return "unconfirmed"
         if stale:
             return "stale"
+        if his_waits:
+            return "checking"                    # the day signer has not stated his days for it yet
         if any(p["status"] != "draft" for p in parts) or body is None:
             return "no_draft"
         if flag is None and told:
