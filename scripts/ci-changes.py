@@ -90,7 +90,7 @@ SHARD_SPECS = [f"{i}/{SHARDS}" for i in range(1, SHARDS + 1)]   # PYTEST_SHARD v
 PYTHON_FILES = {"requirements-dev.txt", "requirements-dev.in", "stack/scheduler/requirements.txt"}
 # CI's own plumbing: a change runs every cheap job, so the change is tested by the jobs it moves.
 CI_FILES = {".github/workflows/test.yml", ".github/workflows/suslik.yml", "scripts/ci-changes.py",
-            "scripts/dev", "Makefile", "scripts/ci-tmpfs.sh",
+            "scripts/dev", "Makefile", "scripts/ci-tmpfs.sh", "scripts/ci-venv.sh",
             ".github/workflows/setup.yml"}
 SETUP_PREFIXES = ("setup/", ".github/workflows/setup.yml", "scripts/ci-browsers.sh", "scripts/ci-zbar.sh", "tests/setup-e2e/",
                   "scripts/ci-containers.sh",
@@ -260,9 +260,9 @@ FAST_FILES_PER_SHARD = 12      # the 24 files every run takes (the tree-wide tes
 FAST_SHARDS = 4
 # The gate's non-mutant tests: GATE_SHARDS jobs of GATE_PROCS pytest processes each (scripts/ci-unit-parallel.py). A
 # shard waits more than it computes (58 s of CPU in 139 s, 18 Dec), so 12 processes answer in about 90 s while one gate
-# holds 3 quick runners for its tests, not 8. 18 Dec, experimental's suite: 2 jobs took 3.6 and 4.5 min, so 3 jobs of
-# 8 processes (24 on the box's 20 cores, most of them waiting) and 20 quick runners
-GATE_SHARDS = 3
+# holds 4 quick runners for its tests. 18 Dec, experimental's suite: 2 jobs took 3.6 and 4.5 min, 3 jobs 2.9; so 4
+# jobs of 8 processes (most of them waiting) on 26 quick runners
+GATE_SHARDS = 4
 GATE_PROCS = 8
 GATE_SPECS = [f"g{i}/{GATE_SHARDS}" for i in range(1, GATE_SHARDS + 1)]
 # the jobs the gate keeps when the change needs them, on the quick runners beside its unit shards: each about 2 minutes
