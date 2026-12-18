@@ -738,6 +738,8 @@ def test_the_offline_browser_has_only_its_own_loopback_and_the_jobs_tools():
     run = text[text.index("exec docker run "):]
     assert "--rm --init" in run and " --network none " in run and run.rstrip().endswith('"$PLAYWRIGHT_IMAGE" "$@"')
     assert "--cgroup-parent ghr-browsers.slice --cpus 4 " in run and '--user "$(id -u):$(id -g)"' in run
+    assert " -e HOME=/tmp " in run and " --tmpfs /tmp:exec,mode=1777,size=1g " in run     # no test waits for the box's disk
+    assert "-e TMPDIR" not in run and ":/tmp" not in run
     assert "-e E2E_REQUIRE_BROWSER=1 " in run and "-e SUSLIK_TEST_RETRIES " in run        # no browser: a failure, not a skip
     # the tests' own Playwright (npm ci'd on the box, mounted) is the image's version, in every workflow the same image
     version = re.search(r"playwright:v([\d.]+)-", _load("test.yml")["env"]["PLAYWRIGHT_IMAGE"]).group(1)

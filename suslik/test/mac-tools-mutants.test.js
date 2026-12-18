@@ -13,6 +13,8 @@ const PKG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MUTANTS = [
   // A socket that left OPEN but is not detached yet no longer counts as dropped: its tools vanish before the grace.
   ['a closing Mac keeps its tools listed, and list_changed comes only after the grace', 'const dropped = macs.at(-1)?.[1] || this.gone;', 'const dropped = this.gone;'],
+  // The grace cut short: list_changed goes out before its end.
+  ['a closing Mac keeps its tools listed, and list_changed comes only after the grace', "this.changed('mac offline'); }, this.graceMs);", "this.changed('mac offline'); }, this.graceMs / 2);"],
 ];
 
 for (const [guard, from, to] of MUTANTS) {

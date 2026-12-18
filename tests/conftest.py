@@ -29,7 +29,9 @@ _SKILLS_ROOT = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "openclaw", "skills")
 )
 if os.path.isdir(_SKILLS_ROOT):
-    for _name in sorted(os.listdir(_SKILLS_ROOT)):
+    # not self-admin: its selfadmin.py would hide the repository's own selfadmin package from every test file that
+    # runs before one that puts the root first, so a test passed or failed by what shared its process
+    for _name in sorted(set(os.listdir(_SKILLS_ROOT)) - {"self-admin"}):
         _dir = os.path.join(_SKILLS_ROOT, _name)
         if os.path.isdir(_dir) and _dir not in sys.path:
             sys.path.insert(0, _dir)
