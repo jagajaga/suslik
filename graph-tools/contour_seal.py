@@ -358,7 +358,7 @@ class Sealer:
         the re-lock that follows a change of the recovery code), re-wrapped, so the keyring can retire it."""
         current = {k["contour"]: k["gen"] for k in (self.kr.status().get("keys") or []) if k.get("current")}
         rows = {ck: r for ck, r in store.rows().items()
-                if any(current.get(c) != g for c, g in gens_of(r["envelope"]).items())}
+                if any(c in current and current[c] != g for c, g in gens_of(r["envelope"]).items())}
         if rows:
             self._rewrap(store, rows, stats)
 
