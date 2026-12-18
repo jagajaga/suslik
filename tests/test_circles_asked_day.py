@@ -109,11 +109,17 @@ def test_the_day_is_the_askers_when_he_signed_it_however_late_it_is_read(kit, zo
 
 @pytest.mark.parametrize("lc", ["C", "de_DE.UTF-8", "ru_RU.UTF-8"])
 def test_the_model_is_told_the_weekday_in_english_whatever_the_locale(lc):
-    """A week of days in a fresh desk-llm-proxy process, whatever locale the container was given."""
-    code = ("import datetime as dt, json, llmproxy; print(json.dumps([llmproxy.preamble(dt.date(2027, 1, 11) + "
-            "dt.timedelta(days=i), {'tz': 'UTC', 'lang': 'en'}, 'en').splitlines()[0] for i in range(7)]))")
+    """A week of days in a fresh desk-llm-proxy process, whatever locale the container was given. A locale that is not
+    installed here proves nothing: the test says so and skips."""
     env = {**os.environ, "LC_ALL": lc, "LANG": lc, "LC_TIME": lc,
            "PYTHONPATH": os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontdesk")}
+    probe = subprocess.run([sys.executable, "-c", "import calendar, locale; locale.setlocale(locale.LC_ALL, ''); "
+                            "print(calendar.day_name[0])"], env=env, capture_output=True, text=True, timeout=60)
+    if probe.returncode != 0:
+        pytest.skip(f"the locale {lc} is not installed here")
+    assert (probe.stdout.strip() == "Monday") is (lc == "C")        # once set, the locale's own names would show
+    code = ("import datetime as dt, json, llmproxy; print(json.dumps([llmproxy.preamble(dt.date(2027, 1, 11) + "
+            "dt.timedelta(days=i), {'tz': 'UTC', 'lang': 'en'}, 'en').splitlines()[0] for i in range(7)]))")
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True, timeout=60)
     assert json.loads(out.stdout) == [f"Today: 2027-01-{11 + i} ({d})" for i, d in enumerate(
         ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))]
