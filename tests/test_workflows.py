@@ -423,6 +423,9 @@ def test_only_the_shard_holding_the_graph_tests_starts_the_scratch_graph():
     names = [s.get("name") for s in unit["steps"]]
     decide = next(s for s in unit["steps"] if s.get("id") == "graph")
     assert names.index(decide["name"]) < names.index("Start a scratch Memgraph")
+    # it loads tests/conftest.py, which imports pytest: only once the job's virtualenv is there
+    venv = next(s["name"] for s in unit["steps"] if s.get("run", "").startswith("scripts/ci-venv.sh "))
+    assert names.index(venv) < names.index(decide["name"]) and "python - <<'PY'" in decide["run"]
     assert next(s for s in unit["steps"] if s.get("name") == "Start a scratch Memgraph")["if"] == \
         "steps.passed.outputs.cache-hit != 'true' && (steps.graph.outputs.need == 'true')"
     script = decide["run"].split("<<'PY' >> \"$GITHUB_OUTPUT\"\n", 1)[1].rsplit("PY", 1)[0]
