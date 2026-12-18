@@ -2132,6 +2132,7 @@ FRONTDESK_SHIPS = ("vectors/digest_groups.json",     # core_decide, at import
                    "core_words.json",                # core_routes, genesis
                    "prompts/*.txt",                  # llmproxy refuses to start without them
                    "lang/*.json",                    # render, canonical
+                   "territories.json",               # render, his country's name in brackets
                    "unicode/ucd-*.json", "unicode/uri-schemes.json")    # canonical
 # Code a module reaches outside frontdesk/ (two directories up from itself): how each service that runs it gets it.
 # None: no service of the image runs that module (genesis runs on the host, in suslik-connect's image).
