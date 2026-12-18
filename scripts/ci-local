@@ -516,9 +516,31 @@ def pytest_step(name: str, files: list[str], python: str, cwd: str, tmp: str) ->
     return Result(name, "fail", f"{len(files)} files", fails, out, time.time() - t)
 
 
+def node_too_old(pkg_dir: str, version: str) -> str:
+    """Why this node cannot run a package's tests ("node 20.19.2 found; the gateway needs >= 24"), or "" when it can.
+    Read from the package's own `engines.node` (">=N"): an older node fails every file of the suite, which says nothing
+    about the change. Never a reason to skip: a push relies on ci-local's word, so this is a failure of its own."""
+    try:
+        with open(os.path.join(pkg_dir, "package.json"), encoding="utf-8") as f:
+            want = (json.load(f).get("engines") or {}).get("node", "")
+    except (OSError, ValueError):
+        return ""
+    need, have = re.match(r"\s*>=\s*(\d+)", want), re.match(r"\s*v?(\d+)", version or "")
+    if not need or (have and int(have.group(1)) >= int(need.group(1))):
+        return ""
+    return "node %s found; the %s needs >= %s" % ((version or "none").strip().lstrip("v") or "none",
+                                                  "gateway" if os.path.basename(pkg_dir) == "suslik" else pkg_dir,
+                                                  need.group(1))
+
+
 def node_step(suite: dict, root: str, tmp: str) -> Result:
     t = time.time()
     name = suite["name"]
+    if suite["npm"]:
+        rc, out = run(["node", "--version"], cwd=root)
+        why = node_too_old(os.path.join(root, suite["npm"]), out.strip() if rc == 0 else "")
+        if why:
+            return Result(name, "fail", why, [(name, [why])], why, time.time() - t)
     if suite["npm"] and not os.path.isdir(os.path.join(root, suite["npm"], "node_modules")):
         rc, out = run(["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"], cwd=os.path.join(root, suite["npm"]))
         if rc:

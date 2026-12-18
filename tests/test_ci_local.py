@@ -552,3 +552,24 @@ def test_a_test_that_passes_alone_is_flaky_and_one_that_fails_alone_fails(monkey
     assert (got.status, got.flaky) == (("ok", ["tests/test_ci_local.py"]) if alone == "ok" else ("fail", []))
     assert got.failures == ([] if alone == "ok" else r.failures)
     assert cl.retry_alone(cl.Result("ruff", "fail", failures=[("ruff", ["x"])]), {"node": []}, "", str(tmp_path)).status == "fail"
+
+
+def test_a_node_older_than_the_package_wants_fails_with_one_line(tmp_path, monkeypatch):
+    # Debian's node 20 failed all 86 gateway files, which said nothing about the change; never a skip either: a push
+    # relies on ci-local's word
+    pkg = tmp_path / "suslik"
+    pkg.mkdir()
+    (pkg / "package.json").write_text('{"engines": {"node": ">=24"}}')
+    assert cl.node_too_old(str(pkg), "v20.19.2\n") == "node 20.19.2 found; the gateway needs >= 24"
+    assert cl.node_too_old(str(pkg), "") == "node none found; the gateway needs >= 24"
+    assert cl.node_too_old(str(pkg), "v23.11.1") == "node 23.11.1 found; the gateway needs >= 24"
+    assert cl.node_too_old(str(pkg), "v24.0.0") == "" and cl.node_too_old(str(pkg), "v25.1.0") == ""
+    (pkg / "package.json").write_text("{}")
+    assert cl.node_too_old(str(pkg), "v18.0.0") == ""
+    (pkg / "package.json").write_text('{"engines": {"node": ">=24"}}')
+    calls = []
+    monkeypatch.setattr(cl, "run", lambda cmd, **kw: (calls.append(cmd), (0, "v20.19.2\n"))[1])
+    r = cl.node_step({"name": "gateway", "npm": "suslik", "cwd": "suslik", "files": ["suslik/test/a.test.js"],
+                      "args": []}, str(tmp_path), str(tmp_path / "t"))
+    assert r.status == "fail" and r.detail == "node 20.19.2 found; the gateway needs >= 24"
+    assert calls == [["node", "--version"]]          # nothing else ran: no npm ci, no 86 failures
