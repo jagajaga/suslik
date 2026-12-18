@@ -36,5 +36,6 @@
   "catch_up": false,
   "on_failure": "health",
   "runner": "scheduler",
-  "systemd": null
+  "systemd": null,
+  "zone": "server"
 }

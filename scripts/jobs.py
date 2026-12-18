@@ -36,7 +36,11 @@ OWNER_PREFIX = "owner:"
 DOW = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
 SPAN_UNITS = {"": 1, "s": 1, "sec": 1, "m": 60, "min": 60, "h": 3600, "d": 86400, "w": 604800}
 KNOWN = {"module", "cron", "every", "run", "cwd", "keep_going", "timeout", "jitter", "catch_up",
-         "on_failure", "runner", "systemd"}
+         "on_failure", "runner", "systemd", "zone"}
+# Which clock a job's cron lines read: "server" (OWNER_TZ, the zone the server was installed with) or "owner" (the
+# owner's current time zone, scripts/owner_zone.py: his jobs follow him when he travels; the scheduler runs each of
+# their times at most once per local date).
+ZONES = ("server", "owner")
 
 
 class ManifestError(ValueError):
@@ -177,6 +181,7 @@ class Job:
     on_failure: str = "health"
     runner: str = "scheduler"
     systemd: str | None = None
+    zone: str = "server"
 
     def due(self, minute: dt.datetime) -> bool:
         """Calendar jobs only: does a schedule line match this wall-clock minute?"""
@@ -220,6 +225,10 @@ def _job(name: str, raw: dict) -> Job:
         raise ManifestError(f"{name}: runner must be scheduler or host")
     if raw.get("on_failure", "health") not in ("health", "notify"):
         raise ManifestError(f"{name}: on_failure must be health or notify")
+    if raw.get("zone", "server") not in ZONES:
+        raise ManifestError(f"{name}: zone must be server or owner")
+    if raw.get("zone") == "owner" and (raw.get("every") or raw.get("runner", "scheduler") != "scheduler"):
+        raise ManifestError(f"{name}: zone = \"owner\" needs cron lines and the scheduler as runner")
     every = parse_span(raw.get("every"))
     if raw.get("every") and not every:
         raise ManifestError(f"{name}: every must be a positive time span")
@@ -230,7 +239,7 @@ def _job(name: str, raw: dict) -> Job:
         keep_going=bool(raw.get("keep_going")), timeout=parse_span(raw.get("timeout")),
         jitter=parse_span(raw.get("jitter")) or 0, catch_up=bool(raw.get("catch_up")),
         on_failure=raw.get("on_failure", "health"), runner=raw.get("runner", "scheduler"),
-        systemd=raw.get("systemd"))
+        systemd=raw.get("systemd"), zone=raw.get("zone", "server"))
 
 
 def load(path: str = MANIFEST) -> dict[str, Job]:

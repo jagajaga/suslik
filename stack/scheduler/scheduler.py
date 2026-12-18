@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, os.environ.get("MYBOT_CONFIG_DIR") or os.path.join(ROOT, "config"))
 import instance_settings as settings  # noqa: E402
 import jobs as manifest  # noqa: E402
+import owner_zone  # noqa: E402
 
 STATE_DIR = os.path.join(
     os.environ.get("MYBOT_STATE_DIR") or os.path.expanduser("~/.local/state/suslik"), "scheduler")
@@ -117,14 +118,92 @@ def is_due(job: manifest.Job, minute: dt.datetime, last_start: float | None, now
         # Ticks are a minute apart and a start is never exactly on one: half a minute of slack
         # keeps "every 10m" at ten ticks instead of eleven.
         return last_start is None or now - last_start >= job.every - INTERVAL_SLACK_S
+    if job.zone == "owner":
+        return False                       # run_owner_jobs
     return job.due(minute)
+
+
+# ── jobs that follow the owner's zone (zone = "owner") ───────────────────────────────────────────────
+# Their cron lines are read on the owner's local clock, which jumps when he changes zone. Each tick looks at the
+# wall-clock minutes between the last tick's local time (in the zone of then) and now's (in the zone of now): a
+# scheduled time in there is due, once, and each local date-and-time runs at most once. So a jump west (the clock
+# goes back) does not run a time again that already ran on that date, and a jump east (it goes forward) over a
+# morning time runs it once on arrival instead of skipping the day; a daylight-saving change is the same jump.
+OWNER_TICK = "owner-zone-tick.json"         # {"local": the last tick's naive local time, "zone"}
+OWNER_JUMP_MAX = dt.timedelta(hours=27)     # the widest forward jump a change of zone makes (UTC-12 to UTC+14, +1)
+OWNER_DONE_KEEP_DAYS = 10
+
+
+def slot_key(t: dt.datetime) -> str:
+    return t.strftime("%Y-%m-%d %H:%M")
+
+
+def owner_due(job: manifest.Job, prev: dt.datetime, now: dt.datetime, done) -> str | None:
+    """The scheduled local time of `job` to run at this tick, or None. prev and now are naive local wall-clock
+    minutes (prev in the zone of the last tick, now in the current one); done holds the slot keys that ran. Only
+    the latest time in (prev, now] runs: one run, even when a jump crossed several. Pure."""
+    t = now.replace(second=0, microsecond=0)
+    low = max(prev, now - OWNER_JUMP_MAX)
+    while t > low:
+        if job.due(t):
+            key = slot_key(t)
+            return None if key in done else key
+        t -= dt.timedelta(minutes=1)
+    return None
+
+
+def owner_done_kept(done, today: dt.date) -> list[str]:
+    cut = (today - dt.timedelta(days=OWNER_DONE_KEEP_DAYS)).isoformat()
+    return sorted(k for k in done if k[:10] >= cut)
+
+
+def owner_now() -> tuple[ZoneInfo, dict]:
+    """The owner's current zone (and the decision, written for the server's Settings ▸ Time zone)."""
+    try:
+        d = owner_zone.current()
+        return ZoneInfo(d["zone"]), d
+    except Exception as e:  # noqa: BLE001 - a broken file must not stop the scheduler
+        log(f"owner's time zone unreadable ({type(e).__name__}); using the server's")
+        z = settings.get("OWNER_TZ", "UTC")
+        return ZoneInfo(z), {"zone": z, "source": "server"}
+
+
+def run_owner_jobs(todo: dict, prev: dt.datetime | None, now: dt.datetime, zone: str, *, starting: bool = False) -> None:
+    """Start the owner-zone jobs due between the last tick and this one; remember each slot that started."""
+    for job in todo.values():
+        if job.zone != "owner":
+            continue
+        # after a restart: only a job that catches up looks back to the last tick before it (the scheduler's downtime)
+        since = prev if prev is not None and (not starting or job.catch_up) else now - dt.timedelta(minutes=1)
+        st = read_state(job.name)
+        done = st.get("owner_slots") or []
+        key = owner_due(job, since, now, set(done))
+        if key:
+            write_state(job.name, owner_slots=owner_done_kept(set(done) | {key}, now.date()), owner_zone=zone)
+            log(f"{job.name}: {key} in {zone}")
+            start(job)
+
+
+def read_owner_tick() -> dt.datetime | None:
+    try:
+        with open(os.path.join(STATE_DIR, OWNER_TICK), encoding="utf-8") as f:
+            return dt.datetime.fromisoformat(json.load(f)["local"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def write_owner_tick(local: dt.datetime, zone: str) -> None:
+    tmp = os.path.join(STATE_DIR, OWNER_TICK + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"local": local.isoformat(timespec="minutes"), "zone": zone}, f)
+    os.replace(tmp, os.path.join(STATE_DIR, OWNER_TICK))
 
 
 def missed_while_down(job: manifest.Job, now_local: dt.datetime, last_start: float | None) -> bool:
     """catch_up: a scheduled minute passed after the last start. A job that has never run has
     missed nothing: it waits for its first scheduled time. (Catching it up meant a health
     summary of a stack still starting, and a backup the moment its module was switched on.)"""
-    if not job.catch_up or job.every or last_start is None:
+    if not job.catch_up or job.every or last_start is None or job.zone == "owner":
         return False
     prev = job.previous_fire(now_local)
     if prev is None:
@@ -348,6 +427,11 @@ def loop() -> None:
             log(f"{job.name}: scheduled time passed while down; catching up")
             start(job)
     last_minute = now_local.replace(second=0, microsecond=0)
+    ozone, decided = owner_now()
+    log(f"owner's time zone {ozone.key} ({decided.get('source')})")
+    owner_local = dt.datetime.now(ozone).replace(second=0, microsecond=0, tzinfo=None)
+    run_owner_jobs(todo, read_owner_tick(), owner_local, ozone.key, starting=True)
+    write_owner_tick(owner_local, ozone.key)
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
@@ -382,6 +466,13 @@ def loop() -> None:
                 if is_due(job, minute, read_state(job.name).get("last_start"), time.time()):
                     start(job)
         last_minute = current
+        zone_now, decided = owner_now()
+        if zone_now.key != ozone.key:
+            log(f"owner's time zone {ozone.key} -> {zone_now.key} ({decided.get('source')})")
+        local = dt.datetime.now(zone_now).replace(second=0, microsecond=0, tzinfo=None)
+        run_owner_jobs(todo, owner_local, local, zone_now.key)
+        ozone, owner_local = zone_now, local
+        write_owner_tick(owner_local, ozone.key)
         stop.wait(60 - time.time() % 60 + 0.05)
     log("scheduler stopping")
 
@@ -390,7 +481,8 @@ def main(argv: list[str]) -> int:
     all_jobs = manifest.known()
     if argv[:1] == ["--list"]:
         for j in manifest.running(set(settings.get_list("MODULES"))).values():
-            print(f"{j.name:22} {j.module:10} {'every %ss' % j.every if j.every else '; '.join(j.cron)}")
+            when = f"every {j.every}s" if j.every else "; ".join(j.cron)
+            print(f"{j.name:22} {j.module:10} {when}{'  (owner zone)' if j.zone == 'owner' else ''}")
         return 0
     if argv[:1] == ["--once"] and len(argv) == 2:
         if argv[1] not in all_jobs:

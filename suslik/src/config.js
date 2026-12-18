@@ -185,6 +185,9 @@ export function loadConfig (env = process.env) {
     // Memory ▸ a source's setup (src/sources.js): the owner's settings and requests, and the host's status.json,
     // in this server's data directory, where the host's `sources` job (scripts/sources.py) reads and writes them.
     sourcesDir: env.SUSLIK_SOURCES_DIR || path.join(dataDir, 'sources'),
+    // The owner's current time zone (src/owner-zone.js): his devices' reports and his override, and the host's
+    // decision (scripts/owner_zone.py), next to sources/.
+    ownerZoneDir: env.SUSLIK_OWNER_ZONE_DIR || path.join(env.SUSLIK_SOURCES_DIR ? path.dirname(env.SUSLIK_SOURCES_DIR) : dataDir, 'owner-zone'),
     /**
      * Live meeting assistant (src/live.js): questions during a call and its meeting record go to the bot (OpenClaw, on
      * the owner's Claude subscription), one session per call. The routine model is for v2's standing watchers.

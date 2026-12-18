@@ -72,7 +72,7 @@ permissions:
 # would hold the pushes after it queued until it ends.
 # A label other than full-ci starts a run that does nothing: a group of its own, so it cancels no run.
 concurrency:
-  group: test-${{ github.ref }}${{ (github.event_name == 'schedule' || inputs.nightly) && '-nightly' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}${{ github.event_name == 'pull_request' && (github.event.action == 'ready_for_review' || (github.event.action == 'labeled' && github.event.label.name == 'full-ci')) && '-full' || '' }}
+  group: test-${{ github.ref }}${{ (github.event_name == 'schedule' || inputs.nightly) && '-nightly' || '' }}${{ github.event.action == 'labeled' && github.event.label.name != 'full-ci' && format('-label-{0}', github.run_id) || '' }}${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'full-ci' && '-full' || '' }}
   cancel-in-progress: ${{ github.event_name != 'schedule' && !inputs.nightly }}
 
 # setup-python's builds find their libpython only under GitHub's path (their rpath): a tool's own
@@ -96,6 +96,7 @@ jobs:
       pull-requests: write      # a push to a pull request takes its label full-ci off
     outputs:
       tier: ${{ steps.tier.outputs.tier }}
+      tested: ${{ steps.tested.outputs.tested == 'true' }}
       pythons: ${{ steps.plan.outputs.pythons }}
       shards: ${{ steps.plan.outputs.shards }}
       pytests: ${{ steps.plan.outputs.pytests }}
@@ -200,8 +201,23 @@ jobs:
           cat "$RUNNER_TEMP/weights.out" >> "$GITHUB_OUTPUT"
           cut -d= -f2- "$RUNNER_TEMP/weights.out" > "$RUNNER_TEMP/shard-weights.json"
           echo "SHARD_WEIGHTS=$RUNNER_TEMP/shard-weights.json" >> "$GITHUB_ENV"
+      # A push of a tree a pull request's gate passed already (its merge commit, byte for byte the tree a squash or
+      # merge leaves when the base did not move since): nothing to run again. The verdict of that gate left a mark,
+      # gate-passed-TREE (the verdict job below); any other push runs its gate as usual.
+      - id: tested
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          if gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=gate-passed-$tree" --jq '.actions_caches[].key' 2>/dev/null |
+              grep -qx "gate-passed-$tree"; then
+            echo "tested=true" | tee -a "$GITHUB_OUTPUT"
+            echo "A pull request's gate passed this tree ($tree) already: nothing runs again." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - id: plan
         env:
+          TESTED: ${{ steps.tested.outputs.tested == 'true' && '--tested' || '' }}
           TIER: ${{ steps.tier.outputs.tier }}
           FAST_SINCE: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -211,7 +227,7 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then PUSH_BASE="$(scripts/ci-push-base.sh "$PUSH_BASE")"; fi
           python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --push-base "$PUSH_BASE" \
-            --tier "$TIER" --fast-since "$FAST_SINCE" --pr-head "$PR_HEAD" \
+            --tier "$TIER" --fast-since "$FAST_SINCE" --pr-head "$PR_HEAD" $TESTED \
             --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
 
   lint:
@@ -399,7 +415,7 @@ jobs:
     # change's few files; all eight plain shards (a fast run that changed conftest.py or the locks, and the full tier)
     # on the pool, whose shards hold the mutant files too and would keep the quick runners far longer. A shard that passed already (the job
     # above) only says so, in seconds, on a quick runner
-    runs-on: ${{ (needs.changes.outputs.tier == 'fast' && (needs.changes.outputs.pytests != '' || startsWith(matrix.shard, 'g')) || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
+    runs-on: ${{ (needs.changes.outputs.tier == 'fast' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.shards != '[]'
     timeout-minutes: 20
     strategy:
@@ -1127,6 +1143,20 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           HEAD: ${{ github.ref_name }}
         run: python3 scripts/ci-nightly.py hold --pr "$PR" --head "$HEAD"
+      # The mark of a passed gate: a push of exactly this tree (the merge commit this run tested) runs nothing again
+      # (the changes job's step "tested"). Only the name is read; a mark that exists already stays.
+      - name: The tree this gate passed
+        id: tree
+        if: needs.changes.outputs.tier == 'fast' && (github.event_name == 'pull_request' || inputs.base != '')
+        run: |
+          git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/gate-passed"
+          echo "tree=$(cat "$RUNNER_TEMP/gate-passed")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.changes.outputs.tier == 'fast' && (github.event_name == 'pull_request' || inputs.base != '')
+        continue-on-error: true   # GitHub's cache refusing a write costs a push run, never this verdict
+        with:
+          path: ${{ runner.temp }}/gate-passed
+          key: gate-passed-${{ steps.tree.outputs.tree }}
 
   # A branch's nightly run (main's schedule; experimental's, which main's starts) runs what the gate leaves out. Red:
   # an issue for the owner naming the failing tests and the merges since the last green night, a pull request that
