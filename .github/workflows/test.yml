@@ -215,7 +215,7 @@ jobs:
           fi
       - id: plan
         env:
-          TESTED: ${{ steps.tested.outputs.tested == 'true' && '--tested' || '' }}
+          ALREADY_PASSED: ${{ steps.tested.outputs.tested == 'true' }}
           TIER: ${{ steps.tier.outputs.tier }}
           FAST_SINCE: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -224,8 +224,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then PUSH_BASE="$(scripts/ci-push-base.sh "$PUSH_BASE")"; fi
+          again=(); if [ "$ALREADY_PASSED" = true ]; then again=(--tested); fi
           python3 scripts/ci-changes.py --event "$GITHUB_EVENT_NAME" --base "$BASE" --push-base "$PUSH_BASE" \
-            --tier "$TIER" --fast-since "$FAST_SINCE" --pr-head "$PR_HEAD" $TESTED \
+            --tier "$TIER" --fast-since "$FAST_SINCE" --pr-head "$PR_HEAD" "${again[@]}" \
             --summary "$GITHUB_STEP_SUMMARY" | tee -a "$GITHUB_OUTPUT"
 
   lint:

@@ -1715,7 +1715,8 @@ def test_a_push_of_a_tree_the_gate_passed_runs_nothing_again():
     assert tested["if"] == "github.event_name == 'push'" and steps.index(tested) < steps.index(plan)
     assert "tree=$(git rev-parse 'HEAD^{tree}')" in tested["run"]
     assert 'actions/caches?key=gate-passed-$tree' in tested["run"] and 'grep -qx "gate-passed-$tree"' in tested["run"]
-    assert plan["env"]["TESTED"] == "${{ steps.tested.outputs.tested == 'true' && '--tested' || '' }}" and " $TESTED " in plan["run"]
+    assert plan["env"]["ALREADY_PASSED"] == "${{ steps.tested.outputs.tested == 'true' }}"
+    assert 'again=(); if [ "$ALREADY_PASSED" = true ]; then again=(--tested); fi' in plan["run"] and ' "${again[@]}" ' in plan["run"]
     assert jobs["changes"]["outputs"]["tested"] == "${{ steps.tested.outputs.tested == 'true' }}"
     verdict = jobs["verdict"]["steps"]
     tree = next(s for s in verdict if s.get("id") == "tree")
