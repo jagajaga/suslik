@@ -731,7 +731,7 @@ par = importlib.util.module_from_spec(_par_spec)
 _par_spec.loader.exec_module(par)
 
 
-def test_a_gate_shard_s_processes_split_its_files_exactly_and_keep_the_graph_in_one(monkeypatch):
+def test_a_gate_shard_s_processes_split_its_files_exactly_and_keep_the_graph_in_one(monkeypatch, tmp_path):
     assert cc.GATE_PROCS >= 2 and cc.GATE_SHARDS * cc.GATE_PROCS >= 8
     readers = set()
     for spec in cc.GATE_SPECS:
@@ -745,6 +745,12 @@ def test_a_gate_shard_s_processes_split_its_files_exactly_and_keep_the_graph_in_
     assert {"tests/test_people_graph.py", "tests/test_graph_text_index.py"} <= readers
     with __import__("pytest").raises(AssertionError):
         par.parts("1/8", 4)                                                     # only a gate shard
+    # files measured at 0 s (on another branch, or skipped there) are spread, not all piled into one part
+    zero = tmp_path / "w.json"
+    zero.write_text(json.dumps({f: 0.0 for f in conftest._test_files("g")}))
+    monkeypatch.setenv("SHARD_WEIGHTS", str(zero))
+    got = [len(p) for p in par.parts(cc.GATE_SPECS[0], cc.GATE_PROCS)]
+    assert len(got) == cc.GATE_PROCS and max(got) <= -(-sum(got) // len(got)) + len(conftest._test_files("g")) // 20, got
 
 
 def test_a_failing_part_fails_the_gate_shard_and_every_part_is_printed(monkeypatch, tmp_path, capsys):

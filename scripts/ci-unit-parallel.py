@@ -42,7 +42,11 @@ def parts(spec: str, procs: int) -> list[list[str]]:
     every = conftest._test_files(kind)
     dealt = conftest.shards_of(every, total)
     files = sorted(f for f in every if dealt[f] == index)
-    weights = conftest.weights()
+    measured = conftest.weights()
+
+    def weight(f):
+        # a file is a second at least: 82 files measured at 0 s (on another branch) went to one part, 3.6 min (18 Dec)
+        return max(measured.get(f, 1.0), 1.0)
 
     def reads_graph(f):
         with open(os.path.join(ROOT, f), encoding="utf-8", errors="replace") as fh:
@@ -51,11 +55,11 @@ def parts(spec: str, procs: int) -> list[list[str]]:
     load = [0.0] * len(out)
     for f in [f for f in files if reads_graph(f)]:
         out[0].append(f)
-        load[0] += weights.get(f, 1.0)
-    for f in sorted((f for f in files if f not in out[0]), key=lambda f: (-weights.get(f, 1.0), f)):
+        load[0] += weight(f)
+    for f in sorted((f for f in files if f not in out[0]), key=lambda f: (-weight(f), f)):
         i = min(range(len(out)), key=lambda k: (load[k], k))
         out[i].append(f)
-        load[i] += weights.get(f, 1.0)
+        load[i] += weight(f)
     return [p for p in out if p]
 
 
