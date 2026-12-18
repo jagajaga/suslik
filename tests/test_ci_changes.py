@@ -582,7 +582,17 @@ def test_the_gate_takes_every_non_mutant_test_for_code_and_the_readers_for_docs(
     with_compose = cc.plan(["stack/docker-compose.yml", "scripts/tool.py"], IMAGES, IMAGES)
     assert with_compose["compose"] and cc.for_fast(with_compose, ["scripts/tool.py"], str(tmp_path))["compose"]
     assert fast["shards"] == cc.GATE_SPECS and fast["pytests"] == ""     # code: every test but the mutant files
-    assert cc.for_fast(full, ["tests/conftest.py"], str(tmp_path))["shards"] == cc.SHARD_SPECS   # all, as usual
+    # what every test loads: every non-mutant test in the gate's shards (8 processes each), not the full tier's plain
+    # shards of one process (5 to 8 min, 18 Dec); and every mutant file that fits, the rest named for the nightly run
+    (tmp_path / "tests" / "test_short_mutants.py").write_text("pass\n")
+    (tmp_path / "tests" / "test_long_mutants.py").write_text("pass\n")
+    (tmp_path / "tests" / "shard-weights.json").write_text(json.dumps({"tests/test_short_mutants.py": 100.0,
+                                                                       "tests/test_long_mutants.py": 900.0}))
+    shared = cc.for_fast(full, ["tests/conftest.py"], str(tmp_path))
+    assert shared["shards"] == cc.GATE_SPECS + ["m1/1"] and shared["pytests"] == "tests/test_short_mutants.py"
+    assert "tests/test_long_mutants.py" in shared["deferred"].split() and shared["scope"] == ""
+    for f in ("test_short_mutants.py", "test_long_mutants.py", "shard-weights.json"):
+        (tmp_path / "tests" / f).unlink()
     many = [f"tests/test_m{i}.py" for i in range(30)]
     for f in many:
         (tmp_path / f).write_text("pass\n")
@@ -607,7 +617,7 @@ def test_the_gate_takes_every_non_mutant_test_for_code_and_the_readers_for_docs(
         fast = cc.for_fast(base, changed, str(tmp_path))
         if any(x.startswith("g") for x in fast["shards"]):
             rest = fast["shards"][len(cc.GATE_SPECS):]
-            assert fast["shards"][:len(cc.GATE_SPECS)] == cc.GATE_SPECS and len(rest) <= cc.FAST_SHARDS, changed
+            assert fast["shards"][:len(cc.GATE_SPECS)] == cc.GATE_SPECS and len(rest) <= cc.MUTANT_SHARDS, changed
             assert all(x.startswith("m") for x in rest) and bool(rest) == bool(fast["pytests"]), changed
             assert all(conftest.MUTANT_FILE.search(f) for f in fast["pytests"].split()), changed
         elif fast["pytests"]:
