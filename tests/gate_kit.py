@@ -53,9 +53,11 @@ class FakePush:
     def __init__(self):
         self.sent: list[dict] = []
 
-    def send(self, sub: dict) -> bool:
+    def send(self, sub: dict) -> None:
         self.sent.append(sub)
-        return True
+
+    def run(self, stop) -> None:
+        """Nothing waits here: `send` is all there is."""
 
 
 class Yes:

@@ -20,7 +20,7 @@ KIT = ("frontdesk_kit.py", "gate_kit.py")
 # what copy_tree copies besides the tests, for the CI planner (scripts/ci-changes.py MUTANT_TARGETS); each part file
 # says it again, a literal the planner's test reads
 COPIED = ("frontdesk/", "tests/gate_kit.py", "tests/frontdesk_kit.py", "stack/public/asker-edge.Caddyfile",
-          "connectors/")
+          "connectors/", "config/instance_settings.py")
 TESTS = "test_frontdesk_gate.py"
 
 # (what breaks, file, text, replacement)
@@ -644,6 +644,19 @@ MUTANTS += [(what, file, text, repl, CHECKS) for what, file, text, repl in [
     ("old names of a zone refused", "proto.py", "if isinstance(name, str) and name in _zones() else",
      'if isinstance(name, str) and name in _zones() - {"Asia/Calcutta"} else'),
 ]]
+NOTICES = "test_frontdesk_gate_notices.py"
+MUTANTS += [(what, file, text, repl, NOTICES) for what, file, text, repl in [
+    ("a notice sent where the answer is", "gate.py", "            self.due.put_nowait(sub)", "            self.post(sub)"),
+    ("no limit on the notices waiting", "gate.py", "queue.Queue(NOTICES_MAX)", "queue.Queue()"),
+    ("a notice that fails ends its thread", "gate.py",
+     "            except Exception as e:               # its name only", "            except OSError as e:               # its name only"),
+    ("a failed notice's line says why", "gate.py", 'log(f"push notice failed ({type(e).__name__})")',
+     'log(f"push notice failed ({e})")'),
+    ("the notices' threads not started", "gate.py", "(inbound, outbound, clock, *[notices] * NOTICE_THREADS)",
+     "(inbound, outbound, clock)"),
+    ("a thread of its own for each notice", "gate.py", "def send(self, sub: dict) -> None:\n        try:\n            self.due.put_nowait(sub)",
+     "def send(self, sub: dict) -> None:\n        try:\n            threading.Thread(target=self.post, args=(sub,), daemon=True).start()"),
+]]
 MUTANTS = [m if len(m) == 5 else (*m, TESTS) for m in MUTANTS]
 # the checks the earlier layers mask (the sign count stops a replayed challenge, a cut-off device never reads its
 # nonces): each is caught by its own direct test, in CHECKS
@@ -659,10 +672,12 @@ def copy_tree(tmp_path):
         shutil.copy(FD / f, tmp_path / "frontdesk" / f)
     shutil.copytree(FD / "vectors", tmp_path / "frontdesk" / "vectors")
     for f in KIT + (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
-                    RESET):
+                    RESET, NOTICES):
         shutil.copy(ROOT / "tests" / f, tmp_path / "tests" / f)
     (tmp_path / "stack" / "public").mkdir(parents=True)                # the edge's 429, for ACCESS
     shutil.copy(ROOT / "stack" / "public" / "asker-edge.Caddyfile", tmp_path / "stack" / "public")
+    (tmp_path / "config").mkdir()                                        # the settings' own rule, for PUSH
+    shutil.copy(ROOT / "config" / "instance_settings.py", tmp_path / "config")
     (tmp_path / "connectors" / "engine").mkdir(parents=True)             # desk-egress's host rule, for PUSH
     for f in ("__init__.py", "schema.json", "engine/__init__.py", "engine/definition.py", "engine/template.py",
               "engine/wordlike.py"):
@@ -677,7 +692,7 @@ def run_copy(tmp_path, tests=TESTS):
 
 
 UNBROKEN = (TESTS, AUTO, REFUSED, SLOT, OUTBOUND, PUSH, BIND, ACCESS, LEDGER, FOLD, CHECKS, BATCH, REMOVED, COUNT,
-            RESET)
+            RESET, NOTICES)
 # mutants per test, run side by side, each in its own copy and its own pytest process (as tests/frontdesk_mutants.py
 # runs the release path's): one after another, the whole list outgrew a CI shard's time. And dealt to PARTS files
 # (this one, test_frontdesk_gate_mutants_2.py to _6.py), whole files being what CI deals to its shards: side by side

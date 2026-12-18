@@ -16,6 +16,7 @@ Two paths write anchor/, and nothing else ever does:
 """
 from __future__ import annotations
 
+import contextlib
 import glob
 import hashlib
 import hmac
@@ -128,11 +129,14 @@ def start_over(d: str) -> str:
     for c in (*P.CHAINS, "content", "names"):           # as scripts/stack-init.py made them: a missing one is refused
         os.makedirs(os.path.join(d, "log", c), mode=0o755, exist_ok=True)
     # the readers' marks are about the old logs: with them every reader would refuse the new ones for good
-    for p in glob.glob(os.path.join(d, "marks", "*", "*")):
-        if os.path.basename(p) in MARK_FILES:
-            os.unlink(p)
+    for p in _marks(d):
+        os.unlink(p)
     os.unlink(os.path.join(anchor, RESETTING))
     return stamp
+
+
+def _marks(d: str) -> list:
+    return [p for p in glob.glob(os.path.join(d, "marks", "*", "*")) if os.path.basename(p) in MARK_FILES]
 
 
 def published(d: str, make: bool) -> dict:
@@ -204,6 +208,11 @@ def write_anchor(d: str, genesis: bytes, blob: bytes, agree: list) -> str:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
+        # what a reader wrote that had read the old set-up before it was put aside and ended only after: its marks,
+        # with which it would refuse this one, and questions nobody could open. No new run can start without a genesis
+        for p in [] if anchored(d) else [*_marks(d), *glob.glob(os.path.join(d, "digest", "*", "*.cbor"))]:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(p)
         try:
             os.link(tmp, os.path.join(a, "genesis.cbor"))
         except FileExistsError as e:

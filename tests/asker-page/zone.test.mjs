@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The asker's time zone goes with every question, and no day or hour is ever worked out from a guessed one. A browser
-// that names none is told so in the form and again on Send, before any passkey prompt; one that names a zone that does
-// not exist is refused by desk-gate and shown the same line. Either way the question stays in its box. An old name of
-// a zone is taken. Pictured at a phone's and a desktop's width in both languages; each mutant of app.js is caught.
+// that names none is told so in the form, and on Send in the message card instead, before any passkey prompt; one that
+// names a zone that does not exist is refused by desk-gate and shown the same line, and is not tried again. Either way
+// the sentence shows once and the question stays in its box. An old name of a zone is taken. Pictured at a phone's and a desktop's width in both languages; each mutant of app.js is caught.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,9 +46,11 @@ async function zoneLife(stand, W = EN, shoot = "") {
     await page.locator("#question").waitFor();
   };
   const message = page.locator("#message");
-  const form = () => page.locator("#ask").textContent();
+  const form = () => page.locator("#ask").innerText();            // what is shown, not what is hidden
   const send = async () => {
     await page.locator("#question").fill(TEXT);
+    // a line still shown from the try before is no outcome of this one: wait for a fresh one
+    await page.evaluate(() => { document.getElementById("message").hidden = true; });
     await page.locator("#send").click();
     await page.locator("#message:not([hidden]), #asks > *").filter({ hasText: /\S/ }).first()
       .waitFor({ timeout: 10000 });
@@ -59,6 +61,8 @@ async function zoneLife(stand, W = EN, shoot = "") {
     if (await page.locator("#question").inputValue() !== TEXT) bad.push(`${what}: the question is gone from its box`);
     const asked = await page.evaluate(() => window.prompts);
     if (asked !== prompts) bad.push(`${what}: ${asked} passkey prompts`);
+    const times = (await page.locator("main").innerText()).split(W.line).length - 1;
+    if (times !== 1) bad.push(`${what}: the sentence shows ${times} times`);
   };
   try {
     await page.goto(`${base}/${fragment}`);
@@ -77,9 +81,10 @@ async function zoneLife(stand, W = EN, shoot = "") {
     await open("Etc/Unknown");
     await send();
     await refused("a zone that does not exist", 1);
-    const said = await form();
-    if (!said.includes(W.line) || said.includes("Etc/Unknown")) bad.push("a zone that does not exist: the form still names it");
+    if ((await form()).includes("Etc/Unknown")) bad.push("a zone that does not exist: the form still names it");
     if (shoot) await shots(page, `zone-3-unknown-${shoot}`);
+    await send();                                         // again: the page knows now, and asks for no passkey
+    await refused("a zone that does not exist, sent again", 1);
 
     await open("Asia/Calcutta");                          // what many a browser still calls Asia/Kolkata
     await send();
@@ -108,7 +113,8 @@ const MUTANTS = [
   ["no zone sent as UTC", 'resolvedOptions().timeZone || ""', 'resolvedOptions().timeZone || "UTC"'],
   ["no zone told only after the passkey", '  if (!tz) return fail("tz");\n', ""],
   ["the form silent about it", '!tz && e.dataset.w === "tz_note" ? "tz" : e.dataset.w', "e.dataset.w"],
-  ["the form names a zone that was refused", 'if (error === "tz") {', "if (false) {"],
+  ["the sentence twice once it is the message", '\n  document.querySelector("[data-w=tz_note]").hidden = key === "tz";', ""],
+  ["a refused zone sent again with a passkey", 'if (error === "tz") {', "if (false) {"],
   ["the gate's refusal a generic error", '["too_long", "tz", "busy"]', '["too_long", "busy"]'],
 ];
 

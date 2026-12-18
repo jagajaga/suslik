@@ -13,6 +13,9 @@ import gate as G
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from connectors.engine.definition import host_allowed  # noqa: E402
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config"))
+import instance_settings  # noqa: E402
+
 SETTINGS = [["*.push.example.test"], ["fcm.example.test", "*.push.example.org"], ["web.push.example.test"]]
 HOSTS = ["a.push.example.test", "a.b.push.example.test", "push.example.test", "xpush.example.test",
          "evilpush.example.test", "fcm.example.test", "a.fcm.example.test", "b.push.example.org", "push.example.org",
@@ -68,3 +71,18 @@ def test_an_ip_address_is_never_the_asker_host(host):
 def test_a_host_name_is_the_asker_host():
     assert G.asker_host_problem({"DESK_ASKER_HOST": "ask.example.test"}) == ""
     assert G.Config.from_env({"DESK_ASKER_HOST": "ask.example.test"}).rp_id == "ask.example.test"
+
+
+@pytest.mark.parametrize("raw", [
+    "", "  ", "fcm.example.test", "a.push.example.test *.push.example.org\tb.example.test", "*.example.test", "A.Example.Test",
+    "a.example.test,b.example.test", "a.example.test, b.example.test", "*", "*.", "https://a.example.test",
+    "a.example.test:443", "a.example.test/x", "203.0.113.7", "a..example.test", "-a.example.test", "a_b.example.test",
+    "*.*.example.test", "a.*.example.test", "\"a.example.test", "a.example.test;b", "*.203.0.113.7", "é.example.test"])
+def test_an_install_refuses_before_a_start_what_desk_gate_would_not_start_on(raw):
+    """config/instance_settings.py, which stack-init.py and experimental.py ask before anything is started."""
+    assert bool(instance_settings.push_hosts_problem(raw)) == bool(G.push_hosts_problem({"DESK_PUSH_HOSTS": raw}))
+
+
+@pytest.mark.parametrize("raw", ["*.test", "test"])
+def test_an_install_refuses_a_top_level_name_and_a_wildcard_over_one(raw):
+    assert f"'{raw}'" in instance_settings.push_hosts_problem(f"a.example.test {raw}")

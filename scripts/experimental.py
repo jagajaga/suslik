@@ -812,7 +812,7 @@ def front_desk(dry_run: bool, room_only: bool = False) -> int:
     if not front_desk_on():
         print(f"front-desk: off (COMPOSE_PROFILES has no {FRONT_DESK_PROFILE}); nothing started")
         return 0
-    problems = settings_problems(current_settings())
+    problems = settings_problems(current_settings()) + [x for x in [settings.push_hosts_problem(get("DESK_PUSH_HOSTS"))] if x]
     if not problems and (why := front_desk_room(RELEASE_IMAGES_GB if room_only else 0)):
         problems = [why]
     if problems:

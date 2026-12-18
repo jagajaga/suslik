@@ -32,6 +32,7 @@ TRIES = "test_the_tries_are_spaced_out_until_the_ask_ends_and_a_restart_changes_
 PINS = "test_the_set_up_pins_the_key_the_part_signs_with"
 STAYS = "test_a_set_up_done_again_leaves_every_mounted_folder_where_it_is"
 ASKED = "test_a_question_still_open_is_asked_again_under_the_new_set_up"
+LATE_RUN = "test_a_run_that_outlives_the_old_set_up_leaves_nothing_for_the_new"
 HALF = "test_a_set_up_done_again_that_was_stopped_is_finished_by_the_next_login"
 FIVE = "test_five_in_an_hour_raise_a_hold_and_once_lifted_only_five_more_do"
 ONLY = "test_a_person_only_over_budget_gets_what_waits_read_and_no_count_starts_anew"
@@ -87,6 +88,12 @@ MUTANTS = [
      f"{ASKED}[day-signer]"),
     ("the old quote questions stay", "genesis.py", '("anchor", "log", "digest"):', '("anchor", "log", "digest/horizon"):',
      KEYS, f"{ASKED}[desk-export]"),
+    ("a late run's marks stay", "genesis.py", "else [*_marks(d), *glob.glob(", "else [*glob.glob(", KEYS,
+     f"{LATE_RUN}[day-signer]"),
+    ("a late run's questions stay", "genesis.py", 'else [*_marks(d), *glob.glob(os.path.join(d, "digest", "*", "*.cbor"))]',
+     "else _marks(d)", KEYS, f"{LATE_RUN}[desk-export]"),
+    ("a second writer clears what the first one's readers wrote", "genesis.py", "for p in [] if anchored(d) else [", "for p in [",
+     KEYS, f"{LATE_RUN}[day-signer]"),
     ("a genesis is written beside half-moved logs", "genesis.py",
      '    if unfinished_reset(d) is not None:\n        raise', "    if False:\n        raise", KEYS, f"{HALF}[plain login]"),
     ("the app is offered a set-up beside half-moved logs", "genesis.py",

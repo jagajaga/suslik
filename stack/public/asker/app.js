@@ -351,6 +351,8 @@ function fail(key) {
     return heading(key);
   }
   show("message", say(key));
+  // the time zone's sentence once: the form's note says it until the message card does
+  document.querySelector("[data-w=tz_note]").hidden = key === "tz";
 }
 
 // The page's one heading, the state's own, and under it the line its words pair with it (`<key>_note`), if any.

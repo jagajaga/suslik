@@ -74,7 +74,10 @@ else
   rm_on_exit=--rm; [ "${E2E_KEEP:-0}" = 1 ] && rm_on_exit=
   # labelled in CI (suslik.ci=<run id>): the box's janitor (scripts/ci-janitor.sh) removes a run's leftovers by it
   [ -z "${GITHUB_RUN_ID:-}" ] || docker volume create --label "suslik.ci=$GITHUB_RUN_ID" "$NAME-docker" >/dev/null
-  docker run -d ${rm_on_exit:+"$rm_on_exit"} ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} --privileged --name "$NAME" -e DOCKER_TLS_CERTDIR= \
+  # In CI: in the runners' slice on the CI box with 6 cores, its nested containers too (from Docker's default place
+  # the installer's lock and the stack kept 22 threads runnable on the box's 20 cores, 14 Dec; scripts/dev).
+  docker run -d ${rm_on_exit:+"$rm_on_exit"} ${GITHUB_RUN_ID:+--label "suslik.ci=$GITHUB_RUN_ID"} ${GITHUB_RUN_ID:+--cgroup-parent ghr-jobs.slice --cpus 6} \
+    --privileged --name "$NAME" -e DOCKER_TLS_CERTDIR= \
     -v "$NAME-docker:/var/lib/docker" "$DIND_IMAGE" \
     ${E2E_REGISTRY_MIRROR:+--registry-mirror "$E2E_REGISTRY_MIRROR"} >/dev/null
   # The kept BuildKit's network (E2E_BUILDKIT): the only way to reach it.
