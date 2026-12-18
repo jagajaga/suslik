@@ -1610,10 +1610,13 @@ def test_a_unit_shard_that_passed_for_this_tree_is_not_run_again():
     mark = steps[names.index("Remember that it passed")]
     # only a shard whose tests just passed leaves a mark: no always(), no tests whose failure the job outlives
     # (a shard that passed on a retry leaves none either: the fast tier, which has no retry, would pass on it)
+    # nor a gate's mutant shard that ran only the mutants its change reaches (tests/mutant_scope.py)
     assert mark["if"] == ("success() && steps.passed.outputs.cache-hit != 'true' && "
-                          "steps.tests.outputs.flaky != 'true' && (github.event_name == 'push' || "
+                          "steps.tests.outputs.flaky != 'true' && "
+                          "!(startsWith(matrix.shard, 'm') && needs.changes.outputs.scope != '') && (github.event_name == 'push' || "
                           "github.event_name == 'pull_request' && needs.changes.outputs.pytests == '')")
     tests = steps[names.index("make test")]
+    assert tests["env"]["SUSLIK_MUTANT_SCOPE"] == "${{ startsWith(matrix.shard, 'm') && needs.changes.outputs.scope || '' }}"
     assert tests["id"] == "tests"                                    # the mark's condition reads its output
     # a gate shard runs its files in parallel processes (scripts/ci-unit-parallel.py), every other one `make test`
     assert "continue-on-error" not in tests and "continue-on-error" not in unit
