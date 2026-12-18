@@ -30,8 +30,10 @@ A change is checked three times, each tier slower and wider than the one before:
    the whole pull request's diff, not only the last push. A docs or landing-page change alone runs
    only the tests that read it; a change to what every test loads (`tests/conftest.py`, the locks)
    runs all eight usual shards.
-   `make compose` (seconds) when the stack changes; nothing else that needs Docker, Lean or a
-   browser.
+   The suites of what the change touches that take about two minutes run beside them: `make compose`,
+   Go, the gateway, the meetings service, the landing page, the setup-e2e harness. What else it
+   needs (the setup page's gate and browsers, the install, the images) runs nightly, and the
+   verdict names it.
 3. **The full tier, check "full verdict"**: everything (both Pythons, every mutant file, compose,
    Go, the images, the setup page's gate build and browsers, the landing page, the install). It runs
    once a night on `main` and on `experimental` (main's schedule starts experimental's), and on a

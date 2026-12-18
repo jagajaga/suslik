@@ -48,6 +48,8 @@ QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "
 TIERED = "${{ (needs.changes.outputs.tier == 'fast' && (needs.changes.outputs.pytests != '' || startsWith(matrix.shard, 'g')) || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 # a job the fast tier keeps (scripts/ci-changes.py FAST_KEEP): on the quick runners in the fast tier, the pool's in the full
 KEPT = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+# suslik.yml's suites, which the gate keeps too: on the quick runners when test.yml's gate calls it (input quick)
+SUSLIK_QUICK = "${{ inputs.quick && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
 
 
@@ -543,7 +545,8 @@ def test_every_job_runs_on_the_ci_pool_behind_the_owner_guard():
             if "uses" in job:
                 continue
             want = (QUICK if (name, job_name) in QUICK_JOBS else TIERED if (name, job_name) == ("test.yml", "unit")
-                    else KEPT if (name, job_name) == ("test.yml", "compose") else POOL)
+                    else KEPT if name == "test.yml" and job_name in ("compose", "go", "site", "harness")
+                    else SUSLIK_QUICK if name == "suslik.yml" else POOL)
             assert job["runs-on"] == want, (name, job_name)
             assert str(job.get("if", "")).startswith(GUARD), (name, job_name)
 

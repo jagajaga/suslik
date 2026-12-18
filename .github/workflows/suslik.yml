@@ -19,6 +19,10 @@ on:
         # SUSLIK_TEST_RETRIES: "1" in test.yml's full tier (one retry, a flaky pass named), "0" otherwise
         type: string
         default: "0"
+      quick:
+        # true in test.yml's gate (the fast tier): on the quick runners, beside the gate's other jobs
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       gateway:
@@ -40,7 +44,7 @@ jobs:
   gateway:
     name: gateway (feature registry, node tests, image build)
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.gateway
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: ${{ inputs.quick && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,7 +85,7 @@ jobs:
   meetings:
     name: meetings service (python 3.12, its own requirements)
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && inputs.meetings
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: ${{ inputs.quick && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

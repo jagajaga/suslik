@@ -297,7 +297,7 @@ jobs:
   harness:
     name: setup-e2e harness (unit tests in Chromium)
     needs: changes
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}   # the gate keeps it (scripts/ci-changes.py FAST_KEEP)
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.harness == 'true'
     timeout-minutes: 15
     steps:
@@ -644,7 +644,7 @@ jobs:
     name: go tools (modules verify, vet, tests, one amd64 build)
     needs: changes
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.go == 'true'
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}   # the gate keeps it (scripts/ci-changes.py FAST_KEEP)
     # its build on 6 cores, plus up to an hour waiting for a build slot
     timeout-minutes: 80
     permissions:
@@ -808,6 +808,7 @@ jobs:
       gateway: ${{ needs.changes.outputs.gateway == 'true' }}
       meetings: ${{ needs.changes.outputs.meetings == 'true' }}
       retries: ${{ needs.changes.outputs.tier == 'full' && '1' || '0' }}
+      quick: ${{ needs.changes.outputs.tier == 'fast' }}   # the gate keeps it: on the quick runners
 
   # The landing page (site/): its tests and its build, then the built page in Chromium at a phone's, a laptop's and
   # a wide screen's width (site/test/browser.mjs). Light, so it takes no browsers slot: one Chromium on two cores
@@ -815,7 +816,7 @@ jobs:
   site:
     name: site (tests, build, the page in Chromium at three widths)
     needs: changes
-    runs-on: [self-hosted, suslik-linux]
+    runs-on: ${{ needs.changes.outputs.tier == 'fast' && fromJSON('["self-hosted", "suslik-quick"]') || fromJSON('["self-hosted", "suslik-linux"]') }}   # the gate keeps it (scripts/ci-changes.py FAST_KEEP)
     if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.changes.outputs.site == 'true'
     timeout-minutes: 15
     steps:

@@ -249,6 +249,7 @@ def test_the_gateway_s_image_does_not_take_in_its_tests():
 def test_the_gateway_s_suite_runs_when_the_plan_says_so():
     job = yaml.safe_load(text(".github/workflows/test.yml"))["jobs"]["suslik"]
     assert job["uses"] == "./.github/workflows/suslik.yml" and job["with"]["gateway"] == "${{ needs.changes.outputs.gateway == 'true' }}"
+    assert job["with"]["quick"] == "${{ needs.changes.outputs.tier == 'fast' }}"       # the gate's: on the quick runners
 
 
 def test_a_pull_request_runs_the_newest_python_and_main_runs_both():
@@ -559,7 +560,8 @@ def test_the_gate_takes_every_non_mutant_test_for_code_and_the_readers_for_docs(
     assert fast["images"] == [] and fast["pythons"] == cc.PYTHONS[-1:]
     switches = [k for k, v in full.items() if isinstance(v, bool)]
     assert len(switches) >= 8 and not any(fast[k] for k in switches if k not in cc.FAST_KEEP)
-    assert cc.FAST_KEEP == {"compose"} and fast["compose"] == full["compose"]    # seconds long: kept when needed
+    # about 2 minutes each at most: kept when needed, beside the unit shards
+    assert cc.FAST_KEEP == {"compose", "go", "gateway", "meetings", "site", "harness"} and fast["compose"] == full["compose"]
     with_compose = cc.plan(["stack/docker-compose.yml", "scripts/tool.py"], IMAGES, IMAGES)
     assert with_compose["compose"] and cc.for_fast(with_compose, ["scripts/tool.py"], str(tmp_path))["compose"]
     assert fast["shards"] == cc.GATE_SPECS and fast["pytests"] == ""     # code: every test but the mutant files
@@ -746,3 +748,38 @@ def test_a_failing_part_fails_the_gate_shard_and_every_part_is_printed(monkeypat
     assert calls[0][0][:2] == ["scripts/dev", "test"] and calls[1][0][1:3] == ["-m", "pytest"]   # node tests once
     homes = {env["HOME"] for _, env in calls}
     assert len(homes) == 3 and all("PYTEST_SHARD" not in env for _, env in calls)
+    # the job's TMPDIR, unchanged: a longer one broke the unix sockets of tests/test_dockerproxy.py (AF_UNIX path too long)
+    assert {env["TMPDIR"] for _, env in calls} == {str(tmp_path / "t")}
+
+
+# Nothing a change needs falls through the gate (reviewer, #200): for a real file of every top-level directory of the
+# tree, every job the full plan turns on is either run by the gate or named in its verdict as left to the nightly run
+# ("deferred": job:NAME, image:NAME), and so is every image the change rebuilds.
+def test_every_path_s_jobs_are_run_by_the_gate_or_named_in_its_verdict():
+    files = subprocess.run(["git", "-C", ROOT, "ls-files"], capture_output=True, text=True).stdout.split()
+    if not files:
+        import pytest
+        pytest.skip("not a git checkout")
+    heads = {}
+    for f in files:
+        heads.setdefault(f.split("/")[0] if "/" in f else ".", f)
+    samples = sorted(set(heads.values()) | {"site/index.html", "setup/index.html", "telegram-backup/tools/go.mod",
+                                            "suslik/package.json", "stack/compose.yml", "install"})
+    images = cc._pins().build_matrix(ROOT)
+    seen = set()
+    for f in samples:
+        full = cc.plan([f], images, images)
+        gate = cc.for_fast(full, [f])
+        named = set(gate["deferred"].split())
+        for k, v in full.items():
+            if v is True:
+                assert gate[k] is True or f"job:{k}" in named, (f, k)
+                seen.add(k)
+        for i in full["images"]:
+            assert f"image:{i['name']}" in named, (f, i["name"])
+        assert all(x.startswith(("job:", "image:", "tests/")) for x in named), (f, named)
+    assert {"site", "gateway", "go", "setup", "install"} <= seen          # the samples reach the jobs that matter
+    # the cheap ones run in the gate itself; the setup page and the install are named, never silently skipped
+    assert cc.for_fast(cc.plan(["site/index.html"], images, images), ["site/index.html"])["site"] is True
+    setup = cc.for_fast(cc.plan(["setup/index.html"], images, images), ["setup/index.html"])
+    assert setup["setup"] is False and "job:setup" in setup["deferred"].split()

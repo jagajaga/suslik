@@ -257,10 +257,11 @@ FAST_SHARDS = 4
 GATE_SHARDS = 2
 GATE_PROCS = 6
 GATE_SPECS = [f"g{i}/{GATE_SHARDS}" for i in range(1, GATE_SHARDS + 1)]
-# the jobs the fast tier keeps when the change needs them: cheap ones (make compose, every profile combination: 10 s
-# on 14 Dec), run on the quick runners; every other job (Docker builds, Go, the setup page's gate and browsers, the
-# landing page, the install) waits for the full tier
-FAST_KEEP = {"compose"}
+# the jobs the gate keeps when the change needs them, on the quick runners beside its unit shards: each about 2 minutes
+# on the box (18 Dec: compose 10 s, go 2.1, gateway 1.7, meetings 2.2 at the median, site 1.8, the setup-e2e harness
+# 2.5). Every other job a change turns on (the setup page and its browsers, the install, the images, and those of
+# FAST_KEEP's future) is left to the nightly run and named in the verdict ("deferred", for_fast): none goes unnamed
+FAST_KEEP = {"compose", "go", "gateway", "meetings", "site", "harness"}
 
 # The mutant harnesses copy the sources they break into a scratch tree instead of importing them, so no import and no
 # path in their code names what they test: each one's sources, by path prefix (tests/test_ci_changes.py fails when a
@@ -348,6 +349,10 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     # install): off but the cheap ones (FAST_KEEP); and no images
     out = {**p, **{k: False for k, v in p.items() if isinstance(v, bool) and k not in FAST_KEEP}, "images": [],
            "pythons": PYTHONS[-1:]}
+    # what the change needs that the gate does not run: named in its verdict
+    jobs = [f"job:{k}" for k, v in sorted(p.items()) if v is True and k not in FAST_KEEP]
+    jobs += [f"image:{i['name']}" for i in p.get("images", [])]
+    out["deferred"] = " ".join(jobs)
     if not p["shards"]:
         return out                                          # no Python test reads what changed
     tests = None if changed is None else fast_tests(changed, root)
@@ -367,7 +372,7 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     own = [x for x in changed if fnmatch.fnmatchcase(x, MUTANT_FILES) and os.path.exists(os.path.join(root or ROOT, x))]
     taken, left = fast_mutants(changed, root)
     mutants = sorted(set(taken) | set(own))
-    out["deferred"] = " ".join(sorted(set(left) - set(mutants)))
+    out["deferred"] = " ".join(jobs + sorted(set(left) - set(mutants)))
     seconds = sum(_weights(root or ROOT).get(t, UNKNOWN_MUTANT_SECONDS) for t in mutants)
     m = min(FAST_SHARDS, max(len(mutants) and 1, -(-int(seconds) // FAST_MUTANT_SECONDS)))
     return {**out, "shards": GATE_SPECS + [f"m{i}/{m}" for i in range(1, m + 1)], "pytests": " ".join(mutants)}
