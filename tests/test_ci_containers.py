@@ -821,3 +821,13 @@ def test_the_warm_virtualenv_is_made_once_per_lock_and_found_again(tmp_path):
     assert run() == first and os.stat(os.path.join(first, "pyvenv.cfg")).st_mtime_ns == made   # found, not made again
     req.write_text("# another lock\n")
     assert run() != first and len(list((tmp_path / "venvs").glob("*/.complete"))) == 2
+
+
+# No job keeps pip's cache in GitHub's: on a miss setup-python saves it after the job, and on 18 Dec that save held
+# the meetings job, and the gate's verdict with it, 233 s after its tests had passed.
+def test_no_python_job_saves_pip_s_cache_to_github():
+    for name in NAMES:
+        for job, spec in _load(name)["jobs"].items():
+            for s in spec.get("steps", []):
+                if "actions/setup-python" in s.get("uses", ""):
+                    assert "cache" not in s.get("with", {}), f"{name}:{job}"
