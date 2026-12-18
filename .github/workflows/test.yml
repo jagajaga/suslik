@@ -45,8 +45,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
   workflow_dispatch:
     inputs:
-      # Plans the run like a pull request against this base (scripts/ci-changes.py), images included:
-      # dependabot-licences.yml starts such a run for the commit it pushes, which no push event runs.
+      # Plans the run like a pull request against this base (scripts/ci-changes.py) and runs its gate ("CI verdict"):
+      # dependabot-licences.yml and the nightly run's revert (scripts/ci-nightly.py) start such a run for the commit
+      # they push, which no push event runs.
       base:
         description: "Run as a pull request onto this base commit (empty: everything but the images)"
         required: false
@@ -126,8 +127,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0          # the diff against the pull request's base
       # fast (the gate, whose "CI verdict" a merge needs): every pull request event but the label full-ci, and a push
-      # to main or experimental, so every head has a gate run of its own; full: that label (by hand, never required),
-      # the nightly and a manual run (see "on" above). A push takes the label full-ci off, unless it was put on after the
+      # to main or experimental, and a run started with a base, so every head has a gate run of its own; full: that
+      # label (by hand, never required), the nightly and a manual run without a base (see "on" above). A push takes the label full-ci off, unless it was put on after the
       # push: then its own run (concurrency group "-full") runs the full tier for this head. Put on before the push
       # (even a minute before), its run was for the head before and is cancelled here: label again. The labels are read
       # as they are now, not as the push's event saw them. Unsure (the API failed): the label is taken off.
@@ -141,10 +142,15 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.head_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DISPATCH_BASE: ${{ inputs.base }}
+          NIGHTLY: ${{ inputs.nightly }}
           GH_TOKEN: ${{ github.token }}
         run: |
           tier=full
           [ "$GITHUB_EVENT_NAME" != push ] || tier=fast     # main and experimental: the gate; everything else nightly
+          # a run planned like a pull request (input base), which a workflow starts for a commit its token pushed
+          # (dependabot-licences.yml, scripts/ci-nightly.py's revert): that pull request's gate
+          [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ -z "$DISPATCH_BASE" ] || [ "$NIGHTLY" = true ] || tier=fast
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             case "$ACTION" in
               labeled) ;;             # the label full-ci: a full run by hand, never required
@@ -869,13 +875,16 @@ jobs:
   install:
     name: install
     needs: changes
-    # (the schedule here is the Monday pin check; install.yml has its own nightly, full)
-    if: needs.changes.outputs.install == 'true' && github.event_name != 'schedule'
+    # the nightly run's install is the full profile (install.yml's own nightly, folded in here so that its verdict and
+    # alarm cover it); a pull request's (by the label full-ci) the quick one
+    if: needs.changes.outputs.install == 'true'
     permissions:
       contents: read
       actions: read   # install.yml's sweep asks whether a leftover container's run is finished
       pull-requests: read   # install.yml's build slot: a merged or closed pull request's run takes none
     uses: ./.github/workflows/install.yml
+    with:
+      full: ${{ github.event_name == 'schedule' || inputs.nightly == true }}
 
   # The images a pull request changes: built for amd64 from main's layer cache, scanned with the
   # gate of images.yml. Both architectures and the publishing stay in images.yml.
@@ -976,6 +985,10 @@ jobs:
     needs: [changes, lint, guard, harness, history, unit, compose, go, go-proof, site, suslik, setup, install, image]
     runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read              # the hold: an open issue "Nightly run red: BRANCH" (scripts/ci-nightly.py)
+      pull-requests: read       # the hold: the pull request's base and its labels, as they are now
     steps:
       - name: Every job that ran passed
         env:
@@ -1001,6 +1014,52 @@ jobs:
           if bad:
               raise SystemExit(f"not passed: {', '.join(sorted(set(bad)))}")
           PY
+      # The hold (owner, 18 Dec 2026): while a branch's nightly run is red, the gate passes no pull request into it but
+      # the revert or a fix with the label nightly-fix (scripts/ci-nightly.py). Unsure (the API failed): it fails.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.tier == 'fast' && (github.event_name == 'pull_request' || inputs.base != '')
+        with:
+          persist-credentials: false
+      - name: Merges are not held by a red nightly run
+        if: needs.changes.outputs.tier == 'fast' && (github.event_name == 'pull_request' || inputs.base != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.ref_name }}
+        run: python3 scripts/ci-nightly.py hold --pr "$PR" --head "$HEAD"
+
+  # A branch's nightly run (main's schedule; experimental's, which main's starts) runs what the gate leaves out. Red:
+  # an issue for the owner naming the failing tests and the merges since the last green night, a pull request that
+  # reverts them, and the hold above until it is green (the open pull requests' green verdicts run again, and turn
+  # red); green again: the issue and the revert are closed, and the verdicts it held run again
+  # (scripts/ci-nightly.py). always(): a red or cancelled run is the one this is for.
+  nightly-alarm:
+    name: nightly alarm
+    needs: verdict
+    if: github.repository_owner == 'jagajaga' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (github.event_name == 'schedule' || inputs.nightly)
+    runs-on: [self-hosted, suslik-quick]   # the quick runners: see "Runners" above
+    timeout-minutes: 10
+    permissions:
+      contents: write           # the revert's branch (nightly-revert/BRANCH-RUN), never the branch itself
+      issues: write             # the issue, its comments, the labels nightly-red and nightly-fix
+      pull-requests: write      # the revert's pull request
+      actions: write            # the failed jobs' logs, the revert's gate run (a token's push starts none), the re-run verdicts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0          # the merges since the last green night, and their revert
+      - name: Raise the alarm, revert and hold (red), or lift it (green)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERDICT: ${{ needs.verdict.result }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$VERDICT" = success ]; then
+            python3 scripts/ci-nightly.py green --branch "$BRANCH" --run "$GITHUB_RUN_ID"
+          else
+            python3 scripts/ci-nightly.py red --branch "$BRANCH" --run "$GITHUB_RUN_ID" --sha "$GITHUB_SHA"
+          fi
 
   # Upstream (docs/UPDATES.md "Channels"): every push to main that CI passed is released at once as an upstream build,
   # a GitHub pre-release that never becomes "latest" (release-draft.yml, upstream=true): the same assets a full release
