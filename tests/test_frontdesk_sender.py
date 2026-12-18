@@ -1650,7 +1650,7 @@ def _his(scene, item, **over):
     asked = scene.asks["ak_1"]
     f = dict(ask="ak_1", ask_sha256=scene.ask_sha, asked_at=asked["asked_at"], asker_tz=ASK["tz"],
              reading=S.reading_of(item, item["decision"]),
-             parts=[{"n": 0, "dates": ["2027-01-12", "2027-01-13", "2027-01-14"], "left": {}, "dropped": [],
+             parts=[{"n": 0, "dates": ["2027-01-12", "2027-01-13", "2027-01-14"], "cut": {}, "dropped": [],
                      "name_place": False, "whole": False, "reason": None}])
     f.update(over)
     return scene.w.hisdays(PERSON, f.pop("ask"), f.pop("ask_sha256"), f.pop("asked_at"), f.pop("asker_tz"),
@@ -1695,7 +1695,7 @@ def test_the_reading_a_statement_names_is_the_proxys_parse_or_the_owners_substit
 
 def _e(dates, n=0, **over) -> dict:
     """One entry of a his-days statement (PROTOCOL.md §9)."""
-    return {"n": n, "dates": dates, "left": {}, "dropped": [], "name_place": False, "whole": False, "reason": None,
+    return {"n": n, "dates": dates, "cut": {}, "dropped": [], "name_place": False, "whole": False, "reason": None,
             **over}
 
 
@@ -1763,7 +1763,7 @@ def test_his_country_is_named_only_from_his_own_row_and_never_finer(scene):
 
 
 def test_a_draft_for_what_was_left_of_his_day_goes_after_that_part_began(scene):
-    item = scene.item(asks=_avail(TODAY), entries=[_e([TODAY], left={TODAY: "evening"})])
+    item = scene.item(asks=_avail(TODAY), entries=[_e([TODAY], cut={TODAY: ["evening", "evening"]})])
     out = check(scene, item, now=NOW + HOUR)
     assert out.ok, out.code
     assert "evening" in out.body and "morning" not in out.body and "all day" not in out.body
@@ -1797,6 +1797,21 @@ def test_phase3_none_where_his_days_and_hers_differ(scene):
     reading = {"kind": "proxy", "sha256": P.dhash(item["parse"]["obj"])}
     for entry in (_e(["2027-01-12", "2027-01-13", "2027-01-14"], name_place=True),
                   _e(["2027-01-13", "2027-01-14", "2027-01-15"]),
-                  _e(["2027-01-12", "2027-01-13", "2027-01-14"], left={"2027-01-12": "evening"})):
+                  _e(["2027-01-12", "2027-01-13", "2027-01-14"], cut={"2027-01-12": ["evening", "evening"]})):
         st = scene.w.hisdays(PERSON, "ak_1", scene.ask_sha, S._asked_at(asked), ASK["tz"], reading, [entry])
         assert check(scene, {**item, "hisdays": st}, ledger).code == "auto_blocked", entry
+
+
+def test_the_senders_refuse_a_rendering_outside_the_statement():
+    """By segment, an answer tells only the parts of his date the statement names (a Tokyo Friday drafted at his
+    Friday 08:00: his morning and afternoon); a coarse one is about his whole date; no date outside its dates."""
+    entry = _e(["2027-01-15"], cut={"2027-01-15": ["morning", "afternoon"]})
+    part = {"n": 0, "intent": "availability", "range": {"from": "2027-01-15", "to": "2027-01-15"}, "slot": None,
+            "precision": "segments", "where": "country", "meeting": None, "quotes": [], "cut": dict(entry["cut"]),
+            "name_place": False}
+    assert not S.outside_statement([part], {0: entry})
+    assert S.outside_statement([{**part, "cut": {}}], {0: entry})                       # his evening too
+    assert S.outside_statement([{**part, "cut": {"2027-01-15": ["afternoon", "evening"]}}], {0: entry})
+    assert not S.outside_statement([{**part, "cut": {"2027-01-15": ["afternoon", "afternoon"]}}], {0: entry})
+    assert not S.outside_statement([{**part, "cut": {}, "precision": "free_busy_day"}], {0: entry})
+    assert S.outside_statement([{**part, "range": {"from": "2027-01-15", "to": "2027-01-16"}}], {0: entry})

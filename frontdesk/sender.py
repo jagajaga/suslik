@@ -503,7 +503,7 @@ def resolve_parts(parse: dict, adjust, policy: dict, quotes: dict, today: str, h
       signer's horizon, today .. today + 365 (`render.HORIZON_DAYS` days).
     - `his`: the day signer's his-days statement, {n: entry} (check_hisdays). With it a part that tells days answers
       HIS dates, the entry's, and nothing else: no clamp at `today` (the statement fixed what is left when the card
-      was drafted), an Adjust's `range` in his dates (his_part_code), `left` and `name_place` for render.
+      was drafted), an Adjust's `range` in his dates (his_part_code), `cut` and `name_place` for render.
     """
     t0 = R._date(today)
     if adjust is None:
@@ -525,13 +525,13 @@ def resolve_parts(parse: dict, adjust, policy: dict, quotes: dict, today: str, h
         _need(R.rank(intent, precision) <= R.rank(intent, allowed), "widens_policy")
         _need(R.rank(intent, precision) > 0, "policy_intent")
         part = {"n": n, "intent": intent, "range": None, "slot": None, "precision": precision,
-                "where": policy["where"], "meeting": None, "quotes": [], "left": {}, "name_place": False}
+                "where": policy["where"], "meeting": None, "quotes": [], "cut": {}, "name_place": False}
         entry = his.get(n) if his is not None and day_bound(intent) else None
         _need(his is None or not day_bound(intent) or entry is not None, "wrong_statement")
         if entry is not None:
             code = his_part_code(entry, adj.get("range"))
             _need(code == "ok", code)
-            part["left"], part["name_place"] = dict(entry["left"]), entry["name_place"]
+            part["cut"], part["name_place"] = dict(entry["cut"]), entry["name_place"]
             his_rng = adj.get("range", _his_range(entry))
         if intent in R.QUOTE_INTENTS:
             part["quotes"] = list(quotes.get(str(n)) or [])
@@ -544,7 +544,7 @@ def resolve_parts(parse: dict, adjust, policy: dict, quotes: dict, today: str, h
             part["meeting"] = mode
             if mode == "suggest":
                 part["range"] = _clamp(R.week_of(a["slot"]["start"]), t0 + dt.timedelta(days=1))   # never today
-                part["left"], part["name_place"] = {}, False         # days of the slot's week, said as days
+                part["cut"], part["name_place"] = {}, False         # days of the slot's week, said as days
             elif entry is not None:
                 part["range"] = his_rng                               # his date(s) of the slot
             else:
@@ -700,6 +700,7 @@ def _check_answer(item: dict, state: SenderState, ledger: Ledger, now: int, aske
         his = check_hisdays(item, dec, asked, ask_hash, person, [a["intent"] for a in parse["asks"]], rel,
                             head_days, now, state.chains)
     parts = resolve_parts(parse, snd.get("parts"), policy, item.get("quotes") or {}, manifest["from"], his)
+    _need(his is None or not outside_statement(parts, his), "outside_statement")
     for p in parts:
         if day_bound(p["intent"]):
             _need(not passed(asker_range(parse["asks"][p["n"]]), asked["ask"]["tz"], now), "passed")
@@ -806,7 +807,7 @@ def _parse_of(item: dict, dec: dict, env: dict, rel: ReleaseState, ask_hash: str
 
 
 HISDAYS_REASONS = (None, "night", "two_days", "other_day", "away", "past", "no_range")
-HISDAYS_PART = frozenset({"n", "dates", "left", "dropped", "name_place", "whole", "reason"})
+HISDAYS_PART = frozenset({"n", "dates", "cut", "dropped", "name_place", "whole", "reason"})
 PASSED_AFTER_MS = 14 * 3600 * 1000       # the coarse "period over": the asker's last asked date, over in her zone, + 14 h
 
 
@@ -830,6 +831,12 @@ def _iso(d) -> bool:
     return isinstance(d, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d))
 
 
+def _cut_ok(c) -> bool:
+    """[first, last] of his parts of one date, in order, and not all three (a date told whole is not in `cut`)."""
+    return isinstance(c, list) and len(c) == 2 and all(s in R.SEGMENTS for s in c) \
+        and R.SEGMENTS.index(c[0]) <= R.SEGMENTS.index(c[1]) and c != [R.SEGMENTS[0], R.SEGMENTS[-1]]
+
+
 def hisdays_code(obj, question: dict, person: str, reading: dict, intents: list) -> str:
     """"ok", or why this his-days statement is not the one for this question, apart from its signature and freshness:
     `question` is {ask, ask_sha256, asked_at, tz} as this sender received it, `intents` the parse's, in order. Every
@@ -848,8 +855,8 @@ def hisdays_code(obj, question: dict, person: str, reading: dict, intents: list)
         if set(p) != HISDAYS_PART or not isinstance(p["dates"], list) or not all(map(_iso, p["dates"])) \
                 or p["dates"] != sorted(set(p["dates"])) or not isinstance(p["dropped"], list) \
                 or not all(map(_iso, p["dropped"])) or set(p["dropped"]) & set(p["dates"]) \
-                or not isinstance(p["left"], dict) or not set(p["left"]) <= set(p["dates"]) \
-                or any(v not in R.SEGMENTS for v in p["left"].values()) \
+                or not isinstance(p["cut"], dict) or not set(p["cut"]) <= set(p["dates"]) \
+                or not all(map(_cut_ok, p["cut"].values())) \
                 or not isinstance(p["name_place"], bool) or not isinstance(p["whole"], bool) \
                 or p["reason"] not in HISDAYS_REASONS or (p["reason"] is None and not p["dates"]):
             return "wrong_statement"
@@ -886,6 +893,25 @@ def his_part_code(entry: dict, adjusted) -> str:
     if not set(got) <= set(entry["dates"]):
         return "widens_range"
     return "one_of_two_days" if entry["whole"] and got != entry["dates"] else "ok"
+
+
+def outside_statement(parts: list, his: dict) -> bool:
+    """Whether an answer tells more of his days than the his-days statement does: a date not among its dates, or by
+    segment, a part of a date outside its `cut` (render.told_segments, read here against the entry itself). A coarse
+    answer is about his whole date by nature, and a meeting's slot and suggestions are said in the asker's time."""
+    for p in parts:
+        entry = his.get(p["n"])
+        if entry is None or p["range"] is None or p["meeting"] in ("accept", "suggest"):
+            continue
+        for d in R.dates_of(p["range"]):
+            iso = d.isoformat()
+            if iso not in entry["dates"]:
+                return True
+            c = entry["cut"].get(iso)
+            allowed = R.SEGMENTS if c is None else R.SEGMENTS[R.SEGMENTS.index(c[0]):R.SEGMENTS.index(c[1]) + 1]
+            if p["precision"] == "segments" and not set(R.told_segments(p, d)) <= set(allowed):
+                return True
+    return False
 
 
 def asker_range(ask: dict):
@@ -1052,7 +1078,7 @@ def _check_auto(item: dict, state: SenderState, ledger: Ledger, now: int, ask_ha
     his = check_hisdays(item, {}, asked, ask_hash, person, [a.get("intent") for a in asks], rel,
                         _head(state, "day-signer"), now, state.chains)
     for n, entry in his.items():           # only where his days are the asker's, whole, and need no naming (D13)
-        _need(entry["reason"] is None and not entry["name_place"] and not entry["left"] and not entry["dropped"]
+        _need(entry["reason"] is None and not entry["name_place"] and not entry["cut"] and not entry["dropped"]
               and asker_range(asks[n]) is not None
               and entry["dates"] == [d.isoformat() for d in R.dates_of(asker_range(asks[n]))], "auto_blocked")
     body, days, parts = auto_body(item, rel, person, parse, asked["ask"]["lang"], asked["ask"]["tz"],

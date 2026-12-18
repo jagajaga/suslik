@@ -10,8 +10,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -37,8 +37,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -64,8 +64,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -91,8 +91,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -118,8 +118,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "whereabouts",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -145,8 +145,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "whereabouts",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -172,8 +172,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "whereabouts",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -199,8 +199,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "plans",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -226,8 +226,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "plans",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -253,8 +253,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "status",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -280,8 +280,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "meeting_request",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -310,8 +310,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "meeting_request",
-     "left": {},
      "meeting": "accept",
      "n": 0,
      "name_place": false,
@@ -340,8 +340,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "meeting_request",
-     "left": {},
      "meeting": "suggest",
      "n": 0,
      "name_place": false,
@@ -370,8 +370,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "meeting_request",
-     "left": {},
      "meeting": "suggest",
      "n": 0,
      "name_place": false,
@@ -400,8 +400,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -415,8 +415,8 @@
      "where": "none"
     },
     {
+     "cut": {},
      "intent": "whereabouts",
-     "left": {},
      "meeting": null,
      "n": 1,
      "name_place": false,
@@ -442,8 +442,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -457,8 +457,8 @@
      "where": "none"
     },
     {
+     "cut": {},
      "intent": "whereabouts",
-     "left": {},
      "meeting": null,
      "n": 1,
      "name_place": false,
@@ -484,8 +484,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -516,8 +516,8 @@
    "owner_lang": "ru",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -543,8 +543,8 @@
    "owner_lang": "ru",
    "parts": [
     {
+     "cut": {},
      "intent": "plans",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -570,8 +570,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -597,8 +597,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "meeting_request",
-     "left": {},
      "meeting": "suggest",
      "n": 0,
      "name_place": false,
@@ -627,8 +627,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": true,
@@ -654,8 +654,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": true,
@@ -681,8 +681,8 @@
    "owner_lang": "ru",
    "parts": [
     {
+     "cut": {},
      "intent": "availability",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": true,
@@ -708,10 +708,13 @@
    "owner_lang": "en",
    "parts": [
     {
-     "intent": "availability",
-     "left": {
-      "2027-01-13": "afternoon"
+     "cut": {
+      "2027-01-13": [
+       "afternoon",
+       "evening"
+      ]
      },
+     "intent": "availability",
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -737,10 +740,13 @@
    "owner_lang": "en",
    "parts": [
     {
-     "intent": "availability",
-     "left": {
-      "2027-01-13": "evening"
+     "cut": {
+      "2027-01-13": [
+       "evening",
+       "evening"
+      ]
      },
+     "intent": "availability",
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -766,10 +772,13 @@
    "owner_lang": "en",
    "parts": [
     {
-     "intent": "availability",
-     "left": {
-      "2027-01-13": "evening"
+     "cut": {
+      "2027-01-13": [
+       "evening",
+       "evening"
+      ]
      },
+     "intent": "availability",
      "meeting": null,
      "n": 0,
      "name_place": false,
@@ -795,8 +804,8 @@
    "owner_lang": "en",
    "parts": [
     {
+     "cut": {},
      "intent": "whereabouts",
-     "left": {},
      "meeting": null,
      "n": 0,
      "name_place": true,

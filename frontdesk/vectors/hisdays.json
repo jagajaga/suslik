@@ -73,12 +73,12 @@
   {
    "code": "not_answerable",
    "entry": {
+    "cut": {},
     "dates": [
      "2027-01-14",
      "2027-01-15"
     ],
     "dropped": [],
-    "left": {},
     "n": 0,
     "name_place": true,
     "reason": "two_days",
@@ -91,12 +91,12 @@
   {
    "code": "ok",
    "entry": {
+    "cut": {},
     "dates": [
      "2027-01-14",
      "2027-01-15"
     ],
     "dropped": [],
-    "left": {},
     "n": 0,
     "name_place": true,
     "reason": null,
@@ -109,12 +109,12 @@
   {
    "code": "one_of_two_days",
    "entry": {
+    "cut": {},
     "dates": [
      "2027-01-14",
      "2027-01-15"
     ],
     "dropped": [],
-    "left": {},
     "n": 0,
     "name_place": true,
     "reason": null,
@@ -130,12 +130,12 @@
   {
    "code": "ok",
    "entry": {
+    "cut": {},
     "dates": [
      "2027-01-14",
      "2027-01-15"
     ],
     "dropped": [],
-    "left": {},
     "n": 0,
     "name_place": true,
     "reason": null,
@@ -151,12 +151,12 @@
   {
    "code": "ok",
    "entry": {
+    "cut": {},
     "dates": [
      "2027-01-14",
      "2027-01-15"
     ],
     "dropped": [],
-    "left": {},
     "n": 0,
     "name_place": true,
     "reason": null,
@@ -172,12 +172,12 @@
   {
    "code": "widens_range",
    "entry": {
+    "cut": {},
     "dates": [
      "2027-01-14",
      "2027-01-15"
     ],
     "dropped": [],
-    "left": {},
     "n": 0,
     "name_place": true,
     "reason": null,
@@ -248,12 +248,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -293,12 +293,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -338,12 +338,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -383,12 +383,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -428,12 +428,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -473,12 +473,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -518,12 +518,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -563,12 +563,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -609,12 +609,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -654,12 +654,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -700,12 +700,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 1,
       "name_place": true,
       "reason": null,
@@ -745,12 +745,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "over_at": 1799830860000,
@@ -791,14 +791,17 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {
+       "2027-01-16": [
+        "evening",
+        "evening"
+       ]
+      },
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {
-       "2027-01-16": "evening"
-      },
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -813,7 +816,7 @@
     "v": 1
    },
    "want": "wrong_statement",
-   "what": "what is left of a date it does not answer"
+   "what": "parts of a date it does not answer"
   },
   {
    "code": "wrong_statement",
@@ -838,14 +841,17 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {
+       "2027-01-14": [
+        "night",
+        "evening"
+       ]
+      },
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {
-       "2027-01-14": "night"
-      },
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -860,7 +866,7 @@
     "v": 1
    },
    "want": "wrong_statement",
-   "what": "what is left, by a segment that does not exist"
+   "what": "parts of a date, by a segment that does not exist"
   },
   {
    "code": "ok",
@@ -885,14 +891,17 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {
+       "2027-01-14": [
+        "evening",
+        "evening"
+       ]
+      },
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {
-       "2027-01-14": "evening"
-      },
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -908,6 +917,56 @@
    },
    "want": "ok",
    "what": "the part still running on his Thursday"
+  },
+  {
+   "code": "ok",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-15": [
+        "morning",
+        "afternoon"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "ok",
+   "what": "his Friday up to the part her Friday reaches"
   },
   {
    "code": "wrong_statement",
@@ -932,6 +991,154 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {
+       "2027-01-15": [
+        "afternoon",
+        "morning"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "parts out of order"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-15": [
+        "morning",
+        "evening"
+       ]
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "a date told whole, given as cut"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {
+       "2027-01-15": "morning"
+      },
+      "dates": [
+       "2027-01-14",
+       "2027-01-15"
+      ],
+      "dropped": [],
+      "n": 0,
+      "name_place": true,
+      "reason": null,
+      "whole": true
+     }
+    ],
+    "person": "pe_kim",
+    "reading": {
+     "kind": "proxy",
+     "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+    },
+    "v": 1
+   },
+   "want": "wrong_statement",
+   "what": "one part, not a pair"
+  },
+  {
+   "code": "wrong_statement",
+   "intents": [
+    "availability"
+   ],
+   "obj": {
+    "ask": "ak_TOKYOFRIDAY",
+    "ask_sha256": "abababababababababababababababababababababababababababababababab",
+    "asked_at": 1799830800000,
+    "asker_tz": "Asia/Tokyo",
+    "at": 1799830860000,
+    "export_seq": 7,
+    "heads": {
+     "approvers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "askers": "0000000000000000000000000000000000000000000000000000000000000000",
+     "changes": "0000000000000000000000000000000000000000000000000000000000000000",
+     "release": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "id": "h:pe_kim:ak_TOKYOFRIDAY",
+    "k": "hisdays",
+    "not_after": 1799834400000,
+    "parts": [
+     {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
@@ -939,7 +1146,6 @@
       "dropped": [
        "2027-01-15"
       ],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -979,12 +1185,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-15",
        "2027-01-14"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -1024,12 +1230,12 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [
        "2027-01-14",
        "2027-01-15"
       ],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": "far",
@@ -1069,9 +1275,9 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": null,
@@ -1111,9 +1317,9 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": true,
       "reason": "night",
@@ -1153,9 +1359,9 @@
     "not_after": 1799834400000,
     "parts": [
      {
+      "cut": {},
       "dates": [],
       "dropped": [],
-      "left": {},
       "n": 0,
       "name_place": false,
       "reason": "no_range",

@@ -206,7 +206,7 @@ class World:
             first, last = dt.date.fromisoformat(rng["from"]), dt.date.fromisoformat(rng["to"])
             dates = [(first + dt.timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
             dates = [d for d in dates if d >= today]
-            parts.append({"n": n, "dates": dates, "left": {}, "dropped": [], "name_place": False, "whole": False,
+            parts.append({"n": n, "dates": dates, "cut": {}, "dropped": [], "name_place": False, "whole": False,
                           "reason": None if dates else "past"})
         reading = reading or {"kind": "proxy", "sha256": P.dhash(parse["obj"])}
         return self.hisdays(person, ask, ask_sha256, asked_at, asker_tz, reading, parts, **kw)

@@ -477,15 +477,17 @@ release objects:
     owner signs, and the body he signs is drafted before that. In this version a decision with a substitute reading
     gets no statement, and its parts that tell days do not go (`no_statement`); he can still send his own words.
   - `parts` has one entry per part that tells days (`availability`, `plans`, `meeting_request`, `whereabouts`), in
-    the parse's order, and none for any other part: `{n, dates, left, dropped, name_place, whole, reason}`.
+    the parse's order, and none for any other part: `{n, dates, cut, dropped, name_place, whole, reason}`.
     - `n` is the part's index in the parse's `asks`, as in Adjust.
-    - `dates` are his ISO dates in order, and the only dates an answer of the part names. `dropped` are edge dates
-      the asked stretch only grazes (it touches none of his parts there, or only his night): never named, never
-      counted.
-    - `left` is `{date: segment}`, the first of his segments (`morning`, `afternoon`, `evening`) still running on a
-      date the asked stretch has partly passed; a date not in `left` is answered whole. A by-segment answer tells that
-      date from that segment on (`render.told_segments`); a coarse one (free or busy by day) is about his whole date by
-      nature and says the day's own state.
+    - `dates` are his ISO dates in order, and the only dates an answer of the part names. `dropped` are his dates the
+      asked stretch touches that the answer leaves out (an edge it only grazes, or, where `name_place`, a date of his
+      outside the asked dates): never named, never counted.
+    - `cut` is `{date: [first, last]}`: for each date not told whole, the parts of his day (`morning`, `afternoon`,
+      `evening`, first to last) the answer tells, as the day signer computes them (what is still running, what the
+      asked stretch reaches). A date not in `cut` is told whole, and `[morning, evening]` is not a cut. A by-segment
+      answer tells exactly those parts (`render.told_segments`); a coarse one (free or busy by day) is about his whole
+      date by nature and says the day's own state. A `meeting_request` part's `cut` is `{}`: its answer is the slot in
+      her time, the slot's week, or his whole dates around it.
     - `name_place`: the answer names where these dates lie (the day row's `place`), because the asked day reaches
       into his parts on two dates or on another date.
     - `whole`: one asked day or slot touches two of his dates, so the part is answered for all of them or not at all.
@@ -501,11 +503,12 @@ release objects:
     `no_statement`), one well-formed entry for exactly the parts that tell days (`wrong_statement`). A part whose
     `reason` is not `null` does not go (`not_answerable`). Adjust's `range` is in his dates, within the entry's
     (`widens_range`), and all of them when `whole` (`one_of_two_days`). An answer names no date outside `dates`
-    (resolve_parts takes the entry's); where `name_place`, each of its dates is followed by the day row's country in
-    brackets (`render.place_name`, CLDR's name in the body's language), and a row with no `place` gives `no_place`.
-    A day row's `place` is null or `{country}`, and null where the policy's `where` is `none` (`row_precision`). The
-    senders also refuse a part whose last asked date is over in the asker's zone and 14 hours more have gone by
-    (`passed`); the precise "period over" is desk-core's and the day signer's.
+    and, by segment, no part outside `cut` (`sender.outside_statement`: `outside_statement`); where `name_place`,
+    each of its dates is followed by the day row's country in brackets (`render.place_name`, CLDR's name in the
+    body's language), and a row with no `place` gives `no_place`. A day row's `place` is null or `{country}`, and null
+    where the policy's `where` is `none` (`row_precision`). The senders also refuse a part whose last asked date is
+    over in the asker's zone and 14 hours more have gone by (`passed`); the precise "period over" is desk-core's and
+    the day signer's.
   - `vectors/hisdays.json` has the cases: a zone's country, a statement for a question, a part with its Adjust,
     `passed`, and the manifest's `kept`.
 - **Head**: `{v, k: "head", signer, export_seq, heads, at, not_after}`.
@@ -733,7 +736,7 @@ It names no time: the sender draws it (§12, `slot`).
   `body_hash_mismatch`, `verdict_mismatch`, `held`, `over_budget`, `render`, `malformed`, `not_alone`,
   `device_revoked`, `contour_changed`, `no_head` (no signed head of that signer seen yet), `wrong_manifest`,
   `wrong_widen`, `asker_suspended`, `no_statement`, `wrong_statement`, `not_answerable`, `no_place`,
-  `one_of_two_days`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
+  `one_of_two_days`, `outside_statement`, `passed`, and for phase 3 `unconfirmed`, `first_ask`, `auto_intent`, `auto_off`, `today`,
   `auto_blocked`, `auto_bind`.
 - `asker_suspended` is a hold, not a refusal of the decision: the asker is suspended (`asker.suspend`, `on: true`),
   which holds new answers and nothing else. desk-core keeps the decision and sends it again once the suspension is
@@ -772,7 +775,7 @@ The sender sends one only when all of these hold:
   flag statement with `flag: false` and `auto: true` covers every day it tells, the slices are fresh, and the budgets
   hold;
 - the day signer's his-days statement for this question holds (as for an answer item) and says, for every part that
-  tells days, exactly the asker's own dates, whole, with nothing `left` or `dropped` and no `name_place`: where his
+  tells days, exactly the asker's own dates, whole, with nothing `cut` or `dropped` and no `name_place`: where his
   days and hers differ there is no automatic answer (`auto_blocked`);
 - the parse names the ask as the gate received it: its `asker`, `cred_sha256`, `ask_lang`, `ask_tz` and `asked_at`
   equal the gate's record's asker, cred, `ask.lang`, `ask.tz` and the assertion's `ts` (`wrong_parse` for the last);
