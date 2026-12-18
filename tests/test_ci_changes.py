@@ -375,6 +375,63 @@ def test_every_test_file_lands_in_exactly_one_shard():
     assert [f"{i}/{total}" for i in range(1, total + 1)] == cc.SHARD_SPECS
 
 
+# The gate's shards (scripts/ci-changes.py GATE_SPECS): "g" shards hold every test file but the mutant files, each once;
+# "m" shards only the mutant files the run names, dealt among themselves; a plain shard every file, as before.
+class _Item:
+    def __init__(self, f):
+        self.nodeid = f"{f}::test_x"
+
+
+class _Config:
+    class hook:
+        @staticmethod
+        def pytest_deselected(items):
+            pass
+
+
+def _kept(monkeypatch, spec, files):
+    monkeypatch.setenv("PYTEST_SHARD", spec)
+    items = [_Item(f) for f in files]
+    conftest.pytest_collection_modifyitems(_Config, items)
+    return [i.nodeid.split("::")[0] for i in items]
+
+
+def test_the_gate_deals_every_non_mutant_file_once_and_the_named_mutant_files_apart(monkeypatch):
+    files = sorted(os.path.relpath(f, ROOT).replace(os.sep, "/") for f in glob.glob(os.path.join(ROOT, "tests", "test_*.py")))
+    mutants = [f for f in files if conftest.MUTANT_FILE.search(f)]
+    plain = [f for f in files if f not in mutants]
+    assert mutants and plain and all(re.search(r"mutant", f) for f in mutants)
+    assert cc.GATE_SPECS == [f"g{i}/{cc.GATE_SHARDS}" for i in range(1, cc.GATE_SHARDS + 1)]
+    got = [f for spec in cc.GATE_SPECS for f in _kept(monkeypatch, spec, files)]
+    assert sorted(got) == plain                                                   # each non-mutant file once, no mutant
+    assert all(_kept(monkeypatch, spec, files) for spec in cc.GATE_SPECS)          # no gate shard is empty
+    named = mutants + ["tests/test_extra_mutants_1.py", "tests/test_extra_mutants_2.py"]
+    got = [f for spec in ("m1/2", "m2/2") for f in _kept(monkeypatch, spec, named + plain[:3])]
+    assert sorted(got) == sorted(named)                                           # only mutant files, each once
+    assert all(_kept(monkeypatch, spec, named) for spec in ("m1/2", "m2/2"))      # dealt among themselves: none empty
+    alone = conftest.shards_of(named, 3)                                          # exactly as if they were the suite
+    for i in (1, 2, 3):
+        assert sorted(_kept(monkeypatch, f"m{i}/3", named + plain)) == sorted(f for f in named if alone[f] == i)
+    got = [f for i in range(1, cc.SHARDS + 1) for f in _kept(monkeypatch, f"{i}/{cc.SHARDS}", files)]
+    assert sorted(got) == files                                                   # the full tier: every file, as before
+    assert conftest.shard_spec("g3/8") == ("g", 3, 8) and conftest.shard_spec("m1/2") == ("m", 1, 2)
+    assert conftest.shard_spec("2/8") == ("", 2, 8)
+    for bad in ("g9/8", "m0/2", "x1/2"):
+        with __import__("pytest").raises((AssertionError, ValueError)):
+            conftest.shard_spec(bad)
+
+
+def test_a_gate_shard_does_not_even_collect_a_mutant_file(monkeypatch, tmp_path):
+    import pathlib
+    monkeypatch.setenv("PYTEST_SHARD", "g1/8")
+    assert conftest.pytest_ignore_collect(pathlib.Path(ROOT, "tests", "test_extension_mutants.py"), None) is True
+    assert conftest.pytest_ignore_collect(pathlib.Path(ROOT, "tests", "test_ci_changes.py"), None) is None
+    monkeypatch.setenv("PYTEST_SHARD", "m1/1")
+    assert conftest.pytest_ignore_collect(pathlib.Path(ROOT, "tests", "test_extension_mutants.py"), None) is None
+    monkeypatch.setenv("PYTEST_SHARD", "1/8")
+    assert conftest.pytest_ignore_collect(pathlib.Path(ROOT, "tests", "test_extension_mutants.py"), None) is None
+
+
 # The setup page's pictures (setup/e2e/visual.spec.mjs): a pull request pictures the screens its changes draw, plus the
 # smoke screens; the look, the layout, the suite and anything not mapped picture every screen; the nightly run all.
 def _states():
@@ -482,8 +539,9 @@ def test_a_push_is_checked_from_the_branch_s_last_passing_push_run(tmp_path):
     assert base("echo '; rm -rf /'") == cancelled
 
 
-# The fast tier (a push to a pull request): the unit tests of the changed paths, nothing long.
-def test_the_fast_tier_takes_the_tests_of_the_changed_paths_and_nothing_long(tmp_path):
+# The fast tier (the PR gate): every non-mutant test for a change to code, the tests that read them for docs alone,
+# nothing long.
+def test_the_gate_takes_every_non_mutant_test_for_code_and_the_readers_for_docs(tmp_path):
     (tmp_path / "tests").mkdir()
     (tmp_path / "scripts").mkdir()
     for name, body in {"test_reads_tool.py": 'load("scripts/tool.py")\n', "test_imports_mod.py": "from pkg.mod import x\n",
@@ -504,31 +562,42 @@ def test_the_fast_tier_takes_the_tests_of_the_changed_paths_and_nothing_long(tmp
     assert cc.FAST_KEEP == {"compose"} and fast["compose"] == full["compose"]    # seconds long: kept when needed
     with_compose = cc.plan(["stack/docker-compose.yml", "scripts/tool.py"], IMAGES, IMAGES)
     assert with_compose["compose"] and cc.for_fast(with_compose, ["scripts/tool.py"], str(tmp_path))["compose"]
-    assert fast["shards"] == ["1/1"] and fast["pytests"] == "tests/test_reads_tool.py tests/test_walks.py"
+    assert fast["shards"] == cc.GATE_SPECS and fast["pytests"] == ""     # code: every test but the mutant files
     assert cc.for_fast(full, ["tests/conftest.py"], str(tmp_path))["shards"] == cc.SHARD_SPECS   # all, as usual
     many = [f"tests/test_m{i}.py" for i in range(30)]
     for f in many:
         (tmp_path / f).write_text("pass\n")
-    assert cc.for_fast(full, many, str(tmp_path))["shards"] == ["1/3", "2/3", "3/3"]
+    assert cc.for_fast(full, many, str(tmp_path))["shards"] == cc.GATE_SPECS
     more = [f"tests/test_n{i}.py" for i in range(30)]
     for f in more:
         (tmp_path / f).write_text("pass\n")
-    assert cc.for_fast(full, many + more, str(tmp_path))["shards"] == cc.SHARD_SPECS   # past FAST_SHARDS jobs: all
+    assert cc.for_fast(full, many + more, str(tmp_path))["shards"] == cc.GATE_SPECS
+    # a docs change alone: only the tests that read it, in one job
+    (tmp_path / "tests" / "test_reads_doc.py").write_text('open("docs/X.md")\n')
+    docs_only = cc.plan(["docs/X.md"], IMAGES, IMAGES)
+    gated = cc.for_fast(docs_only, ["docs/X.md"], str(tmp_path))
+    assert docs_only["pytests"] and not any(x.startswith("g") for x in gated["shards"]) and gated["pytests"]
     site = cc.plan(["site/index.html"], IMAGES, IMAGES)
     assert site["shards"] == [] and cc.for_fast(site, ["site/index.html"], str(tmp_path))["shards"] == []
-    # test.yml puts a fast run's unit jobs on the quick runners when its pytests are set, on the pool otherwise:
-    # set means at most FAST_SHARDS jobs, unset with jobs means the whole suite
+    # test.yml puts a fast run's unit jobs on the quick runners for the gate's shards or when its pytests are set, on
+    # the pool otherwise: the gate's shards (and at most FAST_SHARDS mutant shards), at most FAST_SHARDS jobs for a
+    # docs change's files, the whole suite or nothing
     docs = cc.plan(["docs/DEVELOPMENT.md"], IMAGES, IMAGES)
     for base, changed in ((full, ["scripts/tool.py"]), (full, ["tests/conftest.py"]), (full, many), (full, many + more),
                           (site, ["site/index.html"]), (docs, ["docs/DEVELOPMENT.md"])):
         fast = cc.for_fast(base, changed, str(tmp_path))
-        if fast["pytests"]:
+        if any(x.startswith("g") for x in fast["shards"]):
+            rest = fast["shards"][len(cc.GATE_SPECS):]
+            assert fast["shards"][:len(cc.GATE_SPECS)] == cc.GATE_SPECS and len(rest) <= cc.FAST_SHARDS, changed
+            assert all(x.startswith("m") for x in rest) and bool(rest) == bool(fast["pytests"]), changed
+            assert all(conftest.MUTANT_FILE.search(f) for f in fast["pytests"].split()), changed
+        elif fast["pytests"]:
             assert 1 <= len(fast["shards"]) <= cc.FAST_SHARDS, changed
         else:
             assert fast["shards"] in ([], cc.SHARD_SPECS), changed
 
 
-def test_the_fast_tier_takes_what_this_push_changed(tmp_path, monkeypatch):
+def test_the_gate_plans_from_the_whole_pull_request_not_this_push(tmp_path, monkeypatch):
     def git(*args):
         return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
@@ -542,10 +611,10 @@ def test_the_fast_tier_takes_what_this_push_changed(tmp_path, monkeypatch):
         return git("rev-parse", "HEAD")
 
     git("init", "-q", "-b", "main")
-    base = commit("tests/test_a.py", "pass\n")
-    commit("tests/test_b.py", "pass\n")
-    before = commit("tests/test_c.py", "pass\n")          # the pull request's head before this push
-    head = commit("tests/test_b.py", "assert 1\n")        # this push changes test_b only
+    commit("tests/test_a.py", "pass\n")
+    base = commit("tests/test_extension_mutants.py", "pass\n")
+    before = commit("scripts/tool.py", "x = 1\n")         # an earlier push changes what the mutant file breaks
+    head = commit("tests/test_b.py", "assert 1\n")        # this push changes a test only
     monkeypatch.setattr(cc, "ROOT", str(tmp_path))
     monkeypatch.setattr(cc, "_pins", lambda: type("P", (), {"build_matrix": staticmethod(lambda root: [])}))
     monkeypatch.setattr(cc, "_base_images", lambda pins, b: [])
@@ -556,10 +625,9 @@ def test_the_fast_tier_takes_what_this_push_changed(tmp_path, monkeypatch):
             assert cc.main(["--event", "pull_request", "--base", base, *extra]) == 0
         return dict(line.split("=", 1) for line in buf.getvalue().splitlines())
 
-    assert run("--tier", "fast", "--fast-since", before, "--pr-head", head)["pytests"] == "tests/test_b.py"
-    assert run("--tier", "fast")["pytests"] == "tests/test_b.py tests/test_c.py"     # no before: the whole pull request
-    assert run("--tier", "fast", "--fast-since", "0" * 40, "--pr-head", head)["pytests"] == "tests/test_b.py tests/test_c.py"
-    assert run("--tier", "fast", "--fast-since", "f" * 40, "--pr-head", head)["pytests"] == "tests/test_b.py tests/test_c.py"
+    for gate in (run("--tier", "fast", "--fast-since", before, "--pr-head", head), run("--tier", "fast")):
+        assert gate["pytests"] == "tests/test_extension_mutants.py"                 # the earlier push's mutants too
+        assert json.loads(gate["shards"]) == cc.GATE_SPECS + ["m1/1"]
     full = run()
     assert full["pytests"] == "" and json.loads(full["shards"]) == cc.SHARD_SPECS   # the full tier: everything
 
@@ -615,6 +683,8 @@ def test_a_change_to_what_a_mutant_file_breaks_takes_that_file(tmp_path):
     # (the two unweighted at 60 s, two of 170 s: three jobs' worth, the fourth job for the other tests; the rest wait)
     assert len(taken) == 4 and len(left) == 3 and all(many.get(t) == 170.0 for t in left)
     full = cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES)
-    assert cc.for_fast(full, ["frontdesk/gate.py"], str(tmp_path))["shards"] == ["1/2", "2/2"]   # 342 s by the weights the shards use (1 s unweighted)
+    # the gate: every non-mutant test, and the four short mutant files in shards of their own: 460 s (unweighted 60 s)
+    gate = cc.for_fast(full, ["frontdesk/gate.py"], str(tmp_path))
+    assert gate["shards"] == cc.GATE_SPECS + ["m1/3", "m2/3", "m3/3"] and gate["pytests"].split() == sorted(taken)
     # the full tier runs every shard for such a change
     assert cc.plan(["frontdesk/gate.py"], IMAGES, IMAGES)["shards"] == cc.SHARD_SPECS

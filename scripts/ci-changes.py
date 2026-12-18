@@ -240,13 +240,19 @@ def for_push(p: dict, pushed: list[str] | None) -> dict:
     return p
 
 
-# The fast tier's unit tests: the test files the change touches, those naming a changed file (docs_tests: its name,
-# a helper or script naming it, or a walk of the whole tree), and those importing a changed Python module. A
-# change to what every test loads (conftest, the locked requirements) runs them all. Over-inclusive on purpose,
-# and only feedback: the full tier runs every test the change needs before it merges.
+# The fast tier's unit tests (the PR gate, owner 18 Dec 2026: a verdict in about 3 minutes). A change to Python code
+# runs EVERY test file but the mutant files (tests/test_*mutant*.py): about 15 runner-minutes, dealt by weight to
+# GATE_SHARDS jobs on the quick runners (shards "g1/8".."g8/8", tests/conftest.py), so no test is left out by a guess
+# about what a change can reach. The mutant files of the changed sources (MUTANT_TARGETS) that fit
+# FAST_MUTANT_SECONDS run beside them in shards of their own ("m1/n"); the longer ones wait for the nightly run.
+# A docs or landing-page change alone takes only the tests that read it (fast_tests: the test files the change
+# touches, those naming a changed file, those walking the tree). A change to what every test loads (conftest, the
+# locked requirements) runs the whole suite in the usual shards.
 FAST_ALL = {"tests/conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg"} | PYTHON_FILES
 FAST_FILES_PER_SHARD = 12      # the 24 files every run takes (the tree-wide tests) ran 3.4 min in one job
 FAST_SHARDS = 4
+GATE_SHARDS = 8                # 14 quick runners: 8 shards of the non-mutant tests, room for the mutant shards and lint
+GATE_SPECS = [f"g{i}/{GATE_SHARDS}" for i in range(1, GATE_SHARDS + 1)]
 # the jobs the fast tier keeps when the change needs them: cheap ones (make compose, every profile combination: 10 s
 # on 14 Dec), run on the quick runners; every other job (Docker builds, Go, the setup page's gate and browsers, the
 # landing page, the install) waits for the full tier
@@ -332,7 +338,8 @@ def fast_tests(changed: list[str], root: str = None) -> list[str] | None:
 
 
 def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
-    """A fast-tier run's plan from the full one: the unit tests of the changed paths, nothing long."""
+    """A fast-tier run's plan (the PR gate) from the full one: every non-mutant test, the changed code's short mutant
+    files, nothing long."""
     # every job the plan turns on or off (the suites of suslik/, Go, the setup page, its harness, the landing page, the
     # install): off but the cheap ones (FAST_KEEP); and no images
     out = {**p, **{k: False for k, v in p.items() if isinstance(v, bool) and k not in FAST_KEEP}, "images": [],
@@ -340,16 +347,22 @@ def for_fast(p: dict, changed: list[str] | None, root: str = None) -> dict:
     if not p["shards"]:
         return out                                          # no Python test reads what changed
     tests = None if changed is None else fast_tests(changed, root)
-    if tests is not None and p["pytests"]:
+    if tests is None:
+        return {**out, "shards": SHARD_SPECS, "pytests": ""}   # what every test loads changed: all of it, as usual
+    if p["pytests"]:                                        # docs or the landing page alone: the tests that read them
         tests = sorted(set(tests) | set(p["pytests"].split()))
-    if tests is None or len(tests) > FAST_SHARDS * FAST_FILES_PER_SHARD:
-        return {**out, "shards": SHARD_SPECS, "pytests": ""}   # most of the suite: all of it, in the usual shards
-    if not tests:
-        return {**out, "shards": [], "pytests": ""}
-    # enough jobs for the files and for their seconds (a mutant file alone can take minutes)
-    seconds = sum(_weights(root or ROOT).get(t, 1.0) for t in tests)
-    n = min(FAST_SHARDS, max(-(-len(tests) // FAST_FILES_PER_SHARD), -(-int(seconds) // FAST_MUTANT_SECONDS)))
-    return {**out, "shards": [f"{i}/{n}" for i in range(1, n + 1)], "pytests": " ".join(tests)}
+        if len(tests) > FAST_SHARDS * FAST_FILES_PER_SHARD:
+            return {**out, "shards": SHARD_SPECS, "pytests": ""}
+        if not tests:
+            return {**out, "shards": [], "pytests": ""}
+        seconds = sum(_weights(root or ROOT).get(t, 1.0) for t in tests)
+        n = min(FAST_SHARDS, max(-(-len(tests) // FAST_FILES_PER_SHARD), -(-int(seconds) // FAST_MUTANT_SECONDS)))
+        return {**out, "shards": [f"{i}/{n}" for i in range(1, n + 1)], "pytests": " ".join(tests)}
+    # code: every non-mutant test in the gate's shards, and the changed sources' short mutant files in their own
+    mutants = fast_mutants(changed, root)[0]
+    seconds = sum(_weights(root or ROOT).get(t, UNKNOWN_MUTANT_SECONDS) for t in mutants)
+    m = min(FAST_SHARDS, max(len(mutants) and 1, -(-int(seconds) // FAST_MUTANT_SECONDS)))
+    return {**out, "shards": GATE_SPECS + [f"m{i}/{m}" for i in range(1, m + 1)], "pytests": " ".join(mutants)}
 
 
 def plan(changed: list[str] | None, head_images: list[dict], base_images: list[dict] | None = None) -> dict:
@@ -437,7 +450,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--push-base", default="", help="a push's commit before it: the screens its diff draws")
     ap.add_argument("--head", default="HEAD")
     ap.add_argument("--tier", default="full", choices=("fast", "full"), help="fast: a push to a pull request (fast_tests)")
-    ap.add_argument("--fast-since", default="", help="fast tier: the pull request's head before this push")
+    ap.add_argument("--fast-since", default="", help="unused (the gate plans from the whole diff); still accepted")
     ap.add_argument("--pr-head", default="", help="fast tier: the pull request's head")
     ap.add_argument("--summary")
     a = ap.parse_args(argv)
@@ -463,24 +476,22 @@ def main(argv: list[str]) -> int:
                 print(f"ci-changes: cannot read the push's base {a.push_base} ({e.stderr.strip()})", file=sys.stderr)
         p = for_push(p, pushed)
     if a.tier == "fast":
-        pushed = changed
-        if changed is not None and a.fast_since and a.pr_head and not set(a.fast_since) <= {"0"}:
-            try:     # what this push changed (three dots: after a rebase, also what the base got: more, not less)
-                pushed = changed_files(a.fast_since, a.pr_head)
-            except subprocess.CalledProcessError as e:
-                print(f"ci-changes: cannot read the push's before {a.fast_since} ({e.stderr.strip()})", file=sys.stderr)
-        p = for_fast(p, pushed)
+        # the gate decides the merge: the whole pull request's diff against its base, never only this push's (a push
+        # touching only docs after one that changed code would leave that code's mutants out). --fast-since is read
+        # no more; kept so that a run of an older workflow file still parses
+        p = for_fast(p, changed)
     for key, value in p.items():
         print(f"{key}={json.dumps(value) if isinstance(value, list) else value if key in ('visual', 'pytests') else str(value).lower()}")
     if a.summary:
         with open(a.summary, "a", encoding="utf-8") as f:
             f.write("### What this run checks\n\n")
             if a.tier == "fast":
-                f.write("The fast tier: lint, the guards, gitleaks and the unit tests of the changed paths. Everything else "
-                        "runs in the full tier (ready for review, or the label full-ci).\n\n")
-                left = fast_mutants(pushed)[1] if pushed is not None and p["pytests"] else []
+                f.write("The gate (fast tier): lint, the guards, gitleaks, every unit test but the mutant files (python "
+                        f"{PYTHONS[-1]}), and the short mutant files of the changed sources. Everything else runs nightly "
+                        "and in the full tier (the label full-ci).\n\n")
+                left = fast_mutants(changed)[1] if changed is not None else []
                 if left:
-                    f.write(f"Left to the full tier, longer than {FAST_MUTANT_SECONDS} s each: {', '.join(left)}.\n\n")
+                    f.write(f"Left to the nightly run, longer than {FAST_MUTANT_SECONDS} s each: {', '.join(left)}.\n\n")
             f.write("Every change: lint, the publish guards (gitleaks on the exported tree, pins, licences), gitleaks on the new commits.\n\n")
             if changed is None:
                 f.write(f"Not a pull request ({a.event}): everything.\n\n")
@@ -489,6 +500,10 @@ def main(argv: list[str]) -> int:
             f.write("| job | runs |\n|---|---|\n")
             if not p["shards"]:
                 f.write("| unit tests | none: no Python test reads what changed |\n")
+            elif any(x.startswith("g") for x in p["shards"]):
+                mut = p["pytests"].split()
+                f.write(f"| unit tests | python {', '.join(p['pythons'])}, every non-mutant test in {GATE_SHARDS} shards"
+                        f"{f'; {len(mut)} mutant file(s): ' + ', '.join(mut) if mut else '; no mutant file'} |\n")
             elif p["pytests"]:
                 f.write(f"| unit tests | python {', '.join(p['pythons'])}, the {len(p['pytests'].split())} test files that read the changed docs |\n")
             else:

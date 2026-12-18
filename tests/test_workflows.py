@@ -40,10 +40,11 @@ GROUP = ("test-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly
 # pool's long jobs); nothing else runs there
 QUICK = ["self-hosted", "suslik-quick"]
 QUICK_JOBS = {("test.yml", j) for j in ("changes", "lint", "guard", "history", "verdict", "shards-once")}
-# the unit tests: the fast tier's chosen files (pytests set, at most four shards) on the quick runners, all eight
-# shards on the pool (tests/test_ci_changes.py pins that a fast plan without pytests is the whole suite), but a shard
-# that passed already for this tree, which only says so (the job shards-once)
-TIERED = "${{ (needs.changes.outputs.tier == 'fast' && needs.changes.outputs.pytests != '' || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
+# the unit tests: the gate's shards ("g", and "m" with pytests set) and a docs change's chosen files (pytests set, at
+# most four shards) on the quick runners, all eight shards on the pool (tests/test_ci_changes.py pins that a fast plan
+# without pytests and without "g" shards is the whole suite), but a shard that passed already for this tree, which only
+# says so (the job shards-once)
+TIERED = "${{ (needs.changes.outputs.tier == 'fast' && (needs.changes.outputs.pytests != '' || startsWith(matrix.shard, 'g')) || contains(fromJSON(needs.shards-once.outputs.passed || '[]'), format('{0} {1}', matrix.python, matrix.shard))) && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 # a job the fast tier keeps (scripts/ci-changes.py FAST_KEEP): on the quick runners in the fast tier, the pool's in the full
 KEPT = "${{ needs.changes.outputs.tier == 'fast' && fromJSON('[\"self-hosted\", \"suslik-quick\"]') || fromJSON('[\"self-hosted\", \"suslik-linux\"]') }}"
 pytestmark = pytest.mark.skipif(not NAMES, reason="this tree has no workflows")
@@ -578,7 +579,10 @@ def test_the_unit_job_is_skipped_only_when_the_plan_has_no_shard_and_the_verdict
     jobs = _load("test.yml")["jobs"]
     assert jobs["unit"]["if"].endswith("&& needs.changes.outputs.shards != '[]'")
     make_test = next(s for s in jobs["unit"]["steps"] if s.get("name") == "make test")
-    assert make_test["env"]["PYTEST_ADDOPTS"].endswith(" ${{ needs.changes.outputs.pytests }}")
+    # the plan's files, but never for a gate's "g" shard: those take every file but the mutant files (tests/conftest.py)
+    assert make_test["env"]["PYTEST_ADDOPTS"].endswith(" ${{ !startsWith(matrix.shard, 'g') && needs.changes.outputs.pytests || '' }}")
+    graph = next(s for s in jobs["unit"]["steps"] if s.get("id") == "graph")
+    assert graph["env"]["PYTEST_FILES"] == "${{ !startsWith(matrix.shard, 'g') && needs.changes.outputs.pytests || '' }}"
     verdict = jobs["verdict"]["steps"][0]
     assert verdict["env"]["SHARDS"] == "${{ needs.changes.outputs.shards }}"
     assert 'k == "unit" and needs[k] == "skipped" and os.environ.get("SHARDS") == "[]"' in verdict["run"]
