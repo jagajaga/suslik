@@ -67,7 +67,7 @@
 "tests/test_circles_first_questions.py::test_from_an_empty_directory_to_an_answer_about_a_day": 3.2,
 "tests/test_circles_first_questions.py::test_the_first_questions_move_the_day_signers_mark": 0.3,
 "tests/test_circles_first_questions.py::test_with_the_day_signer_stopped_a_card_waits_and_comes_back": 1.8,
-"tests/test_circles_first_start_mutants.py": 158.0,
+"tests/test_circles_first_start_mutants.py": 150.0,
 "tests/test_circles_heads_min.py": 46.8,
 "tests/test_circles_heads_min.py::test_a_change_that_alters_the_answer_itself_puts_the_card_back": 2.9,
 "tests/test_circles_heads_min.py::test_a_record_desk_core_leaves_out_stops_every_kind_of_answer_until_it_is_back": 15.1,

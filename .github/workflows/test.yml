@@ -252,6 +252,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
       - name: A virtualenv of this job (the toolcache's interpreter is shared)
         run: |
           python -m venv "$RUNNER_TEMP/venv"
@@ -288,6 +290,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
       - name: A virtualenv of this job (the toolcache's interpreter is shared)
         run: |
           python -m venv "$RUNNER_TEMP/venv"
@@ -505,9 +509,9 @@ jobs:
           if kind == "g":
               files = [f for f in files if not conftest.MUTANT_FILE.search(f)]
           if kind == "m":
-              # the mutant files' tests are dealt one by one (tests/conftest.py): any shard may hold one of them
               files = [f for f in files if conftest.MUTANT_FILE.search(f)]
-              print("need=" + ("true" if files else "false"))
+              dealt = conftest.shards_of(os.environ.get("PYTEST_FILES", "").split(), total)
+              print("need=" + ("true" if any(dealt.get(f) == index for f in files) else "false"))
           else:
               print("need=" + ("true" if any(conftest.shard_of(f, total, kind) == index for f in files) else "false"))
           PY
@@ -726,6 +730,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
       - name: A virtualenv of this job (the toolcache's interpreter is shared)
         run: |
           python -m venv "$RUNNER_TEMP/venv"
